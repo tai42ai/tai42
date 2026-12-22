@@ -2,23 +2,24 @@
 
 Registers a section on the host's ``AppBackup`` registry (through the contract facet
 ``tai42_app.backup``) so ``tai backup export/import`` — and the Studio backup screen —
-carry the state store's declarations, attachments, records and subject aliases from one
-install to another. The state templates are not in it: they are part of the jq library's
-unit, carried and restored by the ``jq_library`` section (:func:`export_templates` reads
-them for it), which restores before this one. The write-provenance ledger (``state_writes``)
-is deliberately excluded — it is the audit of a running system, re-derived as writes land,
-never restored.
+carry a deployment's declarations, templates, attachments, records and subject aliases
+across deployments. A template's jq file is a jq library file: the ``jq_library`` section
+carries and restores it, before this one. The write-provenance ledger (``state_writes``) is
+deliberately excluded — it is the audit of a running system, re-derived as writes land, never
+restored.
 
 ``secret=False``: the payload is operator configuration plus the subject documents the
 store holds; it carries no credentials.
 
-EXPORT reads the store directly; IMPORT writes through the facet doors (``put_declaration``
-/ ``attach``) plus this section's own ``restore_aliases`` / ``restore_records`` paths so
-every validation applies unchanged and each imported write is stamped with the completed
-origin. Declarations and attachments follow the import mode: ``skip`` leaves a stored one
-untouched. A refused entity is REPORTED and skipped — one bad row never aborts the rest.
-Order is load-bearing: declarations → attachments → aliases → records (an attachment needs
-its declaration and its template; a record needs its declared state).
+EXPORT reads the store directly, each declaration with its composed ``effective_schema``. IMPORT
+writes the configuration rows as the backup holds them through this section's own
+``restore_configuration`` path, which renders no stored file and composes nothing (the
+composition is the live doors'), and lands a state only as its backup composition; then the
+section's ``restore_aliases`` / ``restore_records`` paths, each imported write stamped with the
+completed origin. A refused row is REPORTED and skipped, with every row whose composition it
+enters; every row it does not reach lands. Under ``skip`` a stored row of any kind is left
+untouched and counted in its ``skipped_existing``. Order is load-bearing: the configuration
+rows → aliases → records (a record needs its declared state).
 
 FEATURE GATE: with the ``states`` component's database unbound the exporter answers an
 EMPTY payload and the importer refuses loudly (restoring into a feature that cannot serve
@@ -27,20 +28,20 @@ it would silently strand it).
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from typing import Any
 
-from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.states.errors import StatesError
-from tai42_contract.states.models import AttachBody, StateDeclaration, WriteOrigin
-from tai42_kit.backup.payload import read_payload_version
+from tai42_contract.states.models import StateTemplateDocument, WriteOrigin
+from tai42_kit.backup.payload import BackupPayloadVersionError, read_payload_version
+from tai42_kit.utils.data.jq_library import pinned
 
-from tai42_skeleton.jq_library import template_library_file
 from tai42_skeleton.states.db import states_store_configured
 from tai42_skeleton.states.store import PostgresStatesStore
 
 _SECTION = "states"
-_VERSION = 3
+_VERSION = 2
 
 # What a malformed or service-refused entity raises: the state store's own error family,
 # plus the shape errors a hand-edited payload produces. Never a bare ``Exception``.
@@ -56,28 +57,16 @@ def _concrete_states() -> Any:
     return instance.app.states
 
 
-async def export_templates() -> list[dict[str, Any]]:
-    """Every stored state template as ``{"document", "jq"}``, ``jq`` its jq file's text or ``None``.
-
-    ``[]`` when the feature is off.
-    """
-    if not states_store_configured():
-        return []
-    return [
-        {"document": row["body"], "jq": await template_library_file(row["name"])}
-        for row in await PostgresStatesStore().list_templates()
-    ]
-
-
 async def export_states() -> dict[str, Any]:
-    """The section exporter: every declaration, attachment, record and alias.
+    """The section exporter: every template, declaration, attachment, record and alias.
 
     An empty payload when the feature is off.
     """
-    empty = {"version": _VERSION, "declarations": [], "attachments": [], "aliases": [], "records": []}
+    empty = {"version": _VERSION, "templates": [], "declarations": [], "attachments": [], "aliases": [], "records": []}
     if not states_store_configured():
         return empty
     store = PostgresStatesStore()
+    templates = [row["body"] for row in await store.list_templates()]
     declarations: list[dict[str, Any]] = []
     attachments: list[dict[str, Any]] = []
     aliases: list[dict[str, Any]] = []
@@ -96,6 +85,7 @@ async def export_states() -> dict[str, Any]:
                 "subject_kinds": list(decl["subject_kinds"]),
                 "default_subject_kind": decl["default_subject_kind"],
                 "retention_days": decl.get("retention_days"),
+                "effective_schema": decl["effective_schema"],
             }
         )
         attachments.extend(
@@ -112,6 +102,7 @@ async def export_states() -> dict[str, Any]:
         records.extend({"state": state, **record} for record in await store.export_records(state))
     return {
         "version": _VERSION,
+        "templates": templates,
         "declarations": declarations,
         "attachments": attachments,
         "aliases": aliases,
@@ -122,70 +113,13 @@ async def export_states() -> dict[str, Any]:
 def _new_import_report() -> dict[str, Any]:
     """The zeroed per-entity tally the importer fills as each entity kind lands."""
     return {
+        "templates": {"created": 0, "updated": 0, "skipped_existing": 0, "failed": 0},
         "declarations": {"created": 0, "updated": 0, "skipped_existing": 0, "failed": 0},
         "attachments": {"created": 0, "updated": 0, "skipped_existing": 0, "failed": 0},
         "aliases": {"restored": 0, "skipped_existing": 0, "failed": 0},
         "records": {"restored": 0, "skipped_existing": 0, "failed": 0},
         "errors": [],
     }
-
-
-async def _import_declarations(payload: dict[str, Any], report: dict[str, Any]) -> None:
-    # The backup package registers this section, so its import mode loads here, after that package.
-    from tai42_skeleton.backup.registry import current_import_mode
-
-    overwrite = current_import_mode() == "overwrite"
-    for entry in payload.get("declarations") or []:
-        try:
-            existed = await tai42_app.states.get_declaration(entry["name"]) is not None
-            if existed and not overwrite:
-                report["declarations"]["skipped_existing"] += 1
-                continue
-            if existed:
-                # A restore must not interleave with a held save it would overwrite.
-                await _concrete_states().drain_pending_saves(entry["name"], held="raise", scan="restore")
-            await tai42_app.states.put_declaration(StateDeclaration.model_validate(entry))
-        except _ENTITY_ERRORS as exc:
-            report["declarations"]["failed"] += 1
-            report["errors"].append(f"declaration {entry.get('name')!r}: {exc}")
-            continue
-        report["declarations"]["updated" if existed else "created"] += 1
-
-
-async def _import_attachments(payload: dict[str, Any], report: dict[str, Any]) -> None:
-    # A restored attachment is a snapshot, not a re-attach: it re-runs the validators (schema
-    # integrity) but NOT the reconcilers (there is no live re-attach to reconcile against,
-    # and attachments restore before records) — reached through the concrete skeleton facet.
-    from tai42_skeleton.app import instance
-    from tai42_skeleton.backup.registry import current_import_mode
-
-    overwrite = current_import_mode() == "overwrite"
-    for entry in payload.get("attachments") or []:
-        try:
-            attachments = await tai42_app.states.list_attachments(entry["state"], template=entry["template"])
-            if attachments and not overwrite:
-                report["attachments"]["skipped_existing"] += 1
-                continue
-            if attachments:
-                await instance.app.states.update_attachment_declarations(
-                    entry["state"], entry["template"], entry.get("declarations") or {}, skip_reconcilers=True
-                )
-            else:
-                await instance.app.states.attach(
-                    entry["state"],
-                    entry["template"],
-                    AttachBody(
-                        path=entry.get("path") or [],
-                        parameters=entry.get("parameters") or {},
-                        declarations=entry.get("declarations") or {},
-                    ),
-                    skip_reconcilers=True,
-                )
-        except _ENTITY_ERRORS as exc:
-            report["attachments"]["failed"] += 1
-            report["errors"].append(f"attachment {entry.get('state')!r} ← {entry.get('template')!r}: {exc}")
-            continue
-        report["attachments"]["updated" if attachments else "created"] += 1
 
 
 async def _import_aliases(payload: dict[str, Any], report: dict[str, Any]) -> None:
@@ -235,7 +169,7 @@ async def _import_records(payload: dict[str, Any], report: dict[str, Any]) -> No
 
 
 async def import_states(payload: dict[str, Any]) -> BackupSectionReport:
-    """The section importer: declarations, attachments, aliases, then records through the facet doors.
+    """The section importer: the configuration rows as the backup holds them, then aliases, then records.
 
     Rolls the per-entity outcomes into the typed section report: ``created`` sums each
     entity kind's newly-made rows (and the bulk-restored aliases/records), ``updated`` the
@@ -248,9 +182,10 @@ async def import_states(payload: dict[str, Any]) -> BackupSectionReport:
         raise RuntimeError(
             "cannot import the states section: bind the 'states' component's database to enable the feature"
         )
+    from tai42_skeleton.backup.registry import current_import_mode
+
     tally = _new_import_report()
-    await _import_declarations(payload, tally)
-    await _import_attachments(payload, tally)
+    await _concrete_states().restore_configuration(payload, tally, overwrite=current_import_mode() == "overwrite")
     await _import_aliases(payload, tally)
     await _import_records(payload, tally)
 
@@ -262,18 +197,46 @@ async def import_states(payload: dict[str, Any]) -> BackupSectionReport:
     return BackupSectionReport(created=created, updated=updated, skipped=skipped, errors=errors, details=tally)
 
 
+async def restored_templates() -> dict[str, StateTemplateDocument]:
+    """The template documents the ``states`` restore in progress writes, by name; nothing is written.
+
+    The importer's own decision over its payload, against the store as the import found it and the texts the
+    ``storage`` restore writes before it, its programs compiled under the jq library the ``jq_library`` restore
+    leaves, as the importer compiles them; ``{}`` outside an import, when it restores no ``states`` section, or when
+    the importer refuses its payload whole.
+    """
+    from tai42_skeleton.backup.registry import restored_view
+
+    return await restored_view(_SECTION, _templates_written) or {}
+
+
+async def _templates_written(payload: Any) -> dict[str, StateTemplateDocument]:
+    from tai42_skeleton.backup.registry import current_import_mode
+
+    if not isinstance(payload, dict) or not states_store_configured():
+        return {}
+    try:
+        read_payload_version(payload, supported=_VERSION, section=_SECTION)
+    except BackupPayloadVersionError:
+        return {}
+    from tai42_skeleton.backup.jq_library_section import restored_library
+    from tai42_skeleton.backup.storage_section import restored_texts
+
+    restored = await restored_library()
+    library = None if restored is None else restored.library
+    with nullcontext() if library is None else pinned(library):
+        return await _concrete_states().restored_templates(
+            payload, overwrite=current_import_mode() == "overwrite", stored_with_it=frozenset(await restored_texts())
+        )
+
+
 def register_states_backup_section(registry: Any) -> None:
     """Register the ``states`` section on ``registry`` — called once per app construction.
 
-    Registered among the host's core sections, after ``jq_library``, whose templates its attachments name (never on
-    reload).
+    Registered among the host's core sections (never on reload), after ``jq_library``, so the documents' programs
+    compile against the library its restore leaves.
     """
     registry.register_section(_SECTION, export_states, import_states, secret=False)
 
 
-__all__ = [
-    "export_states",
-    "export_templates",
-    "import_states",
-    "register_states_backup_section",
-]
+__all__ = ["export_states", "import_states", "register_states_backup_section", "restored_templates"]

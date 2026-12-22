@@ -4,9 +4,9 @@ restore is skip-only, and an email that collides with a DIFFERENT existing user 
 per-user error the savepoint contains while its siblings still restore.
 
 The per-user email-collision path depends on a live ``accounts_users_email_unique``
-violation, which the scripted cursor can only imitate. OPT-IN: set
+violation, which the scripted cursor can only imitate. Needs a live backend: set
 ``TAI42_ACCOUNTS_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
-Postgres; without it the tests SKIP VISIBLY (never a silent skip)."""
+Postgres; selected without them, the tests fail."""
 
 from __future__ import annotations
 

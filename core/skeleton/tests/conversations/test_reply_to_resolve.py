@@ -36,10 +36,9 @@ def _record(message_id: str, **update) -> ConversationRecord:
     fields = {
         "message_id": message_id,
         "route_name": "line",
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": _THREAD,
         "client_address": _ADDRESS,
-        "channel": "twilio",
         "our_identity": _IDENTITY,
         "origin": "client",
         "inbound_text": f"ask {message_id}",
@@ -246,10 +245,9 @@ def _api(message_id: str, **update) -> ConversationRecord:
     return _record(
         message_id,
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         thread_id=thread,
         client_address="caller:u-1",
-        channel=None,
         our_identity=None,
         **update,
     )

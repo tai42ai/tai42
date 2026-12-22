@@ -134,9 +134,9 @@ class ApiKeyIdentityProvider(IdentityProvider):
 
     Implemented only by providers that mint API keys (an OIDC/SAML provider does
     not mint and implements the plain :class:`IdentityProvider`). The api-key
-    identity record — key hash -> ``{user_id, description}`` plus the reverse
-    user -> hash lookup — is OWNED by the provider's storage. Every method here
-    mutates the provider's OWN storage; none touches the skeleton's stores.
+    identity record — key hash -> ``{user_id, owner_user_id, description}`` plus the
+    reverse user -> hash lookup — is OWNED by the provider's storage. Every method here
+    works on the provider's OWN storage; none touches the skeleton's stores.
     """
 
     @abstractmethod
@@ -176,7 +176,19 @@ class ApiKeyIdentityProvider(IdentityProvider):
     async def update_description(self, user_id: str, description: str) -> bool:
         """Rewrite the ``description`` field of the stored identity record — its single home.
 
-        Return ``False`` if the user is unknown.
+        Return ``False``, with nothing written, if the user has no identity record. Finding the
+        record and writing it MUST be one atomic step against the provider's own storage: a
+        record deleted meanwhile answers ``False``, and a description never creates a record.
+        Repeating the call with the same description is harmless.
+        """
+        ...
+
+    @abstractmethod
+    async def has_identity(self, user_id: str) -> bool:
+        """Whether ``user_id`` has an identity record; nothing is changed.
+
+        Reads that user's record alone, never the whole store. A fault raises: an existence
+        that could not be read is never answered.
         """
         ...
 

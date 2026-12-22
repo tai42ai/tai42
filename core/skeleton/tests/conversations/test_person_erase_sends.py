@@ -16,7 +16,7 @@ import re
 import time
 
 import pytest
-from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.channels import ChannelDeliveryError, ChannelNotification
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
     ConversationEvent,
@@ -24,8 +24,8 @@ from tai42_contract.conversations import (
     Person,
     TargetConversationConfig,
 )
+from tai42_kit.time_testing import wait_reached
 
-from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -47,12 +47,18 @@ from .conftest import (
     _connected,
     _tool_channel_route,
     create_record,
+    install_send_channel,
     keys_naming,
     past_deadline,
     pause_call,
     send_records,
     standing_person,
 )
+from .linked_erase import scheduled
+
+# Every ``notify_user`` send also writes the in-app notifications feed, and with its interactions
+# store configured an erase also cancels the parks on the threads it deletes.
+pytestmark = pytest.mark.usefixtures("sink_redis", "interactions_parks", "delivery_spawns_closed")
 
 _PERSON = "15550002222"
 _ADDRESS = f"+{_PERSON}"
@@ -62,32 +68,8 @@ _API_ADDRESS = "alice/u-7"
 
 
 @pytest.fixture(autouse=True)
-def _no_grace_confirms(monkeypatch):
-    monkeypatch.setattr(delivery_module, "_spawn", lambda coro: coro.close())
-
-
-@pytest.fixture(autouse=True)
 def _capped(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_MAX_MESSAGE_CHARS", '{"twilio": 1600}')
-
-
-@pytest.fixture
-def scheduled(monkeypatch) -> list[ConversationRecord]:
-    """The intakes a door scheduled a turn for; no turn runs."""
-    seen: list[ConversationRecord] = []
-
-    async def _schedule(caps, *, intake, **kwargs):
-        seen.append(intake)
-        caps.release_thread_slot(intake.thread_id)
-
-    for module in (intake_module, api_door_module, event_door_module):
-        monkeypatch.setattr(module, "_schedule_turn", _schedule)
-    return seen
-
-
-def _install[C: FakeChannel](monkeypatch, channel: C) -> C:
-    monkeypatch.setattr(notify_module, "resolve_channel", lambda name: channel)
-    return channel
 
 
 async def _linked_person(
@@ -103,7 +85,12 @@ async def _linked_person(
     )
     person = standing_person(_PERSON, *routes, target_name=target_name).model_copy(update={"target_kind": target_kind})
     second = person.addresses[0].model_copy(
-        update={"door": "api", "channel": None, "our_identity": None, "address": _API_ADDRESS, "routes": [api_route]}
+        update={
+            "door": "api:conversations-messages",
+            "our_identity": None,
+            "address": _API_ADDRESS,
+            "routes": [api_route],
+        }
     )
     linked = person.model_copy(update={"addresses": [*person.addresses, second]})
     await lua_env.seed_person(linked)
@@ -146,15 +133,17 @@ async def test_a_send_begun_after_the_walk_lands_nowhere_in_the_erased_person_th
 ):
     await lua_env.manager.put_route(_channel_route())
     person = await _linked_person(lua_env, "line")
-    channel = _install(monkeypatch, RaisingGatedChannel() if ends == "raise" else GatedChannel())
+    channel = install_send_channel(monkeypatch, RaisingGatedChannel() if ends == "raise" else GatedChannel())
     begin = pause_call(monkeypatch, lua_env.store, "begin_send_record")
-    send = asyncio.ensure_future(notify_user("hello", channel="twilio", recipient=_ADDRESS))
-    await begin.reached.wait()
+    send = asyncio.ensure_future(
+        notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+    )
+    await wait_reached(begin.reached, "the send's begin")
 
     erase, walked, row = await _erase_paused_before_its_row_delete(lua_env, monkeypatch)
-    await walked.reached.wait()
-    begin.go.set()
-    await channel.entered.wait()
+    await wait_reached(walked.reached, "the erase's walk")
+    begin.release()
+    await wait_reached(channel.entered, "the send entering the channel")
     [begun] = await send_records(lua_env)
     assert begun.thread_id == _PERSON_THREAD
     assert await lua_env.redis.hget(
@@ -163,8 +152,8 @@ async def test_a_send_begun_after_the_walk_lands_nowhere_in_the_erased_person_th
         None,
         "",
     )
-    walked.go.set()
-    await row.reached.wait()
+    walked.release()
+    await wait_reached(row.reached, "the send's row write")
 
     with caplog.at_level(logging.WARNING):
         channel.release.set()
@@ -173,7 +162,7 @@ async def test_a_send_begun_after_the_walk_lands_nowhere_in_the_erased_person_th
                 await send
         else:
             assert await send == ["out-1"]
-    row.go.set()
+    row.release()
 
     settings = lua_env.store.settings
     if ends == "raise":
@@ -207,17 +196,17 @@ async def test_a_send_begun_after_the_mark_into_the_persons_route_thread_is_wipe
 ):
     await lua_env.manager.put_route(_channel_route())
     person = await _linked_person(lua_env, "line")
-    _install(monkeypatch, FakeChannel())
+    install_send_channel(monkeypatch, FakeChannel())
     marked = pause_call(monkeypatch, lua_env.manager.persons, "mark_erasing", after=True)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    await marked.reached.wait()
+    await wait_reached(marked.reached, "the erase's mark")
 
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
 
     [record] = await send_records(lua_env)
     assert record.thread_id == _OWN_THREAD
     assert await lua_env.redis.hget(lua_env.store.settings.keyspace.record_key(record.message_id), "writer") == _PERSON
-    marked.go.set()
+    marked.release()
     result = await erase
     assert (result["erased"], result["removed"]) == (True, 1)
     assert await send_records(lua_env) == []
@@ -232,15 +221,14 @@ async def test_a_stranded_send_begun_in_the_person_thread_after_the_walk_is_dele
     await lua_env.manager.put_route(route)
     person = await _linked_person(lua_env, "line")
     erase, walked, row = await _erase_paused_before_its_row_delete(lua_env, monkeypatch)
-    await walked.reached.wait()
+    await wait_reached(walked.reached, "the erase's walk")
     now = time.time()
     stranded = ConversationRecord(
         message_id="stranded-1",
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=_PERSON_THREAD,
         client_address=_ADDRESS,
-        channel="twilio",
         our_identity="+15550001111",
         origin="send",
         sent_by="notify",
@@ -252,8 +240,8 @@ async def test_a_stranded_send_begun_in_the_person_thread_after_the_walk_is_dele
         updated_at=now,
     )
     await lua_env.store.begin_send_record(stranded, route=route, settle_deadline=now + 60)
-    walked.go.set()
-    row.go.set()
+    walked.release()
+    row.release()
     assert (await erase)["erased"] is True
 
     await past_deadline(lua_env, "stranded-1")
@@ -278,12 +266,12 @@ async def _refused_while_the_erase_walks(lua_env: LuaEnv, monkeypatch, door, rou
     """
     held = pause_call(monkeypatch, lua_env.store, "create_record")
     accepted = asyncio.ensure_future(door())
-    await held.reached.wait()
+    await wait_reached(held.reached, "the door's held create")
     walked = pause_call(monkeypatch, lua_env.store, "drop_thread", after=True, when=_drops_person_thread_on(route_name))
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    await walked.reached.wait()
+    await wait_reached(walked.reached, "the erase's thread drop")
     before = await _record_ids(lua_env)
-    held.go.set()
+    held.release()
     with pytest.raises(PersonThreadClosedError, match=_PERSON_THREAD):
         await accepted
     assert await _record_ids(lua_env) == before
@@ -292,6 +280,7 @@ async def _refused_while_the_erase_walks(lua_env: LuaEnv, monkeypatch, door, rou
     return erase, walked
 
 
+@pytest.mark.usefixtures(scheduled.__name__)
 async def test_a_channel_inbound_created_after_the_walk_is_refused_and_a_resend_goes_with_the_retried_erase(
     lua_env, monkeypatch, scheduled, checkpoint_saver
 ):
@@ -321,7 +310,7 @@ async def test_a_channel_inbound_created_after_the_walk_is_refused_and_a_resend_
     [intake] = scheduled
     assert intake.message_id == resent
     assert intake.thread_id == _OWN_THREAD
-    walked.go.set()
+    walked.release()
     with pytest.raises(ConflictError, match=_unvisited(_OWN_THREAD)):
         await erase
     assert (await lua_env.store.get_record(resent)).thread_id == _OWN_THREAD
@@ -336,6 +325,7 @@ async def test_a_channel_inbound_created_after_the_walk_is_refused_and_a_resend_
     await _assert_erased(lua_env, person, "line", "chat")
 
 
+@pytest.mark.usefixtures(scheduled.__name__)
 async def test_an_api_message_created_after_the_walk_is_refused(lua_env, monkeypatch, scheduled, checkpoint_saver):
     await lua_env.manager.put_route(_channel_route())
     await lua_env.manager.put_route(_api_route())
@@ -348,11 +338,12 @@ async def test_an_api_message_created_after_the_walk_is_refused(lua_env, monkeyp
 
     erase, walked = await _refused_while_the_erase_walks(lua_env, monkeypatch, _message, "chat")
     assert scheduled == []
-    walked.go.set()
+    walked.release()
     assert (await erase)["erased"] is True
     await _assert_erased(lua_env, person, "line", "chat")
 
 
+@pytest.mark.usefixtures(scheduled.__name__)
 async def test_an_event_by_thread_id_created_after_the_walk_is_refused(
     lua_env, monkeypatch, scheduled, checkpoint_saver
 ):
@@ -365,10 +356,9 @@ async def test_an_event_by_thread_id_created_after_the_walk_is_refused(
         ConversationRecord(
             message_id="earlier-1",
             route_name="tool-line",
-            door="channel",
+            door="channel:twilio",
             thread_id=_PERSON_THREAD,
             client_address=_ADDRESS,
-            channel="twilio",
             our_identity="+15550001111",
             origin="client",
             inbound_text="hi",
@@ -390,6 +380,6 @@ async def test_an_event_by_thread_id_created_after_the_walk_is_refused(
     erase, walked = await _refused_while_the_erase_walks(lua_env, monkeypatch, _event, "tool-line")
     assert await lua_env.redis.exists(lua_env.store.settings.keyspace.event_dedupe_key("tool-line", "evt-1")) == 0
     assert scheduled == []
-    walked.go.set()
+    walked.release()
     assert (await erase)["erased"] is True
     await _assert_erased(lua_env, person, "tool-line")

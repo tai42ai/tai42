@@ -8,6 +8,8 @@ import pytest
 from starlette.responses import Response
 from tai42_contract.interactions import AnswerFormat
 
+from .._http_responses import response_json
+
 
 def _parse(body: dict):
     from tai42_skeleton.routers.interactions.callback import _parse_typed_answer
@@ -36,4 +38,4 @@ def test_a_quoted_message_id_that_is_not_a_non_blank_string_is_a_400(value) -> N
     parsed = _parse({"answer": "yes", "reply_to_medium_message_id": value})
     assert isinstance(parsed, Response)
     assert parsed.status_code == 400
-    assert json.loads(bytes(parsed.body)) == {"error": "reply_to_medium_message_id must be a non-blank string"}
+    assert response_json(parsed) == {"error": "reply_to_medium_message_id must be a non-blank string"}

@@ -2,7 +2,7 @@
 ``app.presets.save_version``).
 
 These drive the facet over the REAL engine + the true ``PostgresVersionedStore`` /
-``PresetStoreView`` on the stateful fake Postgres (the ``pg`` fixture) and the real
+``PresetStoreView`` on the stateful fake Postgres (the ``versioning_pg`` fixture) and the real
 ``PresetManager`` — so the in-process door runs the identical content path (name
 pre-checks, write validators, input-schema support) and returns the same record view
 as the HTTP door, proven by comparing the two doors' outputs for one input.
@@ -11,23 +11,25 @@ as the HTTP door, proven by comparing the two doors' outputs for one input.
 from __future__ import annotations
 
 import asyncio
-import json
-from contextlib import asynccontextmanager
-from typing import Any
 
 import pytest
-from starlette.requests import Request
 from tai42_contract.presets.errors import PresetNotFoundError
-from tai42_kit.clients.impl.postgres import PostgresClient
 
-import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.routers import presets as router
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-from ..versioning.conftest import FakeVersioningPg
+from .._fakes.mcp_surface import presets_and_tools_removed_after
+from .._http_requests import json_request
+from .._http_responses import response_data
+
+pytestmark = [
+    pytest.mark.usefixtures("door_context"),
+    pytest.mark.usefixtures(presets_and_tools_removed_after.__name__),
+    pytest.mark.usefixtures("ownership_gate_off"),
+]
+
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
@@ -39,72 +41,11 @@ def _manifest() -> Manifest:
     return Manifest.model_validate(_MANIFEST)
 
 
-# -- request / response helpers ----------------------------------------------
-
-
-def _request(method: str, path: str, *, body: Any = None, **path_params: str) -> Request:
-    payload = b"" if body is None else json.dumps(body).encode()
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": path_params,
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _data(resp) -> Any:
-    return json.loads(bytes(resp.body))["data"]
-
-
-# -- fixtures ----------------------------------------------------------------
-
-
-@pytest.fixture
-def pg(monkeypatch) -> FakeVersioningPg:
-    fake = FakeVersioningPg()
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield fake
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    return fake
-
-
-@pytest.fixture(autouse=True)
-def _reset_preset_registry():
-    """Tear down every runtime-registered / quarantined preset after each test — the
-    singleton ``PresetManager`` outlives one ``app_context``, so a bound preset or base
-    tool would collide with the next test's manifest bind."""
-    yield
-    mgr = instance.app.preset_manager
-
-    async def _clear() -> None:
-        for name in list(mgr.registered_names()):
-            await mgr.remove(name)
-        provider = instance.app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    for name in list(mgr.quarantined_names()):
-        mgr.drop_quarantine(name)
-
-
 # -- create ------------------------------------------------------------------
 
 
-def test_create_persists_and_registers(pg) -> None:
+@pytest.mark.usefixtures("as_the_platform")
+def test_create_persists_and_registers(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             view = await instance.app.presets.create("fp", "weather", "d", {"units": "imperial"})
@@ -121,11 +62,11 @@ def test_create_persists_and_registers(pg) -> None:
     asyncio.run(run())
 
 
-def test_create_runs_write_validator_like_http_door(pg) -> None:
+def test_create_runs_write_validator_like_http_door(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
-            async def validator(body):
+            async def validator(name, body):
                 return ["weather rejects this"]
 
             instance.app.presets.register_write_validator("weather", validator)
@@ -139,7 +80,7 @@ def test_create_runs_write_validator_like_http_door(pg) -> None:
     asyncio.run(run())
 
 
-def test_create_consults_input_schema_support(pg) -> None:
+def test_create_consults_input_schema_support(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # ``weather`` registers no input-schema support, so an input_schema is the
@@ -153,12 +94,12 @@ def test_create_consults_input_schema_support(pg) -> None:
     asyncio.run(run())
 
 
-def test_create_response_shape_equals_http_door(pg) -> None:
+def test_create_response_shape_equals_http_door(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            http_view = _data(
+            http_view = response_data(
                 await router.create_preset(
-                    _request(
+                    json_request(
                         "POST",
                         "/api/presets",
                         body={"name": "rp", "base_tool": "weather", "description": "d", "fixed_kwargs": {"units": "v"}},
@@ -178,7 +119,8 @@ def test_create_response_shape_equals_http_door(pg) -> None:
 # -- save_version ------------------------------------------------------------
 
 
-def test_save_version_creates_new_active_keeping_earlier(pg) -> None:
+@pytest.mark.usefixtures("as_the_platform")
+def test_save_version_creates_new_active_keeping_earlier(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await instance.app.presets.create("fp", "weather", "d", {"units": "v1"})
@@ -194,14 +136,14 @@ def test_save_version_creates_new_active_keeping_earlier(pg) -> None:
     asyncio.run(run())
 
 
-def test_save_version_response_shape_equals_http_door(pg) -> None:
+def test_save_version_response_shape_equals_http_door(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await instance.app.presets.create("fp", "weather", "d", {"units": "v1"})
             facet_row = await instance.app.presets.save_version("fp", fixed_kwargs={"units": "v2"})
-            http_row = _data(
+            http_row = response_data(
                 await router.save_version(
-                    _request(
+                    json_request(
                         "POST",
                         "/api/presets/fp/versions",
                         name="fp",
@@ -214,12 +156,12 @@ def test_save_version_response_shape_equals_http_door(pg) -> None:
     asyncio.run(run())
 
 
-def test_save_version_absent_name_raises(pg) -> None:
-    from tai42_skeleton.operations import NotFoundError
+def test_save_version_absent_name_raises(versioning_pg) -> None:
+    from tai42_contract.ownership import RecordOutOfReachError
 
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
-            with pytest.raises(NotFoundError):
+            with pytest.raises(RecordOutOfReachError, match=r"^preset nope is not yours or does not exist$"):
                 await instance.app.presets.save_version("nope", fixed_kwargs={"units": "v"})
 
     asyncio.run(run())

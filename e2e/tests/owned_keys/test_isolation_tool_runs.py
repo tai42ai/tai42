@@ -12,9 +12,9 @@ from typing import Any
 
 import pytest
 
+from tai42_e2e.keys import create_service_owner, mint_key_for, provision_operator, two_service_identities
 from tai42_e2e.stack import TaiStack
-
-from ._owned_support import create_service_owner, mint_key_for, provision_operator, two_service_identities
+from tai42_e2e.tool_runs import submit
 
 pytestmark = pytest.mark.needs("kind:identity", "kind:tool_runs", "probe-tools", "setting:seeded-access-control")
 
@@ -34,10 +34,7 @@ async def test_tool_run_isolation_and_completeness(owned_keys_stack: TaiStack, u
     owned_a = root.with_token(owned_a_raw)
     owned_b = root.with_token(owned_b_raw)
 
-    submitted = await owned_a.post(
-        "/api/tool-runs", json={"tool_name": "e2e_echo", "arguments": {"payload": "a"}}, expect=202
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(owned_a, "e2e_echo", {"payload": "a"})
 
     # A sees its own run — by id and in its list (the sentinel).
     got = await owned_a.get(f"/api/tool-runs/{run_id}")
@@ -58,9 +55,7 @@ async def test_tool_run_isolation_and_completeness(owned_keys_stack: TaiStack, u
     # other-identity runs. A's own list STILL carries its run (per-identity index),
     # while the shared window has evicted it (the sentinel the flood actually overflowed).
     for _ in range(5):
-        await operator.post(
-            "/api/tool-runs", json={"tool_name": "e2e_echo", "arguments": {"payload": "flood"}}, expect=202
-        )
+        await submit(operator, "e2e_echo", {"payload": "flood"})
     assert run_id in _ids(await owned_a.get("/api/tool-runs?tool_name=e2e_echo"))
     assert run_id not in _ids(await operator.get("/api/tool-runs?tool_name=e2e_echo"))
 
@@ -87,10 +82,7 @@ async def test_key_own_not_owner_tool_runs_two_siblings_under_one_owner(
     owned_2 = root.with_token(owned_2_raw)
 
     # Sibling-1 starts (and so owns) a background run.
-    submitted = await owned_1.post(
-        "/api/tool-runs", json={"tool_name": "e2e_echo", "arguments": {"payload": "s1"}}, expect=202
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(owned_1, "e2e_echo", {"payload": "s1"})
 
     # Sibling-1 sees its own run — by id and in its list (the sentinel).
     got = await owned_1.get(f"/api/tool-runs/{run_id}")

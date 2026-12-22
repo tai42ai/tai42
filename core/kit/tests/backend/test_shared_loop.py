@@ -11,20 +11,16 @@ import contextvars
 import inspect
 import logging
 import threading
-import time
 from collections.abc import Coroutine, Iterator
 from typing import Any
 
 import pytest
 
 from tai42_kit.backend import SharedLoop
+from tai42_kit.backend.testing import sleep_then
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 _MARK: contextvars.ContextVar[str | None] = contextvars.ContextVar("_MARK", default=None)
-
-
-async def _sleep_then(seconds: float, value: object = None) -> object:
-    await asyncio.sleep(seconds)
-    return value
 
 
 @pytest.fixture
@@ -37,13 +33,13 @@ def host_loop() -> Iterator[asyncio.AbstractEventLoop]:
         yield loop
     finally:
         loop.call_soon_threadsafe(loop.stop)
-        thread.join(5)
+        poll_until_blocking(lambda: not thread.is_alive())
         loop.close()
 
 
 def _on(loop: asyncio.AbstractEventLoop, coroutine: Coroutine[Any, Any, Any]) -> Any:
     """Run ``coroutine`` on the host's ``loop`` itself, not as a job; return its result."""
-    return asyncio.run_coroutine_threadsafe(coroutine, loop).result(5)
+    return asyncio.run_coroutine_threadsafe(coroutine, loop).result(WAIT_TIMEOUT_S)
 
 
 def test_the_shared_loop_runs_the_coroutine_on_the_host_s_loop_and_returns_its_result(
@@ -64,21 +60,28 @@ def test_the_shared_loop_raises_the_coroutine_s_exception(host_loop: asyncio.Abs
 
 
 def test_jobs_at_once_overlap_on_the_shared_loop(host_loop: asyncio.AbstractEventLoop) -> None:
+    """Each job passes its meeting point only while the other job is in flight on the loop."""
     loops = SharedLoop(host_loop)
     outcomes: dict[int, object] = {}
+    both_in_flight = asyncio.Barrier(2)
+
+    async def _meets_the_other(n: int) -> int:
+        await asyncio.wait_for(both_in_flight.wait(), WAIT_TIMEOUT_S)
+        return n
 
     def _job(n: int) -> None:
-        outcomes[n] = loops.run(_sleep_then(0.3, n))
+        try:
+            outcomes[n] = loops.run(_meets_the_other(n))
+        except TimeoutError as exc:
+            outcomes[n] = exc
 
-    started = time.monotonic()
     jobs = [threading.Thread(target=_job, args=(n,)) for n in range(2)]
     for job in jobs:
         job.start()
     for job in jobs:
-        job.join(5)
+        poll_until_blocking(lambda job=job: not job.is_alive())
 
-    assert outcomes == {0: 0, 1: 1}
-    assert time.monotonic() - started < 0.55, "the two jobs ran one after the other"
+    assert outcomes == {0: 0, 1: 1}, "the two jobs ran one after the other"
 
 
 def test_the_coroutine_runs_in_the_context_of_the_job_that_handed_it(host_loop: asyncio.AbstractEventLoop) -> None:
@@ -106,14 +109,14 @@ def test_a_job_whose_task_the_host_cancels_raises_the_cancel(host_loop: asyncio.
                 task.cancel()
 
     def _cancel_once_started() -> None:
-        assert started.wait(5)
+        assert started.wait(WAIT_TIMEOUT_S)
         _on(host_loop, _cancel_every_task_but_this_one())
 
     canceller = threading.Thread(target=_cancel_once_started)
     canceller.start()
     with pytest.raises(concurrent.futures.CancelledError):
         SharedLoop(host_loop).run(_held())
-    canceller.join(5)
+    poll_until_blocking(lambda: not canceller.is_alive())
 
 
 class _Kill(BaseException):
@@ -128,7 +131,7 @@ def _interrupt_the_wait(monkeypatch: pytest.MonkeyPatch, *interrupts: tuple[Base
     def _interrupted(futures: Any, *args: Any, **kwargs: Any) -> Any:
         if left:
             interrupt, when = left.pop(0)
-            assert when.wait(5)
+            assert when.wait(WAIT_TIMEOUT_S)
             raise interrupt
         return wait(futures, *args, **kwargs)
 
@@ -217,7 +220,7 @@ def test_a_job_whose_task_cannot_be_made_raises_the_error_and_closes_its_corouti
         raise RuntimeError("no task made")
 
     host_loop.call_soon_threadsafe(host_loop.set_task_factory, _refuses)
-    coroutine = _sleep_then(0, "ran")
+    coroutine = sleep_then(0, "ran")
     with pytest.raises(RuntimeError, match="no task made"):
         SharedLoop(host_loop).run(coroutine)
 
@@ -229,20 +232,20 @@ def test_close_refuses_every_later_job_closes_its_coroutine_and_leaves_the_host_
 ) -> None:
     loops = SharedLoop(host_loop)
     loops.close()
-    coroutine = _sleep_then(0, "ran")
+    coroutine = sleep_then(0, "ran")
 
     with pytest.raises(RuntimeError, match=r"^the jobs' shared event loop was let go; it runs no further job$"):
         loops.run(coroutine)
 
     assert inspect.getcoroutinestate(coroutine) == inspect.CORO_CLOSED
-    assert _on(host_loop, _sleep_then(0, "the host's loop runs on")) == "the host's loop runs on"
+    assert _on(host_loop, sleep_then(0, "the host's loop runs on")) == "the host's loop runs on"
     assert not host_loop.is_closed()
 
 
 def test_a_job_handed_once_the_host_s_loop_has_closed_raises_and_closes_its_coroutine() -> None:
     loop = asyncio.new_event_loop()
     loop.close()
-    coroutine = _sleep_then(0, "ran")
+    coroutine = sleep_then(0, "ran")
 
     with pytest.raises(RuntimeError, match="Event loop is closed"):
         SharedLoop(loop).run(coroutine)

@@ -30,7 +30,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import json
 import sys
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -44,15 +43,16 @@ from tai42_e2e import Infra, StackConfig, StackResources, wait_for_async
 from tai42_e2e.booting import boot_stack
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import MANAGED_SERVER_RELOAD_PROBE_ENV, build_core_stack
+from tai42_e2e.probe_records import first_record
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.variants import BusWorker
+from tai42_e2e.worker_lives import worker_generations
 
 from ._fleet import (
     assert_applied_by,
     assert_applied_by_exactly,
     assert_no_op_delivered,
     call_start,
-    serve_generations,
     serve_members,
 )
 
@@ -212,11 +212,10 @@ async def test_fleet_op_reaches_backend_worker_under_load(
     try:
         # The task is genuinely in-flight in the backend fleet: its started marker
         # exists and was written by a NON-serve process.
-        async def started() -> bool:
-            return bool(stack.records(key))
-
-        await wait_for_async(started, deadline=15.0, message="the backend task never reported it was in-flight")
-        started_pid = json.loads(stack.records(key)[0])["pid"]
+        started = await first_record(
+            stack, key, deadline=15.0, message="the backend task never reported it was in-flight"
+        )
+        started_pid = started["pid"]
         assert started_pid not in serve_pids, f"the in-flight task ran on a serve worker ({started_pid}), not a backend"
         assert not task.done(), "the fixture task completed before the fleet op could be fired mid-flight"
 
@@ -255,7 +254,7 @@ async def test_targeted_deregister_narrows_to_one_serve_worker(fleet_mcp_stack: 
     target, other = serve[0], serve[1]
 
     # Detach fleetmcp on the target serve worker only.
-    generations = serve_generations(stack)
+    generations = worker_generations(stack, "serve")
     started_at = call_start()
     resp = await _deregister_mcp(stack.api(), _MCP_TITLE, [target.name])
     assert resp.status_code == 200, resp.text
@@ -274,7 +273,10 @@ async def test_targeted_deregister_narrows_to_one_serve_worker(fleet_mcp_stack: 
 @pytest.mark.needs(
     "probe-tools", "setting:extension:sync_task", "setting:managed-mcp-server", "setting:manifest:mcp-fleetmcp"
 )
-async def test_targeted_deregister_reaches_the_backend_worker(fleet_mcp_stack: TaiStack, infra: Infra) -> None:
+@pytest.mark.variants(
+    backend=("arq", "rq"), reason="a celery prefork child never binds the managed stdio MCP tool to deregister"
+)
+async def test_targeted_deregister_reaches_the_backend_worker(fleet_mcp_stack: TaiStack) -> None:
     """A TARGETED ``deregister_mcp`` of the BACKEND worker removes the detached tool
     from the backend worker's live registry, read back through a REAL task the backend
     runs. The serve workers, not targeted, keep serving the tool.
@@ -286,15 +288,8 @@ async def test_targeted_deregister_reaches_the_backend_worker(fleet_mcp_stack: T
     answers ``No such tool: fleetmcp_ping`` (whereas every serve worker still binds
     and serves it). The observable here is a detach moving the tool ``present -> absent``
     in the backend's OWN registry; with the tool never present in the prefork child,
-    that observable does not exist on celery, so the celery leg is skipped. The arq/rq
-    fork models keep the tool bound and dispatchable in the runtime, so it runs there."""
-    if infra.variants.backend.name == "celery":
-        pytest.skip(
-            "managed stdio MCP in a celery prefork child: fleetmcp_ping is entirely absent from the backend "
-            "prefork child's live registry (not listed by a backend-run list_tools, dispatch answers 'No such "
-            "tool') because the stdio subprocess connection does not survive the fork, so this present->absent "
-            "deregister observable cannot be read back on celery. arq/rq keep the tool bound and stay covered."
-        )
+    that observable does not exist on celery, so the celery backend leaves it out of the run.
+    The arq/rq fork models keep the tool bound and dispatchable in the runtime, so it runs there."""
     stack = fleet_mcp_stack
     await _normalize(stack)
 

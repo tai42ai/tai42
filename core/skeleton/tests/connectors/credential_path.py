@@ -1,8 +1,10 @@
 """A managed OAuth connection end to end, for the listing and reload tests of the credential path.
 
-One declared provider ``acme`` whose ``mail`` server is a real loopback MCP server
-(:mod:`mcp_fakes`) and whose token endpoint is a loopback protocol fixture (:mod:`oauth_fakes`); the
-connection's record lives sealed in an in-memory compare-and-set store wired under the real resolver.
+One installed connector ``acme`` with a declared sign-in, whose ``mail`` server is a real loopback MCP
+server (:mod:`mcp_fakes`) and whose token endpoint is a loopback protocol fixture (:mod:`oauth_fakes`);
+the connection's record — the deployment's own, resolved only where its owner is bound as the acting
+principal (:func:`as_the_owner`) — lives sealed in an in-memory compare-and-set store wired under the
+real resolver, its vendor app in the client store fake.
 Every store read, lock take, store write and token request is counted, so a test asserts what a
 listing touched. A real second event loop in its own thread stands for the serving loop when a test
 binds it as the refresh owner.
@@ -14,35 +16,45 @@ import asyncio
 import base64
 import contextvars
 import threading
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Coroutine, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.connectors.models import AuthHealthState, ConnectionRecord
+from tai42_contract.connectors.installed import InstalledConnector
+from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord, ConnectionState
 from tai42_contract.connectors.providers import (
+    ConnectorDescriptor,
+    ConnectorWay,
     McpServerDescriptor,
     OAuthEndpoints,
-    ProviderDescriptor,
+    OAuthSignIn,
     SubServiceDescriptor,
+    WayCredential,
 )
-from tai42_contract.manifest import TaiMCPConfig
+from tai42_contract.connectors.store import LiveConnection
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
+import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 import tai42_skeleton.connectors.runtime.resolver as resolver_mod
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app.lifecycle.state import LifecycleState
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.runtime import refresh_owner
-from tai42_skeleton.connectors.service.manifest_writer import _build_entry
+from tai42_skeleton.connectors.service.managed_entries import managed_entries
 
+from .client_store_fake import FakeClientStore
 from .mcp_fakes import FakeMcpServer
 from .oauth_fakes import FakeOAuthServer, Reply
 
 CONNECTION_ID = "33333333-3333-4333-8333-333333333333"
+VENDOR_APP_CLIENT_ID = "client-123"
 
 
 class SealedStore:
@@ -51,6 +63,7 @@ class SealedStore:
     def __init__(self) -> None:
         self.blob: bytes | None = None
         self.writes = 0
+        self.usable_reads = 0
         self.unreachable = False
 
     def seal(self, record: ConnectionRecord) -> None:
@@ -69,8 +82,7 @@ class SealedStore:
         create_only=False,
         expected_blob=None,
         session_expires_at=None,
-        provider_id=None,
-        alias=None,
+        slot=None,
     ):
         if self.unreachable:
             raise ConnectionError("store unreachable")
@@ -80,11 +92,39 @@ class SealedStore:
         self.writes += 1
         return True
 
+    async def usable_connections(self, connector_id: str, principal: str) -> list[LiveConnection]:
+        self.usable_reads += 1
+        if self.unreachable:
+            raise ConnectionError("store unreachable")
+        if self.blob is None or connector_id != "acme":
+            return []
+        record = self.record()
+        if not (record.shared or record.owner == principal):
+            return []
+        return [
+            LiveConnection(
+                connection_id=CONNECTION_ID,
+                owner=record.owner,
+                visibility=record.visibility,
+                single=True,
+                blob=self.blob,
+            )
+        ]
+
 
 class CredentialPath:
     """The wiring and its counters; see the module docstring."""
 
-    def __init__(self, monkeypatch: pytest.MonkeyPatch, mcp_server: FakeMcpServer, oauth: FakeOAuthServer) -> None:
+    def __init__(
+        self,
+        monkeypatch: pytest.MonkeyPatch,
+        mcp_server: FakeMcpServer,
+        oauth: FakeOAuthServer,
+        client_store: FakeClientStore,
+    ) -> None:
+        monkeypatch.setenv("CONNECTORS_KEK", base64.b64encode(bytes(range(32))).decode())
+        monkeypatch.setenv("CONNECTORS_STATE_HMAC_KEY", base64.b64encode(bytes(range(32, 64))).decode())
+        reset_all_settings()
         self.mcp = mcp_server
         self.oauth = oauth
         self.store = SealedStore()
@@ -94,15 +134,22 @@ class CredentialPath:
         self.cooldown = False
         # Other connections, read-only: a sealed record to serve, or an exception its load raises.
         self.others: dict[str, ConnectionRecord | BaseException] = {}
-        self.descriptor = ProviderDescriptor(
+        self.descriptor = ConnectorDescriptor(
             id="acme",
-            display_name="Acme",
-            kind="oauth",
-            origin="system",
             category="productivity",
-            oauth=OAuthEndpoints(authorize=f"{oauth.base}/authorize", token=f"{oauth.base}/token"),
-            client_id_env="ACME_CLIENT_ID",
-            client_secret_env="ACME_CLIENT_SECRET",
+            ways=[
+                ConnectorWay(
+                    id="signin",
+                    label="Sign in",
+                    credential=WayCredential(
+                        kind="oauth",
+                        oauth=OAuthSignIn(
+                            endpoints=OAuthEndpoints(authorize=f"{oauth.base}/authorize", token=f"{oauth.base}/token"),
+                            issuer=oauth.base,
+                        ),
+                    ),
+                )
+            ],
             sub_services={
                 "mail": SubServiceDescriptor(
                     id="mail",
@@ -112,17 +159,18 @@ class CredentialPath:
                 ),
             },
         )
-        self.entry: TaiMCPConfig = _build_entry(
-            descriptor=self.descriptor, sub_service_id="mail", alias="work", connection_id=CONNECTION_ID
-        )
+        (self.entry,) = managed_entries("acme", self.descriptor)
         registry.reset_registry()
-        registry.register_connector(self.descriptor)
-
-        monkeypatch.setenv("CONNECTORS_KEK", base64.b64encode(bytes(range(32))).decode())
-        monkeypatch.setenv("CONNECTORS_STATE_HMAC_KEY", base64.b64encode(bytes(range(32, 64))).decode())
-        monkeypatch.setenv("ACME_CLIENT_ID", "client-123")
-        monkeypatch.setenv("ACME_CLIENT_SECRET", "secret-xyz")
-        reset_all_settings()
+        registry.register_connector(
+            InstalledConnector(item="acme", cardinality="one", display_name="Acme", connector=self.descriptor)
+        )
+        client_store.add_row(
+            connector_id="acme",
+            issuer=oauth.base,
+            client_id=VENDOR_APP_CLIENT_ID,
+            source="manual",
+            client_secret="secret-xyz",
+        )
 
         async def _load(connection_id: str) -> tuple[ConnectionRecord, bytes]:
             self.loads += 1
@@ -142,8 +190,7 @@ class CredentialPath:
         @asynccontextmanager
         async def _lock(connection_id: str):
             self.locks += 1
-            while self.lock_held:
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: not self.lock_held)
             yield
 
         async def _cooldown_active(connection_id: str) -> bool:
@@ -155,14 +202,16 @@ class CredentialPath:
         async def _claim(connection_id: str, seconds: int) -> bool:
             return False
 
-        monkeypatch.setattr(resolver_mod, "load_record_with_blob", _load)
-        monkeypatch.setattr(resolver_mod, "connection_lock", _lock)
+        monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+        monkeypatch.setattr(refresh_mod, "connection_lock", _lock)
+        monkeypatch.setattr(refresh_mod, "token_store", lambda: self.store)
+        monkeypatch.setattr(refresh_mod, "refresh_cooldown_active", _cooldown_active)
+        monkeypatch.setattr(refresh_mod, "open_refresh_cooldown", _none)
+        monkeypatch.setattr(refresh_mod, "clear_refresh_cooldown", _none)
+        monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim)
         monkeypatch.setattr(resolver_mod, "token_store", lambda: self.store)
-        monkeypatch.setattr(resolver_mod, "refresh_cooldown_active", _cooldown_active)
-        monkeypatch.setattr(resolver_mod, "open_refresh_cooldown", _none)
-        monkeypatch.setattr(resolver_mod, "clear_refresh_cooldown", _none)
-        monkeypatch.setattr(resolver_mod, "claim_keep_alive", _claim)
-        resolver_mod.reset_keep_alive_stamps()
+        monkeypatch.setattr(resolver_mod, "load_record_with_blob", _load)
+        refresh_mod.reset_keep_alive_stamps()
         refresh_owner.reset()
         mcp_server.reset()
         oauth.clear()
@@ -175,22 +224,24 @@ class CredentialPath:
         expires_in: float = 3600,
         access_token: str = "at-old",
         refresh_token: str | None = "rt-old",
-        health: AuthHealthState = AuthHealthState.HEALTHY,
+        state: ConnectionState = "connected",
     ) -> None:
         now = datetime.now(UTC)
         self.store.seal(
             ConnectionRecord(
+                owner=DEPLOYMENT_PRINCIPAL,
                 connection_id=CONNECTION_ID,
-                provider_id="acme",
+                connector_id="acme",
+                way="signin",
                 kind="oauth",
-                alias="work",
-                account_identity="alice@example.com",
+                account_identity="alice@example.invalid",
                 enabled_sub_services=["mail"],
                 granted_scopes=["mail.read"],
                 access_token=SecretStr(access_token),
                 refresh_token=SecretStr(refresh_token) if refresh_token is not None else None,
                 access_token_expires_at=now + timedelta(seconds=expires_in),
-                auth_health_state=health,
+                state=state,
+                grant=ConnectionGrant(issuer=self.oauth.base, client_id=VENDOR_APP_CLIENT_ID),
                 created_at=now,
             )
         )
@@ -233,15 +284,6 @@ class CredentialPath:
         """The ``Authorization`` of every connection attempt (``initialize``) the server received."""
         return [seen.authorization for seen in self.mcp.initializes]
 
-    def eventually_rotated(self, timeout: float = 10.0) -> None:
-        deadline = time.monotonic() + timeout
-        while time.monotonic() < deadline:
-            stored = self.stored()
-            if stored.refresh_token is not None and stored.refresh_token.get_secret_value() == "rt-rotated":
-                return
-            time.sleep(0.02)
-        raise AssertionError("the refresh did not complete and store the rotated token")
-
 
 @contextmanager
 def owner_loop() -> Iterator[asyncio.AbstractEventLoop]:
@@ -265,14 +307,14 @@ def owner_loop() -> Iterator[asyncio.AbstractEventLoop]:
     thread = threading.Thread(target=loop.run_forever, daemon=True)
     thread.start()
     try:
-        asyncio.run_coroutine_threadsafe(_bind(), loop).result(5)
+        asyncio.run_coroutine_threadsafe(_bind(), loop).result(WAIT_TIMEOUT_S)
         yield loop
     finally:
         try:
-            asyncio.run_coroutine_threadsafe(_close(), loop).result(30)
+            asyncio.run_coroutine_threadsafe(_close(), loop).result(WAIT_TIMEOUT_S)
         finally:
             loop.call_soon_threadsafe(loop.stop)
-            thread.join(5)
+            poll_until_blocking(lambda: not thread.is_alive())
             loop.close()
 
 
@@ -289,7 +331,7 @@ class JobLoop:
     def __init__(self, loop: asyncio.AbstractEventLoop) -> None:
         self.loop = loop
 
-    def run(self, coro: Any, timeout: float = 30.0) -> Any:
+    def run(self, coro: Any, timeout: float = WAIT_TIMEOUT_S) -> Any:
         """Run ``coro`` as one job on this loop from this (non-loop) thread, and return its result."""
         outcome: list[Any] = []
         failure: list[BaseException] = []
@@ -309,7 +351,7 @@ class JobLoop:
             raise failure[0]
         return outcome[0]
 
-    async def run_awaited(self, coro: Any, timeout: float = 30.0) -> Any:
+    async def run_awaited(self, coro: Any, timeout: float = WAIT_TIMEOUT_S) -> Any:
         """Run ``coro`` as one job on this loop from a running loop, which it does not block."""
         return await asyncio.to_thread(self.run, coro, timeout)
 
@@ -355,9 +397,16 @@ async def _end_left_tasks() -> None:
         raise BaseExceptionGroup("tasks left on the loop failed when cancelled", failures)
 
 
-def on_loop(loop: asyncio.AbstractEventLoop, coro: Any, timeout: float = 30.0) -> Any:
+async def as_the_owner[T](coro: Coroutine[Any, Any, T]) -> T:
+    """Await ``coro`` with the connection's owner bound as the acting principal, as a request of theirs binds it."""
+    owner = CallerIdentity(user_id=DEPLOYMENT_PRINCIPAL, principal=DEPLOYMENT_PRINCIPAL, key_fingerprint="")
+    with execution_identity_scope(owner):
+        return await coro
+
+
+def on_loop(loop: asyncio.AbstractEventLoop, coro: Any) -> Any:
     """Run ``coro`` on ``loop`` from this (non-loop) thread and return its result."""
-    return asyncio.run_coroutine_threadsafe(coro, loop).result(timeout)
+    return asyncio.run_coroutine_threadsafe(coro, loop).result(WAIT_TIMEOUT_S)
 
 
 def bind_as_serving(state: LifecycleState, loop: asyncio.AbstractEventLoop) -> None:
@@ -366,4 +415,4 @@ def bind_as_serving(state: LifecycleState, loop: asyncio.AbstractEventLoop) -> N
     async def _bind() -> None:
         state.bind_serving_loop()
 
-    on_loop(loop, _bind(), timeout=5)
+    on_loop(loop, _bind())

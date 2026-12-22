@@ -11,24 +11,13 @@ nothing is recorded.
 
 from __future__ import annotations
 
-import json
-
-from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDelivery, ChannelNotification, SendOutcome
-from tai42_kit.clients import RedisConnectionSettings
 
+from tai42_e2e_fixtures.probe_record import push_probe_record
 from tai42_e2e_fixtures.stub_addressing import StubAddressing
 
 STUB_FORM_CHANNEL_NAME = "stub_form"
-
-
-class _ProbeRedisSettings(RedisConnectionSettings):
-    """Points the capture client at the harness probe channel via ``E2E_PROBE_REDIS_URL`` — inlined
-    so importing this channel module never pulls in the probe TOOLS package (whose tool
-    registrations are not in this stack's manifest)."""
-
-    model_config = SettingsConfigDict(env_prefix="E2E_PROBE_")
 
 
 class _StubFormChannel(StubAddressing):
@@ -40,13 +29,8 @@ class _StubFormChannel(StubAddressing):
         return self._outcome(delivery, [])
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        from collections.abc import Awaitable
-        from typing import cast
-
-        from tai42_kit.clients import client_ctx
-        from tai42_kit.clients.impl.redis import RedisClient
-
-        record = json.dumps(
+        await push_probe_record(
+            f"notify_form:{notification.recipient}",
             {
                 "message": notification.message,
                 "schema": notification.schema,
@@ -61,11 +45,8 @@ class _StubFormChannel(StubAddressing):
                     if notification.wording is not None
                     else None
                 ),
-            }
+            },
         )
-        key = f"e2e:rec:notify_form:{notification.recipient}"
-        async with client_ctx(RedisClient, _ProbeRedisSettings()) as client:
-            await cast(Awaitable[int], client.rpush(key, record))
         return self._outcome(notification, ["stub-form-msg-1"])
 
 

@@ -1,0 +1,22 @@
+"""A test's session home: this process's home, Claude Code's store on it, and the engine's home in it."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+
+from tai42_agents.claude_code.declaration import engine_home
+
+
+def enter_session_home(home: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """Make ``home`` this process's home as a session's is, and return the engine's home made in it.
+
+    Claude Code's store is the one under ``home``, and the working directory is the engine's home, as the
+    engine's own is.
+    """
+    engine = Path(engine_home(str(home)))
+    engine.mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.chdir(engine)
+    return engine

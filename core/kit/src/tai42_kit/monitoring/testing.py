@@ -13,12 +13,10 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
-import orjson
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from opentelemetry.trace import StatusCode
 from tai42_contract.monitoring import (
-    ListCapability,
     MetricsCapability,
     MetricsQuery,
     MetricsResult,
@@ -26,7 +24,6 @@ from tai42_contract.monitoring import (
     MonitoringObservation,
     MonitoringReadNotSupportedError,
     MonitoringTrace,
-    MonitoringTraceSummary,
     ObservationNotFoundError,
     OrderBy,
     SpanKind,
@@ -34,16 +31,18 @@ from tai42_contract.monitoring import (
     TraceNotFoundError,
 )
 
+from tai42_kit.monitoring.decode import (
+    decode_payload,
+    decode_producer_metadata,
+    decode_trace_metadata,
+    decode_trace_tags,
+)
 from tai42_kit.monitoring.otel import attributes as attr
+from tai42_kit.monitoring.trace_assembly import assemble_trace
 
 __all__ = ["InMemoryOtelReader", "span_to_observation"]
 
 _NOT_SUPPORTED = "in-memory test reader"
-_MAX_PAGE_SIZE = 100
-
-
-def _decode(value: Any) -> Any:
-    return orjson.loads(value) if isinstance(value, str) else value
 
 
 def _ts(ns: int | None) -> datetime | None:
@@ -64,17 +63,18 @@ def span_to_observation(span: ReadableSpan) -> MonitoringObservation:
     if status_message is None and span.status.status_code is StatusCode.ERROR:
         status_message = span.status.description
     input_key, output_key = attr.input_attribute(kind), attr.output_attribute(kind)
+    span_id = format(context.span_id, "016x") if context else ""
     return MonitoringObservation(
-        id=format(context.span_id, "016x") if context else "",
+        id=span_id,
         trace_id=format(context.trace_id, "032x") if context else None,
         parent_id=format(span.parent.span_id, "016x") if span.parent is not None else None,
         kind=kind,
         name=span.name,
         level=attributes.get(attr.LEVEL),
         status_message=status_message,
-        input=_decode(attributes[input_key]) if input_key in attributes else None,
-        output=_decode(attributes[output_key]) if output_key in attributes else None,
-        metadata=attr.decode_producer_metadata(attributes),
+        input=decode_payload(attributes[input_key]) if input_key in attributes else None,
+        output=decode_payload(attributes[output_key]) if output_key in attributes else None,
+        metadata=decode_producer_metadata(attributes, span_id),
         input_tokens=_int_attribute(attributes, attr.GEN_AI_USAGE_INPUT_TOKENS),
         output_tokens=_int_attribute(attributes, attr.GEN_AI_USAGE_OUTPUT_TOKENS),
         total_tokens=_int_attribute(attributes, attr.USAGE_TOTAL_TOKENS),
@@ -102,22 +102,23 @@ class InMemoryOtelReader:
         return sorted(spans, key=lambda s: s.start_time or 0)
 
     async def get_trace(self, trace_id: str) -> MonitoringTrace:
-        """Every observation of ``trace_id`` in start order, with its root's attribution tags and metadata.
+        """Every observation of ``trace_id``, with its root's attribution tags and metadata.
 
-        ``TraceNotFoundError`` when absent.
+        Its root is the earliest observation whose parent is not in the trace; ``TraceNotFoundError`` when absent.
         """
         spans = self._trace_spans(trace_id)
         observations = [span_to_observation(s) for s in spans]
-        root_index = next((i for i, o in enumerate(observations) if o.parent_id is None), 0)
-        root, root_attributes = observations[root_index], spans[root_index].attributes or {}
-        return MonitoringTrace(
-            id=trace_id,
-            timestamp=root.start,
-            input=root.input,
-            output=root.output,
-            tags=attr.decode_trace_tags(root_attributes),
-            metadata=attr.decode_trace_metadata(root_attributes),
-            observations=observations,
+        ids = {o.id for o in observations}
+        root_index = next((i for i, o in enumerate(observations) if o.parent_id not in ids), None)
+        if root_index is None:
+            return assemble_trace(trace_id, observations, None)
+        root_attributes = spans[root_index].attributes or {}
+        return assemble_trace(
+            trace_id,
+            observations,
+            observations[root_index].id,
+            tags=decode_trace_tags(root_attributes),
+            metadata=decode_trace_metadata(root_attributes),
         )
 
     async def get_observation(self, trace_id: str, observation_id: str) -> MonitoringObservation:
@@ -130,14 +131,6 @@ class InMemoryOtelReader:
     def metrics_capability(self) -> MetricsCapability:
         """No measure and no dimension is served."""
         return MetricsCapability(measures=frozenset(), dimensions=frozenset())
-
-    def list_capability(self) -> ListCapability:
-        """No sort is served: ``list_traces`` is not supported."""
-        return ListCapability(sort_fields=frozenset())
-
-    def max_page_size(self) -> int:
-        """The declared page ceiling; ``list_traces`` is not supported at any size."""
-        return _MAX_PAGE_SIZE
 
     async def query_metrics(self, query: MetricsQuery) -> MetricsResult:
         """Not supported."""
@@ -153,30 +146,5 @@ class InMemoryOtelReader:
         filter_: MonitoringFilter | None = None,
         order_by: OrderBy | None = None,
     ) -> list[SpanWindowItem]:
-        """Not supported."""
-        raise MonitoringReadNotSupportedError(_NOT_SUPPORTED)
-
-    async def list_traces(
-        self,
-        *,
-        from_timestamp: datetime | None = None,
-        to_timestamp: datetime | None = None,
-        limit: int | None = None,
-        page: int | None = None,
-        filter_: MonitoringFilter | None = None,
-        order_by: OrderBy | None = None,
-    ) -> list[MonitoringTraceSummary]:
-        """Not supported."""
-        raise MonitoringReadNotSupportedError(_NOT_SUPPORTED)
-
-    async def export_traces(
-        self,
-        *,
-        from_timestamp: datetime | None = None,
-        to_timestamp: datetime | None = None,
-        max_rows: int,
-        filter_: MonitoringFilter | None = None,
-        order_by: OrderBy | None = None,
-    ) -> list[MonitoringTraceSummary]:
         """Not supported."""
         raise MonitoringReadNotSupportedError(_NOT_SUPPORTED)

@@ -1,4 +1,4 @@
-"""The flood-control families and budgets the web channel's public doors declare.
+"""The flood-control families and budgets the web channel's public routes declare.
 
 Declared on the routes, so the budgets hold whatever mount base the plugin is installed under; an
 operator's ``TAI_RATE_LIMIT_FAMILIES__<FAMILY>__*`` setting still overrides either field.

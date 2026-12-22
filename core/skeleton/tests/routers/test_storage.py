@@ -12,19 +12,21 @@ from __future__ import annotations
 
 import base64
 import json
-import mimetypes
-from types import SimpleNamespace
 from typing import cast
 
 import pytest
 from starlette.requests import Request
-from tai42_contract.storage import ObjectStat, Storage, assert_not_root
+from tai42_contract.app import tai42_app
+from tai42_contract.storage import Storage
 from tai42_contract.tools import ReferenceHolder
 from tai42_kit.settings import NotConfiguredError
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.storage import _content_disposition
 from tai42_skeleton.routers import storage as router
+from tai42_skeleton.states import db as states_db
+from tai42_skeleton.states import service as states_service
+from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.template import ResourceManager
 
 from .._fakes.bus import FakeBus
@@ -40,8 +42,10 @@ from .._fakes.content_fixtures import (
     locked_pdf,
     png,
 )
-from .._fakes.listing import keys_under
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
+from .._fakes.stored_use import EveryStoredIdUsable
 from .._fakes.template_holders import (
     HELD_DIRECTORY_REFUSAL,
     HELD_HOLDERS,
@@ -49,65 +53,23 @@ from .._fakes.template_holders import (
     HOOK_HOLDER,
     PRESET_HOLDER,
     app_held_templates,
-    app_write_refused_by,
+    app_held_through_store,
+    app_write_referee,
     fresh_referees,
     hold_jq_gate,
 )
-
-
-class _FakeStorage(Storage):
-    """An in-memory content store: ``id -> (bytes, content_type)``. Binary-native
-    (overrides the byte/stat surface) so content type and downloads are exercised
-    faithfully. ``delete``/``delete_dir`` raise ``FileNotFoundError`` for a missing
-    target, pinning the router's 404 mapping."""
-
-    def __init__(self) -> None:
-        self.objects: dict[str, tuple[bytes, str | None]] = {}
-
-    async def load(self, path: str) -> str:
-        return self._get(path)[0].decode("utf-8")
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(list(self.objects), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        content_type, _ = mimetypes.guess_type(path)
-        self.objects[path] = (content.encode("utf-8"), content_type)
-
-    async def delete(self, path: str) -> None:
-        self._get(path)
-        del self.objects[path]
-
-    async def delete_dir(self, path: str) -> None:
-        assert_not_root(path)
-        prefix = path.rstrip("/") + "/"
-        matched = [key for key in self.objects if key == path or key.startswith(prefix)]
-        if not matched:
-            raise FileNotFoundError(path)
-        for key in matched:
-            del self.objects[key]
-
-    async def load_bytes(self, path: str) -> bytes:
-        return self._get(path)[0]
-
-    async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
-        self.objects[path] = (data, content_type)
-
-    async def stat(self, path: str) -> ObjectStat:
-        data, content_type = self._get(path)
-        return ObjectStat(content_type=content_type, size=len(data))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return self._get(path)[0][start : start + length]
-
-    def _get(self, path: str) -> tuple[bytes, str | None]:
-        if path not in self.objects:
-            raise FileNotFoundError(path)
-        return self.objects[path]
+from .._http_requests import http_request, path_params_request
+from .._http_responses import response_data, response_error, response_json
+from ..states.fake_service_store import FakeStatesStore
 
 
 @pytest.fixture
-def install(monkeypatch):
+def files(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
+    return install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
+
+
+@pytest.fixture
+def install(monkeypatch, files: MemoryStoredFileOwnership):
     def _install(provider: Storage | None) -> Storage | None:
         monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
         # A write evicts the template render state of what it wrote, here and fleet-wide.
@@ -118,34 +80,29 @@ def install(monkeypatch):
                 provider,
                 on_evicted=instance.app._fire_template_evicted,
                 held_templates=app_held_templates,
-                write_refused_by=app_write_refused_by,
+                held_through_store=app_held_through_store,
+                write_referee=app_write_referee,
+                stored_uses=EveryStoredIdUsable,
             ),
         )
         monkeypatch.setattr(instance.app, "_bus", FakeBus())
+        set_ownership_gate(monkeypatch, enable=False)
         return provider
 
     return _install
 
 
-def _req(**path_params) -> Request:
-    return cast(Request, SimpleNamespace(path_params=path_params))
-
-
 def _body_req(body: bytes) -> Request:
-    scope = {"type": "http", "method": "POST", "path": "/api/storage/resources", "headers": [], "query_string": b""}
-    delivered = {"done": False}
-
-    async def receive():
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
+    return http_request("POST", "/api/storage/resources", body=body, after_body="disconnect")
 
 
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
+async def _with(install, files, objects: dict[str, tuple[bytes, str | None]]) -> InMemoryBytesStorage:
+    """Install a store holding each of ``objects`` with its stored type, each a stored file of the deployment."""
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
+    for staged, (data, content_type) in objects.items():
+        fake.put(staged, data, content_type)
+        files.own(staged)
+    return fake
 
 
 # -- 501 when no provider ----------------------------------------------------
@@ -153,27 +110,27 @@ def _json(resp) -> dict:
 
 async def test_list_501_when_absent(install):
     install(None)
-    resp = await router.list_resources(_req())
+    resp = await router.list_resources(path_params_request())
     assert resp.status_code == 501
-    assert _json(resp) == {"error": "storage needs a storage-provider plugin"}
+    assert response_json(resp) == {"error": "storage needs a storage-provider plugin"}
 
 
 async def test_stat_501_when_absent(install):
     install(None)
-    resp = await router.stat_resource(_req(resource_id="x"))
+    resp = await router.stat_resource(path_params_request(resource_id="x"))
     assert resp.status_code == 501
 
 
 async def test_entry_501_when_absent(install):
     install(None)
-    resp = await router.read_resource(_req(resource_id="x"))
+    resp = await router.read_resource(path_params_request(resource_id="x"))
     assert resp.status_code == 501
-    assert _json(resp) == {"error": "storage needs a storage-provider plugin"}
+    assert response_json(resp) == {"error": "storage needs a storage-provider plugin"}
 
 
 async def test_download_501_when_absent(install):
     install(None)
-    resp = await router.download_resource(_req(resource_id="x"))
+    resp = await router.download_resource(path_params_request(resource_id="x"))
     assert resp.status_code == 501
 
 
@@ -185,47 +142,60 @@ async def test_upload_501_when_absent(install):
 
 async def test_delete_501_when_absent(install):
     install(None)
-    resp = await router.delete_resource(_req(resource_id="x"))
+    resp = await router.delete_resource(path_params_request(resource_id="x"))
     assert resp.status_code == 501
 
 
 async def test_delete_dir_501_when_absent(install):
     install(None)
-    resp = await router.delete_dir(_req(dir_path="d"))
+    resp = await router.delete_dir(path_params_request(dir_path="d"))
     assert resp.status_code == 501
+
+
+@pytest.mark.parametrize("recorded", [True, False], ids=["record-left", "no-record"])
+@pytest.mark.parametrize("door", ["share", "unshare"])
+async def test_share_and_unshare_501_when_absent_whatever_the_records_hold(
+    files: MemoryStoredFileOwnership, install, door: str, recorded: bool
+) -> None:
+    if recorded:
+        files.own("x")
+    before = dict(files.records)
+    install(None)
+    request = http_request(
+        "POST", f"/api/storage/resources/x/{door}", body=b'{"share_with": "*"}', path_params={"resource_id": "x"}
+    )
+    resp = await (router.share_resource if door == "share" else router.unshare_resource)(request)
+    assert (resp.status_code, response_json(resp)) == (501, {"error": "storage needs a storage-provider plugin"})
+    assert files.records == before
 
 
 # -- list / stat -------------------------------------------------------------
 
 
-async def test_list_sorted(install):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {"z.txt": (b"", "text/plain"), "a/b.txt": (b"", "text/plain")}
-    resp = await router.list_resources(_req())
-    assert _json(resp) == {"data": {"resources": ["a/b.txt", "z.txt"]}}
+async def test_list_sorted(files, install):
+    await _with(install, files, {"z.txt": (b"", "text/plain"), "a/b.txt": (b"", "text/plain")})
+    resp = await router.list_resources(path_params_request())
+    assert [row["id"] for row in response_data(resp)["resources"]] == ["a/b.txt", "z.txt"]
 
 
-async def test_stat_returns_content_type(install):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {"logo.png": (b"x", "image/png")}
-    resp = await router.stat_resource(_req(resource_id="logo.png"))
-    assert _json(resp) == {"data": {"id": "logo.png", "content_type": "image/png"}}
+async def test_stat_returns_content_type(files, install):
+    await _with(install, files, {"logo.png": (b"x", "image/png")})
+    resp = await router.stat_resource(path_params_request(resource_id="logo.png"))
+    assert response_json(resp) == {"data": {"id": "logo.png", "content_type": "image/png"}}
 
 
-async def test_stat_content_type_null(install):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {"data.unknownext": (b"x", None)}
-    resp = await router.stat_resource(_req(resource_id="data.unknownext"))
-    assert _json(resp) == {"data": {"id": "data.unknownext", "content_type": None}}
+async def test_stat_content_type_null(files, install):
+    await _with(install, files, {"data.unknownext": (b"x", None)})
+    resp = await router.stat_resource(path_params_request(resource_id="data.unknownext"))
+    assert response_json(resp) == {"data": {"id": "data.unknownext", "content_type": None}}
 
 
 # -- download ----------------------------------------------------------------
 
 
-async def test_download_content_type_and_disposition(install):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {"docs/report.pdf": (b"%PDF-bytes", "application/pdf")}
-    resp = await router.download_resource(_req(resource_id="docs/report.pdf"))
+async def test_download_content_type_and_disposition(files, install):
+    await _with(install, files, {"docs/report.pdf": (b"%PDF-bytes", "application/pdf")})
+    resp = await router.download_resource(path_params_request(resource_id="docs/report.pdf"))
     assert resp.status_code == 200
     assert bytes(resp.body) == b"%PDF-bytes"
     assert resp.headers["content-type"] == "application/pdf"
@@ -233,58 +203,58 @@ async def test_download_content_type_and_disposition(install):
     assert resp.headers["content-disposition"] == "attachment; filename=\"report.pdf\"; filename*=UTF-8''report.pdf"
 
 
-async def test_download_octet_stream_fallback(install):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {"blob": (b"\x00\x01", None)}
-    resp = await router.download_resource(_req(resource_id="blob"))
+async def test_download_octet_stream_fallback(files, install):
+    await _with(install, files, {"blob": (b"\x00\x01", None)})
+    resp = await router.download_resource(path_params_request(resource_id="blob"))
     assert resp.headers["content-type"] == "application/octet-stream"
 
 
-async def test_download_is_one_provider_read(install):
-    store = cast(RecordingStorage, install(RecordingStorage({"docs/report.pdf": (b"%PDF-bytes", "application/pdf")})))
-    resp = await router.download_resource(_req(resource_id="docs/report.pdf"))
+async def test_download_is_one_provider_read(files, install):
+    store = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
+    store.put("docs/report.pdf", b"%PDF-bytes", "application/pdf")
+    files.own("docs/report.pdf")
+    resp = await router.download_resource(path_params_request(resource_id="docs/report.pdf"))
     assert resp.headers["content-type"] == "application/pdf"
     assert store.calls == [("load_object", "docs/report.pdf")]
 
 
 async def test_download_404_missing(install):
-    install(_FakeStorage())
-    resp = await router.download_resource(_req(resource_id="nope.txt"))
+    install(InMemoryBytesStorage())
+    resp = await router.download_resource(path_params_request(resource_id="nope.txt"))
     assert resp.status_code == 404
-    assert "nope.txt" in _json(resp)["error"]
+    assert "nope.txt" in response_error(resp)
 
 
 # -- upload ------------------------------------------------------------------
 
 
 async def test_upload_text(install):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
     resp = await router.upload_resource(_body_req(b'{"id": "notes/todo.txt", "content_text": "buy milk"}'))
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"id": "notes/todo.txt", "stored": True}}
-    assert fake.objects["notes/todo.txt"][0] == b"buy milk"
+    assert response_json(resp) == {"data": {"id": "notes/todo.txt", "stored": True}}
+    assert fake.items["notes/todo.txt"] == b"buy milk"
 
 
 async def test_upload_base64(install):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
     encoded = base64.b64encode(b"\x00\x01\x02").decode("ascii")
     resp = await router.upload_resource(_body_req(json.dumps({"id": "b.bin", "content_base64": encoded}).encode()))
     assert resp.status_code == 200
-    assert fake.objects["b.bin"][0] == b"\x00\x01\x02"
+    assert fake.items["b.bin"] == b"\x00\x01\x02"
 
 
-async def test_upload_overwrite(install):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {"a.txt": (b"old", "text/plain")}
+async def test_upload_overwrite(files, install):
+    fake = await _with(install, files, {"a.txt": (b"old", "text/plain")})
     await router.upload_resource(_body_req(b'{"id": "a.txt", "content_text": "new"}'))
-    assert fake.objects["a.txt"][0] == b"new"
+    assert fake.items["a.txt"] == b"new"
 
 
 async def test_upload_requires_exactly_one_content_field(install):
-    install(_FakeStorage())
+    install(InMemoryBytesStorage())
     both = await router.upload_resource(_body_req(b'{"id": "a", "content_text": "t", "content_base64": "eA=="}'))
     assert both.status_code == 400
-    both_error = _json(both)["error"]
+    both_error = response_error(both)
     assert "content_text" in both_error
     assert "content_base64" in both_error
     neither = await router.upload_resource(_body_req(b'{"id": "a"}'))
@@ -292,56 +262,54 @@ async def test_upload_requires_exactly_one_content_field(install):
 
 
 async def test_upload_invalid_base64_400(install):
-    install(_FakeStorage())
+    install(InMemoryBytesStorage())
     resp = await router.upload_resource(_body_req(b'{"id": "a", "content_base64": "not!base64!"}'))
     assert resp.status_code == 400
-    assert "base64" in _json(resp)["error"]
+    assert "base64" in response_error(resp)
 
 
 async def test_upload_missing_id_400(install):
-    install(_FakeStorage())
+    install(InMemoryBytesStorage())
     resp = await router.upload_resource(_body_req(b'{"content_text": "t"}'))
     assert resp.status_code == 400
-    assert "id" in _json(resp)["error"]
+    assert "id" in response_error(resp)
 
 
 async def test_upload_invalid_json_400(install):
-    install(_FakeStorage())
+    install(InMemoryBytesStorage())
     resp = await router.upload_resource(_body_req(b"not json"))
     assert resp.status_code == 400
-    assert "invalid JSON body" in _json(resp)["error"]
+    assert "invalid JSON body" in response_error(resp)
 
 
 async def test_upload_non_object_body_400(install):
-    install(_FakeStorage())
+    install(InMemoryBytesStorage())
     resp = await router.upload_resource(_body_req(b'"a string"'))
     assert resp.status_code == 400
-    assert "must be a JSON object" in _json(resp)["error"]
+    assert "must be a JSON object" in response_error(resp)
 
 
 # -- delete ------------------------------------------------------------------
 
 
-async def test_delete_resource(install):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {"a.txt": (b"x", None)}
-    resp = await router.delete_resource(_req(resource_id="a.txt"))
-    assert _json(resp) == {"data": {"id": "a.txt", "deleted": True}}
-    assert "a.txt" not in fake.objects
+async def test_delete_resource(files, install):
+    fake = await _with(install, files, {"a.txt": (b"x", None)})
+    resp = await router.delete_resource(path_params_request(resource_id="a.txt"))
+    assert response_json(resp) == {"data": {"id": "a.txt", "deleted": True}}
+    assert "a.txt" not in fake.items
 
 
 async def test_delete_404_missing(install):
-    install(_FakeStorage())
-    resp = await router.delete_resource(_req(resource_id="nope.txt"))
+    install(InMemoryBytesStorage())
+    resp = await router.delete_resource(path_params_request(resource_id="nope.txt"))
     assert resp.status_code == 404
 
 
-async def test_delete_dir(install):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {"d/a.txt": (b"x", None), "d/b.txt": (b"y", None), "other.txt": (b"z", None)}
-    resp = await router.delete_dir(_req(dir_path="d"))
-    assert _json(resp) == {"data": {"dir": "d", "deleted": True}}
-    assert set(fake.objects) == {"other.txt"}
+async def test_delete_dir(files, install):
+    fake = await _with(install, files, {"d/a.txt": (b"x", None), "d/b.txt": (b"y", None), "other.txt": (b"z", None)})
+    resp = await router.delete_dir(path_params_request(dir_path="d"))
+    assert response_json(resp) == {"data": {"dir": "d", "deleted": True}}
+    assert set(fake.items) == {"other.txt"}
 
 
 @pytest.mark.parametrize(
@@ -353,33 +321,31 @@ async def test_delete_dir(install):
     ids=["file", "dir"],
 )
 @pytest.mark.usefixtures("admin_caller")
-async def test_a_held_delete_is_409_naming_its_holders(install, monkeypatch, handler, params, refusal):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {"jq/gate": (b".a", None)}
+async def test_a_held_delete_is_409_naming_its_holders(files, install, monkeypatch, handler, params, refusal):
+    fake = await _with(install, files, {"jq/gate": (b".a", None)})
     hold_jq_gate(monkeypatch)
-    resp = await handler(_req(**params))
+    resp = await handler(path_params_request(**params))
     assert resp.status_code == 409
-    assert _json(resp) == {"error": refusal, "holders": HELD_HOLDERS}
-    assert list(fake.objects) == ["jq/gate"]
+    assert response_json(resp) == {"error": refusal, "holders": HELD_HOLDERS}
+    assert list(fake.items) == ["jq/gate"]
 
 
-async def test_a_held_id_naming_a_directory_does_not_hold_an_unrelated_delete(install, monkeypatch):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {"jq/gate": (b".a", None), "a.txt": (b"x", None)}
+async def test_a_held_id_naming_a_directory_does_not_hold_an_unrelated_delete(files, install, monkeypatch):
+    fake = await _with(install, files, {"jq/gate": (b".a", None), "a.txt": (b"x", None)})
     registry = fresh_referees(monkeypatch)
 
     async def directory_held() -> dict[str, list[ReferenceHolder]]:
         return {"jq": [HOOK_HOLDER], "jq/gate/inner": [PRESET_HOLDER]}
 
     registry.register(directory_held)
-    resp = await router.delete_resource(_req(resource_id="a.txt"))
-    assert _json(resp) == {"data": {"id": "a.txt", "deleted": True}}
-    assert list(fake.objects) == ["jq/gate"]
+    resp = await router.delete_resource(path_params_request(resource_id="a.txt"))
+    assert response_json(resp) == {"data": {"id": "a.txt", "deleted": True}}
+    assert list(fake.items) == ["jq/gate"]
 
 
 async def test_delete_dir_404_missing(install):
-    install(_FakeStorage())
-    resp = await router.delete_dir(_req(dir_path="nope"))
+    install(InMemoryBytesStorage())
+    resp = await router.delete_dir(path_params_request(dir_path="nope"))
     assert resp.status_code == 404
 
 
@@ -396,90 +362,74 @@ def _non_canonical(key: str) -> str:
 
 
 @pytest.mark.parametrize("key", _NON_CANONICAL)
-async def test_every_storage_door_refuses_a_non_canonical_key_and_changes_nothing(install, key: str):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {"x": (b"kept", None), "a/b": (b"kept", None), "b": (b"kept", None)}
-    before = dict(fake.objects)
+async def test_every_storage_door_refuses_a_non_canonical_key_and_changes_nothing(files, install, key: str):
+    fake = await _with(install, files, {"x": (b"kept", None), "a/b": (b"kept", None), "b": (b"kept", None)})
+    before = dict(fake.items)
     responses = [
-        await router.stat_resource(_req(resource_id=key)),
-        await router.download_resource(_req(resource_id=key)),
-        await router.read_resource(_req(resource_id=key)),
-        await router.delete_resource(_req(resource_id=key)),
-        await router.delete_dir(_req(dir_path=key)),
+        await router.stat_resource(path_params_request(resource_id=key)),
+        await router.download_resource(path_params_request(resource_id=key)),
+        await router.read_resource(path_params_request(resource_id=key)),
+        await router.delete_resource(path_params_request(resource_id=key)),
+        await router.delete_dir(path_params_request(dir_path=key)),
         await router.upload_resource(_body_req(json.dumps({"id": key, "content_text": "t"}).encode())),
     ]
     for resp in responses:
         assert resp.status_code == 400
-        assert _json(resp) == {"error": _non_canonical(key)}
-    assert fake.objects == before
+        assert response_json(resp) == {"error": _non_canonical(key)}
+    assert fake.items == before
 
 
 async def test_the_storage_and_template_upload_doors_refuse_a_key_in_the_same_words(install):
     from tai42_skeleton.routers import templates as templates_router
 
-    install(_FakeStorage())
+    install(InMemoryBytesStorage())
     storage = await router.upload_resource(_body_req(b'{"id": "a//b", "content_text": "t"}'))
     template = await templates_router.upload_template(_body_req(b'{"path": "a//b", "content": "t"}'))
     assert storage.status_code == template.status_code == 400
-    assert _json(storage) == _json(template) == {"error": _non_canonical("a//b")}
+    assert response_json(storage) == response_json(template) == {"error": _non_canonical("a//b")}
 
 
-async def test_list_leaves_out_an_unlisted_prefix(install, monkeypatch):
-    from tai42_skeleton.conversations.media_meta import declare_media_prefix_marks
-
-    from .._fakes.prefix_marks import fresh_prefix_marks
-
-    fresh_prefix_marks(monkeypatch)
-    declare_media_prefix_marks()
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {"inbound-media/x": (b"m", "image/png"), "notes/b.txt": (b"n", "text/plain")}
-    resp = await router.list_resources(_req())
-    assert _json(resp) == {"data": {"resources": ["notes/b.txt"]}}
-    download = await router.download_resource(_req(resource_id="inbound-media/x"))
-    assert download.status_code == 200
-
-
-# -- provider boundary ValueError maps to 400 (never an uncaught 500) ----------
-
-
-async def test_stat_provider_valueerror_is_400(install, monkeypatch):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
+async def test_stat_provider_valueerror_is_400(files, install, monkeypatch):
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
+    files.own("ok.txt")
 
     async def boom(path: str):
         raise ValueError("path escapes the storage root")
 
     monkeypatch.setattr(fake, "stat", boom)
-    resp = await router.stat_resource(_req(resource_id="ok.txt"))
+    resp = await router.stat_resource(path_params_request(resource_id="ok.txt"))
     assert resp.status_code == 400
-    assert "escapes" in _json(resp)["error"]
+    assert "escapes" in response_error(resp)
 
 
-async def test_download_provider_valueerror_is_400(install, monkeypatch):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
+async def test_download_provider_valueerror_is_400(files, install, monkeypatch):
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
+    files.own("ok.txt")
 
     async def boom(path: str):
         raise ValueError("path escapes the storage root")
 
-    monkeypatch.setattr(fake, "load_bytes", boom)
-    resp = await router.download_resource(_req(resource_id="ok.txt"))
+    monkeypatch.setattr(fake, "load_object", boom)
+    resp = await router.download_resource(path_params_request(resource_id="ok.txt"))
     assert resp.status_code == 400
-    assert "escapes" in _json(resp)["error"]
+    assert "escapes" in response_error(resp)
 
 
-async def test_delete_provider_valueerror_is_400(install, monkeypatch):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
+async def test_delete_provider_valueerror_is_400(files, install, monkeypatch):
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
+    files.own("ok.txt")
 
     async def boom(path: str):
         raise ValueError("path escapes the storage root")
 
     monkeypatch.setattr(fake, "delete", boom)
-    resp = await router.delete_resource(_req(resource_id="ok.txt"))
+    resp = await router.delete_resource(path_params_request(resource_id="ok.txt"))
     assert resp.status_code == 400
-    assert "escapes" in _json(resp)["error"]
+    assert "escapes" in response_error(resp)
 
 
 async def test_upload_provider_valueerror_is_400(install, monkeypatch):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
 
     async def boom(path: str, data: bytes, content_type: str | None = None):
         raise ValueError("content is not storable by this provider")
@@ -488,7 +438,86 @@ async def test_upload_provider_valueerror_is_400(install, monkeypatch):
     encoded = base64.b64encode(b"\x00\x01\x02").decode("ascii")
     resp = await router.upload_resource(_body_req(json.dumps({"id": "b.bin", "content_base64": encoded}).encode()))
     assert resp.status_code == 400
-    assert "not storable" in _json(resp)["error"]
+    assert "not storable" in response_error(resp)
+
+
+async def test_upload_of_bytes_a_text_only_provider_refuses_is_400_in_the_restores_words(install, monkeypatch):
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
+
+    async def text_only(path: str, data: bytes, content_type: str | None = None):
+        data.decode("utf-8")
+
+    monkeypatch.setattr(fake, "upload_bytes", text_only)
+    encoded = base64.b64encode(b"\xff\xfe").decode("ascii")
+    resp = await router.upload_resource(_body_req(json.dumps({"id": "b.bin", "content_base64": encoded}).encode()))
+    assert resp.status_code == 400
+    assert response_json(resp) == {"error": "the storage provider holds text only and cannot store this object"}
+
+
+@pytest.mark.usefixtures("process_app_bound")
+async def test_template_upload_of_a_new_key_the_provider_refuses_is_400_writing_nothing(files, install, monkeypatch):
+    from tai42_skeleton.routers import templates as templates_router
+
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
+
+    async def refuse(path: str):
+        raise ValueError(f"key {path} is kept by the store")
+
+    monkeypatch.setattr(fake, "stat", refuse)
+    resp = await templates_router.upload_template(_body_req(b'{"path": "kept/x", "content": "t"}'))
+    assert resp.status_code == 400
+    assert response_json(resp) == {"error": "key kept/x is kept by the store"}
+    assert files.records == {}
+    assert fake.items == {}
+
+
+@pytest.mark.usefixtures("process_app_bound")
+async def test_template_upload_over_a_stored_file_the_provider_refuses_is_400_leaving_its_record(
+    files, install, monkeypatch
+):
+    from tai42_skeleton.routers import templates as templates_router
+
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage({"kept/x": b"live"})))
+    live = files.own("kept/x")
+
+    async def refuse(path: str, content: str):
+        raise ValueError(f"key {path} is kept by the store")
+
+    monkeypatch.setattr(fake, "upload", refuse)
+    resp = await templates_router.upload_template(_body_req(b'{"path": "kept/x", "content": "t"}'))
+    assert resp.status_code == 400
+    assert response_json(resp) == {"error": "key kept/x is kept by the store"}
+    assert files.records == {"kept/x": live}
+    assert fake.items == {"kept/x": b"live"}
+
+
+async def test_delete_dir_store_valueerror_is_400(files, install, monkeypatch):
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage({"d/a.txt": b"x"})))
+    files.own("d/a.txt")
+
+    async def refuse(path: str, ids: list[str], *, standing):
+        raise ValueError("Refusing to delete the storage root or above it; a directory path is required.")
+
+    monkeypatch.setattr(instance.app.storage.resource_manager, "delete_template_dir", refuse)
+    resp = await router.delete_dir(path_params_request(dir_path="d"))
+    assert resp.status_code == 400
+    assert response_json(resp) == {
+        "error": "Refusing to delete the storage root or above it; a directory path is required."
+    }
+    assert list(fake.items) == ["d/a.txt"]
+    assert list(files.records) == ["d/a.txt"]
+
+
+@pytest.mark.parametrize("name", ["....", "...", " ", "  ", "\t", " . "])
+async def test_delete_dir_of_a_name_the_key_guard_admits_deletes_the_files_stored_under_it(files, install, name):
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage({"d/a.txt": b"x"})))
+    files.own("d/a.txt")
+    stored = await router.upload_resource(_body_req(json.dumps({"id": f"{name}/a.txt", "content_text": "t"}).encode()))
+    assert stored.status_code == 200
+    resp = await router.delete_dir(path_params_request(dir_path=name))
+    assert response_json(resp) == {"data": {"dir": name, "deleted": True}}
+    assert fake.items == {"d/a.txt": b"x"}
+    assert list(files.records) == ["d/a.txt"]
 
 
 # -- a provider whose setting is unset is a 501 that names the variable ---------
@@ -499,16 +528,16 @@ _UNSET = "local storage is not configured: set STORAGE_LOCAL_ROOT_PATH to the st
 @pytest.mark.parametrize(
     ("door", "request_"),
     [
-        ("list_resources", lambda: _req()),
-        ("read_resource", lambda: _req(resource_id="a.txt")),
-        ("stat_resource", lambda: _req(resource_id="a.txt")),
-        ("download_resource", lambda: _req(resource_id="a.txt")),
+        ("read_resource", lambda: path_params_request(resource_id="a.txt")),
+        ("stat_resource", lambda: path_params_request(resource_id="a.txt")),
+        ("download_resource", lambda: path_params_request(resource_id="a.txt")),
         ("upload_resource", lambda: _body_req(json.dumps({"id": "a.txt", "content_text": "x"}).encode())),
-        ("delete_resource", lambda: _req(resource_id="a.txt")),
+        ("delete_resource", lambda: path_params_request(resource_id="a.txt")),
     ],
 )
-async def test_an_unconfigured_provider_is_501_naming_the_variable(install, monkeypatch, door, request_):
-    fake = install(_FakeStorage())
+async def test_an_unconfigured_provider_is_501_naming_the_variable(install, files, monkeypatch, door, request_):
+    fake = install(InMemoryBytesStorage())
+    files.own("a.txt")
 
     async def unset(*_args, **_kwargs):
         raise NotConfiguredError(_UNSET)
@@ -516,11 +545,12 @@ async def test_an_unconfigured_provider_is_501_naming_the_variable(install, monk
     for call in ("list", "stat", "load_range", "load_bytes", "load_object", "upload", "upload_bytes", "delete"):
         monkeypatch.setattr(fake, call, unset)
     resp = await getattr(router, door)(request_())
-    assert (resp.status_code, _json(resp)) == (501, {"error": _UNSET})
+    assert (resp.status_code, response_json(resp)) == (501, {"error": _UNSET})
 
 
-async def test_a_delete_reading_several_held_texts_from_an_unconfigured_provider_is_501(install, monkeypatch):
-    fake = install(_FakeStorage())
+async def test_a_delete_reading_several_held_texts_from_an_unconfigured_provider_is_501(files, install, monkeypatch):
+    fake = install(InMemoryBytesStorage())
+    files.own("a.txt")
     registry = fresh_referees(monkeypatch)
 
     async def two_held() -> dict[str, list[ReferenceHolder]]:
@@ -533,17 +563,80 @@ async def test_a_delete_reading_several_held_texts_from_an_unconfigured_provider
 
     for call in ("load", "load_bytes", "load_object", "stat", "delete"):
         monkeypatch.setattr(fake, call, unset)
-    resp = await router.delete_resource(_req(resource_id="a.txt"))
-    assert (resp.status_code, _json(resp)) == (501, {"error": _UNSET})
+    resp = await router.delete_resource(path_params_request(resource_id="a.txt"))
+    assert (resp.status_code, response_json(resp)) == (501, {"error": _UNSET})
+
+
+# -- with states on, a store fault is the store's and a states record fault is unreadable ----------
+
+_STATES_TEMPLATE = {
+    "kind": "state-template",
+    "name": "tee",
+    "schema": {"type": "object"},
+    "template_jq": {"uses": {"purpose": "input", "jq": {"id": "jq/body"}}},
+}
+
+
+def _states_on(monkeypatch: pytest.MonkeyPatch) -> FakeStatesStore:
+    """Turn the states feature on over a store holding one template whose program body reads ``jq/body``."""
+    for module in (states_db, states_service):
+        monkeypatch.setattr(module, "states_store_configured", lambda: True)
+    store = FakeStatesStore()
+    store.templates["tee"] = {"name": "tee", "body": _STATES_TEMPLATE, "shipped_hash": None, "updated_at": 1}
+    monkeypatch.setattr(instance.app._serving_core, "_states_service", StatesService(store=store))  # type: ignore[arg-type]
+    return store
+
+
+@pytest.mark.parametrize(
+    ("door", "request_"),
+    [
+        ("upload_resource", lambda: _body_req(json.dumps({"id": "a.txt", "content_text": "x"}).encode())),
+        ("delete_resource", lambda: path_params_request(resource_id="a.txt")),
+    ],
+)
+async def test_with_states_on_a_provider_whose_reads_are_unconfigured_is_501_naming_the_variable(
+    install, files, monkeypatch, door, request_
+):
+    fake = install(InMemoryBytesStorage())
+    files.own("a.txt")
+    _states_on(monkeypatch)
+
+    async def unset(*_args, **_kwargs):
+        raise NotConfiguredError(_UNSET)
+
+    for call in ("stat", "load_range", "load_bytes", "load_object", "load", "upload", "upload_bytes", "delete"):
+        monkeypatch.setattr(fake, call, unset)
+    with tai42_app.bound(instance.app):
+        resp = await getattr(router, door)(request_())
+    assert (resp.status_code, response_json(resp)) == (501, {"error": _UNSET})
+
+
+async def test_with_states_on_a_states_record_fault_refuses_a_write_as_a_holder_that_could_not_be_read(
+    install, files, monkeypatch
+):
+    fake = cast(InMemoryBytesStorage, install(InMemoryBytesStorage()))
+    files.own("a.txt")
+    store = _states_on(monkeypatch)
+
+    async def unreadable():
+        raise RuntimeError("the states database is gone")
+
+    monkeypatch.setattr(store, "list_templates", unreadable)
+    with tai42_app.bound(instance.app):
+        resp = await router.upload_resource(_body_req(json.dumps({"id": "a.txt", "content_text": "x"}).encode()))
+    assert resp.status_code == 500
+    assert response_json(resp) == {
+        "error": "stored text 'a.txt' cannot be written: a holder could not be read (RuntimeError)"
+    }
+    assert fake.items == {}
 
 
 # -- Content-Disposition filename is a well-formed quoted-string ---------------
 
 
-async def test_download_disposition_escapes_quote_in_basename(install):
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = {'weird".txt': (b"x", "text/plain")}
-    resp = await router.download_resource(_req(resource_id='weird".txt'))
+async def test_download_disposition_escapes_quote_in_basename(files, install):
+    await _with(install, files, {'weird".txt': (b"x", "text/plain")})
+    resp = await router.download_resource(path_params_request(resource_id='weird".txt'))
     assert resp.status_code == 200
     # The literal ``"`` in the basename is backslash-escaped in the ASCII fallback, and the
     # additive ``filename*`` percent-encodes it — RFC 6266 § 4.3.
@@ -565,7 +658,9 @@ def test_content_disposition_non_ascii_name_fallback_and_ext_value():
     )
 
 
-def test_content_disposition_escaping_preserved():
+def test_content_disposition_escaping_preserved(
+    files,
+):
     # A control character is stripped; ``"`` and ``\`` are backslash-escaped in the
     # fallback and percent-encoded in ``filename*``.
     assert (
@@ -577,26 +672,20 @@ def test_content_disposition_escaping_preserved():
 # -- the entry door: GET /api/storage/entries/{id} ------------------------------------
 
 
-def _with(install, objects: dict[str, tuple[bytes, str | None]]) -> _FakeStorage:
-    fake = cast(_FakeStorage, install(_FakeStorage()))
-    fake.objects = dict(objects)
-    return fake
-
-
 @pytest.mark.parametrize(("resource_id", "data"), [("queries/lookup.sql", SQL), ("app/greet.js", JAVASCRIPT)])
-async def test_entry_text_types_answer_their_content(install, resource_id: str, data: bytes):
-    _with(install, {resource_id: (data, None)})
-    resp = await router.read_resource(_req(resource_id=resource_id))
+async def test_entry_text_types_answer_their_content(files, install, resource_id: str, data: bytes):
+    await _with(install, files, {resource_id: (data, None)})
+    resp = await router.read_resource(path_params_request(resource_id=resource_id))
     assert resp.status_code == 200
-    assert _json(resp) == {
+    assert response_json(resp) == {
         "data": {"kind": "text", "id": resource_id, "content_type": None, "size": len(data), "content": data.decode()}
     }
 
 
-async def test_entry_empty_object_is_empty_text(install):
-    _with(install, {"empty.txt": (b"", "text/plain")})
-    resp = await router.read_resource(_req(resource_id="empty.txt"))
-    assert _json(resp)["data"] == {
+async def test_entry_empty_object_is_empty_text(files, install):
+    await _with(install, files, {"empty.txt": (b"", "text/plain")})
+    resp = await router.read_resource(path_params_request(resource_id="empty.txt"))
+    assert response_data(resp) == {
         "kind": "text",
         "id": "empty.txt",
         "content_type": "text/plain",
@@ -605,51 +694,53 @@ async def test_entry_empty_object_is_empty_text(install):
     }
 
 
-async def test_entry_pdf_is_a_document(install):
-    _with(install, {"docs/notes.pdf": (NOTES_PDF, "application/pdf")})
-    data = _json(await router.read_resource(_req(resource_id="docs/notes.pdf")))["data"]
+async def test_entry_pdf_is_a_document(files, install):
+    await _with(install, files, {"docs/notes.pdf": (NOTES_PDF, "application/pdf")})
+    data = response_data(await router.read_resource(path_params_request(resource_id="docs/notes.pdf")))
     assert data["kind"] == "document"
     assert "Quarterly notes" in data["content"]
 
 
-async def test_entry_png_is_binary(install):
+async def test_entry_png_is_binary(files, install):
     image = png()
-    _with(install, {"img/a.png": (image, "image/png")})
-    resp = await router.read_resource(_req(resource_id="img/a.png"))
-    assert _json(resp) == {
+    await _with(install, files, {"img/a.png": (image, "image/png")})
+    resp = await router.read_resource(path_params_request(resource_id="img/a.png"))
+    assert response_json(resp) == {
         "data": {"kind": "binary", "id": "img/a.png", "content_type": "image/png", "size": len(image)}
     }
 
 
-async def test_entry_missing_is_404(install):
-    _with(install, {})
-    resp = await router.read_resource(_req(resource_id="nope.txt"))
+async def test_entry_missing_is_404(files, install):
+    await _with(install, files, {})
+    files.own("nope.txt")
+    resp = await router.read_resource(path_params_request(resource_id="nope.txt"))
     assert resp.status_code == 404
-    assert _json(resp) == {"error": "resource 'nope.txt' not found"}
+    assert response_json(resp) == {"error": "resource 'nope.txt' not found"}
 
 
-async def test_entry_refusals_answer_400_with_their_text(install):
-    _with(
+async def test_entry_refusals_answer_400_with_their_text(files, install):
+    await _with(
         install,
+        files,
         {
             "queries/latin.sql": (SQL_LATIN1, None),
             "docs/locked.pdf": (locked_pdf(), None),
             "data/scores.csv": (RAGGED_CSV, None),
         },
     )
-    latin = await router.read_resource(_req(resource_id="queries/latin.sql"))
+    latin = await router.read_resource(path_params_request(resource_id="queries/latin.sql"))
     assert latin.status_code == 400
-    assert _json(latin)["error"].startswith("resource 'queries/latin.sql' cannot be loaded: ")
-    locked = await router.read_resource(_req(resource_id="docs/locked.pdf"))
+    assert response_error(latin).startswith("resource 'queries/latin.sql' cannot be loaded: ")
+    locked = await router.read_resource(path_params_request(resource_id="docs/locked.pdf"))
     assert locked.status_code == 400
-    assert _json(locked) == {"error": f"resource 'docs/locked.pdf' cannot be loaded: {LOCKED_PDF_MESSAGE}"}
-    ragged = await router.read_resource(_req(resource_id="data/scores.csv"))
+    assert response_json(locked) == {"error": f"resource 'docs/locked.pdf' cannot be loaded: {LOCKED_PDF_MESSAGE}"}
+    ragged = await router.read_resource(path_params_request(resource_id="data/scores.csv"))
     assert ragged.status_code == 400
-    assert _json(ragged) == {"error": f"resource 'data/scores.csv' cannot be loaded: {RAGGED_CSV_MESSAGE}"}
+    assert response_json(ragged) == {"error": f"resource 'data/scores.csv' cannot be loaded: {RAGGED_CSV_MESSAGE}"}
 
 
-async def test_entry_genuine_provider_failure_is_not_mapped(install, monkeypatch):
-    fake = _with(install, {"a.txt": (b"hello", None)})
+async def test_entry_genuine_provider_failure_is_not_mapped(files, install, monkeypatch):
+    fake = await _with(install, files, {"a.txt": (b"hello", None)})
 
     async def _fail(path: str, start: int, length: int) -> bytes:
         raise RuntimeError("upstream 502")
@@ -657,17 +748,17 @@ async def test_entry_genuine_provider_failure_is_not_mapped(install, monkeypatch
     monkeypatch.setattr(fake, "load_range", _fail)
     # Unmapped, it reaches the server's 500 handler.
     with pytest.raises(RuntimeError, match="upstream 502"):
-        await router.read_resource(_req(resource_id="a.txt"))
+        await router.read_resource(path_params_request(resource_id="a.txt"))
 
 
 @pytest.mark.usefixtures("files_extra_missing")
-async def test_entry_without_the_files_extra_is_501_while_presence_still_answers(install, monkeypatch):
+async def test_entry_without_the_files_extra_is_501_while_presence_still_answers(files, install, monkeypatch):
     from tai42_skeleton.routers import storage_presence
 
-    _with(install, {"a.txt": (b"hello", None)})
-    resp = await router.read_resource(_req(resource_id="a.txt"))
+    await _with(install, files, {"a.txt": (b"hello", None)})
+    resp = await router.read_resource(path_params_request(resource_id="a.txt"))
     assert resp.status_code == 501
-    assert _json(resp) == {"error": FILES_INSTALL_LINE, "code": "files-not-configured"}
+    assert response_json(resp) == {"error": FILES_INSTALL_LINE, "code": "files-not-configured"}
     monkeypatch.setattr(instance.app, "effective_router_modules", lambda: ["tai42_skeleton.routers.storage"])
-    presence = await storage_presence.storage_info(_req())
+    presence = await storage_presence.storage_info(path_params_request())
     assert presence.status_code == 200

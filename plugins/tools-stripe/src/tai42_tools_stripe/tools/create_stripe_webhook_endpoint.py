@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 from tai42_contract.secrets import SecretValue
 
 from tai42_tools_stripe._internal.tools.stripe_client import (
@@ -56,8 +57,9 @@ async def create_stripe_webhook_endpoint(url: str, enabled_events: list[str]) ->
     if not enabled_events:
         raise ValueError("enabled_events is required and must be a non-empty list of event types")
 
-    endpoint = await create_webhook_endpoint(url=url, enabled_events=enabled_events)
-    _assert_livemode(endpoint)
+    connection = call_connection()
+    endpoint = await create_webhook_endpoint(connection, url=url, enabled_events=enabled_events)
+    _assert_livemode(connection, endpoint)
     return {
         "endpoint_id": endpoint["id"],
         "secret": SecretValue(endpoint["secret"]),

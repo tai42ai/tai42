@@ -12,12 +12,12 @@ from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from cryptography.exceptions import InvalidTag
 from tai42_contract.connectors.errors import ConnectorError
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import crypto
+from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError
 from tai42_skeleton.connectors.store.client_store import (
     ConnectorClientStore,
     ConnectorStoreNotConfiguredError,
@@ -47,7 +47,7 @@ def _row(
     row_id = str(uuid.uuid4())
     return StoredClientRow(
         client_row_id=row_id,
-        provider_id="remote",
+        connector_id="remote",
         issuer=issuer,
         client_id=client_id,
         source=source,  # type: ignore[arg-type]
@@ -124,13 +124,13 @@ def test_a_row_opens_with_its_own_associated_data():
 
 def test_a_blob_moved_to_another_row_fails_to_open():
     first, second = _row(), _row()
-    with pytest.raises(InvalidTag):
+    with pytest.raises(ConnectorBlobUnreadableError):
         open_row(replace(second, encrypted_blob=first.encrypted_blob))
 
 
 def test_a_client_blob_never_opens_as_a_connection_blob():
     row = _row()
-    with pytest.raises(InvalidTag):
+    with pytest.raises(ConnectorBlobUnreadableError):
         crypto.decrypt(row.encrypted_blob, aad=row.client_row_id)
     assert client_aad(row.client_row_id) == f"oauth-client:{row.client_row_id}"
 
@@ -170,11 +170,13 @@ def store_off(monkeypatch: pytest.MonkeyPatch) -> None:
         ("find_for_flow", ("remote", ISSUER, CALLBACK)),
         ("get", ("remote", ISSUER, "c")),
         ("manual_issuer", ("remote",)),
+        ("manual", ("remote",)),
+        ("delete_manual", ("remote",)),
         ("has_rows", ("remote",)),
         ("sources", (["remote"],)),
         ("put_manual", ("remote", ISSUER, "c", "s", "client_secret_post")),
         ("mark_dead", (str(uuid.uuid4()),)),
-        ("delete_for_provider", ("remote",)),
+        ("delete_for_connector", ("remote",)),
         ("enumerate_rows", ()),
         ("get_row", (str(uuid.uuid4()),)),
         ("rewrite_blob", (str(uuid.uuid4()), b"n")),

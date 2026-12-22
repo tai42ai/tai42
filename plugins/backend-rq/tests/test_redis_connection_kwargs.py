@@ -16,10 +16,11 @@ import pytest
 from tai42_contract.backend import IntervalCadence, ScheduleRecord
 from tai42_kit.backend import CallbackSchema
 from tai42_kit.clients.impl.redis import RedisClient, SyncRedisClient
-from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
 
 from tai42_backend_rq import inspection, schedule_store, task_door, tasks
 from tai42_backend_rq.settings import rq_client_kwargs, rq_settings
+
+from .conftest import SCHEDULE_OWNERSHIP
 
 _EXPECTED = {
     "url": "redis://configured:6390/2",
@@ -85,9 +86,7 @@ async def test_the_callback_job_leases_with_the_full_settings(monkeypatch: pytes
     monkeypatch.setattr(tasks, "client_ctx", _recording_lease(seen))
 
     with pytest.raises(_LeasedError):
-        await tasks.callback_job(
-            "job-1", CallbackSchema(tool="next_tool", carried_kwargs={WORKER_SECRET_CAPABILITY_ARG: False})
-        )
+        await tasks.callback_job("job-1", CallbackSchema(tool="next_tool"))
 
     assert seen == [(SyncRedisClient, _EXPECTED)]
 
@@ -106,7 +105,14 @@ async def test_the_schedule_store_leases_with_the_full_settings(monkeypatch: pyt
     seen: list[tuple[Any, dict[str, Any]]] = []
     monkeypatch.setattr(schedule_store, "client_ctx", _recording_lease(seen))
     record = ScheduleRecord(
-        name="nightly", tool="sample_tool", args=[], kwargs={"x": 7}, cadence=IntervalCadence(every=3600), enabled=True
+        name="nightly",
+        target_kind="tool",
+        target_name="sample_tool",
+        args=[],
+        kwargs={"x": 7},
+        cadence=IntervalCadence(every=3600),
+        paused=False,
+        ownership=SCHEDULE_OWNERSHIP,
     )
 
     with pytest.raises(_LeasedError):

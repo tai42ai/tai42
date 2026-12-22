@@ -4,12 +4,9 @@ from typing import Any, cast
 
 import mcp
 import pytest
-
-pytest.importorskip("langchain_core")
-
 from fastmcp.client import Client
 from langchain_core.tools import StructuredTool
-from tai42_contract.agent import TOOL_NAME_MAX_LEN
+from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
 from tai42_kit.llm import ToolNameTooLongError
 from tai42_kit.utils.lc.lc_util import mcp_tool_to_lc_tool, mcp_tools_to_lc_tools

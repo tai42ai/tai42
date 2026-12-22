@@ -7,13 +7,9 @@ from types import ModuleType
 
 import pytest
 
-pytest.importorskip("jq")
-
 from tai42_kit.compute import ComputePool
 from tai42_kit.utils.data.jq_errors import JqEvaluationError
 from tai42_kit.utils.data.jq_worker import JqSource, compile_and_evaluate_job, envelope
-
-pytestmark = pytest.mark.skipif(not Path("/proc/self/status").exists(), reason="VmRSS is read from procfs")
 
 _JOB_MODULES = Path(__file__).parent / "jq_worker_modules"
 

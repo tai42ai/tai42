@@ -20,7 +20,7 @@ from dataclasses import dataclass
 
 from tai42_contract.sandbox import SandboxError
 
-from tai42_kit.sandbox.uncancellable_wait import wait_through_cancellation
+from tai42_kit.utils.uncancellable_wait import wait_through_cancellation
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +142,7 @@ async def kill_for_failure(kill: Awaitable[KillResult], failure: BaseException, 
 
     A cancellation of the caller does not cut the kill short, so a cancelled call still stops
     its command: the kill runs as its own task, awaited through
-    :func:`~tai42_kit.sandbox.uncancellable_wait.wait_through_cancellation`. When ``failure`` is
+    :func:`~tai42_kit.utils.uncancellable_wait.wait_through_cancellation`. When ``failure`` is
     itself a cancellation it returns once the kill is done, so the caller re-raises its own
     cancellation unchanged; otherwise it then raises the cancellation that came during the kill,
     caused by ``failure``.

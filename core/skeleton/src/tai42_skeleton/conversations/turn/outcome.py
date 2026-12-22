@@ -2,17 +2,21 @@
 
 A turn resolves to exactly one of a silent no-reply, an answered reply, a failure, or a
 yield to a newer turn; these are the shapes plus the helpers that build an answer part, the
-client-safe error text, the line a failed turn delivers, and the serialized form of an agent's
-structured final.
+client-safe error text and the line a failed turn delivers.
 """
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Literal
 
-from tai42_contract.conversations import AnswerPart, ConversationRoute, ReplyTexts, joined_answer_text
+from tai42_contract.conversations import (
+    AnswerPart,
+    ConversationRoute,
+    InboundRejectionReason,
+    ReplyTexts,
+    joined_answer_text,
+)
 from tai42_contract.interactions import RunTerminalFailed
 
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
@@ -20,28 +24,47 @@ from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 # Client-safe text for a failed turn; the internal detail goes to the record's ``error``.
 _ERROR_ANSWER_TEXT = "Sorry, something went wrong handling your message. Please try again."
 
+# The built-in text of a message refused for the state of its session, its route or its route's key, or dropped.
+_UNAVAILABLE_TEXT = "This line is not available right now."
 
-def _serialize_structured(data: object) -> str:
-    if isinstance(data, str):
-        return data
-    model_dump_json = getattr(data, "model_dump_json", None)
-    if callable(model_dump_json):
-        return str(model_dump_json())
-    return json.dumps(data, default=str)
+# The one fixed participant notice per inbound rejection reason. Generic and domain-neutral: the
+# notice states the fact without echoing the participant's content, and the specific kind
+# refused rides the operator event, never the reply text.
+REJECTION_NOTICES: dict[InboundRejectionReason, str] = {
+    InboundRejectionReason.UNSUPPORTED_TYPE: "This content type is not supported here.",
+    InboundRejectionReason.TOO_LARGE: "That file is too large to accept here.",
+    InboundRejectionReason.COULD_NOT_RECEIVE: "That attachment could not be received.",
+    InboundRejectionReason.UNREADABLE: "That message could not be read. Please send it again.",
+    InboundRejectionReason.CHOICE_UNAVAILABLE: (
+        "That choice is no longer available. Please type your reply as a message."
+    ),
+}
+
+#: The catalogue member of the platform's line a failed turn owes a participant who sent it.
+OwedLine = Literal["error", "unavailable", "rejected_unsupported_type"]
+
+_OWED_LINE_DEFAULTS: dict[OwedLine, str] = {
+    "error": _ERROR_ANSWER_TEXT,
+    "unavailable": _UNAVAILABLE_TEXT,
+    "rejected_unsupported_type": REJECTION_NOTICES[InboundRejectionReason.UNSUPPORTED_TYPE],
+}
 
 
 @dataclass(frozen=True)
 class _SilentOutcome:
-    """A tool turn that produced no reply — a designed no-reply, never an error.
+    """A turn that produced no reply — a designed no-reply, never an error.
 
     On the channel door nothing is ever sent (terminal ``silent``); on the api door an explicit
     silent marker is delivered through the durable machine.
 
-    ``reply_pending`` is ``True`` for a turn that went silent because its visit left the target
-    parked: the turn's reply is the record of the run's later answer, not this one.
+    ``reply_pending`` is ``True`` for a turn whose reply is a later record, not this one: a tool turn
+    that went silent because its visit left the target parked (the run's later answer), and a message
+    a session took as its input (the session's replies in its turn on it). ``note`` is the internal
+    detail recorded, never delivered, of a message a session took as its input.
     """
 
     reply_pending: bool = False
+    note: str | None = None
 
 
 @dataclass(frozen=True)
@@ -73,6 +96,7 @@ class _FailedOutcome:
 
     ``error`` is the internal detail kept on the record and in the logs; ``reply`` is the target's
     own participant-facing text (``RunTerminalFailed.reply``), ``None`` when the target gave none.
+    ``owed`` is the catalogue member of the platform's line owed when the target gave none.
     ``leading_parts`` are messages delivered ahead of the failure line (an owed first-contact
     greeting). What, if anything, the participant reads is resolved by :func:`failure_line`
     against the route and who sent the turn, never here.
@@ -80,6 +104,7 @@ class _FailedOutcome:
 
     error: str
     reply: str | None
+    owed: OwedLine = "error"
     leading_parts: tuple[AnswerPart, ...] = ()
 
 
@@ -124,6 +149,11 @@ def reply_text(route: ConversationRoute | None, member: str, default: str) -> st
     return value if value is not None else default
 
 
+def owed_line_text(route: ConversationRoute | None, owed: OwedLine) -> str:
+    """The text of the platform's line ``owed`` on ``route``: the route's member, else the built-in English."""
+    return reply_text(route, owed, _OWED_LINE_DEFAULTS[owed])
+
+
 def _error_answer_text(route: ConversationRoute | None) -> str:
     """The platform's fixed participant-facing text for a failed turn.
 
@@ -132,24 +162,21 @@ def _error_answer_text(route: ConversationRoute | None) -> str:
     ``answer`` resolves through the route — the record's ``error`` detail and the logs keep the
     built-in wording.
     """
-    return reply_text(route, "error", _ERROR_ANSWER_TEXT)
+    return owed_line_text(route, "error")
 
 
-def failure_line(
-    route: ConversationRoute | None, outcome: _FailedOutcome, *, inbound_kind: Literal["message", "event"]
-) -> str | None:
+def failure_line(route: ConversationRoute | None, outcome: _FailedOutcome, *, participant_sent: bool) -> str | None:
     """The text a failed turn delivers to the participant, ``None`` when nothing is delivered.
 
     The target's own ``reply`` is always delivered: a consumer that speaks on failure is heard
-    whoever sent the turn. The platform's fixed sentence (:func:`_error_answer_text`) is owed only
-    to a turn the participant sent (``inbound_kind == "message"``: a text, media or form turn); a
-    provider or system notice (``"event"``) that fails with no reply is answered with nothing, and
-    the failure stays on the record and in the logs.
+    whoever sent the turn. The platform's line of the outcome's ``owed`` member is owed only to a
+    turn the participant sent (``participant_sent``); any other that fails with no reply is answered
+    with nothing, and the failure stays on the record and in the logs.
     """
     if outcome.reply is not None:
         return outcome.reply
-    if inbound_kind == "message":
-        return _error_answer_text(route)
+    if participant_sent:
+        return owed_line_text(route, outcome.owed)
     return None
 
 

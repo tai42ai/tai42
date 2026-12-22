@@ -13,16 +13,27 @@ import logging
 import pytest
 from tai42_contract.interactions import VisitAct
 from tai42_contract.template import TemplatedText
+from tai42_kit.time_testing import wait_reached
 
-from tai42_skeleton.hooks.managers import base_hooks_manager
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.models import ClaimIntent
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep, sweep_tick
+from tai42_skeleton.interactions import hand_over as hand_over_module
 from tai42_skeleton.interactions import parked_runs as parked_runs_module
-from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.store import InteractionStore
 
-from .conftest import all_runs, as_process, get_run, held_run, metric, operator, real_hook
+from ..._fakes.hanging_call import hang_signalling
+from .conftest import (
+    all_runs,
+    as_process,
+    fail_run_once,
+    get_run,
+    held_run,
+    metric,
+    operator,
+    real_hook,
+    record_evaluated_contracts,
+)
 
 _RESUME = '{id: "i1", payload: {value: 1}}'
 _BOOM = '{id: "i1", payload: {kind: "boom"}}'
@@ -37,11 +48,15 @@ class _HolderDied(BaseException):
 @pytest.fixture
 def spies(monkeypatch) -> dict[str, list]:
     """Count the visits, the door-contract evaluations, the settles and the ``$parked`` reads, in order."""
-    seen: dict[str, list] = {"visit": [], "evaluate": [], "settle": [], "order": []}
-    real_visit = visit_module.visit
+    seen: dict[str, list] = {
+        "visit": [],
+        "evaluate": record_evaluated_contracts(monkeypatch),
+        "settle": [],
+        "order": [],
+    }
+    real_visit = hand_over_module.visit
     real_settle = parked_runs_module.settle_visit_claim
     real_parked = parked_runs_module.list_parked_for
-    real_evaluate = base_hooks_manager.evaluate_door_contract
 
     async def _visit(**kwargs):
         seen["visit"].append(kwargs["resume"])
@@ -56,14 +71,9 @@ def spies(monkeypatch) -> dict[str, list]:
         seen["order"].append("list_parked_for")
         return await real_parked(context)
 
-    async def _evaluate(contract, payload, parked):
-        seen["evaluate"].append(contract.name)
-        return await real_evaluate(contract, payload, parked)
-
-    monkeypatch.setattr(visit_module, "visit", _visit)
+    monkeypatch.setattr(hand_over_module, "visit", _visit)
     monkeypatch.setattr(parked_runs_module, "settle_visit_claim", _settle)
     monkeypatch.setattr(parked_runs_module, "list_parked_for", _parked)
-    monkeypatch.setattr(base_hooks_manager, "evaluate_door_contract", _evaluate)
     return seen
 
 
@@ -189,16 +199,7 @@ async def test_a_failed_verdict_after_a_confirmed_resume_is_failed_by_the_reclai
     await manager.register(real_hook("a", resume_expr=TemplatedText(content=_BOOM), start_expr=None))
     await real_world.park("i1")
     as_process(monkeypatch, DEAD)
-    fail_run = manager._fail_run
-    refused: list[str] = []
-
-    async def _fail_once(*args):
-        if not refused:
-            refused.append(args[0])
-            raise ConnectionError("run store down")
-        return await fail_run(*args)
-
-    monkeypatch.setattr(manager, "_fail_run", _fail_once)
+    refused = fail_run_once(monkeypatch, manager)
 
     [run_id] = (await manager.on_event("t", {"who": "pA"})).run_ids
     await hook_runs.drain()
@@ -224,16 +225,7 @@ async def test_a_failed_confirm_and_a_failed_verdict_are_settled_by_the_reclaim(
     await real_world.park("i1")
     as_process(monkeypatch, DEAD)
     _stop_on(monkeypatch, manager, "committed", "resume", lambda: ConnectionError("run store down"))
-    fail_run = manager._fail_run
-    refused: list[str] = []
-
-    async def _fail_once(*args):
-        if not refused:
-            refused.append(args[0])
-            raise ConnectionError("run store down")
-        return await fail_run(*args)
-
-    monkeypatch.setattr(manager, "_fail_run", _fail_once)
+    refused = fail_run_once(monkeypatch, manager)
 
     [run_id] = (await manager.on_event("t", {"who": "pA"})).run_ids
     await hook_runs.drain()
@@ -381,7 +373,7 @@ async def test_a_resume_resolved_elsewhere_while_unconfirmed_cannot_be_told(
                 _answer(response.interaction_id),
                 "g1",
                 60,
-                continuation_due_ttl=3600,
+                continuation_horizon=3600,
                 continuation_first_attempt_at_ms=0,
             )
         else:
@@ -438,7 +430,7 @@ async def test_a_claim_fault_whose_settle_also_fails_keeps_both_errors(
             _answer(response.interaction_id),
             "g1",
             60,
-            continuation_due_ttl=3600,
+            continuation_horizon=3600,
             continuation_first_attempt_at_ms=0,
         )
         raise ConnectionError("claim reply lost")
@@ -494,7 +486,7 @@ async def _untold_run(manager, real_world, hook_runs, monkeypatch) -> str:
             _answer(response.interaction_id),
             "g1",
             60,
-            continuation_due_ttl=3600,
+            continuation_horizon=3600,
             continuation_first_attempt_at_ms=0,
         )
         raise ConnectionError("interactions store down")
@@ -564,20 +556,16 @@ async def test_a_store_fault_freeing_a_cancelled_attempt_is_logged_and_the_cance
     await real_world.park("i1")
     claiming = asyncio.Event()
 
-    async def _held(self, r, response, *args, **kwargs):
-        claiming.set()
-        await asyncio.Event().wait()
-
     async def _clear_fault(run_id, claimed_by):
         raise ConnectionError("run store down")
 
-    monkeypatch.setattr(InteractionStore, "record_answer", _held)
+    monkeypatch.setattr(InteractionStore, "record_answer", hang_signalling(claiming))
     monkeypatch.setattr(manager, "_clear_intent", _clear_fault)
     caplog.set_level(logging.ERROR)
 
     [run_id] = (await manager.on_event("t", {"who": "pA"})).run_ids
     [attempt] = [task for task in asyncio.all_tasks() if task.get_name() == f"tai-hook-run-{run_id}"]
-    await claiming.wait()
+    await wait_reached(claiming, "the attempt's claim")
     await stop_hook_runs_sweep()
 
     assert attempt.cancelled()

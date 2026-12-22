@@ -17,6 +17,7 @@ from tai42_skeleton.app.bus.models import (
     _PresenceValue,
     heartbeat_interval,
 )
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.bus_settings import BusSettings
@@ -177,7 +178,7 @@ class WorkerBusRepliesMixin:
         except TRANSPORT_ERRORS as exc:
             # A blip mid-collection is reported loudly on the affected workers, never
             # silently dropped.
-            collection.transport_error = f"{type(exc).__name__}: {exc}"
+            collection.transport_error = named_error_text(exc)
             logger.error("worker bus: reply collection for %r hit a transport error", op_name, exc_info=True)
             return "broken"
         if link.reconnected and collection.transport_error is None:

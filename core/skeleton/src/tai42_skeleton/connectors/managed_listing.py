@@ -1,10 +1,10 @@
-"""The listing half of the managed-credential seam: list a managed entry's tools.
+"""The listing of a managed entry's tools: from its kept listing, with no credential, or with a connection.
 
-A listing sends the request without a credential first and reaches for a credential only when
-the server answers it 401 (:func:`list_with_managed_auth`). It shares the call seam's server check
-(:func:`~tai42_skeleton.connectors.token_injection.require_own_server`), its request preparation
-(:func:`~tai42_skeleton.connectors.token_injection.prepare_managed_request`) and its scope reader;
-it never refreshes in its own loop (a refresh goes to the live refresh owner).
+A managed entry (one per item and sub-service) is listed with a credential only inside a connection's
+act, as the act's principal and with the connection the act is on (:func:`list_with_connection`); the
+answer is kept (:mod:`~tai42_skeleton.connectors.store.listing_store`). Every other door lists through
+:func:`list_entry`: from the kept listing with no request, or with no credential where none is kept. A
+listing never refreshes in its own loop and never resolves a connection outside an act.
 """
 
 from __future__ import annotations
@@ -12,183 +12,141 @@ from __future__ import annotations
 import logging
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
-from dataclasses import dataclass
 from typing import Any
 
-from tai42_contract.connectors.errors import ConnectorError
-from tai42_contract.connectors.providers import ProviderDescriptor
+import mcp.types
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
+from tai42_contract.connectors.models import ConnectorRef
 from tai42_contract.manifest import TaiMCPConfig
 
-from tai42_skeleton.connectors.providers.registry import get_provider_staged
-from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.runtime.http_status import mcp_http_status
-from tai42_skeleton.connectors.runtime.resolver import (
-    ConnectorConnectionError,
-    ConnectorReconnectRequiredError,
-    ManagedAuth,
+from tai42_skeleton.connectors.runtime.resolver import resolve_named_connection
+from tai42_skeleton.connectors.store.listing_store import (
+    KeptListing,
+    keep_listing,
+    listing_store_configured,
+    read_kept_listing,
 )
-from tai42_skeleton.connectors.token_injection import (
-    _force_refresh,
-    _insufficient_scope,
-    _require_managed,
-    _resolve_for_config,
-    _scope_challenge,
-    prepare_managed_request,
-    require_own_server,
-)
+from tai42_skeleton.connectors.token_injection import managed_auth_of, prepare_managed_request, require_own_server
 from tai42_skeleton.manifest.transport import detect_transport
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 
+OpenClient = Callable[[TaiMCPConfig], AbstractAsyncContextManager[Any]]
+ListTools = Callable[[Any], Awaitable[list[mcp.types.Tool]]]
 
-@dataclass
-class ManagedListing:
-    """How a listing opens its one-shot client, and whether its server demanded a credential.
-
-    ``credential_demanded`` is set by :func:`list_with_managed_auth` whatever its outcome: whether the
-    request without a credential was answered 401 for a managed entry that talks to a ``url`` and whose
-    provider is not one without sign-in.
-    """
-
-    open_client: Callable[[TaiMCPConfig], AbstractAsyncContextManager[Any]]
-    credential_demanded: bool = False
+# The HTTP statuses of a server refusing a request for want of a credential.
+_REFUSED_STATUSES = frozenset({401, 403})
 
 
-class ManagedListingRefusedError(Exception):
-    """A managed entry's listing refused for want of a usable credential; the message names the connection."""
+class ManagedEntryNeedsConnectionError(Exception):
+    """A managed entry with no kept listing whose server refused the request with no credential."""
 
 
-async def _list_once[T](
-    config: TaiMCPConfig, auth: ManagedAuth | None, listing: ManagedListing, run: Callable[[Any], Awaitable[T]]
-) -> T:
-    effective = config if auth is None else prepare_managed_request(config, auth, "http")[0]
-    async with listing.open_client(effective) as client:
+class ActListingFailedError(Exception):
+    """A managed entry's listing inside a connection's act failed; the message names the entry and the connection."""
+
+
+def listed_entry_ref(config: TaiMCPConfig) -> ConnectorRef | None:
+    """The connector reference of a managed entry of an item's sub-service, or ``None`` for any other entry."""
+    ref = config.managed
+    return ref if ref is not None and ref.sub_service is not None else None
+
+
+def needs_connection_text(config: TaiMCPConfig, connector_id: str) -> str:
+    """The failed record's text of a managed entry whose server demands a credential and that has no kept listing."""
+    return (
+        f"{config.title} needs a connection of connector {connector_id}: its tools are listed inside a connect, "
+        "a reconnect or a sub-services act of it"
+    )
+
+
+async def _list(config: TaiMCPConfig, open_client: OpenClient, run: ListTools) -> list[mcp.types.Tool]:
+    async with open_client(config) as client:
         return await run(client)
 
 
-def _raise_on_listing_scope_challenge(config: TaiMCPConfig, exc: BaseException) -> None:
-    """A listing's scope challenge fails it naming the scopes and the reconnect; nothing is written."""
-    scopes = _scope_challenge(exc)
-    if scopes is not None:
-        raise _insufficient_scope(config, scopes) from exc
+async def list_entry(
+    config: TaiMCPConfig, open_client: OpenClient, run: ListTools, *, ask_server: bool
+) -> list[mcp.types.Tool]:
+    """List ``config``'s tools at a door outside a connection's act, sending no credential.
 
-
-def _signs_in(config: TaiMCPConfig) -> bool:
-    """Whether ``config``'s provider is not known to be one without sign-in (an unknown provider counts)."""
-    ref = _require_managed(config)
-    try:
-        return get_provider_staged(ref.provider_id).kind == "oauth"
-    except KeyError:
-        return True
-
-
-def _listing_checked_descriptor(config: TaiMCPConfig) -> ProviderDescriptor | None:
-    try:
-        return require_own_server(config)
-    except ConnectorConnectionError:
-        return None
-
-
-async def list_with_managed_auth[T](
-    config: TaiMCPConfig, listing: ManagedListing, run: Callable[[Any], Awaitable[T]]
-) -> T:
-    """List ``config``'s tools (``run(client)``), sending a credential only when the server demands one.
-
-    1. The request without a credential, exactly as for any entry. It lists → done; any failure other
-       than a 401 → raised as it is.
-    2. Only after a 401, for a managed entry that talks to a ``url`` and whose provider is not one
-       without sign-in: the credential demand is noted, then the entry is checked against its
-       provider's server; a refused entry (logged at ERROR) fails with step 1's refusal and nothing
-       is resolved.
-    3. A credential already stored, read without refreshing (no lock, no write): the request with it.
-    4. Otherwise — nothing fresh stored, an error from the read, or step 3 answered 401 — and only with a
-       live refresh owner (a listing never refreshes in its own loop): a forced refresh fenced on the
-       token step 3 sent, else the ordinary resolve, then the request with it.
-    A connector error or a refused fresh credential fails with :class:`ManagedListingRefusedError`
-    chained to the 401; a scope challenge (steps 3-4) with :class:`ConnectorInsufficientScopeError`.
+    Any entry but a managed one is asked as it is. A managed entry with a kept listing answers it with
+    no request, unless ``ask_server`` (the reload doors): then the server is asked, an answer replaces
+    the kept listing, and any failure leaves the kept listing as the answer (logged). With none kept
+    the server is asked: an answer is kept; a 401 or 403 raises
+    :class:`ManagedEntryNeedsConnectionError`; any other failure is raised as it is. With no store
+    configured nothing is kept or read (no connection exists either).
     """
-    listing.credential_demanded = False
+    ref = listed_entry_ref(config)
+    if ref is None:
+        return await _list(config, open_client, run)
+    store = listing_store_configured()
+    kept = await read_kept_listing(config.title) if store else None
+    if kept is not None and not ask_server:
+        return kept.tools
     try:
-        return await _list_once(config, None, listing, run)
+        tools = await _list(config, open_client, run)
     except Exception as exc:
-        if (
-            mcp_http_status(exc) != 401
-            or config.managed is None
-            or detect_transport(config.config) != "http"
-            or not _signs_in(config)
-        ):
-            raise
-        refusal: BaseException = exc
-    listing.credential_demanded = True
-    if _listing_checked_descriptor(config) is None:
-        raise refusal
-
-    stored = await _stored_for_listing(config)
-    sent: str | None = None
-    if stored is not None:
-        try:
-            return await _list_once(config, stored, listing, run)
-        except Exception as exc:
-            _raise_on_listing_scope_challenge(config, exc)
-            if mcp_http_status(exc) != 401:
-                raise
+        if kept is not None:
             logger.warning(
-                "connectors: the server of %r refused the stored credential of connection %s",
+                "MCP entry %r: the request with no credential failed (%s); its listing kept at %s stays bound",
                 config.title,
-                _require_managed(config).connection_id,
+                exc,
+                kept.listed_at.isoformat(),
             )
-            sent, refusal = stored.access_token, exc
-
-    if not refresh_owner.is_live():
-        raise refusal
-    return await _list_with_obtained(config, listing, run, sent=sent, refusal=refusal)
-
-
-async def _stored_for_listing(config: TaiMCPConfig) -> ManagedAuth | None:
-    """A listing's step 3 read: the stored OAuth credential when fresh, read without refreshing, else ``None``.
-
-    A failing read is logged at WARNING and counts as nothing stored (step 4 then obtains one).
-    """
-    try:
-        stored = await _resolve_for_config(config, allow_refresh=False)
-    except Exception:
-        logger.warning(
-            "connectors: listing %r could not read the stored credential of connection %s",
-            config.title,
-            _require_managed(config).connection_id,
-            exc_info=True,
-        )
-        return None
-    return stored if stored is not None and stored.access_token else None
-
-
-async def _list_with_obtained[T](
-    config: TaiMCPConfig,
-    listing: ManagedListing,
-    run: Callable[[Any], Awaitable[T]],
-    *,
-    sent: str | None,
-    refusal: BaseException,
-) -> T:
-    """A listing's step 4: obtain a credential the way a call does, then the request with it."""
-    ref = _require_managed(config)
-    try:
-        auth = await (_force_refresh(config, sent) if sent is not None else _resolve_for_config(config))
-    except ConnectorError as exc:
-        action = ": reconnect the account" if isinstance(exc, ConnectorReconnectRequiredError) else ""
-        raise ManagedListingRefusedError(
-            f"MCP entry {config.title!r} needs a credential of connection {ref.connection_id} and none could be "
-            f"obtained ({exc}){action}"
-        ) from refusal
-    if auth is None or not auth.access_token:
-        raise refusal
-    try:
-        return await _list_once(config, auth, listing, run)
-    except Exception as exc:
-        _raise_on_listing_scope_challenge(config, exc)
-        if mcp_http_status(exc) == 401:
-            raise ManagedListingRefusedError(
-                f"the server of MCP entry {config.title!r} refused a just-obtained credential of connection "
-                f"{ref.connection_id}: reconnect the account"
-            ) from exc
+            return kept.tools
+        if mcp_http_status(exc) in _REFUSED_STATUSES:
+            raise ManagedEntryNeedsConnectionError(needs_connection_text(config, ref.connector_id)) from exc
         raise
+    if store:
+        await keep_listing(config.title, ref.connector_id, tools)
+    return tools
+
+
+async def list_with_connection(
+    config: TaiMCPConfig, connection_id: str, principal: str | None, open_client: OpenClient, run: ListTools
+) -> KeptListing:
+    """Inside a connection's act: list the managed entry ``config`` as ``principal`` with ``connection_id``; keep it.
+
+    The connection is handed out as a named one (the principal's own or the deployment's shared one,
+    under the state rule) and placed on the request as the entry's transport takes it; a stdio
+    entry's OAuth token travels on a call's ``_meta`` alone, so its listing carries none. Any failure
+    — the connection refused, the server unreachable or refusing the credential, the answer not kept
+    — raises :class:`ActListingFailedError` chained to it.
+    """
+    ref = listed_entry_ref(config)
+    if ref is None:
+        raise ValueError(f"MCP entry {config.title!r} is not a managed entry of a sub-service")
+    try:
+        kept = await _list_and_keep(config, ref, connection_id, principal, open_client, run)
+    except Exception as exc:
+        raise ActListingFailedError(
+            f"{config.title}: the listing with connection {connection_id} failed: {error_text(exc)}"
+        ) from exc
+    logger.info(
+        "connectors: managed entry %r listed with connection %s: %d tools kept",
+        config.title,
+        connection_id,
+        len(kept.tools),
+    )
+    return kept
+
+
+async def _list_and_keep(
+    config: TaiMCPConfig,
+    ref: ConnectorRef,
+    connection_id: str,
+    principal: str | None,
+    open_client: OpenClient,
+    run: ListTools,
+) -> KeptListing:
+    if principal is None:
+        raise ConnectionRefusedByResolverError(
+            "a connection's listing refuses to resolve a connection with no execution identity bound"
+        )
+    require_own_server(config)
+    auth = managed_auth_of(await resolve_named_connection(connection_id, principal))
+    effective, _meta = prepare_managed_request(config, auth, detect_transport(config.config))
+    return await keep_listing(config.title, ref.connector_id, await _list(effective, open_client, run))

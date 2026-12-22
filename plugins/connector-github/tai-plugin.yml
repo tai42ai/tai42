@@ -11,7 +11,6 @@ icon: >-
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/connector-github
-contract: '>=39.0,<40'
 categories:
   - connectors
 tags:
@@ -24,24 +23,22 @@ permissions:
   subprocess: false
   filesystem: false
 provides:
-  - kind: connector
+  - kind: mcp-server
     name: github
     description: OAuth connector for GitHub over GitHub's hosted MCP server.
-    provider:
+    connector:
       id: github
-      display_name: GitHub
-      description: Connect GitHub over GitHub's hosted MCP server toolsets.
-      icon_url: >-
-        https://raw.githubusercontent.com/tai42ai/tai42/main/plugins/connector-github/icon.png
-      kind: oauth
-      origin: system
       category: dev-tools
-      oauth:
-        authorize: https://github.com/login/oauth/authorize
-        token: https://github.com/login/oauth/access_token
-        revoke: null
-      client_id_env: CONNECTORS_GITHUB_CLIENT_ID
-      client_secret_env: CONNECTORS_GITHUB_CLIENT_SECRET
+      ways:
+        - id: signin
+          label: Sign in with GitHub
+          credential:
+            kind: oauth
+            oauth:
+              endpoints:
+                authorize: https://github.com/login/oauth/authorize
+                token: https://github.com/login/oauth/access_token
+              issuer: https://github.com
       sub_services:
         repos:
           id: repos

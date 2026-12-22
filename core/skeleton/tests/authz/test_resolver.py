@@ -14,6 +14,8 @@ from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError, resolve_dispatch
 from tai42_skeleton.operations import OperationRegistry, operation
 
+from .._operation_faces import faced_operation
+
 
 class _FakeToolRegistry:
     """Models ``_extend_tools`` via ``base_of``: a branch maps to its base."""
@@ -49,6 +51,7 @@ def _reg_with_op(name: str = "wipe") -> OperationRegistry:
     async def _op(**_):
         return {}
 
+    reg.record_projected({name})
     return reg
 
 
@@ -155,7 +158,7 @@ def test_a_record_held_mid_rebuild_refuses_rather_than_resolving_without_its_rou
     # The replay restores records BEFORE the routers re-attach their route templates, so a
     # record held mid-rebuild has no template to synthesize a resource path from.
     reg = _reg_with_op("wipe")
-    assert reg.get("wipe").route_template is None
+    assert faced_operation(reg, "wipe").route_template is None
 
     with reg.rebuilding(), pytest.raises(OperationSurfaceUnsettledError, match="retry shortly"):
         resolve_dispatch("wipe", {}, tool_registry=None, preset_manager=None, registry=reg)
@@ -188,3 +191,35 @@ def test_a_reload_gate_held_without_touching_the_operation_surface_does_not_refu
             assert resolved is not None
 
     asyncio.run(run())
+
+
+def test_a_face_under_a_declared_tool_name_resolves_to_its_operation():
+    reg = OperationRegistry()
+
+    @operation(name="send_it", summary="s", tags=["t"], tool_name="it", registry=reg)
+    async def _op(**_):
+        return {}
+
+    reg.record_projected({"it"})
+    resolved = resolve_dispatch("it", {"a": 1}, tool_registry=_FakeToolRegistry({}), preset_manager=None, registry=reg)
+    assert resolved is not None
+    assert resolved.operation.name == "send_it"
+    assert (
+        resolve_dispatch("send_it", {}, tool_registry=_FakeToolRegistry({}), preset_manager=None, registry=reg) is None
+    )
+
+
+def test_a_registered_face_the_projection_left_out_resolves_to_no_operation():
+    # The listed tools are the projection's: a registered operation it did not project is no
+    # tool, so its name takes no per-call decision and its dispatch answers as an unknown tool.
+    reg = _reg_with_op("wipe")
+
+    @operation(name="list_things", summary="s", tags=["t"], registry=reg)
+    async def _left_out(**_):
+        return {}
+
+    assert reg.face_names() == {"wipe", "list_things"}
+    assert resolve_dispatch("list_things", {}, tool_registry=None, preset_manager=None, registry=reg) is None
+    resolved = resolve_dispatch("wipe", {}, tool_registry=None, preset_manager=None, registry=reg)
+    assert resolved is not None
+    assert resolved.operation.name == "wipe"

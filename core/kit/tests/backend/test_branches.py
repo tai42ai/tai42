@@ -18,9 +18,12 @@ from tai42_contract.backend import (
     SCHEDULE_NAME_KEY,
     CallbackSchema,
     IntervalCadence,
+    ScheduleOwnership,
     TaskWaitTimeoutError,
+    UnsupportedScheduleError,
 )
 from tai42_contract.extensions import ExtensionKind
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.secrets import SecretValue
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY
 
@@ -30,16 +33,16 @@ from tai42_kit.backend.job_context import running_job
 from tai42_kit.utils.data import json_schema_to_pydantic_model
 from tai42_kit.utils.schedule_subject import (
     SCHEDULE_CONTRACT_ARG,
-    SCHEDULE_EXECUTION_FINGERPRINT_ARG,
-    SCHEDULE_EXECUTION_KEY_ARG,
+    SCHEDULE_RUNS_AS_ARG,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_STAMPED_DOOR_OPTS,
     ReservedScheduleKeyError,
-    schedule_create_fire,
+    platform_schedule_write,
 )
 from tai42_kit.utils.unset import UNSET
-from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
 
-from .branch_fakes import BranchApp, BranchSettings, FakeScheduleWriter, FakeTaskDoor
+from .branch_fakes import BranchApp, BranchSettings, FakeTaskDoor
+from .surface_fakes import OWNERSHIP, FakeStore
 
 _HOURLY = {"kind": "interval", "every": 3600, "relative": False}
 _TOOL_NAME_ARG = BranchSettings().tool_name_arg
@@ -62,36 +65,31 @@ def app() -> Iterator[BranchApp]:
         yield fake
 
 
-@pytest.fixture(autouse=True)
-def _gate(gate_declared: None) -> None:
-    """Every submit carries the gate state onto a callback; this suite declares it."""
-
-
 @pytest.fixture
 def door(app: BranchApp) -> FakeTaskDoor:
     return FakeTaskDoor(result={"ran": True}, lifecycle=app.lifecycle)
 
 
 @pytest.fixture
-def writer() -> FakeScheduleWriter:
-    return FakeScheduleWriter()
+def writer() -> FakeStore:
+    return FakeStore()
 
 
 @pytest.fixture
-def branch(app: BranchApp, door: FakeTaskDoor, writer: FakeScheduleWriter) -> Callable[..., Callable[..., Any]]:
+def branch(app: BranchApp, door: FakeTaskDoor, writer: FakeStore) -> Callable[..., Callable[..., Any]]:
     """Register the branches over the fakes; return a minter of the named branch over ``sample_tool``."""
     register_task_branches(door, writer, BranchSettings, "acme")
 
     def mint(extension: str, tool: Callable[..., Any] = sample_tool) -> Callable[..., Any]:
-        _kind, factory = app.extensions.factories[extension]
+        _kind, factory = app.extensions.registered[extension]
         return factory(tool, tool.__name__, "the doc")
 
     return mint
 
 
 def test_the_three_branches_register_as_backend_extensions(app: BranchApp, door: FakeTaskDoor) -> None:
-    register_task_branches(door, FakeScheduleWriter(), BranchSettings, "acme")
-    assert {name: kind for name, (kind, _f) in app.extensions.factories.items()} == {
+    register_task_branches(door, FakeStore(), BranchSettings, "acme")
+    assert {name: kind for name, (kind, _f) in app.extensions.registered.items()} == {
         SYNC_TASK_EXTENSION: ExtensionKind.BACKEND,
         ASYNC_TASK_EXTENSION: ExtensionKind.BACKEND,
         SCHEDULE_EXTENSION: ExtensionKind.BACKEND,
@@ -118,18 +116,16 @@ async def test_a_submit_hands_the_door_the_prepared_kwargs_the_options_and_the_c
     [submitted] = door.submitted
     # The composed branch hands every tool argument on by name.
     assert submitted.args == ()
-    # The omitted ``count`` never ships; the tool name and the caller's capability are stamped.
+    # The omitted ``count`` never ships; the tool name is stamped.
     assert submitted.kwargs == {
         "x": 3,
         "note": "hi",
         _TOOL_NAME_ARG: "sample_tool",
-        WORKER_SECRET_CAPABILITY_ARG: False,
     }
     # An option left ``None`` was not given; the door's own option rides with the platform's.
     assert submitted.options == {"countdown": 9, "priority": 2}
     assert isinstance(submitted.callback, CallbackSchema)
     assert submitted.callback.tool == "follow_up"
-    assert WORKER_SECRET_CAPABILITY_ARG in submitted.callback.carried_kwargs
 
 
 async def test_a_submit_hands_the_door_the_timing_options_read(
@@ -178,14 +174,14 @@ async def test_a_submit_hands_the_door_a_schema_built_model_argument_as_json_dat
 
 
 async def test_the_schedule_branch_writes_a_schema_built_model_argument_as_json_data(
-    branch: Callable[..., Callable[..., Any]], writer: FakeScheduleWriter
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
 ) -> None:
-    with schedule_create_fire():
+    with platform_schedule_write():
         await branch(SCHEDULE_EXTENSION, schema_tool)(
             target=_Target(label="a"), backend_schedule_name="nightly", backend_schedule=_HOURLY
         )
 
-    [record] = writer.written
+    [record] = writer.writes
     assert record.kwargs["target"] == {"label": "a", "item-count": 1}
     json.dumps(record.kwargs)
 
@@ -215,14 +211,14 @@ async def test_a_task_branch_refuses_a_secret_its_json_form_would_mask_and_queue
 
 
 async def test_the_schedule_branch_refuses_a_secret_its_json_form_would_mask_and_writes_nothing(
-    branch: Callable[..., Callable[..., Any]], writer: FakeScheduleWriter
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
 ) -> None:
-    with schedule_create_fire(), pytest.raises(JobArgumentError, match="'token'"):
+    with platform_schedule_write(), pytest.raises(JobArgumentError, match="'token'"):
         await branch(SCHEDULE_EXTENSION, secret_tool)(
             token=SecretStr("hunter2"), backend_schedule_name="nightly", backend_schedule=_HOURLY
         )
 
-    assert writer.written == []
+    assert writer.writes == []
 
 
 async def test_a_submit_without_a_callback_hands_none(
@@ -241,7 +237,7 @@ async def test_the_sync_branch_waits_for_the_result_as_fleet_work(
 ) -> None:
     assert await branch(SYNC_TASK_EXTENSION)(3) == {"ran": True}
     assert door.waits == [(0, BranchSettings().task_timeout, True)]
-    assert app.lifecycle.spans == 1
+    assert app.lifecycle.fleet_waits == 1
     assert not app.lifecycle.waiting_on_fleet
 
 
@@ -306,73 +302,127 @@ def test_the_schedule_branch_takes_the_schedule_options_and_the_stamped_keys(
     assert inspect.signature(minted).return_annotation is inspect.Signature.empty
 
 
-async def test_the_schedule_branch_writes_one_enabled_record_naming_the_tool(
-    branch: Callable[..., Callable[..., Any]], writer: FakeScheduleWriter
+async def test_the_schedule_branch_writes_one_running_record_naming_the_tool(
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
 ) -> None:
     contract = {"resume_expr": {"content": "."}}
-    with schedule_create_fire():
+    with platform_schedule_write():
         await branch(SCHEDULE_EXTENSION)(
             7,
             backend_schedule_name="nightly",
             backend_schedule=_HOURLY,
             **{
-                SCHEDULE_EXECUTION_KEY_ARG: "svc-key",
-                SCHEDULE_EXECUTION_FINGERPRINT_ARG: "fp-1",
+                SCHEDULE_RUNS_AS_ARG: "svc-key",
+                SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
                 SCHEDULE_CONTRACT_ARG: contract,
             },
         )
 
-    [record] = writer.written
-    assert (record.name, record.tool, record.args, record.enabled) == ("nightly", "sample_tool", [], True)
+    [record] = writer.writes
+    assert (record.name, record.target_kind, record.target_name, record.args, record.paused) == (
+        "nightly",
+        "tool",
+        "sample_tool",
+        [],
+        False,
+    )
     assert record.kwargs["x"] == 7
     assert record.cadence == IntervalCadence(every=3600.0)
     # The tool rides on the record alone; the create door's stamps ride in the kwargs.
     assert _TOOL_NAME_ARG not in record.kwargs
     assert "count" not in record.kwargs
-    assert record.kwargs[SCHEDULE_EXECUTION_KEY_ARG] == "svc-key"
-    assert record.kwargs[SCHEDULE_EXECUTION_FINGERPRINT_ARG] == "fp-1"
+    assert record.kwargs[SCHEDULE_RUNS_AS_ARG] == "svc-key"
+    assert record.kwargs[SCHEDULE_RUNS_AS_FINGERPRINT_ARG] == "fp-1"
     assert record.kwargs[SCHEDULE_CONTRACT_ARG] == contract
+    # The new record is owned by the acting principal, its ownership never a job kwarg.
+    assert record.ownership == OWNERSHIP
+
+
+async def test_the_schedule_branch_stores_a_new_name_owned_by_the_owner_the_write_decided(
+    app: BranchApp, branch: Callable[..., Callable[..., Any]], writer: FakeStore
+) -> None:
+    app.ownership.acting = "dora"
+    with platform_schedule_write():
+        await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=_HOURLY)
+    [record] = writer.writes
+    assert record.ownership == ScheduleOwnership(owner="dora", visibility="private", enabled=True, shared_with=None)
+
+
+async def test_the_schedule_branch_over_a_stored_name_is_its_owner_s_edit_its_ownership_kept(
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
+) -> None:
+    shared = OWNERSHIP.model_copy(update={"visibility": "shared", "shared_with": "*"})
+    writer.seed("s", ownership=shared)
+    with platform_schedule_write():
+        await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=_HOURLY)
+    assert writer.writes[0].ownership == shared
+
+
+async def test_the_schedule_branch_never_writes_over_another_principal_s_schedule(
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
+) -> None:
+    writer.seed("s", ownership=OWNERSHIP.model_copy(update={"owner": "bob"}))
+    with (
+        platform_schedule_write(),
+        pytest.raises(RecordOutOfReachError, match=r"^schedule s is not yours or does not exist$"),
+    ):
+        await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=_HOURLY)
+    assert writer.writes == []
 
 
 async def test_the_schedule_branch_requires_a_name_and_a_valid_cadence(
-    branch: Callable[..., Callable[..., Any]], writer: FakeScheduleWriter
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
 ) -> None:
     minted = branch(SCHEDULE_EXTENSION)
-    with schedule_create_fire(), pytest.raises(ValueError, match="backend_schedule_name is required"):
+    with platform_schedule_write(), pytest.raises(ValueError, match="backend_schedule_name is required"):
         await minted(1, backend_schedule=_HOURLY)
-    with schedule_create_fire(), pytest.raises(ValidationError):
+    with platform_schedule_write(), pytest.raises(ValidationError):
         await minted(1, backend_schedule_name="nightly", backend_schedule={"type": "bogus"})
-    assert writer.written == []
+    assert writer.writes == []
 
 
 async def test_the_schedule_branch_refuses_a_cadence_the_writer_cannot_honour(
-    branch: Callable[..., Callable[..., Any]], writer: FakeScheduleWriter
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
 ) -> None:
     relative = {"kind": "interval", "every": 60, "relative": True}
     with (
-        schedule_create_fire(),
-        pytest.raises(ValueError, match="the acme backend does not support relative interval schedules"),
+        platform_schedule_write(),
+        pytest.raises(
+            UnsupportedScheduleError, match="the acme backend cannot fire this cadence: relative interval schedules"
+        ),
     ):
         await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=relative)
-    assert writer.written == []
+    assert writer.writes == []
+
+
+async def test_the_schedule_branch_refuses_a_name_the_writer_cannot_hold(
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
+) -> None:
+    writer.refused_name = "my schedule"
+    with (
+        platform_schedule_write(),
+        pytest.raises(UnsupportedScheduleError, match="the acme backend cannot hold a schedule named 'my schedule'"),
+    ):
+        await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="my schedule", backend_schedule=_HOURLY)
+    assert writer.writes == []
 
 
 async def test_the_schedule_branch_takes_a_relative_cadence_a_writer_honours(
-    branch: Callable[..., Callable[..., Any]], writer: FakeScheduleWriter
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
 ) -> None:
-    writer.relative_intervals = True
+    writer.fires_relative = True
     relative = {"kind": "interval", "every": 60, "relative": True}
-    with schedule_create_fire():
+    with platform_schedule_write():
         await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=relative)
-    assert writer.written[0].cadence == IntervalCadence(every=60.0, relative=True)
+    assert writer.writes[0].cadence == IntervalCadence(every=60.0, relative=True)
 
 
 async def test_the_schedule_branch_refuses_outside_the_create_door(
-    branch: Callable[..., Callable[..., Any]], writer: FakeScheduleWriter
+    branch: Callable[..., Callable[..., Any]], writer: FakeStore
 ) -> None:
-    with pytest.raises(ReservedScheduleKeyError, match="only through the platform's schedule-create door"):
+    with pytest.raises(ReservedScheduleKeyError, match="not the platform's own schedule write"):
         await branch(SCHEDULE_EXTENSION)(1, backend_schedule_name="s", backend_schedule=_HOURLY)
-    assert writer.written == []
+    assert writer.writes == []
 
 
 async def _tool_with_its_own_queue(queue: str) -> str:

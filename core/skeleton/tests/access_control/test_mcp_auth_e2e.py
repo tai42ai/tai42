@@ -19,16 +19,13 @@ from starlette.responses import PlainTextResponse
 from starlette.routing import Mount
 from starlette.testclient import TestClient
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_identity_redis import redis_api_key_provider as provider_module
 from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
-from .conftest import FakeAccessControlPg, FakeRedis, _FakeApp, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 _VALID_KEY = "valid-key"
 _MCP_SCOPE = "mcp-scope"
@@ -38,19 +35,9 @@ async def _endpoint(scope, receive, send) -> None:
     await PlainTextResponse("mcp-ok")(scope, receive, send)
 
 
-@pytest.fixture
-def bound_app():
-    """Bind a fake ``tai42_app`` so the enforcer can render the (empty) condition."""
-    from tai42_contract.app import tai42_app
-
-    app = _FakeApp()
-    with tai42_app.bound(app):
-        yield app
-
-
 def _client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     settings = AccessControlSettings()
-    identity_key = f"{redis_identity_settings().key_prefix}{hash_api_key(_VALID_KEY)}"
+    identity_key = redis_identity_settings().record_key(hash_api_key(_VALID_KEY))
     # The identity record hash + the version counter stay on Redis; the route and
     # the enforced policy body come from the Postgres store. No context is seeded —
     # an absent context hash reads as the empty live view via ``HGETALL``.
@@ -65,10 +52,7 @@ def _client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     pg.add_policy("u1", scopes=[_MCP_SCOPE], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
     # The owner principal's policy caps the key at request time (a ["*"] owner caps nothing).
     pg.add_policy("owner1", scopes=["*"])
-    ctx = make_client_ctx(fake)
-    monkeypatch.setattr(policy_module, "client_ctx", ctx)
-    monkeypatch.setattr(provider_module, "client_ctx", ctx)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_stores(monkeypatch, pg, fake)
 
     # The guarded endpoint mimics fastmcp's /mcp mount: the mcp-SDK route gate wraps
     # it, and the real access-control middleware chain runs in front.

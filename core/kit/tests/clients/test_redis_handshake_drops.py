@@ -13,12 +13,10 @@ import logging
 from typing import Any
 
 import pytest
-
-pytest.importorskip("redis")
-
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from tai42_kit.clients.impl import redis as redis_mod
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from ._redis_log import LOGGER, kit_warnings, on_warning
 from ._redis_socket_opens import count_async_connects, count_sync_connects
@@ -173,9 +171,9 @@ async def test_async_a_first_subscribe_whose_handshake_drops_is_retried(caplog: 
         try:
             with caplog.at_level(logging.WARNING, logger=LOGGER):
                 await pubsub.subscribe("events")
-            subscribed = await pubsub.get_message(timeout=1)
+            subscribed = await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             stub.publish(b"events", b"hello")
-            message = await pubsub.get_message(timeout=1)
+            message = await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
         finally:
             await pubsub.aclose()
             await client.aclose()
@@ -194,9 +192,9 @@ async def test_sync_a_first_subscribe_whose_handshake_drops_is_retried(caplog: p
         try:
             with caplog.at_level(logging.WARNING, logger=LOGGER):
                 await asyncio.to_thread(pubsub.subscribe, "events")
-            subscribed = await asyncio.to_thread(pubsub.get_message, timeout=1)
+            subscribed = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             stub.publish(b"events", b"hello")
-            message = await asyncio.to_thread(pubsub.get_message, timeout=1)
+            message = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
         finally:
             pubsub.close()
             client.close()
@@ -214,16 +212,16 @@ async def test_async_a_pubsub_reconnect_whose_handshake_drops_still_delivers(cap
         pubsub = client.pubsub(on_reconnect=lambda: reconnects.append(None))
         try:
             await pubsub.subscribe("events")
-            await pubsub.get_message(timeout=1)
+            await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             stub.drop()
             stub.drop_next(1)
             loop = asyncio.get_running_loop()
             # The reconnect is refused once, then its handshake drops once, then it connects.
             with caplog.at_level(logging.WARNING, logger=LOGGER):
                 async with on_warning(1, lambda: stub.come_back(loop)):
-                    resubscribed = await pubsub.get_message(timeout=1)
+                    resubscribed = await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             stub.publish(b"events", b"after")
-            message = await pubsub.get_message(timeout=1)
+            message = await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
         finally:
             await pubsub.aclose()
             await client.aclose()
@@ -242,16 +240,16 @@ async def test_sync_a_pubsub_reconnect_whose_handshake_drops_still_delivers(capl
         pubsub = client.pubsub(on_reconnect=lambda: reconnects.append(None))
         try:
             await asyncio.to_thread(pubsub.subscribe, "events")
-            await asyncio.to_thread(pubsub.get_message, timeout=1)
+            await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             stub.drop()
             stub.drop_next(1)
             loop = asyncio.get_running_loop()
             # The reconnect is refused once, then its handshake drops once, then it connects.
             with caplog.at_level(logging.WARNING, logger=LOGGER):
                 async with on_warning(1, lambda: stub.come_back(loop)):
-                    resubscribed = await asyncio.to_thread(pubsub.get_message, timeout=1)
+                    resubscribed = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             stub.publish(b"events", b"after")
-            message = await asyncio.to_thread(pubsub.get_message, timeout=1)
+            message = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
         finally:
             pubsub.close()
             client.close()

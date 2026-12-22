@@ -1,0 +1,22 @@
+  - kind: tool
+    name: acme_status
+    # The module the package ships; importing it registers the tool.
+    module: acme_tools.tools
+    description: Report the status of an Acme account, with the user's own token.
+    # The item ships the connector ``acme``: each call receives the acting user's connection
+    # of it (``call_connection()``). Another item of the same plugin may name it with
+    # ``uses_connector: acme`` instead of shipping its own.
+    connector:
+      id: acme
+      category: communication
+      ways:
+        - id: token
+          label: Paste an Acme token
+          credential:
+            kind: form
+            fields:
+              - key: api_token
+                label: API token
+                target: header
+                required: true
+                secret: true

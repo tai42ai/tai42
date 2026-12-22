@@ -2,7 +2,8 @@
 recorder door.
 
 The ``monitor`` builtin wraps a standalone tool call in a ``SpanKind.TOOL`` span and
-records ``mask_secrets(args/kwargs)`` on entry and ``mask_secrets(result)`` on exit.
+hands the writer its args/kwargs on entry and its result on exit; the writer's encoding
+masks every wrapped secret in them.
 A preset over a base tool bakes a ``!ENV ${VAR}`` reference into a nested
 ``fixed_kwargs`` leaf; running its monitor branch forwards the resolved value to the
 base tool, whose return rides back through the span — masked to the placeholder,
@@ -29,10 +30,13 @@ from tai42_skeleton.monitoring import (
     NoOpSpan,
     NoOpWriter,
     init_monitoring,
-    reset_monitoring,
 )
 
 from ._manager_fixtures import FakeVersioningPg
+
+pytestmark = pytest.mark.usefixtures(
+    "preset_use_admitted", "door_context", "monitoring_registry_cleared", "as_the_platform"
+)
 
 _VAR = "PRESET_MONITOR_SECRET_VAR"
 _RESOLVED = "resolved-monitor-credential"
@@ -84,14 +88,9 @@ _MANIFEST = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _monitoring() -> Iterator[None]:
-    reset_monitoring()
-    yield
-    reset_monitoring()
-
-
-def test_monitor_span_masks_a_preset_baked_reference(pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_monitor_span_masks_a_preset_baked_reference(
+    versioning_pg: FakeVersioningPg, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setenv(_VAR, _RESOLVED)
     backend = _RecordingMonitoring()
     init_monitoring(backend)

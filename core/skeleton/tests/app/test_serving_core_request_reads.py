@@ -11,11 +11,10 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
-import os
 from typing import Any
 
 import pytest
-from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import epoch_defaults, instance
 from tai42_skeleton.app.epoch import Epoch, build_and_swap_epoch, current_epoch
@@ -29,22 +28,7 @@ _MANIFEST: dict[str, Any] = {
 }
 
 
-@pytest.fixture(autouse=True)
-def _restore_process_env():
-    """A successful build+swap leaves its applied env and its routes live; restore both around each test."""
-    from tai42_skeleton.app import applied_env
-    from tai42_skeleton.app.route_registry import route_registry
-
-    snapshot = dict(os.environ)
-    routes_before = dict(route_registry._routes)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
-    reset_all_settings()
-    for key in list(route_registry._routes):
-        if key not in routes_before:
-            del route_registry._routes[key]
+pytestmark = pytest.mark.usefixtures("process_env_restored", "route_registry_restored")
 
 
 def _reload_from(monkeypatch: pytest.MonkeyPatch, manifest: dict[str, Any]) -> None:
@@ -118,7 +102,7 @@ def test_a_task_born_in_the_build_reads_its_generation_once_swapped_in(monkeypat
     born: dict[str, Any] = {}
 
     async def _long_lived() -> Any:
-        await release.wait()
+        await park_until(release)
         return app._serving_core
 
     async def _build_serving_app(epoch: Epoch) -> Any:

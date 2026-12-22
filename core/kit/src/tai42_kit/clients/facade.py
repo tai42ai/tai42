@@ -47,4 +47,4 @@ async def _fresh_client[T](client_cls: type[PooledClient[T]], kw: dict) -> Async
     try:
         yield client
     finally:
-        await inst._close(client)
+        await inst._close_to_its_end(client)

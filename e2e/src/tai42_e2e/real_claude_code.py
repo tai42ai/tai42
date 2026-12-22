@@ -1,0 +1,58 @@
+"""What the real Claude Code legs share, whichever set holds one: the marks of a real leg and of one that calls
+Anthropic, a session on a cheap model, how long a real turn is waited for, and the proof that the engine which
+answered is the pinned release.
+"""
+
+from __future__ import annotations
+
+import importlib.metadata
+import os
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from tai42_e2e.engine_code import protocol
+from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.manifests import CLAUDE_CODE
+from tai42_e2e.session_setup import opened, template
+from tai42_e2e.settings import LLM_PROVIDERS, real_llm_model
+
+#: How long a real turn is waited for, its engine's start included.
+REAL_TURN_DEADLINE = 180.0
+
+#: The marks of a real leg. A leg's time holds its stack's boot and its turns.
+REAL_LEG = [pytest.mark.claude_code_real, pytest.mark.timeout(600)]
+
+#: A leg that calls Anthropic: the real leg of the ``claude_agent`` seam.
+CALLS_ANTHROPIC = pytest.mark.leg("real", "claude_agent")
+
+#: The marks of a module whose legs call Anthropic.
+ANTHROPIC_LEG = [*REAL_LEG, CALLS_ANTHROPIC]
+
+
+def anthropic_model() -> str:
+    """The Anthropic model a leg runs on."""
+    return real_llm_model(os.environ, LLM_PROVIDERS["anthropic"])
+
+
+async def anthropic_session(
+    api: ApiClient, uniq: Callable[[str], str], *, kind_settings: dict[str, Any] | None = None, **fields: Any
+) -> str:
+    """An opened session of a fresh template of the kind, ``fields`` the template's; its id.
+
+    It runs :func:`anthropic_model` unless ``kind_settings`` names a model."""
+    settings = {"model": anthropic_model(), **(kind_settings or {})}
+    return await opened(api, await template(api, uniq, kind=CLAUDE_CODE, kind_settings=settings, **fields))
+
+
+def assert_the_pinned_engine_answered(logged: list[dict[str, Any]]) -> None:
+    """Assert the engine of an answered session, whose log is ``logged``, is the release the kind is written against.
+
+    The kind refuses any other at the engine's start with an ``error``, so a log that holds none is an engine at the
+    pin; this environment's own install is compared with the pin itself."""
+    errors = [frame["data"] for frame in logged if frame["event"] == "error"]
+    assert errors == [], f"the session logged {errors}"
+    installed = importlib.metadata.version("claude-agent-sdk")
+    pin = protocol.CLAUDE_AGENT_SDK_VERSION
+    assert installed == pin, f"this environment holds claude-agent-sdk {installed}, not the kind's pin {pin}"

@@ -9,15 +9,14 @@ import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import target_config as store_module
+from tai42_skeleton.operations.conversations import target_config as target_config_ops_module
 
-from .fake_config_redis import FakeConfigRedis, make_config_client_ctx
-
-
-class _FakeAgents:
-    def all_agents(self) -> dict[str, object]:
-        return {"assistant": object()}
+from .._fakes.session_target_owner import sessions_owned_by
+from .conftest import conversations_router
+from .fake_config_redis import FakeConfigRedis
 
 
 class _FakeTools:
@@ -34,31 +33,19 @@ class _FakeTools:
 
 
 class _FakeApp:
-    agents = _FakeAgents()
     tools = _FakeTools()
     storage = SimpleNamespace(provider=None)
-
-
-def _router():
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app.instance import app as skeleton_app
-
-    with tai42_app.bound(skeleton_app):
-        from tai42_skeleton.routers import conversations as router
-
-    return router
 
 
 @pytest.fixture
 def client(monkeypatch) -> TestClient:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeConfigRedis()
-    monkeypatch.setattr(store_module, "client_ctx", make_config_client_ctx(fake))
-    router = _router()
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(fake))
+    router = conversations_router()
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance, "app", _FakeApp(), raising=False)
+    monkeypatch.setattr(instance, "_app", _FakeApp())
     routes = [
         Route("/api/conversation-configs", router.list_conversation_configs, methods=["GET"]),
         Route(
@@ -143,6 +130,15 @@ def test_a_put_to_an_unknown_target_is_a_400(client):
     resp = client.put("/api/conversation-configs/agent/ghost", json={"multichannel": True})
     assert resp.status_code == 400
     assert resp.json()["error"] == "conversation config target agent 'ghost' is not a registered agent"
+
+
+def test_a_put_to_a_session_target_of_another_principal_is_a_400(client, monkeypatch):
+    sessions_owned_by(monkeypatch, "someone-else")
+    monkeypatch.setattr(target_config_ops_module, "caller", lambda: "alice")
+    resp = client.put("/api/conversation-configs/session/s-1", json={"multichannel": True})
+    assert resp.status_code == 400
+    assert resp.json() == {"error": "session s-1 is not yours", "field": "target_name"}
+    assert client.get("/api/conversation-configs/session/s-1").status_code == 404
 
 
 def test_get_unknown_is_a_404(client):

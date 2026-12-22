@@ -27,7 +27,7 @@ that one loop, so every step of the body runs there:
   body, which excludes the OTHER live consumers of this process's modules:
   a backend work loop that forks a job child, and a backend job that runs in this
   process. A re-importing body pops the manifest modules out of ``sys.modules`` and
-  re-imports them (``import_or_reload_package``); a child forked during that window
+  re-imports them (``tai42_skeleton.app.importer``); a child forked during that window
   inherits a held ``importlib`` per-module lock whose owner thread does not exist
   post-fork — it blocks forever on that import and wedges the work loop monitoring it —
   and an in-process job imports against the module table the re-import is tearing
@@ -76,8 +76,9 @@ for the lock cannot move, so it leaves the in-flight count while it waits:
   in-flight work again once it holds the lock.
 
 Both acquire through :func:`hold_recorded`, as does any other lock whose holder may drive a
-retire (the config-write lock a settings-profile apply holds across its build), so every such
-waiter is recorded the same way. A blocking span taken off the loop (the config store's
+retire (the config-write lock a settings-profile apply holds across its build, and the stored
+files' records lock its configuration hold keeps across the same build), so every such waiter is
+recorded the same way. A blocking span taken off the loop (the config store's
 exclusive write span) is entered through :func:`hold_recorded_blocking`, which records its
 waiter the same way. Both record through :func:`recorded_wait`, which also records a wait with
 no lock: admitted work waiting on work outside this process that may drive its reload (a queued
@@ -98,10 +99,15 @@ import asyncio
 import contextvars
 import logging
 import os
-import sys
 import threading
 from collections.abc import AsyncIterator, Awaitable, Callable
-from contextlib import AbstractContextManager, AsyncExitStack, ExitStack, asynccontextmanager
+from contextlib import (
+    AbstractAsyncContextManager,
+    AbstractContextManager,
+    AsyncExitStack,
+    ExitStack,
+    asynccontextmanager,
+)
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -239,19 +245,21 @@ async def recorded_wait(party: GateParty | None = None) -> AsyncIterator[GatePar
 
 
 @asynccontextmanager
-async def hold_recorded(lock: ProcessLock, party: GateParty | None = None) -> AsyncIterator[GateParty]:
-    """Hold ``lock``, with ``party`` (the current one by default) in a :func:`recorded_wait` while it waits.
+async def hold_recorded[Held](
+    acquisition: AbstractAsyncContextManager[Held], party: GateParty | None = None
+) -> AsyncIterator[tuple[GateParty, Held]]:
+    """Enter the lock hold ``acquisition`` with ``party`` (the current one by default) in a :func:`recorded_wait`.
 
     For a lock whose holder may drive a retire of the waiter's generation. Its fork-gate job span
     is parked while it waits (:meth:`~tai42_kit.fork_gate.ForkGate.parked_span`), as the holder
     may be starting a re-import, and counts again before it holds the lock. A waiter stopped
-    (cancelled, timed out) while its span counts again does not keep the lock. Yields the party,
-    released on exit.
+    (cancelled, timed out) while its span counts again, or whose wait's end raises, does not keep
+    the lock. Yields the party and what the acquisition entered, the hold exited on exit.
     """
     async with AsyncExitStack() as holding:
         async with recorded_wait(party) as party, fork_gate.parked_span(timeout=JOB_SPAN_WAIT_SECONDS):
-            await holding.enter_async_context(lock.held())
-        yield party
+            entered = await holding.enter_async_context(acquisition)
+        yield party, entered
 
 
 class _ThreadEntry:
@@ -387,7 +395,7 @@ class ReloadGate:
         :meth:`run` holds it around every reload body; a body is never run under it directly,
         so every body runs on the serving loop.
         """
-        async with hold_recorded(self._lock) as party:
+        async with hold_recorded(self._lock.held()) as (party, _held):
             party.drive()
             self._reloading = True
             try:
@@ -401,7 +409,7 @@ class ReloadGate:
 
         Use ``async with reload_gate.synchronized(): ...``.
         """
-        async with hold_recorded(self._lock):
+        async with hold_recorded(self._lock.held()):
             yield
 
     @property
@@ -464,5 +472,4 @@ class ReloadGate:
 # The one process-wide gate. Routers import this singleton and check
 # ``reload_gate.reloading`` at entry; reload callers await ``reload_gate.run(...)``.
 reload_gate = ReloadGate()
-if sys.platform != "win32":
-    os.register_at_fork(after_in_child=reload_gate.reset_after_fork)
+os.register_at_fork(after_in_child=reload_gate.reset_after_fork)

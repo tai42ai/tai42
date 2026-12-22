@@ -14,7 +14,6 @@ from tai42_contract.states.binding import (
     StateBinding,
     StateInjection,
     StateUpdate,
-    binding_template_refs,
     outcome_input_params,
     outcome_program_refusal,
 )
@@ -58,6 +57,7 @@ from tai42_contract.states.models import (
     STATE_NAME_RE,
     SUBJECT_KIND_RE,
     TEMPLATE_NAME_RE,
+    THREAD_KIND,
     ApplyResult,
     AttachBody,
     CompletedOrigin,
@@ -69,7 +69,6 @@ from tai42_contract.states.models import (
     StateBatchWrite,
     StateContext,
     StateDeclaration,
-    StateDoor,
     StateRecord,
     StateRegimeRule,
     StateSubject,
@@ -96,6 +95,7 @@ from tai42_contract.states.ops import (
     MAX_PATH_SEGMENTS,
     MAX_REMOVE_KEYS,
     OPS,
+    item_matches,
     json_equal,
     keyed_op_match_counts,
     path_overlaps,
@@ -121,7 +121,7 @@ from tai42_contract.states.rendered import (
     ResolvedTemplateJq,
     TemplateJqReference,
 )
-from tai42_contract.states.unit import StateUnit, StateUnitClosedError
+from tai42_contract.states.unit import StateUnit, StateUnitClosedError, StateUnitSaveFailedError
 from tai42_contract.states.validation import (
     RecordCheckItem,
     RecordValidation,
@@ -142,6 +142,7 @@ __all__ = [
     "STATE_NAME_RE",
     "SUBJECT_KIND_RE",
     "TEMPLATE_NAME_RE",
+    "THREAD_KIND",
     "ApplyResult",
     "AttachBody",
     "AttachConflictError",
@@ -183,7 +184,6 @@ __all__ = [
     "StateDeclaration",
     "StateDeclarationSaved",
     "StateDetached",
-    "StateDoor",
     "StateExistsError",
     "StateInjection",
     "StateMigration",
@@ -204,6 +204,7 @@ __all__ = [
     "StateTemplateTrace",
     "StateUnit",
     "StateUnitClosedError",
+    "StateUnitSaveFailedError",
     "StateUpdate",
     "StatesError",
     "StatesNotConfiguredError",
@@ -223,7 +224,7 @@ __all__ = [
     "WriteEntry",
     "WriteOrigin",
     "WritesPage",
-    "binding_template_refs",
+    "item_matches",
     "json_equal",
     "keyed_op_match_counts",
     "outcome_input_params",

@@ -23,7 +23,9 @@ from typing import Any
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.template import TemplatedText
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object, validate_body
@@ -34,6 +36,17 @@ from tai42_skeleton.operations.templates import get_template as _get_template_op
 from tai42_skeleton.operations.templates import list_templates as _list_templates_op
 from tai42_skeleton.operations.templates import render_template as _render_template_op
 from tai42_skeleton.operations.templates import upload_template as _upload_template_op
+
+#: The templates family's door.
+API_TEMPLATES_DOOR = DoorDeclaration(
+    name="api:templates",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page="storage",
+    owner=__name__,
+)
+register_door(API_TEMPLATES_DOOR)
 
 
 async def _extract_fetch(request: Request) -> dict[str, Any]:
@@ -71,6 +84,7 @@ async def _extract_render(request: Request) -> dict[str, Any]:
 list_templates = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_templates_op),
+    door=API_TEMPLATES_DOOR.name,
     path="/api/templates",
     method="GET",
     action="read",
@@ -79,6 +93,7 @@ list_templates = register_operation_route(
 get_template = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_template_op),
+    door=API_TEMPLATES_DOOR.name,
     path="/api/template",
     method="POST",
     context_extractor=_extract_fetch,
@@ -88,6 +103,7 @@ get_template = register_operation_route(
 upload_template = register_operation_route(
     tai42_app,
     operation_metadata_of(_upload_template_op),
+    door=API_TEMPLATES_DOOR.name,
     path="/api/upload-template",
     method="POST",
     context_extractor=_extract_upload,
@@ -97,6 +113,7 @@ upload_template = register_operation_route(
 delete_template = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_template_op),
+    door=API_TEMPLATES_DOOR.name,
     path="/api/delete-template",
     method="POST",
     context_extractor=_extract_delete,
@@ -106,6 +123,7 @@ delete_template = register_operation_route(
 delete_template_dir = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_template_dir_op),
+    door=API_TEMPLATES_DOOR.name,
     path="/api/delete-template-dir",
     method="POST",
     context_extractor=_extract_delete,
@@ -115,6 +133,7 @@ delete_template_dir = register_operation_route(
 render_template = register_operation_route(
     tai42_app,
     operation_metadata_of(_render_template_op),
+    door=API_TEMPLATES_DOOR.name,
     path="/api/render-template",
     method="POST",
     context_extractor=_extract_render,
@@ -124,6 +143,7 @@ render_template = register_operation_route(
 clear_templates_cache = register_operation_route(
     tai42_app,
     operation_metadata_of(_clear_templates_cache_op),
+    door=API_TEMPLATES_DOOR.name,
     path="/api/clear-templates-cache",
     method="POST",
     action="write",

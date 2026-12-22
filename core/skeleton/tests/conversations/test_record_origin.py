@@ -17,10 +17,9 @@ def _record(**overrides) -> ConversationRecord:
     fields: dict = {
         "message_id": "m1",
         "route_name": "chat",
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": "bridge:chat:+1",
         "client_address": "+1",
-        "channel": "twilio",
         "our_identity": "+15550001111",
         "origin": "client",
         "inbound_text": "ask",
@@ -106,8 +105,7 @@ def test_a_designed_silent_completion_record_is_valid_on_both_doors():
     )
     api = _record(
         origin="operator",
-        door="api",
-        channel=None,
+        door="api:conversations-messages",
         our_identity=None,
         inbound_text="",
         caller_principal="op-1",
@@ -132,6 +130,11 @@ def test_operator_record_still_requires_non_blank_answer():
 def test_operator_record_refuses_an_inbound_form_tag():
     with pytest.raises(ValueError, match="operator record carries no inbound_form_tag"):
         _record(origin="operator", inbound_text="", caller_principal="op-1", inbound_form_tag="ref-42")
+
+
+def test_operator_record_refuses_inbound_params():
+    with pytest.raises(ValueError, match="operator record carries no inbound_params"):
+        _record(origin="operator", inbound_text="", caller_principal="op-1", inbound_params={"ref": "R-7"})
 
 
 def test_caller_view_publishes_origin():
@@ -199,7 +202,7 @@ def test_a_completion_record_answering_an_event_turn_is_valid():
         operator_send=False,
         inbound_kind="event",
         inbound_text="",
-        caller_principal="system:agent-resume",
+        caller_principal="system:park-resume",
     )
     assert record.inbound_kind == "event"
     assert record.inbound_event is None
@@ -213,7 +216,7 @@ def test_an_operator_record_refuses_an_event_payload():
             inbound_kind="event",
             inbound_text="",
             inbound_event={"event_id": "E1", "kind": "provider.update", "payload": {}},
-            caller_principal="system:agent-resume",
+            caller_principal="system:park-resume",
         )
 
 
@@ -222,7 +225,7 @@ def test_a_failed_completion_record_carries_the_error_state():
         origin="operator",
         operator_send=False,
         inbound_text="",
-        caller_principal="system:agent-resume",
+        caller_principal="system:park-resume",
         answer_status="error",
         answer="Sorry",
         error="tool run failed: boom",

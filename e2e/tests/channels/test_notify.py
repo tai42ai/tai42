@@ -13,17 +13,19 @@ import asyncio
 from collections.abc import Callable
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.asks import ask_over
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio
+from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
 from ._support import (
+    STUB_DELIVERY_CASES,
     ChannelCase,
     await_true,
-    cancel_and_join,
     count_correlation_keys,
-    is_pending,
     post_inbound,
     tool_content_text,
 )
@@ -43,6 +45,7 @@ pytestmark = pytest.mark.backendless
     "setting:channel-allowed-recipients",
     "setting:TAI_PUBLIC_BASE_URL",
 )
+@STUB_DELIVERY_CASES
 async def test_notify_external_is_plain_and_stateless(channel_case: ChannelCase, uniq: Callable[[str], str]) -> None:
     case = channel_case
     stack = case.stack
@@ -52,12 +55,9 @@ async def test_notify_external_is_plain_and_stateless(channel_case: ChannelCase,
     probe_q = uniq(f"{case.name}_probe")
     baseline = count_correlation_keys(stack, case.correlation_prefix)
 
-    async def ask_probe() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool("ask", {"question": probe_q, "channel": case.name})
-        return result.data.answer
-
-    probe_task = asyncio.create_task(ask_probe())
+    probe_task = asyncio.create_task(
+        ask_over(stack.mcp(port=stack.port_a), {"question": probe_q, "channel": case.name})
+    )
     try:
         probe_record = await await_true(
             lambda: case.sends_matching(probe_q), deadline=8.0, message=f"{case.name}: Tier-2 probe not delivered"
@@ -71,7 +71,7 @@ async def test_notify_external_is_plain_and_stateless(channel_case: ChannelCase,
         case.assert_inbound_forwarded(await post_inbound(stack, case.inbound_path, good))
         await asyncio.wait_for(probe_task, timeout=15.0)
     finally:
-        await cancel_and_join(probe_task)
+        await cancel_and_wait(probe_task)
 
     # notify_user completes without blocking (no interaction, no reply wait).
     message = uniq(f"{case.name}_notify")
@@ -87,8 +87,8 @@ async def test_notify_external_is_plain_and_stateless(channel_case: ChannelCase,
     assert case.outbound_recipient(records[0]) == case.allowlisted_recipient
     case.assert_notify_plain(records[0], message)
     # Fire-and-forget: no interaction anywhere, and ZERO correlation keys added.
-    assert not await is_pending(stack, stack.port_a, message)
-    assert not await is_pending(stack, stack.port_b, message)
+    assert not await is_pending(stack, stack.port_a, None, message)
+    assert not await is_pending(stack, stack.port_b, None, message)
     assert count_correlation_keys(stack, case.correlation_prefix) == keys_before
 
 
@@ -147,5 +147,5 @@ async def test_notify_unlisted_recipient_fails_closed(channel_case: ChannelCase,
 
     assert result.is_error
     assert f"is not on {case.allowlist_env}" in tool_content_text(result)
-    # Nothing sent, and notify stores nothing — plain absence, nothing to prune.
+    # Nothing sent; the refused send's feed record stays, written before the send.
     assert case.sends_matching(message) == []

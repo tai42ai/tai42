@@ -18,18 +18,21 @@ pytest.importorskip("jq")
 
 import referencing.exceptions
 from tai42_contract.states.errors import AttachConflictError, TemplateValidationError
-from tai42_contract.states.models import StateTemplateDeclarations, StateTemplateParameter
+from tai42_contract.states.models import StateTemplateDeclarations, StateTemplateDocument, StateTemplateParameter
 from tai42_contract.template import TemplatedText, TemplateRenderError
 
 from tai42_kit.compute import ComputeWorkerLostError
 from tai42_kit.states.templates import StateTemplate, attach_rules, validate_template
 from tai42_kit.states.templates.attach_rules import (
+    effective_parameters,
     validate_attach_declarations,
+    validate_attach_declarations_schema,
     validate_attach_path,
     validate_attach_values,
     validate_effective_parameters,
     validate_reconcile_input,
 )
+from tai42_kit.time_testing import poll_until_blocking
 from tai42_kit.utils.data import JqBudgetExceededError
 
 from ._template_documents import template_doc
@@ -68,7 +71,7 @@ def hits() -> Iterator[tuple[str, list[str]]]:
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}", asked
     server.shutdown()
-    thread.join()
+    poll_until_blocking(lambda: not thread.is_alive())
     server.server_close()
 
 
@@ -122,6 +125,40 @@ async def test_attach_values_declaration_branches() -> None:
         await _validate(checked, {}, {"n": -1})
     # a passing declaration set clears every gate (the happy path through the check)
     await _validate(checked, {}, {"n": 3})
+
+
+async def test_a_stored_document_is_judged_as_its_validated_template_is() -> None:
+    # A stored document whose fragment is a by-id text, never resolved here.
+    document = StateTemplateDocument.model_validate(
+        template_doc(
+            schema={"id": "schemas/base"},
+            parameters={"cap": {"schema": {"type": "integer"}, "default": 3}},
+            declarations={
+                "schema": {"type": "object", "properties": {"n": {"type": "integer"}}},
+                "check": {"content": ".n <= $parameters.cap"},
+            },
+        )
+    )
+    assert effective_parameters(document, None) == {"cap": 3}
+    await validate_attach_values(document, None, {"n": 3}, _inline_content)
+    with pytest.raises(TemplateValidationError, match="is invalid"):
+        await validate_attach_values(document, {"cap": "x"}, {"n": 3}, _inline_content)
+    with pytest.raises(TemplateValidationError, match="rejected by template"):
+        await validate_attach_values(document, None, {"n": 4}, _inline_content)
+
+
+def test_the_declarations_schema_is_judged_without_the_check() -> None:
+    template = validate_template(
+        template_doc(
+            declarations={
+                "schema": {"type": "object", "properties": {"n": {"type": "integer"}}},
+                "check": {"content": "false"},
+            }
+        )
+    )
+    validate_attach_declarations_schema(template, {"n": 1})
+    with pytest.raises(TemplateValidationError, match="invalid under template"):
+        validate_attach_declarations_schema(template, {"n": "bad"})
 
 
 async def test_attach_values_check_string_message_and_eval_error() -> None:

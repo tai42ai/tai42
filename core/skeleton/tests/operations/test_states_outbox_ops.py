@@ -13,8 +13,15 @@ from typing import Any
 import pytest
 from tai42_contract.states.errors import StatesNotConfiguredError
 from tai42_contract.states.models import CompletedOrigin, StateBatchWrite, StateSubject, WriteOrigin
+from tai42_kit.utils.keyset_paging import pack_cursor
 
-from tai42_skeleton.operations import ConflictError, NotFoundError, NotSupportedError, ValidationRejectedError
+from tai42_skeleton.operations import (
+    BadRequestError,
+    ConflictError,
+    NotFoundError,
+    NotSupportedError,
+    ValidationRejectedError,
+)
 from tai42_skeleton.operations import states_outbox as ops
 from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem, OutboxRow, OutboxSubject
 from tai42_skeleton.states.service.pending_saves import RetryOutcome
@@ -99,12 +106,12 @@ def facet(monkeypatch: pytest.MonkeyPatch) -> _Facet:
 async def test_the_list_serves_the_view_and_the_totals(facet: _Facet) -> None:
     facet.rows = [_row(9), _row(8, status="calls", last_error=None)]
     facet.counts = {"failed": 1, "calls": 3, "pending": 2}
-    page = await ops.list_state_pending_saves(status=None, limit=2, cursor="12")
+    page = await ops.list_state_pending_saves(status=None, page_size=2, cursor=pack_cursor("12"))
     assert facet.listed == [{"status": None, "limit": 2, "before": 12}]
     assert page["outstanding"] == 6
     assert page["failed"] == 1
     # A full page names the next cursor: the last id served.
-    assert page["next_cursor"] == "8"
+    assert page["next_cursor"] == pack_cursor("8")
     first = page["items"][0]
     assert first == {
         "id": "9",
@@ -139,7 +146,7 @@ async def test_an_awaiting_save_serves_the_subjects_of_its_held_writes_and_count
 ) -> None:
     facet.rows = [_awaiting(9)]
     facet.counts = {"awaiting_outcome": 2, "failed": 1}
-    page = await ops.list_state_pending_saves(status=None, limit=50)
+    page = await ops.list_state_pending_saves(status=None, page_size=50)
     assert (page["outstanding"], page["awaiting_outcome"], page["failed"]) == (3, 2, 1)
     [item] = page["items"]
     assert (item["status"], item["landed_status"]) == ("awaiting_outcome", None)
@@ -149,7 +156,7 @@ async def test_an_awaiting_save_serves_the_subjects_of_its_held_writes_and_count
 async def test_a_parked_save_is_listed_and_counted_as_parked_and_outstanding(facet: _Facet) -> None:
     facet.rows = [replace(_awaiting(9), status="parked")]
     facet.counts = {"awaiting_outcome": 1, "parked": 2}
-    page = await ops.list_state_pending_saves(status="parked", limit=50)
+    page = await ops.list_state_pending_saves(status="parked", page_size=50)
     assert facet.listed == [{"status": "parked", "limit": 50, "before": None}]
     assert (page["outstanding"], page["awaiting_outcome"], page["parked"]) == (3, 1, 2)
     [item] = page["items"]
@@ -158,31 +165,43 @@ async def test_a_parked_save_is_listed_and_counted_as_parked_and_outstanding(fac
 
 async def test_a_released_save_serves_the_status_its_reply_landed_with(facet: _Facet) -> None:
     facet.rows = [replace(_row(9, status="pending", last_error=None), landed_status="delivered")]
-    page = await ops.list_state_pending_saves(status=None, limit=50)
+    page = await ops.list_state_pending_saves(status=None, page_size=50)
     assert page["items"][0]["landed_status"] == "delivered"
 
 
 async def test_a_short_page_is_the_last(facet: _Facet) -> None:
     facet.rows = [_row(3)]
-    page = await ops.list_state_pending_saves(status="failed", limit=50)
+    page = await ops.list_state_pending_saves(status="failed", page_size=50)
     assert page["next_cursor"] is None
     assert page["failed"] == 0
     assert facet.listed == [{"status": "failed", "limit": 50, "before": None}]
 
 
-@pytest.mark.parametrize(
-    ("kwargs", "message"),
-    [
-        ({"status": "held"}, "status is 'outstanding', 'failed', 'awaiting_outcome' or 'parked'"),
-        ({"limit": 0}, "limit is between 1 and 200"),
-        ({"limit": 201}, "limit is between 1 and 200"),
-        ({"cursor": "x"}, "a pending save id is an integer"),
-        ({"cursor": "0"}, "a pending save id is a positive integer"),
-    ],
-)
-async def test_the_list_refuses_bad_input_loudly(facet: _Facet, kwargs: dict[str, Any], message: str) -> None:
-    with pytest.raises(ValidationRejectedError, match=message):
-        await ops.list_state_pending_saves(**kwargs)
+async def test_the_list_refuses_an_unknown_status_loudly(facet: _Facet) -> None:
+    with pytest.raises(
+        ValidationRejectedError, match="status is 'outstanding', 'failed', 'awaiting_outcome' or 'parked'"
+    ):
+        await ops.list_state_pending_saves(status="held")  # pyright: ignore[reportArgumentType]
+    assert facet.listed == []
+
+
+async def test_a_page_size_below_one_is_refused_as_every_paged_door_does(facet: _Facet) -> None:
+    with pytest.raises(BadRequestError, match=r"^page_size must be >= 1, got page_size=0$"):
+        await ops.list_state_pending_saves(page_size=0)
+    assert facet.listed == []
+
+
+async def test_a_page_size_above_the_cap_is_capped_and_its_full_page_names_the_next_cursor(facet: _Facet) -> None:
+    facet.rows = [_row(row_id) for row_id in range(300, 100, -1)]
+    page = await ops.list_state_pending_saves(page_size=1000)
+    assert facet.listed == [{"status": None, "limit": 200, "before": None}]
+    assert page["next_cursor"] == pack_cursor("101")
+
+
+@pytest.mark.parametrize("cursor", ["x", "12", pack_cursor("x"), pack_cursor("0")])
+async def test_the_list_refuses_a_malformed_cursor_as_every_paged_door_does(facet: _Facet, cursor: str) -> None:
+    with pytest.raises(BadRequestError, match=r"^'cursor' is malformed; use only a next_cursor a prior page returned$"):
+        await ops.list_state_pending_saves(cursor=cursor)
     assert facet.listed == []
 
 

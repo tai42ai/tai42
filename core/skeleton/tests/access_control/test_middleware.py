@@ -13,53 +13,24 @@ from fastmcp.server.auth import AccessToken
 from starlette.authentication import AuthCredentials, UnauthenticatedUser
 from starlette.types import ASGIApp
 from tai42_contract.access_control.context import caller_may_read_secrets, get_current_user_id
-from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider
 
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
-from tai42_skeleton.access_control.middleware import (
-    DisabledAccessControlSecretCapabilityMiddleware,
-    ResourceGuardMiddleware,
-)
+from tai42_skeleton.access_control import middleware as middleware_module
+from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware, ResourceGuardMiddleware
 from tai42_skeleton.access_control.path_canon import canonicalize_path
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition
-from tai42_skeleton.access_control.roles import editor_jq
+from tai42_skeleton.access_control.role_surface import editor_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
+from tai42_skeleton.authz.execution_identity import get_execution_identity
+from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .._audit_lines import AUDIT_REJECT_LINE, audit_lines, only_audit_line
+from .._fakes.no_identity_provider import NoIdentityProvider
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 PUBLIC_ID = "public"
-
-# The refusal audit line ResourceGuard._deny writes at each http deny; the trailing
-# ``reason=`` group is present for the 403s, absent for the 401s.
-_REJECT_LINE = re.compile(
-    r"^audit: principal=(?P<principal>\S+) method=(?P<method>\S+) route=(?P<route>\S+) "
-    r"status=(?P<status>\d+) duration_ms=(?P<duration_ms>\d+) ts=(?P<ts>\S+)"
-    r"(?: reason=(?P<reason>\S+))?$"
-)
-
-
-def _audit_lines(caplog) -> list[str]:
-    return [r.getMessage() for r in caplog.records if r.getMessage().startswith("audit: ")]
-
-
-def _one_reject(caplog) -> re.Match[str]:
-    lines = _audit_lines(caplog)
-    assert len(lines) == 1, lines
-    match = _REJECT_LINE.fullmatch(lines[0])
-    assert match is not None, lines[0]
-    return match
-
-
-class _NoIdentityProvider(IdentityProvider):
-    """A provider that authenticates nobody — used to drive the real verifier
-    inside the guard for unauthenticated end-to-end checks."""
-
-    async def validate_token(self, token: str) -> AuthIdentity | None:
-        return None
 
 
 class _FakeVerifier(AccessControlVerifier):
@@ -144,6 +115,7 @@ def _make_app(captured):
         captured["called"] = True
         captured["user_id_in_ctx"] = get_current_user_id()
         captured["secret_capable_in_ctx"] = caller_may_read_secrets()
+        captured["identity_in_ctx"] = get_execution_identity()
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b"ok"})
 
@@ -303,53 +275,61 @@ async def test_slashed_key_record_door_is_gated_like_a_plain_key_never_public(mo
         assert _status(sent) == 403, f"scopeless non-admin not denied on {key}: {_status(sent)}"
 
 
-async def test_admin_caller_is_secret_capable_mid_request_and_reset_after():
-    """The guard binds the caller's secret-read capability from the admin discriminator
-    the auth backend stamped: an admin reads secret-capable mid-request, and the flag is
-    reset to fail-closed once the request unwinds."""
+@pytest.mark.usefixtures("access_control_off")
+async def test_gate_off_middleware_binds_the_deployment_principal_mid_request_and_resets_after():
+    """With access control disabled no ResourceGuard runs, so the gate-off entry binds the
+    deployment principal — its caller id and its execution identity, which opens the
+    secret-read capability — for a request on a ``caller`` route, and restores the defaults once it unwinds."""
+    import tai42_skeleton.routers.tools  # noqa: F401 — registers the ``api:tools`` routes
+
     captured: dict = {}
-    mw = ResourceGuardMiddleware(_make_app(captured), _FakeVerifier(["res-a"]), PUBLIC_ID)
-    admin = TaiUser(AccessToken(token="t", client_id="root", scopes=["*"], claims={}), is_admin=True)
-    sent = await _drive(mw, _http_scope(user=admin, auth=AuthCredentials(["res-a"])))
+    mw = DeploymentPrincipalMiddleware(_make_app(captured))
+    sent = await _drive(mw, _http_scope("/api/tools"))
     assert _status(sent) == 200
+    assert captured["user_id_in_ctx"] == "deployment"
+    assert captured["identity_in_ctx"] is DEPLOYMENT_IDENTITY
     assert captured["secret_capable_in_ctx"] is True
-    # Fail-closed default is restored after the downstream call returns.
+    assert get_current_user_id() is None
+    assert get_execution_identity() is None
     assert caller_may_read_secrets() is False
 
 
-async def test_non_admin_caller_is_not_secret_capable():
-    """A non-admin caller (a condition-bearing role-holder or an owned key) is bound
-    NOT secret-capable, so the plugin secret fence refuses the host-env primitive for
-    exactly the callers the ``action=secret`` route fence denies."""
+@pytest.mark.usefixtures("access_control_off")
+async def test_gate_off_middleware_binds_nothing_on_a_public_door_route():
+    """A ``public`` door binds no identity: with access control off its route runs with nothing bound."""
+    import tai42_skeleton.routers.health  # noqa: F401 — registers the public ``health`` door's routes
+
     captured: dict = {}
-    mw = ResourceGuardMiddleware(_make_app(captured), _FakeVerifier(["res-a"]), PUBLIC_ID)
-    editor = TaiUser(AccessToken(token="t", client_id="editor", scopes=["*"], claims={}), is_admin=False)
-    sent = await _drive(mw, _http_scope(user=editor, auth=AuthCredentials(["res-a"])))
+    mw = DeploymentPrincipalMiddleware(_make_app(captured))
+    sent = await _drive(mw, _http_scope("/health"))
     assert _status(sent) == 200
+    assert captured["user_id_in_ctx"] is None
+    assert captured["identity_in_ctx"] is None
     assert captured["secret_capable_in_ctx"] is False
 
 
-async def test_gate_off_middleware_binds_secret_capable_mid_request_and_resets_after():
-    """With access control disabled no ResourceGuard runs, so the gate-off middleware
-    binds the secret-read capability TRUE for the request — matching gate-off's synthetic
-    admin — and restores the fail-closed default once the request unwinds."""
+@pytest.mark.usefixtures("access_control_off")
+async def test_gate_off_middleware_binds_the_deployment_principal_where_no_served_route_covers_the_request():
     captured: dict = {}
-    mw = DisabledAccessControlSecretCapabilityMiddleware(_make_app(captured))
-    sent = await _drive(mw, _http_scope())
+    mw = DeploymentPrincipalMiddleware(_make_app(captured))
+    sent = await _drive(mw, _http_scope("/no-route-here", method="DELETE"))
     assert _status(sent) == 200
-    assert captured["secret_capable_in_ctx"] is True
-    # Fail-closed default is restored after the downstream call returns.
-    assert caller_may_read_secrets() is False
+    assert captured["user_id_in_ctx"] == "deployment"
+    assert captured["identity_in_ctx"] is DEPLOYMENT_IDENTITY
 
 
-async def test_gate_off_middleware_resets_secret_capable_when_downstream_raises():
+@pytest.mark.usefixtures("access_control_off")
+async def test_gate_off_middleware_resets_its_binds_when_downstream_raises():
+    import tai42_skeleton.routers.tools  # noqa: F401 — registers the ``api:tools`` routes
+
     async def raising_app(scope, receive, send):
         raise RuntimeError("downstream boom")
 
-    mw = DisabledAccessControlSecretCapabilityMiddleware(raising_app)
+    mw = DeploymentPrincipalMiddleware(raising_app)
     with pytest.raises(RuntimeError, match="downstream boom"):
-        await _drive(mw, _http_scope())
-    # The finally-reset ran on the exception path.
+        await _drive(mw, _http_scope("/api/tools"))
+    assert get_current_user_id() is None
+    assert get_execution_identity() is None
     assert caller_may_read_secrets() is False
 
 
@@ -359,8 +339,9 @@ async def test_gate_off_middleware_passes_non_http_scope_without_binding():
     async def probe(scope, receive, send):
         seen["called"] = True
         seen["secret_capable_in_ctx"] = caller_may_read_secrets()
+        seen["identity_in_ctx"] = get_execution_identity()
 
-    mw = DisabledAccessControlSecretCapabilityMiddleware(probe)
+    mw = DeploymentPrincipalMiddleware(probe)
 
     async def receive():
         return {}
@@ -370,8 +351,9 @@ async def test_gate_off_middleware_passes_non_http_scope_without_binding():
 
     await mw({"type": "lifespan"}, receive, send)
     assert seen["called"] is True
-    # A non-http scope is untouched — no capability is bound for it.
+    # A non-http scope is untouched — nothing is bound for it.
     assert seen["secret_capable_in_ctx"] is False
+    assert seen["identity_in_ctx"] is None
 
 
 async def test_plugin_visible_read_sees_caller_mid_request_and_none_after():
@@ -473,9 +455,8 @@ async def test_public_and_protected_route_denies_unauthenticated_end_to_end(monk
     pg = FakeAccessControlPg()
     pg.add_route("/mixed", PUBLIC_ID)
     pg.add_route("/protected-template", "protected", pattern=r"^/mixed$")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    real_verifier = AccessControlVerifier(settings, providers=[_NoIdentityProvider()])
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
+    real_verifier = AccessControlVerifier(settings, providers=[NoIdentityProvider()])
     mw = ResourceGuardMiddleware(_make_app({}), real_verifier, PUBLIC_ID)
     scope = _http_scope(path="/mixed", user=UnauthenticatedUser(), auth=AuthCredentials())
     sent = await _drive(mw, scope)
@@ -593,9 +574,8 @@ def _real_guard(monkeypatch, pg: FakeAccessControlPg, settings: AccessControlSet
     """A guard over the REAL verifier wired to fake stores — everything unmapped unless
     ``pg`` is seeded. Drives real classification (canonicalization, fallback, exclusions)."""
     settings = settings or AccessControlSettings()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
-    verifier = AccessControlVerifier(settings, providers=[_NoIdentityProvider()])
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
+    verifier = AccessControlVerifier(settings, providers=[NoIdentityProvider()])
     return ResourceGuardMiddleware(_make_app({}), verifier, PUBLIC_ID)
 
 
@@ -627,11 +607,11 @@ async def test_studio_asset_served_unauthenticated_despite_protected_row(monkeyp
 
 
 async def test_webhook_post_reachable_unauthenticated(monkeypatch):
-    # The public webhook ingress door is served (200) to an unauthenticated POST by its own
+    # The public webhook ingress route is served (200) to an unauthenticated POST by its own
     # declaration — no route row. Its only lock is a topic verifier binding, not the gate.
     from tai42_skeleton.app.route_registry import load_all_routes
 
-    load_all_routes()  # the webhook door must be in the registry the declared-public tier reads
+    load_all_routes()  # the webhook route must be in the registry the declared-public tier reads
     mw = _real_guard(monkeypatch, FakeAccessControlPg())
     sent = await _drive(
         mw,
@@ -652,7 +632,7 @@ async def test_unregistered_post_terminal_denies(monkeypatch, caplog):
             _http_scope(path="/not-registered", user=UnauthenticatedUser(), auth=AuthCredentials(), method="POST"),
         )
     assert _status(sent) == 403
-    assert _one_reject(caplog).group("reason") == "route-unconfigured"
+    assert only_audit_line(caplog, AUDIT_REJECT_LINE).group("reason") == "route-unconfigured"
 
 
 async def test_terminal_deny_unmatched_control_plane(monkeypatch, streamable_http_mounted):
@@ -691,7 +671,7 @@ async def test_unauthenticated_route_walk(monkeypatch, bound_app):
         if meta.mounted:
             continue
         # Walk EVERY declared method of every route, not GET alone: a public POST ingress
-        # door must be served public, and an authed non-/api non-GET route must deny (the
+        # route must be served public, and an authed non-/api non-GET route must deny (the
         # GET-only shell fallback can never reach it).
         for method in meta.methods:
             path = concretize(meta.path)
@@ -700,14 +680,14 @@ async def test_unauthenticated_route_walk(monkeypatch, bound_app):
             )
             status = _status(sent)
             if meta.public:
-                # A DECLARED-PUBLIC door is served public by design, whatever its path shape or
+                # A DECLARED-PUBLIC route is served public by design, whatever its path shape or
                 # method: the login doors, the interactions callback and served-media /api
-                # doors, the plugin studio-asset door, the readiness probes, and the
-                # webhook/trigger ingress doors all register ``authed=False``, and the
+                # routes, the plugin studio-asset door, the readiness probes, and the
+                # webhook/trigger ingress routes all register ``authed=False``, and the
                 # verifier's owner-agnostic declared-public tier grants them the public id by
                 # that declaration. Carving these out is NOT a weakening — the deny
                 # invariant below still holds for every NON-public route.
-                assert status == 200, f"declared-public door {method} {path} not served public: {status}"
+                assert status == 200, f"declared-public route {method} {path} not served public: {status}"
             elif under_prefix(path, "/api") or under_prefix(path, "/mcp"):
                 # THE security invariant: every NON-public control-plane route terminal-denies an
                 # unauthenticated caller — never the shell, never data, on any method.
@@ -756,7 +736,7 @@ async def test_protected_route_unauthenticated_emits_one_unauthenticated_refusal
     with caplog.at_level(logging.INFO):
         sent = await _drive(mw, scope)
     assert _status(sent) == 401
-    match = _one_reject(caplog)
+    match = only_audit_line(caplog, AUDIT_REJECT_LINE)
     # No caller bound → the ``unauthenticated`` marker; a 401 carries no reason.
     assert match.group("principal") == "unauthenticated"
     assert match.group("status") == "401"
@@ -769,7 +749,7 @@ async def test_scope_miss_emits_one_refusal_line_with_the_real_caller_and_scope_
     with caplog.at_level(logging.INFO):
         sent = await _drive(mw, scope)
     assert _status(sent) == 403
-    match = _one_reject(caplog)
+    match = only_audit_line(caplog, AUDIT_REJECT_LINE)
     # An authenticated-but-unauthorized caller: the REAL client id, and ``scope-miss``
     # so the line is distinguishable from a public route the app answers 403.
     assert match.group("principal") == "u1"
@@ -783,7 +763,7 @@ async def test_route_unconfigured_emits_one_refusal_line_with_route_unconfigured
     with caplog.at_level(logging.INFO):
         sent = await _drive(mw, scope)
     assert _status(sent) == 403
-    match = _one_reject(caplog)
+    match = only_audit_line(caplog, AUDIT_REJECT_LINE)
     assert match.group("principal") == "u2"
     assert match.group("status") == "403"
     assert match.group("reason") == "route-unconfigured"
@@ -794,7 +774,7 @@ async def test_resolve_error_emits_one_refusal_line_with_resolve_error(caplog):
     with caplog.at_level(logging.INFO):
         sent = await _drive(mw, _http_scope(user=_authed_user("u3"), auth=AuthCredentials(["x"])))
     assert _status(sent) == 403
-    match = _one_reject(caplog)
+    match = only_audit_line(caplog, AUDIT_REJECT_LINE)
     assert match.group("reason") == "resolve-error"
 
 
@@ -805,12 +785,11 @@ async def test_websocket_deny_writes_no_audit_line(caplog):
     with caplog.at_level(logging.INFO):
         sent = await _drive(mw, _ws_scope(user=UnauthenticatedUser(), auth=AuthCredentials()))
     assert sent == [{"type": "websocket.close", "code": 1008}]
-    assert _audit_lines(caplog) == []
+    assert audit_lines(caplog) == []
 
 
 async def test_disabled_switch_writes_no_refusal_line(caplog, monkeypatch):
     # Off means no refusal line at all — the deny still happens, but nothing is audited.
-    from tai42_skeleton.access_control import middleware as middleware_module
     from tai42_skeleton.settings.audit_log import AuditLogSettings
 
     monkeypatch.setattr(middleware_module, "audit_log_settings", lambda: AuditLogSettings(enable=False))
@@ -818,7 +797,7 @@ async def test_disabled_switch_writes_no_refusal_line(caplog, monkeypatch):
     with caplog.at_level(logging.INFO):
         sent = await _drive(mw, _http_scope(user=UnauthenticatedUser(), auth=AuthCredentials()))
     assert _status(sent) == 401
-    assert _audit_lines(caplog) == []
+    assert audit_lines(caplog) == []
 
 
 async def test_admitted_request_emits_its_accept_line_and_no_refusal_line(caplog):
@@ -831,9 +810,9 @@ async def test_admitted_request_emits_its_accept_line_and_no_refusal_line(caplog
     with caplog.at_level(logging.INFO):
         sent = await _drive(admitted, _http_scope(user=_authed_user("u7"), auth=AuthCredentials(["res-a"])))
     assert _status(sent) == 200
-    lines = _audit_lines(caplog)
+    lines = audit_lines(caplog)
     assert len(lines) == 1, lines
-    match = _REJECT_LINE.fullmatch(lines[0])
+    match = AUDIT_REJECT_LINE.fullmatch(lines[0])
     assert match is not None, lines[0]
     assert match.group("reason") is None  # accept line: no refusal cause
     assert match.group("principal") == "u7"
@@ -844,6 +823,47 @@ async def test_admitted_request_emits_its_accept_line_and_no_refusal_line(caplog
     with caplog.at_level(logging.INFO):
         sent = await _drive(denied, _http_scope(user=_authed_user("u7"), auth=AuthCredentials(["other"])))
     assert _status(sent) == 403
-    match = _one_reject(caplog)  # exactly one line, and it is the refusal
+    match = only_audit_line(caplog, AUDIT_REJECT_LINE)  # exactly one line, and it is the refusal
     assert match.group("reason") == "scope-miss"
     assert match.group("status") == "403"
+
+
+@pytest.mark.parametrize("path", ["/api/probe", "/mcp"], ids=["rest-route", "mcp-transport"])
+def test_the_gate_off_served_stack_binds_the_deployment_principal_and_audits_it(monkeypatch, caplog, path: str):
+    """The stack the server builds with access control off: a REST route and the MCP transport
+    both run with the ``deployment`` caller id and execution identity bound, and the audit line,
+    read after the app returns, names it."""
+    from starlette.applications import Starlette
+    from starlette.responses import PlainTextResponse
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+    from tai42_kit.settings import reset_all_settings
+
+    from tai42_skeleton.app import instance
+
+    seen: dict[str, object] = {}
+
+    class _Probe:
+        async def __call__(self, scope, receive, send) -> None:
+            seen["user_id"] = get_current_user_id()
+            seen["identity"] = get_execution_identity()
+            seen["secret_capable"] = caller_may_read_secrets()
+            await PlainTextResponse("ok")(scope, receive, send)
+
+    monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "false")
+    monkeypatch.setenv("TAI_AUDIT_LOG_ENABLE", "true")
+    reset_all_settings()
+    try:
+        app = Starlette(
+            routes=[Route(path, endpoint=_Probe(), methods=["POST"])],
+            middleware=instance.app._base_middleware(None, stream_path="/mcp", carries_replies=False),
+        )
+        with caplog.at_level(logging.INFO), TestClient(app) as client:
+            assert client.post(path).status_code == 200
+    finally:
+        reset_all_settings()
+
+    assert seen == {"user_id": "deployment", "identity": DEPLOYMENT_IDENTITY, "secret_capable": True}
+    lines = audit_lines(caplog)
+    assert len(lines) == 1, lines
+    assert lines[0].startswith(f"audit: principal=deployment method=POST route={path} status=200 ")

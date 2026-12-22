@@ -20,7 +20,6 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.states.schema_change_rules import SchemaChange
 from tai42_kit.states.schema_rules import validate_schema
 from tai42_kit.states.template_refs import declaration_template_refs
-from tai42_kit.template.references import assert_templates_stored
 
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
@@ -29,7 +28,8 @@ from tai42_skeleton.states.service.catalog import StateEntry, served_row
 from tai42_skeleton.states.service.migration import check_migration_program, nothing_to_migrate
 from tai42_skeleton.states.service.rows import _resolve_state_schema, _row_to_declaration
 from tai42_skeleton.states.service.schema_change import DoorCheck, held_extra, subject_text
-from tai42_skeleton.states.store.schema_change import HeldUnderLock
+from tai42_skeleton.states.store.held_saves import HeldUnderLock
+from tai42_skeleton.storage.references import assert_templates_usable
 
 
 class _DeclarationMixin(_StatesServiceBase):
@@ -59,10 +59,11 @@ class _DeclarationMixin(_StatesServiceBase):
         (:func:`~tai42_kit.states.schema_narrowing.narrowing_reasons`) or when a record does not
         fit it, and removing a subject kind still present in records raises
         :class:`DeclarationInUseError`. ``retention_days`` is metadata, not schema, so changing it
-        alone is never gated. The state's pending saves are applied first; a save held by a failed
-        save or by a reply's outcome counts as records present: a re-declare that would refuse a
-        held save's document, or remove a subject kind it writes, raises
-        :class:`DeclarationInUseError`, and an accepted one names the held saves. A ``schema`` given
+        alone is never gated. The state's pending saves are applied first. A re-declare that removes
+        a subject kind a held save writes, or whose schema refuses the document a held save was
+        staged with, raises :class:`DeclarationInUseError`; an accepted one names the held saves. A
+        save of writes on a reply's outcome has no document before it is applied, so its apply
+        judges what it writes. A ``schema`` given
         by an id the store lacks raises :class:`ValueValidationError` before any render.
 
         With ``migration`` the records are rewritten rather than refused for: under the same lock its
@@ -77,11 +78,7 @@ class _DeclarationMixin(_StatesServiceBase):
         attachment write neither misses the new base schema nor is lost to it.
         """
         self._ensure_available()
-        from tai42_skeleton.app import instance
-
-        await assert_templates_stored(
-            instance.app.storage.provider, declaration_template_refs(decl), ValueValidationError
-        )
+        await assert_templates_usable(declaration_template_refs(decl), ValueValidationError)
         if decl.effective_schema is not None:
             raise ValueError("effective_schema is computed by the platform")
         if decl.regimes is not None:
@@ -124,19 +121,20 @@ class _DeclarationMixin(_StatesServiceBase):
                 migration=migration,
                 origin=origin,
                 creates=True,
-                check=_removed_kinds_check(decl, held_saves),
+                check=removed_kinds_check(decl, held_saves),
             )
         return StateDeclarationSaved(declaration=decl, version=saved.version, held=saved.held, migrated=saved.migrated)
 
     async def delete_declaration(self, name: str) -> None:
         """Delete a state with its records, attachments, aliases and migration history.
 
-        Refuses while a registered consumer still binds it (:class:`DeclarationInUseError`).
+        Refuses while a registered consumer still binds it, or for a save its drain did not
+        count (:class:`DeclarationInUseError`).
         """
         self._ensure_available()
         if await self._store.declaration_version(name) is None:
             raise StateNotFoundError(f"no state declared as {name!r}")
-        # Deleting the state under a held save would leave a save whose declaration is gone.
+        # Deleting the state under a pending save would leave a save whose declaration is gone.
         deadline = monotonic() + states_settings().outbox_drain_timeout_seconds
         await drain_state(self, name, deadline, held="raise", scan="delete_declaration")
         consumers = await self.consumers(name)
@@ -166,7 +164,7 @@ class _DeclarationMixin(_StatesServiceBase):
         }
 
 
-def _removed_kinds_check(decl: StateDeclaration, held_saves: list[HeldPendingSave]) -> DoorCheck:
+def removed_kinds_check(decl: StateDeclaration, held_saves: list[HeldPendingSave]) -> DoorCheck:
     """The refusal of a re-declare removing a subject kind that stored records, or a held save's, are under."""
 
     def check(existing: dict[str, Any], per_kind: dict[str, int], held: HeldUnderLock) -> None:
@@ -177,12 +175,12 @@ def _removed_kinds_check(decl: StateDeclaration, held_saves: list[HeldPendingSav
                 f"state {decl.name!r} still has records under subject kind(s) {in_use}; erase them before "
                 f"removing the kind(s)"
             )
-        hit = [r for r in held.records if r.subject.kind in removed]
+        hit = [(save.save_id, s) for save in held.saves for s in save.subjects if s.kind in removed]
         if hit:
-            ids = sorted({r.save_id for r in hit})
+            ids = sorted({save_id for save_id, _ in hit})
             raise DeclarationInUseError(
                 f"state {decl.name!r} has held pending save(s) {ids} writing subject kind(s) "
-                f"{sorted({r.subject.kind for r in hit})} (subjects {[subject_text(r.subject) for r in hit]}); "
+                f"{sorted({s.kind for _, s in hit})} (subjects {[subject_text(s) for _, s in hit]}); "
                 f"keep the kind(s), or discard the save(s)",
                 extra={"held": held_extra(held_saves, ids)},
             )

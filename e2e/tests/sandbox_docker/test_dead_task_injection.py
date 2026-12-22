@@ -1,14 +1,12 @@
 """A perpetual background task DYING on a live SUT flips ``/ready`` and self-recovers.
 
-The healthy leg (``test_dead_task_readiness``) proves ``/ready`` names no dead task
-while every perpetual task runs. This leg induces a genuine death in the running SUT and
-asserts the whole recovery chain on reality: the ``e2e_kill_perpetual_task`` probe ends a
-named run-until-cancelled lifespan task through the app's own ``_on_perpetual_task_done``
-seam, so the dead-task marker is set, ``/ready`` names the task and returns 503, and the
-process requests its own graceful exit. On the SUPERVISED recycle stack (the harness
-respawn-on-exit supervisor stands in for compose ``restart: unless-stopped``) the
-self-exited worker is respawned and rejoins the bus census at a bumped generation, and a
-fresh process readies again with the marker unset.
+This leg induces a genuine death in the running SUT and asserts the whole recovery chain on
+reality: the ``e2e_kill_perpetual_task`` probe ends a named run-until-cancelled lifespan
+task through the app's own ``_on_perpetual_task_done`` seam, so the dead-task marker is set,
+``/ready`` names the task and returns 503, and the process requests its own graceful exit.
+On the SUPERVISED recycle stack (the harness respawn-on-exit supervisor stands in for
+compose ``restart: unless-stopped``) the self-exited worker is respawned and rejoins the bus
+census at a bumped generation, and a fresh process readies again with the marker unset.
 
 Both perpetual-task-bearing processes are covered: the serve worker directly (it owns the
 ``/ready`` door, so the 503 truth is read there), and the backend runtime worker through
@@ -30,6 +28,7 @@ import pytest
 from tai42_e2e import readiness
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for
+from tai42_e2e.worker_lives import worker_generations
 
 # The perpetual lifespan tasks the legs end. Both the interactions expiry reaper and the
 # inbound-media retention reaper run in the serve and the backend process (spawned
@@ -39,11 +38,6 @@ from tai42_e2e.waiting import wait_for
 _TASK = "tai-interactions-expiry-reaper"
 _MEDIA_TASK = "tai-media-retention-reaper"
 _REASON = "RuntimeError"
-
-
-def _lives(stack: TaiStack, kind: str) -> dict[str, int]:
-    """The live ``{slot name: generation}`` of a worker kind on the bus census."""
-    return {worker.name: worker.generation for worker in stack.census() if worker.kind == kind}
 
 
 def _respawned(before: dict[str, int], now: dict[str, int]) -> bool:
@@ -100,14 +94,14 @@ async def test_dead_serve_perpetual_task_readies_503_then_graceful_exit_respawns
     readiness.assert_ready_names_dead_perpetual_task(stack, task_name, _REASON)
 
     # Now the full death through the app's own done-callback: marker + graceful exit.
-    before = _lives(stack, "serve")
+    before = worker_generations(stack, "serve")
     assert before, "no serve life on the bus before the injected death"
     await _fire_self_exit(stack, "e2e_kill_perpetual_task", {"name": task_name, "request_exit": True}, deadline)
 
     # The graceful exit is observed as the supervised respawn: the serve slot rejoins the
     # census at a bumped generation, and the fresh process readies with the marker unset.
     wait_for(
-        lambda: _respawned(before, _lives(stack, "serve")) or None,
+        lambda: _respawned(before, worker_generations(stack, "serve")) or None,
         deadline=deadline * 6,
         message=f"the self-exited serve worker never respawned (before {before})",
     )
@@ -140,7 +134,7 @@ async def test_dead_backend_perpetual_task_graceful_exits_and_respawns(
     stack = recycle_stack
     deadline = stack.infra.settings.boot_timeout
 
-    before = _lives(stack, "backend")
+    before = worker_generations(stack, "backend")
     assert before, "no backend life on the bus before the injected death"
 
     await _fire_self_exit(
@@ -151,7 +145,7 @@ async def test_dead_backend_perpetual_task_graceful_exits_and_respawns(
     )
 
     wait_for(
-        lambda: _respawned(before, _lives(stack, "backend")) or None,
+        lambda: _respawned(before, worker_generations(stack, "backend")) or None,
         deadline=deadline * 6,
         message=f"the self-exited backend runtime never respawned (before {before})",
     )

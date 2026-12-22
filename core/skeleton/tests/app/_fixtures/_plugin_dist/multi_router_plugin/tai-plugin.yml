@@ -1,0 +1,33 @@
+spec_version: 1
+namespace: fixture
+name: accounts
+package: fixture-accounts
+version: 1.0.0
+description: A fixture plugin with two router items under distinct mount bindings in one package.
+license: MIT
+contract: '>=1'
+categories:
+  - identity
+provides:
+  - kind: router
+    name: login
+    module: multi_router_plugin.routes_login
+    description: The fixture login routes.
+    routes:
+      base: login
+      paths:
+        - path: /session
+          methods:
+            - POST
+          public: true
+  - kind: router
+    name: users
+    module: multi_router_plugin.routes_users
+    description: The fixture users routes.
+    routes:
+      base: auth
+      paths:
+        - path: /me
+          methods:
+            - GET
+          public: true

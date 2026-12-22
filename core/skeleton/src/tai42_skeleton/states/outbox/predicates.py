@@ -1,4 +1,4 @@
-"""The ``state_outbox`` status predicates every statement that orders against a pending save shares.
+"""The ``state_outbox`` predicates its statements share: which rows order against a save, and when one is due.
 
 A row held for a turn's reply blocks every other turn until the reply lands, but nothing that runs
 inside the turn it is held for: that turn's own reply is what releases it. The ``*_for`` predicates
@@ -29,6 +29,9 @@ OUTSTANDING = status_in("awaiting_outcome", "pending", "calls", "running", "fail
 # on a later execution for its reply. A parked row is in neither predicate above: nothing orders
 # against it until the resumed turn re-arms it.
 HELD = status_in(*get_args(HeldStatus))
+
+# A row whose next attempt may be made now: no backoff is set, or it has ended.
+DUE = "(next_attempt_at IS NULL OR next_attempt_at <= clock_timestamp())"
 
 
 def own_turn() -> str | None:

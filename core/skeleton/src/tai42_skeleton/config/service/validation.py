@@ -2,18 +2,27 @@
 
 Covers the pydantic ``Manifest`` schema, the boundary refusals (X-band, unknown owned-prefix
 settings, key material, a key the deployment sets, an unrecyclable change, dangling ``!ENV``,
-incomplete admin pair), the
-backend-needs-bus and backend-needs-hooks-store invariants in both directions, the
-workers-need-shared-stores invariants (a multi-worker server keeps its sub-MCP registration
-store and hooks registry shared), and the apply-window invariant (a bus-enabled config's fleet
-apply window covers the retire's drain floor) against the post-change env.
+incomplete admin pair, a value its settings group refuses, a setting naming a stored file
+not shared with everyone, a loaded kind's sign-in fall-back value that is no credential of its
+item's connector, an installed kind's connections setting value its entries' schema refuses),
+the backend-needs-bus and backend-needs-hooks-store invariants in both directions, the workers-need-shared-stores
+invariants (a multi-worker server keeps its sub-MCP registration store and hooks registry
+shared), and the apply-window invariant (a bus-enabled config's fleet apply window covers the
+retire's drain floor) against the post-change env.
 """
 
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Final
+
+from pydantic import ValidationError
+from tai42_kit.db import named_database_settings
+from tai42_kit.llm.checkpoint import default_checkpoint_connection
+from tai42_kit.model_refusals import refusals_text
+from tai42_kit.settings import SettingValueRefusal, present_env_value, settings_value_refusals
 
 from tai42_skeleton.app.boot_rules import (
     check_apply_window_covers_drain,
@@ -29,19 +38,29 @@ from tai42_skeleton.app.bus_settings import BusSettings, bus_settings
 from tai42_skeleton.app.epoch import Epoch, current_epoch_or_none
 from tai42_skeleton.config.boundary import (
     refuse_colliding_spellings,
+    refuse_dangling_env_markers,
     refuse_deployment_owned,
     refuse_incomplete_admin_pair,
     refuse_key_material,
     refuse_unrecyclable_env_change,
-    refuse_unresolved_env,
     refuse_x_band,
 )
+from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.service.base import _ConfigServiceBase
 from tai42_skeleton.config.service.resolution import _environ
+from tai42_skeleton.db.discovery import manifest_plugin_specs
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.marketplace.compat import distribution_map_or_refusal
+from tai42_skeleton.marketplace.row_connectors import refuse_tools_rows_missing_their_connector
+from tai42_skeleton.operations.reference_check import as_template_ref, reference_fault_lines
+from tai42_skeleton.operations.reference_graph import setting_references
+from tai42_skeleton.sessions.connection_entries import refuse_invalid_connection_entries
+from tai42_skeleton.sessions.signin_fallback import refuse_invalid_signin_fallbacks
 from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_env_write
+from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
 from tai42_skeleton.sub_mcp.settings import SubMcpSettings
+from tai42_skeleton.template.stored_refs import StoredRefSetting, stored_ref_settings
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.surface import tool_surface_generation
 
@@ -49,9 +68,27 @@ if TYPE_CHECKING:
     from collections.abc import Callable, Iterator, Mapping
 
     from fastmcp.tools.base import Tool
+    from pydantic_settings import BaseSettings
     from tai42_contract.manifest import ExtensionElement
+    from tai42_contract.plugins import PluginSpec
+    from tai42_contract.tools import TemplateRef
 
     from tai42_skeleton.config.deployment_env import DeploymentOwnership
+    from tai42_skeleton.config.service.exclusion import WriteSpan
+    from tai42_skeleton.marketplace.installed_packages import InstalledPackages
+
+logger = logging.getLogger(__name__)
+
+#: The name a settings write's hold of the stored files its env names is released under.
+STORED_FILES_HOLD: Final = "the stored files' records hold"
+
+
+def validated_manifest(resolved: Mapping[str, Any]) -> Manifest:
+    """``resolved`` validated as ``Manifest``; a schema break is a ``ManifestSchemaError`` (:func:`refusals_text`)."""
+    try:
+        return Manifest.model_validate(resolved)
+    except ValidationError as exc:
+        raise ManifestSchemaError(refusals_text(Manifest, exc)) from exc
 
 
 def _stored_after(stored: Mapping[str, str], changes: Mapping[str, str]) -> dict[str, str]:
@@ -67,6 +104,49 @@ def _refuse_unrecyclable_merge(
 ) -> None:
     """Refuse an env merge no recycle can carry; the env the merge would store is :func:`_stored_after`."""
     refuse_unrecyclable_env_change(stored, _stored_after(stored, changes), ownership, change="this env change")
+
+
+def _refuse_stored_env_write(
+    written: Mapping[str, str],
+    stored: Mapping[str, str],
+    after: Mapping[str, str],
+    ownership: DeploymentOwnership,
+    *,
+    source: str,
+) -> None:
+    """Refuse what every write of the stored env is refused for, before anything is written.
+
+    ``written`` is the write's declared payload, ``stored`` the stored env it is judged against
+    and ``after`` the stored env it would leave. Refuses, in order: an X-band key in ``written``;
+    a key under an owned prefix no setting accepts; an ``after`` that sets one name under two
+    spellings (named by ``source``); a change to key material; a new value for a key the
+    deployment sets; and an installed kind's connections setting value its entries' schema refuses.
+    The last three are change-aware: a value ``written`` carries as ``stored`` holds it is not
+    refused. Each refusal raises ``ValueError``.
+    """
+    refuse_x_band(written.keys())
+    refuse_unknown_owned_env_write([key for key, value in written.items() if value != ""])
+    refuse_colliding_spellings(after, source=source)
+    refuse_key_material(written, stored)
+    refuse_deployment_owned(written, stored, ownership)
+    refuse_invalid_connection_entries(written, stored)
+
+
+def _unregistered_settings(env: Mapping[str, str]) -> list[type[BaseSettings]]:
+    """The settings classes the server reads from ``env``, the process env at the call, and holds in no store.
+
+    They are each named database ``env`` sets a connection setting of, and the connection the
+    checkpoint store falls back to without a conn string.
+    """
+    connection = default_checkpoint_connection()
+    return [*named_database_settings(env), *([connection] if connection is not None else [])]
+
+
+def _names_a_changed_setting(refusal: SettingValueRefusal, before: Mapping[str, str], after: Mapping[str, str]) -> bool:
+    """Whether ``refusal`` names an env var whose value differs between the envs ``before`` and ``after``."""
+    if refusal.variable is None:
+        return False
+    return present_env_value(before, refusal.variable) != present_env_value(after, refusal.variable)
 
 
 def _check_apply_window(effective: dict[str, str], *, stored_env_file: str | None) -> None:
@@ -124,6 +204,32 @@ def _extension_combos(manifest: Manifest) -> Iterator[tuple[str, str, list[Exten
             yield f"api_tools.extensions[{tool}][{index}]", tool, combo
 
 
+async def _relieved_names(before: StoredRefSetting) -> set[str]:
+    """The stored ids a setting's current value names, which a write of the setting is not re-checked for.
+
+    A current value the platform can no longer read (its type refuses it, the walk cannot read it,
+    a tool it names no longer reads its kwargs) relieves nothing: every file the new value names is
+    checked, and the result is correct without the relief. An extractor fault propagates.
+    """
+    try:
+        refs = await setting_references(before)
+    except ValueError:
+        logger.warning(
+            "setting %s: its stored value no longer reads, so every file the new value names is checked",
+            before.env_var,
+        )
+        return set()
+    return {ref.name for ref in refs if ref.registry == "template"}
+
+
+@dataclass(frozen=True, eq=False)
+class _Projection:
+    """A validated manifest projection and the specs of the plugins it loads, read import-free."""
+
+    manifest: Manifest
+    loaded: list[PluginSpec]
+
+
 @dataclass(frozen=True, eq=False)
 class _ManifestValidationInputs:
     """What :meth:`_ValidationMixin._validate_manifest` reads besides the document, taken at one moment.
@@ -132,8 +238,10 @@ class _ManifestValidationInputs:
     and the stored env, which the write exclusion holds still), whether the bus is
     configured (the backend-needs-bus rule), the live serving generation (the combo check
     dry-runs against its extension registry; a reload or a settings-profile apply installs a new
-    one), the tool-surface generation (bumped on every tool bound or removed) and the tools the
-    live generation serves, by name (the bases the combo check binds over).
+    one), the tool-surface generation (bumped on every tool bound or removed), the tools the
+    live generation serves, by name (the bases the combo check binds over), and the installed
+    packages (the specs a ``tools`` row's item is read from), read now because a plugin install
+    writes its rows after its packages land.
     """
 
     env: dict[str, str]
@@ -141,6 +249,7 @@ class _ManifestValidationInputs:
     epoch: Epoch | None
     surface: int
     served: Mapping[str, Tool]
+    installed: InstalledPackages
 
     def unchanged(self) -> bool:
         """Whether the process env, the bus setting, the live serving generation and its tool surface are still these.
@@ -185,8 +294,15 @@ class _ValidationMixin(_ConfigServiceBase):
         bus_enabled = bus_settings().enabled
         epoch = current_epoch_or_none()
         surface = tool_surface_generation()
-        served = await self._combo_check.served_bases()
-        return _ManifestValidationInputs(env=env, bus_enabled=bus_enabled, epoch=epoch, surface=surface, served=served)
+        served = await self._live_surface_checks.served_bases()
+        return _ManifestValidationInputs(
+            env=env,
+            bus_enabled=bus_enabled,
+            epoch=epoch,
+            surface=surface,
+            served=served,
+            installed=distribution_map_or_refusal(),
+        )
 
     def _validate_manifest(
         self, document: Mapping[str, Any], ownership: DeploymentOwnership, inputs: _ManifestValidationInputs
@@ -205,9 +321,9 @@ class _ValidationMixin(_ConfigServiceBase):
         projection. The combos bind over the served tools of ``inputs``.
         """
         env = self._converged_env(self._read_stored_env(), ownership)
-        refuse_unresolved_env(document, env)
+        refuse_dangling_env_markers(document, env)
         with _environ(env, stored_env_file=self._stored_env_file()):
-            manifest = self._validated_projection(document, inputs.served)
+            manifest = self._validated_projection(document, inputs).manifest
         workers = serve_workers()
         _check_bus_invariants(
             backend_module=manifest.backend_module, workers=workers, bus_configured=bus_settings().enabled
@@ -259,39 +375,59 @@ class _ValidationMixin(_ConfigServiceBase):
         return inputs
 
     def _validate_env(
-        self, changes: dict[str, str], ownership: DeploymentOwnership, inputs: _ManifestValidationInputs
+        self,
+        changes: dict[str, str],
+        ownership: DeploymentOwnership,
+        inputs: _ManifestValidationInputs,
+        *,
+        judge_setting_values: bool,
     ) -> None:
-        """Validate the effective config an env change produces against ``inputs``.
+        """Validate an env change before it persists, against ``inputs``.
 
-        Refuses an X-band key in the change PAYLOAD, a stored env that would set one name under two
-        spellings, a change that sets a key the deployment sets, and a change no recycle can
-        carry, resolves the persisted manifest's ``!ENV`` markers against the post-change env (so
-        a marker that materializes a backend participates,
-        and a dropped reference is caught as dangling), and evaluates the backend-needs-bus and
-        backend-needs-hooks-store invariants against the post-change bus and hooks-store
-        configuration (so removing either while a backend remains is rejected too), the
-        workers-need-bus and workers-need-shared-stores invariants (so emptying the bus or a store
-        a multi-worker server shares is rejected) and the apply-window invariant against the post-change env.
-        The persisted manifest's combos bind over the served tools of ``inputs``.
+        The change is judged as :meth:`_validate_env_and_manifest` judges a combined write, with the
+        persisted manifest as the manifest the write leaves.
         """
-        refuse_x_band(changes.keys())
-        refuse_unknown_owned_env_write([key for key, value in changes.items() if value != ""])
+        self._validate_env_and_manifest(
+            changes, self._read_preserved_manifest(), ownership, inputs, judge_setting_values=judge_setting_values
+        )
+
+    def _validate_env_and_manifest(
+        self,
+        changes: dict[str, str],
+        document: Mapping[str, Any],
+        ownership: DeploymentOwnership,
+        inputs: _ManifestValidationInputs,
+        *,
+        judge_setting_values: bool,
+    ) -> None:
+        """Validate an env write and the manifest ``document`` it leaves before either persists, against ``inputs``.
+
+        ``document`` is the manifest the write leaves: the mutated manifest of a combined
+        env-write + manifest-mutate, the persisted manifest of an env change. Refuses what
+        :func:`_refuse_stored_env_write` refuses, a half-set admin pair, what
+        :meth:`_refuse_unreadable_settings` refuses (unless ``judge_setting_values`` is ``False``),
+        and a change no recycle can carry, resolves
+        ``document``'s ``!ENV`` markers against the post-change effective env (so a marker
+        the mutator just wrote resolves against the value the env write supplies, a marker that
+        materializes a backend participates, and a dropped reference is caught as dangling),
+        validates the resolved projection, refuses a sign-in fall-back value no credential of its
+        item's connector among the plugins ``document`` loads, and evaluates the backend-needs-bus
+        and backend-needs-hooks-store invariants against the post-change bus and hooks-store
+        configuration (so removing either while a backend remains is rejected too), the
+        workers-need-bus and workers-need-shared-stores invariants (so emptying the bus or a store a
+        multi-worker server shares is rejected) and the apply-window invariant against the
+        post-change env. The combos bind over the served tools of ``inputs``.
+        """
         stored = self._read_stored_env()
-        refuse_colliding_spellings(_stored_after(stored, changes), source="an env write")
-        # Change-aware: refuse a key-material key only when the payload SETS it to a value
-        # different from the current stored value (rotation-via-editor), never an unchanged
-        # carry — the stored env is the real values a read-modify-write round-trip re-sends.
-        refuse_key_material(changes, stored)
-        # Change-aware the same way: a key the deployment sets keeps the deployment's value, so
-        # a write that sets it to a new value is refused; removing or carrying its stored copy is not.
-        refuse_deployment_owned(changes, stored, ownership)
+        _refuse_stored_env_write(changes, stored, _stored_after(stored, changes), ownership, source="an env write")
         effective = self.effective_env(changes, ownership)
         refuse_incomplete_admin_pair(effective)
+        if judge_setting_values:
+            self._refuse_unreadable_settings(effective, ownership)
         workers = serve_workers()
         with _environ(effective, stored_env_file=self._stored_env_file()):
-            preserved = self._read_preserved_manifest()
-            refuse_unresolved_env(preserved, effective)
-            manifest = self._validated_projection(preserved, inputs.served)
+            refuse_dangling_env_markers(document, effective)
+            manifest = self._validated_env_write_manifest(document, inputs, written=changes, stored=stored)
             # Resolve the bus through its settings against the effective env (a fresh
             # read, NOT the cached singleton) so a bus configured only via
             # ``TAI_DEFAULT_REDIS_URL`` — not ``TAI_BUS_REDIS_URL`` — is still seen as
@@ -306,46 +442,74 @@ class _ValidationMixin(_ConfigServiceBase):
         # Last, so a change the bus invariants refuse is named by their rule.
         _refuse_unrecyclable_merge(stored, changes, ownership)
 
-    def _validate_env_and_manifest(
-        self,
-        changes: dict[str, str],
-        document: Mapping[str, Any],
-        ownership: DeploymentOwnership,
-        inputs: _ManifestValidationInputs,
-    ) -> None:
-        """Validate a combined env-write + manifest-mutate before it persists, against ``inputs``.
+    def _refuse_unreadable_settings(self, effective: dict[str, str], ownership: DeploymentOwnership) -> None:
+        """Refuse a write whose ``effective`` env holds a value a settings group refuses.
 
-        Refuses an X-band key in the env change PAYLOAD, a stored env that would set one name under
-        two spellings, a change that sets a key the deployment sets, and a change no recycle can
-        carry, resolves the MUTATED manifest's ``!ENV`` markers against the post-change effective
-        env (so the marker the mutator
-        just wrote resolves against the value the env write supplies, and a dropped
-        reference is caught as dangling), validates the resolved projection, and
-        evaluates backend-needs-bus, backend-needs-hooks-store, workers-need-bus,
-        workers-need-shared-stores and the apply-window invariant against the post-change env.
-        The combos bind over the served tools of ``inputs``.
+        The groups are the registered ones, the declared env readers (FastMCP's settings) and what
+        :func:`_unregistered_settings` gives, of the code this process has loaded: a plugin not
+        loaded yet has none.
+
+        Change-aware, against the env the stored env converges to now: a group read under that env
+        refuses all it refuses of ``effective``; one that could not be read refuses only what it names
+        of the settings this write changes, since a group can report one fault at a time and the
+        others it holds may have been stored before. A required setting left unset leaves its group
+        readable, before the write as after it: its feature is not configured. Raises ``ValueError``
+        with the texts of :func:`~tai42_kit.settings.settings_value_refusals`, each once.
         """
-        refuse_x_band(changes.keys())
-        refuse_unknown_owned_env_write([key for key, value in changes.items() if value != ""])
-        stored = self._read_stored_env()
-        refuse_colliding_spellings(_stored_after(stored, changes), source="an env write")
-        # Change-aware key-material refusal (see :meth:`_validate_env`): a CHANGE to a KEK /
-        # signing key is refused, an unchanged carry is allowed. A key the deployment sets is
-        # refused the same change-aware way.
-        refuse_key_material(changes, stored)
-        refuse_deployment_owned(changes, stored, ownership)
-        effective = self.effective_env(changes, ownership)
-        refuse_incomplete_admin_pair(effective)
-        workers = serve_workers()
-        with _environ(effective, stored_env_file=self._stored_env_file()):
-            refuse_unresolved_env(document, effective)
-            manifest = self._validated_projection(document, inputs.served)
-            _check_bus_invariants(
-                backend_module=manifest.backend_module, workers=workers, bus_configured=BusSettings().enabled
-            )
-            _check_store_invariants(backend_module=manifest.backend_module, workers=workers)
-        _check_apply_window(effective, stored_env_file=self._stored_env_file())
-        _refuse_unrecyclable_merge(stored, changes, ownership)
+        stored_env_file = self._stored_env_file()
+        with _environ(effective, stored_env_file=stored_env_file):
+            refused = settings_value_refusals(_unregistered_settings(effective))
+        if not refused:
+            return
+        current = self.effective_env({}, ownership)
+        with _environ(current, stored_env_file=stored_env_file):
+            unreadable = {refusal.group for refusal in settings_value_refusals(_unregistered_settings(current))}
+        texts = {
+            refusal.text
+            for refusal in refused
+            if refusal.group not in unreadable or _names_a_changed_setting(refusal, current, effective)
+        }
+        if texts:
+            raise ValueError("\n".join(sorted(texts)))
+
+    async def _hold_named_stored_files(
+        self, span: WriteSpan, after: Mapping[str, str], ownership: DeploymentOwnership
+    ) -> None:
+        """Hold the stored files a write making the env ``after`` newly names; refuse one not shared with everyone.
+
+        ``after`` is read against the env the stored env converges to now. Change-aware per
+        setting: one whose raw value the write leaves as it is is not read; one it changes has every
+        tool its value names resolved on the registry, an unserved one refused naming the setting,
+        and is read for the files ``after`` names that the current value does not, so carrying a
+        setting the hosting layer set naming a file not shared with everyone is not refused; a current
+        value the platform can no longer read relieves nothing, so every file ``after`` names there is
+        checked. Raises
+        ``ValueError`` before anything is written. The hold is the write exclusion ``span``'s, named
+        :data:`STORED_FILES_HOLD`, so the records are held through the env's persist and released
+        with the exclusion, after it; a release that fails after the persist is the exclusion's
+        recorded release failure under that name.
+        """
+        current = {setting.env_var: setting for setting in stored_ref_settings(self.effective_env({}, ownership))}
+        named: list[tuple[str, list[TemplateRef]]] = []
+        unresolved: list[str] = []
+        for setting in stored_ref_settings(after):
+            before = current.get(setting.env_var)
+            if before is not None and before.raw == setting.raw:
+                continue
+            refs = await setting_references(setting)
+            unresolved += [
+                f"setting {setting.env_var}: {line}"
+                for line in await reference_fault_lines(ref for ref in refs if ref.registry != "template")
+            ]
+            named_before = await _relieved_names(before) if before is not None else set()
+            new_refs = [
+                as_template_ref(ref) for ref in refs if ref.registry == "template" and ref.name not in named_before
+            ]
+            if new_refs:
+                named.append((f"setting {setting.env_var}", new_refs))
+        if unresolved:
+            raise ValueError("\n".join(unresolved))
+        await span.hold(STORED_FILES_HOLD, hold_files_shared_with_everyone(named, ValueError))
 
     async def validate_profile_env(self, profile_env: dict[str, str], ownership: DeploymentOwnership) -> None:
         """Validate a settings profile's env as a whole-env replace, against the inputs taken now.
@@ -354,69 +518,89 @@ class _ValidationMixin(_ConfigServiceBase):
         (:meth:`_validate_replace`), judged by ``ownership``. A refusal raises ``ValueError``.
         """
         inputs = await self._manifest_validation_inputs()
-        self._validate_replace(profile_env, ownership, inputs)
+        self._validate_replace(profile_env, ownership, inputs, judge_setting_values=True)
 
     def _validate_replace(
-        self, profile_env: dict[str, str], ownership: DeploymentOwnership, inputs: _ManifestValidationInputs
+        self,
+        profile_env: dict[str, str],
+        ownership: DeploymentOwnership,
+        inputs: _ManifestValidationInputs,
+        *,
+        judge_setting_values: bool,
     ) -> None:
         """Validate a whole-env REPLACE (a settings-profile apply) before it persists, against ``inputs``.
 
         The apply's validate-before-persist entry, mirroring :meth:`ConfigService.apply_replace`.
 
-        Refuses any X-band key in the profile's DECLARED payload (NEVER the post-carry
-        effective env — the applier legitimately CARRIES the whole X band across
-        ``replace_env``), refuses a profile that sets one name under two spellings, refuses a
-        profile that sets a key the deployment sets to a value other
-        than its stored one, refuses a change that leaves a manifest ``!ENV`` marker
-        dangling against the replace-effective env, and evaluates the backend-needs-bus,
+        Refuses what :func:`_refuse_stored_env_write` refuses of the profile's DECLARED payload
+        (NEVER the post-carry effective env — the applier legitimately CARRIES the whole X band
+        across ``replace_env``), a half-set admin pair, what :meth:`_refuse_unreadable_settings`
+        refuses (unless ``judge_setting_values`` is ``False``, for a replace that puts back an env
+        that stood before), and a change that leaves a manifest ``!ENV`` marker dangling against the
+        replace-effective env, refuses a sign-in fall-back value no credential of its item's
+        connector among the plugins the persisted manifest loads, and evaluates the backend-needs-bus,
         backend-needs-hooks-store, workers-need-bus, workers-need-shared-stores and apply-window
         invariants against that same env. The persisted manifest's combos bind over the served
         tools of ``inputs``.
         """
-        refuse_x_band(profile_env.keys())
-        refuse_colliding_spellings(profile_env, source="a profile")
-        refuse_unknown_owned_env_write([key for key, value in profile_env.items() if value != ""])
-        # Change-aware key-material refusal: a profile snapshotted from the stored env carries
-        # the KEK unchanged (allowed); only a profile that would SET key material to a new
-        # value is refused (see :meth:`_validate_env`).
         stored = self._read_stored_env()
-        refuse_key_material(profile_env, stored)
-        # A profile may drop or carry unchanged a stored copy of a key the deployment sets, never
-        # set one to a new value.
-        refuse_deployment_owned(profile_env, stored, ownership)
+        _refuse_stored_env_write(profile_env, stored, profile_env, ownership, source="a profile")
         effective = self._effective_replace_env(profile_env, ownership)
         refuse_incomplete_admin_pair(effective)
+        if judge_setting_values:
+            self._refuse_unreadable_settings(effective, ownership)
         workers = serve_workers()
-        # A connector reads its client-credential env STRAIGHT from ``os.environ`` at connect
-        # time, so it resolves against the FULL process env (current ``os.environ`` overlaid
-        # with the replace band), NOT the narrowed replace band: a deployment-supplied cred a
-        # SPARSE profile omits stays live in the process env, so its connector must not read as
-        # unset. Markers keep the narrowed ``effective`` band — a dropped stored key still
-        # dangles. Captured BEFORE ``_environ`` swaps ``os.environ`` to the modeled band.
-        connector_env = {**os.environ, **effective}
         with _environ(effective, stored_env_file=self._stored_env_file()):
             preserved = self._read_preserved_manifest()
-            refuse_unresolved_env(preserved, effective, connector_env=connector_env)
-            manifest = self._validated_projection(preserved, inputs.served)
+            refuse_dangling_env_markers(preserved, effective)
+            manifest = self._validated_env_write_manifest(preserved, inputs, written=profile_env, stored=stored)
             _check_bus_invariants(
                 backend_module=manifest.backend_module, workers=workers, bus_configured=BusSettings().enabled
             )
             _check_store_invariants(backend_module=manifest.backend_module, workers=workers)
         _check_apply_window(effective, stored_env_file=self._stored_env_file())
 
-    def _validated_projection(self, document: Mapping[str, Any], served: Mapping[str, Tool]) -> Manifest:
+    def _validated_env_write_manifest(
+        self,
+        document: Mapping[str, Any],
+        inputs: _ManifestValidationInputs,
+        *,
+        written: Mapping[str, str],
+        stored: Mapping[str, str],
+    ) -> Manifest:
+        """Validate the projection of ``document`` an env write leaves; return its manifest.
+
+        Validates as :meth:`_validated_projection` does, then refuses a sign-in fall-back value
+        ``written`` sets that is no credential of its item's connector among the plugins the
+        projection loads (:func:`refuse_invalid_signin_fallbacks`, judged against ``stored``).
+        """
+        projection = self._validated_projection(document, inputs)
+        refuse_invalid_signin_fallbacks(written, stored, projection.loaded)
+        return projection.manifest
+
+    def _validated_projection(self, document: Mapping[str, Any], inputs: _ManifestValidationInputs) -> _Projection:
         """Build and validate the RESOLVED in-memory projection of a PRESERVED document.
 
         The ``!ENV`` markers are materialized for validation only, then the projection is validated
-        against the ``Manifest`` schema and every extension combo of ``tools``, ``mcp`` and
-        ``api_tools`` is dry-run bound, in document order, with its settings resolved, over the
-        tool ``served`` holds under the combo's tool name (none when it holds no such tool).
-        Raises on an invalid document; a refused combo raises ``ValueError`` naming its path.
+        against the ``Manifest`` schema, its ``tools`` rows against the specs of the packages
+        ``inputs`` holds installed, the ``api_tools`` curation against the live operation faces, and
+        every extension combo of ``tools``, ``mcp`` and ``api_tools`` is dry-run bound, in document
+        order, with its settings resolved, over the tool the served tools of ``inputs`` hold under
+        the combo's tool name (none when they hold no such tool). Raises on an invalid document; a
+        ``tools`` row of an item that declares a connector and names none raises ``ValueError``
+        naming each such row; a curation naming no operation face raises ``ValueError`` naming the
+        names and the faces; a refused combo raises ``ValueError`` naming its path; a document that
+        breaks the ``Manifest`` schema raises ``ManifestSchemaError`` naming each declared field
+        path beside its rule, never a resolved value. Returns the manifest with the specs of the
+        plugins it loads.
         """
-        manifest = Manifest.model_validate(self._resolve(document))
+        manifest = validated_manifest(self._resolve(document))
+        specs = [spec for spec, _package_root in manifest_plugin_specs(manifest, inputs.installed).values()]
+        refuse_tools_rows_missing_their_connector(manifest, specs)
+        self._live_surface_checks.check_curation(manifest.api_tools)
         for path, tool, combo in _extension_combos(manifest):
             try:
-                self._combo_check.check_combo(tool, combo, base=served.get(tool))
+                self._live_surface_checks.check_combo(tool, combo, base=inputs.served.get(tool))
             except ExtensionComboRefusedError as exc:
                 raise ValueError(f"{path}: {exc}") from exc
-        return manifest
+        return _Projection(manifest=manifest, loaded=specs)

@@ -1,5 +1,5 @@
 """The Slack correlation stores: the thread (corr:<ts>) and form (form:<id>) contract
-ports, plus the deliver-path front doors and the Events delivery claim."""
+ports, plus the deliver-path front doors and the Events delivery guard."""
 
 from __future__ import annotations
 
@@ -10,14 +10,15 @@ from typing import Any
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
+from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 from tai42_kit.settings import NotConfiguredError
 
 from tai42_channel_slack.correlation import (
-    DEDUPE_TTL_SECONDS,
-    claim_event,
+    claim_delivery,
     delete_form_record,
     get_form_record,
+    settle_delivery,
     slack_form_correlation_store,
     slack_thread_correlation_store,
     store_correlation,
@@ -97,6 +98,14 @@ async def test_thread_set_is_nx(fake_redis):
     assert held.interaction_id == "a"
 
 
+@pytest.mark.parametrize("store", [slack_thread_correlation_store, slack_form_correlation_store])
+@pytest.mark.parametrize("ttl", [0, -5])
+async def test_port_non_positive_ttl_raises(fake_redis, store, ttl: int):
+    with pytest.raises(ValueError, match="TTL must be positive"):
+        await store.set_correlation("11.22", _corr(), ttl_seconds=ttl)
+    assert fake_redis.store == {}
+
+
 async def test_thread_release_is_idempotent(fake_redis):
     await slack_thread_correlation_store.set_correlation("11.22", _corr(), ttl_seconds=60)
     await slack_thread_correlation_store.release_correlation("11.22")
@@ -140,7 +149,7 @@ async def test_store_correlation_carries_on_mismatch_and_wording(fake_redis):
 
 
 async def test_store_correlation_expired_budget_raises_and_writes_nothing(fake_redis):
-    with pytest.raises(ChannelDeliveryError, match="already passed"):
+    with pytest.raises(ChannelDeliveryError, match="has already passed"):
         await store_correlation("11.22", _CALLBACK, "int-9", datetime.now(UTC) - timedelta(seconds=1))
 
     assert fake_redis.store == {}
@@ -189,10 +198,11 @@ async def test_store_form_record_writes_rich_json_and_positive_ttl(fake_redis):
     record = json.loads(fake_redis.store[key])
     assert record == {
         "callback_url": _CALLBACK,
+        "interaction_id": "int-9",
+        "ttl_deadline": timeout_at.isoformat().replace("+00:00", "Z"),
+        "on_mismatch": "retry",
         "schema": _SCHEMA,
         "question": "Give details",
-        "timeout_at": timeout_at.isoformat(),
-        "on_mismatch": "retry",
     }
     ttl = fake_redis.ttls[key]
     assert ttl is not None
@@ -213,7 +223,7 @@ async def test_store_form_record_carries_wording_and_on_mismatch(fake_redis):
         _SCHEMA,
         "Give details",
         timeout_at,
-        wording=wording.model_dump(mode="json", exclude_none=True),
+        wording=wording,
         on_mismatch=AnswerMismatchPolicy.BRIDGE,
     )
 
@@ -243,7 +253,7 @@ async def test_form_port_get_copies_on_mismatch_and_wording_into_the_correlation
         _SCHEMA,
         "q",
         _deadline(),
-        wording=wording.model_dump(mode="json", exclude_none=True),
+        wording=wording,
         on_mismatch=AnswerMismatchPolicy.BRIDGE,
     )
 
@@ -256,7 +266,7 @@ async def test_form_port_get_copies_on_mismatch_and_wording_into_the_correlation
 
 
 async def test_store_form_record_expired_budget_raises_and_writes_nothing(fake_redis):
-    with pytest.raises(ChannelDeliveryError, match="already passed"):
+    with pytest.raises(ChannelDeliveryError, match="has already passed"):
         await store_form_record("int-9", _CALLBACK, _SCHEMA, "q", datetime.now(UTC) - timedelta(seconds=1))
 
     assert fake_redis.store == {}
@@ -290,28 +300,28 @@ async def test_delete_form_record_removes_it(fake_redis):
     assert await get_form_record("int-9") is None
 
 
-# -- the Events-API dedupe claim -------------------------------------------------
+# -- the Events-API delivery guard -----------------------------------------------
 
 
-async def test_an_event_is_claimed_once_for_the_retry_lifetime(fake_redis):
-    async with claim_event("Ev1") as claimed:
-        assert claimed is True
-    async with claim_event("Ev1") as again:
-        assert again is False
-    assert fake_redis.ttls["channel:slack:event:Ev1"] == DEDUPE_TTL_SECONDS
+async def test_a_claimed_event_is_in_flight_then_done_for_the_dedupe_window(fake_redis):
+    claim = await claim_delivery("Ev1")
+    assert claim is not None
+    with pytest.raises(DeliveryInFlightError):
+        await claim_delivery("Ev1")
+    async with settle_delivery(claim):
+        pass
+    assert fake_redis.store["channel:slack:event:Ev1"] == "done"
+    assert fake_redis.ttls["channel:slack:event:Ev1"] == 172_800
+    assert await claim_delivery("Ev1") is None
 
 
-async def test_an_event_claim_is_released_when_its_processing_raises(fake_redis):
-    async def process() -> None:
-        async with claim_event("Ev1") as claimed:
-            assert claimed is True
-            raise RuntimeError("bridge failed")
-
-    with pytest.raises(RuntimeError, match="bridge failed"):
-        await process()
-
-    async with claim_event("Ev1") as retried:
-        assert retried is True
+async def test_a_failed_event_releases_its_claim_for_the_retry(fake_redis):
+    claim = await claim_delivery("Ev1")
+    assert claim is not None
+    with pytest.raises(RuntimeError):
+        async with settle_delivery(claim):
+            raise RuntimeError("handling failed")
+    assert await claim_delivery("Ev1") is not None
 
 
 async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, monkeypatch: pytest.MonkeyPatch):
@@ -335,16 +345,10 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
         store_form_record("int-9", _CALLBACK, _SCHEMA, "q", _deadline()),
         get_form_record("int-9"),
         delete_form_record("int-9"),
+        claim_delivery("Ev1"),
     ):
         with pytest.raises(NotConfiguredError, match="CHANNEL_SLACK_REDIS_URL"):
             await call
-
-    async def claim() -> None:
-        async with claim_event("Ev1"):
-            pass
-
-    with pytest.raises(NotConfiguredError, match="CHANNEL_SLACK_REDIS_URL"):
-        await claim()
 
 
 async def test_specific_redis_url_configures_the_store(fake_redis):

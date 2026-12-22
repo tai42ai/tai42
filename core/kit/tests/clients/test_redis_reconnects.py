@@ -17,18 +17,17 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
-
-pytest.importorskip("redis")
-
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from tai42_kit.clients.impl import redis as redis_mod
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
-from ._event_loops import on_every_loop
+from .._event_loops import on_every_loop  # noqa: TID252 shared with the sandbox host tests
+from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 from ._redis_kit_connections import async_kit_connection, kit_options, sync_kit_connection
 from ._redis_log import LOGGER, kit_warnings, on_warning
 from ._redis_socket_opens import count_async_connects, count_sync_connects
-from ._redis_stub import HANDSHAKE_DROP, closed_loopback_port, serving_stub
+from ._redis_stub import HANDSHAKE_DROP, serving_stub
 
 
 async def test_async_the_pool_connect_retries_a_refused_port_with_warnings(
@@ -103,7 +102,7 @@ async def test_async_a_pubsub_read_rides_a_comeback_within_its_reconnect_budget(
         pubsub = client.pubsub()
         try:
             await pubsub.subscribe("events")
-            subscribed = await pubsub.get_message(timeout=1)
+            subscribed = await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             assert subscribed is not None
             assert subscribed["type"] == "subscribe"
             counter = count_async_connects(monkeypatch)
@@ -111,7 +110,7 @@ async def test_async_a_pubsub_read_rides_a_comeback_within_its_reconnect_budget(
             loop = asyncio.get_running_loop()
             with caplog.at_level(logging.WARNING, logger=LOGGER):
                 async with on_warning(2, lambda: stub.come_back(loop)):
-                    message = await pubsub.get_message(timeout=1)
+                    message = await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
         finally:
             await pubsub.aclose()
             await client.aclose()
@@ -130,7 +129,7 @@ async def test_async_a_pubsub_read_refused_past_its_budget_raises(
         pubsub = client.pubsub()
         try:
             await pubsub.subscribe("events")
-            await pubsub.get_message(timeout=1)
+            await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             counter = count_async_connects(monkeypatch)
             stub.drop()
             with caplog.at_level(logging.WARNING, logger=LOGGER), pytest.raises(RedisConnectionError):
@@ -150,7 +149,7 @@ async def test_sync_a_pubsub_read_rides_a_comeback_within_its_reconnect_budget(
         pubsub = client.pubsub()
         try:
             await asyncio.to_thread(pubsub.subscribe, "events")
-            subscribed = await asyncio.to_thread(pubsub.get_message, timeout=1)
+            subscribed = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             assert subscribed is not None
             assert subscribed["type"] == "subscribe"
             counter = count_sync_connects(monkeypatch)
@@ -158,7 +157,7 @@ async def test_sync_a_pubsub_read_rides_a_comeback_within_its_reconnect_budget(
             loop = asyncio.get_running_loop()
             with caplog.at_level(logging.WARNING, logger=LOGGER):
                 async with on_warning(2, lambda: stub.come_back(loop)):
-                    message = await asyncio.to_thread(pubsub.get_message, timeout=1)
+                    message = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
         finally:
             pubsub.close()
             client.close()
@@ -177,11 +176,11 @@ async def test_sync_a_pubsub_read_refused_past_its_budget_raises(
         pubsub = client.pubsub()
         try:
             await asyncio.to_thread(pubsub.subscribe, "events")
-            await asyncio.to_thread(pubsub.get_message, timeout=1)
+            await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             counter = count_sync_connects(monkeypatch)
             stub.drop()
             with caplog.at_level(logging.WARNING, logger=LOGGER), pytest.raises(RedisConnectionError):
-                await asyncio.to_thread(pubsub.get_message, timeout=1)
+                await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
         finally:
             pubsub.close()
             client.close()
@@ -198,7 +197,7 @@ async def test_sync_a_pubsub_command_whose_send_fails_reconnects_and_resubscribe
         done = threading.Event()
         try:
             await asyncio.to_thread(pubsub.subscribe, "events")
-            subscribed = await asyncio.to_thread(pubsub.get_message, timeout=1)
+            subscribed = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             assert subscribed is not None
             assert subscribed["type"] == "subscribe"
             await stub.drop_closed()
@@ -215,13 +214,13 @@ async def test_sync_a_pubsub_command_whose_send_fails_reconnects_and_resubscribe
             worker = threading.Thread(target=subscribe_more, daemon=True)
             with caplog.at_level(logging.WARNING, logger=LOGGER):
                 worker.start()
-                await asyncio.to_thread(worker.join, 5)
+                await poll_until(lambda: not worker.is_alive())
             assert done.is_set(), "the pub/sub command never returned after its reconnect"
             # A send returns before the stub reads it; the stub answers each SUBSCRIBE on
             # one connection in order, so its answer to "status" means it counted them all.
             replies: list[tuple[Any, Any]] = []
             while len(replies) < 3:
-                reply = await asyncio.to_thread(pubsub.get_message, timeout=5)
+                reply = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
                 assert reply is not None, f"the stub stopped answering after {replies}"
                 replies.append((reply["type"], reply["channel"]))
         finally:
@@ -255,7 +254,7 @@ async def test_sync_a_pubsub_health_check_reconnect_whose_handshake_drops_still_
         pubsub = client.pubsub(on_reconnect=lambda: reconnects.append(None))
         try:
             await asyncio.to_thread(pubsub.subscribe, "events")
-            await asyncio.to_thread(pubsub.get_message, timeout=1)
+            await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             connection = pubsub.connection
             assert connection is not None
             connection.disconnect()
@@ -263,9 +262,9 @@ async def test_sync_a_pubsub_health_check_reconnect_whose_handshake_drops_still_
             counter = count_sync_connects(monkeypatch)
             stub.drop_next(1)
             with caplog.at_level(logging.WARNING, logger=LOGGER):
-                resubscribed = await asyncio.to_thread(pubsub.get_message, timeout=1)
+                resubscribed = await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             stub.publish(b"events", b"after")
-            message = await _next_message(lambda: asyncio.to_thread(pubsub.get_message, timeout=1))
+            message = await _next_message(lambda: asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S))
         finally:
             pubsub.close()
             client.close()
@@ -289,7 +288,7 @@ async def test_async_a_pubsub_health_check_reconnect_whose_handshake_drops_still
         pubsub = client.pubsub(on_reconnect=lambda: reconnects.append(None))
         try:
             await pubsub.subscribe("events")
-            await pubsub.get_message(timeout=1)
+            await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             connection = pubsub.connection
             assert connection is not None
             await connection.disconnect()
@@ -297,9 +296,9 @@ async def test_async_a_pubsub_health_check_reconnect_whose_handshake_drops_still
             counter = count_async_connects(monkeypatch)
             stub.drop_next(1)
             with caplog.at_level(logging.WARNING, logger=LOGGER):
-                resubscribed = await pubsub.get_message(timeout=1)
+                resubscribed = await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             stub.publish(b"events", b"after")
-            message = await _next_message(lambda: pubsub.get_message(timeout=1))
+            message = await _next_message(lambda: pubsub.get_message(timeout=WAIT_TIMEOUT_S))
         finally:
             await pubsub.aclose()
             await client.aclose()
@@ -322,7 +321,7 @@ async def test_sync_a_pubsub_health_check_reconnect_gives_up_on_an_exhausted_bud
         pubsub = client.pubsub()
         try:
             await asyncio.to_thread(pubsub.subscribe, "events")
-            await asyncio.to_thread(pubsub.get_message, timeout=1)
+            await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
             connection = pubsub.connection
             assert connection is not None
             connection.disconnect()
@@ -330,7 +329,7 @@ async def test_sync_a_pubsub_health_check_reconnect_gives_up_on_an_exhausted_bud
             counter = count_sync_connects(monkeypatch)
             stub.drop_next(1)
             with caplog.at_level(logging.WARNING, logger=LOGGER), pytest.raises(RedisConnectionError):
-                await asyncio.to_thread(pubsub.get_message, timeout=1)
+                await asyncio.to_thread(pubsub.get_message, timeout=WAIT_TIMEOUT_S)
         finally:
             pubsub.close()
             client.close()
@@ -346,7 +345,7 @@ async def test_async_a_pubsub_health_check_reconnect_gives_up_on_an_exhausted_bu
         pubsub = client.pubsub()
         try:
             await pubsub.subscribe("events")
-            await pubsub.get_message(timeout=1)
+            await pubsub.get_message(timeout=WAIT_TIMEOUT_S)
             connection = pubsub.connection
             assert connection is not None
             await connection.disconnect()
@@ -434,7 +433,7 @@ async def _ping_after_a_reset() -> tuple[Any, int]:
             await connection.connect()
             transport = connection._writer.transport
             stub.reset()
-            async with asyncio.timeout(5):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while not transport.is_closing():
                     await asyncio.sleep(0.01)
             await connection.send_command("PING")

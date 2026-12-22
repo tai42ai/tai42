@@ -6,6 +6,8 @@ Covers the route CRUD, thread, person and config doors.
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.conversations import create_conversation_route as _create_conversation_route_op
@@ -30,23 +32,33 @@ from tai42_skeleton.operations.conversations import (
 from tai42_skeleton.operations.conversations import set_conversation_config as _set_conversation_config_op
 from tai42_skeleton.operations.conversations import set_conversation_person_locale as _set_conversation_person_locale_op
 from tai42_skeleton.operations.conversations import set_conversation_thread_mode as _set_conversation_thread_mode_op
+from tai42_skeleton.operations.conversations import share_conversation_route as _share_conversation_route_op
+from tai42_skeleton.operations.conversations import unshare_conversation_route as _unshare_conversation_route_op
 
 from .extractors import (
-    _extract_message_search_query,
-    _extract_paging,
     _extract_person_locale_body,
     _extract_route_create,
     _extract_target_config,
-    _extract_thread_delete_query,
     _extract_thread_message,
     _extract_thread_mode_body,
     _extract_thread_mode_query,
-    _extract_transcript_query,
 )
+
+#: The conversations family's door.
+API_CONVERSATIONS_DOOR = DoorDeclaration(
+    name="api:conversations",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page="conversations",
+    owner=__name__,
+)
+register_door(API_CONVERSATIONS_DOOR)
 
 list_conversation_routes = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_conversation_routes_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations",
     method="GET",
     action="read",
@@ -55,6 +67,7 @@ list_conversation_routes = register_operation_route(
 get_conversation_route = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_conversation_route_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}",
     method="GET",
     action="read",
@@ -63,6 +76,7 @@ get_conversation_route = register_operation_route(
 create_conversation_route = register_operation_route(
     tai42_app,
     operation_metadata_of(_create_conversation_route_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}",
     method="POST",
     context_extractor=_extract_route_create,
@@ -72,19 +86,39 @@ create_conversation_route = register_operation_route(
 delete_conversation_route = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_conversation_route_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}",
     method="DELETE",
     action="write",
 )
 
+share_conversation_route = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_share_conversation_route_op),
+    door=API_CONVERSATIONS_DOOR.name,
+    path="/api/conversations/{route_name}/share",
+    method="POST",
+    action="write",
+)
 
-# The admin-tier failed-delivery listing and the route message search sit on literal paths so
+unshare_conversation_route = register_operation_route(
+    tai42_app,
+    operation_metadata_of(_unshare_conversation_route_op),
+    door=API_CONVERSATIONS_DOOR.name,
+    path="/api/conversations/{route_name}/unshare",
+    method="POST",
+    action="write",
+)
+
+
+# The failed-delivery listing and the route message search sit on literal paths so
 # the ``{route_name}`` get/delete doors above never capture them. Both are registered BEFORE
 # the read-one door — the message search on ``messages/search`` so ``search`` is never captured
 # as a ``{message_id}`` — for the same reason they read a literal segment.
 list_failed_conversations = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_failed_conversations_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/messages/failed",
     method="GET",
     action="read",
@@ -93,15 +127,16 @@ list_failed_conversations = register_operation_route(
 search_conversation_messages = register_operation_route(
     tai42_app,
     operation_metadata_of(_search_conversation_messages_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/messages/search",
     method="GET",
-    context_extractor=_extract_message_search_query,
     action="read",
 )
 
 get_conversation_message = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_conversation_message_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/messages/{message_id}",
     method="GET",
     action="read",
@@ -110,18 +145,18 @@ get_conversation_message = register_operation_route(
 list_conversation_threads = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_conversation_threads_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/threads",
     method="GET",
-    context_extractor=_extract_paging,
     action="read",
 )
 
 get_conversation_thread = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_conversation_thread_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/transcript",
     method="GET",
-    context_extractor=_extract_transcript_query,
     action="read",
 )
 
@@ -132,9 +167,9 @@ get_conversation_thread = register_operation_route(
 delete_conversation_thread = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_conversation_thread_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/thread",
     method="DELETE",
-    context_extractor=_extract_thread_delete_query,
     action="write",
 )
 
@@ -146,6 +181,7 @@ delete_conversation_thread = register_operation_route(
 delete_conversation_person = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_conversation_person_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/persons/{person_id}",
     method="DELETE",
     action="write",
@@ -154,6 +190,7 @@ delete_conversation_person = register_operation_route(
 get_conversation_person = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_conversation_person_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/persons/{person_id}",
     method="GET",
     action="read",
@@ -162,6 +199,7 @@ get_conversation_person = register_operation_route(
 set_conversation_person_locale = register_operation_route(
     tai42_app,
     operation_metadata_of(_set_conversation_person_locale_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/persons/{person_id}/locale",
     method="PUT",
     context_extractor=_extract_person_locale_body,
@@ -174,6 +212,7 @@ set_conversation_person_locale = register_operation_route(
 send_conversation_thread_message = register_operation_route(
     tai42_app,
     operation_metadata_of(_send_conversation_thread_message_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/thread/messages",
     method="POST",
     context_extractor=_extract_thread_message,
@@ -183,6 +222,7 @@ send_conversation_thread_message = register_operation_route(
 get_conversation_thread_mode = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_conversation_thread_mode_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/thread/mode",
     method="GET",
     context_extractor=_extract_thread_mode_query,
@@ -192,6 +232,7 @@ get_conversation_thread_mode = register_operation_route(
 set_conversation_thread_mode = register_operation_route(
     tai42_app,
     operation_metadata_of(_set_conversation_thread_mode_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversations/{route_name}/thread/mode",
     method="PUT",
     context_extractor=_extract_thread_mode_body,
@@ -201,6 +242,7 @@ set_conversation_thread_mode = register_operation_route(
 list_conversation_configs = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_conversation_configs_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversation-configs",
     method="GET",
     action="read",
@@ -209,6 +251,7 @@ list_conversation_configs = register_operation_route(
 get_conversation_config = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_conversation_config_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversation-configs/{target_kind}/{target_name}",
     method="GET",
     action="read",
@@ -217,6 +260,7 @@ get_conversation_config = register_operation_route(
 set_conversation_config = register_operation_route(
     tai42_app,
     operation_metadata_of(_set_conversation_config_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversation-configs/{target_kind}/{target_name}",
     method="PUT",
     context_extractor=_extract_target_config,
@@ -226,6 +270,7 @@ set_conversation_config = register_operation_route(
 delete_conversation_config = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_conversation_config_op),
+    door=API_CONVERSATIONS_DOOR.name,
     path="/api/conversation-configs/{target_kind}/{target_name}",
     method="DELETE",
     action="write",

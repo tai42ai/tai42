@@ -4,15 +4,14 @@ deferred outcome back into the conversation. Registers at import via ``@tai42_ap
 
 from __future__ import annotations
 
-import json
 import os
 from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TOOL_META_PAUSES
 
+from tai42_e2e_fixtures.probe_record import push_probe_record
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 from tai42_e2e_fixtures.tools.driving import driving_as
 from tai42_e2e_fixtures.tools.park import _on_expiry_policy
 
@@ -95,18 +94,18 @@ async def e2e_tool_target_hold_and_park(marker: str, state: str, program: str) -
     which then joins the input as ``status``. The turn lands with its reply pending, so the held
     write waits for the reply the answer's resume sends.
     """
-    from tai42_contract.states.models import StateBatchWrite, StateSubject, WriteOrigin
+    from tai42_contract.states.models import THREAD_KIND, StateBatchWrite, StateSubject, WriteOrigin
     from tai42_kit.utils.state_context import current_state_context
 
     context = current_state_context()
-    if context is None or context.turn_id is None or "thread" not in context.candidates.by_kind:
+    if context is None or context.turn_id is None or context.thread is None or context.candidates is None:
         raise RuntimeError("e2e_tool_target_hold_and_park ran outside a conversation turn on a thread")
     candidates = context.candidates
     subject = StateSubject(
         target_kind=candidates.target_kind,
         target_name=candidates.target_name,
-        kind="thread",
-        key=candidates.by_kind["thread"],
+        kind=THREAD_KIND,
+        key=context.thread,
     )
     write = StateBatchWrite(
         state=state, subject=subject, template_jq=program, input={"label": "asked"}, origin=WriteOrigin(consumer="e2e")
@@ -128,20 +127,20 @@ async def _park_on_ask(
     on_mismatch: str = "retry",
 ) -> object:
     """Park on ``ask`` with ``e2e_tool_target_deliver`` as the resume continuation; record the park under ``marker``."""
-    from collections.abc import Awaitable
     from datetime import UTC, datetime, timedelta
-    from typing import cast
 
     from tai42_contract.interactions import AnswerMismatchPolicy, get_park_completion
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
+    from tai42_kit.utils.state_context import current_state_context
     from tai42_skeleton.interactions import ask
 
     # The door binds its delivery address around this dispatch; ``ask`` captures it as the park's
-    # stored delivery address. An address without the tool, the thread or the originating route
-    # means the door wired none — fail loud rather than park with no path back.
+    # stored delivery address, and the park records the thread of the door's context. An address
+    # without the tool or the originating route, or a context without the thread, means the door
+    # wired none — fail loud rather than park with no path back.
     address = get_park_completion()
-    if address.tool is None or address.thread_id is None or "route_name" not in (address.context or {}):
+    door_context = current_state_context()
+    thread = door_context.thread if door_context is not None else None
+    if address.tool is None or thread is None or "route_name" not in (address.context or {}):
         raise RuntimeError("the tool-target park ran with no park-completion binding from the conversation door")
 
     with driving_as(continuation="e2e_tool_target_deliver"):
@@ -160,18 +159,18 @@ async def _park_on_ask(
             )
         )
 
-    park_record = json.dumps({"interaction_id": suspended.interaction_id, "pid": os.getpid()})
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:tool_target_park:{marker}", park_record))
+    await push_probe_record(
+        f"tool_target_park:{marker}", {"interaction_id": suspended.interaction_id, "pid": os.getpid()}
+    )
     return suspended
 
 
 @tai42_app.tools.tool(tags={"e2e"})
-async def e2e_tool_target_deliver(interaction_id: str, ask_result: Any) -> dict:
+async def e2e_tool_target_deliver(interaction_id: str, ask_result: Any, answered_by: str) -> dict:
     """The stored resume continuation the tool-target park fires ONCE out of band.
 
-    The platform's continuation seam fires it with ``{interaction_id, ask_result}``
-    under the park's stored (route execution-key) identity, on whichever worker resolves the park. It RETURNS the
+    The platform's continuation seam fires it with ``{interaction_id, ask_result, answered_by}``
+    under the park's stored identity (the route's runs_as key), on whichever worker resolves the park. It RETURNS the
     resumed run's TERMINAL; the platform's delivery ladder then fires the door's bound
     ``deliver_tool_completion`` under its own delivery-fire context and maps the terminal through
     the ORIGINATING route's ``reply_expr`` — an address tool delivers ONLY inside that fire, never
@@ -190,8 +189,6 @@ async def e2e_tool_target_deliver(interaction_id: str, ask_result: Any) -> dict:
     ``e2e:rec:tool_target_deliver:{interaction_id}`` so a spec reads that the resume fired, through
     which terminal, and what the answer, its quoted message and its params were; the platform keys delivery on the run's
     completion id, so a redelivery of the same terminal lands once."""
-    from collections.abc import Awaitable
-    from typing import cast
 
     from tai42_contract.interactions import (
         EXPIRY_ANSWER,
@@ -199,24 +196,21 @@ async def e2e_tool_target_deliver(interaction_id: str, ask_result: Any) -> dict:
         PARK_COMPLETION_SUCCEEDED,
         RunTerminalFailed,
     )
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
 
     resumed = resumed_with(ask_result)
     answer = resumed.answer
     non_success = answer in (EXPIRY_ANSWER, _TOOL_TARGET_ABORT_ANSWER, _TOOL_TARGET_ABORT_REPLY_ANSWER)
     status = PARK_COMPLETION_FAILED if non_success else PARK_COMPLETION_SUCCEEDED
-    record = json.dumps(
+    await push_probe_record(
+        f"tool_target_deliver:{interaction_id}",
         {
             "status": status,
             "answer": answer,
             "reply_to": None if resumed.reply_to is None else resumed.reply_to.model_dump(mode="json"),
             "params": resumed.params,
             "pid": os.getpid(),
-        }
+        },
     )
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:tool_target_deliver:{interaction_id}", record))
 
     if non_success:
         # A FAILED terminal is signalled by RAISING the typed run failure — a return is always a

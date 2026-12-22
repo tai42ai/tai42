@@ -1,7 +1,7 @@
 """A person erase against person-subject writes on a REAL Postgres: the gate barrier and the drain's replay.
 
-OPT-IN like every real-Postgres states test: set ``TAI42_SKELETON_REAL_PG=1`` and point
-``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; without it the tests skip visibly. The persons
+Like every real-Postgres states test it needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point
+``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; selected without them, the tests fail. The persons
 run the real script text on ``fakeredis[lua]``; the erase is stopped at a chosen step by a pause.
 """
 
@@ -16,6 +16,7 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import TargetConversationConfig
+from tai42_contract.errors import UnavailableError
 from tai42_contract.states.errors import SubjectRefusedError
 from tai42_contract.states.models import (
     AttachBody,
@@ -25,9 +26,10 @@ from tai42_contract.states.models import (
     StateTemplateDocument,
     WriteOrigin,
 )
-from tai42_kit.db import apply_migrations
-from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.clients.impl.postgres import pinned_connection
+from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.facets import StatesFacet
@@ -35,17 +37,24 @@ from tai42_skeleton.conversations.persons import PersonErasingError
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import service as service_mod
-from tai42_skeleton.states.db import states_entry
+from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 from tai42_skeleton.states.outbox import drain as drain_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.states.store.writes import person_gate_key
 
+from .._env_gated_tiers import require_real_pg
 from ..states.fake_service_store import _FakeStorage
-from ..states.outbox.conftest import SCHEMA, execute, require_real_pg
-from .conftest import LuaEnv, _channel_route, pause_call, standing_person
+from ..states.outbox.conftest import SCHEMA, execute, set_states_env
+from .conftest import (
+    LuaEnv,
+    _channel_route,
+    pause_call,
+    standing_person,
+)
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
 _PERSON = "15550002222"
 _ORIGIN = WriteOrigin(consumer="turn")
@@ -69,8 +78,11 @@ def _counter(name: str) -> StateTemplateDocument:
 
 @pytest.fixture
 async def states(monkeypatch) -> AsyncIterator[tuple[StatesService, str]]:
-    """A ``person``-and-``thread`` state on a real database behind a bound app; saves stay held until drained."""
-    require_real_pg()
+    """A ``person``-and-``thread`` state on a real database behind a bound app off its serving loop.
+
+    Saves stay held until drained.
+    """
+    require_real_pg("jsonb + row locking")
     reset_all_settings()
     await apply_migrations([states_entry()])
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
@@ -83,9 +95,9 @@ async def states(monkeypatch) -> AsyncIterator[tuple[StatesService, str]]:
         return None
 
     monkeypatch.setattr(enqueue_mod, "dispatch_pending_save", _hold)
-    app = SimpleNamespace(_states_service=svc, storage=_FakeStorage())
+    app = SimpleNamespace(_states_service=svc, storage=_FakeStorage(), on_serving_loop=lambda: False)
     app.states = StatesFacet(app)  # pyright: ignore[reportArgumentType]
-    monkeypatch.setattr(instance, "app", app, raising=False)
+    monkeypatch.setattr(instance, "_app", app)
     state = f"st_{uuid.uuid4().hex[:12]}"
     template = f"tp-{uuid.uuid4().hex[:12]}"
     with tai42_app.bound(app):
@@ -105,11 +117,34 @@ async def states(monkeypatch) -> AsyncIterator[tuple[StatesService, str]]:
             await svc.detach(state, template)
             await execute("DELETE FROM state_declarations WHERE name = %s", (state,))
             await svc.delete_template(template)
-            await release_loop_bound_resources()
 
 
 def _subject() -> StateSubject:
     return StateSubject(target_kind="agent", target_name="echo", kind="person", key=_PERSON)
+
+
+def _held_admit_and_settles(monkeypatch, svc) -> tuple[list[str], asyncio.Event, asyncio.Event]:
+    """Hold the service's first person admit once it passed until ``release`` is set, and record each
+    person-writes settle's start and end in ``order``; answers ``(order, admitted, release)``."""
+    order: list[str] = []
+    admitted, release = asyncio.Event(), asyncio.Event()
+    real_admit = svc._admit_person
+    real_settle = svc._store.settle_person_writes
+
+    async def _held_admit(subject, *, admit_erasing=False):
+        await real_admit(subject, admit_erasing=admit_erasing)
+        if not admitted.is_set():
+            admitted.set()
+            await park_until(release)
+
+    async def _settle_spy(subject, *, timeout_seconds):
+        order.append("settling")
+        await real_settle(subject, timeout_seconds=timeout_seconds)
+        order.append("settled")
+
+    monkeypatch.setattr(svc, "_admit_person", _held_admit)
+    monkeypatch.setattr(svc._store, "settle_person_writes", _settle_spy)
+    return order, admitted, release
 
 
 async def _standing(lua_env: LuaEnv) -> None:
@@ -131,42 +166,35 @@ async def _outbox_rows(state: str) -> list[tuple[Any, ...]]:
     return await execute("SELECT id FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,))
 
 
+async def test_a_settle_past_its_bound_is_unavailable_and_says_to_retry_the_erase(states, monkeypatch):
+    svc, _state = states
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.2")
+    async with pinned_connection(component_store_settings(STATES_COMPONENT)) as writer:
+        await writer.execute(
+            "SELECT pg_advisory_xact_lock_shared(hashtextextended(%s, 0))", (person_gate_key(_subject()),)
+        )
+        with pytest.raises(UnavailableError, match=r"did not finish within 0\.2s; retry the erase$") as raised:
+            await svc.settle_person_writes("agent", "echo", _PERSON)
+    assert raised.value.status == 503
+
+
 async def test_a_write_admitted_before_the_erase_settles_its_gate_commits_first_and_is_then_erased(
     states, lua_env, checkpoint_saver, monkeypatch
 ):
     svc, state = states
     await _standing(lua_env)
-    order: list[str] = []
-    admitted, release = asyncio.Event(), asyncio.Event()
-    real_admit = svc._admit_person
-    real_settle = svc._store.settle_person_writes
-
-    async def _held_admit(subject, *, admit_erasing=False):
-        await real_admit(subject, admit_erasing=admit_erasing)
-        if not admitted.is_set():
-            admitted.set()
-            await release.wait()
-
-    async def _settle_spy(subject, *, timeout_seconds):
-        order.append("settling")
-        await real_settle(subject, timeout_seconds=timeout_seconds)
-        order.append("settled")
-
-    monkeypatch.setattr(svc, "_admit_person", _held_admit)
-    monkeypatch.setattr(svc._store, "settle_person_writes", _settle_spy)
+    order, admitted, release = _held_admit_and_settles(monkeypatch, svc)
     write = asyncio.ensure_future(svc.replace(state, _subject(), {"n": 5}, origin=_ORIGIN))
-    await asyncio.wait_for(admitted.wait(), 10)
+    await asyncio.wait_for(admitted.wait(), WAIT_TIMEOUT_S)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    async with asyncio.timeout(10):
-        while "settling" not in order:
-            await asyncio.sleep(0.01)
+    await poll_until(lambda: "settling" in order)
     await asyncio.sleep(0.5)
 
     assert order == ["settling"]
     assert not erase.done()
     release.set()
-    assert (await asyncio.wait_for(write, 30)).data == {"n": 5}
-    assert (await asyncio.wait_for(erase, 30))["erased"] is True
+    assert (await asyncio.wait_for(write, WAIT_TIMEOUT_S)).data == {"n": 5}
+    assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
     assert order == ["settling", "settled"]
     assert await _person_rows(state) == []
 
@@ -224,10 +252,10 @@ async def test_a_pending_save_whose_base_moved_is_replayed_by_the_erase_drain_an
     monkeypatch.setattr(svc, "_replay_subject", _replay_spy)
     marked = pause_call(monkeypatch, lua_env.manager.persons, "mark_erasing", after=True)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    await asyncio.wait_for(marked.reached.wait(), 10)
-    marked.go.set()
+    await asyncio.wait_for(marked.reached.wait(), WAIT_TIMEOUT_S)
+    marked.release()
 
-    assert (await asyncio.wait_for(erase, 30))["erased"] is True
+    assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
     assert replays == [kind]
     assert await _person_rows(state) == []
     assert await _outbox_rows(state) == []
@@ -282,17 +310,17 @@ async def test_a_write_through_an_alias_resolved_before_the_erase_is_refused_aft
         canonical = await real_resolve(cur, state_name, subject, check_outbox=check_outbox)
         if subject == _aliased_thread() and not resolved.is_set():
             resolved.set()
-            await release.wait()
+            await park_until(release)
         return canonical
 
     monkeypatch.setattr(svc._store, "_resolve_subject", _held_resolve)
     write = asyncio.ensure_future(_write_on(svc, state, kind))
-    await asyncio.wait_for(resolved.wait(), 10)
+    await asyncio.wait_for(resolved.wait(), WAIT_TIMEOUT_S)
 
-    assert (await asyncio.wait_for(ops.delete_conversation_person(_PERSON), 30))["erased"] is True
+    assert (await asyncio.wait_for(ops.delete_conversation_person(_PERSON), WAIT_TIMEOUT_S))["erased"] is True
     release.set()
     with pytest.raises((SubjectRefusedError, PersonErasingError)):
-        await asyncio.wait_for(write, 30)
+        await asyncio.wait_for(write, WAIT_TIMEOUT_S)
     assert await _person_rows(state) == []
 
 
@@ -302,35 +330,16 @@ async def test_a_write_through_an_alias_admitted_before_the_erase_holds_the_eras
     svc, state = states
     await _standing(lua_env)
     await _thread_folded_into_the_person(svc, state)
-    order: list[str] = []
-    admitted, release = asyncio.Event(), asyncio.Event()
-    real_admit = svc._admit_person
-    real_settle = svc._store.settle_person_writes
-
-    async def _held_admit(subject, *, admit_erasing=False):
-        await real_admit(subject, admit_erasing=admit_erasing)
-        if not admitted.is_set():
-            admitted.set()
-            await release.wait()
-
-    async def _settle_spy(subject, *, timeout_seconds):
-        order.append("settling")
-        await real_settle(subject, timeout_seconds=timeout_seconds)
-        order.append("settled")
-
-    monkeypatch.setattr(svc, "_admit_person", _held_admit)
-    monkeypatch.setattr(svc._store, "settle_person_writes", _settle_spy)
+    order, admitted, release = _held_admit_and_settles(monkeypatch, svc)
     write = asyncio.ensure_future(_write_on(svc, state, "replace"))
-    await asyncio.wait_for(admitted.wait(), 10)
+    await asyncio.wait_for(admitted.wait(), WAIT_TIMEOUT_S)
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    async with asyncio.timeout(10):
-        while "settling" not in order:
-            await asyncio.sleep(0.01)
+    await poll_until(lambda: "settling" in order)
     await asyncio.sleep(0.5)
 
     assert order == ["settling"]
     assert not erase.done()
     release.set()
-    assert (await asyncio.wait_for(write, 30)).data == {"n": 9}
-    assert (await asyncio.wait_for(erase, 30))["erased"] is True
+    assert (await asyncio.wait_for(write, WAIT_TIMEOUT_S)).data == {"n": 9}
+    assert (await asyncio.wait_for(erase, WAIT_TIMEOUT_S))["erased"] is True
     assert await _person_rows(state) == []

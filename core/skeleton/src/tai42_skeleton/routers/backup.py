@@ -30,6 +30,8 @@ from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -38,6 +40,18 @@ from tai42_skeleton.operations.adapter import read_json_object
 from tai42_skeleton.operations.backup import _DOCUMENT_VERSION, _maybe_await, _registered_section_names
 from tai42_skeleton.operations.backup import import_backup as _import_backup_op
 from tai42_skeleton.operations.backup import list_sections as _list_sections_op
+from tai42_skeleton.runs.recorded_values import error_text
+
+#: The backup family's door.
+API_BACKUP_DOOR = DoorDeclaration(
+    name="api:backup",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_BACKUP_DOOR)
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +90,7 @@ def _require_string_list(value: Any) -> list[str] | None:
 list_sections = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_sections_op),
+    door=API_BACKUP_DOOR.name,
     path="/api/backup/sections",
     method="GET",
     action="read",
@@ -84,6 +99,7 @@ list_sections = register_operation_route(
 
 @http_surface().custom_route(
     "/api/backup/export",
+    door=API_BACKUP_DOOR.name,
     methods=["POST"],
     summary="Export the named backup sections",
     tags=["backup"],
@@ -124,8 +140,9 @@ async def export_backup(request: Request) -> Response:
             payload = await _maybe_await(tai42_app.backup.export_section(name))
         except Exception as exc:  # absent subsystem — record, don't 500
             # Also logged, so a genuine exporter code bug is visible server-side.
-            logger.warning("backup export of section %r failed: %s", name, exc, exc_info=True)
-            errors[name] = str(exc)
+            text = error_text(exc)
+            logger.warning("backup export of section %r failed: %s", name, text, exc_info=True)
+            errors[name] = text
             continue
         sections[name] = payload
 
@@ -162,6 +179,7 @@ async def _extract_import(request: Request) -> dict:
 import_backup = register_operation_route(
     tai42_app,
     operation_metadata_of(_import_backup_op),
+    door=API_BACKUP_DOOR.name,
     path="/api/backup/import",
     method="POST",
     context_extractor=_extract_import,

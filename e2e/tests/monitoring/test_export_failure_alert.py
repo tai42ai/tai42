@@ -13,7 +13,9 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 
 pytestmark = [
     pytest.mark.backendless,
@@ -39,14 +41,13 @@ async def test_a_dead_collector_is_counted_and_alerted(
         json={
             "name": uniq("export-failed-hook").replace("_", "-"),
             "topic": _TOPIC,
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "start_expr": {"content": f'{{key: "{probe_key}", value: (. | tojson)}}'},
-            "execution_key": uniq("exec"),
         },
     )
 
-    answer = await api.post("/api/run-tool", json={"tool_name": "e2e_echo_monitor", "arguments": {"payload": "p"}})
-    assert answer["kind"] == "result", answer
+    await run_result(api, "e2e_echo", {"payload": "p"})
 
     async def export_failures_counted() -> float | None:
         value = stack.app_scrape().sample("tai42_monitoring_export_failures_total", {})
@@ -56,13 +57,9 @@ async def test_a_dead_collector_is_counted_and_alerted(
         export_failures_counted, deadline=60.0, message="the failed export was never counted on /metrics"
     )
 
-    async def alert_recorded() -> list[str] | None:
-        records = stack.records(probe_key)
-        return records or None
-
-    records = await wait_for_async(
-        alert_recorded, deadline=60.0, message="no monitoring_export_failed event reached the hook"
+    records = await wait_decoded_records(
+        stack, probe_key, deadline=60.0, message="no monitoring_export_failed event reached the hook"
     )
     assert len(records) == 1, records
-    payload = json.loads(json.loads(records[0])["value"])
+    payload = json.loads(records[0]["value"])
     assert payload["export_failures"] >= 1, payload

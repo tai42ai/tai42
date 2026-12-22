@@ -14,20 +14,14 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDelivery, ChannelNotification, Correlation, SendOutcome
 from tai42_contract.interactions import (
     AnswerMismatchPolicy,
     SuspendedInteraction,
-    reset_resume_continuation_tool,
-    set_resume_continuation_tool,
 )
-from tai42_contract.tools import tool_call_frame
-from tests._helpers import AddressingChannel
+from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
-from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.channels import inbound as inbound_module
 from tai42_skeleton.channels.inbound import InboundAnswerOutcome, InboundBridge, handle_inbound_answer
 from tai42_skeleton.hooks import cache as hooks_cache
@@ -35,7 +29,9 @@ from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 
-from .._helpers import set_public_base_url
+from .._deployment_settings import set_public_base_url
+from .._fakes.hooks_manager import RecordingHooksManager
+from .._interactions_store import configure_interactions_store
 
 _PUBLIC_BASE = "https://host.example"
 
@@ -86,34 +82,15 @@ class FakeCorrelationStore:
         self.released.append(key)
 
 
-class FakeHooksManager:
-    def __init__(self) -> None:
-        self.events: list[SimpleNamespace] = []
-
-    async def on_event(self, topic, payload, *, tool_kwargs_override=None):
-        self.events.append(SimpleNamespace(topic=topic, payload=payload))
-
-
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 @pytest.fixture
-def driver():
-    tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
-    with tool_call_frame():
-        yield
-    reset_execution_identity(id_token)
-    reset_resume_continuation_tool(tool_token)
-
-
-@pytest.fixture
-def wired(monkeypatch, fake_client_ctx):
+def wired(monkeypatch, fake_client_ctx, register_channel):
     """Bind the app + a capturing channel over a shared correlation store, and wire the
     helper's settings/redis and the ladder's forward/accept/hooks/public-base seams."""
-    app._channel_registry.reset()
     # The helper mints and the ladder pins the callback host from the SAME public base.
     set_public_base_url(monkeypatch, _PUBLIC_BASE)
     settings = InteractionsSettings()
@@ -145,15 +122,13 @@ def wired(monkeypatch, fake_client_ctx):
         return "bridged-msg-1"
 
     monkeypatch.setattr(app, "_conversation_accept", _fake_accept)
-    hooks = FakeHooksManager()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
 
-    with tai42_app.bound(app):
-        tai42_app.channels.register("cap", channel)
-        yield SimpleNamespace(
-            channel=channel, corr_store=corr_store, settings=settings, accept_calls=accept_calls, events=hooks.events
-        )
-    app._channel_registry.reset()
+    register_channel("cap", channel)
+    return SimpleNamespace(
+        channel=channel, corr_store=corr_store, settings=settings, accept_calls=accept_calls, events=hooks.events
+    )
 
 
 def _stub_forward(monkeypatch, response: httpx.Response):
@@ -163,7 +138,7 @@ def _stub_forward(monkeypatch, response: httpx.Response):
     monkeypatch.setattr(inbound_module, "_forward_answer", _fake)
 
 
-async def test_helper_threads_on_mismatch_and_wording_into_delivery_and_request(wired, fake_redis, driver):
+async def test_helper_threads_on_mismatch_and_wording_into_delivery_and_request(wired, fake_redis, parkable_tool_call):
     # The real helper builds a channel-delivered ask with the bridge policy + a refusal sentence;
     # the policy lands on the ChannelDelivery AND the durable InteractionRequest, and the wording
     # lands on the delivery frame and the stored format_payload.
@@ -194,7 +169,7 @@ async def test_helper_threads_on_mismatch_and_wording_into_delivery_and_request(
     assert state.request.format_payload["wording"]["answer"]["rejected"] == "Please answer yes or no ({reason})."
 
 
-async def test_helper_default_on_mismatch_is_retry_on_both_frames(wired, fake_redis, driver):
+async def test_helper_default_on_mismatch_is_retry_on_both_frames(wired, fake_redis, parkable_tool_call):
     # An ask that does not set the policy gets the default exactly: RETRY on both
     # the delivery and the durable record, and no wording.
     result = await ask(
@@ -217,7 +192,9 @@ async def test_helper_default_on_mismatch_is_retry_on_both_frames(wired, fake_re
     assert state.request.format_payload is None
 
 
-async def test_bridge_policy_reaches_the_ladder_through_the_real_helper(wired, fake_redis, driver, monkeypatch):
+async def test_bridge_policy_reaches_the_ladder_through_the_real_helper(
+    wired, fake_redis, parkable_tool_call, monkeypatch
+):
     # END TO END: the ask is created via the REAL helper with on_mismatch="bridge"; the
     # channel copies the delivery's policy onto the Correlation it parks; a mismatched
     # participant reply (door 400 on a live ask) then BRIDGES as a digression through the shared

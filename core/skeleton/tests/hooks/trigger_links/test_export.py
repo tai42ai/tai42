@@ -8,12 +8,8 @@ import json
 
 from tai42_kit.utils.data.string_util import hash_api_key
 
-from tai42_skeleton.hooks.trigger_links import (
-    bound_hashes_by_name,
-    create_trigger_link,
-    export_trigger_links,
-    revoke_trigger_link,
-)
+from tai42_skeleton.hooks.trigger_link_backup import bound_hashes_by_name, export_trigger_links
+from tai42_skeleton.hooks.trigger_links import create_trigger_link, revoke_trigger_link
 
 
 async def test_export_carries_hashes_and_tombstones_no_token_multipage(store) -> None:
@@ -24,10 +20,10 @@ async def test_export_carries_hashes_and_tombstones_no_token_multipage(store) ->
             name=f"e{i:02d}",
             ttl_seconds=None,
             tool_kwargs=None,
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             require_api_key=False,
-            created_by=None,
+            ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
         )
         tokens.append(r["token"])
     await revoke_trigger_link("e00")  # one tombstone
@@ -50,10 +46,10 @@ async def test_bound_hashes_by_name_includes_orphans(store) -> None:
         name="alive",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     live_hash = hash_api_key(live["token"])
     orphan_hash = "a" * 64

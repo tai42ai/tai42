@@ -16,10 +16,12 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from tai42_kit.clients.impl.postgres import Json, PostgresClient
+from tai42_kit.clients.impl.postgres import Json
 
 from tai42_skeleton.marketplace import store as store_module
 from tai42_skeleton.marketplace.store import MarketplaceInstallStore
+
+from .._fakes.client_ctx import serve_fake_postgres
 
 
 def _unwrap(value: Any) -> Any:
@@ -151,23 +153,10 @@ class FakeMarketplacePg:
         )
 
 
-def make_pg_ctx(pg: FakeMarketplacePg):
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield _FakePool(pg)
-
-    return _ctx
-
-
 @pytest.fixture
 def pg(monkeypatch: pytest.MonkeyPatch) -> FakeMarketplacePg:
-    # The store resolves its bound database through the registry; a fake transport
-    # models a configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     fake = FakeMarketplacePg()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
+    serve_fake_postgres(monkeypatch, store_module, _FakePool(fake))
     return fake
 
 

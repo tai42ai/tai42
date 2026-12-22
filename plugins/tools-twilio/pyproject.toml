@@ -26,7 +26,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract these tools register through — the tai42_app
     # handle and the tool facet.
-    # The contract floor is rewritten by scripts/range_sync.py at release.
+    # The release rewrites the contract floor.
     "tai42-contract>=39.0,<40",
     # Leaf helpers: settings machinery (TaiBaseSettings / settings_cache) and the
     # curl client the Twilio REST module wires to.
@@ -46,10 +46,11 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/plugins/tools-twilio/CHA
 # Public dev/test tooling.
 dev = [
     "pytest>=8",
+    "pytest-timeout>=2.3",
     "pytest-cov>=5",
     "ruff>=0.6",
     "pyright>=1.1.389",
-    # The plugin-spec test parses tai-plugin.yml.
+    # The plugin-spec test parses the plugin descriptor.
     "pyyaml>=6",
 ]
 
@@ -90,7 +91,7 @@ ignore = ["N815", "TRY003"]
 "tai42_skeleton".msg = "tai42-tools-twilio is contract-facing: it never imports tai42-skeleton."
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs (no tests/__init__.py): each test
+# importlib import mode + package-less test dirs: each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the
@@ -98,6 +99,8 @@ ignore = ["N815", "TRY003"]
 addopts = ["--import-mode=importlib"]
 testpaths = ["tests"]
 xfail_strict = true
+timeout = 120
+timeout_method = "thread"
 # Turn warnings into errors so a real defect that only surfaces as a warning
 # (e.g. a missing await -> "coroutine was never awaited") fails the suite loudly
 # instead of passing green.

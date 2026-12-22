@@ -10,12 +10,12 @@ validators, and the public predicate/query signatures are the contract.
 
 from __future__ import annotations
 
-from typing import Any, Literal, cast
+from typing import Annotated, Any, Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
+from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.models import ConnectorRef
-from tai42_contract.connectors.providers import ProviderDescriptor
 
 # One element inside an extension combo. A bare ``str`` names an extension with no
 # author-bound config; a ``{"name": str, "config": dict}`` mapping binds
@@ -201,9 +201,29 @@ def normalize_extension_element(member: object) -> ExtensionElement:
     raise ValueError(_EXTENSION_ELEMENT_SHAPE)
 
 
-def _normalize_combo_member(key: str, member: object) -> ExtensionElement:
+_EXTENSION_COMBO_SHAPE = "an extension combo is a non-empty list of extension elements"
+
+
+def normalize_extension_combo(combo: object) -> list[ExtensionElement]:
+    """Validate one extension combo and return its elements in canonical form, raising ``ValueError`` when malformed.
+
+    A combo is a non-empty list of extension elements; an element's refusal is
+    :func:`normalize_extension_element`'s own.
+    """
+    if not isinstance(combo, list):
+        raise ValueError(_EXTENSION_COMBO_SHAPE)  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+    if not combo:
+        raise ValueError("an extension combo must not be empty; a combo names at least one extension")
+    return [normalize_extension_element(element) for element in cast("list[object]", combo)]
+
+
+ExtensionCombo = Annotated[list[ExtensionElement], BeforeValidator(normalize_extension_combo)]
+"""One extension combo as a model field: the raw value is judged by :func:`normalize_extension_combo`."""
+
+
+def _normalize_combo(key: str, combo: object) -> list[ExtensionElement]:
     try:
-        return normalize_extension_element(member)
+        return normalize_extension_combo(combo)
     except ValueError as exc:
         raise ValueError(f"extensions[{key!r}]: {exc}") from exc
 
@@ -263,16 +283,9 @@ class ExtensionsConfigMixin(BaseModel):
             all_element = all(isinstance(member, (str, dict)) for member in entries)
             all_list = all(isinstance(member, list) for member in entries)
             if all_element:
-                result[key] = [[_normalize_combo_member(key, member) for member in entries]]
+                result[key] = [_normalize_combo(key, entries)]
             elif all_list:
-                normalized: list[list[ExtensionElement]] = []
-                for combo in cast("list[list[object]]", entries):
-                    if not combo:
-                        raise ValueError(
-                            f"extensions[{key!r}] combo must not be empty; a combo names at least one extension"
-                        )
-                    normalized.append([_normalize_combo_member(key, member) for member in combo])
-                result[key] = normalized
+                result[key] = [_normalize_combo(key, combo) for combo in entries]
             else:
                 raise ValueError(
                     f"extensions[{key!r}] must be a flat combo of extension elements or a list of combos, "
@@ -282,9 +295,14 @@ class ExtensionsConfigMixin(BaseModel):
 
 
 class ToolsConfig(BaseConfig, ExtensionsConfigMixin):
-    """A tools block: a ``module`` import path plus selection and extension config."""
+    """A tools block: a ``module`` import path plus selection and extension config.
+
+    ``connector`` is the id of the connector the block's item ships or uses: each of its tools
+    receives the acting principal's connection of it, resolved at the call.
+    """
 
     module: str
+    connector: str | None = None
 
 
 class AgentsConfig(BaseConfig):
@@ -313,10 +331,11 @@ class ApiToolsConfig(ExtensionsConfigMixin):
     """Curates the MCP tool surface projected from the operations layer.
 
     A single app-owned block, so it carries no ``title`` and is deliberately NOT
-    a ``BaseConfig`` subclass. ``include``/``exclude`` name operations to project
-    or suppress; ``expose_destructive`` gates destructive-flagged operations; the
+    a ``BaseConfig`` subclass. ``include``/``exclude`` name the tool faces of the
+    operations to project or suppress (an operation's declared tool name, else its
+    own); ``expose_destructive`` gates destructive-flagged operations; the
     ``extensions`` map (from the mixin) attaches extension combos to projected
-    operations. Unlike ``BaseConfig``, a name appearing in BOTH ``include`` and
+    faces by name. Unlike ``BaseConfig``, a name appearing in BOTH ``include`` and
     ``exclude`` is a loud validation error — this stricter rule is unique to this
     config and is never retrofitted onto other configs.
     """
@@ -335,6 +354,16 @@ class ApiToolsConfig(ExtensionsConfigMixin):
                 "an entry may be in one list only"
             )
         return self
+
+
+class SkillEntry(BaseModel):
+    """One installed skill as the manifest lists it: the item's name, the installed spec's version, its description."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: str
+    version: str
+    description: str
 
 
 class Manifest(BaseModel):
@@ -370,12 +399,16 @@ class Manifest(BaseModel):
     extensions_modules: list[str] = Field(default_factory=list)
     lifecycle_modules: list[str] = Field(default_factory=list)
 
-    # Declarative connector providers registered at boot/reload through the
-    # ``tai42_app.connectors.register_connector`` facet (a connector is pure
-    # data — it carries no import path). A NORMAL serialized field (no exclude):
-    # it must survive ``model_dump`` so it appears in ``live_manifest`` output
-    # and rides the deep copy the reload seam re-registers from.
-    connectors: list[ProviderDescriptor] = Field(default_factory=list[ProviderDescriptor])
+    # The connectors the installed items ship, registered at boot/reload through the
+    # ``tai42_app.connectors.register_connector`` facet (a connector is pure data — it
+    # carries no import path). A NORMAL serialized field (no exclude): it must survive
+    # ``model_dump`` so it appears in ``live_manifest`` output and rides the deep copy
+    # the reload seam re-registers from.
+    connectors: list[InstalledConnector] = Field(default_factory=list[InstalledConnector])
+
+    # The installed skills, written by the installer alone. A NORMAL serialized field
+    # (no exclude): it must survive ``model_dump`` so it appears in ``live_manifest`` output.
+    skills: list[SkillEntry] = Field(default_factory=list[SkillEntry])
 
     # Modules imported at app load whose import side-effect registers webhook
     # verifiers via ``tai42_app.webhook_verifiers.register(...)`` — the dedicated
@@ -434,18 +467,18 @@ class Manifest(BaseModel):
 
     @model_validator(mode="after")
     def _reject_duplicate_connector_ids(self):
-        """Reject two ``connectors`` entries sharing an ``id``.
+        """Reject two ``connectors`` entries sharing a connector ``id``.
 
         The reload seam registers each descriptor by id and the registry's duplicate
         guard would crash the boot — fail loudly here naming the duplicate id instead.
         """
         seen: set[str] = set()
-        for descriptor in self.connectors:
-            if descriptor.id in seen:
+        for entry in self.connectors:
+            if entry.connector.id in seen:
                 raise ValueError(
-                    f"manifest: duplicate connector id {descriptor.id!r} — each connectors[*] id must be unique"
+                    f"manifest: duplicate connector id {entry.connector.id!r} — each connectors[*] id must be unique"
                 )
-            seen.add(descriptor.id)
+            seen.add(entry.connector.id)
         return self
 
     # -- Filter-predicate signatures (impl builds the maps these read) --------
@@ -460,7 +493,7 @@ class Manifest(BaseModel):
         )
 
     def should_include_agent(self, name: str, module: str) -> bool:
-        """Whether agent ``name`` from ``module`` survives the include/exclude filter."""
+        """Whether agent kind ``name`` from ``module`` survives the include/exclude filter."""
         raise NotImplementedError(
             "Manifest.should_include_agent is contract-only; the impl Manifest subclass supplies the body"
         )
@@ -495,12 +528,15 @@ __all__ = [
     "AgentsConfig",
     "ApiToolsConfig",
     "BaseConfig",
+    "ExtensionCombo",
     "ExtensionElement",
     "ExtensionsConfigMixin",
     "MCPConfig",
     "MCPTransport",
     "Manifest",
+    "SkillEntry",
     "TaiMCPConfig",
     "ToolsConfig",
+    "normalize_extension_combo",
     "normalize_extension_element",
 ]

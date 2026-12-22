@@ -6,11 +6,11 @@ generator dies loudly and the client reconnects."""
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 from typing import cast
 
 import pytest
 from starlette.requests import Request
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
@@ -38,11 +38,7 @@ class _FakeRequest:
 async def test_sse_tail_stall_raises_runtime_error(monkeypatch):
     stall = _StallTailRedis()
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield stall
-
-    monkeypatch.setattr(router, "client_ctx", _ctx)
+    monkeypatch.setattr(router, "client_ctx", client_ctx_yielding(stall))
     # Tiny keepalive so the outer wait_for (keepalive + grace) fires promptly.
     monkeypatch.setattr(router, "_KEEPALIVE_SECONDS", 0)
     settings = InteractionsSettings(blocking_grace_seconds=0.05)

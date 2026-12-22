@@ -10,7 +10,7 @@ serves: the stored-entry reader (:func:`classify` on its sample, then
 load through :func:`load_content` (the resources door, the ``file_loader`` tool). An
 empty object is empty text; every type Magika reports as text loads through the
 strict UTF-8 decode unless an extracting handler claims it. A media handler passes
-the bytes through as a :data:`~tai42_skeleton.template.media.MediaBlock`. Path-based extractors (PDF, DOCX,
+the bytes through as a :data:`~tai42_kit.media.MediaBlock`. Path-based extractors (PDF, DOCX,
 XLSX, CSV, PPTX, ODT, EPUB) materialize the bytes to a temp file first.
 
 Backing dependencies are opt-in: ``pip install 'tai42-skeleton[files]'``. Without
@@ -34,10 +34,10 @@ from functools import lru_cache
 from typing import Literal
 
 from tai42_contract.storage import Storage
+from tai42_kit.media import MediaBlock
 
 from tai42_skeleton.template.errors import ContentNotLoadableError
 from tai42_skeleton.template.files_extra import files_not_configured
-from tai42_skeleton.template.media import MediaBlock
 from tai42_skeleton.template.settings import file_loading_settings
 
 try:

@@ -17,16 +17,10 @@ from collections.abc import Callable
 
 import pytest
 
-from ._bridge_support import BridgeHarness, wait_probe_entries, wait_probe_record, wait_record_status
-from ._overlap_support import (
-    create_web_tool_route,
-    entry_texts,
-    joined,
-    open_visitor,
-    probe_start_expr,
-    reply_matching,
-    send_web,
-)
+from tai42_e2e.probe_records import wait_decoded_records
+
+from ._bridge_support import BridgeHarness, create_web_tool_route, open_visitor, wait_probe_entries, wait_record_status
+from ._overlap_support import entry_texts, joined, probe_start_expr, reply_matching, send_web
 
 _HOLD_SECONDS = 3.0
 _SETTLE_SECONDS = 2
@@ -60,7 +54,7 @@ async def test_cancel_all_carries_the_cancelled_message_in_superseded(
 
     # 1. Message 1's turn starts and holds (the probe entry is the barrier).
     id1 = await send_web(web, t1)
-    await wait_probe_record(bridge, marker)
+    await wait_decoded_records(bridge.stack, marker)
 
     # 2. Messages 2 and 3 are accepted while turn 1 holds. The newer marker cancels turn 1; message
     #    2's turn then settles out its window before it gathers, so 2 and 3 land whole and ride one

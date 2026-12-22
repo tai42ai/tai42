@@ -10,9 +10,10 @@ from datetime import datetime
 
 import pytest
 from jsonschema import Draft202012Validator
-from tai42_contract.states.errors import RegimeViolationError, StatesError, ValueValidationError
+from tai42_contract.states.errors import RegimeViolationError, StatesError
 from tai42_contract.states.models import CompletedOrigin
 from tai42_kit.states.templates.trace import inject_trace
+from tai42_kit.utils.keyset_paging import MalformedCursorError
 
 from tai42_skeleton.states import store as store_mod
 from tai42_skeleton.states.store import (
@@ -26,7 +27,6 @@ from tai42_skeleton.states.store.trace import (
     _abs_regime_paths,
     _refuse_composing_shape,
     _traced_paths,
-    guard_skip_rows,
     trace_stamp,
 )
 
@@ -123,9 +123,14 @@ def test_stamp_trace_noop_without_traced_paths() -> None:
     "origin",
     [
         CompletedOrigin(
-            consumer="probe", meta={"source": "s1"}, run_id="r1", door="conversation", turn_id="t1", inbound_id="i1"
+            consumer="probe",
+            meta={"source": "s1"},
+            run_id="r1",
+            door="api:conversations-messages",
+            turn_id="t1",
+            inbound_id="i1",
         ),
-        CompletedOrigin(consumer="probe", door="api"),
+        CompletedOrigin(consumer="probe", door="api:tools"),
     ],
 )
 def test_trace_stamp_carries_the_origin_in_the_traced_shape(origin: CompletedOrigin) -> None:
@@ -141,18 +146,6 @@ def test_trace_stamp_carries_the_origin_in_the_traced_shape(origin: CompletedOri
         origin.inbound_id,
     )
     assert datetime.fromisoformat(stamp["at"]).tzinfo is not None
-
-
-def test_guard_skip_rows_name_each_skipped_op_and_the_guard() -> None:
-    ops = [
-        {"op": "set", "path": ["a"], "value": 1, "guard": {"absent": ["a"]}},
-        {"op": "remove", "path": ["b"]},
-    ]
-    assert guard_skip_rows(ops) == [
-        {"op": "set", "path": ["a"], "reason": "guard"},
-        {"op": "remove", "path": ["b"], "reason": "guard"},
-    ]
-    assert guard_skip_rows([]) == []
 
 
 def test_store_settings_retention_validates(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,7 +173,7 @@ def test_split_cursor_round_trips_a_packed_identity() -> None:
 
 
 def test_split_cursor_refuses_a_malformed_cursor() -> None:
-    # A client-supplied cursor that is not a packed four-part identity is a 422, never a
-    # 500 from unpacking deep in the subjects/search query.
-    with pytest.raises(ValueValidationError, match="malformed"):
+    # A client-supplied cursor that is not a packed four-part identity is the codec's bad input,
+    # never a 500 from unpacking deep in the subjects/search query.
+    with pytest.raises(MalformedCursorError):
         _split_cursor("not-a-packed-cursor")

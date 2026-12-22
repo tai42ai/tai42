@@ -21,7 +21,7 @@ import logging
 import re
 import time
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NoReturn
 
 from starlette.authentication import AuthenticationError
 from tai42_contract.template import TemplatedText, TemplateRenderError
@@ -42,7 +42,6 @@ from tai42_skeleton.access_control.standing import (
     resolve_standing,
 )
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_always_public_prefix
-from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.authz.token_free import TokenFreeConditionError, assert_token_free_evaluable
 from tai42_skeleton.operations.errors import PermissionDeniedError
@@ -193,6 +192,25 @@ def reset_tool_edge_verifier() -> None:
     _verifier = None
 
 
+def refuse_a_dispatch_with_no_caller() -> NoReturn:
+    """Refuse an external tool dispatch made with no caller logged in.
+
+    Raises :class:`PermissionDeniedError`.
+    """
+    raise PermissionDeniedError("access denied: no caller identity for an external tool dispatch")
+
+
+def external_caller_id(caller_identity: CallerIdentity) -> str:
+    """The user id an external ``caller_identity`` dispatches as.
+
+    Raises :class:`PermissionDeniedError` when it has none: no caller is logged in.
+    """
+    user_id = caller_identity.user_id
+    if user_id is None:
+        refuse_a_dispatch_with_no_caller()
+    return user_id
+
+
 async def check(
     caller_identity: CallerIdentity,
     operation_metadata: OperationMetadata,
@@ -222,12 +240,11 @@ async def check(
         return
     if caller_identity.is_internal:
         return
-    user_id = caller_identity.user_id
-    if user_id is None:
-        raise PermissionDeniedError("access denied: no caller identity for an external tool dispatch")
+    user_id = external_caller_id(caller_identity)
 
-    # A background fire rather than a request; keys several terms of the shared tail.
-    is_execution_fire = get_execution_identity() is not None
+    # An identity the execution-identity builder built (it alone carries a fingerprint)
+    # rather than the request-scope caller; keys several terms of the shared tail.
+    is_execution_fire = caller_identity.key_fingerprint is not None
 
     # The one target every layer of the tail keys on — its canonical form, the SAME
     # ``.request.path`` the HTTP edge's jq reads — pinned to the operation's OWN registered
@@ -267,9 +284,7 @@ async def _authorize_pinned_route(
     """Run the post-pin authorization tail over a target already resolved to ``path``, ``method`` and ``route``.
 
     ``path`` is the canonical target. The ONE spelling of the HTTP edge's decision
-    downstream of the route pin, shared by :func:`check` and
-    :func:`~tai42_skeleton.authz.execution.authorize_execution_agent_run` so neither can
-    drift onto a narrower one. ``is_execution_fire`` is the caller's to decide; it keys
+    downstream of the route pin. ``is_execution_fire`` is the caller's to decide; it keys
     the deleted-principal refusal, the fingerprint re-assert, the live effective-scope
     derivation and the token-free-evaluable re-assert. Returns on an allow; raises
     :class:`PermissionDeniedError` on a deny, and never grants on a read fault.
@@ -377,7 +392,7 @@ async def _resolve_principal_policies(
     claims: dict[str, Any] = dict(caller_identity.claims) if caller_identity.claims is not None else {}
     bound_fingerprint: str | None = None
     if is_execution_fire:
-        bound_fingerprint = caller_identity.execution_key_fingerprint
+        bound_fingerprint = caller_identity.key_fingerprint
         if bound_fingerprint is None:
             # An invariant breach: a gate-on execution identity always carries one — ""
             # for a fingerprint-less ACCOUNT principal (resolved by the ONE equality),
@@ -391,9 +406,10 @@ async def _resolve_principal_policies(
     except StandingDenied as denied:
         if denied.reason is StandingDenyReason.FINGERPRINT_MISMATCH:
             # Imported at call time: the execution module imports this one.
-            from tai42_skeleton.authz.execution import execution_key_refusal
+            from tai42_skeleton.authz.execution import identity_authority_refusal
 
-            raise execution_key_refusal(user_id, denied) from denied
+            assert bound_fingerprint is not None  # noqa: S101 (a fingerprint is asserted only when one is bound)
+            raise identity_authority_refusal(user_id, denied, bound_fingerprint=bound_fingerprint) from denied
         raise PermissionDeniedError(STANDING_REFUSALS[denied.reason]) from denied
     except Exception as exc:
         logger.warning("authz: policy/context fetch failed for %s — denying", user_id, exc_info=True)

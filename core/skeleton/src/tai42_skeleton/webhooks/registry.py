@@ -2,7 +2,7 @@
 
 A verifier plugin registers under a name via an import-only
 ``webhook_verifier_modules`` manifest entry (importing the module runs its
-``tai42_app.webhook_verifiers.register(...)`` call). A public webhook door
+``tai42_app.webhook_verifiers.register(...)`` call). A public webhook route
 resolves a bound verifier by name at bind time.
 
 The registry is reset on every ``start()`` (like the agent binding) so a reload

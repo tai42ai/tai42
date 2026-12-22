@@ -23,6 +23,7 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.seeding import ROOT_KEY_ID
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -38,7 +39,7 @@ pytestmark = pytest.mark.needs(
 
 
 async def _assert_reach_under_reviewer(
-    client: ApiClient, uniq: Callable[[str], str], *, execution_key: str, label: str
+    client: ApiClient, uniq: Callable[[str], str], *, runs_as: str, label: str
 ) -> None:
     """The reviewer grant map ``{hooks: write, presets: read}`` enforced on one holder.
 
@@ -49,7 +50,7 @@ async def _assert_reach_under_reviewer(
     assert hooks_get.status_code == 200, (
         f"{label}: hooks:write must reach GET /api/hooks: {hooks_get.status_code} {hooks_get.text}"
     )
-    hooks_post = await client.request_raw("POST", "/api/hooks", json=hook_body(uniq, execution_key=execution_key))
+    hooks_post = await client.request_raw("POST", "/api/hooks", json=hook_body(uniq, runs_as=runs_as))
     assert hooks_post.status_code == 200, (
         f"{label}: hooks:write must reach POST /api/hooks: {hooks_post.status_code} {hooks_post.text}"
     )
@@ -95,11 +96,11 @@ async def test_editable_role_level_journey_live_and_keys_inherit(
     session = stack.api(port=stack.port_b).with_token(session_token)
     key = stack.api(port=stack.port_b).with_token(key_raw)
 
-    # Both holders bind the owned key as the hook's execution_key: the session OWNS it
+    # Both holders bind the owned key as the hook's runs_as: the session OWNS it
     # (owner == reviewer), and the key itself IS that identity. The SAME grant map is
     # enforced through the directly-assigned session AND the owner-attenuated key.
-    await _assert_reach_under_reviewer(session, uniq, execution_key=owned_key_id, label="reviewer session")
-    await _assert_reach_under_reviewer(key, uniq, execution_key=owned_key_id, label="reviewer-owned key")
+    await _assert_reach_under_reviewer(session, uniq, runs_as=owned_key_id, label="reviewer session")
+    await _assert_reach_under_reviewer(key, uniq, runs_as=owned_key_id, label="reviewer-owned key")
 
     # -- LIVE role edit: widen the map (add config: read) WITHOUT reassigning ----------
     # The version bump busts the grant cache, so the SAME session AND the SAME key gain
@@ -141,7 +142,7 @@ async def test_non_admin_denied_every_roles_mutation_admin_unaffected(
 
     role_name = uniq("reviewer")
     await create_role(admin, name=role_name, base_tier="editor", grants={"hooks": "write"})
-    reviewer_id, session_token = await create_user_with_role(stack, admin, uniq, role=role_name)
+    _reviewer_id, session_token = await create_user_with_role(stack, admin, uniq, role=role_name)
     reviewer = stack.api(port=stack.port_b).with_token(session_token)
 
     # Every /api/auth/roles route is admin-only — no per-tag level opens the fence, and
@@ -170,7 +171,6 @@ async def test_non_admin_denied_every_roles_mutation_admin_unaffected(
     # non-admin was just denied.)
     assert (await admin.request_raw("GET", "/api/auth/roles")).status_code == 200
     assert (await admin.request_raw("GET", "/api/config/mode")).status_code == 200
-    # Admin binds any existing key as the hook's execution_key; mint one to bind.
-    _exec_raw, exec_key = await mint_owned_key(admin, uniq, owner_user_id=reviewer_id)
-    admin_hook = await admin.request_raw("POST", "/api/hooks", json=hook_body(uniq, execution_key=exec_key))
+    # A hook's runs_as names a key of its owner: the admin binds the root key it holds.
+    admin_hook = await admin.request_raw("POST", "/api/hooks", json=hook_body(uniq, runs_as=ROOT_KEY_ID))
     assert admin_hook.status_code == 200, admin_hook.text

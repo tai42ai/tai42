@@ -18,8 +18,9 @@ def _valid_register(**overrides: object) -> dict[str, object]:
     body: dict[str, object] = {
         "name": "on-event",
         "topic": "events",
-        "tool": "notify",
-        "execution_key": "k-fire",
+        "target_kind": "tool",
+        "target_name": "notify",
+        "runs_as": "k-fire",
     }
     body.update(overrides)
     return body
@@ -101,7 +102,19 @@ def test_stored_params_inherit_the_charset_rule():
     from tai42_contract.hooks import HookParams
 
     with pytest.raises(ValidationError):
-        HookParams.model_validate(_valid_register(topic="a/b", execution_key_fingerprint="fp-fire"))
+        HookParams.model_validate(_valid_register(topic="a/b", runs_as_fingerprint="fp-fire"))
+
+
+def test_stored_params_carry_the_fingerprint_exactly_where_the_key_is():
+    from tai42_contract.hooks import HookParams
+
+    with pytest.raises(ValidationError, match="present exactly where runs_as is"):
+        HookParams.model_validate(_valid_register(owner="alice"))
+    with pytest.raises(ValidationError, match="present exactly where runs_as is"):
+        HookParams.model_validate(_valid_register(owner="alice", runs_as=None, runs_as_fingerprint="fp-fire"))
+    keyless = HookParams.model_validate(_valid_register(owner="alice", runs_as=None))
+    assert keyless.runs_as is None
+    assert keyless.runs_as_fingerprint is None
 
 
 def test_register_defaults_subject_to_none():
@@ -156,3 +169,87 @@ def test_hook_subject_is_frozen_and_validates_its_shape():
         HookSubject.model_validate(
             {"target_kind": "tool", "target_name": "a", "kind": "person", "key_expr": {"content": ".x"}, "bogus": 1}
         )
+
+
+def test_hook_subject_accepts_a_session_scope():
+    subject = HookSubject(
+        target_kind="session", target_name="s-1", kind="person", key_expr=TemplatedText(content=".actor")
+    )
+    assert subject.target_kind == "session"
+
+
+def test_a_state_subject_scope_accepts_a_session_target():
+    from tai42_contract.states import StateSubject, SubjectCandidates
+
+    assert StateSubject(target_kind="session", target_name="s-1", kind="person", key="p").target_kind == "session"
+    assert SubjectCandidates(target_kind="session", target_name="s-1").target_kind == "session"
+
+
+def test_stored_params_name_their_owner_and_start_private_and_enabled():
+    from tai42_contract.hooks import HOOK_KIND, HookParams
+
+    with pytest.raises(ValidationError, match="a record of kind hook has no owner"):
+        HookParams.model_validate(_valid_register(runs_as=None))
+    params = HookParams.model_validate(_valid_register(owner="alice", runs_as=None))
+    assert (params.owner, params.visibility, params.enabled, params.shared_with) == ("alice", "private", True, None)
+    assert HookParams.ownership_kind is HOOK_KIND
+
+
+_INPUT: dict[str, object] = {"text": "a delivery came", "attachments": ["m-1"]}
+
+
+@pytest.mark.parametrize("kind", ["session", "agent"])
+def test_register_names_a_session_or_agent_target_with_an_optional_input(kind: str):
+    reg = HookRegister.model_validate(
+        _valid_register(target_kind=kind, target_name="s-1", input=_INPUT, start_expr={"content": ".payload"})
+    )
+    assert (reg.target_kind, reg.target_name) == (kind, "s-1")
+    assert reg.input is not None
+    assert reg.input.attachments == ["m-1"]
+    assert HookRegister.model_validate(_valid_register(target_kind=kind, target_name="s-1")).input is None
+
+
+@pytest.mark.parametrize("kind", ["tool", "session", "agent"])
+def test_stored_params_read_back_on_each_target_kind(kind: str):
+    from tai42_contract.hooks import HookParams
+
+    params = HookParams.model_validate(
+        _valid_register(owner="alice", runs_as=None, target_kind=kind, target_name="t-1")
+    )
+    assert (params.target_kind, params.target_name) == (kind, "t-1")
+    assert HookParams.model_validate(params.model_dump(mode="json")) == params
+
+
+@pytest.mark.parametrize(
+    ("members", "named"),
+    [
+        ({"cancel_expr": {"content": "null"}}, "cancel_expr"),
+        ({"resume_expr": {"content": "null"}}, "resume_expr"),
+        ({"extras_expr": {"content": "{}"}}, "extras_expr"),
+        ({"tool_kwargs": {"text": "hi"}}, "tool_kwargs"),
+        ({"extras_expr": {"content": "{}"}, "tool_kwargs": {"text": "hi"}}, "extras_expr and tool_kwargs"),
+    ],
+)
+@pytest.mark.parametrize("kind", ["session", "agent"])
+def test_register_refuses_a_tool_targets_member_on_a_session_or_agent(
+    kind: str, members: dict[str, object], named: str
+):
+    noun = {"session": "a session", "agent": "an agent"}[kind]
+    with pytest.raises(
+        ValidationError, match=f"hook on-event targets {noun}; {named} can only shape a tool target's run"
+    ):
+        HookRegister.model_validate(_valid_register(target_kind=kind, target_name="s-1", **members))
+
+
+def test_register_refuses_an_input_on_a_tool_target():
+    with pytest.raises(ValidationError, match="hook on-event targets a tool; input can only be a session's"):
+        HookRegister.model_validate(_valid_register(input=_INPUT))
+
+
+def test_the_target_takes_the_place_of_the_tool():
+    from tai42_contract.hooks import HookParams
+
+    for model in (HookRegister, HookParams):
+        fields = set(model.model_fields)
+        assert {"target_kind", "target_name", "input"} <= fields
+        assert "tool" not in fields

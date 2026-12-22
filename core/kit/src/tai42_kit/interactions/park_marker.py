@@ -5,7 +5,8 @@ client-tool seam stamps the suspended-interaction marker onto the tool result wh
 returns its ``SuspendedInteraction`` sentinel, and a driver reads it back off the serialized tool
 output. That marker carries the parked interaction id, its deadline, the park's resume OWNER and the
 per-ask id lists — no driver or engine state. A ``ResumeBuffered`` (a resume that left sibling asks
-open) travels as the resume-buffered marker carrying the still-open ids. The reserved keys, their
+open) travels as the resume-buffered marker carrying the still-open ids, and a ``ResumeHandedOff`` (a
+resume that has no end to deliver) as the handed-off marker, which carries nothing. The reserved keys, their
 JSON Schemas and the malformed-marker error are contract vocabulary
 (:mod:`tai42_contract.interactions.park_markers`).
 """
@@ -18,16 +19,34 @@ from typing import Any, cast
 
 from tai42_contract.interactions import (
     RESUME_BUFFERED_MARKER_KEY,
+    RESUME_HANDED_OFF_MARKER_KEY,
     SUSPENDED_INTERACTION_MARKER_KEY,
     MalformedParkMarkerError,
 )
 
 __all__ = [
+    "carries_park_marker",
+    "carries_resume_handed_off_marker",
     "read_resume_buffered_marker",
     "read_suspended_interaction_marker",
     "resume_buffered_marker",
+    "resume_handed_off_marker",
     "suspended_interaction_marker",
 ]
+
+
+def _marker_payload(content: Any, key: str) -> dict[str, Any] | None:
+    """The payload the marker ``key`` carries in ``content``, the live dict or its JSON string, else ``None``."""
+    value: Any = content
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except (ValueError, TypeError):
+            return None
+    if not (isinstance(value, dict) and key in value):
+        return None
+    payload = cast("object", value[key])
+    return cast("dict[str, Any]", payload) if isinstance(payload, dict) else None
 
 
 def suspended_interaction_marker(
@@ -88,18 +107,9 @@ def read_suspended_interaction_marker(content: Any) -> dict[str, Any] | None:
     to :func:`~tai42_kit.interactions.park_adoption.assert_park_adoptable`, which refuses a marker
     naming no owner.
     """
-    value: Any = content
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except (ValueError, TypeError):
-            return None
-    if not (isinstance(value, dict) and SUSPENDED_INTERACTION_MARKER_KEY in value):
+    payload = _marker_payload(content, SUSPENDED_INTERACTION_MARKER_KEY)
+    if payload is None:
         return None
-    marker = cast("object", value[SUSPENDED_INTERACTION_MARKER_KEY])
-    if not isinstance(marker, dict):
-        return None
-    payload = cast("dict[str, Any]", marker)
     interaction_id = payload.get("interaction_id")
     if not isinstance(interaction_id, str):
         return None
@@ -115,7 +125,7 @@ def read_suspended_interaction_marker(content: Any) -> dict[str, Any] | None:
 def resume_buffered_marker(remaining_ids: list[str]) -> dict[str, Any]:
     """Build the reserved marker dict a ``ResumeBuffered`` travels as on a serialized wire.
 
-    ``remaining_ids`` are the still-unanswered asks of the resumed step.
+    ``remaining_ids`` are the questions the waiting run still has open.
     """
     return {RESUME_BUFFERED_MARKER_KEY: {"remaining_ids": list(remaining_ids)}}
 
@@ -128,19 +138,33 @@ def read_resume_buffered_marker(content: Any) -> dict[str, Any] | None:
     The payload is UNTRUSTED, so a payload without a list-of-strings ``remaining_ids`` raises
     :class:`~tai42_contract.interactions.MalformedParkMarkerError`. Returns the payload (``remaining_ids``).
     """
-    value: Any = content
-    if isinstance(value, str):
-        try:
-            value = json.loads(value)
-        except (ValueError, TypeError):
-            return None
-    if not (isinstance(value, dict) and RESUME_BUFFERED_MARKER_KEY in value):
+    payload = _marker_payload(content, RESUME_BUFFERED_MARKER_KEY)
+    if payload is None:
         return None
-    marker = cast("object", value[RESUME_BUFFERED_MARKER_KEY])
-    if not isinstance(marker, dict):
-        return None
-    payload = cast("dict[str, Any]", marker)
     ids = payload.get("remaining_ids")
     if not isinstance(ids, list) or not all(isinstance(item, str) for item in cast("list[object]", ids)):
         raise MalformedParkMarkerError("resume-buffered marker lacks a valid 'remaining_ids' list")
     return payload
+
+
+def resume_handed_off_marker() -> dict[str, Any]:
+    """Build the reserved marker dict a ``ResumeHandedOff`` travels as on a serialized wire."""
+    return {RESUME_HANDED_OFF_MARKER_KEY: {}}
+
+
+def carries_resume_handed_off_marker(content: Any) -> bool:
+    """Whether a tool result, the live dict or its JSON string, is the reserved handed-off marker."""
+    return _marker_payload(content, RESUME_HANDED_OFF_MARKER_KEY) is not None
+
+
+def carries_park_marker(content: Any) -> bool:
+    """Whether a tool result is one of the reserved park markers.
+
+    Raises:
+        MalformedParkMarkerError: It is one whose id lists are not valid.
+    """
+    return (
+        read_suspended_interaction_marker(content) is not None
+        or read_resume_buffered_marker(content) is not None
+        or carries_resume_handed_off_marker(content)
+    )

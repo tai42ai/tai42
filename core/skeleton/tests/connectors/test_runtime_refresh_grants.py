@@ -7,35 +7,41 @@ The token endpoint is a loopback protocol fixture; the store is an in-memory com
 from __future__ import annotations
 
 import asyncio
-import os
 import time
 import types
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import anyio
 import pytest
 from pydantic import SecretStr
-from tai42_contract.connectors.models import AuthHealthState, ConnectionGrant, ConnectionRecord
-from tai42_contract.connectors.providers import OAuthEndpoints, ProviderDescriptor
-from tai42_kit.settings import reset_all_settings
+from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
+from tai42_contract.connectors.providers import ConnectorDescriptor, OAuthEndpoints, OAuthSignIn
+from tai42_kit.time_testing import park_until
 
-import tai42_skeleton.connectors.runtime.resolver as resolver_mod
+import tai42_skeleton.connectors.runtime.refresh as refresh_mod
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import crypto, discovery
-from tai42_skeleton.connectors.runtime import refresh_owner
-from tai42_skeleton.connectors.runtime.resolver import (
-    ConnectorReconnectRequiredError,
+from tai42_skeleton.connectors.runtime.refresh import (
+    ConnectorErroredError,
     ConnectorRefreshFailingError,
-    resolve_managed_auth,
+    serve_record,
 )
+from tai42_skeleton.connectors.store import client_store
 
 from .client_store_fake import FakeClientStore
-from .conftest import CID, make_discovered_descriptor
+from .conftest import CID, install, make_discovered_descriptor, oauth_way
 from .credential_path import job_loop
-from .oauth_fakes import FakeOAuthServer, Reply, serve
+from .oauth_fakes import FakeOAuthServer, Reply
 
-SECRET = "remote-env-secret"
+APP = "app-1"
+SECRET = "remote-app-secret"
+
+# The budget a caller of the refresh gives it; the refresh section runs past it.
+_CALLER_BUDGET_S = 0.2
+
+
+pytestmark = pytest.mark.usefixtures("allow_loopback", "fresh_discovery_cache", "fresh_refresh_owner")
 
 
 class _Store:
@@ -69,40 +75,21 @@ class _Store:
         return True
 
 
-@pytest.fixture(autouse=True)
-def _env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("TAI_URL_GUARD_ALLOW_CIDRS", '["127.0.0.0/8"]')
-    monkeypatch.setenv("REMOTE_CLIENT_ID", "remote-env-id")
-    monkeypatch.setenv("REMOTE_CLIENT_SECRET", SECRET)
-    reset_all_settings()
-    discovery.reset_discovery_cache()
-    refresh_owner.reset()
-    yield
-    discovery.reset_discovery_cache()
-    refresh_owner.reset()
-
-
-@pytest.fixture
-def fake() -> Iterator[FakeOAuthServer]:
-    yield from serve()
-
-
 class _Wiring:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.monkeypatch = monkeypatch
         self.store: _Store | None = None
-        self.descriptor: ProviderDescriptor | None = None
         self.cooldown: set[str] = set()
         self.lock_gate: asyncio.Event | None = None
 
-    def use(self, record: ConnectionRecord, descriptor: ProviderDescriptor, **store_kwargs) -> _Store:
+    def use(self, record: ConnectionRecord, descriptor: ConnectorDescriptor, **store_kwargs) -> _Store:
         self.store = _Store(record, **store_kwargs)
-        self.descriptor = descriptor
+        install(descriptor)
         return self.store
 
 
 @pytest.fixture
-def wiring(monkeypatch: pytest.MonkeyPatch) -> _Wiring:
+def wiring(monkeypatch: pytest.MonkeyPatch, client_store_fake: FakeClientStore) -> _Wiring:
     w = _Wiring(monkeypatch)
 
     async def _load(connection_id):
@@ -112,7 +99,7 @@ def wiring(monkeypatch: pytest.MonkeyPatch) -> _Wiring:
     @asynccontextmanager
     async def _lock(connection_id):
         if w.lock_gate is not None:
-            await w.lock_gate.wait()
+            await park_until(w.lock_gate)
         yield
 
     async def _active(cid):
@@ -127,16 +114,15 @@ def wiring(monkeypatch: pytest.MonkeyPatch) -> _Wiring:
     async def _claim(cid, seconds):
         return True
 
-    monkeypatch.setattr(resolver_mod, "load_record_with_blob", _load)
-    monkeypatch.setattr(resolver_mod, "connection_lock", _lock)
-    monkeypatch.setattr(resolver_mod, "token_store", lambda: w.store)
-    monkeypatch.setattr(resolver_mod, "get_provider", lambda pid: w.descriptor)
-    monkeypatch.setattr(resolver_mod, "refresh_cooldown_active", _active)
-    monkeypatch.setattr(resolver_mod, "open_refresh_cooldown", _open)
-    monkeypatch.setattr(resolver_mod, "clear_refresh_cooldown", _clear)
-    monkeypatch.setattr(resolver_mod, "claim_keep_alive", _claim)
-    monkeypatch.setattr(resolver_mod, "TRANSIENT_BACKOFF_BASE_SECONDS", 0.0)
-    resolver_mod.reset_keep_alive_stamps()
+    monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+    monkeypatch.setattr(refresh_mod, "connection_lock", _lock)
+    monkeypatch.setattr(refresh_mod, "token_store", lambda: w.store)
+    monkeypatch.setattr(refresh_mod, "refresh_cooldown_active", _active)
+    monkeypatch.setattr(refresh_mod, "open_refresh_cooldown", _open)
+    monkeypatch.setattr(refresh_mod, "clear_refresh_cooldown", _clear)
+    monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim)
+    monkeypatch.setattr(refresh_mod, "TRANSIENT_BACKOFF_BASE_SECONDS", 0.0)
+    refresh_mod.reset_keep_alive_stamps()
     return w
 
 
@@ -150,22 +136,40 @@ def _record(
     now = datetime.now(UTC)
     return ConnectionRecord(
         connection_id=CID,
-        provider_id=provider_id,
+        connector_id=provider_id,
         kind="oauth",
-        alias="team",
+        way="signin",
+        owner=DEPLOYMENT_PRINCIPAL,
         account_identity="a@example.com",
         enabled_sub_services=["files"],
         granted_scopes=["files.read"],
         access_token=SecretStr("at-old"),
         refresh_token=SecretStr(refresh_token) if refresh_token else None,
         access_token_expires_at=None if expires_in is None else now + timedelta(seconds=expires_in),
-        auth_health_state=AuthHealthState.HEALTHY,
+        state="connected",
         grant=grant,
         created_at=now,
     )
 
 
+def _vendor_app(issuer: str, secret: str = SECRET) -> None:
+    """Set the ``remote`` connector's vendor app ``APP`` at ``issuer`` in the active (fake) client store."""
+    store = client_store.active_client_store()
+    assert isinstance(store, FakeClientStore)
+    store.rows = [row for row in store.rows if row.source != "manual"]
+    store.add_row(
+        connector_id="remote",
+        issuer=issuer,
+        client_id=APP,
+        source="manual",
+        client_secret=secret,
+        auth_method="client_secret_post",
+    )
+
+
 def _publish(fake: FakeOAuthServer, servers: tuple[str, ...] = ("/a",)) -> str:
+    """The MCP server listing ``servers``, the vendor app at ``/a``; returns the MCP URL."""
+    _vendor_app(f"{fake.base}/a")
     mcp = f"{fake.base}/mcp"
     fake.protected_mcp("/mcp", pointer=f"{fake.base}/prm")
     fake.json("/prm", {"resource": mcp, "authorization_servers": [f"{fake.base}{p}" for p in servers]})
@@ -182,6 +186,13 @@ def _rotating(fake: FakeOAuthServer, path: str = "/a/token", *, delay: float = 0
     )
 
 
+def _assert_errored(record: ConnectionRecord, cause: str) -> None:
+    """The record is ``error``, its error text the refusal's cause."""
+    assert record.state == "error"
+    assert record.state_text is not None
+    assert cause in record.state_text
+
+
 def _token_requests(fake: FakeOAuthServer) -> list:
     return [r for r in fake.received if r.path.endswith("/token")]
 
@@ -191,43 +202,32 @@ def _token_requests(fake: FakeOAuthServer) -> list:
 
 async def test_a_grant_is_refreshed_at_its_server_with_its_resource(wiring: _Wiring, fake: FakeOAuthServer):
     mcp = _publish(fake)
-    grant = ConnectionGrant(issuer=f"{fake.base}/a", resource="https://published.example.com/mcp")
-    store = wiring.use(_record(grant=grant), make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"))
+    grant = ConnectionGrant(issuer=f"{fake.base}/a", resource="https://published.example.com/mcp", client_id=APP)
+    store = wiring.use(_record(grant=grant), make_discovered_descriptor(mcp_url=mcp))
     _rotating(fake)
-    auth = await resolve_managed_auth(CID, "remote", "files")
+    auth = await serve_record(CID)
     assert auth is not None
-    assert auth.access_token == "at-new"
+    assert auth.access_token is not None
+    assert auth.access_token.get_secret_value() == "at-new"
     (request,) = _token_requests(fake)
     assert request.form["resource"] == "https://published.example.com/mcp"
-    assert request.form["client_id"] == "remote-env-id"
+    assert request.form["client_id"] == APP
     assert request.form["refresh_token"] == "rt-old"
     stored = store.record()
     assert stored.refresh_token is not None
     assert stored.refresh_token.get_secret_value() == "rt-rotated"
-    assert stored.auth_health_state is AuthHealthState.HEALTHY
+    assert stored.state == "connected"
 
 
-async def test_a_record_without_a_grant_under_a_now_discovered_descriptor_refreshes_without_resource(
-    wiring: _Wiring, fake: FakeOAuthServer
-):
-    mcp = _publish(fake)
-    wiring.use(_record(grant=None), make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"))
-    _rotating(fake)
-    await resolve_managed_auth(CID, "remote", "files")
-    (request,) = _token_requests(fake)
-    assert "resource" not in request.form
-    assert request.form["client_secret"] == SECRET
-
-
-async def test_expired_with_no_refresh_token_requires_a_reconnect(wiring: _Wiring, fake: FakeOAuthServer):
+async def test_expired_with_no_refresh_token_writes_error(wiring: _Wiring, fake: FakeOAuthServer):
     mcp = _publish(fake)
     store = wiring.use(
-        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a"), refresh_token=None),
-        make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"),
+        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP), refresh_token=None),
+        make_discovered_descriptor(mcp_url=mcp),
     )
-    with pytest.raises(ConnectorReconnectRequiredError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.RECONNECT_REQUIRED
+    with pytest.raises(ConnectorErroredError):
+        await serve_record(CID)
+    _assert_errored(store.record(), "the grant has no refresh token")
     assert _token_requests(fake) == []
 
 
@@ -236,24 +236,26 @@ async def test_a_short_lived_token_with_no_refresh_token_is_served_its_whole_lif
 ):
     mcp = _publish(fake)
     wiring.use(
-        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a"), refresh_token=None, expires_in=30),
-        make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"),
+        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP), refresh_token=None, expires_in=30),
+        make_discovered_descriptor(mcp_url=mcp),
     )
-    auth = await resolve_managed_auth(CID, "remote", "files")
+    auth = await serve_record(CID)
     assert auth is not None
-    assert auth.access_token == "at-old"
+    assert auth.access_token is not None
+    assert auth.access_token.get_secret_value() == "at-old"
     assert fake.received == []
 
 
 async def test_a_token_with_no_expiry_is_served_without_a_refresh(wiring: _Wiring, fake: FakeOAuthServer):
     mcp = _publish(fake)
     wiring.use(
-        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a"), refresh_token=None, expires_in=None),
-        make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"),
+        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP), refresh_token=None, expires_in=None),
+        make_discovered_descriptor(mcp_url=mcp),
     )
-    auth = await resolve_managed_auth(CID, "remote", "files")
+    auth = await serve_record(CID)
     assert auth is not None
-    assert auth.access_token == "at-old"
+    assert auth.access_token is not None
+    assert auth.access_token.get_secret_value() == "at-old"
     assert fake.received == []
 
 
@@ -264,144 +266,89 @@ async def test_a_server_that_adds_a_second_server_first_moves_no_grant(
     wiring: _Wiring, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
     mcp = _publish(fake, servers=("/b", "/a"))
-    client_store_fake.add_row(provider_id="remote", issuer=f"{fake.base}/a", client_id="stored-1", source="manual")
+    client_store_fake.add_row(connector_id="remote", issuer=f"{fake.base}/a", client_id="stored-1", source="manual")
     store = wiring.use(
         _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id="stored-1")),
         make_discovered_descriptor(mcp_url=mcp),
     )
     _rotating(fake)
-    await resolve_managed_auth(CID, "remote", "files")
+    await serve_record(CID)
     assert [r.path for r in _token_requests(fake)] == ["/a/token"]
-    assert store.record().auth_health_state is AuthHealthState.HEALTHY
+    assert store.record().state == "connected"
 
 
-async def test_no_pin_and_the_grants_server_no_longer_listed_requires_a_reconnect(
-    wiring: _Wiring, fake: FakeOAuthServer
-):
+async def test_the_grants_server_no_longer_listed_writes_error(wiring: _Wiring, fake: FakeOAuthServer):
     mcp = _publish(fake, servers=("/b",))
-    store = wiring.use(_record(grant=ConnectionGrant(issuer=f"{fake.base}/a")), make_discovered_descriptor(mcp_url=mcp))
-    with pytest.raises(ConnectorReconnectRequiredError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.RECONNECT_REQUIRED
-    assert _token_requests(fake) == []
-
-
-async def test_a_pin_naming_another_server_than_the_grants_requires_a_reconnect(wiring: _Wiring, fake: FakeOAuthServer):
-    mcp = _publish(fake, servers=("/a", "/b"))
     store = wiring.use(
-        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a")),
-        make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/b"),
+        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP)), make_discovered_descriptor(mcp_url=mcp)
     )
-    with pytest.raises(ConnectorReconnectRequiredError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.RECONNECT_REQUIRED
+    with pytest.raises(ConnectorErroredError):
+        await serve_record(CID)
+    _assert_errored(store.record(), "no longer lists the grant's issuer")
     assert _token_requests(fake) == []
 
 
-@pytest.mark.parametrize("with_grant", [True, False])
-async def test_a_pinned_issuer_the_server_does_not_list_is_a_failing_refresh_never_a_reconnect(
-    wiring: _Wiring, fake: FakeOAuthServer, with_grant: bool
-):
-    mcp = _publish(fake, servers=("/a",))
-    grant = ConnectionGrant(issuer=f"{fake.base}/b") if with_grant else None
-    store = wiring.use(_record(grant=grant), make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/b"))
-    with pytest.raises(ConnectorRefreshFailingError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.REFRESH_FAILING
-    assert CID in wiring.cooldown
-    assert _token_requests(fake) == []
-    for request in fake.received:
-        assert SECRET.encode() not in request.body
-
-
-async def test_a_record_with_no_grant_under_a_pinned_descriptor_refreshes_with_the_env_client(
-    wiring: _Wiring, fake: FakeOAuthServer
-):
-    mcp = _publish(fake, servers=("/b", "/a"))
-    wiring.use(_record(grant=None), make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"))
-    _rotating(fake)
-    await resolve_managed_auth(CID, "remote", "files")
-    (request,) = _token_requests(fake)
-    assert request.path == "/a/token"
-    assert request.form["client_id"] == "remote-env-id"
-
-
-async def test_a_record_with_no_grant_under_a_descriptor_without_an_env_client_requires_a_reconnect(
-    wiring: _Wiring, fake: FakeOAuthServer
-):
+async def test_a_record_with_no_grant_has_no_client_and_writes_error(wiring: _Wiring, fake: FakeOAuthServer):
     mcp = _publish(fake)
     store = wiring.use(_record(grant=None), make_discovered_descriptor(mcp_url=mcp))
-    with pytest.raises(ConnectorReconnectRequiredError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.RECONNECT_REQUIRED
+    with pytest.raises(ConnectorErroredError):
+        await serve_record(CID)
+    _assert_errored(store.record(), "the record holds no grant to resolve a stored client from")
     assert _token_requests(fake) == []
 
 
-def _declared_at(fake: FakeOAuthServer) -> ProviderDescriptor:
+def _declared_at(fake: FakeOAuthServer) -> ConnectorDescriptor:
+    """The ``remote`` connector with its sign-in declared at ``/d`` in place of discovered."""
     discovered = make_discovered_descriptor()
-    return discovered.model_copy(
-        update={
-            "oauth": OAuthEndpoints(authorize=f"{fake.base}/d/authorize", token=f"{fake.base}/d/token"),
-            "client_id_env": "REMOTE_CLIENT_ID",
-            "client_secret_env": "REMOTE_CLIENT_SECRET",
-            "issuer": None,
-        }
+    subs = {sid: sub.model_copy(update={"scopes": ["files.read"]}) for sid, sub in discovered.sub_services.items()}
+    sign_in = OAuthSignIn(
+        endpoints=OAuthEndpoints(authorize=f"{fake.base}/d/authorize", token=f"{fake.base}/d/token"),
+        issuer=f"{fake.base}/d",
     )
+    return discovered.model_copy(update={"ways": [oauth_way(sign_in)], "sub_services": subs})
 
 
-async def test_an_env_client_grant_under_a_descriptor_declared_again_refreshes_the_declared_way(
+async def test_a_grant_of_the_declared_issuer_refreshes_the_declared_way_with_the_vendor_app(
     wiring: _Wiring, fake: FakeOAuthServer
 ):
     from tai42_kit.loop_bound import release_loop_bound_resources
 
+    _vendor_app(f"{fake.base}/d")
     store = wiring.use(
-        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", resource="https://r.example.com")), _declared_at(fake)
+        _record(grant=ConnectionGrant(issuer=f"{fake.base}/d", resource="https://r.example.com", client_id=APP)),
+        _declared_at(fake),
     )
     _rotating(fake, "/d/token")
     try:
-        await resolve_managed_auth(CID, "remote", "files")
+        await serve_record(CID)
     finally:
         await release_loop_bound_resources()
     (request,) = _token_requests(fake)
     assert request.path == "/d/token"
     assert "resource" not in request.form
-    assert request.form["client_id"] == "remote-env-id"
-    assert store.record().auth_health_state is AuthHealthState.HEALTHY
+    assert request.form["client_id"] == APP
+    assert store.record().state == "connected"
 
 
-async def test_a_stored_client_grant_under_a_descriptor_declared_again_requires_a_reconnect(
+async def test_a_stored_client_grant_under_a_descriptor_declared_again_writes_error(
     wiring: _Wiring, fake: FakeOAuthServer
 ):
     store = wiring.use(
         _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id="stored-1")), _declared_at(fake)
     )
-    with pytest.raises(ConnectorReconnectRequiredError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.RECONNECT_REQUIRED
+    with pytest.raises(ConnectorErroredError):
+        await serve_record(CID)
+    _assert_errored(store.record(), "declares the issuer")
     assert fake.received == []
 
 
-async def test_a_stored_client_grant_under_a_descriptor_that_now_names_an_env_client_sends_nothing(
-    wiring: _Wiring, fake: FakeOAuthServer
-):
-    mcp = _publish(fake)
-    store = wiring.use(
-        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id="stored-1")),
-        make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"),
-    )
-    with pytest.raises(ConnectorReconnectRequiredError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.RECONNECT_REQUIRED
-    assert fake.received == []
-
-
-async def test_a_refused_dynamic_client_is_marked_dead_and_requires_a_reconnect(
+async def test_a_refused_dynamic_client_is_marked_dead_and_writes_error(
     wiring: _Wiring, fake: FakeOAuthServer, client_store_fake: FakeClientStore
 ):
     mcp = _publish(fake)
     issuer = f"{fake.base}/a"
     row = client_store_fake.add_row(
-        provider_id="remote", issuer=issuer, client_id="dyn-1", source="dynamic", redirect_uri="https://x/cb"
+        connector_id="remote", issuer=issuer, client_id="dyn-1", source="dynamic", redirect_uri="https://x/cb"
     )
     store = wiring.use(
         _record(grant=ConnectionGrant(issuer=issuer, client_id="dyn-1")),
@@ -410,9 +357,9 @@ async def test_a_refused_dynamic_client_is_marked_dead_and_requires_a_reconnect(
     await discovery.discover(mcp)
     fake.clear()
     fake.route("POST", "/a/token", Reply(status=401, body={"error": "invalid_client"}))
-    with pytest.raises(ConnectorReconnectRequiredError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.RECONNECT_REQUIRED
+    with pytest.raises(ConnectorErroredError):
+        await serve_record(CID)
+    _assert_errored(store.record(), "refresh failed with invalid_client")
     assert client_store_fake.row(row.client_row_id).dead
     # The cached documents were dropped: the next resolution discovers afresh.
     await discovery.discover(mcp)
@@ -424,13 +371,13 @@ async def test_a_dead_dynamic_client_takes_the_terminal_transition_before_sendin
 ):
     mcp = _publish(fake)
     issuer = f"{fake.base}/a"
-    client_store_fake.add_row(provider_id="remote", issuer=issuer, client_id="dyn-1", source="dynamic", dead=True)
+    client_store_fake.add_row(connector_id="remote", issuer=issuer, client_id="dyn-1", source="dynamic", dead=True)
     store = wiring.use(
         _record(grant=ConnectionGrant(issuer=issuer, client_id="dyn-1")), make_discovered_descriptor(mcp_url=mcp)
     )
-    with pytest.raises(ConnectorReconnectRequiredError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.RECONNECT_REQUIRED
+    with pytest.raises(ConnectorErroredError):
+        await serve_record(CID)
+    _assert_errored(store.record(), "refused the client 'dyn-1'")
     assert _token_requests(fake) == []
 
 
@@ -442,16 +389,16 @@ async def test_a_removed_client_row_takes_the_terminal_transition_before_sending
         _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id="gone-1")),
         make_discovered_descriptor(mcp_url=mcp),
     )
-    with pytest.raises(ConnectorReconnectRequiredError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.RECONNECT_REQUIRED
+    with pytest.raises(ConnectorErroredError):
+        await serve_record(CID)
+    _assert_errored(store.record(), "is no longer stored")
     assert _token_requests(fake) == []
 
 
 async def test_a_refused_manual_client_is_a_failing_refresh_until_its_credentials_are_set_again(
     wiring: _Wiring, fake: FakeOAuthServer, client_store_fake: FakeClientStore, monkeypatch: pytest.MonkeyPatch
 ):
-    monkeypatch.setattr(resolver_mod, "TRANSIENT_RETRY_BUDGET", 1)
+    monkeypatch.setattr(refresh_mod, "TRANSIENT_RETRY_BUDGET", 1)
     mcp = _publish(fake)
     issuer = f"{fake.base}/a"
     await client_store_fake.put_manual("remote", issuer, "app-1", "wrong-secret", "client_secret_post")
@@ -460,8 +407,8 @@ async def test_a_refused_manual_client_is_a_failing_refresh_until_its_credential
     )
     fake.route("POST", "/a/token", Reply(status=401, body={"error": "invalid_client"}))
     with pytest.raises(ConnectorRefreshFailingError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.REFRESH_FAILING
+        await serve_record(CID)
+    assert store.record().state == "expired"
     (manual,) = client_store_fake.rows
     assert not manual.dead
 
@@ -469,36 +416,22 @@ async def test_a_refused_manual_client_is_a_failing_refresh_until_its_credential
     wiring.cooldown.clear()
     fake.clear()
     fake.route("POST", "/a/token", Reply(body={"access_token": "at-new", "refresh_token": "rt-new", "expires_in": 60}))
-    auth = await resolve_managed_auth(CID, "remote", "files")
+    auth = await serve_record(CID)
     assert auth is not None
-    assert auth.access_token == "at-new"
-    assert store.record().auth_health_state is AuthHealthState.HEALTHY
+    assert auth.access_token is not None
+    assert auth.access_token.get_secret_value() == "at-new"
+    assert store.record().state == "connected"
     (sent,) = _token_requests(fake)
     assert sent.form["client_secret"] == "right-secret"
 
 
-async def test_a_refused_env_client_is_a_failing_refresh(
-    wiring: _Wiring, fake: FakeOAuthServer, monkeypatch: pytest.MonkeyPatch
-):
-    monkeypatch.setattr(resolver_mod, "TRANSIENT_RETRY_BUDGET", 1)
-    mcp = _publish(fake)
-    store = wiring.use(
-        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a")),
-        make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"),
-    )
-    fake.route("POST", "/a/token", Reply(status=401, body={"error": "invalid_client"}))
-    with pytest.raises(ConnectorRefreshFailingError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.REFRESH_FAILING
-
-
-async def test_an_env_secret_changed_between_two_attempts_is_used_by_the_second(
+async def test_a_vendor_app_secret_changed_between_two_attempts_is_used_by_the_second(
     wiring: _Wiring, fake: FakeOAuthServer, monkeypatch: pytest.MonkeyPatch
 ):
     mcp = _publish(fake)
     wiring.use(
-        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a")),
-        make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"),
+        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP)),
+        make_discovered_descriptor(mcp_url=mcp),
     )
     fake.route(
         "POST",
@@ -508,11 +441,11 @@ async def test_an_env_secret_changed_between_two_attempts_is_used_by_the_second(
     real_sleep = asyncio.sleep
 
     async def _rotate_then_sleep(seconds):
-        os.environ["REMOTE_CLIENT_SECRET"] = "rotated-secret"
+        _vendor_app(f"{fake.base}/a", "rotated-secret")
         await real_sleep(0)
 
-    monkeypatch.setattr(resolver_mod.asyncio, "sleep", _rotate_then_sleep)
-    await resolve_managed_auth(CID, "remote", "files")
+    monkeypatch.setattr(refresh_mod.asyncio, "sleep", _rotate_then_sleep)
+    await serve_record(CID)
     first, second = _token_requests(fake)
     assert first.form["client_secret"] == SECRET
     assert second.form["client_secret"] == "rotated-secret"
@@ -521,11 +454,13 @@ async def test_an_env_secret_changed_between_two_attempts_is_used_by_the_second(
 async def test_a_discovery_failure_spends_the_transient_budget(wiring: _Wiring, fake: FakeOAuthServer):
     mcp = f"{fake.base}/mcp"
     fake.protected_mcp("/mcp", pointer=None)  # no protected-resource document anywhere
-    store = wiring.use(_record(grant=ConnectionGrant(issuer=f"{fake.base}/a")), make_discovered_descriptor(mcp_url=mcp))
+    store = wiring.use(
+        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP)), make_discovered_descriptor(mcp_url=mcp)
+    )
     with pytest.raises(ConnectorRefreshFailingError):
-        await resolve_managed_auth(CID, "remote", "files")
-    assert store.record().auth_health_state is AuthHealthState.REFRESH_FAILING
-    assert len(fake.requests_to("/mcp", "POST")) == resolver_mod.TRANSIENT_RETRY_BUDGET
+        await serve_record(CID)
+    assert store.record().state == "expired"
+    assert len(fake.requests_to("/mcp", "POST")) == refresh_mod.TRANSIENT_RETRY_BUDGET
 
 
 # -- the section finishes ----------------------------------------------------------------
@@ -534,8 +469,8 @@ async def test_a_discovery_failure_spends_the_transient_budget(wiring: _Wiring, 
 def _slow_rotation(wiring: _Wiring, fake: FakeOAuthServer, *, delay: float = 0.6) -> _Store:
     mcp = _publish(fake)
     store = wiring.use(
-        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a")),
-        make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"),
+        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP)),
+        make_discovered_descriptor(mcp_url=mcp),
     )
     _rotating(fake, delay=delay)
     return store
@@ -545,7 +480,7 @@ def _assert_rotated(store: _Store) -> None:
     stored = store.record()
     assert stored.refresh_token is not None
     assert stored.refresh_token.get_secret_value() == "rt-rotated"
-    assert stored.auth_health_state is AuthHealthState.HEALTHY
+    assert stored.state == "connected"
 
 
 async def _warm(fake: FakeOAuthServer) -> None:
@@ -558,7 +493,7 @@ async def test_a_caller_cut_by_wait_for_waits_for_the_write_back(wiring: _Wiring
     await _warm(fake)
     started = time.monotonic()
     with pytest.raises(TimeoutError):
-        await asyncio.wait_for(resolve_managed_auth(CID, "remote", "files"), 0.2)
+        await asyncio.wait_for(serve_record(CID), _CALLER_BUDGET_S)
     assert time.monotonic() - started >= 0.55
     _assert_rotated(store)
 
@@ -568,7 +503,7 @@ async def test_the_same_from_a_job_loop(wiring: _Wiring, fake: FakeOAuthServer):
     await _warm(fake)
 
     async def _caller():
-        return await asyncio.wait_for(resolve_managed_auth(CID, "remote", "files"), 0.2)
+        return await asyncio.wait_for(serve_record(CID), _CALLER_BUDGET_S)
 
     with job_loop() as job, pytest.raises(TimeoutError):
         await job.run_awaited(_caller())
@@ -600,8 +535,8 @@ async def test_a_caller_cut_by_an_anyio_scope_waits_without_spinning(wiring: _Wi
     await _warm(fake)
     suspensions = [0]
     started = time.monotonic()
-    with anyio.move_on_after(0.2) as scope:
-        await _counting(resolve_managed_auth(CID, "remote", "files"), suspensions)
+    with anyio.move_on_after(_CALLER_BUDGET_S) as scope:
+        await _counting(serve_record(CID), suspensions)
     assert scope.cancelled_caught
     assert time.monotonic() - started >= 0.55
     _assert_rotated(store)
@@ -613,24 +548,23 @@ async def test_a_caller_cut_while_waiting_for_the_lock_stops_at_once_and_sends_n
 ):
     _slow_rotation(wiring, fake)
     wiring.lock_gate = asyncio.Event()
-    started = time.monotonic()
+    # The lock is never given, so a caller its budget does not stop never leaves.
     with pytest.raises(TimeoutError):
-        await asyncio.wait_for(resolve_managed_auth(CID, "remote", "files"), 0.2)
-    assert time.monotonic() - started < 0.5
+        await asyncio.wait_for(serve_record(CID), _CALLER_BUDGET_S)
     assert _token_requests(fake) == []
 
 
 async def test_a_slow_write_back_completes_before_the_section_ends(wiring: _Wiring, fake: FakeOAuthServer):
     mcp = _publish(fake)
     store = wiring.use(
-        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a")),
-        make_discovered_descriptor(mcp_url=mcp, issuer=f"{fake.base}/a"),
+        _record(grant=ConnectionGrant(issuer=f"{fake.base}/a", client_id=APP)),
+        make_discovered_descriptor(mcp_url=mcp),
         write_delay=0.3,
     )
     _rotating(fake)
     await _warm(fake)
     with pytest.raises(TimeoutError):
-        await asyncio.wait_for(resolve_managed_auth(CID, "remote", "files"), 0.1)
+        await asyncio.wait_for(serve_record(CID), _CALLER_BUDGET_S)
     assert len(store.database) == 1
     assert len(store.cache) == 1
     _assert_rotated(store)

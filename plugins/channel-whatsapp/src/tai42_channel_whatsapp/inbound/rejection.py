@@ -17,8 +17,8 @@ async def notify_rejected(
 
     Replies only from a known receiving ``phone_number_id`` (the identity to reply from) to a
     present participant ``wa_id``; with either missing there is no reply to send, and a WARNING
-    names the ``wamid`` and the missing field. The caller holds the ``wamid``'s inbound claim, so a
-    Meta redelivery never sends a second reply.
+    names the ``wamid`` and the missing field. Sent under the message's ``wamid`` claim, so a Meta
+    redelivery never sends a second reply.
     """
     missing = "phone_number_id" if not phone_number_id else "from" if not wa_id else None
     if missing is not None:

@@ -6,11 +6,11 @@ local filesystem.
 """
 
 import copy
+import fcntl
 import io
 import logging
 import os
 import re
-import sys
 import tempfile
 import threading
 from collections.abc import Callable, Iterator
@@ -33,26 +33,7 @@ logger = logging.getLogger(__name__)
 
 
 def _acquire_exclusive_lock(fd: int) -> None:
-    """Take a blocking exclusive advisory lock on *fd*.
-
-    POSIX uses ``fcntl.flock(LOCK_EX)`` — a genuine, blocking, cross-process
-    mutex. ``fcntl`` is POSIX-only and this module is reachable from the
-    always-imported ``config`` package, so the import is done here (never at module
-    top level) to keep the package importable on Windows.
-
-    On Windows ``fcntl`` is unavailable, so a config write cannot be serialized
-    against a concurrent writer. Rather than proceed unlocked and risk a lost
-    update, the write is refused with a :class:`RuntimeError` naming the platform
-    limitation — a missing lock is a fail-loud condition, not a warning.
-    """
-    if sys.platform == "win32":
-        raise RuntimeError(
-            "config file locking requires fcntl, which is POSIX-only and "
-            "unavailable on Windows; a serialized config write cannot be "
-            "guaranteed here, so the write is refused (run on a POSIX host)."
-        )
-    import fcntl
-
+    """Take a blocking exclusive ``flock`` on the file *fd* refers to."""
     fcntl.flock(fd, fcntl.LOCK_EX)
 
 
@@ -60,17 +41,8 @@ def _acquire_exclusive_record_lock(fd: int) -> None:
     """Take a blocking exclusive POSIX record lock (``F_SETLKW``) on the whole file *fd* refers to.
 
     The kernel releases a record lock when the holding process terminates, and a child
-    created by ``fork`` does not inherit it. Refused on Windows as
-    :func:`_acquire_exclusive_lock` is.
+    created by ``fork`` does not inherit it.
     """
-    if sys.platform == "win32":
-        raise RuntimeError(
-            "config file locking requires fcntl, which is POSIX-only and "
-            "unavailable on Windows; a serialized config write cannot be "
-            "guaranteed here, so the write is refused (run on a POSIX host)."
-        )
-    import fcntl
-
     fcntl.lockf(fd, fcntl.LOCK_EX)
 
 
@@ -105,14 +77,16 @@ class _ProcessSpanLocks:
 
 
 _span_locks = _ProcessSpanLocks()
-if sys.platform != "win32":
-    os.register_at_fork(after_in_child=_span_locks.reset_after_fork)
+os.register_at_fork(after_in_child=_span_locks.reset_after_fork)
 
 
 # An env key is a shell-identifier: a letter/underscore then letters/digits/
 # underscores. Anything else (a newline, ``=``, a space) could inject a second
 # assignment or corrupt the parse, so it is rejected loudly.
 ENV_KEY_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+# Every config-store file is read and written in this encoding, never the locale's.
+_STORE_ENCODING = "utf-8"
 
 
 def _dotenv_serialize_value(value: str) -> str:
@@ -124,6 +98,50 @@ def _dotenv_serialize_value(value: str) -> str:
     """
     escaped = value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n").replace("\r", "\\r")
     return f'"{escaped}"'
+
+
+def _read_text_if_present(path: str) -> str | None:
+    """The text of the file at ``path``, or ``None`` where there is none; a file there that cannot be read raises."""
+    try:
+        with open(path, encoding=_STORE_ENCODING) as fh:
+            return fh.read()
+    except FileNotFoundError:
+        return None
+
+
+def _parse_env_text(text: str) -> dict[str, str]:
+    """The ``{key: value}`` map of ``.env`` text; a valueless key (``KEY=`` with nothing after) is dropped."""
+    parsed = dotenv_values(stream=io.StringIO(text), interpolate=False)
+    return {k: v for k, v in parsed.items() if v is not None}
+
+
+def _refuse_invalid_env_keys(config: dict[str, str]) -> None:
+    """Raise :class:`ValueError` on the first key of *config* that is not a shell identifier."""
+    for key in config:
+        if not ENV_KEY_RE.fullmatch(key):
+            raise ValueError(f"invalid env key {key!r}: must match [A-Za-z_][A-Za-z0-9_]*")
+
+
+def _serialize_env(config: dict[str, str]) -> str:
+    """The ``.env`` text of *config*, empty and ``None`` values dropped, proven to parse back to every written value.
+
+    The text is re-parsed by :func:`_parse_env_text` with a trailing sentinel binding appended, so a value serialized
+    last is also proven in a non-final position. A value that does not parse back would drop that key and every key
+    after it on the next read, so it raises :class:`ValueError` naming the key. The sentinel key is grown with ``_``
+    until no written key is named so, since the parse is last-wins.
+    """
+    written = {k: v for k, v in config.items() if v is not None and v != ""}
+    lines = [f"{k}={_dotenv_serialize_value(v)}" for k, v in written.items()]
+    content = "\n".join(lines) + ("\n" if lines else "")
+    probe_key = "_TAI_ENV_ROUNDTRIP_PROBE"
+    while probe_key in written:
+        probe_key += "_"
+    reparsed = _parse_env_text(f'{content}{probe_key}="0"\n')
+    corrupted = [key for key, value in written.items() if reparsed.get(key) != value]
+    if corrupted:
+        names = ", ".join(repr(key) for key in corrupted)
+        raise ValueError(f"env value for {names} cannot be round-tripped through the .env format")
+    return content
 
 
 class FileConfigManager(ConfigManager):
@@ -180,10 +198,9 @@ class FileConfigManager(ConfigManager):
         file of its own: closing any descriptor of a file releases every record lock the
         process holds on it, so the span's file is one no per-file lock ever opens.
 
-        On Windows ``fcntl`` is unavailable, so acquiring the lock raises rather
-        than proceeding unserialized. An ``OSError`` from opening the lock file or
-        acquiring the lock propagates loudly; there is no timeout or retry loop (the
-        critical section is a sub-millisecond atomic write).
+        An ``OSError`` from opening the lock file or acquiring the lock propagates
+        loudly; there is no timeout or retry loop (the critical section is a
+        sub-millisecond atomic write).
         """
         fd = os.open(f"{path}.lock", os.O_RDWR | os.O_CREAT, 0o600)
         try:
@@ -237,21 +254,23 @@ class FileConfigManager(ConfigManager):
     def read_env(self) -> dict[str, str]:
         """Parse the ``.env`` file into a ``{key: value}`` dict.
 
-        Delegates to :func:`dotenv.dotenv_values`, which handles ``export``,
+        The file's text is parsed by :func:`dotenv.dotenv_values`, which handles ``export``,
         inline comments, quoting, and escapes. Interpolation is disabled, so
         values are returned literally — a ``$`` or ``${VAR}`` in a value is not
         POSIX-expanded, making the double-quoted serializer a true inverse.
         """
+        text = self._read_env_text_if_present()
+        if text is None:
+            raise FileNotFoundError(f"Env file not found: {self.env_path}")
+        return _parse_env_text(text)
+
+    def _read_env_text_if_present(self) -> str | None:
         path = self.env_path
-        if not os.path.exists(path):
-            raise FileNotFoundError(f"Env file not found: {path}")
         try:
-            parsed = dotenv_values(path, interpolate=False)
+            return _read_text_if_present(path)
         except OSError:
             logger.error("Failed to read env file: %s", path, exc_info=True)
             raise
-        # Drop valueless keys (``KEY=`` with nothing after) — None values.
-        return {k: v for k, v in parsed.items() if v is not None}
 
     def write_env(self, config: dict[str, str]) -> None:
         """Merge *config* into the ``.env`` file.
@@ -264,50 +283,20 @@ class FileConfigManager(ConfigManager):
         present in *config* are preserved; empty / ``None`` values are dropped.
 
         Before the file is written, the serialized content is re-parsed with the
-        same parser as :meth:`read_env` (``dotenv_values`` with
-        ``interpolate=False``, here reading from a ``StringIO`` stream rather than
-        the file path) and every written value is compared to its parsed result; a
+        same parser as :meth:`read_env` and every written value is compared to its parsed result; a
         value the parser cannot round-trip (which would silently drop that key and
         every key after it on the next reload) raises :class:`ValueError` naming the
         offending key, and no write happens.
         """
-        for key in config:
-            if not ENV_KEY_RE.fullmatch(key):
-                raise ValueError(f"invalid env key {key!r}: must match [A-Za-z_][A-Za-z0-9_]*")
+        _refuse_invalid_env_keys(config)
         path = self.env_path
         # The whole read-modify-write (re-read existing → merge → atomic write) runs
         # under the env sidecar lock so a concurrent worker's write cannot merge
         # against a stale base and drop this write's keys.
         with self._file_lock(path):
-            existing: dict[str, str] = {}
-            if os.path.exists(path):
-                existing = self.read_env()
-            merged = {**existing, **config}
-            written = {k: v for k, v in merged.items() if v is not None and v != ""}
-            lines = [f"{k}={_dotenv_serialize_value(v)}" for k, v in written.items()]
-            content = "\n".join(lines) + ("\n" if lines else "")
-            # Defensive round-trip check: re-parse the serialized content through the
-            # same parser as read_env (``dotenv_values`` with ``interpolate=False``,
-            # over a StringIO stream) and confirm every written key parses back to the
-            # exact value written. A value that did not read back identically would
-            # silently drop that key AND every key after it on the next reload, so it
-            # is caught here and raised loudly instead. A value serialized last could
-            # hide such a fault until a later write appends a key after it, so the
-            # content is probed with a trailing sentinel binding to exercise that last
-            # position now.
-            # The sentinel key is grown with ``_`` until it collides with no written
-            # key, so a caller that legitimately writes a key literally named
-            # ``_TAI_ENV_ROUNDTRIP_PROBE`` is not shadowed by the probe (dotenv is
-            # last-wins) and thereby falsely flagged.
-            probe_key = "_TAI_ENV_ROUNDTRIP_PROBE"
-            while probe_key in written:
-                probe_key += "_"
-            probe = f'{content}{probe_key}="0"\n'
-            reparsed = dotenv_values(stream=io.StringIO(probe), interpolate=False)
-            corrupted = [key for key, value in written.items() if reparsed.get(key) != value]
-            if corrupted:
-                names = ", ".join(repr(key) for key in corrupted)
-                raise ValueError(f"env value for {names} cannot be round-tripped through the .env format")
+            text = self._read_env_text_if_present()
+            existing = {} if text is None else _parse_env_text(text)
+            content = _serialize_env({**existing, **config})
             try:
                 self._atomic_write(path, content)
             except OSError:
@@ -323,30 +312,14 @@ class FileConfigManager(ConfigManager):
         preserved), so nothing survives uninvited. Empty / ``None`` values are still
         dropped.
         """
-        for key in config:
-            if not ENV_KEY_RE.fullmatch(key):
-                raise ValueError(f"invalid env key {key!r}: must match [A-Za-z_][A-Za-z0-9_]*")
+        _refuse_invalid_env_keys(config)
         path = self.env_path
         # The whole write runs under the env sidecar lock so a concurrent worker's
         # write cannot interleave with this replace; unlike write_env there is no
         # read-of-existing to serialize against, but the atomic write still must not
         # race another writer's replace.
         with self._file_lock(path):
-            written = {k: v for k, v in config.items() if v is not None and v != ""}
-            lines = [f"{k}={_dotenv_serialize_value(v)}" for k, v in written.items()]
-            content = "\n".join(lines) + ("\n" if lines else "")
-            # Same trailing-sentinel round-trip probe as write_env: a value the parser
-            # cannot round-trip would silently drop that key and every key after it on
-            # the next reload, so it is caught here rather than corrupting the store.
-            probe_key = "_TAI_ENV_ROUNDTRIP_PROBE"
-            while probe_key in written:
-                probe_key += "_"
-            probe = f'{content}{probe_key}="0"\n'
-            reparsed = dotenv_values(stream=io.StringIO(probe), interpolate=False)
-            corrupted = [key for key, value in written.items() if reparsed.get(key) != value]
-            if corrupted:
-                names = ", ".join(repr(key) for key in corrupted)
-                raise ValueError(f"env value for {names} cannot be round-tripped through the .env format")
+            content = _serialize_env(config)
             try:
                 self._atomic_write(path, content)
             except OSError:
@@ -359,18 +332,26 @@ class FileConfigManager(ConfigManager):
     # env values; the write-merge preserves them as tags so the operator-authored
     # placeholder survives a round-trip (instead of baking the secret to disk).
 
-    def _load_yaml_expanded(self, path: str) -> dict:
+    @staticmethod
+    def _parse_yaml_expanded(text: str) -> dict:
         """``!ENV`` tags expanded to their resolved values — runtime view."""
-        with open(path) as fh:
-            return parse_config(data=fh.read()) or {}
+        return parse_config(data=text) or {}
 
     def _load_yaml_preserved(self, path: str) -> CommentedMap:
         """Load ``path`` with ``!ENV`` tags preserved as ``"!ENV <expr>"`` marker strings (round-trip view).
 
-        Comments, key ordering, and formatting are kept for a later dump.
+        Comments, key ordering, and formatting are kept for a later dump. Where there is no file at ``path``
+        the document is empty.
         """
-        with open(path) as fh:
-            return load_manifest(fh.read())
+        text = _read_text_if_present(path)
+        return CommentedMap() if text is None else load_manifest(text)
+
+    def _read_manifest_text(self) -> str:
+        path = self.manifest_path
+        text = _read_text_if_present(path)
+        if text is None:
+            raise FileNotFoundError(f"Manifest not found: {path}")
+        return text
 
     def read_manifest(self) -> dict:
         """Read ``manifest.yml`` with ``!ENV`` tags EXPANDED (runtime view).
@@ -384,10 +365,7 @@ class FileConfigManager(ConfigManager):
         validation (:class:`~tai42_skeleton.config.service.ConfigService`) and by the
         offline CLI ``validate`` — closing the silent WRITE path, never the boot read.
         """
-        path = self.manifest_path
-        if not os.path.exists(path):
-            raise FileNotFoundError(f"Manifest not found: {path}")
-        return self._load_yaml_expanded(path)
+        return self._parse_yaml_expanded(self._read_manifest_text())
 
     def read_manifest_preserved(self) -> dict:
         """Read ``manifest.yml`` with ``!ENV`` tags PRESERVED as ``"!ENV <expr>"`` marker strings (round-trip view).
@@ -397,26 +375,20 @@ class FileConfigManager(ConfigManager):
         document is shared with every later read of the same content and is read-only: an edit goes
         through :meth:`mutate_manifest`, or onto a copy the caller makes.
         """
-        path = self.manifest_path
-        if not os.path.exists(path):
-            raise FileNotFoundError(f"Manifest not found: {path}")
-        with open(path) as fh:
-            return self._preserved_parse.load(fh.read())
+        return self._preserved_parse.load(self._read_manifest_text())
 
     def read_defaults_manifest(self) -> dict:
         """Read template defaults with ``!ENV`` tags EXPANDED (runtime view).
 
-        A missing defaults file is optional and yields ``{}``; a malformed one
-        raises so the broken template surfaces instead of silently dropping the
+        A missing defaults file is optional and yields ``{}``; an unreadable or malformed
+        one raises so the broken template surfaces instead of silently dropping the
         defaults from the write-merge backfill. Like :meth:`read_manifest` this is a
         boot/runtime read, so it TOLERATES a not-yet-resolved marker (the deferred-env
         pattern); a dangling marker is refused only at the write/replace validation and
         the offline CLI ``validate``, never here.
         """
-        path = self._defaults_manifest_path
-        if not os.path.exists(path):
-            return {}
-        return self._load_yaml_expanded(path)
+        text = _read_text_if_present(self._defaults_manifest_path)
+        return {} if text is None else self._parse_yaml_expanded(text)
 
     def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
         """Atomically read-modify-write the manifest under the transaction lock.
@@ -436,15 +408,10 @@ class FileConfigManager(ConfigManager):
         document against the resolved view is the caller's concern.
         """
         with self._manifest_transaction():
-            document: CommentedMap = CommentedMap()
-            if os.path.exists(self.manifest_path):
-                document = self._load_yaml_preserved(self.manifest_path)
+            document = self._load_yaml_preserved(self.manifest_path)
             # A mutator exception propagates here, before any write — nothing lands.
             mutator(document)
-            defaults: dict = {}
-            if os.path.exists(self._defaults_manifest_path):
-                defaults = self._load_yaml_preserved(self._defaults_manifest_path)
-            content = merge_and_dump_manifest(defaults, document, {})
+            content = merge_and_dump_manifest(self._load_yaml_preserved(self._defaults_manifest_path), document, {})
             path = self.manifest_path
             try:
                 self._atomic_write(path, content)
@@ -466,11 +433,8 @@ class FileConfigManager(ConfigManager):
         caller's dict is left untouched.
         """
         with self._manifest_transaction():
-            defaults: dict = {}
-            if os.path.exists(self._defaults_manifest_path):
-                defaults = self._load_yaml_preserved(self._defaults_manifest_path)
             persisted = cast("CommentedMap", copy.deepcopy(document))
-            content = merge_and_dump_manifest(defaults, persisted, {})
+            content = merge_and_dump_manifest(self._load_yaml_preserved(self._defaults_manifest_path), persisted, {})
             path = self.manifest_path
             try:
                 self._atomic_write(path, content)
@@ -494,7 +458,7 @@ class FileConfigManager(ConfigManager):
         directory = os.path.dirname(path) or "."
         fd, tmp = tempfile.mkstemp(dir=directory)
         try:
-            with os.fdopen(fd, "w") as fh:
+            with os.fdopen(fd, "w", encoding=_STORE_ENCODING) as fh:
                 fh.write(content)
                 fh.flush()
                 os.fsync(fh.fileno())

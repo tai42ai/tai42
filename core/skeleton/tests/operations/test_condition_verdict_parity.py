@@ -25,7 +25,7 @@ from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.api_keys import validate_condition
 
-from .._helpers import inline_templated_text
+from .._fakes.template_renderer import FakeTemplateRenderer
 
 _SAMPLE: dict[str, Any] = {
     "sub": "u1",
@@ -38,13 +38,8 @@ _SAMPLE: dict[str, Any] = {
 }
 
 
-class _Renderer:
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        return inline_templated_text(text)
-
-
 class _Storage:
-    resource_manager = _Renderer()
+    resource_manager = FakeTemplateRenderer()
 
 
 class _App:

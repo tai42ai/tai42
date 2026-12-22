@@ -4,7 +4,7 @@ An enqueue a request makes opens its connection in the kit's pool, which outlive
 request; the pooled connection keeps no context of that request. A reload that re-imports
 the plugin leases the same pooled client again instead of opening a second pool. The Redis
 server is an in-process fake served over TCP, so connections open real transports. The
-context case runs on asyncio and, where it exists, uvloop.
+context case runs on asyncio and uvloop.
 """
 
 from __future__ import annotations
@@ -18,6 +18,7 @@ import weakref
 from collections.abc import Callable
 
 import pytest
+import uvloop
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import cache_registry
 
@@ -27,11 +28,10 @@ from tai42_backend_arq import settings as settings_module
 
 _request: contextvars.ContextVar[object] = contextvars.ContextVar("request")
 
-_LOOP_FACTORIES: list[tuple[str, Callable[[], asyncio.AbstractEventLoop]]] = [("asyncio", asyncio.new_event_loop)]
-if sys.platform != "win32":
-    import uvloop
-
-    _LOOP_FACTORIES.append(("uvloop", uvloop.new_event_loop))
+_LOOP_FACTORIES: list[tuple[str, Callable[[], asyncio.AbstractEventLoop]]] = [
+    ("asyncio", asyncio.new_event_loop),
+    ("uvloop", uvloop.new_event_loop),
+]
 
 
 class _Marker:
@@ -58,7 +58,10 @@ async def _marker_alive_after_an_enqueue() -> bool:
 
 
 @pytest.mark.usefixtures("redis_url")
-@pytest.mark.parametrize("loop_factory", [f for _, f in _LOOP_FACTORIES], ids=[n for n, _ in _LOOP_FACTORIES])
+@pytest.mark.parametrize(
+    "loop_factory",
+    [pytest.param(factory, id=name) for name, factory in _LOOP_FACTORIES],
+)
 def test_an_enqueue_connection_keeps_no_context_of_the_request_that_opened_it(
     loop_factory: Callable[[], asyncio.AbstractEventLoop],
 ) -> None:

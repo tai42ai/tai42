@@ -6,14 +6,12 @@ import threading
 
 import pytest
 
-pytest.importorskip("langgraph")
-
-
 from tai42_kit.llm.replay import ModelCallNotRecordedError, ModelReplayFormatError
 from tai42_kit.llm.replay import _store as store_module
 from tai42_kit.llm.replay._calls import ReplayCalls
 from tai42_kit.llm.replay._key import embedding_projection, key_of
 from tai42_kit.llm.replay._store import ReplayStore
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 from ._model_replay import files, read_json
 
@@ -55,14 +53,13 @@ def test_concurrent_writers_all_get_the_first_published_answer(tmp_path):
     answers = []
 
     def write(number: int) -> None:
-        barrier.wait()
+        barrier.wait(WAIT_TIMEOUT_S)
         answers.append(ReplayStore(tmp_path).publish(_KEY, _PROJECTION, {"vectors": [[float(number)]]}))
 
     threads = [threading.Thread(target=write, args=(number,)) for number in range(8)]
     for thread in threads:
         thread.start()
-    for thread in threads:
-        thread.join()
+    poll_until_blocking(lambda: not any(thread.is_alive() for thread in threads))
 
     (path,) = files(tmp_path)
     assert answers == [read_json(path)["response"]] * 8

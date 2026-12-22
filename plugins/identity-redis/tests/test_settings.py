@@ -9,10 +9,12 @@ from tai42_identity_redis.settings import RedisIdentitySettings
 
 
 def test_key_prefix_default_and_override(monkeypatch):
-    # The identity-record key namespace defaults here, in the plugin's own settings.
-    assert RedisIdentitySettings().key_prefix == "ac:key:"
-    monkeypatch.setenv("TAI_IDENTITY_KEY_PREFIX", "tenant-x:key:")
-    assert RedisIdentitySettings().key_prefix == "tenant-x:key:"
+    # The key namespace defaults here, in the plugin's own settings, and roots both entries.
+    settings = RedisIdentitySettings()
+    assert (settings.record_key("h1"), settings.lookup_key("u1")) == ("ac:key:h1", "ac:management:key:u1")
+    monkeypatch.setenv("TAI_IDENTITY_KEY_PREFIX", "tenant-x:")
+    settings = RedisIdentitySettings()
+    assert (settings.record_key("h1"), settings.lookup_key("u1")) == ("tenant-x:key:h1", "tenant-x:management:key:u1")
 
 
 def test_redis_url_reads_own_env(monkeypatch):

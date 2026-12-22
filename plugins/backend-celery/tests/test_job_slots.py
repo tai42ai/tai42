@@ -17,6 +17,7 @@ import time
 from collections.abc import Callable, Iterator
 
 import pytest
+from tai42_kit.backend.testing import sleep_then
 from tai42_kit.fork_gate import fork_gate
 
 from tai42_backend_celery.core import job_slots
@@ -43,13 +44,8 @@ def _watch(
     )
 
 
-async def _sleep_then(seconds: float, value: object = None) -> object:
-    await asyncio.sleep(seconds)
-    return value
-
-
 def test_with_no_watch_a_job_runs_unchanged() -> None:
-    assert asyncio.run(job_slots.in_job(celery_app, _sleep_then(0, 7), label="tool t1")) == 7
+    assert asyncio.run(job_slots.in_job(celery_app, sleep_then(0, 7), label="tool t1")) == 7
     job_slots.check_wedged(celery_app)
 
 
@@ -97,7 +93,7 @@ def test_on_threads_one_overdue_job_wedges_the_worker(short_tick: float) -> None
     async def _main() -> None:
         await asyncio.gather(
             job_slots.in_job(celery_app, _overdue(), label="tool a"),
-            job_slots.in_job(celery_app, _sleep_then(0.0), label="tool b"),
+            job_slots.in_job(celery_app, sleep_then(0.0), label="tool b"),
         )
 
     asyncio.run(_main())
@@ -114,7 +110,7 @@ def test_on_threads_every_overdue_job_is_named(short_tick: float) -> None:
     async def _main() -> None:
         await asyncio.gather(
             job_slots.in_job(celery_app, _both(), label="tool a"),
-            job_slots.in_job(celery_app, _sleep_then(0.15), label="tool b"),
+            job_slots.in_job(celery_app, sleep_then(0.15), label="tool b"),
         )
 
     asyncio.run(_main())
@@ -197,7 +193,7 @@ def test_on_threads_the_running_job_leaves_the_ticks_to_the_hub(monkeypatch: pyt
     ticks: list[str] = []
     _watch(ticks_in_job=False, tick=lambda: ticks.append("tick"), pool_name="threads")
 
-    asyncio.run(job_slots.in_job(celery_app, _sleep_then(0.05), label="tool t1"))
+    asyncio.run(job_slots.in_job(celery_app, sleep_then(0.05), label="tool t1"))
 
     assert ticks == []
 
@@ -215,7 +211,7 @@ def test_a_tick_that_raises_during_a_job_is_logged_once_and_ends_the_job_s_ticks
     _watch(ticks_in_job=True, tick=_tick)
 
     with caplog.at_level(logging.ERROR, logger=job_slots.__name__):
-        assert asyncio.run(job_slots.in_job(celery_app, _sleep_then(0.1, "done"), label="tool t1")) == "done"
+        assert asyncio.run(job_slots.in_job(celery_app, sleep_then(0.1, "done"), label="tool t1")) == "done"
 
     assert calls == ["tick"]
     [record] = [r for r in caplog.records if r.name == job_slots.__name__]
@@ -231,7 +227,7 @@ def test_a_cancelled_job_frees_its_slot_and_ends_its_ticks(monkeypatch: pytest.M
     _watch(budget=0.0, ticks_in_job=True, tick=lambda: ticks.append("tick"))
 
     async def _main() -> None:
-        job = asyncio.ensure_future(job_slots.in_job(celery_app, _sleep_then(10), label="tool t1"))
+        job = asyncio.ensure_future(job_slots.in_job(celery_app, sleep_then(10), label="tool t1"))
         await asyncio.sleep(0.03)
         job.cancel()
         with pytest.raises(asyncio.CancelledError):

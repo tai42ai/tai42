@@ -1,9 +1,13 @@
-"""The bound EXECUTION identity a background fire runs as.
+"""The bound EXECUTION identity a run acts as.
 
-A fire carries no HTTP request, so none of the request-scope caller facts are bound. The
-fire path binds the synthetic :class:`CallerIdentity` built from the execution key's live
-stored grants here instead, and the tool-dispatch seam gates on it: ``None`` (the default)
-means the seam does nothing.
+Every door binds it before its run starts, through
+:func:`~tai42_skeleton.authz.execution.execution_identity_scope`: the HTTP guard for an
+authenticated request, the access-control-off request entry for every request and the stdio
+serve for its whole span, a record's or a continuation's bind for a fire, a platform job for
+itself. The crash-resume re-drive sets it directly with the rebuilt identity of the run it
+re-drives. The tool-dispatch seam decides on it; ``None`` (the default) means the seam's decision
+does not run — under a door whose principal is the caller (no caller logged in) the dispatch gate
+decides on the request caller instead, which with access control on refuses the dispatch.
 
 DELIBERATELY DISTINCT from the request-scope identity vars —
 :func:`~tai42_skeleton.authz.identity.resolve_caller_identity` never reads this one — so a
@@ -36,7 +40,7 @@ _current_execution_identity: ContextVar[CallerIdentity | None] = ContextVar(
 
 
 def get_execution_identity() -> CallerIdentity | None:
-    """The execution identity bound to the current fire, ``None`` outside a background execution.
+    """The execution identity bound to the current run, ``None`` when no door bound one.
 
     The signal the tool-dispatch seam gates enforcement on.
     """
@@ -44,7 +48,7 @@ def get_execution_identity() -> CallerIdentity | None:
 
 
 def set_execution_identity(identity: CallerIdentity | None) -> Token[CallerIdentity | None]:
-    """Bind ``identity`` as the current fire's execution identity.
+    """Bind ``identity`` as the current run's execution identity.
 
     Pass the returned token to :func:`reset_execution_identity` to restore the previous value.
     """
@@ -67,4 +71,4 @@ def capture_fire_identity() -> tuple[str | None, str]:
     identity = get_execution_identity()
     if identity is None or identity.user_id is None:
         return None, ""
-    return identity.user_id, identity.execution_key_fingerprint or ""
+    return identity.user_id, identity.key_fingerprint or ""

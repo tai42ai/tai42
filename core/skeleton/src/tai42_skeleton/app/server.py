@@ -7,14 +7,14 @@ from fastmcp import FastMCP
 from fastmcp.server.http import StarletteWithLifespan, create_sse_app
 from fastmcp.server.server import Transport
 from starlette.middleware import Middleware
-from tai42_contract.connectors.providers import ProviderDescriptor
+from tai42_contract.connectors.installed import InstalledConnector
 from tai42_contract.connectors.store import ConnectorTokenStore
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.storage import Storage
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control.adapter import AuthAdapter
-from tai42_skeleton.access_control.middleware import DisabledAccessControlSecretCapabilityMiddleware
+from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.app.channels_facet import ChannelsFacet
 from tai42_skeleton.app.clients import ClientsFacet
@@ -23,7 +23,7 @@ from tai42_skeleton.app.error_envelope import install_error_handlers
 from tai42_skeleton.app.facets import (
     AccountsFacet,
     AdminFacet,
-    AgentsFacet,
+    AgentKindsFacet,
     BackendsFacet,
     BackupFacet,
     ComputeFacet,
@@ -44,16 +44,19 @@ from tai42_skeleton.app.facets import (
     VersioningFacet,
     WebhookVerifiersFacet,
 )
+from tai42_skeleton.app.jq_library_holds import library_holders_of
 from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 from tai42_skeleton.app.media_facet import MediaFacet
+from tai42_skeleton.app.ownership_facet import OwnershipFacet
 from tai42_skeleton.app.serving_core import ServingCore, record_sse_surface, record_streamable_http_surface
 from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
-from tai42_skeleton.app.template_write_referee import stored_text_write_refusals
+from tai42_skeleton.app.template_write_referee import stored_text_write_referee
 from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddleware, bind_sse_session_ender
 from tai42_skeleton.config import ConfigManagerFactory
 from tai42_skeleton.jq_library import StoredJqLibrary
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
+from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.presets.manager import PresetManager
 from tai42_skeleton.settings.audit_log import audit_log_settings
@@ -67,9 +70,16 @@ if TYPE_CHECKING:
     from fastmcp.tools import Tool
     from tai42_contract.app import PendingMessage, TaiApp
     from tai42_contract.channels import SendOutcome
-    from tai42_contract.connectors.models import ResolvedConnectionAuth
+    from tai42_contract.connectors.models import ResolvedConnection
     from tai42_contract.conversations import AnswerPart, DeliveryReceipt, InboundMediaKind, InboundRejectionReason
-    from tai42_contract.interactions.models import IngestedMedia, LocationElement, MediaItem, MediaOrigin, StoredMedia
+    from tai42_contract.interactions.models import (
+        IngestedMedia,
+        LocationElement,
+        MediaItem,
+        MediaOrigin,
+        PrincipalMediaOrigin,
+        StoredMedia,
+    )
     from tai42_contract.presets import PresetStore
     from tai42_contract.tool_meta import ToolMetaStore
 
@@ -84,8 +94,8 @@ class TaiMCP(TaiMCPLifecycleMixin):
     ``http_app`` / ``run`` and friends) that is not part of the facade.
 
     This class is the composition root only: each feature's impl body lives in
-    its feature package (``tools.binding.ToolBinding``, ``agent.binding
-    .AgentBinding``, ``backend.registry.BackendHolder``, the extension/monitoring
+    its feature package (``tools.binding.ToolBinding``,
+    ``backend.registry.BackendHolder``, the extension/monitoring
     registries, ``app.http.HttpSurface``) and each facet forwards straight to its
     collaborator. Callers reach the app's features only through the facets
     (``app.tools.run_tool``, ``app.backends.backend``, ...) or the ``tai42_app``
@@ -119,7 +129,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
 
         # The contract facet namespaces, partitioning the feature surface.
         self._tools_facet = ToolsFacet(self)
-        self._agents_facet = AgentsFacet(self)
+        self._agent_kinds_facet = AgentKindsFacet(self)
         self._backends_facet = BackendsFacet(self)
         self._sandboxes_facet = SandboxesFacet(self)
         self._storage_facet = StorageFacet(self)
@@ -143,6 +153,7 @@ class TaiMCP(TaiMCPLifecycleMixin):
         self._tool_meta_facet = ToolMetaFacet(self)
         self._states_facet = StatesFacet(self)
         self._compute_facet = ComputeFacet(self)
+        self._ownership_facet = OwnershipFacet(self)
 
         # The stored jq library this app's jq programs compose once it starts, reloaded on its templates' eviction.
         self._jq_library = StoredJqLibrary(lambda: self._resource_manager, lambda: self.bus)
@@ -177,9 +188,9 @@ class TaiMCP(TaiMCPLifecycleMixin):
         return self._tools_facet
 
     @property
-    def agents(self) -> AgentsFacet:
-        """The agent registration and run-binding facet (``app.agents``)."""
-        return self._agents_facet
+    def agent_kinds(self) -> AgentKindsFacet:
+        """The agent-kind registration and lookup facet (``app.agent_kinds``)."""
+        return self._agent_kinds_facet
 
     @property
     def backends(self) -> BackendsFacet:
@@ -297,6 +308,11 @@ class TaiMCP(TaiMCPLifecycleMixin):
         return self._compute_facet
 
     @property
+    def ownership(self) -> OwnershipFacet:
+        """The ownership facet — the ``tai42_contract.app.AppOwnership`` namespace."""
+        return self._ownership_facet
+
+    @property
     def tool_meta(self) -> ToolMetaFacet:
         """The tool-metadata overlay facet — the ``tai42_contract.app.AppToolMeta`` namespace.
 
@@ -364,14 +380,18 @@ class TaiMCP(TaiMCPLifecycleMixin):
         RateLimitMiddleware, by contrast, rejects before the app is entered, so it
         stays an outer finalize wrapper.
 
+        The door deposit (:class:`~tai42_skeleton.middleware.door_deposit.DoorDepositMiddleware`)
+        runs inside the gate too, so the principal it deposits as the request's ``actor`` is the
+        one the gate bound.
+
         The first entry runs the writer's own exit a request's change owes once its reply is sent
         (:class:`~tai42_skeleton.middleware.writer_exit.WriterExitMiddleware`), outside every other
         entry so every reply the stack sends passes through it.
 
-        With access control DISABLED no ResourceGuard runs to bind the secret-read
-        capability, yet gate-off makes every caller the synthetic admin; the entry after the
-        writer's exit binds that capability TRUE for the request so a gate-off caller reaches
-        an admin-fenced primitive exactly as ``resolve_caller`` admits it. Gate ON, the
+        With access control DISABLED no ResourceGuard runs to bind the request's identity; the
+        entry after the writer's exit binds the ``deployment`` principal — the caller id and the
+        execution identity — for the request, before the audit entry, so the audit line names
+        it; a request on a ``public`` door's route is served with nothing bound. Gate ON, the
         adapter's ResourceGuard owns the bind and this entry is absent.
 
         ``stream_path`` is the route path the transport serves its server-to-client stream
@@ -380,16 +400,15 @@ class TaiMCP(TaiMCPLifecycleMixin):
         ``carries_replies`` says whether that stream carries its session's replies (the SSE
         transport's does), so each call counts as answered once its reply is written there.
         """
-        gate_off_secret_capability = (
-            [] if access_control_settings().enable else [Middleware(DisabledAccessControlSecretCapabilityMiddleware)]
-        )
+        gate_off_principal = [] if access_control_settings().enable else [Middleware(DeploymentPrincipalMiddleware)]
         audit = [Middleware(AuditLogMiddleware)] if audit_log_settings().enable else []
         return [
             Middleware(WriterExitMiddleware),
-            *gate_off_secret_capability,
+            *gate_off_principal,
             *audit,
             Middleware(BodyLimitMiddleware),
             Middleware(TransportStreamDrainExemptMiddleware, stream_path=stream_path, carries_replies=carries_replies),
+            Middleware(DoorDepositMiddleware),
             *(middleware or []),
         ]
 
@@ -496,11 +515,15 @@ class TaiMCP(TaiMCPLifecycleMixin):
     @property
     def _resource_manager(self) -> ResourceManager:
         if not self._resource_manager_cache:
+            from tai42_skeleton.storage.stored_files import StoredFileUses
+
             self._resource_manager_cache = ResourceManager(
                 self._storage_registry.provider,
                 on_evicted=self._fire_template_evicted,
                 held_templates=lambda: self._template_delete_referee_registry.held_templates(),
-                write_refused_by=stored_text_write_refusals,
+                held_through_store=library_holders_of,
+                write_referee=stored_text_write_referee,
+                stored_uses=StoredFileUses,
             )
         return self._resource_manager_cache
 
@@ -509,17 +532,16 @@ class TaiMCP(TaiMCPLifecycleMixin):
 
     # -- Connectors (AppConnectors facet body) -------------------------------
 
-    def _register_connector(self, descriptor: ProviderDescriptor) -> None:
-        """Register a connector provider from its pure descriptor data.
+    def _register_connector(self, entry: InstalledConnector) -> None:
+        """Register an installed item's connector.
 
-        Forwarded by the ``tai42_app.connectors`` handle for every manifest
-        ``connectors`` entry during boot/reload registration. A connector is pure
-        data, so this is a plain call, not a decorator — it stores the descriptor
-        in the engine registry.
+        Forwarded by the ``tai42_app.connectors`` handle for every manifest ``connectors`` entry
+        during boot/reload registration. A connector is pure data, so this is a plain call, not a
+        decorator — it stores the entry in the engine registry.
         """
         from tai42_skeleton.connectors.providers.registry import register_connector
 
-        register_connector(descriptor)
+        register_connector(entry)
 
     @property
     def _token_store(self) -> ConnectorTokenStore:
@@ -531,37 +553,25 @@ class TaiMCP(TaiMCPLifecycleMixin):
 
         return token_store()
 
-    async def _resolve_connection_auth(
-        self, connection_id: str, provider_id: str, sub_service: str
-    ) -> "ResolvedConnectionAuth | None":
-        """The ``app.connectors.resolve_connection_auth`` facade body.
+    async def _resolve_connection(
+        self, connector_id: str, principal: str, connection: str | None
+    ) -> "ResolvedConnection":
+        """The ``app.connectors.resolve_connection`` facade body."""
+        from tai42_skeleton.connectors.runtime.resolver import resolve_connection
 
-        Fail-close chokepoint: reads the bound execution identity FIRST and refuses
-        BEFORE any resolution when none is bound, so an identity-less door never gets
-        the operator's service token injected. The mapping wraps every credential value
-        in ``SecretStr``, conveying the OAuth ``access_token`` plus static ``env`` /
-        ``headers`` channels; ``None`` maps to ``None``.
-        """
-        from pydantic import SecretStr
-        from tai42_contract.connectors.models import ResolvedConnectionAuth
+        return await resolve_connection(connector_id, principal, connection)
 
-        from tai42_skeleton.authz.execution_identity import get_execution_identity
-        from tai42_skeleton.connectors.runtime.resolver import resolve_managed_auth
+    async def _resolve_shared_connection(self, setting: str, connection_id: str) -> "ResolvedConnection":
+        """The ``app.connectors.resolve_shared_connection`` facade body; fails closed on an identity-less door."""
+        from tai42_skeleton.connectors.runtime.resolver import resolve_shared_connection
 
-        if get_execution_identity() is None:
-            raise RuntimeError(
-                "resolve_connection_auth refuses to inject a connection credential with no execution "
-                "identity bound: an identity-less door must never receive the operator's credential"
-            )
+        return await resolve_shared_connection(setting, connection_id)
 
-        managed = await resolve_managed_auth(connection_id, provider_id, sub_service, allow_refresh=True)
-        if managed is None:
-            return None
-        return ResolvedConnectionAuth(
-            access_token=SecretStr(managed.access_token) if managed.access_token is not None else None,
-            env={key: SecretStr(value) for key, value in managed.env.items()},
-            headers={key: SecretStr(value) for key, value in managed.headers.items()},
-        )
+    async def _resolve_named_connection(self, connection_id: str, principal: str) -> "ResolvedConnection":
+        """The ``app.connectors.resolve_named_connection`` facade body."""
+        from tai42_skeleton.connectors.runtime.resolver import resolve_named_connection
+
+        return await resolve_named_connection(connection_id, principal)
 
     # -- Conversations (AppConversations facet body) --------------------------
     # ``app.conversations`` forwards here; the bridge core lives in its own module
@@ -630,10 +640,10 @@ class TaiMCP(TaiMCPLifecycleMixin):
             send=send,
         )
 
-    async def _conversation_pending_messages(self, thread_id: str, *, after: str) -> "list[PendingMessage]":
+    async def _conversation_pending_messages(self, *, after: str) -> "list[PendingMessage]":
         from tai42_skeleton.conversations import pending_messages
 
-        return await pending_messages(thread_id, after=after)
+        return await pending_messages(after=after)
 
     async def _conversation_notify_inbound_rejected(
         self,
@@ -680,7 +690,9 @@ class TaiMCP(TaiMCPLifecycleMixin):
             origin=origin,
         )
 
-    async def _media_bind_media(self, media_id: str, *, origin: "MediaOrigin") -> "IngestedMedia":
+    async def _media_bind_media(
+        self, media_id: str, *, origin: "MediaOrigin | PrincipalMediaOrigin"
+    ) -> "IngestedMedia":
         from tai42_skeleton.interactions.media_ingest import bind_media
 
         return await bind_media(media_id, origin=origin)

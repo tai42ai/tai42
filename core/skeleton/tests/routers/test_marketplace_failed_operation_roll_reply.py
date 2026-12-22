@@ -12,7 +12,6 @@ PostgreSQL's session advisory locks (the roll-hold world of the marketplace inst
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -33,23 +32,18 @@ from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON
 from tai42_skeleton.marketplace.errors import LocalStateError
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
-from tai42_skeleton.operations.projection import project_operations
 
-from ..config.fake_pipeline import _reset_settings_after  # noqa: F401  — autouse fixture, active on import
+from .._fakes.projected_tools import projected_operation_tools
+from ..marketplace._roll_hold_world import RECYCLE_KEY, World, keys, relay_spec, world
 from ..marketplace._specs import make_resolved
-from ..marketplace.test_installer_roll_hold import (  # noqa: F401  — fixtures
-    _RECYCLE_KEY,
-    _relay_spec,
-    _World,
-    keys,
-    world,
-)
+
+pytestmark = pytest.mark.usefixtures(keys.__name__, world.__name__)
 
 _FAILURE = "attribution row is corrupt"
 
 
 @pytest.fixture
-def failing(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:  # noqa: F811
+def failing(world: World, monkeypatch: pytest.MonkeyPatch) -> World:
     """The world serving the marketplace routes, an install failing at its record after its env change.
 
     The writer runs on a value the unwind does not put back, so the failed install's reload
@@ -58,14 +52,14 @@ def failing(world: _World, monkeypatch: pytest.MonkeyPatch) -> _World:  # noqa: 
     monkeypatch.setattr(mkt_ops, "Installer", lambda *args, **kwargs: world.installer)
     monkeypatch.setattr(mkt_ops, "component_store_configured", lambda component: True)
     monkeypatch.setattr(instance.app, "_bus", world.bus)
-    world.registry.resolved = make_resolved(_relay_spec())
+    world.registry.resolved = make_resolved(relay_spec())
     world.store.record_error = LocalStateError(_FAILURE)
     world.bindings.bound["serve-writer"] = "EARLIER"
     return world
 
 
 def _install(client: TestClient) -> Any:
-    return client.post("/api/marketplace/install", json={"ref": _relay_spec().ref, "env": {_RECYCLE_KEY: "NEW"}})
+    return client.post("/api/marketplace/install", json={"ref": relay_spec().ref, "env": {RECYCLE_KEY: "NEW"}})
 
 
 def _client() -> TestClient:
@@ -83,26 +77,14 @@ def _client() -> TestClient:
 def _projected_install() -> Any:
     registry = OperationRegistry()
     registry.register(operation_metadata_of(mkt_ops.marketplace_install))
-    registered: dict[str, Any] = {}
-
-    class _Tools:
-        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any) -> Any:
-            def decorator(func: Any) -> Any:
-                registered[name] = func
-                return func
-
-            return decorator
-
-    project_operations(
-        SimpleNamespace(tools=_Tools()),
-        ApiToolsConfig(include=["marketplace_install"], expose_destructive=True),
-        registry=registry,
+    registered = projected_operation_tools(
+        registry, ApiToolsConfig(include=["marketplace_install"], expose_destructive=True)
     )
     return registered["marketplace_install"]
 
 
 def test_a_failed_http_install_whose_roll_converged_carries_it_and_runs_the_writer_exit_after_the_reply(
-    failing: _World, monkeypatch: pytest.MonkeyPatch
+    failing: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     exits = failing.bus.exit_requests
 
@@ -113,7 +95,7 @@ def test_a_failed_http_install_whose_roll_converged_carries_it_and_runs_the_writ
     body = response.json()
     assert _FAILURE in body["error"]
     assert [(e["name"], e["status"], e["keys"]) for e in body["recycle"]["recycle"]] == [
-        ("serve-writer", "self-deferred", [_RECYCLE_KEY])
+        ("serve-writer", "self-deferred", [RECYCLE_KEY])
     ]
     assert body["recycle"]["skipped"] == ["serve-b"]
     assert body["awaiting_respawn"] == []
@@ -124,18 +106,18 @@ def test_a_failed_http_install_whose_roll_converged_carries_it_and_runs_the_writ
 
 
 async def test_a_failed_projected_install_whose_roll_converged_runs_the_writer_exit_before_the_error_raises(
-    failing: _World, monkeypatch: pytest.MonkeyPatch
+    failing: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     exits = failing.bus.exit_requests
 
     with pytest.raises(ToolError, match=_FAILURE):
-        await _projected_install()(ref=_relay_spec().ref, env={_RECYCLE_KEY: "NEW"})
+        await _projected_install()(ref=relay_spec().ref, env={RECYCLE_KEY: "NEW"})
 
     assert exits == [WRITER_EXIT_REASON]
 
 
 def test_a_failed_http_install_whose_roll_stopped_names_the_workers_awaiting_and_arms_nothing(
-    failing: _World, monkeypatch: pytest.MonkeyPatch
+    failing: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     exits = failing.bus.exit_requests
     failing.bindings.bound["serve-b"] = "EARLIER"

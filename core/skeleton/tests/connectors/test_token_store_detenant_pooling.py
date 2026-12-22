@@ -18,15 +18,17 @@ from __future__ import annotations
 
 import inspect
 import pathlib
-from contextlib import asynccontextmanager
 
 import pytest
-from tai42_contract.connectors.store import ConnectorTokenStore
+from tai42_contract.connectors.store import ConnectionSlot, ConnectorTokenStore
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import client_ctx_by_class
 
 import tai42_skeleton.connectors.store.redis_pg as redis_pg
 from tai42_skeleton.connectors.store.redis_pg import RedisPgConnectorTokenStore
+
+_SLOT = ConnectionSlot(connector_id="acme", owner="user:alice", visibility="private", single=True)
 
 _CID = "11111111-1111-4111-8111-111111111111"
 _CONNECTORS_DIR = pathlib.Path(redis_pg.__file__).resolve().parents[1]
@@ -138,17 +140,9 @@ def fakes(monkeypatch):
     pg = _FakePg()
     client_classes: list[type] = []
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        client_classes.append(client_cls)
-        if client_cls is RedisClient:
-            yield redis
-        elif client_cls is PostgresClient:
-            yield pg
-        else:  # pragma: no cover - guards an unexpected client class
-            raise AssertionError(f"unexpected pooled client: {client_cls!r}")
-
-    monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(
+        redis_pg, "client_ctx", client_ctx_by_class({RedisClient: redis, PostgresClient: pg}, client_classes)
+    )
     return redis, pg, client_classes
 
 
@@ -157,8 +151,6 @@ def fakes(monkeypatch):
 
 def test_token_store_get_keyed_on_connection_id():
     assert issubclass(RedisPgConnectorTokenStore, ConnectorTokenStore)
-    # The store exposes a plain ``list``.
-    assert hasattr(RedisPgConnectorTokenStore, "list")
     # ``get`` keys on connection_id alone (self + one positional); its only other
     # parameter is the keyword-only ``include_expired`` cleanup flag — never a
     # tenant discriminator.
@@ -179,14 +171,14 @@ async def test_put_sql_keys_by_connection_id_only(fakes):
     _redis, pg, _ = fakes
     store = RedisPgConnectorTokenStore()
 
-    await store.put(_CID, b"cipher", create_only=True, provider_id="acme", alias="work")
+    await store.put(_CID, b"cipher", create_only=True, slot=_SLOT)
 
     insert_sql, params = pg.executed[-1]
     assert "connection_id" in insert_sql
     assert "client_name" not in insert_sql
     assert "ON CONFLICT (connection_id)" in insert_sql
-    # (connection_id, provider_id, alias, blob, session_expires_at) — no tenant.
-    assert len(params) == 5
+    # (connection_id, connector_id, owner, visibility, single, blob, session_expires_at) — no tenant.
+    assert len(params) == 7
 
 
 # -- Round-trip --------------------------------------------------------------
@@ -198,7 +190,7 @@ async def test_round_trip_by_connection_id(fakes):
     blob = b"\x00\x01encrypted-blob"
 
     # save
-    await store.put(_CID, blob, create_only=True, provider_id="acme", alias="work")
+    await store.put(_CID, blob, create_only=True, slot=_SLOT)
     assert f"connectors:rec:{_CID}" in redis.store
 
     # load (Redis hot path)
@@ -225,9 +217,9 @@ async def test_store_uses_kit_pooled_clients(fakes):
     _redis, _pg, client_classes = fakes
     store = RedisPgConnectorTokenStore()
 
-    await store.put(_CID, b"cipher", create_only=True, provider_id="acme", alias="work")
+    await store.put(_CID, b"cipher", create_only=True, slot=_SLOT)
     await store.get(_CID)
-    await store.list()
+    await store.live_connections()
 
     # Every backend touch went through a kit pooled client class.
     assert PostgresClient in client_classes

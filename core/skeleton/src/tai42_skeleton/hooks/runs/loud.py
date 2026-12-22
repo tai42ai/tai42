@@ -1,4 +1,4 @@
-"""The loud path of a hook run held as failed: a log, the operator notification, the platform event.
+"""The loud path of a hook run held as failed: a log, the notice of the failure, the platform event.
 
 A failed run is held until an operator retries or discards it, so its failure is surfaced on every
 channel a deployment watches.
@@ -19,7 +19,7 @@ HOOK_RUN_FAILED_EVENT_TOPIC = "hooks_run_failed"
 
 
 async def report_failed(run: HookRun) -> None:
-    """Report ``run``, now failed: ERROR log, operator notification, the platform event.
+    """Report ``run``, now failed: ERROR log, the notice about its hook, the platform event.
 
     The event is itself kept as hook runs, accepted with the run's own ``monitoring_disabled``. A
     failed run whose own topic is the failed-run topic sends no further event, so a failing hook
@@ -41,10 +41,10 @@ async def report_failed(run: HookRun) -> None:
         error,
         intent,
     )
-    await notify_operators(
+    await notify_failed_run(
         f"A hook run failed and is held until it is retried or discarded. Run {run.id}, hook {run.hook} "
         f"on {run.topic}, {run.attempts} attempt(s), acted={run.acted or '-'}: {error}",
-        run_id=run.id,
+        run,
     )
     if run.topic == HOOK_RUN_FAILED_EVENT_TOPIC:
         return
@@ -68,17 +68,36 @@ async def report_failed(run: HookRun) -> None:
         logger.exception("hook run %s: the %r event could not be kept", run.id, HOOK_RUN_FAILED_EVENT_TOPIC)
 
 
-async def notify_operators(message: str, *, run_id: str) -> None:
-    """Write ``message`` to the operator notification feed; a feed that cannot take it is logged and counted."""
-    from tai42_skeleton.channels.notifications_sink import record_notification
+async def notify_failed_run(message: str, run: HookRun) -> None:
+    """Write ``message`` as the platform's notice about ``run``'s hook; a feed that cannot take it is logged, counted.
+
+    The notice is deployment-wide and about the hook, so the hook's owner as it stands now reads
+    it too; a hook removed since the run, or whose owner cannot be read, names no owner.
+    """
+    from tai42_contract.hooks import HOOK_KIND
+
+    from tai42_skeleton.channels.notifications_sink import NotificationSubject, record_notification
     from tai42_skeleton.interactions.settings import interactions_store_configured
 
+    from . import runtime
+
     if not interactions_store_configured():
-        logger.error("hook runs: no notification feed is configured to tell operators about failed hook run %s", run_id)
+        logger.error("hook runs: no notification feed is configured to tell of failed hook run %s", run.id)
         hook_run_metrics().notify_failures.inc()
         return
+    owner: str | None = None
     try:
-        await record_notification(message)
+        hook = (await runtime.manager().list_hooks_by_topic(run.topic)).get(run.hook)
+        owner = hook.owner if hook is not None else None
     except Exception:
-        logger.exception("hook runs: the operator notification for failed hook run %s could not be written", run_id)
+        # The notice is still written for the deployment-wide feed, unless the write itself fails;
+        # only the owner's own copy is lost.
+        logger.exception(
+            "hook runs: the owner of hook %r could not be read for the notice of failed hook run %s", run.hook, run.id
+        )
+        hook_run_metrics().notice_reader_lookup_failures.inc()
+    try:
+        await record_notification(message, subject=NotificationSubject.record(HOOK_KIND.key, run.hook, owner=owner))
+    except Exception:
+        logger.exception("hook runs: the notice of failed hook run %s could not be written", run.id)
         hook_run_metrics().notify_failures.inc()

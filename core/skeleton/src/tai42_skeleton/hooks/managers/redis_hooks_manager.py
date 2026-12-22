@@ -23,19 +23,23 @@ from tai42_skeleton.hooks.managers.redis_hook_runs import (
     RESCHEDULE_LUA,
     RETRY_LUA,
 )
+from tai42_skeleton.hooks.managers.stored_json import hook_json, topic_verifier_json
+from tai42_skeleton.hooks.runs.listing import section_descends, walk_hook_runs
 from tai42_skeleton.hooks.runs.models import (
     ClaimIntent,
     HookRun,
     HookRunActed,
     HookRunCounts,
+    HookRunsCursor,
     HookRunsPage,
+    HookRunsSection,
     ReplayClaim,
     RetryResult,
     StartSpec,
-    page_offset,
 )
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
+from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition, members_after
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +62,18 @@ if prev_topic and prev_topic ~= topic then
 end
 redis.call('HSET', prefix .. ':topic:' .. topic, name, hook_json)
 redis.call('HSET', map_key, name, topic)
+return 1
+"""
+
+# rewrite: KEYS[1]=map, ARGV = prefix, topic, name, hook_json — only a hook stored on that topic
+_REWRITE_LUA = """
+-- hooks:rewrite:atomic
+local map_key = KEYS[1]
+local prefix, topic, name, hook_json = ARGV[1], ARGV[2], ARGV[3], ARGV[4]
+if redis.call('HGET', map_key, name) ~= topic then
+  return 0
+end
+redis.call('HSET', prefix .. ':topic:' .. topic, name, hook_json)
 return 1
 """
 
@@ -97,9 +113,24 @@ class RedisHooksManager(BaseHooksManager):
                 self.settings.prefix,
                 params.topic,
                 params.name,
-                params.model_dump_json(),
+                hook_json(params),
             )
         return True
+
+    async def rewrite(self, params: HookParams) -> bool:
+        """Replace the hook ``params`` names on its own topic atomically; ``False`` when none is stored there."""
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            written = await eval_script(
+                r,
+                _REWRITE_LUA,
+                1,
+                self.settings.name_trigger_map_key,
+                self.settings.prefix,
+                params.topic,
+                params.name,
+                hook_json(params),
+            )
+        return bool(written)
 
     async def unregister(self, name: str) -> bool:
         """Remove the named hook atomically; returns whether one was present."""
@@ -115,14 +146,14 @@ class RedisHooksManager(BaseHooksManager):
         return bool(removed)
 
     async def list_hooks_by_topic(self, topic: str) -> dict[str, HookParams]:
-        """Return the hooks registered under ``topic``, keyed by name."""
+        """Return the hooks registered under ``topic``, keyed by name, in name order."""
         key = self.settings.get_hook_key(topic)
         async with client_ctx(RedisClient, self.settings.redis) as r:
             data = await awaited(r.hgetall(key))
-            return {name: HookParams.model_validate_json(hook_json) for name, hook_json in data.items()} if data else {}
+            return {name: HookParams.model_validate_json(hook_json) for name, hook_json in sorted(data.items())}
 
     async def list_hooks(self) -> dict[str, HookParams]:
-        """Return every registered hook across all topics, keyed by name."""
+        """Return every registered hook across all topics, keyed by name, in name order."""
         hooks: dict[str, HookParams] = {}
         async with client_ctx(RedisClient, self.settings.redis) as r:
             name_topic_map = await awaited(r.hgetall(self.settings.name_trigger_map_key))
@@ -132,7 +163,7 @@ class RedisHooksManager(BaseHooksManager):
             pipe = r.pipeline()
             names = []
 
-            for name, topic in name_topic_map.items():
+            for name, topic in sorted(name_topic_map.items()):
                 key = self.settings.get_hook_key(topic)
                 pipe.hget(key, name)
                 names.append(name)
@@ -145,12 +176,17 @@ class RedisHooksManager(BaseHooksManager):
         return hooks
 
     async def set_topic_verifier(self, topic: str, binding: dict[str, Any]) -> None:
-        """Store the verifier ``binding`` for ``topic``, validating its shape on write."""
+        """Store the verifier ``binding`` for ``topic``, validating its shape on write.
+
+        One the store cannot hold and read back raises
+        :class:`~tai42_skeleton.utils.finite_json.UnstorableJsonError`: nothing is written then.
+        """
         # Validate the shape on write so a malformed binding can never be stored;
         # persist the canonical JSON.
         model = TopicVerifierBinding.model_validate(binding)
+        stored = topic_verifier_json(topic, model)
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            await awaited(r.hset(self.settings.topic_verifiers_key, topic, model.model_dump_json()))
+            await awaited(r.hset(self.settings.topic_verifiers_key, topic, stored))
 
     async def get_topic_verifier(self, topic: str) -> TopicVerifierBinding | None:
         """Return ``topic``'s verifier binding, or ``None`` when none is set."""
@@ -347,34 +383,25 @@ class RedisHooksManager(BaseHooksManager):
         )
 
     async def list_hook_runs(
-        self, status: Literal["outstanding", "failed"] | None, limit: int, cursor: str | None
+        self, status: HookRunsSection | None, limit: int, after: HookRunsCursor | None
     ) -> HookRunsPage:
         """One page of hook runs: outstanding ones soonest due first, then failed ones most recent first."""
-        offset = page_offset(cursor)
         async with client_ctx(RedisClient, self.settings.redis) as r:
-            ids: list[str] = []
-            if status in (None, "outstanding"):
-                ids = list(await awaited(r.zrange(self.settings.hook_runs_due_key, offset, offset + limit - 1)))
-            if status in (None, "failed") and len(ids) < limit:
-                failed_offset = offset
-                if status is None:
-                    due_count = int(await awaited(r.zcard(self.settings.hook_runs_due_key)))
-                    failed_offset = max(0, offset - due_count)
-                ids += list(
-                    await awaited(
-                        r.zrevrange(
-                            self.settings.hook_runs_failed_key,
-                            failed_offset,
-                            failed_offset + limit - len(ids) - 1,
-                        )
-                    )
-                )
+
+            async def section_after(
+                section: HookRunsSection, place: SortedSetPosition | None, count: int
+            ) -> list[SortedSetPosition]:
+                settings = self.settings
+                key = settings.hook_runs_due_key if section == "outstanding" else settings.hook_runs_failed_key
+                return await members_after(r, key, place, count, descending=section_descends(section))
+
+            ids, following = await walk_hook_runs(section_after, status, limit, after)
             pipe = r.pipeline()
             for run_id in ids:
                 pipe.hgetall(self.settings.hook_run_key(run_id))
             rows = await pipe.execute() if ids else []
         items = tuple(HookRun.from_fields(row) for row in rows if row)
-        return HookRunsPage(items=items, next_cursor=str(offset + limit) if len(ids) == limit else None)
+        return HookRunsPage(items=items, next_cursor=following.to_token() if following is not None else None)
 
     async def count_hook_runs(self) -> HookRunCounts:
         """How many hook runs are outstanding and how many are failed."""

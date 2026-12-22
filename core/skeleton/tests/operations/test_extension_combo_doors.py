@@ -8,9 +8,7 @@ env are left as they were.
 
 from __future__ import annotations
 
-import asyncio
 import copy
-from collections.abc import Callable, Coroutine
 from typing import Any, cast
 
 import pytest
@@ -28,9 +26,11 @@ from tai42_skeleton.operations.manifest import runtime as runtime_ops
 from tai42_skeleton.operations.manifest import secret_env as secret_env_ops
 from tai42_skeleton.operations.manifest import sections as section_ops
 
-from .._fakes.combo_check_app import CHECK_DOCUMENT, LiveStore, booted_check_app, clean_server, live_store
+from .._coroutine_running import run_within
+from .._fakes.combo_check_app import CHECK_DOCUMENT, LiveStore, booted_check_app, live_store
+from .._fakes.mcp_surface import clean_server
+from ..marketplace._installer_fakes import Harness, layer_inputs
 from ..marketplace._specs import make_resolved, make_spec, tool_item
-from ..marketplace.test_installer import Harness, layer_inputs
 
 pytestmark = pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)
 
@@ -46,14 +46,6 @@ def _with_extensions(combos: list[list[Any]]) -> dict[str, Any]:
     document = copy.deepcopy(CHECK_DOCUMENT)
     document["tools"][0]["extensions"] = {"echo": combos}
     return document
-
-
-def _booted(body: Callable[[], Coroutine[Any, Any, None]]) -> None:
-    async def run() -> None:
-        async with booted_check_app():
-            await body()
-
-    asyncio.run(run())
 
 
 def _assert_untouched(store: LiveStore, manifest: dict[str, Any], env: dict[str, str]) -> None:
@@ -74,7 +66,7 @@ def test_the_tool_extension_doors_refuse_with_the_gate_text(live_store: LiveStor
         assert str(added.value) == f"invalid extensions for tool 'echo': {_REFUSAL}"
         _assert_untouched(live_store, CHECK_DOCUMENT, {})
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_the_tools_section_door_refuses_with_the_gate_text(live_store: LiveStore) -> None:
@@ -85,7 +77,7 @@ def test_the_tools_section_door_refuses_with_the_gate_text(live_store: LiveStore
         assert str(caught.value) == f"invalid tools config: {_REFUSAL}"
         _assert_untouched(live_store, CHECK_DOCUMENT, {})
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_the_api_tools_door_refuses_a_document_carrying_a_refused_combo(live_store: LiveStore) -> None:
@@ -102,7 +94,7 @@ def test_the_api_tools_door_refuses_a_document_carrying_a_refused_combo(live_sto
         )
         _assert_untouched(live_store, stored, {})
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_the_whole_manifest_door_refuses_with_the_gate_text(live_store: LiveStore) -> None:
@@ -112,7 +104,7 @@ def test_the_whole_manifest_door_refuses_with_the_gate_text(live_store: LiveStor
         assert str(caught.value) == f"invalid manifest: {_REFUSAL}"
         _assert_untouched(live_store, CHECK_DOCUMENT, {})
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_the_secret_env_door_refuses_a_marker_breaking_a_declared_schema(live_store: LiveStore) -> None:
@@ -140,7 +132,7 @@ def test_the_secret_env_door_refuses_a_marker_breaking_a_declared_schema(live_st
         assert secret not in str(caught.value)
         _assert_untouched(live_store, stored, {})
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_the_env_door_refuses_a_marker_turning_a_setting_refused(live_store: LiveStore) -> None:
@@ -154,7 +146,7 @@ def test_the_env_door_refuses_a_marker_turning_a_setting_refused(live_store: Liv
         assert str(caught.value) == _REFUSAL
         _assert_untouched(live_store, stored, {"EXT_L": "ok"})
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_the_backup_restore_records_the_refusal_as_the_section_error(live_store: LiveStore) -> None:
@@ -172,7 +164,7 @@ def test_the_backup_restore_records_the_refusal_as_the_section_error(live_store:
         assert restored.sections["env"].errors == [_REFUSAL]
         _assert_untouched(live_store, stored, {"EXT_L": "ok"})
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def _stored_with_refused_combo(store: LiveStore, entry: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -219,7 +211,7 @@ def test_the_marketplace_install_door_refuses_with_the_gate_text(
         assert layer_inputs(harness) is None
         assert harness.store.record_calls == []
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_the_marketplace_update_door_refuses_with_the_gate_text(
@@ -244,7 +236,7 @@ def test_the_marketplace_update_door_refuses_with_the_gate_text(
         assert harness.store.rows["tai42/toolbox"].version == "1.0.0"
         assert harness.store.record_calls == []
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_the_marketplace_uninstall_door_refuses_with_the_gate_text(
@@ -265,7 +257,7 @@ def test_the_marketplace_uninstall_door_refuses_with_the_gate_text(
         assert harness.pip.calls == []
         assert "tai42/toolbox" in harness.store.rows
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_a_combo_the_bind_accepts_passes_every_door(live_store: LiveStore) -> None:
@@ -275,4 +267,4 @@ def test_a_combo_the_bind_accepts_passes_every_door(live_store: LiveStore) -> No
             "echo": [[{"name": "refusing", "config": {"label": "ok"}}]]
         }
 
-    _booted(body)
+    run_within(booted_check_app(), body)

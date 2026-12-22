@@ -3,7 +3,7 @@
 ``_Engine`` is not LangChain and copies no real engine: it holds the handles ``get_client_tools``
 returns and calls ``invoke`` by name, turning a :class:`ClientToolError` into the text a model would
 read and letting every other error leave the call. Through it the handle proves its contract — the
-advertised schema is the MCP edge's, validation is ``run_tool``'s, and the platform work (tier fence,
+advertised schema is the MCP edge's, validation is ``run_tool``'s, and the platform work (the
 identity gate, masking, the undeclared-park refusal) happens inside ``invoke``.
 """
 
@@ -15,8 +15,6 @@ from collections.abc import Mapping
 from typing import Any
 
 import pytest
-from pydantic import ValidationError
-from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     ResumeBuffered,
     SuspendedInteraction,
@@ -28,14 +26,18 @@ from tai42_kit.llm import ToolNameTooLongError
 from tests.app._fixtures.pause_counter import BODY_RUNS as PAUSE_BODY_RUNS
 from tests.tools._client_handle_counter import BODY_RUNS, OVERLONG_NAME
 
-import tai42_skeleton.operations._authority as authority
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations.errors import ForbiddenError
+from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.binding.errors import UnknownToolError
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
-tai42_app.bind(app)
+from .._fakes.mcp_surface import clean_server
+
+pytestmark = pytest.mark.usefixtures(
+    "process_app_bound", clean_server.__name__, "preset_use_admitted", "door_context", "as_the_platform"
+)
+
 
 _TOOLS = "tests.tools._client_handle_fixtures"
 _PAUSE_TOOLS = "tests.app._fixtures.pause_tools"
@@ -62,17 +64,9 @@ class _Engine:
 
 
 @pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
+def _run_log_cleared() -> None:
     BODY_RUNS.clear()
     PAUSE_BODY_RUNS.clear()
-    yield
-    asyncio.run(_clear())
 
 
 def _manifest(*, overlong: bool = False) -> Manifest:
@@ -94,7 +88,6 @@ def _manifest(*, overlong: bool = False) -> Manifest:
                 },
                 {"title": "presets", "module": "tests.presets._fixtures", "include": ["weather"]},
             ],
-            "agents": [{"title": "agents", "module": "tests.agent._fixtures", "include": ["echo_fields"]}],
         }
     )
 
@@ -109,17 +102,17 @@ async def _engine(*names: str) -> _Engine:
 def test_every_handle_is_a_client_tool_with_the_full_registered_name():
     async def run() -> None:
         async with app.app_context(_manifest()):
-            handles = await app.tools.get_client_tools(["five_fields", "echo_fields"])
-            assert [handle.name for handle in handles] == ["five_fields", "echo_fields"]
+            handles = await app.tools.get_client_tools(["five_fields", "with_context"])
+            assert [handle.name for handle in handles] == ["five_fields", "with_context"]
             assert all(isinstance(handle, ClientTool) for handle in handles)
             assert handles[0].description == "Echo five typed fields."
 
     asyncio.run(run())
 
 
-@pytest.mark.parametrize("name", ["five_fields", "with_context", "with_dependency", "paris", "echo_fields"])
+@pytest.mark.parametrize("name", ["five_fields", "with_context", "with_dependency", "paris"])
 def test_the_schema_is_the_tools_advertised_parameters(name, preset_manager_restored):
-    # A plain tool, a ctx tool, a Depends tool, a preset and an agent run tool all advertise
+    # A plain tool, a ctx tool, a Depends tool and a preset all advertise
     # exactly what the MCP edge advertises — injected parameters stripped, baked keys hidden.
     async def run() -> None:
         async with app.app_context(_manifest()):
@@ -173,12 +166,12 @@ def test_validation_accepts_and_refuses_exactly_as_run_tool(arguments):
             engine = await _engine("five_fields")
             try:
                 expected = await app.tools.run_tool("five_fields", dict(arguments))
-            except ValidationError:
-                with pytest.raises(
-                    ClientToolError, match="Error calling tool 'five_fields': invalid arguments"
-                ) as caught:
+            except ToolArgumentsRefusedError as exc:
+                words = str(exc)
+                with pytest.raises(ClientToolError) as caught:
                     await engine.call("five_fields", arguments)
-                assert isinstance(caught.value.__cause__, ValidationError)
+                assert str(caught.value) == words
+                assert isinstance(caught.value.__cause__, ToolArgumentsRefusedError)
                 assert caught.value.tool_name == "five_fields"
             else:
                 assert await engine.call("five_fields", arguments) == expected
@@ -215,19 +208,9 @@ def test_a_preset_serves_its_baked_constant_and_refuses_a_baked_key(preset_manag
             engine = await _engine("paris")
             assert await engine.call("paris", {"city": "paris"}) == {"city": "paris", "units": "imperial"}
             with pytest.raises(
-                ClientToolError, match=r"^Error calling tool 'paris': Got unexpected keyword argument\(s\): units"
+                ClientToolError, match=r"^Error calling tool 'paris': invalid arguments: unknown field units$"
             ):
                 await engine.call("paris", {"city": "paris", "units": "metric"})
-
-    asyncio.run(run())
-
-
-def test_an_agent_run_tool_forwards_only_the_supplied_keys():
-    async def run() -> None:
-        async with app.app_context(_manifest()):
-            engine = await _engine("echo_fields")
-            # ``echo_fields`` echoes the run kwargs it received: the omitted optionals never arrive.
-            assert await engine.call("echo_fields", {"text": "hi"}) == "text"
 
     asyncio.run(run())
 
@@ -241,33 +224,8 @@ def test_secrets_are_masked_inside_invoke():
     asyncio.run(run())
 
 
-def test_the_tier_fence_runs_inside_invoke(monkeypatch: pytest.MonkeyPatch):
-    async def _non_admin() -> Any:
-        return type("_Caller", (), {"is_admin": False})()
-
-    monkeypatch.setattr(authority, "resolve_caller", _non_admin)
-
-    async def run() -> None:
-        async with app.app_context(_manifest()):
-
-            @app.tools.tool(force=True, tier="fenced")
-            async def fenced_probe(q: str) -> str:
-                """A fenced body."""
-                return q
-
-            # Binding the handle decides nothing; the call is refused raw.
-            engine = await _engine("fenced_probe")
-            with pytest.raises(ForbiddenError):
-                await engine.call_for_model("fenced_probe", {"q": "x"})
-
-    asyncio.run(run())
-
-
 def test_the_identity_gate_runs_inside_invoke_on_the_supplied_arguments(monkeypatch: pytest.MonkeyPatch):
     decided: list[tuple[str, dict[str, Any]]] = []
-
-    class _RefusedError(PermissionError):
-        pass
 
     async def run() -> None:
         async with app.app_context(_manifest()):
@@ -276,16 +234,42 @@ def test_the_identity_gate_runs_inside_invoke_on_the_supplied_arguments(monkeypa
 
             async def _decide(identity: Any, key: str, arguments: dict[str, Any]) -> None:
                 decided.append((key, arguments))
-                raise _RefusedError(key)
+                raise PermissionDeniedError(f"access denied: {key}")
 
             monkeypatch.setattr(binding, "_bound_execution_identity", lambda: object())
             monkeypatch.setattr(binding, "_authorize_execution_dispatch", _decide)
-            with pytest.raises(_RefusedError):
-                await engine.call_for_model("five_fields", {"a": 1, "b": "x"})
+            assert await engine.call_for_model("five_fields", {"a": 1, "b": "x"}) == (
+                "Error: access denied: five_fields"
+            )
 
     asyncio.run(run())
     assert decided == [("five_fields", {"a": 1, "b": "x"})]
     assert BODY_RUNS.get("five_fields") is None
+
+
+@pytest.mark.parametrize(("identity", "units"), [(None, "imperial"), (object(), "metric")], ids=["none", "bound"])
+def test_a_handle_whose_preset_is_registered_anew_runs_the_one_it_holds_or_under_an_identity_the_live_one(
+    identity: object | None, units: str, monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any
+) -> None:
+    async def authorized(*_: Any) -> None:
+        """Admit the call."""
+
+    async def report(city: str, units: str = "x") -> dict:
+        """Echo."""
+        return {"city": city, "units": units}
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+            app.tools.tool(force=True)(report)
+            await app.preset_manager.register("paris", "report", {"units": "imperial"}, [], "d")
+            engine = await _engine("paris")
+            await app.preset_manager.remove("paris")
+            await app.preset_manager.register("paris", "report", {"units": "metric"}, [], "d")
+            monkeypatch.setattr(app._tool_binding, "_bound_execution_identity", lambda: identity)
+            monkeypatch.setattr(app._tool_binding, "_authorize_execution_dispatch", authorized)
+            assert await engine.call("paris", {"city": "p"}) == {"city": "p", "units": units}
+
+    asyncio.run(run())
 
 
 def test_a_body_failure_a_failed_terminal_and_an_unencodable_result_reach_the_model():
@@ -300,19 +284,6 @@ def test_a_body_failure_a_failed_terminal_and_an_unencodable_result_reach_the_mo
             assert await engine.call_for_model("unencodable", {}) == (
                 "Error: tool 'unencodable' produced a result that cannot be JSON-encoded at $.text"
             )
-
-    asyncio.run(run())
-
-
-def test_a_vanished_registration_fails_raw(monkeypatch: pytest.MonkeyPatch):
-    async def run() -> None:
-        async with app.app_context(_manifest()):
-            binding = app._tool_binding
-            engine = await _engine("five_fields")
-            app.tools.remove_tool("five_fields")
-            monkeypatch.setattr(binding, "_bound_execution_identity", lambda: object())
-            with pytest.raises(UnknownToolError):
-                await engine.call_for_model("five_fields", {"a": 1, "b": "x"})
 
     asyncio.run(run())
 

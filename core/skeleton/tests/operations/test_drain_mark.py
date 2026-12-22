@@ -11,18 +11,19 @@ import asyncio
 import importlib
 import logging
 from collections.abc import Iterator
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.states import StateContext
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import wait_reached
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
 
+from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.tool_runs_redis import FakeRedis
 
 
@@ -62,16 +63,12 @@ class _Interactions:
 @pytest.fixture
 def tools(monkeypatch) -> Iterator[_Tools]:
     ops = _ops()
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_execution_gate(monkeypatch, enable=False)
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(ops, "client_ctx", ctx)
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
     monkeypatch.setattr(ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
     runner = _Tools()
@@ -82,13 +79,13 @@ def tools(monkeypatch) -> Iterator[_Tools]:
 
 
 async def _recorded() -> None:
-    async with bind_execution_identity("k-run", bound_fingerprint="fp-run"):
+    async with bind_execution_identity("k-run", bound_fingerprint="fp-run", door="schedule", owner=None):
         await _ops().run_recorded("probe", {}, crash_resume_eligible=False)
 
 
 async def test_a_drained_supervisor_raises_the_drain_with_its_reason(tools) -> None:
     run = asyncio.create_task(_recorded())
-    await tools.started.wait()
+    await wait_reached(tools.started, "the tool's start")
     await _supervisor().drain_supervisors(reason="r")
 
     with pytest.raises(_supervisor().ToolRunDrainedError) as raised:
@@ -113,7 +110,7 @@ async def test_a_tool_s_own_cancel_re_raises_a_plain_cancel(tools) -> None:
 
 async def test_a_cancelled_awaiting_task_re_raises_a_plain_cancel_after_the_terminal_write(tools) -> None:
     run = asyncio.create_task(_recorded())
-    await tools.started.wait()
+    await wait_reached(tools.started, "the tool's start")
     run.cancel()
 
     with pytest.raises(asyncio.CancelledError) as raised:
@@ -130,7 +127,7 @@ async def test_a_supervisor_an_epoch_drain_skipped_carries_no_mark_until_its_own
 
     monkeypatch.setattr(epoch_module, "current_epoch_or_none", lambda: SimpleNamespace(number=3))
     run = asyncio.create_task(_recorded())
-    await tools.started.wait()
+    await wait_reached(tools.started, "the tool's start")
     [enrolled] = [task for task in _ops()._SUPERVISORS if not task.done()]
 
     await _supervisor().drain_supervisors(epoch=4, reason="another generation retires")
@@ -147,10 +144,16 @@ async def test_a_supervisor_an_epoch_drain_skipped_carries_no_mark_until_its_own
 async def test_a_drained_crash_resume_replay_ends_cancelled_and_logs_no_error(tools, caplog) -> None:
     caplog.set_level(logging.ERROR)
     importlib.import_module("tai42_skeleton.operations.tool_runs.reconcile")._spawn_crash_resume(
-        "r-x", {"tool_name": "probe", "arguments": "{}", "extras": "{}"}
+        "r-x",
+        {
+            "tool_name": "probe",
+            "arguments": "{}",
+            "extras": "{}",
+            "state_context": StateContext(door="hook", candidates=None, thread=None).model_dump_json(),
+        },
     )
     [replay] = [task for task in _ops()._SUPERVISORS if task.get_name() == "tai-crash-resume-r-x"]
-    await tools.started.wait()
+    await wait_reached(tools.started, "the tool's start")
 
     await _supervisor().drain_supervisors(reason="the server is shutting down")
     await asyncio.gather(replay, return_exceptions=True)

@@ -15,9 +15,9 @@ from tai42_contract.connectors.models import ConnectorRef
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 
 import tai42_skeleton.app.instance  # noqa: F401 — binds app
-from tai42_skeleton.connectors.runtime.resolver import ManagedAuth
 from tai42_skeleton.connectors.token_injection import (
     CONNECTOR_ERROR_PREFIX,
+    ManagedAuth,
     _merge_http_auth,
     extract_connector_error_payload,
 )
@@ -64,7 +64,7 @@ def testdetect_transport_empty_raises():
 # -- _merge_http_auth ---------------------------------------------------------
 
 
-_CONN_ID = "11111111-1111-1111-1111-111111111111"
+CONN_ID = "11111111-1111-1111-1111-111111111111"
 
 
 def _http_managed(headers: dict[str, str] | None = None) -> TaiMCPConfig:
@@ -72,22 +72,21 @@ def _http_managed(headers: dict[str, str] | None = None) -> TaiMCPConfig:
         title="t",
         config=MCPConfig(type="http", url="https://x.test/sse", headers=headers or {}),
         managed=ConnectorRef(
-            connection_id=_CONN_ID,
-            provider_id="google",
-            sub_service="gmail",
+            connector_id="relay",
+            sub_service="inbox",
         ),
     )
 
 
 def test_merge_http_auth_adds_authorization():
     cfg = _http_managed()
-    merged = _merge_http_auth(cfg, ManagedAuth(access_token="tok"))
+    merged = _merge_http_auth(cfg, ManagedAuth(connection_id=CONN_ID, access_token="tok"))
     assert merged.config.headers == {"authorization": "Bearer tok"}
 
 
 def test_merge_http_auth_canonicalizes_case_and_overrides_manifest():
     cfg = _http_managed({"Authorization": "Bearer manifest", "X-Other": "v"})
-    merged = _merge_http_auth(cfg, ManagedAuth(access_token="resolved"))
+    merged = _merge_http_auth(cfg, ManagedAuth(connection_id=CONN_ID, access_token="resolved"))
     # manifest Authorization collapses with resolver's via lowercase canon,
     # resolver wins; sibling headers preserved.
     assert merged.config.headers == {
@@ -98,7 +97,7 @@ def test_merge_http_auth_canonicalizes_case_and_overrides_manifest():
 
 def test_merge_http_auth_returns_new_object_not_mutated_in_place():
     cfg = _http_managed({"X": "v"})
-    merged = _merge_http_auth(cfg, ManagedAuth(access_token="t"))
+    merged = _merge_http_auth(cfg, ManagedAuth(connection_id=CONN_ID, access_token="t"))
     assert merged is not cfg
     assert cfg.config.headers == {"X": "v"}  # original unchanged
 

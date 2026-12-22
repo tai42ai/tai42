@@ -12,12 +12,11 @@ Driven over the live media-bridge stack (all four channels + the hooks manager),
 inbound decode → ``notify_inbound_rejected`` chokepoint → the vendor reply + the platform event.
 
 The channels mock over their in-process stubs; a real selection sends outbound to the live vendor and
-the stub never sees the notice, so the module steps aside on any real channel.
+the stub never sees the notice, so the module is left out of the run on any real channel.
 """
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import Callable
 from typing import Any
@@ -26,16 +25,14 @@ import httpx
 import pytest
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_FROM, BRIDGE_WHATSAPP_PHONE_ID
+from tai42_e2e.probe_records import record_values
 from tai42_e2e.provider_stub import SignedInbound
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
 pytestmark = [
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp")),
-        reason="the media-bridge stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
     pytest.mark.needs(
         "kind:identity",
         "probe-tools",
@@ -46,9 +43,19 @@ pytestmark = [
     ),
 ]
 
-# The one fixed participant notice the skeleton sends for an UNSUPPORTED_TYPE rejection.
-_NOTICE = "This content type is not supported here."
 _REJECTED_TOPIC = "conversations_inbound_rejected"
+
+
+async def _rejected_reasons(stack: TaiStack, probe: str) -> list[str]:
+    """The reasons the ``conversations_inbound_rejected`` hook recorded under ``probe``, once it fired."""
+
+    async def recorded() -> list[str] | None:
+        rows = record_values(stack, probe)
+        return rows if rows else None
+
+    return await wait_for_async(
+        recorded, deadline=12.0, message="the conversations_inbound_rejected event never fired the hook"
+    )
 
 
 async def _post(stack: TaiStack, path: str, inbound: SignedInbound) -> httpx.Response:
@@ -74,12 +81,13 @@ async def _register_reject_hook(
         json={
             "name": uniq("rej-hook").replace("_", "-"),
             "topic": _REJECTED_TOPIC,
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "start_expr": {
                 "content": f'if .client_address == "{client_address}" '
                 f'then {{key: "{probe}", value: .reason}} else null end'
             },
-            "execution_key": exec_key,
+            "runs_as": exec_key,
         },
     )
 
@@ -87,7 +95,7 @@ async def _register_reject_hook(
 def _notices_to(fake: Any, recipient: str, recipient_field: str) -> list[dict]:
     """Recorded sends carrying the notice copy addressed to ``recipient`` (scoped so a stale send
     from another suite on the session-shared stub is never counted)."""
-    return [record for record in fake.sends_matching(_NOTICE) if record.get(recipient_field) == recipient]
+    return [record for record in fake.sends_matching(UNSUPPORTED_TEXT) if record.get(recipient_field) == recipient]
 
 
 async def _assert_rejects_once(
@@ -118,13 +126,7 @@ async def _assert_rejects_once(
     )
     assert len(notices) == 1, f"expected exactly one notice, saw {notices!r}"
 
-    async def _event_recorded() -> list[str] | None:
-        rows = [json.loads(raw)["value"] for raw in stack.records(probe)]
-        return rows if rows else None
-
-    reasons = await wait_for_async(
-        _event_recorded, deadline=12.0, message="the conversations_inbound_rejected event never fired the hook"
-    )
+    reasons = await _rejected_reasons(stack, probe)
     assert reasons == ["unsupported_type"], f"expected one unsupported_type event, saw {reasons!r}"
 
     # A vendor redelivery of the SAME message is deduped at the door (slack event_id / whatsapp wamid /
@@ -134,7 +136,7 @@ async def _assert_rejects_once(
     resp2 = await _post(stack, path, redelivery)
     assert resp2.status_code in (200, 204), resp2.text
     assert len(_notices_to(fake, recipient, recipient_field)) == 1, "a deduped redelivery sent a second notice"
-    assert [json.loads(raw)["value"] for raw in stack.records(probe)] == ["unsupported_type"]
+    assert record_values(stack, probe) == ["unsupported_type"]
 
 
 @pytest.mark.needs("kind:channels:slack", "helper:channel-fake:slack", "setting:CHANNEL_SLACK_SIGNING_SECRET")
@@ -311,13 +313,7 @@ async def _assert_telegram_refuses_and_acks(
     notices = await wait_for_async(_notice_landed, deadline=12.0, message="the refusal never reached the stub")
     assert len(notices) == 1, f"expected exactly one refusal, saw {notices!r}"
 
-    async def _event_recorded() -> list[str] | None:
-        rows = [json.loads(raw)["value"] for raw in stack.records(probe)]
-        return rows if rows else None
-
-    reasons = await wait_for_async(
-        _event_recorded, deadline=12.0, message="the conversations_inbound_rejected event never fired the hook"
-    )
+    reasons = await _rejected_reasons(stack, probe)
     assert reasons == ["unsupported_type"], f"expected one unsupported_type event, saw {reasons!r}"
 
 

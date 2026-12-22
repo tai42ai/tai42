@@ -1,9 +1,9 @@
 """The generic versioned-document store contract.
 
 A ``kind``-discriminated, body-opaque persistence primitive: append-only version
-rows over an opaque JSONB ``body``, an active-version pointer, and rollback. The
-store knows NOTHING about presets/policies/agents — those are typed VIEWS layered
-on top. Identity is ``(kind, name)`` throughout; every write is one transaction.
+rows over an opaque JSON ``body``, read back as it was written, an active-version
+pointer, and rollback. The store knows NOTHING about presets/policies/agents —
+those are typed VIEWS layered on top. Identity is ``(kind, name)`` throughout; every write is one transaction.
 
 This package holds the :class:`VersionedStore` Protocol plus its record models
 (:class:`DocumentRecord`, :class:`DocumentVersion`) and typed errors. It is
@@ -40,10 +40,11 @@ class VersionedStoreTransaction(Protocol):
 class VersionedStore(Protocol):
     """Kind-discriminated, body-opaque version store. Identity is ``(kind, name)``.
 
-    The ``body`` is opaque ``dict``/JSONB — the store never inspects it; the caller
-    (a typed view) owns its shape. Every method raises loudly on a missing,
-    duplicate, or invalid target — never a silent default. ``tags`` is the generic
-    per-version grouping label (see :class:`DocumentVersion`), distinct from any
+    The ``body`` is an opaque JSON object — the store never inspects it; the caller
+    (a typed view) owns its shape. A body reads back as it was written, the order of
+    an object's members included, at every depth. Every method raises loudly on a
+    missing, duplicate, or invalid target — never a silent default. ``tags`` is the
+    generic per-version grouping label (see :class:`DocumentVersion`), distinct from any
     categorization a ``kind``'s body may carry.
 
     A write method (:meth:`create`, :meth:`save_version`, :meth:`delete`,
@@ -71,10 +72,12 @@ class VersionedStore(Protocol):
         tags: list[str] | None = None,
         *,
         tx: VersionedStoreTransaction | None = None,
+        ownership: dict[str, Any] | None = None,
     ) -> DocumentRecord:
         """Insert a new document at ``active_version = 1`` plus its version 1, one transaction.
 
-        Raise :class:`DocumentExistsError` if ``(kind, name)`` is
+        ``ownership`` is the document's ownership fields, stored as given — for a kind whose
+        documents have an owner. Raise :class:`DocumentExistsError` if ``(kind, name)`` is
         already a live document. Runs within ``tx`` when one is supplied; the
         duplicate raise MUST leave a caller-supplied ``tx`` usable — losing a
         concurrent create is an outcome, never a poisoned unit of work.
@@ -156,6 +159,14 @@ class VersionedStore(Protocol):
 
         Raise :class:`DocumentVersionNotFoundError` if that version does not exist. Runs
         within ``tx`` when one is supplied.
+        """
+        ...
+
+    async def set_ownership(self, kind: str, name: str, ownership: dict[str, Any]) -> None:
+        """Replace the ownership fields of the active document ``(kind, name)`` with ``ownership``.
+
+        No version is written and the active pointer stays. Raise :class:`DocumentNotFoundError`
+        if there is no active row.
         """
         ...
 

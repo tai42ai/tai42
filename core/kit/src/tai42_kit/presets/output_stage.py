@@ -35,19 +35,18 @@ class PresetOutputError(Exception):
         self.preset = preset
 
 
-async def run_output_stage(stage: PresetOutputStage, value: Any, *, carries_secret: bool = False) -> Any:
+async def run_output_stage(stage: PresetOutputStage, value: Any) -> Any:
     """Apply ``stage`` to ``value``: the output map, then the output schema; return the result.
 
     A :class:`~tai42_contract.interactions.RunFailed` is the run's failure and is returned
-    untouched. A value that carries a secret (``carries_secret``, or a
-    :class:`~tai42_contract.secrets.SecretValue` inside it) is never mapped, and its schema
-    mismatch is reported without the value. Every refusal raises :class:`PresetOutputError`
-    with nothing chained. Without a map the input value is returned unchanged (a sealed secret
-    stays sealed).
+    untouched. A value that carries a secret (a :class:`~tai42_contract.secrets.SecretValue` inside
+    it) is never mapped, and its schema mismatch is reported without the value. Every refusal raises
+    :class:`PresetOutputError` with nothing chained. Without a map the input value is returned
+    unchanged (a sealed secret stays sealed).
     """
     if isinstance(value, RunFailed):
         return value
-    secret = carries_secret or contains_secrets(value)
+    secret = contains_secrets(value)
     if stage.output_map is not None:
         if secret:
             raise PresetOutputError(
@@ -62,7 +61,9 @@ async def run_output_stage(stage: PresetOutputStage, value: Any, *, carries_secr
     if stage.output_schema is not None:
         text: str | None = None
         try:
-            validate_against_json_schema(unwrap_secrets(value), stage.output_schema, redact_value=secret)
+            # A mapped value is JSON already; another may hold a secret, or a tuple, which is no array to the check.
+            checked = unwrap_secrets(value) if stage.output_map is None else value
+            validate_against_json_schema(checked, stage.output_schema, redact_value=secret)
         except JsonSchemaValidationError as exc:
             text = str(exc)
         if text is not None:

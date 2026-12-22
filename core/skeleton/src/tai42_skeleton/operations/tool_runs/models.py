@@ -21,8 +21,8 @@ _RUNNING = "running"
 _SUCCEEDED = "succeeded"
 _FAILED = "failed"
 _LOST = "lost"
-# A run whose tool ended on a park signal (a ``SuspendedInteraction``, or a ``ResumeBuffered``
-# that left sibling asks open): a terminal record that did NOT succeed — the deferred answers
+# A run whose tool ended on a park signal (a ``SuspendedInteraction``, a ``ResumeBuffered``
+# that left sibling asks open, or a ``ResumeHandedOff``): a terminal record that did NOT succeed — the deferred answers
 # are delivered out of band by the tool's own resumer, so
 # recording ``succeeded`` over the unfinished run would be a lie. GENERIC: any parking tool.
 _PARKED = "parked"

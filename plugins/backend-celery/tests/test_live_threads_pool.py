@@ -3,20 +3,20 @@
 Each job of an :class:`~tai42_backend_celery.core.tasks.AsyncTask` runs its coroutine on an event
 loop; on ``-P threads`` several jobs of the one task run at once, each on its own pool thread.
 
-Point ``TAI_TEST_CELERY_BROKER`` at a Redis broker to run it (see the live worker harness module).
+An ``integration`` test on the live Redis broker ``TAI_TEST_CELERY_BROKER`` names; selected without it, it fails.
 """
 
 from __future__ import annotations
 
 import time
 
-from ._live_redis_worker import _BROKER, _app_on, _live_marks, _result
+from ._live_redis_worker import _app_on, _live_marks, _result
 
 pytestmark = _live_marks()
 
 
-def test_two_async_jobs_run_at_once_on_two_threads(monkeypatch, run_worker) -> None:
-    app = _app_on(monkeypatch, _BROKER)
+def test_two_async_jobs_run_at_once_on_two_threads(live_broker: str, monkeypatch, run_worker) -> None:
+    app = _app_on(monkeypatch, live_broker)
     run_worker(app, pool="threads", concurrency=2)
     assert _result(app, timeout=30) == 5
 

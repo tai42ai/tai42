@@ -5,7 +5,7 @@ Split between:
   registration decorators, the property accessors, and the "not started" guards
   (constructing one does NOT bind the global ``tai42_app``); and
 * the process ``app`` driven through ``app_context`` with fixture manifests for
-  the tool/extension/agent/toolkit registration paths, ``run_tool``,
+  the tool/extension/toolkit registration paths, ``run_tool``,
   ``get_client_tools``, and the MCP-tool binding.
 
 The app's public surface is the 13 facet namespaces (``app.tools``,
@@ -27,23 +27,32 @@ from tai42_contract.errors import OperationError
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.storage import ObjectStat, Storage
-from tests.agent._memoryless import MemorylessTestAgent
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app import error_envelope
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.app.instance import app
+from tai42_skeleton.app.jq_library_holds import library_holders_of
 from tai42_skeleton.app.server import TaiMCP
-from tai42_skeleton.app.template_write_referee import stored_text_write_refusals
+from tai42_skeleton.app.template_write_referee import stored_text_write_referee
 from tai42_skeleton.app.transport_stream import TransportStreamDrainExemptMiddleware
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
 from tai42_skeleton.middleware.audit_log import AuditLogMiddleware
 from tai42_skeleton.middleware.body_limit import BodyLimitMiddleware
+from tai42_skeleton.middleware.door_deposit import DoorDepositMiddleware
 from tai42_skeleton.middleware.rate_limit import RateLimitMiddleware
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.monitoring import registry as monitoring_registry
+from tai42_skeleton.storage.stored_files import StoredFileUses
 from tai42_skeleton.tools.binding import ToolBinding, UnknownToolError
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
+
+from .._fakes.access_control_gate import set_access_control
+from .._fakes.mcp_surface import clean_server
+from .._http_requests import http_request
+from .._http_responses import response_json
+
+pytestmark = [pytest.mark.usefixtures("door_context"), pytest.mark.usefixtures(clean_server.__name__)]
 
 if TYPE_CHECKING:
     from tai42_skeleton.template import ResourceManager
@@ -56,7 +65,6 @@ class _Storage(Storage):
     async def list(self, directory: str | None = None) -> list[str]: ...
     async def upload(self, path: str, content: str) -> None: ...
     async def delete(self, path: str) -> None: ...
-    async def delete_dir(self, path: str) -> None: ...
     async def stat(self, path: str) -> ObjectStat: ...
     async def load_range(self, path: str, start: int, length: int) -> bytes: ...
 
@@ -65,22 +73,6 @@ def _fresh() -> TaiMCP:
     # Constructing a TaiMCP does not bind the global handle, so it is a safe
     # throwaway for surface tests that don't need a started app.
     return TaiMCP(name="srv-under-test", version="9.9")
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    """Clear the singleton FastMCP server's tools around each test — it outlives
-    one ``app_context``, so a tool a prior test bound would collide with a
-    started-app test's bind under ``on_duplicate="error"``."""
-
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
 
 
 # -- properties / not-started guards ------------------------------------------
@@ -139,11 +131,6 @@ def test_live_manifest_and_tool_title_require_start():
         a._mcp_tools(TaiMCPConfig(title="x", config=MCPConfig(type="http", url="http://x")), [], frozenset())
 
 
-def test_get_agent_missing_raises():
-    with pytest.raises(RuntimeError, match="No such agent"):
-        _fresh().agents.get_agent("nope")
-
-
 # -- FastMCP forwarders -------------------------------------------------------
 
 
@@ -158,7 +145,16 @@ def test_run_and_run_async_and_custom_route_forward():
     asyncio.run(a.run_async("http", show_banner=True, y=2))
     mcp.run_async.assert_awaited_once_with("http", True, y=2)
 
-    a.http.custom_route("/p", ["GET"], name="n", include_in_schema=False, summary="P", tags=["t"], response_model=None)
+    a.http.custom_route(
+        "/p",
+        ["GET"],
+        name="n",
+        include_in_schema=False,
+        summary="P",
+        tags=["t"],
+        response_model=None,
+        door=TEST_ROUTES_DOOR.name,
+    )
     mcp.custom_route.assert_called_once_with("/p", ["GET"], "n", False)
 
 
@@ -253,7 +249,9 @@ def test_finalize_app_setup_mounts_router_and_applies_middleware():
     assert cast(Any, out).mcp_lifespan_app is base
 
 
-def test_sse_app_builds_and_finalizes():
+def test_sse_app_builds_and_finalizes(monkeypatch: pytest.MonkeyPatch):
+    # The middleware list asserted is the one access control on builds.
+    set_access_control(monkeypatch, enable=True)
     a = _fresh()
     sentinel = MagicMock()
     sentinel.router.routes = []
@@ -273,12 +271,13 @@ def test_sse_app_builds_and_finalizes():
     # writer's exit first, so every reply the stack sends passes through it, then the audit
     # trail then the body-size cap: the cap must be in that list so an over-cap escape
     # becomes a 413 before any error handler can commit a 500, and the audit line wraps it
-    # so an over-cap 413 is audited like any other outcome.
+    # so an over-cap 413 is audited like any other outcome; the route's door deposit is innermost.
     assert [m.cls for m in mk.call_args.kwargs["middleware"]] == [
         WriterExitMiddleware,
         AuditLogMiddleware,
         BodyLimitMiddleware,
         TransportStreamDrainExemptMiddleware,
+        DoorDepositMiddleware,
     ]
     # The transport's stream (``GET /sse``) is the one exempted from the retire drain.
     assert mk.call_args.kwargs["middleware"][3].kwargs == {"stream_path": "/sse", "carries_replies": True}
@@ -289,7 +288,9 @@ def test_sse_app_builds_and_finalizes():
     assert result.app is sentinel
 
 
-def test_http_app_builds_and_finalizes():
+def test_http_app_builds_and_finalizes(monkeypatch: pytest.MonkeyPatch):
+    # The middleware list asserted is the one access control on builds.
+    set_access_control(monkeypatch, enable=True)
     a = _fresh()
     sentinel = MagicMock()
     sentinel.router.routes = []
@@ -298,12 +299,14 @@ def test_http_app_builds_and_finalizes():
     result = a.http_app(path="/mcp", transport="http")
     mcp.http_app.assert_called_once()
     # The writer's exit, the audit trail and the body-size cap are injected into the base
-    # app's own middleware list (inside ServerErrorMiddleware), the writer's exit outermost.
+    # app's own middleware list (inside ServerErrorMiddleware), the writer's exit outermost and the
+    # route's door deposit innermost.
     assert [m.cls for m in mcp.http_app.call_args.kwargs["middleware"]] == [
         WriterExitMiddleware,
         AuditLogMiddleware,
         BodyLimitMiddleware,
         TransportStreamDrainExemptMiddleware,
+        DoorDepositMiddleware,
     ]
     assert mcp.http_app.call_args.kwargs["middleware"][3].kwargs == {"stream_path": "/mcp", "carries_replies": False}
     _assert_sub_mcp_mounted(sentinel, a)
@@ -353,15 +356,10 @@ def test_http_app_registers_error_handlers():
 def test_internal_error_handler_mints_id_and_hides_detail():
     # S1: the handler mints a correlation id, hides internal exception text, and
     # stamps the id on the exception for the embedding factory's dispatch net.
-    import json as _json
-
-    from starlette.requests import Request
-
-    scope = {"type": "http", "method": "GET", "path": "/api/secret-path", "query_string": b"", "headers": []}
     exc = RuntimeError("host db://user:pw@internal boom")
-    resp = asyncio.run(error_envelope.internal_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.internal_error_handler(http_request("GET", "/api/secret-path"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["error"] == "Internal Server Error"
     assert body["error_id"]  # a non-empty correlation id
     assert "boom" not in bytes(resp.body).decode()  # internal text never reaches the client
@@ -372,25 +370,16 @@ def test_core_plugin_boot_error_handler_surfaces_the_reason():
     # A reload door drives an epoch rebuild; a manifest plugin that cannot load aborts THAT
     # rebuild, and the operator-facing message (module, kind, reason) reaches the caller as a
     # non-2xx envelope — never the generic masked 500 — so the CLI prints it and exits non-zero.
-    import json as _json
-
-    from starlette.requests import Request
-
-    scope = {"type": "http", "method": "POST", "path": "/api/config/reload", "query_string": b"", "headers": []}
     exc = CorePluginBootError("tools plugin 'acme_tools' failed to import: No module named 'acme_tools'")
-    resp = asyncio.run(error_envelope.core_plugin_boot_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.core_plugin_boot_error_handler(http_request("POST", "/api/config/reload"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["error"] == "tools plugin 'acme_tools' failed to import: No module named 'acme_tools'"
 
 
 def test_fleet_broadcast_error_surfaces_a_plugin_boot_cause():
     # A reload that broadcasts to the fleet wraps a failed local rebuild as FleetBroadcastError;
     # when the cause is a plugin boot-abort, the reason plus the fleet report reach the caller.
-    import json as _json
-
-    from starlette.requests import Request
-
     from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
@@ -399,10 +388,9 @@ def test_fleet_broadcast_error_surfaces_a_plugin_boot_cause():
     exc = FleetBroadcastError("reload_config", report, cause)
     exc.__cause__ = cause  # the production raise sets this via ``from local_failure``
 
-    scope = {"type": "http", "method": "POST", "path": "/api/config/reload", "query_string": b"", "headers": []}
-    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/config/reload"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["error"] == "tools plugin 'acme_tools' failed to import: boom"
     assert body["report"]["op"] == "reload_config"
 
@@ -411,10 +399,6 @@ def test_fleet_broadcast_error_surfaces_a_route_collision_cause():
     # A direct reload door whose rebuild hit a cross-owner route collision wraps it as
     # FleetBroadcastError; the collision message (naming the remap remedy) plus the report
     # reach the caller, not the generic masked 500.
-    import json as _json
-
-    from starlette.requests import Request
-
     from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
@@ -427,10 +411,9 @@ def test_fleet_broadcast_error_surfaces_a_route_collision_cause():
     exc = FleetBroadcastError("reload_config", report, cause)
     exc.__cause__ = cause
 
-    scope = {"type": "http", "method": "POST", "path": "/api/config/reload", "query_string": b"", "headers": []}
-    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/config/reload"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert "remap the mount base to resolve" in body["error"]
     assert body["report"]["op"] == "reload_config"
 
@@ -451,24 +434,17 @@ _SPEC_REFUSAL = "invalid plugin spec packaged in distribution 'tai42-probe' at /
 def test_schema_gate_error_handler_surfaces_the_refusal(error_type: str, message: str):
     # A rebuild the schema gate refuses — a pending chain, or a chain it cannot resolve —
     # answers the refusal itself, never the generic masked 500.
-    import json as _json
-
     import tai42_kit.db
-    from starlette.requests import Request
 
-    scope = {"type": "http", "method": "POST", "path": "/api/config/reload", "query_string": b"", "headers": []}
     exc = getattr(tai42_kit.db, error_type)(message)
-    resp = asyncio.run(error_envelope.schema_gate_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.schema_gate_error_handler(http_request("POST", "/api/config/reload"), exc))
     assert resp.status_code == 500
-    assert _json.loads(bytes(resp.body)) == {"error": message}
+    assert response_json(resp) == {"error": message}
 
 
 def test_fleet_broadcast_error_surfaces_a_schema_refusal_cause():
     # A reload door's rebuild refused by the schema check is wrapped as FleetBroadcastError;
     # the refusal plus the fleet report reach the caller.
-    import json as _json
-
-    from starlette.requests import Request
     from tai42_kit.db import SchemaOutOfDateError
 
     from tai42_skeleton.app.bus.models import FleetResult
@@ -479,10 +455,9 @@ def test_fleet_broadcast_error_surfaces_a_schema_refusal_cause():
     exc = FleetBroadcastError("reload_config", report, cause)
     exc.__cause__ = cause
 
-    scope = {"type": "http", "method": "POST", "path": "/api/manifest/replace", "query_string": b"", "headers": []}
-    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/manifest/replace"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["error"] == _SCHEMA_REFUSAL
     assert body["report"]["op"] == "reload_config"
 
@@ -490,10 +465,6 @@ def test_fleet_broadcast_error_surfaces_a_schema_refusal_cause():
 def test_fleet_broadcast_error_masks_a_transport_cause():
     # A fleet-broadcast failure whose cause is NOT a plugin boot-abort — a bus transport error
     # naming internal hosts — keeps the generic masked 500 so internal detail never leaks.
-    import json as _json
-
-    from starlette.requests import Request
-
     from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
@@ -502,10 +473,9 @@ def test_fleet_broadcast_error_masks_a_transport_cause():
     exc = FleetBroadcastError("reload_config", report, cause)
     exc.__cause__ = cause
 
-    scope = {"type": "http", "method": "POST", "path": "/api/config/reload", "query_string": b"", "headers": []}
-    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/config/reload"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["error"] == "Internal Server Error"
     assert "internal-host" not in bytes(resp.body).decode()
 
@@ -545,10 +515,6 @@ def _writer_restarting_roll() -> Any:
 def test_fleet_broadcast_error_carries_the_roll_it_ran(cause: Exception):
     # A reload whose own local reload failed still restarted the drifted siblings: the error reply
     # carries that roll and the verdict.
-    import json as _json
-
-    from starlette.requests import Request
-
     from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
@@ -556,11 +522,10 @@ def test_fleet_broadcast_error_carries_the_roll_it_ran(cause: Exception):
     exc.__cause__ = cause
     exc.roll = _writer_restarting_roll()
 
-    scope = {"type": "http", "method": "POST", "path": "/api/config/reload", "query_string": b"", "headers": []}
-    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/config/reload"), exc))
 
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert [(line["name"], line["status"]) for line in body["recycle"]["recycle"]] == [
         ("serve-b", "recycled"),
         ("serve-a", "self-deferred"),
@@ -574,36 +539,25 @@ _RESTORED = "the previous plugin environment was restored"
 
 
 def test_core_plugin_boot_error_handler_renders_the_notes_after_the_reason():
-    import json as _json
-
-    from starlette.requests import Request
-
-    scope = {"type": "http", "method": "POST", "path": "/api/marketplace/install", "query_string": b"", "headers": []}
     exc = CorePluginBootError("tools plugin 'acme_tools' failed to import: boom")
     exc.add_note(_RESTORED)
-    resp = asyncio.run(error_envelope.core_plugin_boot_error_handler(Request(scope), exc))
-    assert _json.loads(bytes(resp.body)) == {"error": f"tools plugin 'acme_tools' failed to import: boom\n{_RESTORED}"}
+    resp = asyncio.run(
+        error_envelope.core_plugin_boot_error_handler(http_request("POST", "/api/marketplace/install"), exc)
+    )
+    assert response_json(resp) == {"error": f"tools plugin 'acme_tools' failed to import: boom\n{_RESTORED}"}
 
 
 def test_schema_gate_error_handler_renders_the_notes_after_the_refusal():
-    import json as _json
-
-    from starlette.requests import Request
     from tai42_kit.db import SchemaOutOfDateError
 
-    scope = {"type": "http", "method": "POST", "path": "/api/marketplace/install", "query_string": b"", "headers": []}
     exc = SchemaOutOfDateError(_SCHEMA_REFUSAL)
     exc.add_note(_RESTORED)
-    resp = asyncio.run(error_envelope.schema_gate_error_handler(Request(scope), exc))
-    assert _json.loads(bytes(resp.body)) == {"error": f"{_SCHEMA_REFUSAL}\n{_RESTORED}"}
+    resp = asyncio.run(error_envelope.schema_gate_error_handler(http_request("POST", "/api/marketplace/install"), exc))
+    assert response_json(resp) == {"error": f"{_SCHEMA_REFUSAL}\n{_RESTORED}"}
 
 
 def test_fleet_broadcast_error_renders_the_notes_of_the_cause_and_of_the_broadcast_error():
     # The unwind notes the raised FleetBroadcastError; its cause may carry notes of its own.
-    import json as _json
-
-    from starlette.requests import Request
-
     from tai42_skeleton.app.bus.models import FleetResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
@@ -614,9 +568,10 @@ def test_fleet_broadcast_error_renders_the_notes_of_the_cause_and_of_the_broadca
     exc.__cause__ = cause
     exc.add_note(_RESTORED)
 
-    scope = {"type": "http", "method": "POST", "path": "/api/marketplace/install", "query_string": b"", "headers": []}
-    resp = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), exc))
-    body = _json.loads(bytes(resp.body))
+    resp = asyncio.run(
+        error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/marketplace/install"), exc)
+    )
+    body = response_json(resp)
     assert body["error"] == f"tools plugin 'acme_tools' failed to import: boom\ncause context\n{_RESTORED}"
     assert body["report"]["op"] == "reload_config"
 
@@ -626,20 +581,15 @@ def test_internal_error_handler_survives_unstampable_exception():
     # ``error_id`` property, whose assignment raises AttributeError — must not make
     # the stamp raise INSIDE the last-resort handler and defeat the uniform-500 net.
     # The id already rides the body and the log line, so a failed stamp is harmless.
-    import json as _json
-
-    from starlette.requests import Request
-
     class _UnstampableError(Exception):
         @property
         def error_id(self) -> str:  # read-only: ``exc.error_id = ...`` raises AttributeError
             return "sealed"
 
-    scope = {"type": "http", "method": "GET", "path": "/api/x", "query_string": b"", "headers": []}
     exc = _UnstampableError("boom")
-    resp = asyncio.run(error_envelope.internal_error_handler(Request(scope), exc))
+    resp = asyncio.run(error_envelope.internal_error_handler(http_request("GET", "/api/x"), exc))
     assert resp.status_code == 500
-    body = _json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body == {"error": "Internal Server Error", "error_id": body["error_id"]}
     assert body["error_id"]  # a non-empty correlation id still reaches the client
     assert exc.error_id == "sealed"  # the failed stamp was suppressed, not raised
@@ -672,7 +622,7 @@ def test_middleware_decorator_class_and_factory():
 
 
 def test_rate_limit_middleware_registered_at_construction():
-    # The public-door flood limiter is always on: registered in __init__, not left
+    # The public-route flood limiter is always on: registered in __init__, not left
     # to a manifest opt-in an operator could forget.
     a = _fresh()
     classes = [mw.cls for mw in a._http_surface._middlewares.values()]
@@ -757,9 +707,12 @@ def test_resource_manager_caches_instance():
     rm.assert_called_once()
     args, kwargs = rm.call_args
     assert args == (b._storage_registry.provider,)
-    assert kwargs.keys() == {"on_evicted", "held_templates", "write_refused_by"}
+    assert kwargs.keys() == {"on_evicted", "held_templates", "held_through_store", "write_referee", "stored_uses"}
     assert kwargs["on_evicted"] == b._fire_template_evicted
-    assert kwargs["write_refused_by"] is stored_text_write_refusals
+    assert kwargs["held_through_store"] is library_holders_of
+    assert kwargs["write_referee"] is stored_text_write_referee
+    # Every stored id a render or a source load reads is the stored file kind's use check.
+    assert kwargs["stored_uses"] is StoredFileUses
 
     # The held gather reads the registry of the serving epoch current at delete time,
     # not the one present when the manager was built.
@@ -803,18 +756,6 @@ def test_tool_decorator_noop_without_manifest():
     assert fn() == 1
 
 
-def test_agent_decorator_noop_without_manifest():
-    a = _fresh()
-
-    @a.agents.agent("x")
-    class _A(MemorylessTestAgent):
-        async def run(self, **kwargs: Any) -> Any:
-            return None
-
-    with pytest.raises(RuntimeError, match="No such agent"):
-        a.agents.get_agent("x")
-
-
 def test_normalized_name_prefixes_and_dedupes():
     assert ToolBinding.normalized_name("srv", "Look-Up") == "srv_look_up"
     # Already-prefixed names are left as-is.
@@ -846,6 +787,7 @@ def test_tool_registry_info_forwarders():
 # -- run_tool / get_client_tools guards (patched lookups) ---------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_run_tool_rejects_non_function_tool():
     a = _fresh()
     a._tool_binding.get_tool = AsyncMock(return_value=MagicMock())  # not a FunctionTool
@@ -884,17 +826,18 @@ def test_get_client_tools_unknown_name_raises():
 
 def test_get_client_tools_non_branchable_tool_raises():
     a = _fresh()
-    # A tool that is neither a FunctionTool nor a TransformedTool has no callable
+    # A tool that is neither a FunctionTool nor a PresetTool has no callable
     # body to branch/expose, so resolving its client runnable raises loudly.
     a._tool_binding.get_tools = AsyncMock(return_value={"t": MagicMock()})
-    with pytest.raises(TypeError, match="as a client tool: expected a FunctionTool or TransformedTool"):
+    with pytest.raises(TypeError, match="as a client tool: expected a FunctionTool or PresetTool"):
         asyncio.run(a.tools.get_client_tools())
 
 
 # -- started-app integration --------------------------------------------------
 
 
-def test_started_app_tool_extension_agent_and_client_tools():
+@pytest.mark.usefixtures("as_the_platform")
+def test_started_app_tool_extension_and_client_tools():
     manifest = Manifest.model_validate(
         {
             "extensions_modules": ["tests.app._fixtures.ext_mod"],
@@ -905,9 +848,6 @@ def test_started_app_tool_extension_agent_and_client_tools():
                     "include": ["shout"],
                     "extensions": {"shout": [["loud"]]},
                 },
-            ],
-            "agents": [
-                {"title": "agents", "module": "tests.fixtures.dummy_agent", "include": ["dummy_agent"]},
             ],
         }
     )
@@ -923,10 +863,6 @@ def test_started_app_tool_extension_agent_and_client_tools():
             )
             # extension-branched run
             assert await app.tools.run_tool("shout_loud", {"text": "hi"}) == "HI"
-            # agent + its synthesized run tool, driven to its final value
-            assert "dummy_agent" in tools
-            assert app.agents.get_agent("dummy_agent").tool_name == "dummy_agent"
-            assert await app.tools.run_tool("dummy_agent", {"text": "ab", "times": 2}) == "abab|tags=0|item=NoneType"
             # tool_title resolves from the manifest
             tool = await app.tools.get_tool("shout")
             assert isinstance(tool, FunctionTool)  # callable body lives on FunctionTool
@@ -968,6 +904,7 @@ def test_stacked_extensions_compose_descriptions():
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_force_binds_tool_outside_manifest():
     async def run():
         async with app.app_context(Manifest.model_validate({})):
@@ -1001,6 +938,7 @@ def test_tool_with_explicit_description_overrides_docstring():
     asyncio.run(run())
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_toolkit_binds_adapted_tools():
     manifest = Manifest.model_validate(
         {"tools": [{"title": "widgets", "module": "tests.app._fixtures.toolkit_mod", "include": ["widgets_echo"]}]}
@@ -1040,22 +978,6 @@ def test_extension_returning_same_name_is_rejected():
 
     with pytest.raises(CorePluginBootError, match="same name"):
         asyncio.run(run())
-
-
-def test_agent_not_in_include_is_not_registered():
-    # Two agents share a module; only ``kept_agent`` is included, so the gate's
-    # should_include_agent false branch leaves ``dropped_agent`` unregistered.
-    manifest = Manifest.model_validate(
-        {"agents": [{"title": "agents", "module": "tests.app._fixtures.agents_mod", "include": ["kept_agent"]}]}
-    )
-
-    async def run():
-        async with app.app_context(manifest):
-            assert app.agents.get_agent("kept_agent").tool_name == "kept_agent"
-            with pytest.raises(RuntimeError, match="No such agent"):
-                app.agents.get_agent("dropped_agent")
-
-    asyncio.run(run())
 
 
 def _fake_mcp_tool(name):

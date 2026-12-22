@@ -358,9 +358,9 @@ def test_reveal_deeply_nested_object_union_is_bounded_not_exponential() -> None:
         cursor["child"] = child
         cursor = child
 
-    start = time.perf_counter()
+    start = time.process_time()
     revealed = reveal_for_validation({"node": node}, schema)
-    elapsed = time.perf_counter() - start
+    elapsed = time.process_time() - start
     # A binary object union nested this deep must not blow up (candidate dedup bounds it).
     assert elapsed < 1.0
     # Every typed ``token`` leaf along the chain is revealed.

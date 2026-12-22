@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import base64
 import time
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
-from fakeredis import aioredis
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     MediaKind,
@@ -19,35 +17,21 @@ from tai42_contract.interactions import (
 )
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.instance import build_app
-from tai42_skeleton.conversations import media_meta as meta_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.interactions import served_media
 from tai42_skeleton.interactions.media import store_data_image
-from tai42_skeleton.interactions.served_media import load_served_media
+from tai42_skeleton.interactions.served_media import held_media_ids, load_own_pending_upload, load_served_media
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 
-from .._helpers import set_public_base_url
+from .._deployment_settings import set_public_base_url
+from .._fakes.memory_storage import InMemoryBytesStorage
+from ..conversations.conftest import media_meta_on_fakeredis
 
 _PNG = bytes.fromhex("89504e470d0a1a0a") + b"\x00" * 24
 _DATA_PNG = f"data:image/png;base64,{base64.b64encode(_PNG).decode()}"
 _NOT_FOUND = "stored media not found"
-
-
-class _CountingStorage:
-    """A blob provider recording every ``load_bytes`` call."""
-
-    def __init__(self) -> None:
-        self.blobs: dict[str, bytes] = {}
-        self.loads: list[str] = []
-
-    async def load_bytes(self, path: str) -> bytes:
-        self.loads.append(path)
-        if path not in self.blobs:
-            raise FileNotFoundError(path)
-        return self.blobs[path]
 
 
 @pytest.fixture
@@ -64,27 +48,18 @@ def outbound(monkeypatch: pytest.MonkeyPatch, fake_redis, fake_client_ctx):
 
 @pytest.fixture
 async def inbound(outbound):
-    # The inbound blob store too: a ``fakeredis[lua]`` metadata store and a counting blob provider.
+    # The inbound blob store too: a ``fakeredis[lua]`` metadata store and a blob provider logging its reads.
     monkeypatch = outbound.monkeypatch
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
-    r = aioredis.FakeRedis(decode_responses=True)
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield r
-
-    monkeypatch.setattr(meta_module, "client_ctx", fake_client_ctx)
-    provider = _CountingStorage()
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
-    try:
+    async with media_meta_on_fakeredis(monkeypatch):
+        provider = InMemoryBytesStorage()
+        monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
         yield SimpleNamespace(
             provider=provider,
             store=InboundMediaMetaStore(ConversationsSettings()),
             outbound=outbound,
             monkeypatch=monkeypatch,
         )
-    finally:
-        await r.aclose()
 
 
 async def _seed_inbound(inbound, media_id: str, *, blob: bytes = _PNG, pending: bool = False, kind=MediaKind.IMAGE):
@@ -99,10 +74,10 @@ async def _seed_inbound(inbound, media_id: str, *, blob: bytes = _PNG, pending: 
         pending=pending,
         owner_channel_id="web",
         owner_participant_identity="alice",
-        message_id=None if pending else "msg-1",
+        bound_record_id=None if pending else "msg-1",
         expiry_at=time.time() + 1000,
     )
-    inbound.provider.blobs[f"inbound-media/{media_id}"] = blob
+    inbound.provider.items[f"inbound-media/{media_id}"] = blob
 
 
 async def test_an_outbound_hit_is_its_mime_and_bytes(outbound):
@@ -129,7 +104,7 @@ async def test_a_malformed_id_is_not_found(inbound):
     with pytest.raises(MediaNotFoundError) as caught:
         await load_served_media("too-short", max_bytes=None)
     assert str(caught.value) == _NOT_FOUND
-    assert inbound.provider.loads == []
+    assert inbound.provider.calls == []
 
 
 async def test_an_unknown_id_is_not_found(inbound):
@@ -144,13 +119,69 @@ async def test_a_pending_inbound_item_is_not_found_and_its_bytes_are_never_loade
     with pytest.raises(MediaNotFoundError) as caught:
         await load_served_media(media_id, max_bytes=None)
     assert str(caught.value) == _NOT_FOUND
-    assert inbound.provider.loads == []
+    assert inbound.provider.calls == []
+
+
+@pytest.fixture
+async def own_upload(inbound):
+    media_id = "o" * 43
+    await inbound.store.put(
+        media_id,
+        mime="image/png",
+        size=len(_PNG),
+        sha256="abc",
+        filename="pic.png",
+        kind=MediaKind.IMAGE,
+        storage_path=f"inbound-media/{media_id}",
+        pending=True,
+        owner_channel_id="",
+        owner_participant_identity="",
+        bound_record_id=None,
+        expiry_at=time.time() + 1000,
+        owner_principal="alice",
+    )
+    inbound.provider.items[f"inbound-media/{media_id}"] = _PNG
+    return media_id
+
+
+async def test_a_principals_own_pending_upload_is_read_for_its_bind_and_stays_pending(inbound, own_upload):
+    record = await load_own_pending_upload(own_upload, principal="alice")
+    assert record is not None
+    assert (record.mime, record.data) == ("image/png", _PNG)
+    with pytest.raises(MediaNotFoundError):
+        await load_served_media(own_upload, max_bytes=None)
+
+
+@pytest.mark.parametrize("case", ["another principal", "no principal", "expired", "bound", "unknown", "no store"])
+async def test_a_media_that_is_not_the_principals_pending_upload_is_not_read(inbound, own_upload, case):
+    media_id, principal = own_upload, "alice"
+    if case == "another principal":
+        principal = "bob"
+    elif case == "no principal":
+        principal = None
+    elif case == "expired":
+        await inbound.store.make_due(own_upload, now=time.time() - 1)
+    elif case == "bound":
+        media_id = "b" * 43
+        await _seed_inbound(inbound, media_id)
+    elif case == "unknown":
+        media_id = "u" * 43
+    else:
+        inbound.monkeypatch.setattr(served_media, "get_conversations_manager", lambda: SimpleNamespace(durable=False))
+    assert await load_own_pending_upload(media_id, principal=principal) is None
+    assert inbound.provider.calls == []
+
+
+async def test_a_pending_upload_whose_blob_is_absent_is_not_found(inbound, own_upload):
+    inbound.provider.items.clear()
+    with pytest.raises(MediaNotFoundError):
+        await load_own_pending_upload(own_upload, principal="alice")
 
 
 async def test_an_inbound_record_whose_blob_is_absent_is_not_found(inbound):
     media_id = "b" * 43
     await _seed_inbound(inbound, media_id)
-    inbound.provider.blobs.clear()
+    inbound.provider.items.clear()
     with pytest.raises(MediaNotFoundError) as caught:
         await load_served_media(media_id, max_bytes=None)
     assert str(caught.value) == _NOT_FOUND
@@ -194,7 +225,7 @@ async def test_an_inbound_item_over_max_bytes_is_refused_from_its_record_alone(i
     with pytest.raises(MediaTooLargeError) as caught:
         await load_served_media(media_id, max_bytes=len(_PNG) - 1)
     assert str(caught.value) == f"stored media is {len(_PNG)} bytes, over the {len(_PNG) - 1}-byte limit"
-    assert inbound.provider.loads == []
+    assert inbound.provider.calls == []
 
 
 async def test_an_outbound_item_over_max_bytes_is_refused(outbound):
@@ -219,8 +250,7 @@ async def test_no_bound_never_refuses_on_size(inbound):
     assert (await load_served_media(media_id, max_bytes=None)).data == big
 
 
-async def test_the_bound_app_reads_a_stored_picture_through_its_media_facet(outbound):
-    tai42_app.bind(build_app())
+async def test_the_bound_app_reads_a_stored_picture_through_its_media_facet(outbound, process_app_bound):
     media_id = await store_data_image(outbound.store, outbound.redis, _DATA_PNG, ttl_seconds=60)
     stored = await tai42_app.media.read_media(media_id, max_bytes=1_000)
     assert stored == StoredMedia(mime="image/png", data=_PNG)
@@ -228,3 +258,29 @@ async def test_the_bound_app_reads_a_stored_picture_through_its_media_facet(outb
         await tai42_app.media.read_media(media_id, max_bytes=1)
     with pytest.raises(MediaNotFoundError):
         await tai42_app.media.read_media("q" * 43, max_bytes=1_000)
+
+
+async def test_the_held_ids_are_those_either_store_holds_a_pending_inbound_item_not_among_them(inbound):
+    bound, pending = "h" * 43, "g" * 43
+    await _seed_inbound(inbound, bound)
+    await _seed_inbound(inbound, pending, pending=True)
+    outbound_id = await store_data_image(inbound.outbound.store, inbound.outbound.redis, _DATA_PNG, ttl_seconds=60)
+
+    held = await held_media_ids({bound, pending, outbound_id, "u" * 43, "too-short"})
+
+    assert held == {bound, outbound_id}
+    assert inbound.provider.calls == []
+
+
+async def test_no_media_store_configured_holds_no_id(outbound):
+    outbound.monkeypatch.setattr(served_media, "interactions_store_configured", lambda: False)
+    assert await held_media_ids({"n" * 43}) == frozenset()
+
+
+async def test_no_ids_read_no_store(monkeypatch):
+    def unreachable(*args, **kwargs):
+        raise AssertionError("no store is read for no ids")
+
+    monkeypatch.setattr(served_media, "get_conversations_manager", unreachable)
+    monkeypatch.setattr(served_media, "interactions_store_configured", unreachable)
+    assert await held_media_ids(set()) == frozenset()

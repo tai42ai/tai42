@@ -7,10 +7,12 @@ put/delete ``eval`` scripts. Single-threaded async, so each script runs atomical
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 import logging
+import sys
 import time
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -18,53 +20,82 @@ from functools import cached_property
 from typing import Any, ClassVar
 
 import pytest
-from pydantic import BaseModel
-from tai42_contract.agent import Agent
+from fakeredis import aioredis
 from tai42_contract.channels import ChannelDeliveryError, ReplyWindow
+from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
+    CONVERSATION_DOOR_RULE,
     ApiConversationRoute,
     ChannelConversationRoute,
+    ConversationMode,
     ConversationRoute,
+    ConversationRouteBody,
     Person,
     PersonAddress,
     ReplyTexts,
+    channel_door,
+    conversation_door_kind,
 )
+from tai42_contract.interactions.models import MediaKind
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import ToolRunKind
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, park_until
 from tai42_kit.utils import render as door_contract_module
-from tests._helpers import AddressingChannel
-from tests.agent._memoryless import MemorylessTestAgent
+from tai42_kit.utils.data import jq_util
+from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.authz.identity import CallerIdentity
+from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import ledger as ledger_module
 from tai42_skeleton.conversations import mode as mode_module
+from tai42_skeleton.conversations import pair_codes as pair_codes_module
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
+from tai42_skeleton.conversations import redeem_throttle as throttle_module
 from tai42_skeleton.conversations import target_config as target_config_module
+from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.managers.base_conversations_manager import (
     BaseConversationsManager,
     DoorFlipRefusedError,
 )
 from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, SentMessage
 from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.settings import ConversationsSettings, conversations_settings
 from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
 from tai42_skeleton.conversations.turn import accessors as accessors_module
-from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
 from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
+from tai42_skeleton.conversations.turn import route_identity as route_identity_module
+from tai42_skeleton.conversations.turn import route_reply as route_reply_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
-from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.operations import reference_check as reference_check_module
+from tai42_skeleton.operations.conversations import thread_sessions as thread_sessions_module
+from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
+from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.sessions.route_turn import OpenedRouteTurn, RouteTurnOpening
+from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
-from .._fakes.recording_storage import MappedStorage
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .._deployment_settings import deploy_with_no_database_and_no_env_file
+from .._fakes.access_control_gate import set_access_control
+from .._fakes.configuration_race import Pause
+from .._fakes.in_process_compute_pool import InProcessComputePool
+from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.ownership_check import admit_every_use
+from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
+from .._fakes.template_renderer import FakeTemplateRenderer
+from .._interactions_store import configure_interactions_store
+from .fake_record_redis import FakeRecordRedis
 
 
 def rendered_user_message(user_message: TemplatedText | None) -> str:
@@ -139,32 +170,28 @@ class FakeRedis:
         Signature-compatible with ``redis.eval(script, numkeys, *keys, *args)``.
         """
         if "conversations:route:put:atomic" in script:
-            names_key, route_key, threads_key, version_key, route_name, route_json, door, token = keys_and_args
+            names_key, route_key, threads_key, version_key, kind_key, route_name, route_json, kind, token = (
+                keys_and_args
+            )
             existing = self._strings.get(route_key)
             if existing is not None:
-                stored_door = json.loads(existing)["door"]
+                stored_kind = self._strings.get(kind_key)
                 held = self.threads_held.get(threads_key, 0)
-                if stored_door != door and held > 0:
-                    return [held, stored_door]
+                if stored_kind != kind and held > 0:
+                    return [held, json.loads(existing)["door"]]
             self._strings[route_key] = route_json
+            self._strings[kind_key] = kind
             self._sets.setdefault(names_key, set()).add(route_name)
             self._strings[version_key] = token
             return 1 if existing is not None else 0
         if "conversations:route:delete:atomic" in script:
-            names_key, route_key, version_key, route_name, token = keys_and_args
+            names_key, route_key, version_key, kind_key, route_name, token = keys_and_args
             removed = 1 if self._strings.pop(route_key, None) is not None else 0
+            self._strings.pop(kind_key, None)
             self._sets.get(names_key, set()).discard(route_name)
             self._strings[version_key] = token
             return removed
         raise NotImplementedError("FakeRedis.eval only emulates the put/delete route scripts")
-
-
-def make_client_ctx(fake: FakeRedis):
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake
-
-    return _ctx
 
 
 # -- routing-operation test doubles + the standard happy-path environment ---------------------
@@ -174,27 +201,55 @@ def make_client_ctx(fake: FakeRedis):
 # and the ``wired`` fixture that binds them alongside a pass-role key bind.
 
 
-class _DictManager(BaseConversationsManager):
-    """A dict-backed routing-row store standing in for the redis manager (it is NOT the
-    in-memory 501 manager, so ``_require_backend`` admits it).
-
-    It mirrors each row into the record store's redis, where the real manager keeps it:
-    the record create reads the routing row there to decide whether the route still routes,
-    and the real ``put_route`` refuses a door flip in the same step as the write, so this
-    stand-in owes the same refusal."""
+class RoutingRowsManager(BaseConversationsManager):
+    """A durable, dict-backed routing-row store with nothing behind it; ``rows`` holds every write,
+    so a refused write can be shown to have stored nothing."""
 
     @property
     def durable(self) -> bool:
         return True
 
-    def __init__(self, redis: FakeRecordRedis) -> None:
+    def __init__(self) -> None:
         super().__init__(ConversationsSettings())
         self.rows: dict[str, ConversationRoute] = {}
+
+    async def rewrite_route(self, route: ConversationRoute) -> bool:
+        if route.route_name not in self.rows:
+            return False
+        self.rows[route.route_name] = route
+        return True
+
+    async def put_route(self, route: ConversationRoute) -> bool:
+        created = route.route_name not in self.rows
+        self.rows[route.route_name] = route
+        return created
+
+    async def get_route(self, route_name: str) -> ConversationRoute | None:
+        return self.rows.get(route_name)
+
+    async def delete_route(self, route_name: str) -> bool:
+        return self.rows.pop(route_name, None) is not None
+
+    async def list_routes(self) -> tuple[dict[str, ConversationRoute], int]:
+        return dict(self.rows), 0
+
+
+class _DictManager(RoutingRowsManager):
+    """A dict-backed routing-row store standing in for the redis manager (it is NOT the
+    in-memory 501 manager, so ``_require_backend`` admits it).
+
+    It mirrors each row into the record store's redis, where the real manager keeps it:
+    the record create reads the routing row there to decide whether the route still routes,
+    and the real ``put_route`` refuses a door-kind flip of a route holding threads in the same step
+    as the write, so this stand-in owes the same refusal."""
+
+    def __init__(self, redis: FakeRecordRedis) -> None:
+        super().__init__()
         self._redis = redis
 
     async def put_route(self, route: ConversationRoute) -> bool:
         existing = self.rows.get(route.route_name)
-        if existing is not None and existing.door != route.door:
+        if existing is not None and conversation_door_kind(existing.door) != conversation_door_kind(route.door):
             held = await self._redis.zcard(self.settings.keyspace.route_threads_key(route.route_name))
             if held:
                 raise DoorFlipRefusedError(route.route_name, existing.door, route.door, held)
@@ -203,15 +258,9 @@ class _DictManager(BaseConversationsManager):
         self._redis.seed_route(route.route_name)
         return created
 
-    async def get_route(self, route_name: str) -> ConversationRoute | None:
-        return self.rows.get(route_name)
-
     async def delete_route(self, route_name: str) -> bool:
         self._redis.drop_route(route_name)
         return self.rows.pop(route_name, None) is not None
-
-    async def list_routes(self) -> tuple[dict[str, ConversationRoute], int]:
-        return dict(self.rows), 0
 
 
 def serve_stores[M: BaseConversationsManager](manager: M, **stores: object) -> M:
@@ -221,6 +270,50 @@ def serve_stores[M: BaseConversationsManager](manager: M, **stores: object) -> M
             raise AttributeError(f"{type(manager).__name__} has no store accessor {name!r}")
         setattr(manager, name, store)
     return manager
+
+
+@dataclass
+class ResolvedCaller:
+    """The caller the conversations operations resolve: its account id and whether it is an admin."""
+
+    caller_id: str | None
+    is_admin: bool
+
+
+def resolve_caller_as(monkeypatch: pytest.MonkeyPatch, caller: ResolvedCaller) -> None:
+    """Make ``caller`` the caller every conversations operation resolves."""
+
+    async def _resolve() -> ResolvedCaller:
+        return caller
+
+    monkeypatch.setattr(ops, "resolve_caller", _resolve)
+
+
+async def hold_thread_turn(caps: TurnCaps, thread_id: str, holding: asyncio.Event, release: asyncio.Event) -> None:
+    """Run a turn on ``thread_id`` that sets ``holding`` once it holds the thread and ends at ``release``."""
+    caps.reserve_thread_slot(thread_id)
+    async with caps.run_reserved(thread_id):
+        holding.set()
+        await park_until(release)
+
+
+def store_on_fake_redis[S](
+    monkeypatch: pytest.MonkeyPatch, fake: object, store_class: Callable[[ConversationsSettings], S]
+) -> S:
+    """A ``store_class`` on default settings whose module's ``client_ctx`` yields ``fake``."""
+    monkeypatch.setattr(sys.modules[store_class.__module__], "client_ctx", client_ctx_yielding(fake))
+    return store_class(ConversationsSettings())
+
+
+@asynccontextmanager
+async def lua_redis_serving(monkeypatch: pytest.MonkeyPatch, module: object) -> AsyncIterator[aioredis.FakeRedis]:
+    """A ``fakeredis[lua]`` client that ``module``'s ``client_ctx`` yields, closed on exit."""
+    client = aioredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(module, "client_ctx", client_ctx_yielding(client))
+    try:
+        yield client
+    finally:
+        await client.aclose()
 
 
 def fixed_settings(settings: ConversationsSettings) -> Callable[[], ConversationsSettings]:
@@ -235,58 +328,6 @@ def durable_manager(**stores: object) -> RedisConversationsManager:
     return manager
 
 
-class _AgentInput(BaseModel):
-    user_message: TemplatedText | None = None
-
-
-class _MemoryAgent(MemorylessTestAgent):
-    """An agent that holds thread memory — implements ``append_thread_messages``, so it can
-    serve manual mode."""
-
-    tool_name = "memory"
-    ToolInput = _AgentInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, **kwargs):
-        return ""
-
-    async def append_thread_messages(self, *, thread_id, messages, **kwargs) -> None:
-        return None
-
-
-class _MemorylessAgent(MemorylessTestAgent):
-    """An agent that leaves ``append_thread_messages`` the ABC default, so it cannot serve
-    manual mode."""
-
-    tool_name = "memoryless"
-    ToolInput = _AgentInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, **kwargs):
-        return ""
-
-
-class _AskingAgent(MemorylessTestAgent):
-    """An agent whose declared ``tool_names`` include ``ask``, so it can ask its caller mid-run
-    and the platform bind validator requires the route's reply/resume path."""
-
-    tool_name = "asker"
-    tool_names: ClassVar[list[str]] = ["ask"]
-    ToolInput = _AgentInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, **kwargs):
-        return ""
-
-    async def append_thread_messages(self, *, thread_id, messages, **kwargs) -> None:
-        return None
-
-
-class _FakeAgents:
-    def __init__(self, agents: dict[str, Agent]) -> None:
-        self._agents = agents
-
-    def all_agents(self) -> dict[str, Agent]:
-        return dict(self._agents)
-
-
 def _plain_tool(name: str) -> Any:
     """A FunctionTool named ``name`` — a base (non-preset) tool for the fake registry."""
     from fastmcp.tools import Tool
@@ -294,20 +335,43 @@ def _plain_tool(name: str) -> Any:
     return Tool.from_function(lambda x: x, name=name)
 
 
+def _model_call_face_tool() -> Any:
+    """A base tool shaped as the model call's face: it takes its ``input`` and its ``thread``."""
+    from fastmcp.tools import Tool
+
+    def model_call(input: dict[str, Any] | None = None, thread: str | None = None) -> str:  # noqa: A002
+        return ""
+
+    return Tool.from_function(model_call, name=MODEL_CALL_BASE)
+
+
 def _preset_tool(base: Any, name: str) -> Any:
     """A TransformedTool named ``name`` over ``base`` — a preset for the fake registry.
 
     Walks ``parent_tool`` back to ``base`` exactly as a live preset does, so the bind check's
-    owner resolution reaches the base tool (or agent run tool) a preset is built on.
+    owner resolution reaches the base tool a preset is built on.
     """
     from fastmcp.tools import Tool
 
     return Tool.from_tool(base, name=name)
 
 
+#: The base tool of the fake registry that declares the ``model-call`` run kind, as the model call's face does.
+MODEL_CALL_BASE = "model_call"
+
+
 class _OpsFakeTools:
     def __init__(self, tools: dict[str, Any]) -> None:
         self._tools = tools
+        self._delete_referees: list[Any] = []
+
+    async def run_kind(self, key: str) -> ToolRunKind:
+        from fastmcp.tools.tool_transform import TransformedTool
+
+        tool = self._tools.get(key)
+        while isinstance(tool, TransformedTool):
+            tool = tool.parent_tool
+        return "model-call" if tool is not None and tool.name == MODEL_CALL_BASE else "tool"
 
     async def get_tool(self, key: str) -> object:
         from tai42_skeleton.tools.binding import UnknownToolError
@@ -327,33 +391,19 @@ class _OpsFakeTools:
         # No tool in this registry carries extension branches.
         return []
 
+    def base_of(self, name: str) -> str:
+        # No name in this registry is a branch, so each is its own base.
+        return name
+
+    def register_delete_referee(self, referee: Any) -> None:
+        self._delete_referees.append(referee)
+
     def delete_referees(self) -> list[Any]:
-        # No delete veto is registered.
-        return []
-
-
-class _FakeResourceManager:
-    """Renders a route jq slot: inline ``content`` verbatim, or a stored ``id`` from a
-    per-id map — an unmapped id is the loud not-found the real manager raises."""
-
-    def __init__(self, by_id: dict[str, str] | None = None) -> None:
-        self._by_id = by_id or {}
-
-    async def render_templated_text(self, text, locale=None):
-        if text.id is not None:
-            from tai42_contract.template import TemplateNotFoundError
-
-            if text.id not in self._by_id:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return self._by_id[text.id]
-        assert text.content is not None
-        return text.content
+        return list(self._delete_referees)
 
 
 class _FakeStorage:
-    def __init__(self, resource_manager: _FakeResourceManager, provider: MappedStorage) -> None:
+    def __init__(self, resource_manager: FakeTemplateRenderer, provider: InMemoryTextStorage) -> None:
         self.resource_manager = resource_manager
         self.provider = provider
 
@@ -377,19 +427,26 @@ class _OpsFakePresets:
         return {}
 
 
+class _OpsFakePresetManager:
+    """The ``app.preset_manager`` slice the delete gather reads; this suite holds no quarantined record."""
+
+    def is_quarantined(self, _name: str) -> bool:
+        return False
+
+
 class _OpsFakeApp:
-    def __init__(self, agents: dict[str, Agent], tools: dict[str, Any], by_id: dict[str, str] | None = None) -> None:
+    def __init__(self, tools: dict[str, Any], by_id: dict[str, str] | None = None) -> None:
         from tai42_skeleton.app.facets import StatesFacet
         from tai42_skeleton.states.service import StatesService
 
-        self.agents = _FakeAgents(agents)
         self.tools = _OpsFakeTools(tools)
         self.channels = _FakeChannels(FakeChannel())
         self.presets = _OpsFakePresets()
+        self.preset_manager = _OpsFakePresetManager()
         self._target_validator_registry = TargetBindValidatorRegistry()
         self.conversations = ConversationsFacet(self)  # pyright: ignore[reportArgumentType]
         # The provider holds what the resource manager serves, so the stored-id check finds it.
-        self.storage = _FakeStorage(_FakeResourceManager(by_id), MappedStorage(dict(by_id or {})))
+        self.storage = _FakeStorage(FakeTemplateRenderer(by_id or {}), InMemoryTextStorage(dict(by_id or {})))
         # The ``app.states`` seam the widened thread/person delete ops reach to forget a
         # forgotten subject's declared state. Inert while the states feature is unconfigured
         # (the delete's state-erase step no-ops then); a test that wires the fake state store
@@ -401,57 +458,140 @@ class _OpsFakeApp:
         return self._target_validator_registry.get(target_kind, target_name)
 
 
+def fail_person_state_erase_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The person erase's state step raises on its first call, as an unreachable states store
+    does; every later call runs the real step."""
+    real = threads_delete_module._erase_person_state
+    calls: list[str] = []
+
+    async def _failing_once(*args, **kwargs):
+        calls.append("state")
+        if len(calls) == 1:
+            raise RuntimeError("the states store is unreachable")
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(threads_delete_module, "_erase_person_state", _failing_once)
+
+
+def install_send_channel[C: AddressingChannel](monkeypatch: pytest.MonkeyPatch, channel: C) -> C:
+    """Answer every ``notify_user`` channel lookup with ``channel``; answers it."""
+    monkeypatch.setattr(notify_module, "resolve_channel", lambda name: channel)
+    return channel
+
+
+@pytest.fixture
+def delivery_spawns_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Close every coroutine the delivery machine would spawn, unrun: no delivery or grace
+    confirmation runs in the background."""
+    monkeypatch.setattr(delivery_module, "_spawn", lambda coro: coro.close())
+
+
+@pytest.fixture
+def jq_on_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Evaluate every jq expression in this process, on the test's loop, instead of in a compute worker."""
+    monkeypatch.setattr(jq_util, "compute_pool", InProcessComputePool)
+
+
+@pytest.fixture
+def redis_conversations_backend(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Configure the conversations Redis backend, so the durable stores construct."""
+    monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
+
+
+@pytest.fixture
+def line_record_redis(redis_conversations_backend: None) -> FakeRecordRedis:
+    """A record redis whose routing table holds the ``line`` route: a create writes the thread
+    indexes only while its route still routes."""
+    fake = FakeRecordRedis()
+    fake.seed_route("line")
+    return fake
+
+
+@pytest.fixture
+def line_record_store(monkeypatch: pytest.MonkeyPatch, line_record_redis: FakeRecordRedis) -> ConversationRecordStore:
+    """The record store on ``line_record_redis``."""
+    return store_on_fake_redis(monkeypatch, line_record_redis, ConversationRecordStore)
+
+
 @pytest.fixture
 def record_redis(monkeypatch) -> FakeRecordRedis:
     """The answer/record store's redis, behind the ops that reach the thread indexes and the person rows."""
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
-    ctx = make_record_client_ctx(fake)
+    ctx = client_ctx_yielding(fake)
     monkeypatch.setattr(records_module, "client_ctx", ctx)
     monkeypatch.setattr(redis_lease_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
     return fake
 
 
+def _areturn(value: object) -> Callable[..., Awaitable[object]]:
+    """An async callable answering ``value`` whatever it is called with."""
+
+    async def answer(*_args: object, **_kwargs: object) -> object:
+        return value
+
+    return answer
+
+
+#: The agent templates the store holds for these tests: an ``agent``-kind route's targets.
+AGENT_TEMPLATES = frozenset({"relay", "mute", "asker", "echo", "assistant"})
+
+
+@pytest.fixture(autouse=True)
+def _templates_and_no_sessions_of_a_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The template store holds :data:`AGENT_TEMPLATES`; no agent route's address has opened a session."""
+    monkeypatch.setattr(reference_check_module, "_agent_template_names", _areturn(set(AGENT_TEMPLATES)))
+    monkeypatch.setattr(thread_sessions_module, "map_entry", _areturn(None))
+
+
+@pytest.fixture
+def no_database(monkeypatch: pytest.MonkeyPatch) -> None:
+    """No skeleton database is configured."""
+    deploy_with_no_database_and_no_env_file(monkeypatch)
+
+
 @pytest.fixture
 def wired(monkeypatch, record_redis):
-    """Wire a dict-backed manager, a pass-role bind that returns a fingerprint, an agent
-    registry holding ``relay`` and a tool registry holding ``echo-tool`` — the standard
-    happy-path environment."""
+    """Wire a dict-backed manager, a pass-role bind that returns a fingerprint and a tool
+    registry holding ``echo-tool`` — the standard happy-path environment."""
     manager = _DictManager(record_redis)
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
 
-    async def _bindable(caller, execution_key):
+    async def _bindable(caller, kind, runs_as, *, owner):
         return "fp-derived"
 
     async def _caller():
         return object()
 
-    monkeypatch.setattr(ops, "assert_execution_key_bindable", _bindable)
+    monkeypatch.setattr(ops, "assert_runs_as_bindable", _bindable)
     monkeypatch.setattr(ops, "resolve_caller", _caller)
+    # The deployment's own principal owns every route these tests write: access control off for the ownership rule.
+    set_access_control(monkeypatch, enable=False)
 
     from tai42_contract.app import tai42_app
 
     from tai42_skeleton.app import instance
 
-    # A tool registry of base tools, the per-agent run tools (so a ``tool``-kind route can target an
-    # agent, which every agent also is), and presets over both a plain tool and the asking agent (so
-    # the bind check's owner resolution walks the ``parent_tool`` chain to the base).
+    # A tool registry of base tools and a preset over a plain tool (so the bind check's owner
+    # resolution walks the ``parent_tool`` chain to the base).
     echo_tool = _plain_tool("echo-tool")
-    agent_run_tools = {name: _plain_tool(name) for name in ("relay", "mute", "asker")}
+    model_call_tool = _model_call_face_tool()
     tools = {
         "echo-tool": echo_tool,
         "other-tool": _plain_tool("other-tool"),
         "echo-preset": _preset_tool(echo_tool, "echo-preset"),
-        "asker-preset": _preset_tool(agent_run_tools["asker"], "asker-preset"),
-        **agent_run_tools,
+        MODEL_CALL_BASE: model_call_tool,
+        "call-preset": _preset_tool(model_call_tool, "call-preset"),
+        **{name: _plain_tool(name) for name in ("relay", "mute")},
     }
     app = _OpsFakeApp(
-        {"relay": _MemoryAgent(), "mute": _MemorylessAgent(), "asker": _AskingAgent()},
         tools,
         by_id={"route-payload": "{message: .message}", "route-reply": ".result.reply // null"},
     )
-    monkeypatch.setattr(instance, "app", app, raising=False)
+    monkeypatch.setattr(instance, "_app", app)
+    # Every object the fake app's provider holds is a stored file a write may name.
+    install_stored_file_ownership(monkeypatch, HeldStoredFiles(app.storage.provider))
     # The create door renders a tool route's payload/reply jq slots through the bound
     # resource manager before compiling them, so bind the same fake as ``tai42_app``.
     with tai42_app.bound(app):
@@ -479,12 +619,10 @@ def interactions_parks(monkeypatch):
 
     from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
 
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     fake = InteractionsFakeRedis()
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake
+    _ctx = client_ctx_yielding(fake)
 
     settings = InteractionsSettings()
     monkeypatch.setattr(interactions_helper, "client_ctx", _ctx)
@@ -540,47 +678,51 @@ NO_REPLY_WINDOW = ReplyWindow(state="none", closes_at=None)
 
 # The unseen block a turn carries when nothing on its thread is unseen: what a test driving a turn
 # seam directly hands it.
-NO_UNSEEN = ThreadUnseen(records=[], truncated=False, target=("agent", "echo"))
+NO_UNSEEN = ThreadUnseen(records=[], truncated=False, target=("tool", "echo"), projected=(), lines=())
 
 
-class _EchoInput(BaseModel):
-    user_message: TemplatedText | None = None
+async def opened_route_turn(opening: RouteTurnOpening) -> OpenedRouteTurn:
+    """The route's turn opened on ``opening``, whose route builds an input."""
+    opened = await RouteTurns().open(opening)
+    assert opened is not None, "the route's start program built no input"
+    return opened
 
 
-class EchoAgent(MemorylessTestAgent):
-    tool_name = "echo"
-    ToolInput = _EchoInput
+class DeclaresNoRunKind:
+    """A tool registry fake whose tools declare no run kind: every dispatch starts a ``tool`` run."""
 
-    def __init__(self) -> None:
+    async def run_kind(self, key: str) -> ToolRunKind:
+        return "tool"
+
+
+class EchoTool(DeclaresNoRunKind):
+    """A tool registry whose tool records each dispatch as ``(message, thread)`` in ``calls`` — the thread its door
+    context carries — and answers ``reply``, or echoes the message when it is ``None``."""
+
+    def __init__(self, *, reply: str | None = None) -> None:
         self.calls: list[tuple[str, str | None]] = []
+        self._reply = reply
 
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        text = rendered_user_message(user_message)
-        self.calls.append((text, thread_id))
-        return f"echo: {text}"
+    async def answer(self, message: str) -> str:
+        """The tool's answer to ``message``."""
+        return f"echo: {message}" if self._reply is None else self._reply
+
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+        context = current_state_context()
+        self.calls.append((arguments["message"], context.thread if context is not None else None))
+        return await self.answer(arguments["message"])
 
 
-class _ProbeInput(BaseModel):
-    user_message: TemplatedText | None = None
-    context: str | None = None
+def serve_tool(monkeypatch: pytest.MonkeyPatch, tools: DeclaresNoRunKind) -> None:
+    """Have every tool turn dispatch through ``tools``, the app's registry answering its run kinds.
 
-
-class ProbeAgent(MemorylessTestAgent):
-    """A neutral agent: records the run kwargs each drive receives and returns the chosen ``answer``.
-
-    A ``str`` answer ends the run as a message final, any other value as a structured final.
+    The turn also reads the target's run kind from the app's own registry, which answers on a thread: a wait the
+    virtual clock cannot fast-forward.
     """
+    from tai42_skeleton.app import instance
 
-    tool_name = "probe"
-    ToolInput = _ProbeInput
-
-    def __init__(self, answer: Any = "done") -> None:
-        self.answer = answer
-        self.calls: list[dict[str, Any]] = []
-
-    async def run(self, **kwargs: Any) -> Any:
-        self.calls.append(kwargs)
-        return self.answer
+    monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
+    monkeypatch.setattr(instance.app.tools, "run_kind", tools.run_kind)
 
 
 class FakeManager(BaseConversationsManager):
@@ -592,6 +734,12 @@ class FakeManager(BaseConversationsManager):
 
     @property
     def durable(self) -> bool:
+        return True
+
+    async def rewrite_route(self, route: ConversationRoute) -> bool:
+        if route.route_name not in self._routes:
+            return False
+        self._routes[route.route_name] = route
         return True
 
     async def put_route(self, route: ConversationRoute) -> bool:
@@ -641,34 +789,14 @@ class _FakeApp:
         self.channels = _FakeChannels(channel)
 
 
-class _FakeTemplateResourceManager:
-    """Renders a route jq slot: inline ``content`` verbatim, or a stored ``id`` from a
-    per-id map — an unmapped id is the loud not-found the real manager raises."""
-
-    def __init__(self, by_id: dict[str, str] | None = None) -> None:
-        self._by_id = by_id or {}
-
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        if text.id is not None:
-            from tai42_contract.template import TemplateNotFoundError
-
-            if text.id not in self._by_id:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return self._by_id[text.id]
-        assert text.content is not None
-        return text.content
-
-
 class _FakeTemplateStorage:
-    def __init__(self, resource_manager: _FakeTemplateResourceManager) -> None:
+    def __init__(self, resource_manager: FakeTemplateRenderer) -> None:
         self.resource_manager = resource_manager
 
 
 class _FakeTemplateApp:
     def __init__(self, by_id: dict[str, str] | None = None) -> None:
-        self.storage = _FakeTemplateStorage(_FakeTemplateResourceManager(by_id))
+        self.storage = _FakeTemplateStorage(FakeTemplateRenderer(by_id or {}))
 
 
 def _channel_route(
@@ -676,18 +804,21 @@ def _channel_route(
     our_identity: str = "+15550001111",
     *,
     channel: str = "twilio",
+    target_kind: ConversationTargetKind = "agent",
+    initial_mode: ConversationMode = "agent",
     turns_per_hour_override: int | None = None,
     reply_texts: ReplyTexts | None = None,
 ) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name=route_name,
-        door="channel",
-        target_kind="agent",
+        door=channel_door(channel),
+        target_kind=target_kind,
         target_name="echo",
-        execution_key="svc",
-        channel=channel,
+        runs_as="svc",
         our_identity=our_identity,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
+        initial_mode=initial_mode,
         turns_per_hour_override=turns_per_hour_override,
         reply_texts=reply_texts,
     )
@@ -696,35 +827,86 @@ def _channel_route(
 def _api_route(
     route_name: str = "chat",
     *,
+    target_kind: ConversationTargetKind = "agent",
+    initial_mode: ConversationMode = "agent",
     turns_per_hour_override: int | None = None,
     reply_texts: ReplyTexts | None = None,
 ) -> ConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
-        door="api",
-        target_kind="agent",
+        door="api:conversations-messages",
+        target_kind=target_kind,
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://cb.example/x",
         callback_secret="sec-1",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
+        initial_mode=initial_mode,
         turns_per_hour_override=turns_per_hour_override,
         reply_texts=reply_texts,
     )
 
 
+def deployment_api_route(name: str = "chat", **over: Any) -> ConversationRoute:
+    """An api route the deployment owns, validated as a stored routing-row body; ``over`` replaces any field."""
+    fields: dict[str, Any] = {
+        "route_name": name,
+        "door": "api:conversations-messages",
+        "target_kind": "agent",
+        "target_name": "relay",
+        "runs_as": "svc",
+        "callback_url": "https://example.com/cb",
+        "runs_as_fingerprint": "fp-1",
+        "callback_secret": "sec-1",
+    }
+    fields.update(over)
+    return ConversationRouteBody.model_validate({"owner": "deployment", **fields}).root
+
+
+def conversations_router():
+    """The conversations router module; where no test on the worker left it loaded, its import registers its routes
+    on the offline spec harness, whatever app the test serves as the process app."""
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app.route_registry import _SpecApp
+
+    with tai42_app.bound(_SpecApp()):
+        from tai42_skeleton.routers import conversations as router
+
+    return router
+
+
 def _api_route_no_callback(route_name: str = "chat") -> ConversationRoute:
-    """A poll-only api route: no callback declared, so it carries no signing secret and its
+    """A poll-only api route to the ``echo`` tool: no callback declared, so it carries no signing secret and its
     answer is read back from the poll door."""
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
-        door="api",
-        target_kind="agent",
+        door="api:conversations-messages",
+        target_kind="tool",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         callback_url=None,
         callback_secret=None,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
+    )
+
+
+def person_address(
+    address: str,
+    *,
+    door: str = "channel:twilio",
+    routes: tuple[str, ...] = ("line",),
+    our_identity: str | None = "+15550001111",
+) -> PersonAddress:
+    """``address`` at ``door`` on ``routes``, linked now; a channel door's address carries ``our_identity``."""
+    return PersonAddress(
+        door=door,
+        routes=list(routes),
+        our_identity=our_identity if door.startswith("channel:") else None,
+        address=address,
+        linked_at=datetime.now(UTC),
     )
 
 
@@ -737,9 +919,8 @@ def standing_person(person_id: str, *routes: str, target_name: str = "relay") ->
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
-                door="channel",
+                door="channel:twilio",
                 routes=list(routes),
-                channel="twilio",
                 our_identity="+15550001111",
                 address=f"+{person_id}",
                 linked_at=datetime.now(UTC),
@@ -759,27 +940,28 @@ def sent_ids(record: ConversationRecord) -> list[str]:
 
 
 def route_of(record: ConversationRecord) -> ConversationRoute:
-    """The route a writer holds for ``record``: its route name, door, channel and identity."""
-    if record.door == "channel":
+    """The route a writer holds for ``record``: its route name, door and identity."""
+    if record.door.startswith("channel:"):
         return ChannelConversationRoute(
+            owner="svc",
             route_name=record.route_name,
-            door="channel",
+            door=record.door,
             target_kind="agent",
             target_name="echo",
-            execution_key="svc",
-            channel=record.channel or "twilio",
+            runs_as="svc",
             our_identity=record.our_identity or "+15550001111",
-            execution_key_fingerprint="fp-1",
+            runs_as_fingerprint="fp-1",
         )
     return ApiConversationRoute(
+        owner="svc",
         route_name=record.route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="echo",
-        execution_key="svc",
+        runs_as="svc",
         callback_url=None,
         callback_secret=None,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
@@ -792,6 +974,52 @@ async def create_record(
 ) -> str:
     """Create ``record`` through ``store`` as a door does: under its route."""
     return await store.create_record(record, route=route if route is not None else route_of(record), **kwargs)
+
+
+@asynccontextmanager
+async def media_meta_on_fakeredis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
+    """The inbound-media meta store's ``client_ctx`` pointed at a fresh ``fakeredis[lua]`` client, closed after."""
+    from fakeredis import aioredis
+
+    from tai42_skeleton.conversations import media_meta as media_meta_module
+
+    client = aioredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(media_meta_module, "client_ctx", client_ctx_yielding(client))
+    try:
+        yield client
+    finally:
+        await client.aclose()
+
+
+def media_blob(media_id: str) -> str:
+    """The storage path of the media ``media_id``'s bytes."""
+    return f"inbound-media/{media_id}"
+
+
+async def put_media_meta(
+    store: InboundMediaMetaStore,
+    media_id: str,
+    *,
+    pending: bool,
+    bound_record_id: str | None,
+    expiry_at: float,
+) -> None:
+    """Store the meta record of an image ``media_id`` held by the web channel's ``sess-1``, its bytes at
+    ``media_blob(media_id)``."""
+    await store.put(
+        media_id,
+        mime="image/png",
+        size=42,
+        sha256="abc",
+        filename="pic.png",
+        kind=MediaKind.IMAGE,
+        storage_path=media_blob(media_id),
+        pending=pending,
+        owner_channel_id="web",
+        owner_participant_identity="sess-1",
+        bound_record_id=bound_record_id,
+        expiry_at=expiry_at,
+    )
 
 
 def _expr(text: str | None) -> TemplatedText | None:
@@ -809,16 +1037,16 @@ def _tool_channel_route(
     reply_texts: ReplyTexts | None = None,
 ) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name=route_name,
-        door="channel",
+        door="channel:twilio",
         target_kind="tool",
         target_name=target_name,
         start_expr=_expr(start_expr),
         reply_expr=_expr(reply_expr),
-        execution_key="svc",
-        channel="twilio",
+        runs_as="svc",
         our_identity=our_identity,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         reply_texts=reply_texts,
     )
 
@@ -832,23 +1060,24 @@ def _tool_api_route(
     reply_texts: ReplyTexts | None = None,
 ) -> ConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name=target_name,
         start_expr=_expr(start_expr),
         reply_expr=_expr(reply_expr),
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://cb.example/x",
         callback_secret="sec-1",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         reply_texts=reply_texts,
     )
 
 
-class _FakeTools:
+class _FakeTools(DeclaresNoRunKind):
     """A tool registry whose ``run_tool`` returns whatever a supplied callable produces from
-    the dispatched kwargs — the stateless dispatch the tool-target turn drives."""
+    the dispatched kwargs, awaited where it is awaitable — the stateless dispatch the tool-target turn drives."""
 
     def __init__(self, fn) -> None:
         self.fn = fn
@@ -859,18 +1088,31 @@ class _FakeTools:
     async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None):
         self.calls.append({"key": key, "arguments": arguments, "offload_sync": offload_sync})
         self.extras.append(extras)
-        return self.fn(arguments)
+        result = self.fn(arguments)
+        return await result if inspect.isawaitable(result) else result
+
+
+def echo(kwargs: dict) -> str:
+    """An echo tool's answer: the message echoed."""
+    return f"echo: {kwargs['message']}"
 
 
 def _wire_tool(monkeypatch, fn) -> _FakeTools:
     tools = _FakeTools(fn)
-    monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
+    serve_tool(monkeypatch, tools)
     return tools
 
 
 @asynccontextmanager
-async def _fake_bind(execution_key, *, bound_fingerprint):
-    yield CallerIdentity(user_id=execution_key)
+async def _fake_bind(runs_as, *, bound_fingerprint, door, owner=None):
+    yield CallerIdentity(user_id=runs_as)
+
+
+@asynccontextmanager
+async def denying_bind(runs_as, *, bound_fingerprint, door, owner=None):
+    """An execution-identity bind that refuses every key."""
+    raise PermissionDeniedError("the key carries no authority")
+    yield  # pragma: no cover - makes this an async generator
 
 
 @dataclass
@@ -964,7 +1206,7 @@ class GatedChannel(FakeChannel):
         self.entered.set()
         if self.during is not None:
             self.seen = await self.during()
-        await self.release.wait()
+        await park_until(self.release)
         return await super().notify(notification)
 
 
@@ -973,20 +1215,8 @@ class RaisingGatedChannel(GatedChannel):
 
     async def notify(self, notification):
         self.entered.set()
-        await self.release.wait()
+        await park_until(self.release)
         raise ChannelDeliveryError("the medium refused the send", retryable=False)
-
-
-class Pause:
-    """A point an awaited call stops at: ``reached`` is set there and the call waits on ``go``."""
-
-    def __init__(self) -> None:
-        self.reached = asyncio.Event()
-        self.go = asyncio.Event()
-
-    async def hold(self) -> None:
-        self.reached.set()
-        await self.go.wait()
 
 
 def pause_call(monkeypatch, owner: Any, name: str, *, after: bool = False, when=None) -> Pause:
@@ -1000,10 +1230,10 @@ def pause_call(monkeypatch, owner: Any, name: str, *, after: bool = False, when=
     async def _paused(*args, **kwargs):
         stops = not pause.reached.is_set() and (when is None or when(*args, **kwargs))
         if stops and not after:
-            await pause.hold()
+            await pause()
         result = await original(*args, **kwargs)
         if stops and after:
-            await pause.hold()
+            await pause()
         return result
 
     monkeypatch.setattr(owner, name, _paused)
@@ -1011,7 +1241,7 @@ def pause_call(monkeypatch, owner: Any, name: str, *, after: bool = False, when=
 
 
 class RecordingSaver:
-    """A checkpoint saver that records every thread ``adelete_thread`` was asked to forget."""
+    """A checkpoint saver that records every thread ``adelete_thread`` was asked to forget; it holds no checkpoint."""
 
     def __init__(self) -> None:
         self.deleted: list[str] = []
@@ -1019,24 +1249,57 @@ class RecordingSaver:
     async def adelete_thread(self, thread_id: str) -> None:
         self.deleted.append(thread_id)
 
+    async def alist(self, config: Any, *, limit: int | None = None) -> AsyncIterator[Any]:
+        return
+        yield
 
-@pytest.fixture
-def checkpoint_saver(monkeypatch) -> RecordingSaver:
-    """The checkpoint provider answered by one :class:`RecordingSaver`."""
+
+def answer_checkpoints_with(monkeypatch: pytest.MonkeyPatch, saver: object) -> None:
+    """Answer the checkpoint provider with ``saver``, the model call's threads' store among its readers."""
     import tai42_kit.llm.checkpoint.checkpoint_registry as registry_mod
     import tai42_kit.llm.settings as settings_mod
 
+    from tai42_skeleton.operations.model_call import thread_store as model_call_thread_store
+
     class _Registry:
-        async def get_checkpointer(self, provider: str, conn_string: str | None) -> RecordingSaver:
+        async def get_checkpointer(self, provider: str, conn_string: str | None) -> object:
             return saver
 
     class _ProviderSettings:
         checkpoint = "memory"
         checkpoint_conn_string = None
 
+    for module in (registry_mod, model_call_thread_store):
+        monkeypatch.setattr(module, "checkpoint_registry", lambda: _Registry())
+    for module in (settings_mod, model_call_thread_store):
+        monkeypatch.setattr(module, "llm_provider_settings", lambda: _ProviderSettings())
+
+
+@pytest.fixture
+def model_call_savers(monkeypatch: pytest.MonkeyPatch) -> dict[str, RecordingSaver]:
+    """The model call's threads' stores, each provider answered by its own :class:`RecordingSaver`; ``gone`` is
+    registered by no one."""
+    from tai42_kit.llm.checkpoint import UnknownCheckpointProviderError
+
+    from tai42_skeleton.operations.model_call import thread_store
+
+    savers: dict[str, RecordingSaver] = {}
+
+    class _Registry:
+        async def get_checkpointer(self, *, provider: str, conn_string: str | None = None) -> RecordingSaver:
+            if provider == "gone":
+                raise UnknownCheckpointProviderError("Unsupported checkpoint provider: 'gone'; known: kept, memory")
+            return savers.setdefault(provider, RecordingSaver())
+
+    monkeypatch.setattr(thread_store, "checkpoint_registry", _Registry)
+    return savers
+
+
+@pytest.fixture
+def checkpoint_saver(monkeypatch) -> RecordingSaver:
+    """The checkpoint provider answered by one :class:`RecordingSaver`."""
     saver = RecordingSaver()
-    monkeypatch.setattr(registry_mod, "checkpoint_registry", lambda: _Registry())
-    monkeypatch.setattr(settings_mod, "llm_provider_settings", lambda: _ProviderSettings())
+    answer_checkpoints_with(monkeypatch, saver)
     return saver
 
 
@@ -1048,17 +1311,13 @@ async def lua_env(monkeypatch) -> AsyncIterator[LuaEnv]:
     from fakeredis import aioredis
 
     from tai42_skeleton.channels import send_receipts as send_receipts_module
-    from tai42_skeleton.conversations import pair_codes as pair_codes_module
-    from tai42_skeleton.conversations import redeem_throttle as throttle_module
     from tai42_skeleton.conversations.managers import redis_conversations_manager as manager_module
 
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     caps_module._CAPS_CACHE.clear()
     client = aioredis.FakeRedis(decode_responses=True)
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, **kwargs):
-        yield client
+    _ctx = client_ctx_yielding(client)
 
     for module in (
         records_module,
@@ -1085,29 +1344,26 @@ async def lua_env(monkeypatch) -> AsyncIterator[LuaEnv]:
         await client.aclose()
 
 
-@pytest.fixture
-def env(monkeypatch):
+def serve_conversations_from_fake_redis(monkeypatch: pytest.MonkeyPatch) -> FakeRecordRedis:
+    """Serve every conversations store from one fresh fake record Redis, the turn's identity and
+    authorization seams admitting; returns the fake."""
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     monkeypatch.setenv("CONVERSATIONS_DELIVERY_GRACE_SECONDS", "1")
     caps_module._CAPS_CACHE.clear()
     fake = FakeRecordRedis()
-    monkeypatch.setattr(records_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(ledger_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(target_config_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(mode_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(redis_lease_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(persons_module, "client_ctx", make_record_client_ctx(fake))
+    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(ledger_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(target_config_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(redis_lease_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(pair_codes_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(throttle_module, "client_ctx", client_ctx_yielding(fake))
     # The overlap-cancel marker read/write shares the record redis (its own client_ctx seam).
-    monkeypatch.setattr(overlap_module, "client_ctx", make_record_client_ctx(fake))
+    monkeypatch.setattr(overlap_module, "client_ctx", client_ctx_yielding(fake))
     # Stub the execution-identity authorization seam so the bridge is tested in isolation.
-    # ``bind_execution_identity`` is read at call time by both the agent and tool turn modules.
-    monkeypatch.setattr(agent_turn_module, "bind_execution_identity", _fake_bind)
-    monkeypatch.setattr(tool_turn_module, "bind_execution_identity", _fake_bind)
-
-    async def _allow(identity, agent_name, **kwargs):
-        return None
-
-    monkeypatch.setattr(agent_turn_module, "authorize_execution_agent_run", _allow)
+    monkeypatch.setattr(route_identity_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(route_identity_module, "check_act", admit_every_use)
     return fake
 
 
@@ -1115,35 +1371,38 @@ def _store() -> ConversationRecordStore:
     return ConversationRecordStore(ConversationsSettings())
 
 
-# How long ``_settle`` waits for the spawned tasks: the default settles measured up to 1.1 s
-# with the package run alone under heavy host load, and a whole parallel suite runs slower.
-# A settle returns as soon as the tasks are done, so the bound costs a passing test nothing.
-SETTLE_TIMEOUT_S = 10.0
+def _unfinished_turn_and_delivery_tasks() -> list[asyncio.Task[Any]]:
+    return [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
 
 
-async def _settle(timeout: float = SETTLE_TIMEOUT_S) -> None:
+async def _quiet() -> bool:
+    """Whether no turn or delivery task runs, read again after one yield.
+
+    A task that finished spawns its successor from a done callback, which runs on the next turn of the loop.
+    """
+    if _unfinished_turn_and_delivery_tasks():
+        return False
+    await asyncio.sleep(0)
+    return not _unfinished_turn_and_delivery_tasks()
+
+
+async def _settle() -> None:
     """Let the spawned turn, delivery and grace tasks run to completion.
 
-    Raises when a task is still running at ``timeout``: the assertions that follow would
+    Raises when a task is still running at ``WAIT_TIMEOUT_S``: the assertions that follow would
     otherwise read a turn that has not run yet.
     """
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        tasks = [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
-        if not tasks:
-            await asyncio.sleep(0)
-            # Recompute after the yield: a task can appear between the two checks, so wait on
-            # the fresh list (asyncio.wait raises on an empty set), and return only when it
-            # is still empty.
-            tasks = [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
-            if not tasks:
-                return
-        await asyncio.wait(tasks, timeout=0.05)
-    pending = [t for t in (*schedule_module._TURN_TASKS, *delivery_module._DELIVERY_TASKS) if not t.done()]
-    if pending:
+    if not await condition_holds_within_bound(_quiet):
+        pending = _unfinished_turn_and_delivery_tasks()
         raise AssertionError(
-            f"{len(pending)} turn/delivery task(s) still running after {timeout}s: {[t.get_name() for t in pending]}"
+            f"{len(pending)} turn/delivery task(s) still running after {WAIT_TIMEOUT_S}s: "
+            f"{[t.get_name() for t in pending]}"
         )
+
+
+async def record_is(message_id: str, status: DeliveryStatus) -> bool:
+    record = await _store().get_record(message_id)
+    return record is not None and record.delivery_status is status
 
 
 def _wire(
@@ -1162,7 +1421,7 @@ def _wire(
     # start/cancel/resume/extras jq slots, through the bound resource manager immediately before
     # evaluating them; a fake renders inline slots verbatim and a stored id from ``template_by_id``.
     fake_template_app = _FakeTemplateApp(template_by_id)
-    monkeypatch.setattr(tool_turn_module, "tai42_app", fake_template_app)
+    monkeypatch.setattr(route_reply_module, "tai42_app", fake_template_app)
     monkeypatch.setattr(door_contract_module, "tai42_app", fake_template_app)
     if channel is not None:
         # The reply's send and the turn's reply-window read resolve the SAME registered channel.
@@ -1170,8 +1429,17 @@ def _wire(
         monkeypatch.setattr(reply_window_module, "tai42_app", _FakeApp(channel))
 
 
-def _accepting_callback():
+def _accepting_callback(
+    posted: list[Any] | None = None,
+    *,
+    record: Callable[[str, bytes, str], Any] = lambda url, body, signature: url,
+):
+    """A callback POST that the receiver accepts, appending ``record(url, body, signature)`` of each
+    post (its URL by default) to ``posted`` when given."""
+
     async def _post(url, body, signature, timeout_seconds):
+        if posted is not None:
+            posted.append(record(url, body, signature))
         return 200
 
     return _post
@@ -1185,21 +1453,17 @@ def _completion_warnings(caplog, completion_id: str) -> list[str]:
     ]
 
 
-class MemoryAgent(MemorylessTestAgent):
-    """An agent that accumulates the messages it has seen per ``thread_id`` and answers
-    with the running history — so a second turn on the same thread proves the bridge
-    handed it the SAME ``thread_id`` (the memory key)."""
-
-    tool_name = "memo"
-    ToolInput = _EchoInput
+class MemoryTool(DeclaresNoRunKind):
+    """A tool registry whose tool accumulates the messages it has seen per thread and answers with the running
+    history — so a second turn on the same thread proves the turn ran under the SAME thread (its door context's)."""
 
     def __init__(self) -> None:
         self.threads: dict[str, list[str]] = {}
 
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        text = rendered_user_message(user_message)
-        history = self.threads.setdefault(thread_id or "", [])
-        history.append(text)
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+        context = current_state_context()
+        history = self.threads.setdefault(context.thread if context is not None and context.thread else "", [])
+        history.append(arguments["message"])
         return " | ".join(history)
 
 
@@ -1219,23 +1483,20 @@ _BASELINE_CHANNEL_PAYLOAD = {
 }
 
 
-class BlockingAgent(MemorylessTestAgent):
-    """An agent that holds its turn open until released, so a second message for the same
+class BlockingTool(DeclaresNoRunKind):
+    """A tool registry whose tool holds its turn open until released, so a second message for the same
     thread meets a genuinely full per-thread FIFO."""
-
-    tool_name = "block"
-    ToolInput = _EchoInput
 
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        text = rendered_user_message(user_message)
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
+        text = arguments["message"]
         self.calls.append(text)
         self.entered.set()
-        await self.release.wait()
+        await park_until(self.release)
         return f"echo: {text}"
 
 
@@ -1248,10 +1509,9 @@ def _intake_record(message_id: str, provider_message_id: str):
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id="bridge:line:+15550002222",
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         provider_message_id=provider_message_id,
         origin="client",
@@ -1275,21 +1535,32 @@ async def _intake_lease(fake: FakeRecordRedis, message_id: str) -> str:
     return (await fake.hgetall(ConversationsSettings().keyspace.record_key(message_id)))["intake_claim"]
 
 
+async def _intake_lease_expiry(fake: FakeRecordRedis, message_id: str) -> float:
+    """The epoch second at which ``message_id``'s intake lease lapses."""
+    return float((await _intake_lease(fake, message_id)).rpartition(":")[2])
+
+
 # The door rules the route-create union carries, one refused body per rule: (body overrides,
-# the failing location) — refused alike at the HTTP extractor and at the operation.
+# the violated rule its refusal names) — refused alike at the HTTP extractor and at the operation.
 DOOR_RULE_REFUSALS = [
-    ({"door": "api", "channel": "twilio"}, "api.channel"),
-    ({"door": "api", "our_identity": "+15550001111"}, "api.our_identity"),
-    ({"door": "api", "callback_url": "https://user@cb.example/x"}, "api.callback_url"),
-    ({"door": "api", "callback_url": "http://cb.example/x"}, "api.callback_url"),
-    ({"door": "channel", "our_identity": "+15550001111"}, "channel.channel"),
-    ({"door": "channel", "channel": "twilio"}, "channel.our_identity"),
-    ({"door": "channel", "channel": "twi:lio", "our_identity": "+15550001111"}, "channel.channel"),
+    ({"door": "api:conversations-messages", "our_identity": "+15550001111"}, "Input should be None"),
     (
-        {"door": "channel", "channel": "twilio", "our_identity": "+1", "callback_url": "https://cb.example/x"},
-        "channel.callback_url",
+        {"door": "api:conversations-messages", "callback_url": "https://user@cb.example/x"},
+        "String should match pattern",
     ),
-    ({"door": "email"}, "door"),
+    ({"door": "api:conversations-messages", "callback_url": "http://cb.example/x"}, "String should match pattern"),
+    (
+        {
+            "door": "channel:twilio",
+        },
+        "Field required",
+    ),
+    ({"door": "channel:twi:lio", "our_identity": "+15550001111"}, CONVERSATION_DOOR_RULE),
+    (
+        {"door": "channel:twilio", "our_identity": "+1", "callback_url": "https://cb.example/x"},
+        "Input should be None",
+    ),
+    ({"door": "email"}, CONVERSATION_DOOR_RULE),
 ]
 
 

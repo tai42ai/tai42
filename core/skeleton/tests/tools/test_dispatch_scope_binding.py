@@ -19,18 +19,15 @@ import asyncio
 from typing import Any
 
 import pytest
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
+from fastmcp.exceptions import ToolError
+from fastmcp.tools.base import ToolResult
+from mcp.types import TextContent
+from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
 from tai42_contract.states import (
-    ApplyResult,
     StateAttach,
     StateBinding,
     StateInjection,
-    StateRecord,
-    StateSubject,
     StateUpdate,
-    TemplateJqApplyResult,
-    TemplateJqResult,
-    UnitCommitResult,
 )
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import (
@@ -41,73 +38,21 @@ from tai42_contract.tools import (
     set_current_tool_invocation,
 )
 from tai42_kit.interactions.park_marker import read_resume_buffered_marker
+from tests._fakes.run_kind import declares_no_run_kind
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
+from .._fakes.mcp_call import edge_call
+from .._fakes.mcp_surface import clean_server
+from .._fakes.run_index_store import RecordingRunIndexStore
+from .._fakes.states_facet_writes import RecordingStatesFacet
 
-class _FakeStates:
-    """Records the binding runtime's calls; PATCHED onto the real facet instance (only the
-    methods the dispatch path uses) so app startup's own facet wiring stays intact."""
-
-    def __init__(self, record: dict[str, Any] | None = None) -> None:
-        self._record = record or {}
-        self.evals: list[str] = []
-        self.applies: list[tuple[str, Any]] = []
-
-    def patch_onto(self, facet: Any, monkeypatch: pytest.MonkeyPatch) -> None:
-        # The facet is the process app's single, long-lived ``_states_facet`` instance, so the
-        # fakes go on through monkeypatch and are lifted at teardown — a raw assignment would
-        # leave them on the shared facet and answer an unrelated later test's states door.
-        monkeypatch.setattr(facet, "context", self.context)
-        monkeypatch.setattr(facet, "resolve_subject", self.resolve_subject)
-        monkeypatch.setattr(facet, "read", self.read)
-        monkeypatch.setattr(facet, "eval_template_jq_batch", self.eval_template_jq_batch)
-        monkeypatch.setattr(facet, "apply_template_jq", self.apply_template_jq)
-        monkeypatch.setattr(facet, "apply", self.apply)
-        monkeypatch.setattr(facet, "enqueue_batch", self.enqueue_batch)
-
-    def context(self):
-        return None
-
-    async def resolve_subject(self, state, ref) -> StateSubject:
-        # The bindings here yield full subject objects, which the platform resolver validates as is.
-        return StateSubject.model_validate(ref)
-
-    async def read(self, state, subject):
-        return StateRecord(state=state, subject=subject, data=self._record, seq=1.0, canonical_subject=subject)
-
-    async def eval_template_jq_batch(self, state, subject, calls) -> list[TemplateJqResult]:
-        self.evals.extend(call.name for call in calls)
-        return [TemplateJqResult(name=call.name, value={"from": call.name}) for call in calls]
-
-    async def apply_template_jq(self, state, subject, name, input_, *, op_id, origin) -> TemplateJqApplyResult:
-        self.applies.append((name, input_))
-        return TemplateJqApplyResult(name=name, applied=True, data={}, seq=1.0, skipped=[])
-
-    async def apply(self, state, subject, ops, *, op_id, origin) -> ApplyResult:
-        self.applies.append(("__custom__", ops))
-        return ApplyResult(applied=True, data={}, seq=1.0, skipped=[])
-
-    async def enqueue_batch(self, writes) -> UnitCommitResult:
-        # The ONE seam the door enqueues its write set through — dispatch each item to
-        # ``apply`` / ``apply_template_jq`` so the recorded ``applies`` reflect the batch.
-        results: list[ApplyResult] = []
-        for item in writes:
-            if item.ops is not None:
-                results.append(
-                    await self.apply(item.state, item.subject, item.ops, op_id=item.op_id, origin=item.origin)
-                )
-                continue
-            outcome = await self.apply_template_jq(
-                item.state, item.subject, item.template_jq, item.input, op_id=item.op_id, origin=item.origin
-            )
-            results.append(
-                ApplyResult(applied=outcome.applied, data=outcome.data, seq=outcome.seq, skipped=outcome.skipped)
-            )
-        return UnitCommitResult(results=results)
+pytestmark = [
+    pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 
 _SUBJECT_EXPR = TemplatedText(content='{target_kind: "agent", target_name: "a", kind: "thread", key: (.x | tostring)}')
@@ -119,19 +64,7 @@ def _attach(**kw: Any) -> StateAttach:
     return StateAttach(**kw)
 
 
-@pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
-
-
-async def _register_preset(name: str, binding: StateBinding | None, seen: dict[str, Any]) -> None:
+async def _register_preset(name: str, binding: StateBinding | None, seen: dict[str, Any], **fixed: Any) -> None:
     @app.tools.tool(force=True)
     async def base(x: int, injected: dict | None = None, p: dict | None = None) -> dict:
         """Probe base tool: records the injected input and the ambient binding it sees."""
@@ -141,12 +74,12 @@ async def _register_preset(name: str, binding: StateBinding | None, seen: dict[s
         seen["binding"] = inv.state_binding if inv is not None else None
         return {"ok": x}
 
-    await app.preset_manager.register(name, "base", {}, [], "a preset", state_binding=binding, version=1)
+    await app.preset_manager.register(name, "base", fixed, [], "a preset", state_binding=binding, version=1)
 
 
 def test_door_and_preset_binding_merge_inject_before_and_update_after(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 1})
+    fake = RecordingStatesFacet(record={"n": 1}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -196,7 +129,7 @@ def test_door_and_preset_binding_merge_inject_before_and_update_after(monkeypatc
 
 def test_no_binding_dispatch_never_touches_the_states_facet(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict[str, Any] = {}
-    fake = _FakeStates()
+    fake = RecordingStatesFacet(evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -216,7 +149,7 @@ def test_door_binding_applies_to_a_PLAIN_tool_target(monkeypatch: pytest.MonkeyP
     # A door binding whose target is a plain tool (NOT a registered preset) still applies
     # at the outermost dispatch — injection before, update after.
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 7})
+    fake = RecordingStatesFacet(record={"n": 7}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -251,7 +184,7 @@ def test_nested_preset_dispatch_does_not_apply_its_own_binding(monkeypatch: pyte
     # A preset's own binding fires only when it is the OUTERMOST dispatch. Dispatched as a
     # sub-tool (nested), it applies nothing — no double apply.
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={})
+    fake = RecordingStatesFacet(record={}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -278,32 +211,16 @@ def test_nested_preset_dispatch_does_not_apply_its_own_binding(monkeypatch: pyte
     asyncio.run(run())
 
 
-def test_in_process_park_result_applies_no_updates_but_injects_and_records_parked(monkeypatch) -> None:
+def test_in_process_park_result_applies_no_updates_but_injects_and_records_parked(
+    monkeypatch, runs: RecordingRunIndexStore
+) -> None:
     # HIGH: an async-park ``SuspendedInteraction`` returned up through the in-process
     # ``run_tool`` door is NOT a clean output. The binding's UPDATES must not apply (a park
     # writes nothing to state), while its INJECTIONS — which ran BEFORE the dispatch — stand,
-    # and the run row records ``parked``. This mirrors the MCP edge's ``observe_park`` so both
+    # and the run row records ``parked``. The MCP edge runs the same seam, so both
     # doors share one invariant: updates run ONLY on a real output.
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 4})
-    terminals: list[dict[str, Any]] = []
-
-    class _SpyRuns:
-        async def insert_start(
-            self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
-        ):
-            pass
-
-        async def update_outcome(
-            self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
-        ):
-            terminals.append({"outcome": outcome, "interaction_id": interaction_id})
-
-    import tai42_skeleton.runs.chokepoint as chokepoint
-
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: _SpyRuns())
-    monkeypatch.setattr(chokepoint, "_safe_trace_id", lambda: None)
+    fake = RecordingStatesFacet(record={"n": 4}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -332,32 +249,33 @@ def test_in_process_park_result_applies_no_updates_but_injects_and_records_parke
             # NO update applied: a park is not a clean output.
             assert fake.applies == []
             # The run row records the park by the sentinel's interaction id.
-            assert terminals == [{"outcome": "parked", "interaction_id": "i-inproc"}]
+            assert [(t["outcome"], t["interaction_id"]) for t in runs.terminals] == [("parked", "i-inproc")]
 
     asyncio.run(run())
 
 
-def _spy_run_terminals(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    """Open the runs index onto a spy that records each terminal write's outcome and interaction id."""
-    import tai42_skeleton.runs.chokepoint as chokepoint
+def test_a_run_end_is_recorded_a_success_and_the_updates_read_its_plain_result(
+    monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any, runs: RecordingRunIndexStore
+) -> None:
+    fake = RecordingStatesFacet(record={"n": 4}, evaluates=True)
+    update = StateUpdate(jq=TemplatedText(content='[{op: "set", path: ["last"], value: .ok}]'))
 
-    terminals: list[dict[str, Any]] = []
+    async def run() -> Any:
+        async with app.app_context(Manifest.model_validate({})):
+            fake.patch_onto(app._states_facet, monkeypatch)
 
-    class _SpyRuns:
-        async def insert_start(
-            self, run_id, preset_name, preset_version, *, trace_id, user_id, session_id, interaction_id, started_at
-        ):
-            pass
+            @app.tools.tool(force=True)
+            async def ending(x: int) -> RunEnd:
+                """Probe tool: the end of a run other than the one answered."""
+                return RunEnd(run_delivery_id="rd-2", result={"ok": x})
 
-        async def update_outcome(
-            self, run_id, outcome, ended_at, *, trace_id=None, interaction_id=None, resumed_interactions=None
-        ):
-            terminals.append({"outcome": outcome, "interaction_id": interaction_id})
+            binding = StateBinding(states=[_attach(updates=[update])])
+            await app.preset_manager.register("ep", "ending", {}, [], "d", state_binding=binding, version=1)
+            return await app.tools.run_tool("ep", {"x": 5})
 
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: _SpyRuns())
-    monkeypatch.setattr(chokepoint, "_safe_trace_id", lambda: None)
-    return terminals
+    assert asyncio.run(run()) == RunEnd(run_delivery_id="rd-2", result={"ok": 5})
+    assert ("__custom__", [{"op": "set", "path": ["last"], "value": 5}]) in fake.applies
+    assert [t["outcome"] for t in runs.terminals] == ["success"]
 
 
 async def _register_buffering_preset(seen: dict[str, Any]) -> None:
@@ -381,14 +299,13 @@ async def _register_buffering_preset(seen: dict[str, Any]) -> None:
 
 
 def test_in_process_resume_buffered_result_applies_no_updates_but_injects_and_records_parked(
-    monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any
+    monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any, runs: RecordingRunIndexStore
 ) -> None:
     # A ``ResumeBuffered`` (a resume that left sibling asks open) is a park signal, not a clean
     # output: the binding's updates do not apply, its injections stand, and the run row records
     # ``parked`` with no interaction id of its own.
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 4})
-    terminals = _spy_run_terminals(monkeypatch)
+    fake = RecordingStatesFacet(record={"n": 4}, evaluates=True)
 
     async def run() -> Any:
         async with app.app_context(Manifest.model_validate({})):
@@ -400,19 +317,18 @@ def test_in_process_resume_buffered_result_applies_no_updates_but_injects_and_re
     assert result == ResumeBuffered(remaining_ids=["r1", "r2"])
     assert seen["injected"] == {"n": 4}
     assert fake.applies == []
-    assert terminals == [{"outcome": "parked", "interaction_id": None}]
+    assert [(t["outcome"], t["interaction_id"]) for t in runs.terminals] == [("parked", None)]
 
 
 def test_mcp_edge_resume_buffered_result_applies_no_updates_but_injects_and_records_parked(
-    monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any
+    monkeypatch: pytest.MonkeyPatch, preset_manager_restored: Any, runs: RecordingRunIndexStore
 ) -> None:
     # The MCP twin: the call answers the resume-buffered marker (not an error), no update
     # applies, and the run row records ``parked`` with no interaction id of its own.
     from fastmcp import Client
 
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 4})
-    terminals = _spy_run_terminals(monkeypatch)
+    fake = RecordingStatesFacet(record={"n": 4}, evaluates=True)
 
     async def run() -> Any:
         async with app.app_context(Manifest.model_validate({})):
@@ -426,24 +342,14 @@ def test_mcp_edge_resume_buffered_result_applies_no_updates_but_injects_and_reco
     assert read_resume_buffered_marker(result.structured_content) == {"remaining_ids": ["r1", "r2"]}
     assert seen["injected"] == {"n": 4}
     assert fake.applies == []
-    assert terminals == [{"outcome": "parked", "interaction_id": None}]
+    assert [(t["outcome"], t["interaction_id"]) for t in runs.terminals] == [("parked", None)]
 
 
 def test_mcp_edge_injects_into_absent_arguments_reaching_the_dispatch(monkeypatch: pytest.MonkeyPatch) -> None:
-    # LOW→loss: an MCP ``tools/call`` with NO ``arguments`` (the wire's absent → None) must
-    # still deliver the binding's injections TO THE DISPATCH. The edge fires
-    # ``context.message`` itself, so the injection target and the dispatched arguments are ONE
-    # object — a throwaway ``{}`` would drop the injection.
-    from types import SimpleNamespace
-    from typing import cast
-
-    from fastmcp.server.middleware import MiddlewareContext
-    from fastmcp.tools.base import ToolResult
-
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
-
+    # An MCP ``tools/call`` with NO ``arguments`` (the wire's absent → None) still delivers the
+    # binding's injections to the tool: they are written into the arguments the seam dispatches.
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 3})
+    fake = RecordingStatesFacet(record={"n": 3}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -453,24 +359,9 @@ def test_mcp_edge_injects_into_absent_arguments_reaching_the_dispatch(monkeypatc
                     _attach(input_injections=[StateInjection(jq=TemplatedText(content="{n: .n}"), into="injected")])
                 ]
             )
-            await _register_preset("pm", binding, seen)
-
-            mw = DispatchScopeMiddleware(app)
-            message = SimpleNamespace(name="pm", arguments=None)
-            context = SimpleNamespace(message=message, fastmcp_context=None)
-            dispatched: dict[str, Any] = {}
-
-            async def call_next(_ctx: object) -> ToolResult:
-                # The edge fires ``context.message`` — read the arguments it will dispatch.
-                dispatched["arguments"] = message.arguments
-                return ToolResult(structured_content={"done": True})
-
-            await mw.on_call_tool(cast(MiddlewareContext[Any], context), call_next)
-
-            # Absent arguments were normalized to ONE real dict, injected into AND dispatched
-            # with — the edge fired the injected input, never a discarded throwaway.
-            assert dispatched["arguments"] is not None
-            assert dispatched["arguments"]["injected"] == {"n": 3}
+            await _register_preset("pm", binding, seen, x=1)
+            await edge_call("pm", None)
+            assert seen["injected"] == {"n": 3}
 
     asyncio.run(run())
 
@@ -480,7 +371,7 @@ def test_injections_run_even_when_arguments_is_None_one_invariant(monkeypatch: p
     # the binding's injections while its updates still fire — injections and updates share ONE
     # guard, both engaged over ``{}`` when the door carried none.
     seen: dict[str, Any] = {}
-    fake = _FakeStates(record={"n": 2})
+    fake = RecordingStatesFacet(record={"n": 2}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -494,7 +385,7 @@ def test_injections_run_even_when_arguments_is_None_one_invariant(monkeypatch: p
                 ]
             )
             await _register_preset("pn", binding, seen)
-            async with dispatch_scope(app, "pn", None) as scope:
+            async with dispatch_scope(app, "pn", None, run_kind=declares_no_run_kind) as scope:
                 scope.observe({"ok": True})
             # Injection engaged despite ``arguments is None`` (no silent skip)...
             assert "v_in" in fake.evals
@@ -505,20 +396,9 @@ def test_injections_run_even_when_arguments_is_None_one_invariant(monkeypatch: p
 
 
 def test_mcp_edge_binding_update_runs_over_the_tool_output_not_the_toolresult(monkeypatch: pytest.MonkeyPatch) -> None:
-    # HIGH: at the MCP ``tools/call`` edge the binding's UPDATE jq must run over the tool's
-    # reduced OUTPUT (the ``ToolResult``'s structured content), exactly as the in-process door
-    # runs it over the raw return — not over the opaque ``ToolResult`` wrapper, whose top level
-    # carries no tool field, so ``.ok`` would resolve to null and the state write would be wrong.
-    from types import SimpleNamespace
-    from typing import cast
-
-    from fastmcp.server.middleware import MiddlewareContext
-    from fastmcp.tools.base import ToolResult
-
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
-
-    seen: dict[str, Any] = {}
-    fake = _FakeStates(record={})
+    # At the MCP ``tools/call`` edge the binding's UPDATE jq runs over the run's value, exactly as
+    # at the in-process door, not over the ``ToolResult`` the client reads.
+    fake = RecordingStatesFacet(record={}, evaluates=True)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -530,98 +410,45 @@ def test_mcp_edge_binding_update_runs_over_the_tool_output_not_the_toolresult(mo
                     )
                 ]
             )
-            await _register_preset("pe", binding, seen)
-
-            mw = DispatchScopeMiddleware(app)
-            message = SimpleNamespace(name="pe", arguments={"x": 5})
-            context = SimpleNamespace(message=message, fastmcp_context=None)
-
-            async def call_next(_ctx: object) -> ToolResult:
-                return ToolResult(structured_content={"ok": 5})
-
-            await mw.on_call_tool(cast(MiddlewareContext[Any], context), call_next)
-
-            # The update's ``.ok`` resolved against the tool's output (5), not the ToolResult.
+            await _register_preset("pe", binding, {})
+            await edge_call("pe", {"x": 5})
             assert ("__custom__", [{"op": "set", "path": ["last"], "value": 5}]) in fake.applies
 
     asyncio.run(run())
 
 
-def test_mcp_edge_refuses_an_unencodable_result() -> None:
-    # The MCP ``tools/call`` edge walks the returned ``ToolResult``'s structured content (and
-    # every content block) for a lone surrogate BEFORE fastmcp serializes it to the wire, and
-    # answers a named ``ToolError`` — never the transport 500 the encode would otherwise throw.
-    from types import SimpleNamespace
-    from typing import cast
-
-    from fastmcp.exceptions import ToolError
-    from fastmcp.server.middleware import MiddlewareContext
-
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
-
-    async def run() -> None:
-        async with app.app_context(Manifest.model_validate({})):
-            mw = DispatchScopeMiddleware(app)
-            message = SimpleNamespace(name="emits", arguments={})
-            context = SimpleNamespace(message=message, fastmcp_context=None)
-
-            async def call_next(_ctx: object) -> object:
-                return SimpleNamespace(structured_content={"token": "\ud83d"}, content=[])
-
-            with pytest.raises(ToolError, match=r"emits.*cannot be JSON-encoded at \$\.token"):
-                await mw.on_call_tool(cast(MiddlewareContext[Any], context), call_next)
-
-    asyncio.run(run())
-
-
-def test_mcp_edge_refuses_a_surrogate_in_a_content_block() -> None:
-    # The reduced return can land in a text content block rather than structured content; the
-    # edge walks every block's JSON-reduced form too, so the refusal covers it.
-    from types import SimpleNamespace
-    from typing import cast
-
-    from fastmcp.exceptions import ToolError
-    from fastmcp.server.middleware import MiddlewareContext
-    from mcp.types import TextContent
-
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+@pytest.mark.parametrize(
+    ("answer", "place"),
+    [
+        ({"token": "\ud83d"}, r"\$\.token"),
+        (ToolResult(content=[TextContent(type="text", text="\ud83d")]), r"\$"),
+    ],
+    ids=["value", "content-block"],
+)
+def test_mcp_edge_refuses_an_unencodable_result(answer: Any, place: str) -> None:
+    async def emits() -> Any:
+        """Answer the case."""
+        return answer
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            mw = DispatchScopeMiddleware(app)
-            message = SimpleNamespace(name="emits", arguments={})
-            context = SimpleNamespace(message=message, fastmcp_context=None)
-
-            async def call_next(_ctx: object) -> object:
-                return SimpleNamespace(structured_content=None, content=[TextContent(type="text", text="\ud83d")])
-
-            with pytest.raises(ToolError, match=r"emits.*cannot be JSON-encoded"):
-                await mw.on_call_tool(cast(MiddlewareContext[Any], context), call_next)
+            app.tools.tool(force=True)(emits)
+            with pytest.raises(ToolError, match=rf"emits.*cannot be JSON-encoded at {place}$"):
+                await edge_call("emits", {})
 
     asyncio.run(run())
 
 
 def test_mcp_edge_passes_an_encodable_result() -> None:
-    # A clean result (a real emoji) is not flagged: the edge returns it unchanged.
-    from types import SimpleNamespace
-    from typing import cast
+    sentinel = ToolResult(structured_content={"emoji": "😀"})
 
-    from fastmcp.server.middleware import MiddlewareContext
-    from fastmcp.tools.base import ToolResult
-
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+    async def emits() -> Any:
+        """Answer a real emoji."""
+        return sentinel
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            mw = DispatchScopeMiddleware(app)
-            message = SimpleNamespace(name="emits", arguments={})
-            context = SimpleNamespace(message=message, fastmcp_context=None)
-            sentinel = ToolResult(structured_content={"emoji": "😀"})
-
-            async def call_next(_ctx: object) -> ToolResult:
-                return sentinel
-
-            result = await mw.on_call_tool(cast(MiddlewareContext[Any], context), call_next)
-            assert result is sentinel
+            app.tools.tool(force=True)(emits)
+            assert await edge_call("emits", {}) is sentinel
 
     asyncio.run(run())

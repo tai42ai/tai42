@@ -13,9 +13,13 @@ from tai42_contract.states.errors import StatePendingSaveTimeoutError
 from tai42_skeleton.states.outbox.apply import apply_row
 from tai42_skeleton.states.outbox.drain import run_entry_drain
 
+from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, on_turn, set_states_env
 
-pytestmark = pytest.mark.integration
+pytestmark = [
+    pytest.mark.integration,
+    REAL_POSTGRES_FIXTURES,
+]
 
 
 @pytest.fixture(autouse=True)

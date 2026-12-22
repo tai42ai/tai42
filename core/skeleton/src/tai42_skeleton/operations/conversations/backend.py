@@ -22,7 +22,7 @@ _NO_BACKEND = "conversation routes require the redis conversations backend"
 # generation's submodules bind to their OWN package object here — a stale-but-orphaned handler
 # then still reads (and a test still patches) the same generation it was built with. This is the
 # package-alias test-double seam for ``get_conversations_manager``/``resolve_caller``/
-# ``assert_execution_key_bindable``.
+# ``assert_runs_as_bindable``.
 _pkg = sys.modules["tai42_skeleton.operations.conversations"]
 
 

@@ -6,6 +6,7 @@ import threading
 import time
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 from tai42_skeleton.tools import mcp_health
 
@@ -96,9 +97,9 @@ def test_failure_message_redacts_raw_at_userinfo():
 def test_redact_scans_adversarial_scheme_run_linearly(hostile):
     # A long run of scheme-valid chars never followed by ``://`` must not backtrack
     # quadratically: the bounded scheme quantifier keeps the scan linear.
-    start = time.monotonic()
+    start = time.process_time()
     result = mcp_health.redact_probe_error(hostile)
-    elapsed = time.monotonic() - start
+    elapsed = time.process_time() - start
 
     assert result == hostile
     assert elapsed < 2.0
@@ -176,14 +177,13 @@ def test_concurrent_failures_are_counted_without_loss():
     barrier = threading.Barrier(thread_count)
 
     def worker():
-        barrier.wait()
+        barrier.wait(WAIT_TIMEOUT_S)
         for _ in range(per_thread):
             mcp_health.record_failure("Utilities", RuntimeError("x"))
 
     threads = [threading.Thread(target=worker) for _ in range(thread_count)]
     for t in threads:
         t.start()
-    for t in threads:
-        t.join()
+    poll_until_blocking(lambda: not any(t.is_alive() for t in threads))
 
     assert mcp_health.snapshot("Utilities")["consecutive_failures"] == thread_count * per_thread

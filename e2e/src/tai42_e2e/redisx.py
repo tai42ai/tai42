@@ -12,11 +12,11 @@ allocation happens on the boot path, not inside test coroutines."""
 from __future__ import annotations
 
 import json
-import os
 import threading
 from typing import cast
 
 import redis
+from tai42_kit.process_existence import process_exists
 
 # Index 0 carries the ``e2e:rec:*`` probe records the SUT-side ``e2e_record``
 # tool writes; stacks are pinned to 1-15 so their FLUSHDB never wipes it.
@@ -55,7 +55,7 @@ class RedisAdmin:
 
     def check_search_json_modules(self) -> None:
         """Assert the RediSearch + RedisJSON commands the langgraph redis
-        checkpoint/store provider needs are available.
+        checkpoint provider needs are available.
 
         A module-free Redis mistakenly pointed at the checkpoint URL pings fine but
         then fails cryptically at stack boot with ``unknown command 'FT._LIST'`` /
@@ -119,7 +119,7 @@ class RedisAdmin:
                     pid = int(meta["pid"])
                 except (ValueError, TypeError, KeyError):
                     continue
-                if _pid_alive(pid):
+                if process_exists(pid):  # SUT processes run on the harness host, so the pid is local
                     offenders.append(f"pid {pid} (kind={meta.get('kind', '?')}, key={key!r})")
         finally:
             client.close()
@@ -166,20 +166,3 @@ class RedisAdmin:
 
     def close(self) -> None:
         self._probe.close()
-
-
-def _pid_alive(pid: int) -> bool:
-    """Whether a local process id is still running. ``signal 0`` probes existence
-    without delivering a signal; a permission error means the pid exists under
-    another user (still alive), only ``ProcessLookupError`` means it is gone. SUT
-    processes run on the harness host, so the pid a presence value carries is
-    local."""
-    if pid <= 0:
-        return False
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True

@@ -2,8 +2,8 @@
 ``reload_failed_mcps`` and ``deregister_mcp``.
 
 ``update_manifest`` persists the whole posted document through the replace pipeline
-(``!ENV`` markers intact) and reloads the fleet; a backend-needs-bus or unresolved
-connector-env fault maps to a loud 400 before any persist. The reload/deregister ops
+(``!ENV`` markers intact) and reloads the fleet; a backend-needs-bus fault maps to a
+loud 400 before any persist. The reload/deregister ops
 apply on this worker when targeted, then broadcast; a local-apply raise aborts before any
 broadcast, and an unknown title is a loud 404. ``update_manifest`` is tier-2, off the
 default surface.
@@ -11,13 +11,13 @@ default surface.
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_kit.settings import reset_all_settings
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
 from tai42_skeleton.operations import BadRequestError, NotFoundError, OperationRegistry, operation_metadata_of
@@ -25,6 +25,7 @@ from tai42_skeleton.operations import manifest as manifest_ops
 from tai42_skeleton.operations.projection import is_tier2, project_operations
 
 from ..._fakes.bus import FakeBus
+from ..._worker_bus import disable_bus
 from .conftest import _Admin, _install, _install_pipeline, _ReloadAdmin, _ReplaceStore
 
 # -- update_manifest (persist-through via the ConfigService pipeline) ----------
@@ -81,8 +82,7 @@ async def test_update_manifest_backend_without_bus_maps_to_400(monkeypatch: pyte
     # refused by ConfigService's backend-needs-bus invariant, which raises the
     # RuntimeError ``BackendNeedsBusError`` at MUTATE time. The op must map it to a loud
     # 400 naming TAI_BUS_REDIS_URL, not let it escape as an unhandled 500.
-    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
-    reset_all_settings()
+    disable_bus(monkeypatch)
     try:
         store = _ReplaceStore()
         _install_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
@@ -111,53 +111,6 @@ async def test_update_manifest_backend_without_hooks_store_maps_to_400(monkeypat
             await manifest_ops.update_manifest("backend_module: myapp.backend\n")
 
         assert store.replaced == []  # rejected in validation, before any persist
-    finally:
-        reset_all_settings()
-
-
-def _oauth_connector(provider_id: str = "acme") -> dict[str, Any]:
-    """A valid oauth ``ProviderDescriptor`` for the manifest ``connectors`` list — its
-    ``client_id_env`` / ``client_secret_env`` name the env the connector reads at connect
-    time (abstract synthetic provider ids only)."""
-    return {
-        "id": provider_id,
-        "display_name": provider_id.title(),
-        "icon_url": f"https://example.com/{provider_id}.png",
-        "kind": "oauth",
-        "origin": "system",
-        "category": "productivity",
-        "oauth": {"authorize": "https://auth.example.com/authorize", "token": "https://auth.example.com/token"},
-        "client_id_env": f"{provider_id.upper()}_CLIENT_ID",
-        "client_secret_env": f"{provider_id.upper()}_CLIENT_SECRET",
-        "sub_services": {
-            "main": {
-                "id": "main",
-                "display_name": "Main",
-                "scopes": ["read"],
-                "mcp_server": {"type": "http", "url": "https://mcp.example.com/mcp"},
-            }
-        },
-    }
-
-
-async def test_update_manifest_oauth_connector_missing_client_env_maps_to_400(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A replacement carrying a live oauth connector whose client_id_env / client_secret_env
-    # resolve to no env var is refused by refuse_unresolved_env's CONNECTOR half (not the
-    # dangling-marker half): a ValueError inside the pipeline the op maps to a loud 400
-    # naming the unset var, driven end-to-end through the operations-layer door.
-    monkeypatch.delenv("ACME_CLIENT_ID", raising=False)
-    monkeypatch.delenv("ACME_CLIENT_SECRET", raising=False)
-    reset_all_settings()
-    try:
-        store = _ReplaceStore()
-        _install_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
-
-        with pytest.raises(BadRequestError, match="ACME_CLIENT_SECRET"):
-            await manifest_ops.update_manifest(json.dumps({"connectors": [_oauth_connector("acme")]}))
-
-        assert store.replaced == []  # refused in validation, before any persist
     finally:
         reset_all_settings()
 
@@ -297,14 +250,16 @@ def test_update_manifest_is_tier2_and_off_the_default_surface() -> None:
         def __init__(self) -> None:
             self.registered: dict[str, Any] = {}
 
-        def tool(self, *, force, name, tags, annotations):
+        def tool(self, *, force, name, tags, annotations, meta, tool_refs):
             self.registered[name] = annotations
             return lambda fn: fn
 
     app = SimpleNamespace(tools=_Rec())
     # Default surface: update_manifest is off (tier-2); reload_mcp projects with a
     # destructiveHint.
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert "update_manifest" not in names
     assert "reload_mcp" in names
     assert app.tools.registered["reload_mcp"].destructiveHint is True

@@ -34,15 +34,21 @@ doc home, and the documentation site covers the platform-level story:
 ## What it stores
 
 The provider owns the whole api-key **identity record** in its own plain-Redis
-storage:
+storage, every key of it under `TAI_IDENTITY_KEY_PREFIX` (default `ac:`):
 
-- `ac:key:{sha256(raw)}` — a Redis hash `{"user_id", "owner_user_id",
+- `<prefix>key:{sha256(raw)}` — a Redis hash `{"user_id", "owner_user_id",
   "description"}` (the identity a raw key resolves to). Every api key belongs to a
   principal, so every record carries the `owner_user_id` owner claim.
-- `ac:management:key:{user_id}` — the `user_id -> hash` reverse lookup, so a user
+- `<prefix>management:key:{user_id}` — the `user_id -> hash` reverse lookup, so a user
   id resolves to its stored hash for revoke/edit without a scan.
 
 Key material is never stored — only the SHA-256 hash of the raw key.
+
+Deployments that share one Redis each need their own prefix. A changed prefix names another
+key store: the keys made under the old one stop validating, and their policies read as
+orphaned until each key is re-minted, which gives it a new value to hand to its holder.
+Setting the old prefix back brings the old values back, those of keys revoked in between
+among them: revoke these again.
 
 ## Surface
 
@@ -50,11 +56,12 @@ The provider implements `tai42_contract.access_control.identity.ApiKeyIdentityPr
 
 | Method | Does |
 |---|---|
-| `validate_token(token)` | Reads `ac:key:{hash}` and returns the `AuthIdentity`, or `None` for an unknown token. A backend error fails closed by **raising**; a resolved record carrying no owner claim is an invariant breach and is refused loudly (fail-closed), never resolved. |
+| `validate_token(token)` | Reads `<prefix>key:{hash}` and returns the `AuthIdentity`, or `None` for an unknown token. A backend error fails closed by **raising**; a resolved record carrying no owner claim is an invariant breach and is refused loudly (fail-closed), never resolved. |
 | `provision(user_id, description, *, owner_user_id)` | Mints a raw `sk-…` key, writes the identity record + reverse lookup in one transaction, and returns the **raw** key (surfaced once). `owner_user_id` is **required** — every api key belongs to a principal — and is stored on the record as the owner claim, so `validate_token` surfaces it for per-request attenuation. A `None`/empty owner is a `ValueError` raised before any write. |
 | `revoke(user_id)` | Deletes the identity record + reverse lookup; `False` if the user is unknown. |
 | `update_description(user_id, description)` | Rewrites the record's `description`; `False` if the user is unknown. A present record carrying no owner claim is refused loudly. |
-| `list_identities()` | SCANs `ac:key:*` and returns every stored `(user_id, description)`; an enumerated record carrying no owner claim is an invariant breach and is refused loudly. |
+| `has_identity(user_id)` | Reads that user's record alone and returns whether it is stored. A present record carrying no owner claim is refused loudly. |
+| `list_identities()` | SCANs the records of its own prefix and returns every stored `(user_id, description)`; an enumerated record carrying no owner claim is an invariant breach and is refused loudly. |
 | `healthcheck()` | Probes the provider's OWN Redis storage; raises loudly if the record store is unreachable or broken. |
 
 ## Requirements

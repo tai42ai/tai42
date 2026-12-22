@@ -8,23 +8,46 @@ which files it wrote, which it deleted and how many it kept unchanged.
 
 from __future__ import annotations
 
+import os
+import stat
 from pathlib import Path
 from typing import Annotated
 
 import typer
 
-from tai42_cli.commands._common import app_context, covers, emit_result
+from tai42_cli.commands._common import app_context, covers, emit_result, read_text_file, unreadable_path
 
 app = typer.Typer(name="jq-library", help="Manage the jq library files.", no_args_is_help=True)
 
 
+def _raise_walk_error(exc: OSError) -> None:
+    raise exc
+
+
 def _library_files(tree: Path) -> dict[str, str]:
-    """Every ``*.jq`` file under ``tree``, keyed by its ``/``-separated path relative to it."""
-    return {
-        path.relative_to(tree).as_posix(): path.read_text(encoding="utf-8")
-        for path in sorted(tree.rglob("*.jq"))
-        if path.is_file()
-    }
+    """Every ``*.jq`` file under ``tree``, keyed by its ``/``-separated path relative to it.
+
+    The sent set replaces the library whole, so a folder or a ``*.jq`` entry of the tree that cannot be read
+    refuses the put.
+    """
+    try:
+        paths = sorted(
+            Path(folder, name)
+            for folder, _folders, names in os.walk(tree, onerror=_raise_walk_error)
+            for name in names
+            if name.endswith(".jq")
+        )
+    except OSError as exc:
+        raise unreadable_path(tree, exc, param_hint="--dir") from exc
+    files: dict[str, str] = {}
+    for path in paths:
+        try:
+            mode = path.stat().st_mode
+        except OSError as exc:
+            raise unreadable_path(path, exc, param_hint="--dir") from exc
+        if stat.S_ISREG(mode):
+            files[path.relative_to(tree).as_posix()] = read_text_file(path, param_hint="--dir")
+    return files
 
 
 @app.command("put")
@@ -37,7 +60,6 @@ def put_jq_library_files(
             "--dir",
             help="The directory tree holding the library files; every *.jq file under it is sent, "
             "keyed by its path relative to the tree.",
-            exists=True,
             file_okay=False,
             dir_okay=True,
             readable=True,

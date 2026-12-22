@@ -41,28 +41,21 @@ import zlib
 from collections.abc import Callable
 from datetime import date, datetime, time, timedelta, timezone, tzinfo
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Final, TypeIs, cast
+from typing import Any, Final, TypeIs
 from zoneinfo import ZoneInfo
 
 import pydantic
 from langchain_core.load.serializable import Serializable
-from langgraph.checkpoint.redis.aio import AsyncRedisSaver
 from langgraph.checkpoint.redis.jsonplus_redis import JsonPlusRedisSerializer
-from langgraph.checkpoint.redis.util import to_storage_safe_id
 from langgraph.checkpoint.serde.jsonplus import LC_REVIVER, _is_safe_json_type
 from langgraph.checkpoint.serde.types import _DeltaSnapshot
 from langgraph.types import Interrupt, Send
 from pydantic_core import TzInfo
-from redisvl.query import CountQuery
-from redisvl.query.filter import Tag
 
-from tai42_kit.llm.checkpoint.checkpoint import CheckpointDeleteError, CheckpointSerializationError
-from tai42_kit.llm.checkpoint.chunking import SharedValue, ValueChunker
+from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError
+from tai42_kit.llm.checkpoint.chunking import RedisSnapshot, SharedValue, ValueChunker
 from tai42_kit.llm.checkpoint.envelope import envelope, is_kit_envelope, reference_from_payload
 from tai42_kit.llm.checkpoint.reads import record_failure, record_reference
-
-if TYPE_CHECKING:
-    from langgraph.checkpoint.base import CheckpointMetadata
 
 CODEC_KINDS: Final[frozenset[str]] = frozenset(
     {
@@ -324,7 +317,7 @@ def _walk(value: Any, path: str) -> Any:  # noqa: C901, PLR0912 -- one ordered d
     if isinstance(value, Send):
         return Send(value.node, _walk(value.arg, f"{path}.arg"))
     if isinstance(value, _DeltaSnapshot):
-        return _DeltaSnapshot(_walk(value.value, f"{path}.value"))
+        return RedisSnapshot(_walk(value.value, f"{path}.value"))
     if isinstance(value, SharedValue):
         return SharedValue(_walk(value.value, f"{path}.value"))
     if isinstance(value, Serializable) and value.is_lc_serializable():
@@ -554,6 +547,8 @@ class FaithfulRedisSerializer(JsonPlusRedisSerializer):
     def _default_handler(self, obj: Any) -> Any:
         if isinstance(obj, SharedValue):
             return _dataclass_envelope(obj, {"value": obj.value}, "$")
+        if isinstance(obj, RedisSnapshot):
+            obj = _DeltaSnapshot(obj.value)
         return super()._default_handler(obj)
 
     def _reconstruct_dataclass_constructor(self, obj: dict[str, Any], cls: type[Any]) -> Any:
@@ -561,56 +556,3 @@ class FaithfulRedisSerializer(JsonPlusRedisSerializer):
         # dataclasses as its own envelope, so a library dataclass envelope goes to the reviver,
         # which refuses it.
         raise TypeError(f"dataclass envelope {obj.get('id')!r} is not a value the kit codec wrote")
-
-
-# --------------------------------------------------------------------------- #
-# The Redis saver: metadata stored as the library stores it; decode failures recorded
-# --------------------------------------------------------------------------- #
-class GuardedAsyncRedisSaver(AsyncRedisSaver):
-    """The Redis checkpoint saver the kit builds.
-
-    Checkpoint metadata is stored exactly as the library stores it: the saver reads metadata back with
-    a plain JSON parse and no reviver, so no codec envelope may reach it. A stored value the
-    serializer's reviver cannot decode is recorded for the read in progress (the library returns such
-    a value raw on its checkpoint-document path), and the kit's saver raises it once the read ends.
-    Deleting a thread removes every document it holds.
-    """
-
-    async def _thread_documents(self, thread_id: str) -> tuple[int, int]:
-        """The number of checkpoint and pending-write documents ``thread_id`` holds, across namespaces."""
-        query = CountQuery(filter_expression=Tag("thread_id") == to_storage_safe_id(thread_id))
-        checkpoints = await self.checkpoints_index.query(query)
-        writes = await self.checkpoint_writes_index.query(query)
-        return cast("int", checkpoints), cast("int", writes)
-
-    async def adelete_thread(self, thread_id: str) -> None:
-        """Delete every checkpoint and pending write of ``thread_id``.
-
-        One library delete removes at most one search page of checkpoints and one of writes, so the
-        delete repeats until the thread holds nothing. A round that does not reduce what remains
-        raises :class:`CheckpointDeleteError`.
-        """
-        previous: int | None = None
-        while True:
-            await super().adelete_thread(thread_id)
-            checkpoints, writes = await self._thread_documents(thread_id)
-            remaining = checkpoints + writes
-            if remaining == 0:
-                return
-            if previous is not None and remaining >= previous:
-                raise CheckpointDeleteError(
-                    f"checkpoint thread {thread_id!r} still holds {checkpoints} checkpoint(s) and {writes} write(s) "
-                    "after a delete round that did not reduce them"
-                )
-            previous = remaining
-
-    def _dump_metadata(self, metadata: CheckpointMetadata) -> str:
-        _type, data = self.serde.dumps_metadata_typed(metadata)  # pyright: ignore[reportAttributeAccessIssue]
-        return data.decode().replace("\\u0000", "")
-
-    def _recursive_deserialize(self, obj: Any) -> Any:
-        # The library's checkpoint-document walk revives lc envelopes and Send markers but returns an
-        # Interrupt marker as a plain dict; the serializer's own reviver rebuilds it.
-        if isinstance(obj, dict) and obj.get("__interrupt__") is True and "value" in obj:
-            return self.serde._revive_if_needed(obj)  # pyright: ignore[reportAttributeAccessIssue]
-        return super()._recursive_deserialize(obj)

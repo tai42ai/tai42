@@ -3,13 +3,17 @@ status processed), and odd/empty/type-confused envelope shapes acked not 500'd."
 
 from __future__ import annotations
 
+import asyncio
+from typing import Any
+
 import pytest
-from tai42_contract.channels import AnswerForwardError
+from tai42_contract.channels import AnswerForwardError, InboundAnswerOutcome
 from tai42_contract.conversations import DeliveryReceipt
 
 import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
 
 from .conftest import (
+    _SEEN_KEY,
     WA_ID,
     FakeHttpx,
     FakeRedis,
@@ -188,3 +192,78 @@ async def test_non_object_json_payload_is_acked(handler, stub_app):
 
     assert result.status_code == 200
     assert stub_app.conversations.accept_calls == []
+
+
+# --- Overlapping deliveries of one wamid ------------------------------------------
+
+
+def _park(target: Any, name: str, monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the first call of ``target.name`` until the test resumes it; returns (entered, resume)."""
+    entered, resume = asyncio.Event(), asyncio.Event()
+    original = getattr(target, name)
+
+    async def parked(*args: Any, **kwargs: Any) -> Any:
+        if not entered.is_set():
+            entered.set()
+            await resume.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, parked)
+    return entered, resume
+
+
+async def test_a_blank_text_redelivered_while_the_first_is_handled_is_refused_503_and_notified_once(
+    handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
+):
+    entered, resume = _park(stub_app.conversations, "notify_inbound_rejected", monkeypatch)
+
+    first = asyncio.ensure_future(handler(signed_request(message_payload(text="   "))))
+    await entered.wait()
+    second = await handler(signed_request(message_payload(text="   ")))
+    resume.set()
+
+    assert second.status_code == 503
+    assert (await first).status_code == 200
+    assert len(stub_app.conversations.rejected_calls) == 1
+    third = await handler(signed_request(message_payload(text="   ")))
+    assert third.status_code == 200
+    assert len(stub_app.conversations.rejected_calls) == 1
+
+
+async def test_a_reply_redelivered_while_the_first_is_handled_is_refused_503_and_never_bridged(
+    handler, stub_app, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
+):
+    # A second pass would find the ask already released by the first and bridge the answer as a new turn.
+    await _seed_pending()
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    entered, resume = _park(channels, "handle_inbound_answer", monkeypatch)
+
+    first = asyncio.ensure_future(handler(signed_request(message_payload(text="the answer"))))
+    await entered.wait()
+    second = await handler(signed_request(message_payload(text="the answer")))
+    resume.set()
+
+    assert second.status_code == 503
+    assert (await first).status_code == 200
+    assert len(channels.inbound_calls) == 1
+    assert stub_app.conversations.accept_calls == []
+
+
+async def test_a_real_failure_in_the_batch_outranks_a_message_in_flight(
+    handler, stub_app, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
+):
+    # m1 is being handled by another delivery; m2 reaches a ladder that fails. The failure stays a loud
+    # 5xx; m1 is untouched and acks on the redelivery once its first delivery finished.
+    await _seed_pending()
+    payload = message_payload(wamid="wamid.M1", text="hello")
+    value = payload["entry"][0]["changes"][0]["value"]
+    value["messages"].append({"id": "wamid.M2", "from": WA_ID, "type": "text", "text": {"body": "the answer"}})
+    fake_redis.store["channel:whatsapp:seen:wamid.M1"] = "another-delivery-token"
+    channels.inbound_error = AnswerForwardError("interactions callback rejected the answer: HTTP 500: down")
+
+    with pytest.raises(AnswerForwardError, match="HTTP 500"):
+        await handler(signed_request(payload))
+
+    assert fake_redis.store["channel:whatsapp:seen:wamid.M1"] == "another-delivery-token"
+    assert "channel:whatsapp:seen:wamid.M2" not in fake_redis.store
+    assert _SEEN_KEY not in fake_redis.store

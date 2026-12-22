@@ -4,8 +4,9 @@
 branches on the answer inside its ``ask_result`` to return each outcome shape a driver can produce (a terminal
 result (a null one included), a re-park sentinel, a ``ResumeBuffered`` partial, a ``RunTerminalFailed`` terminal, or a
 plain raise), and records whether an ambient door ``ToolInvocation`` binding was present when it
-ran (it must NOT be — the visit binds a door only around a START). ``extras_target`` declares one
-extras key so the undeclared-extras pre-check has a target to check against.
+ran (it must NOT be — the visit binds a door only around a START) and the state context it ran
+under. ``extras_target`` declares one extras key so the undeclared-extras pre-check has a target to
+check against.
 """
 
 from typing import Any
@@ -13,6 +14,7 @@ from typing import Any
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     ResumeBuffered,
+    ResumeHandedOff,
     RunTerminalFailed,
     SuspendedInteraction,
     get_resume_continuation_tool,
@@ -21,16 +23,18 @@ from tai42_contract.tools import TOOL_META_PAUSES, current_tool_invocation
 
 
 @tai42_app.tools.tool(meta={TOOL_META_PAUSES: True})
-async def resume_tool(interaction_id: str, ask_result: Any) -> Any:
+async def resume_tool(interaction_id: str, ask_result: Any, answered_by: str) -> Any:
     """A continuation face: branch on the answer to return each outcome shape a driver produces.
 
     ``ask_result`` is the ``AskAnswer`` JSON; on an expiry its answer is the expiry marker.
 
     A terminal result records whether an ambient door ``ToolInvocation`` binding was present when it
     ran (``door_binding_present``), so a test asserts a resume continuation ran WITHOUT the door's
-    state binding (the visit binds a door only around a START).
+    state binding (the visit binds a door only around a START), and the state context it ran under
+    (``state_context_received``).
     """
     invocation = current_tool_invocation()
+    context = tai42_app.states.context()
     door_binding_present = invocation is not None and invocation.state_binding is not None
     answer = ask_result["answer"]
     kind = answer.get("kind") if isinstance(answer, dict) else None
@@ -46,7 +50,11 @@ async def resume_tool(interaction_id: str, ask_result: Any) -> Any:
             resume_owner=get_resume_continuation_tool(),
         )
     if kind == "buffered":
-        return ResumeBuffered(remaining_ids=answer["remaining"])
+        return ResumeBuffered(
+            remaining_ids=answer["remaining"], resume_owner=answer.get("owner"), expiry_at=answer.get("expiry_at")
+        )
+    if kind == "handed_off":
+        return ResumeHandedOff()
     if kind == "park_failed":
         raise RunTerminalFailed({"status": "failed", "reason": answer.get("reason", "aborted")})
     if kind == "boom":
@@ -64,6 +72,7 @@ async def resume_tool(interaction_id: str, ask_result: Any) -> Any:
         "answer_received": answer,
         # The whole ``ask_result``: the answer with its quoted message and params.
         "ask_result_received": ask_result,
+        "state_context_received": context.model_dump(mode="json") if context is not None else None,
     }
 
 
@@ -73,11 +82,13 @@ def _outcome_context() -> dict[str, Any]:
     Reads both through the platform's own seams: the outcome hold's turn gate (which refuses off a
     conversation turn) and the park's capture of the ambient state context.
     """
-    from tai42_skeleton.interactions.continuation import _current_state_context_for_park
+    from tai42_contract.interactions import current_run_door
+
     from tai42_skeleton.states.service.outcome_hold import _turn_context
 
     held, turn_id = _turn_context("write")
-    repark = _current_state_context_for_park()
+    door = current_run_door()
+    repark = None if door is None else door.state_context
     return {
         "status": "success",
         "held_turn": turn_id,

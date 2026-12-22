@@ -27,7 +27,6 @@ from typing import Any
 from urllib.parse import urlencode, urlsplit
 
 import httpx
-import uvicorn
 from fastmcp import FastMCP
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -35,14 +34,19 @@ from starlette.responses import JSONResponse, RedirectResponse, Response
 from starlette.routing import Mount, Route
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
+from tai42_e2e._threaded import ThreadedServer
 from tai42_e2e.ports import allocate_port
-from tai42_e2e.waiting import wait_for, wait_for_async
+from tai42_e2e.waiting import wait_for_async
 
 _MCP_PATH = "/mcp"
 _PRM_PATH = "/.well-known/oauth-protected-resource/mcp"
 _AS_METADATA_PATH = "/.well-known/oauth-authorization-server"
 _ISSUER_PATH = "/tenant"
-_DEFAULT_SCOPE = "mcp"
+#: The scope the server lists as supported and grants.
+DEFAULT_SCOPE = "mcp"
+#: A scope the server never grants: a sub-service that asks for it needs the vendor's consent at
+#: every turn-on.
+WITHHELD_SCOPE = "e2e.withheld"
 _WRONG_ISSUER = "https://wrong-issuer.e2e.test"
 # The platform's refresh deadline: the longest it waits for an answer to a refresh grant.
 _REFRESH_HOLD_DEADLINE = 20.0
@@ -141,29 +145,6 @@ def _s256(verifier: str) -> str:
     return base64.urlsafe_b64encode(digest).rstrip(b"=").decode("ascii")
 
 
-class _ThreadedLifespanServer:
-    """A uvicorn server on a thread of the pytest process, running the app's lifespan."""
-
-    def __init__(self, app: ASGIApp, host: str, port: int) -> None:
-        config = uvicorn.Config(app, host=host, port=port, log_level="warning", lifespan="on")
-        self._server = uvicorn.Server(config)
-        self._thread = threading.Thread(target=self._server.run, daemon=True)
-
-    def start(self) -> None:
-        self._thread.start()
-        wait_for(
-            lambda: self._server.started or not self._thread.is_alive(),
-            deadline=15.0,
-            message="the OAuth MCP fixture server never started",
-        )
-        if not self._server.started:
-            raise RuntimeError("the OAuth MCP fixture server exited before it started")
-
-    def stop(self) -> None:
-        self._server.should_exit = True
-        self._thread.join(timeout=10.0)
-
-
 class OAuthMcpServer:
     """A protected MCP server and its own authorization server on a loopback port."""
 
@@ -181,7 +162,7 @@ class OAuthMcpServer:
         self._document_hosts: dict[str, tuple[str, str]] = {}
         self._registered = 0
         self._releases = 0
-        self._server = _ThreadedLifespanServer(self._build_app(), host, self.port)
+        self._server = ThreadedServer(self._build_app(), host, self.port, lifespan="on", start_deadline=15.0)
 
     # -- addresses -------------------------------------------------------------------------------
 
@@ -296,14 +277,14 @@ class OAuthMcpServer:
             {
                 "resource": self.resource,
                 "authorization_servers": [self.issuer],
-                "scopes_supported": [_DEFAULT_SCOPE],
+                "scopes_supported": [DEFAULT_SCOPE],
                 "resource_name": "E2E OAuth MCP",
             }
         )
 
     def _metadata_document(self) -> dict[str, Any]:
         controls = self._controls
-        scopes = [_DEFAULT_SCOPE] if controls.no_offline_access else [_DEFAULT_SCOPE, "offline_access"]
+        scopes = [DEFAULT_SCOPE] if controls.no_offline_access else [DEFAULT_SCOPE, "offline_access"]
         document: dict[str, Any] = {
             "issuer": self.issuer,
             "authorization_endpoint": f"{self.base_url}/authorize",
@@ -460,7 +441,8 @@ class OAuthMcpServer:
             return client if form.get("client_secret") == client.secret and basic_id is None else None
         return client if basic_id is None and "client_secret" not in form else None
 
-    def _issue(self, client_id: str, scopes: list[str], resource: str | None) -> dict[str, Any]:
+    def _issue(self, client_id: str, requested: list[str], resource: str | None) -> dict[str, Any]:
+        scopes = [scope for scope in requested if scope != WITHHELD_SCOPE]
         access = secrets.token_urlsafe(24)
         with self._lock:
             controls = self._controls

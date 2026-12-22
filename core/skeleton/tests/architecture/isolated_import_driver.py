@@ -17,27 +17,21 @@ import does not finish, inside the package or outside it, is named once: every
 module that imports it is refused that import in its child and fails as
 importing it, even when it catches the refusal, without waiting a bound of its
 own. So each distinct hanging module costs two bounds however many modules
-import it: one in the dependency probe below, and one in its own child, where it
+import it: one in the hang probe below, and one in its own child, where it
 is judged alone (those children run in parallel, one per CPU).
 
-Each module is imported in a child forked from a process that holds no
-``tai42_skeleton`` module, so the module under test is always the first skeleton
-import and its own import order is the one exercised. To keep that affordable
-the forking process first imports the third-party and other first-party modules
-the skeleton pulls in: an import cycle lives among the skeleton's own modules,
-so a dependency that is already loaded changes no skeleton import order. That
-dependency set is read from a throw-away child that imports every skeleton
-module; an error there is not judged, because every module is then imported and
-judged on its own. The probe child announces each module body as it starts and
-ends, whatever package the module belongs to, and the parent kills the probe
-when no body finishes or starts within the bound; the innermost module still
-running is the one that hung, and the probe is started again with that module
-refused, so the probe costs at most one bound per distinct module that hangs, on
-top of its ordinary import time. A module whose import reached a refused module,
-or imports one that did, may have finished only by catching the refusal, so it is
-left out of the warm set; the forking process imports the warm set refused and
-bounded the same way (every module body that starts or finishes restarts the
-bound), and ends naming the module if one of those imports stalls.
+Each module is imported in a child forked from a process that has imported
+nothing but the driver's own standard-library modules, so the module under test
+starts every import it reaches, inside the package or outside it, and its own
+import order and its dependencies' state are the ones exercised. The modules
+that hang are found first, in a throw-away hang probe child that binds the
+stand-in app and imports every module of the package; an error there is not
+judged, because every module is then imported and judged on its own. The probe child
+announces each module body as it starts and ends, whatever package the module
+belongs to, and the parent kills the probe when no body finishes or starts
+within the bound; the innermost module still running is the one that hung, and
+the probe is started again with that module refused, so the probe costs at most
+one bound per distinct module that hangs, on top of its ordinary import time.
 
 A module that registers on the app at import (a router, a builtin tool) refuses
 loudly through the unbound ``tai42_app`` handle in a process that bound no app.
@@ -68,10 +62,10 @@ DEFAULT_PACKAGE = "tai42_skeleton"
 UNBOUND_HANDLE_MODULE = "tai42_contract/app/handle.py"
 
 # The per-module import bound. The slowest skeleton module, imported first in its own child
-# with every sibling child running, took 23.2 s on a 20-core host at load average 369; the
-# bound is ten times that, rounded up to whole minutes, so only an import that never
-# finishes reaches it.
-DEFAULT_IMPORT_TIMEOUT_SECONDS = 240.0
+# with every sibling child running, took 47.0 s with twenty children sharing four cores of a
+# 20-core host; the bound is ten times that, rounded up to whole minutes, so only an import
+# that never finishes reaches it.
+DEFAULT_IMPORT_TIMEOUT_SECONDS = 480.0
 
 # The stand-in app binding's bound, separate from the per-module bound: a child that binds the
 # stand-in app first loads its whole closure (about 400 modules) before it imports the module
@@ -96,91 +90,23 @@ class _RefusedModuleError(Exception):
         self.refused = refused
 
 
-class _ImportRecord:
-    """What a probe child saw: which module bodies run on each thread, what imports what, and the tainted ones.
-
-    A module is tainted when a refusal happens while its body runs (directly or in a nested import),
-    or when it imports a tainted module, even one already loaded. A tainted module may have finished
-    only because it caught the refusal, so it never enters the warm set.
-    """
-
-    def __init__(self) -> None:
-        self._local = threading.local()
-        self.tainted: set[str] = set()
-        self.edges: dict[str, set[str]] = {}
-
-    def running(self) -> list[str]:
-        stack: list[str] | None = getattr(self._local, "stack", None)
-        if stack is None:
-            stack = []
-            self._local.stack = stack
-        return stack
-
-    def refused(self, name: str) -> None:
-        self.tainted.add(name)
-        self.tainted.update(self.running())
-
-    def imported(self, importer: str, target: str) -> None:
-        self.edges.setdefault(importer, set()).add(target)
-
-    def closure(self) -> set[str]:
-        tainted = set(self.tainted)
-        changed = True
-        while changed:
-            changed = False
-            for importer, targets in self.edges.items():
-                if importer not in tainted and not tainted.isdisjoint(targets):
-                    tainted.add(importer)
-                    changed = True
-        return tainted
-
-
-def _record_import_edges(record: _ImportRecord) -> None:
-    """Wrap ``builtins.__import__`` so ``record`` learns every import statement's importer and target."""
-    import builtins
-
-    original = builtins.__import__
-
-    def recording_import(
-        name: str,
-        globals: dict[str, Any] | None = None,  # noqa: A002 - the signature of builtins.__import__
-        locals: dict[str, Any] | None = None,  # noqa: A002 - the signature of builtins.__import__
-        fromlist: Sequence[str] = (),
-        level: int = 0,
-    ) -> Any:
-        importer = (globals or {}).get("__name__")
-        if isinstance(importer, str):
-            package = (globals or {}).get("__package__") or ""
-            target = importlib.util.resolve_name("." * level + name, package) if level else name
-            record.imported(importer, target)
-            for item in fromlist or ():
-                if item != "*":
-                    record.imported(importer, f"{target}.{item}")
-        return original(name, globals, locals, fromlist, level)
-
-    builtins.__import__ = recording_import
-
-
 class _RefuseModules:
     """A ``sys.meta_path`` finder that refuses the named modules and records every refusal it makes."""
 
-    def __init__(self, refused: Iterable[str], record: _ImportRecord | None = None) -> None:
+    def __init__(self, refused: Iterable[str]) -> None:
         self._refused = frozenset(refused)
-        self._record = record
         self.refusals: list[str] = []
 
     def find_spec(self, fullname: str, path: Sequence[str] | None = None, target: object = None) -> ModuleSpec | None:
         if fullname in self._refused:
             self.refusals.append(fullname)
-            if self._record is not None:
-                self._record.refused(fullname)
             raise _RefusedModuleError(fullname)
         return None
 
 
-def _refuse(refused: Iterable[str], record: _ImportRecord | None = None) -> _RefuseModules:
+def _refuse(refused: Iterable[str]) -> _RefuseModules:
     """Install a :class:`_RefuseModules` for ``refused`` first on ``sys.meta_path`` and return it."""
-    finder = _RefuseModules(refused, record)
+    finder = _RefuseModules(refused)
     sys.meta_path.insert(0, finder)
     return finder
 
@@ -196,23 +122,11 @@ def module_names(src: Path, package: str) -> list[str]:
     return names
 
 
-def _in_package(name: str, package: str) -> bool:
-    return name == package or name.startswith(package + ".")
-
-
 def _write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     while view:
         view = view[os.write(fd, view) :]
     os.close(fd)
-
-
-def _read_all(fd: int) -> bytes:
-    data = b""
-    while chunk := os.read(fd, 1 << 16):
-        data += chunk
-    os.close(fd)
-    return data
 
 
 def _bind_stand_in_app() -> None:
@@ -227,22 +141,22 @@ class _AnnouncingLoader:
     """Wraps a loader so ``boundary("S", module)`` runs before the module's body and ``boundary("E", module)`` after."""
 
     def __init__(self, loader: Any, name: str, boundary: Callable[[str, str], None]) -> None:
-        self.wrapped = loader
+        self._wrapped = loader
         self._name = name
         self._boundary = boundary
 
     def create_module(self, spec: ModuleSpec) -> Any:
-        return self.wrapped.create_module(spec)
+        return self._wrapped.create_module(spec)
 
     def exec_module(self, module: Any) -> None:
         self._boundary("S", self._name)
         try:
-            self.wrapped.exec_module(module)
+            self._wrapped.exec_module(module)
         finally:
             self._boundary("E", self._name)
 
     def __getattr__(self, attribute: str) -> Any:
-        return getattr(self.wrapped, attribute)
+        return getattr(self._wrapped, attribute)
 
 
 class _AnnounceImports:
@@ -255,7 +169,6 @@ class _AnnounceImports:
 
     def __init__(self, boundary: Callable[[str, str], None]) -> None:
         self._boundary = boundary
-        self._wrapped: list[tuple[str, ModuleSpec, _AnnouncingLoader]] = []
 
     def find_spec(self, fullname: str, path: Sequence[str] | None = None, target: Any = None) -> ModuleSpec | None:
         later = sys.meta_path[sys.meta_path.index(self) + 1 :]
@@ -264,30 +177,18 @@ class _AnnounceImports:
             spec = find_spec(fullname, path, target) if find_spec is not None else None
             if spec is not None:
                 if spec.loader is not None and hasattr(spec.loader, "exec_module"):
-                    announcing = _AnnouncingLoader(spec.loader, fullname, self._boundary)
-                    spec.loader = announcing
-                    self._wrapped.append((fullname, spec, announcing))
+                    spec.loader = _AnnouncingLoader(spec.loader, fullname, self._boundary)
                 return spec
         return None
 
-    def unwrap(self) -> None:
-        """Give every module this finder wrapped its own loader back, on its spec and as ``__loader__``."""
-        for name, spec, announcing in self._wrapped:
-            spec.loader = announcing.wrapped
-            module = sys.modules.get(name)
-            if module is not None and getattr(module, "__loader__", None) is announcing:
-                module.__loader__ = announcing.wrapped
-        self._wrapped.clear()
 
+def _probe_once(names: list[str], refused: frozenset[str], import_timeout: float, bind_timeout: float) -> str | None:
+    """Run one hang probe child; return the module whose import outlived the bound, or ``None`` when none did.
 
-def _probe_once(
-    names: list[str], package: str, refused: frozenset[str], import_timeout: float, bind_timeout: float
-) -> list[str] | str:
-    """Run one probe child; return the dependency modules it loaded, or the module whose import outlived the bound.
-
-    The child writes ``R`` once it has bound the stand-in app, then ``S <thread> <module>`` when a
-    module's body starts running and ``E <thread> <module>`` when it ends (nested imports included,
-    every thread and every package) and ``D <json>`` with its result. The parent allows
+    The child writes ``S <thread> <module>`` when a module's body starts running and
+    ``E <thread> <module>`` when it ends (nested imports included, every thread and every package,
+    the stand-in binding's among them), ``R`` once it has bound the stand-in app, and ``D`` once
+    every module's import has returned. The parent allows
     ``bind_timeout`` seconds for the binding, then ``import_timeout`` seconds after ``R`` and after
     every later line; when that runs out it kills the child from outside and returns
     the module started last of those still running, the innermost one, whose own body did not finish.
@@ -296,36 +197,20 @@ def _probe_once(
     pid = os.fork()
     if pid == 0:
         os.close(read_fd)
-        _bind_stand_in_app()
-        os.write(write_fd, _READY)
-        record = _ImportRecord()
-        _record_import_edges(record)
 
         def announce(kind: str, module: str) -> None:
-            running = record.running()
-            if kind == "S":
-                running.append(module)
-            else:
-                running.pop()
             os.write(write_fd, f"{kind} {threading.get_ident()} {module}\n".encode())
 
         sys.meta_path.insert(0, _AnnounceImports(announce))
-        _refuse(refused, record)
+        _bind_stand_in_app()
+        os.write(write_fd, _READY)
+        _refuse(refused)
         for name in names:
             try:
                 importlib.import_module(name)
             except Exception:  # judged per module by the forked children, never here
                 continue
-        tainted = record.closure()
-        loaded = sorted(
-            key
-            for key, module in list(sys.modules.items())
-            if not _in_package(key, package)
-            and key not in tainted
-            and (spec := getattr(module, "__spec__", None)) is not None
-            and spec.name == key
-        )
-        _write_all(write_fd, f"D {json.dumps(loaded)}\n".encode())
+        _write_all(write_fd, b"D\n")
         os._exit(0)
     os.close(write_fd)
     running: list[tuple[str, str]] = []
@@ -342,11 +227,11 @@ def _probe_once(
                 os.close(read_fd)
                 if not ready:
                     raise RuntimeError(
-                        f"the stand-in binding in the dependency probe did not finish within {bind_timeout:.0f} s"
+                        f"the stand-in binding in the hang probe did not finish within {bind_timeout:.0f} s"
                     )
                 if not running:
                     raise RuntimeError(
-                        f"the dependency probe went {import_timeout:.0f} s with no module running (between imports)"
+                        f"the hang probe went {import_timeout:.0f} s with no module running (between imports)"
                     )
                 return running[-1][1]
             chunk = os.read(read_fd, 1 << 16)
@@ -357,7 +242,6 @@ def _probe_once(
                 line, _, rest = bytes(received).partition(b"\n")
                 received = bytearray(rest)
                 kind, _, value = line.decode().partition(" ")
-                deadline = time.monotonic() + import_timeout
                 if kind == "R":
                     ready = True
                 elif kind in ("S", "E"):
@@ -368,26 +252,26 @@ def _probe_once(
                     else:
                         started = [index for index, item in enumerate(running) if item[0] == thread]
                         if not started or running[started[-1]] != entry:
-                            raise RuntimeError(f"the dependency probe reported the end of {module} out of order")
+                            raise RuntimeError(f"the hang probe reported the end of {module} out of order")
                         del running[started[-1]]
                 elif kind == "D":
                     os.close(read_fd)
                     _, status = os.waitpid(pid, 0)
                     if status != 0:
-                        raise RuntimeError(f"the dependency probe child exited with status {status}")
-                    return json.loads(value)
+                        raise RuntimeError(f"the hang probe child exited with status {status}")
+                    return None
+                if ready:
+                    deadline = time.monotonic() + import_timeout
     os.close(read_fd)
     _, status = os.waitpid(pid, 0)
     raise RuntimeError(
-        f"the dependency probe child ended without its result (status {status}) while running "
+        f"the hang probe child ended without its result (status {status}) while running "
         f"{[module for _thread, module in running] or 'nothing'}"
     )
 
 
-def _dependency_modules(
-    names: list[str], package: str, import_timeout: float, bind_timeout: float
-) -> tuple[list[str], set[str]]:
-    """The modules outside ``package`` loaded once every module of it is imported, and the modules that hung there.
+def _modules_that_hang(names: list[str], import_timeout: float, bind_timeout: float) -> set[str]:
+    """The modules whose own import outlived the bound in a hang probe child importing every one of ``names``.
 
     Read in throw-away probe children. A module whose import outlives the bound is remembered and
     refused in every later probe child, so neither it nor any module importing it costs the probe
@@ -395,9 +279,9 @@ def _dependency_modules(
     """
     hung: set[str] = set()
     while True:
-        outcome = _probe_once(names, package, frozenset(hung), import_timeout, bind_timeout)
-        if isinstance(outcome, list):
-            return outcome, hung
+        outcome = _probe_once(names, frozenset(hung), import_timeout, bind_timeout)
+        if outcome is None:
+            return hung
         hung.add(outcome)
 
 
@@ -533,70 +417,6 @@ def _import_each(
     return verdicts
 
 
-def _warm(dependencies: list[str], refused: set[str], import_timeout: float) -> None:
-    """Import the warm set in this process, each import refused and bounded as the probe's are.
-
-    The modules that hung in the probe are refused; a warm import that reaches one raises, naming
-    both. The bound works as the probe's does: every module body that starts or finishes, at any
-    depth, restarts it, so a warm import that loads a large closure is never cut off while it makes
-    progress. A watchdog thread ends this process from outside the import, naming the warm module
-    and the innermost module still running, when no body starts or finishes for ``import_timeout``
-    seconds. Every loader is given back and the watchdog is stopped before any child is forked.
-    """
-    refuser = _refuse(refused)
-    lock = threading.Lock()
-    progressed = [time.monotonic()]
-    running: list[str] = []
-    current = [""]
-
-    def boundary(kind: str, module: str) -> None:
-        with lock:
-            if kind == "S":
-                running.append(module)
-            elif module in running:
-                del running[len(running) - 1 - running[::-1].index(module)]
-            progressed[0] = time.monotonic()
-
-    announcer = _AnnounceImports(boundary)
-    sys.meta_path.insert(1, announcer)
-    done = threading.Event()
-
-    def watchdog() -> None:
-        while not done.wait(0.5):
-            with lock:
-                silent = time.monotonic() - progressed[0]
-                innermost = running[-1] if running else current[0]
-            if current[0] and silent > import_timeout:
-                sys.stderr.write(
-                    f"the warm-up import of {current[0]} started or finished no module for {import_timeout:.0f} s "
-                    f"(innermost running: {innermost})\n"
-                )
-                sys.stderr.flush()
-                os._exit(1)
-
-    guard = threading.Thread(target=watchdog, daemon=True)
-    guard.start()
-    try:
-        for name in dependencies:
-            if name in sys.modules:
-                continue
-            with lock:
-                current[0] = name
-                progressed[0] = time.monotonic()
-            importlib.import_module(name)
-            if refuser.refusals:
-                raise RuntimeError(
-                    f"the warm-up import of {name} reached {refuser.refusals[0]}, "
-                    "whose import did not finish within the bound"
-                )
-    finally:
-        done.set()
-        guard.join()
-        sys.meta_path.remove(announcer)
-        announcer.unwrap()
-        sys.meta_path.remove(refuser)
-
-
 def main() -> None:
     """Print the modules that do not import on their own, with their errors, as JSON."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -615,10 +435,7 @@ def main() -> None:
         raise RuntimeError(f"{package} is not importable in this interpreter")
     src = Path(next(iter(spec.submodule_search_locations))).parent
     names = module_names(src, package)
-    dependencies, hung_in_probe = _dependency_modules(names, package, import_timeout, bind_timeout)
-    _warm(dependencies, hung_in_probe, import_timeout)
-    if any(_in_package(name, package) for name in sys.modules):
-        raise RuntimeError(f"a dependency import loaded a {package} module before the per-module imports")
+    hung_in_probe = _modules_that_hang(names, import_timeout, bind_timeout)
 
     timed_out_message = "the import of {name} did not finish within " + f"{import_timeout:.0f} s"
     failures: dict[str, str] = {}

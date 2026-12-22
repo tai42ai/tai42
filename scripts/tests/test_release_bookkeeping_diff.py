@@ -1,7 +1,7 @@
 """Unit tests for scripts/release_bookkeeping_diff.py — the classifier ci.yml uses to
-gate the heavy e2e / browser lanes off a diff that carries only release bookkeeping,
-and the consumer boot gate uses to tell a range-only release from one with its own
-changes. Hermetic: every case is a synthetic unified diff, so no git runs."""
+gate the heavy lanes (e2e, browser, module isolation) off a diff that carries only
+release bookkeeping, and the consumer boot gate uses to tell a range-only release
+from one with its own changes. Hermetic: every case is a synthetic unified diff, so no git runs."""
 
 from __future__ import annotations
 
@@ -273,3 +273,30 @@ def test_a_simple_release_version_file_is_bookkeeping():
 def test_a_version_file_with_other_content_is_not_bookkeeping():
     diff = "--- a/plugins/demo/version.txt\n+++ b/plugins/demo/version.txt\n@@ -1 +1 @@\n-2.3.4\n+next\n"
     assert rbd.is_release_bookkeeping({"plugins/demo/version.txt": diff}) is False
+
+
+def _package_json_diff(*changed: str) -> str:
+    body = "\n".join(changed)
+    return (
+        "diff --git a/e2e/demo/package.json b/e2e/demo/package.json\n"
+        "--- a/e2e/demo/package.json\n"
+        "+++ b/e2e/demo/package.json\n"
+        "@@ -1,6 +1,6 @@\n"
+        " {\n"
+        f"{body}\n"
+    )
+
+
+def test_a_node_release_version_is_bookkeeping():
+    diff = _package_json_diff('-  "version": "1.0.0",', '+  "version": "1.0.1",')
+    assert rbd.is_release_bookkeeping({"e2e/demo/package.json": diff}) is True
+
+
+def test_a_package_json_dependency_change_is_not_bookkeeping():
+    diff = _package_json_diff('-    "yaml": "^2.9.1"', '+    "yaml": "^2.9.2"')
+    assert rbd.is_release_bookkeeping({"e2e/demo/package.json": diff}) is False
+
+
+def test_a_nested_package_json_version_is_not_bookkeeping():
+    diff = _package_json_diff('-    "version": "1.0.0"', '+    "version": "1.0.1"')
+    assert rbd.is_release_bookkeeping({"e2e/demo/package.json": diff}) is False

@@ -21,39 +21,49 @@ def validate_manifest_file(path: str | Path) -> None:
     """Validate a manifest file against the in-repo :class:`Manifest` model, OFFLINE.
 
     Loads the YAML (expanding ``!ENV`` tags exactly as the runtime read does), refuses
-    any required ``!ENV`` marker left dangling OR any oauth connector whose
-    client-credential env is unset against the current env (so an offline validation
-    catches the cold-boot phantom ``"N/A"`` and the unresolvable connector credential,
-    naming each var + json-pointer), then runs ``Manifest.model_validate``, raising a
-    usage error carrying the message on any failure. No server, database, or Redis is
-    touched.
+    any required ``!ENV`` marker left dangling against the current env (so an offline
+    validation catches the cold-boot phantom ``"N/A"``, naming each var + json-pointer),
+    then runs ``Manifest.model_validate``, then refuses a ``tools`` row of an item that
+    declares a connector and names none, the item read import-free from the installed
+    packages' specs; raises a usage error carrying the message on any failure. No server,
+    database, or Redis is touched.
     """
     from pyaml_env import parse_config
     from pydantic import ValidationError
     from tai42_kit.utils.data import load_manifest
 
-    from tai42_skeleton.config.boundary import refuse_unresolved_env
+    from tai42_skeleton.config.boundary import refuse_dangling_env_markers
+    from tai42_skeleton.db.discovery import manifest_plugin_specs
     from tai42_skeleton.manifest import Manifest
+    from tai42_skeleton.marketplace.environments.current_builds import process_search_path
+    from tai42_skeleton.marketplace.installed_packages import installed_packages
+    from tai42_skeleton.marketplace.row_connectors import refuse_tools_rows_missing_their_connector
 
     try:
-        with open(path) as fh:
+        with open(path, encoding="utf-8") as fh:
             text = fh.read()
         raw = parse_config(data=text) or {}
+    except FileNotFoundError as exc:
+        raise typer.BadParameter(f"manifest file not found: {path}", param_hint="FILE") from exc
     except Exception as exc:
         raise typer.BadParameter(f"could not read manifest YAML: {exc}", param_hint="FILE") from exc
     if not isinstance(raw, dict):
         raise typer.BadParameter("manifest must be a YAML mapping", param_hint="FILE")
     try:
-        # Scan the PRESERVED view (markers intact) so a dangling required marker OR an
-        # oauth connector's unset client-credential env is named before the expanded
-        # projection silently carries an "N/A".
-        refuse_unresolved_env(load_manifest(text), os.environ)
+        # Scan the PRESERVED view (markers intact) so a dangling required marker is named
+        # before the expanded projection silently carries an "N/A".
+        refuse_dangling_env_markers(load_manifest(text), os.environ)
     except ValueError as exc:
         raise typer.BadParameter(str(exc), param_hint="FILE") from exc
     try:
-        Manifest.model_validate(raw)
+        manifest = Manifest.model_validate(raw)
     except ValidationError as exc:
         raise typer.BadParameter(f"invalid manifest: {exc}", param_hint="FILE") from exc
+    specs = manifest_plugin_specs(manifest, installed_packages(process_search_path()))
+    try:
+        refuse_tools_rows_missing_their_connector(manifest, [spec for spec, _package_root in specs.values()])
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint="FILE") from exc
 
 
 def _unresolved_required_settings() -> list[str]:
@@ -83,9 +93,7 @@ def _unresolved_required_settings() -> list[str]:
 
 
 def manifest_validate(
-    file: Annotated[
-        Path, typer.Argument(exists=True, dir_okay=False, readable=True, help="Path to a manifest.yml file.")
-    ],
+    file: Annotated[Path, typer.Argument(dir_okay=False, help="Path to a manifest.yml file.")],
 ) -> None:
     """Validate a manifest file against the Manifest model, OFFLINE (no server).
 
@@ -116,8 +124,6 @@ def config_lint(
 
     manifest_path = file or CoreSettings().manifest_path
     if manifest_path is not None:
-        if not os.path.isfile(manifest_path):
-            raise typer.BadParameter(f"manifest file not found: {manifest_path}", param_hint="FILE")
         validate_manifest_file(manifest_path)
         typer.echo(f"Manifest {manifest_path} is valid.", err=True)
     else:

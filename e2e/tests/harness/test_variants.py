@@ -9,7 +9,6 @@ import json
 
 import pytest
 
-from tai42_e2e import StackResources
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.topology import InfraUnavailableError
 from tai42_e2e.variants import (
@@ -21,23 +20,13 @@ from tai42_e2e.variants import (
     resolve_variants,
     short_presence_ttl_env,
 )
-from tai42_e2e.variants.backends import GreenPoolWorker, LivenessProcess
+from tai42_e2e.variants.backends import GreenPoolWorker
+
+from ._resources_support import UNSERVED_BROKER_URL, never_booted_resources
 
 pytestmark = pytest.mark.needs("no-stack")
 
-_RES = StackResources(
-    redis_idx=1,
-    redis_url="redis://127.0.0.1:6379/1",
-    probe_redis_url="redis://127.0.0.1:6379/0",
-    pg_host="127.0.0.1",
-    pg_port=5432,
-    pg_user="postgres",
-    pg_password="postgres",
-    pg_db="tai42_e2e_probe",
-    storage_root="/tmp/e2e-storage",
-    broker_url="amqp://tai42:tai42@127.0.0.1:5672/tai42_e2e_probe",
-    bus_namespace="tai42_e2e_probe",
-)
+_RES = never_booted_resources(broker_url=UNSERVED_BROKER_URL, bus_namespace="tai42_e2e_probe")
 
 
 def test_default_selection_resolves_to_the_arq_redis_local_triple() -> None:
@@ -131,7 +120,7 @@ def test_arq_backend_feature_env_and_process_model() -> None:
     assert arq.drain_seconds({}) == 330.0
     assert arq.drain_seconds({"ARQ_JOB_COMPLETION_WAIT": "12", "ARQ_TASK_TIMEOUT": "8"}) == 42.0
     # The worker and its queue workers are the only process shapes arq runs.
-    assert arq.liveness_processes(_RES) == {}
+    assert arq.liveness_processes() == {}
     assert arq.green_pool_workers() == {}
     # The worker process itself runs each job, so a re-importing reload waits the job out.
     assert arq.job_process == "worker"
@@ -155,7 +144,10 @@ def test_rq_backend_feature_env_and_process_model() -> None:
     assert rq.drain_seconds({}) == 330.0
     assert rq.drain_seconds({"RQ_TASK_TIMEOUT": "8"}) == 38.0
     # A solo worker runs its job in-process, so a monitor thread reports the job's progress.
-    assert rq.liveness_processes(_RES) == {"solo": LivenessProcess(["worker", "--pool", "solo", "--queue", "solo"])}
+    shapes = rq.liveness_processes()
+    assert {name: (shape.args, shape.env(_RES)) for name, shape in shapes.items()} == {
+        "solo": (["worker", "--pool", "solo", "--queue", "solo"], {})
+    }
     # A gevent worker runs one job at a time on the queue named after its pool.
     assert rq.green_pool_workers() == {
         "gevent": GreenPoolWorker(
@@ -189,11 +181,12 @@ def test_celery_feature_env_and_process_model() -> None:
     assert celery.drain_seconds({"CELERY_TASK_TIMEOUT": "8"}) == 38.0
     # A solo worker and a worker embedding its beat report their liveness their own way; the
     # embedded beat keeps a RedBeat store of its own, apart from the stack's beat.
-    assert celery.liveness_processes(_RES) == {
-        "solo": LivenessProcess(["worker", "-P", "solo", "--queue", "solo", "-n", "solo@%h"]),
-        "embedded-beat": LivenessProcess(
+    shapes = celery.liveness_processes()
+    assert {name: (shape.args, shape.env(_RES)) for name, shape in shapes.items()} == {
+        "solo": (["worker", "-P", "solo", "--queue", "solo", "-n", "solo@%h"], {}),
+        "embedded-beat": (
             ["worker", "-B", "--queue", "embedded", "-n", "embedded@%h"],
-            env={
+            {
                 "CELERY_REDBEAT_KEY_PREFIX": f"{_RES.bus_namespace}:redbeat-embedded:",
                 "CELERY_BEAT_MAX_LOOP_INTERVAL": "2",
             },

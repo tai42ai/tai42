@@ -1,31 +1,48 @@
 """Fixture connector-plugin module.
 
-Mirrors a real connector plugin: at import time it calls
-``tai42_app.connectors.register_connector(descriptor)``. Listed in a manifest
-module list so every ``start()`` / reload re-imports it and re-runs the
-registration — the case that crashes a reload unless the provider registry is
-reset first.
+Mirrors a module that registers an installed connector at import time: it calls
+``tai42_app.connectors.register_connector(entry)``. Listed in a manifest module list so
+every ``start()`` / reload re-imports it and re-runs the registration — the case that
+crashes a reload unless the connector registry is reset first.
 """
 
 from tai42_contract.app import tai42_app
-from tai42_contract.connectors.providers import McpServerDescriptor, ProviderDescriptor, SubServiceDescriptor
+from tai42_contract.connectors.installed import InstalledConnector
+from tai42_contract.connectors.providers import (
+    ConfigFieldSpec,
+    ConnectorDescriptor,
+    ConnectorWay,
+    McpServerDescriptor,
+    SubServiceDescriptor,
+    WayCredential,
+)
 
-PROVIDER_ID = "fixture_conn"
+CONNECTOR_ID = "fixture_conn"
 
 tai42_app.connectors.register_connector(
-    ProviderDescriptor(
-        id=PROVIDER_ID,
+    InstalledConnector(
+        item=CONNECTOR_ID,
+        cardinality="one",
         display_name="Fixture Connector",
-        icon_url="https://fixture.test/icon.png",
-        kind="none",
-        origin="system",
-        category="data",
-        sub_services={
-            "main": SubServiceDescriptor(
-                id="main",
-                display_name="Main",
-                mcp_server=McpServerDescriptor(type="http", url="https://fixture.test/mcp"),
-            ),
-        },
+        connector=ConnectorDescriptor(
+            id=CONNECTOR_ID,
+            category="data",
+            ways=[
+                ConnectorWay(
+                    id="key",
+                    label="Key",
+                    credential=WayCredential(
+                        kind="form", fields=[ConfigFieldSpec(key="token", label="Token", target="header")]
+                    ),
+                )
+            ],
+            sub_services={
+                "main": SubServiceDescriptor(
+                    id="main",
+                    display_name="Main",
+                    mcp_server=McpServerDescriptor(type="http", url="https://fixture.test/mcp"),
+                ),
+            },
+        ),
     )
 )

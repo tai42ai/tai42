@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Literal
 
 from tai42_kit.liveness.settings import BackendLivenessSettings
+from tai42_kit.process_existence import process_exists
 
 logger = logging.getLogger(__name__)
 
@@ -46,17 +47,6 @@ def _owner(path: Path) -> int | None:
     except FileNotFoundError:
         return None
     return _parse(path, raw)[0]
-
-
-def _pid_alive(pid: int) -> bool:
-    """Whether a process with ``pid`` exists (one owned by another user counts)."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    except PermissionError:
-        return True
-    return True
 
 
 @contextmanager
@@ -136,7 +126,7 @@ class LivenessFile:
             else:
                 with _claim_lock(self.path):
                     owner = _owner(self.path)
-                    if owner is not None and owner != pid and _pid_alive(owner):
+                    if owner is not None and owner != pid and process_exists(owner):
                         raise RuntimeError(
                             f"liveness file {self.path} is owned by live process {owner}; "
                             "set TAI_BACKEND_LIVENESS_PATH to a distinct path per backend process"
@@ -180,7 +170,7 @@ class LivenessFile:
                 owner = _owner(self.path)
                 if owner is None:
                     return
-                if owner != pid and _pid_alive(owner):
+                if owner != pid and process_exists(owner):
                     logger.warning(
                         "liveness file %s is owned by process %s, not this one; leaving it in place", self.path, owner
                     )

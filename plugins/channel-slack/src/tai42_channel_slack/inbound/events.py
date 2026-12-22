@@ -7,15 +7,16 @@ over the exact raw body. Steps:
    on a signature defect) before any event work.
 2. ``url_verification`` -> echo the challenge (verified first: an unverified echo
    would confirm the endpoint to anyone).
-3. ``event_callback`` -> dedupe on ``event_id``; a reply whose ``thread_ts``
+3. ``event_callback`` -> claim ``event_id``; a reply whose ``thread_ts``
    matches a pending question forwards the typed answer; any other human message
    bridges to its conversation; a message whose text is blank gets the unreadable
    notice. Ack 200.
 
 The handler works inline (two Redis round-trips + one loopback POST) so the 2xx
-lands inside Slack's 3-second window. Any failure after the dedupe claim releases
-it before re-raising, so Slack's retry reprocesses the event; the raise surfaces
-as a loud 500.
+lands inside Slack's 3-second window. An event already handled is acked as a
+duplicate; one another delivery is handling now is answered 503, so Slack retries
+it after that delivery finished. Any failure after the claim releases it before
+re-raising, so Slack's retry reprocesses the event; the raise surfaces as a loud 500.
 """
 
 from __future__ import annotations
@@ -31,6 +32,7 @@ from tai42_contract.interactions import (
     IngestedMedia,
     MediaOrigin,
 )
+from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.inbound_media import build_inbound_media_params, inbound_media_placeholder
 from tai42_kit.net import open_media_stream
 from tai42_kit.net.media_faults import (
@@ -41,10 +43,13 @@ from tai42_kit.net.media_faults import (
 )
 from tai42_kit.settings import require_secret
 
-from tai42_channel_slack.correlation import claim_event
+from tai42_channel_slack.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
+from tai42_channel_slack.correlation import claim_delivery, settle_delivery
 from tai42_channel_slack.inbound.routing import bridge_message, recipient_channels, resolve_answer
 from tai42_channel_slack.inbound.verification import InboundRejectedError, read_verified_body
 from tai42_channel_slack.settings import slack_settings
+
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
 
@@ -59,6 +64,7 @@ _PARTICIPANT_TEXT_SUBTYPES = frozenset({"me_message", "thread_broadcast"})
 
 @tai42_app.http.custom_route(
     "/inbound",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Slack Events API inbound door (signature-authenticated)",
     tags=["channels"],
@@ -101,18 +107,25 @@ async def slack_inbound(request: Request) -> Response:
     if not isinstance(event_id, str) or not event_id:
         return JSONResponse({"error": "event_callback without event_id"}, status_code=400)
 
-    # A processing failure releases the claim so Slack's retry reprocesses; the raise is the 500.
-    async with claim_event(event_id) as claimed:
-        if claimed:
-            return await _process_event(payload, event_id)
-    # A retry of an already-processed (or in-flight) event: ack it. The callback door's
-    # single-use claim is the final guard if mid-forward.
-    logger.info(
-        "slack inbound duplicate event %s (retry-num=%s)",
-        event_id,
-        request.headers.get(_RETRY_NUM_HEADER),
-    )
-    return JSONResponse({"status": "duplicate"})
+    try:
+        claim = await claim_delivery(event_id)
+    except DeliveryInFlightError:
+        logger.info(
+            "slack inbound event %s is being handled by another delivery; answered 503 (retry-num=%s)",
+            event_id,
+            request.headers.get(_RETRY_NUM_HEADER),
+        )
+        return JSONResponse({"status": "in_flight"}, status_code=503)
+    if claim is None:
+        logger.info(
+            "slack inbound duplicate event %s (retry-num=%s)",
+            event_id,
+            request.headers.get(_RETRY_NUM_HEADER),
+        )
+        return JSONResponse({"status": "duplicate"})
+
+    async with settle_delivery(claim):
+        return await _process_event(payload, event_id)
 
 
 async def _process_event(payload: dict, event_id: str) -> Response:
@@ -246,25 +259,26 @@ async def _reject_file(
     kind: str,
     reason: InboundRejectionReason,
 ) -> None:
-    """Send one file's permanent-rejection notice, claimed under its own dedupe key.
+    """Send one file's permanent-rejection notice, claimed under its own delivery key.
 
-    The notice is claimed under the file's ``f"{event_id}-{index}"`` key — the key its
-    bridged siblings dedupe under — before the reply is sent, and the claim is KEPT once
-    the reply lands so a retry driven by a later file's transient fault never repeats a
-    rejection already delivered. A fault the notice step raises frees the claim and re-raises
-    into the door's release-and-500 guard so the retry runs it again; a failed send of the
-    notice itself is logged by that step and does not raise. An already-claimed key means a
-    prior pass handled this rejection; it is skipped, not sent twice.
+    The notice is claimed under the file's ``f"{event_id}-{index}"`` key before the reply is
+    sent, and marked handled once the reply lands so a retry driven by a later file's transient
+    fault never repeats a rejection already delivered. A fault the notice step raises releases
+    the claim and re-raises into the door's release-and-500 guard so the retry runs it again; a
+    failed send of the notice itself is logged by that step and does not raise. A key already
+    handled means a prior pass sent this rejection; it is skipped, not sent twice.
     """
-    async with claim_event(f"{event_id}-{index}") as claimed:
-        if claimed:
-            await tai42_app.conversations.notify_inbound_rejected(
-                channel_id="slack",
-                recipient=channel,
-                sender_identity=our_identity,
-                kind=kind,
-                reason=reason,
-            )
+    claim = await claim_delivery(f"{event_id}-{index}")
+    if claim is None:
+        return
+    async with settle_delivery(claim):
+        await tai42_app.conversations.notify_inbound_rejected(
+            channel_id="slack",
+            recipient=channel,
+            sender_identity=our_identity,
+            kind=kind,
+            reason=reason,
+        )
 
 
 def _nonempty_str(value: object) -> str | None:
@@ -373,7 +387,7 @@ async def _bridge_one_file(
         reply_to_medium_message_id=reply_to_medium_message_id,
         attachments=[outcome.item],
         params=build_inbound_media_params(
-            door="slack",
+            door=CHANNEL_DOOR_NAME,
             kind=kind,
             media_id=outcome.media_id,
             mime_type=outcome.mime,
@@ -456,7 +470,7 @@ async def _bridge_files(
             medium_message_id=message_ts,
             reply_to_medium_message_id=reply_to_medium_message_id,
             params=build_inbound_media_params(
-                door="slack", kind=inbound_media_kind_for_mime(first_mime), mime_type=first_mime
+                door=CHANNEL_DOOR_NAME, kind=inbound_media_kind_for_mime(first_mime), mime_type=first_mime
             ),
         )
         bridged = True

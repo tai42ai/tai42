@@ -94,12 +94,11 @@ def test_sessions_table_hash_uniqueness_and_index():
     assert "CREATE INDEX IF NOT EXISTS accounts_sessions_user_id_idx ON accounts_sessions (user_id)" in ddl
 
 
-def test_invites_table_hash_uniqueness_and_index():
-    ddl = _baseline_sql()
-    block = _table_block(ddl, "accounts_invites")
+def test_invites_table_hash_and_user_uniqueness():
+    block = _table_block(_baseline_sql(), "accounts_invites")
     assert "CONSTRAINT accounts_invites_token_hash_unique UNIQUE (token_hash)" in block
     assert "consumed_at TIMESTAMPTZ" in block
-    assert "CREATE INDEX IF NOT EXISTS accounts_invites_user_id_idx ON accounts_invites (user_id)" in ddl
+    assert "CONSTRAINT accounts_invites_user_id_unique UNIQUE (user_id)" in block
 
 
 def test_baseline_folds_schema_into_create_table_with_no_alter_backfill():

@@ -6,18 +6,17 @@ two loops spawn and pipe a subprocess differently, so each test runs on both.
 
 from __future__ import annotations
 
-import asyncio
 from collections.abc import AsyncIterator, Mapping
 
 import pytest
-import uvloop
 from pytest_asyncio.plugin import LoopFactory
 
+from ..._event_loops import LOOP_FACTORIES  # noqa: TID252 shared with the client tests
 from .children import SPAWNED
 
 
 def pytest_asyncio_loop_factories(config: pytest.Config, item: pytest.Item) -> Mapping[str, LoopFactory]:
-    return {"asyncio": asyncio.new_event_loop, "uvloop": uvloop.new_event_loop}
+    return LOOP_FACTORIES
 
 
 @pytest.fixture(autouse=True)

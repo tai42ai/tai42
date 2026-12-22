@@ -8,11 +8,15 @@ the tools boundary test's shared harness.
 
 from __future__ import annotations
 
+import pytest
 from starlette.routing import Route
 
 import tai42_skeleton.routers.presets as router
 
 from ._auth_boundary import AUTHED, boundary_client
+
+pytestmark = pytest.mark.usefixtures("ownership_gate_off")
+
 
 _ROUTES = [
     Route("/api/presets", router.list_presets, methods=["GET"]),

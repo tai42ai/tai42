@@ -2,10 +2,11 @@
 
 One ``Protocol`` per feature (see :mod:`tai42_contract.app.facets`), composed into
 a single ``TaiApp`` protocol that exposes them as namespaces (``app.tools``,
-``app.agents``, ...). The app members are partitioned across the
+``app.agent_kinds``, ...). The app members are partitioned across the
 sub-protocols — each lives in exactly one, save the shared leaf names
-``store`` (``versioning`` + ``presets`` + ``tool_meta``) and ``register``/``get``
-(``webhook_verifiers`` + ``channels``). The runtime forwarding handle is
+``store`` (``versioning`` + ``presets`` + ``tool_meta``), ``register``
+(``webhook_verifiers`` + ``channels`` + ``ownership`` + ``agent_kinds``) and ``get``
+(``webhook_verifiers`` + ``channels`` + ``agent_kinds``). The runtime forwarding handle is
 ``tai42_app`` (see :mod:`tai42_contract.app.handle`).
 """
 
@@ -19,7 +20,7 @@ from tai42_contract.tools import AppTools
 from .facets import (
     AppAccounts,
     AppAdmin,
-    AppAgents,
+    AppAgentKinds,
     AppBackends,
     AppBackup,
     AppChannels,
@@ -34,6 +35,7 @@ from .facets import (
     AppLifecycle,
     AppMedia,
     AppMonitoring,
+    AppOwnership,
     AppPresets,
     AppSandboxes,
     AppStates,
@@ -65,8 +67,8 @@ class TaiApp(Protocol):
         ...
 
     @property
-    def agents(self) -> AppAgents:
-        """Agent registration and access."""
+    def agent_kinds(self) -> AppAgentKinds:
+        """Agent-kind registration and lookup."""
         ...
 
     @property
@@ -189,6 +191,11 @@ class TaiApp(Protocol):
         """CPU-bound work in worker processes."""
         ...
 
+    @property
+    def ownership(self) -> AppOwnership:
+        """Owned-kind registration and the one ownership check."""
+        ...
+
 
 class _TaiAppRuntime(TaiApp, Protocol):
     """The runtime forwarding handle: the assembled ``TaiApp`` facade plus the two binders.
@@ -210,7 +217,7 @@ __all__ = [
     "DEFAULT_LOCAL_PORT",
     "AppAccounts",
     "AppAdmin",
-    "AppAgents",
+    "AppAgentKinds",
     "AppBackends",
     "AppBackup",
     "AppChannels",
@@ -225,6 +232,7 @@ __all__ = [
     "AppLifecycle",
     "AppMedia",
     "AppMonitoring",
+    "AppOwnership",
     "AppPresets",
     "AppSandboxes",
     "AppStates",

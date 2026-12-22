@@ -25,6 +25,7 @@ from datetime import datetime
 from typing import Any, Literal
 
 from tai42_contract.backup import BackupSectionReport
+from tai42_contract.connectors.store import ConnectionSlot
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
@@ -124,8 +125,10 @@ async def export_connector_connections() -> list[dict[str, Any]]:
     return [
         {
             "connection_id": row.connection_id,
-            "provider_id": row.provider_id,
-            "alias": row.alias,
+            "connector_id": row.slot.connector_id,
+            "owner": row.slot.owner,
+            "visibility": row.slot.visibility,
+            "single": row.slot.single,
             "session_expires_at": None if row.session_expires_at is None else row.session_expires_at.isoformat(),
             "encrypted_blob_b64": base64.b64encode(row.encrypted_blob).decode("ascii"),
         }
@@ -139,16 +142,20 @@ async def import_connector_connections(
     """Re-insert each connection's ciphertext under its original connection id through the token store.
 
     Keyed by ``connection_id``: ``skip`` leaves an already-present connection untouched,
-    ``overwrite`` rewrites it. A per-provider alias collision (the durable
-    ``UNIQUE (provider_id, alias)``) is a per-row reported error while the rest restore; any
+    ``overwrite`` rewrites it. A held slot (a ``one`` connector's second private or shared
+    connection) is a per-row reported error while the rest restore; any
     other database error aborts the section. The store moves each restored connection's cache
     entry to the restored version after the commit and raises when that write-back fails.
     """
     records = [
         StoredConnection(
             connection_id=entry["connection_id"],
-            provider_id=entry["provider_id"],
-            alias=entry["alias"],
+            slot=ConnectionSlot(
+                connector_id=entry["connector_id"],
+                owner=entry["owner"],
+                visibility=entry["visibility"],
+                single=entry["single"],
+            ),
             encrypted_blob=base64.b64decode(entry["encrypted_blob_b64"]),
             session_expires_at=(
                 None if entry.get("session_expires_at") is None else datetime.fromisoformat(entry["session_expires_at"])
@@ -162,10 +169,10 @@ async def import_connector_connections(
     for record, result in zip(records, results, strict=True):
         if result.outcome == "skipped_existing":
             report.details["skipped_existing"] += 1
-        elif result.outcome == "alias_in_use":
+        elif result.outcome == "slot_taken":
             report.errors.append(
-                f"connection {record.connection_id!r}: alias {record.alias!r} is already in use "
-                f"for provider {record.provider_id!r} by a different connection"
+                f"connection {record.connection_id!r}: connector {record.slot.connector_id!r} already holds a "
+                f"{record.slot.visibility} connection of {record.slot.owner!r}"
             )
             report.skipped += 1
         else:
@@ -194,7 +201,7 @@ async def export_connector_oauth_clients() -> list[dict[str, Any]]:
     return [
         {
             "client_row_id": row.client_row_id,
-            "provider_id": row.provider_id,
+            "connector_id": row.connector_id,
             "issuer": row.issuer,
             "client_id": row.client_id,
             "source": row.source,
@@ -214,7 +221,7 @@ async def import_connector_oauth_clients(
 ) -> BackupSectionReport:
     """Restore each client row whole under its original ``client_row_id`` through the client store.
 
-    A row is matched by its natural key (``provider_id``, ``issuer``, ``client_id``); an imported
+    A row is matched by its natural key (``connector_id``, ``issuer``, ``client_id``); an imported
     manual row also meets the provider's existing manual row. ``skip`` leaves a matched row
     untouched and reports the imported one as skipped; ``overwrite`` replaces the matched rows with
     the imported one. Any database error aborts the section.
@@ -222,7 +229,7 @@ async def import_connector_oauth_clients(
     rows = [
         StoredClientRow(
             client_row_id=entry["client_row_id"],
-            provider_id=entry["provider_id"],
+            connector_id=entry["connector_id"],
             issuer=entry["issuer"],
             client_id=entry["client_id"],
             source=entry["source"],

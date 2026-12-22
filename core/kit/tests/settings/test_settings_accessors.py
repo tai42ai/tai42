@@ -6,8 +6,6 @@ reset_all_settings afterward keeps the cached singletons from leaking.
 import pytest
 from pydantic import ValidationError
 
-pytest.importorskip("langgraph")
-
 from tai42_kit.clients.settings import ClientSettings, MCPClientSettings, mcp_client_settings
 from tai42_kit.llm import settings as llm_settings_mod
 from tai42_kit.logging.settings import LoggingSettings, logging_settings
@@ -52,7 +50,6 @@ def test_llm_settings_accessors_build():
     assert llm_settings_mod.llm_provider_settings().llm == "openai"
     assert llm_settings_mod.llm_settings().model == "gpt-4o"
     assert llm_settings_mod.embedding_settings().model == "text-embedding-3-small"
-    assert isinstance(llm_settings_mod.llm_store_connection_options(), llm_settings_mod.LlmStoreConnectionOptions)
     assert isinstance(
         llm_settings_mod.llm_checkpoint_connection_options(), llm_settings_mod.LlmCheckpointConnectionOptions
     )
@@ -108,12 +105,10 @@ def test_checkpoint_shared_value_bytes_none_is_refused():
         llm_settings_mod.LLMProviderSettings(checkpoint_shared_value_bytes=None)  # pyright: ignore[reportArgumentType]
 
 
-def test_conn_strings_default_to_none():
+def test_conn_string_defaults_to_none():
     # No hidden localhost: an unset conn string falls back per provider to the
     # shared connection namespace at the resource factory, not here.
-    provider = llm_settings_mod.LLMProviderSettings()
-    assert provider.checkpoint_conn_string is None
-    assert provider.store_conn_string is None
+    assert llm_settings_mod.LLMProviderSettings().checkpoint_conn_string is None
 
 
 @pytest.mark.parametrize(

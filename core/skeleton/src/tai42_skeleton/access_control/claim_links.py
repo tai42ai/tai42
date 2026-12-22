@@ -109,7 +109,7 @@ async def create_claim_link(
     api_key: str,
     caller_id: str | None,
     caller_is_admin: bool,
-    caller_owner_claim: str | None,
+    caller_principal: str | None,
     ttl_seconds: int | None,
 ) -> dict:
     """Mint a one-time claim link for ``api_key`` and return its carrier.
@@ -118,10 +118,9 @@ async def create_claim_link(
     (the standing every door reads, its verified owner equal to the stored one): an
     unresolvable key, or one that could not authenticate a request, is a 400 (never a dead
     QR). The resolved identity must satisfy the ownership rule
-    — (a) the caller is admin (any key), (b) the resolved key is owned by the caller's
-    own principal (its owner claim is the caller's principal — the owner behind an owned
-    caller key, else the caller itself), or (c) the resolved identity IS the caller's own
-    key — else a 403. (An authenticated caller CAN thus distinguish a live key from garbage
+    — (a) the caller is admin (any key), (b) the resolved key is owned by
+    ``caller_principal``, the principal the caller acts as, or (c) the resolved identity IS
+    the caller's own key — else a 403. (An authenticated caller CAN thus distinguish a live key from garbage
     here; this adds no capability the ``/api/auth/me`` carve-out does not already grant a
     caller holding a candidate key. The uniform-404 no-oracle rule is the EXCHANGE
     surface's, not creation's.)
@@ -155,10 +154,8 @@ async def create_claim_link(
         raise ClaimLinkError(400, _INVALID_KEY_MESSAGE) from exc
     resolved_owner = standing.owner
     is_own_key = resolved_user_id == caller_id
-    # The caller acts as a principal: an owned caller key acts as its OWNER principal, a
-    # top-level caller key as itself. Ownership stays one level deep, so a non-admin may
-    # share a key only when its own principal owns it (an ownerless target never matches).
-    caller_principal = caller_owner_claim or caller_id
+    # Ownership stays one level deep, so a non-admin may share a key only when its own
+    # principal owns it (an ownerless target never matches).
     is_owned_by_caller_principal = resolved_owner is not None and resolved_owner == caller_principal
 
     if not (caller_is_admin or is_own_key or is_owned_by_caller_principal):

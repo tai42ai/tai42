@@ -6,25 +6,19 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 
 import pytest
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.versioning.errors import DocumentNotFoundError
 
 import tai42_skeleton.access_control.feature_reach as feature_reach
-import tai42_skeleton.access_control.policy as policy_module
 import tai42_skeleton.access_control.role_grants as role_grants_module
-import tai42_skeleton.access_control.store as store_module
-from tai42_skeleton.access_control.feature_reach import readable_feature_tags
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    reset_request_is_admin,
-    set_request_identity_claims,
-    set_request_is_admin,
-)
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, grantable_feature_tags
+from tai42_skeleton.access_control.feature_reach import principal_readable_feature_tags, readable_feature_tags
+from tai42_skeleton.access_control.role_surface import grantable_feature_tags
+from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import AccessControlSettings
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 # Feature tags a role's level opens, one the base tier keeps for an admin, and one no route carries.
 _ASKED = frozenset({"presets", "hooks", "schedules", "states", "access-control", "no-such-feature"})
@@ -36,8 +30,7 @@ def policies(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     pg = FakeAccessControlPg()
     pg.add_policy("member", scopes=["presets"], policy_data={ROLE_POINTER_KEY: "member-role"})
     pg.add_policy("unroled", scopes=["presets"])
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
     return pg
 
 
@@ -57,15 +50,19 @@ def role_grants(monkeypatch: pytest.MonkeyPatch) -> dict[str, dict[str, str]]:
 
 @contextmanager
 def _acting(user_id: str | None, *, admin: bool = False) -> Iterator[None]:
-    user = set_request_user_id(user_id)
-    claims = set_request_identity_claims(None if user_id is None else {"sub": user_id})
-    is_admin = set_request_is_admin(admin)
-    try:
+    if user_id is None:
         yield
-    finally:
-        reset_request_is_admin(is_admin)
-        reset_request_identity_claims(claims)
-        reset_request_user_id(user)
+        return
+    identity = CallerIdentity(
+        user_id=user_id,
+        principal=user_id,
+        claims={"sub": user_id},
+        is_admin=admin,
+        principal_is_admin=admin,
+        key_fingerprint="",
+    )
+    with execution_identity_scope(identity):
+        yield
 
 
 def test_the_asked_tags_hold_both_a_tag_a_level_opens_and_a_registered_admin_only_tag() -> None:
@@ -119,3 +116,27 @@ async def test_a_principal_with_no_policy_is_refused_with_the_standing_reason() 
 async def test_no_asked_tag_reads_none_without_resolving_the_caller() -> None:
     with _acting("stranger"):
         assert await readable_feature_tags(()) == frozenset()
+
+
+async def test_a_named_account_reads_the_tags_its_own_role_grants_whoever_acts(
+    role_grants: dict[str, dict[str, str]],
+) -> None:
+    role_grants["member-role"] = {"presets": "read", "schedules": "write", "hooks": "none"}
+    with _acting("unroled", admin=True):
+        assert await principal_readable_feature_tags("member", _ASKED) == {"presets", "schedules"}
+
+
+async def test_a_named_admin_account_reads_every_asked_tag(policies: FakeAccessControlPg) -> None:
+    policies.add_policy("root", scopes=["*"])
+    with _acting(None):
+        assert await principal_readable_feature_tags("root", _ASKED) == _ASKED
+
+
+async def test_a_named_account_with_no_policy_is_refused_with_the_standing_reason() -> None:
+    with pytest.raises(PermissionDeniedError, match=r"^access denied: principal has no policy$"):
+        await principal_readable_feature_tags("stranger", _ASKED)
+
+
+async def test_a_named_account_reads_every_asked_tag_with_access_control_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(feature_reach, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    assert await principal_readable_feature_tags("stranger", _ASKED) == _ASKED

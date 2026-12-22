@@ -2,8 +2,8 @@
 stop): both forms of ``backend_cancel_task`` on a queued job and on a running one, and the running
 job ``backend_active_tasks`` lists.
 
-The worker serves a queue of its own per test, so no other job reaches it. Skipped
-when no Redis is reachable (see ``needs_live_redis`` in the conftest).
+The worker serves a queue of its own per test, so no other job reaches it. These are
+``integration`` tests: ``TAI_TEST_RQ_REDIS`` names the live Redis; selected without it, they fail.
 """
 
 from __future__ import annotations
@@ -23,19 +23,19 @@ from rq.job import Job, JobStatus
 from tai42_backend_rq.backend import RqBackend
 from tai42_backend_rq.settings import rq_settings
 
-from .conftest import LIVE_REDIS_URL, backend_tools, needs_live_redis
+from .conftest import backend_tools
 
-pytestmark = needs_live_redis
+pytestmark = pytest.mark.integration
 
 tools = backend_tools()
 
 
-def hold(marker_key: str, seconds: float) -> str:
+def hold(redis_url: str, marker_key: str, seconds: float) -> str:
     """RQ job body: mark its start, run ``seconds`` in short sleeps, mark its end.
 
     The short sleeps let a stop raised into the job's thread (the ``solo`` pool's) land between them.
     """
-    conn = Redis.from_url(LIVE_REDIS_URL)
+    conn = Redis.from_url(redis_url)
     try:
         conn.rpush(marker_key, "started")
         deadline = time.monotonic() + seconds
@@ -48,20 +48,22 @@ def hold(marker_key: str, seconds: float) -> str:
 
 
 @pytest.fixture
-async def queue(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Queue]:
+async def queue(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, live_redis: str
+) -> AsyncIterator[Queue]:
     """A queue of this test's own, served by a real worker running in this process.
 
     The worker runs on the pool the test names, ``prefork`` unless it names one.
     """
     pool = getattr(request, "param", "prefork")
     name = f"cancel-live-{uuid.uuid4().hex}"
-    monkeypatch.setenv("RQ_REDIS_URL", LIVE_REDIS_URL)
+    monkeypatch.setenv("RQ_REDIS_URL", live_redis)
     monkeypatch.setenv("RQ_QUEUE_NAME", name)
     rq_settings.cache_clear()
-    conn = Redis.from_url(LIVE_REDIS_URL)
+    conn = Redis.from_url(live_redis)
     backend = cast("Any", RqBackend)()
     worker_task = asyncio.create_task(
-        backend.launch(["worker", "--redis-url", LIVE_REDIS_URL, "--name", name, "--loglevel", "ERROR", "--pool", pool])
+        backend.launch(["worker", "--redis-url", live_redis, "--name", name, "--loglevel", "ERROR", "--pool", pool])
     )
     try:
         yield Queue(name, connection=conn)
@@ -83,19 +85,19 @@ def _marks(conn: Redis, marker_key: str) -> list[str]:
     return [v.decode() for v in cast("list[bytes]", conn.lrange(marker_key, 0, -1))]
 
 
-def _enqueue(queue: Queue, seconds: float) -> tuple[Job, str]:
+def _enqueue(queue: Queue, redis_url: str, seconds: float) -> tuple[Job, str]:
     marker_key = f"cancel-live-marks:{uuid.uuid4().hex}"
-    return queue.enqueue(hold, marker_key, seconds), marker_key
+    return queue.enqueue(hold, redis_url, marker_key, seconds), marker_key
 
 
-async def _running(queue: Queue, seconds: float) -> tuple[Job, str]:
-    job, marker_key = _enqueue(queue, seconds)
+async def _running(queue: Queue, redis_url: str, seconds: float) -> tuple[Job, str]:
+    job, marker_key = _enqueue(queue, redis_url, seconds)
     await _until(lambda: _marks(queue.connection, marker_key) == ["started"])
     return job, marker_key
 
 
-async def test_cancel_without_terminate_leaves_a_running_job_and_its_data_alone(queue: Queue) -> None:
-    job, marker_key = await _running(queue, 2.0)
+async def test_cancel_without_terminate_leaves_a_running_job_and_its_data_alone(queue: Queue, live_redis: str) -> None:
+    job, marker_key = await _running(queue, live_redis, 2.0)
 
     assert await tools.backend_cancel_task(job.id) == f"Task {job.id} is running and is left to finish"
     assert await tools.backend_task_status(job.id) == JobStatus.STARTED
@@ -107,9 +109,9 @@ async def test_cancel_without_terminate_leaves_a_running_job_and_its_data_alone(
 
 
 @pytest.mark.parametrize("terminate", [False, True])
-async def test_cancel_keeps_a_queued_job_from_running(queue: Queue, terminate: bool) -> None:
-    ahead, _ = await _running(queue, 1.0)
-    job, marker_key = _enqueue(queue, 0.0)
+async def test_cancel_keeps_a_queued_job_from_running(queue: Queue, live_redis: str, terminate: bool) -> None:
+    ahead, _ = await _running(queue, live_redis, 1.0)
+    job, marker_key = _enqueue(queue, live_redis, 0.0)
 
     assert await tools.backend_cancel_task(job.id, terminate=terminate) == f"Task {job.id} canceled"
 
@@ -121,8 +123,8 @@ async def test_cancel_keeps_a_queued_job_from_running(queue: Queue, terminate: b
 
 
 @pytest.mark.parametrize("queue", ["prefork", "solo"], indirect=True)
-async def test_cancel_with_terminate_stops_a_running_job(queue: Queue) -> None:
-    job, marker_key = await _running(queue, 30.0)
+async def test_cancel_with_terminate_stops_a_running_job(queue: Queue, live_redis: str) -> None:
+    job, marker_key = await _running(queue, live_redis, 30.0)
 
     assert await tools.backend_cancel_task(job.id, terminate=True) == f"Task {job.id} stopped"
     assert job.get_status() == JobStatus.STOPPED
@@ -130,8 +132,8 @@ async def test_cancel_with_terminate_stops_a_running_job(queue: Queue) -> None:
     assert _marks(queue.connection, marker_key) == ["started"]
 
 
-async def test_active_tasks_lists_a_running_job_from_rqs_job_record(queue: Queue) -> None:
-    job, _ = await _running(queue, 2.0)
+async def test_active_tasks_lists_a_running_job_from_rqs_job_record(queue: Queue, live_redis: str) -> None:
+    job, _ = await _running(queue, live_redis, 2.0)
     running = Job.fetch(job.id, connection=queue.connection)
     assert running.worker_name is not None
     assert running.enqueued_at is not None

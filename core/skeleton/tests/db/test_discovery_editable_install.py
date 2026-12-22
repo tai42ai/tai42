@@ -21,13 +21,14 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
-import tai42_kit.db.migrations as kit_migrations
-from tai42_kit.db import ComponentStatus, MigrationEntry, SchemaOutOfDateError, discover_migrations
+from tai42_kit.db import SchemaOutOfDateError
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.db import boot_gate
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import distribution_map
+
+from .conftest import report_every_migration_pending
 
 _DIST = "tai42-editprobe"
 _TOP_LEVEL = "tai42_editprobe"
@@ -126,21 +127,7 @@ def test_editable_install_chain_is_discovered_by_migrate(monkeypatch: pytest.Mon
 async def test_editable_install_chain_is_checked_by_the_boot_gate(
     monkeypatch: pytest.MonkeyPatch, editable_probe: Path
 ) -> None:
-    checked: list[MigrationEntry] = []
-
-    async def status(entries: list[MigrationEntry]) -> list[ComponentStatus]:
-        checked.extend(entries)
-        return [
-            ComponentStatus(
-                component=entry.component,
-                applied_versions=(),
-                pending=tuple(discover_migrations(entry.migrations_dir)),
-                mismatches=(),
-            )
-            for entry in entries
-        ]
-
-    monkeypatch.setattr(kit_migrations, "migration_status", status)
+    checked = report_every_migration_pending(monkeypatch)
     monkeypatch.setattr(boot_gate, "component_store_configured", lambda component: component == _DIST)
     monkeypatch.setattr(boot_gate, "component_store_settings", lambda component: SimpleNamespace(pg_dsn="runtime"))
     manifest = Manifest.model_validate(

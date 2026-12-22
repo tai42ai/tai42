@@ -9,7 +9,6 @@ import subprocess
 import sys
 import textwrap
 import threading
-from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +17,8 @@ from tai42_contract.monitoring import MonitoringExportHealth
 
 from tai42_skeleton.monitoring import NoOpWriter, init_monitoring, metrics, registry, reset_monitoring
 from tai42_skeleton.monitoring import health_watch as hw
+
+pytestmark = pytest.mark.usefixtures("monitoring_registry_cleared")
 
 
 class FakeWriter(NoOpWriter):
@@ -61,13 +62,6 @@ class _Hooks:
         if self.fail:
             raise RuntimeError("hooks down")
         self.events.append((topic, payload, monitoring_disabled))
-
-
-@pytest.fixture(autouse=True)
-def _reset() -> Iterator[None]:
-    reset_monitoring()
-    yield
-    reset_monitoring()
 
 
 def _total(field: str) -> int:

@@ -3,16 +3,17 @@
 from __future__ import annotations
 
 import pytest
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_accounts_postgres import rate_limit
 from tai42_accounts_postgres.rate_limit import RateLimitedError, RateLimiter
 from tai42_accounts_postgres.settings import AccountsSettings
 
-from .conftest import FakeRedis, make_redis_ctx
+from .conftest import FakeRedis
 
 
 def _limiter(monkeypatch, fake: FakeRedis) -> RateLimiter:
-    monkeypatch.setattr(rate_limit, "client_ctx", make_redis_ctx(fake))
+    monkeypatch.setattr(rate_limit, "client_ctx", client_ctx_yielding(fake))
     settings = AccountsSettings()
     return RateLimiter(settings.redis, settings)
 

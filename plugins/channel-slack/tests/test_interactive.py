@@ -21,6 +21,7 @@ from tai42_contract.interactions import (
     FormShapeKind,
     SubmittedEvent,
 )
+from tai42_contract.interactions.models import Wording
 
 from tai42_channel_slack.blocks import REPLY_ACTION_PREFIX, SELECT_ACTION_PREFIX, encode_reply_value
 from tai42_channel_slack.correlation import store_correlation, store_form_record
@@ -42,6 +43,7 @@ from .conftest import (
     make_interactive_body,
     make_request,
     signed_headers,
+    signed_interactive_request,
 )
 
 pytestmark = pytest.mark.usefixtures("slack_env")
@@ -60,11 +62,6 @@ _SCHEMA: dict[str, Any] = {
     },
     "required": ["full_name"],
 }
-
-
-def _signed(payload: dict[str, Any]):
-    body = make_interactive_body(payload)
-    return make_request(body, signed_headers(body, TEST_SIGNING_SECRET))
 
 
 async def _seed_form(fake_redis) -> None:
@@ -106,7 +103,7 @@ async def test_unsigned_request_is_401(fake_redis):
 
 
 async def test_unset_signing_secret_is_500(no_slack_env):
-    response = await slack_interactive(_signed(_block_actions()))
+    response = await slack_interactive(signed_interactive_request(_block_actions()))
     assert response.status_code == 500
     assert body_json(response) == {"error": "channel misconfigured"}
 
@@ -124,7 +121,7 @@ async def test_body_without_payload_field_is_400():
 
 
 async def test_unknown_payload_type_is_acked_ignored():
-    response = await slack_interactive(_signed({"type": "shortcut"}))
+    response = await slack_interactive(signed_interactive_request({"type": "shortcut"}))
     assert response.status_code == 200
     assert body_json(response) == {"status": "ignored"}
 
@@ -156,7 +153,7 @@ async def test_select_button_tap_resolves_via_ladder(fake_redis, channels, stub_
     # message ts as the correlation key and the button value as the answer.
     await store_correlation("123.456", _CALLBACK, "int-1", datetime.now(UTC) + timedelta(minutes=10))
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
-    response = await slack_interactive(_signed(_select_tap(index=1, value="blue")))
+    response = await slack_interactive(signed_interactive_request(_select_tap(index=1, value="blue")))
 
     assert response.status_code == 200
     assert body_json(response) == {"status": "forwarded"}
@@ -171,15 +168,15 @@ async def test_select_button_tap_resolves_via_ladder(fake_redis, channels, stub_
 async def test_notify_option_tap_bridges_on_correlation_miss(fake_redis, channels, stub_conversations):
     # A notify-option tap has no pending ask: the thread peek misses, so the option
     # text enters the conversation as a visitor message (no ladder call).
-    response = await slack_interactive(_signed(_select_tap(index=0, value="apples")))
+    response = await slack_interactive(signed_interactive_request(_select_tap(index=0, value="apples")))
 
     assert response.status_code == 200
     assert body_json(response) == {"status": "accepted"}
     assert channels.inbound_calls == []
     assert len(stub_conversations.accept_calls) == 1
     call = stub_conversations.accept_calls[0]
-    assert call.text == "apples"
-    assert call.client_address == TEST_DEFAULT_RECIPIENT
+    assert call["text"] == "apples"
+    assert call["client_address"] == TEST_DEFAULT_RECIPIENT
 
 
 async def test_tap_from_non_allowlisted_channel_bridges_without_resolving(fake_redis, channels, stub_conversations):
@@ -189,15 +186,17 @@ async def test_tap_from_non_allowlisted_channel_bridges_without_resolving(fake_r
     # channel can never resolve a pending ask, exactly as a typed message would not.
     await store_correlation("123.456", _CALLBACK, "int-1", datetime.now(UTC) + timedelta(minutes=10))
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
-    response = await slack_interactive(_signed(_select_tap(index=1, value="blue", channel_id="C0OUTSIDE")))
+    response = await slack_interactive(
+        signed_interactive_request(_select_tap(index=1, value="blue", channel_id="C0OUTSIDE"))
+    )
 
     assert response.status_code == 200
     assert body_json(response) == {"status": "accepted"}
     assert channels.inbound_calls == []  # the ladder was never consulted
     assert len(stub_conversations.accept_calls) == 1
     call = stub_conversations.accept_calls[0]
-    assert call.text == "blue"
-    assert call.client_address == "C0OUTSIDE"
+    assert call["text"] == "blue"
+    assert call["client_address"] == "C0OUTSIDE"
 
 
 def _reply_tap(
@@ -227,24 +226,24 @@ async def test_reply_option_tap_bridges_with_reply_id_param(fake_redis, channels
     # A notify reply-option tap carries the submit text plus the author-set id in its value
     # envelope. With no pending ask it bridges: the text is the turn, and the id rides as
     # params.reply_id (the channel-agnostic tap enrichment a consumer reads).
-    response = await slack_interactive(_signed(_reply_tap(text="Retry it", option_id="opt-retry")))
+    response = await slack_interactive(signed_interactive_request(_reply_tap(text="Retry it", option_id="opt-retry")))
 
     assert response.status_code == 200
     assert body_json(response) == {"status": "accepted"}
     assert channels.inbound_calls == []
     (call,) = stub_conversations.accept_calls
-    assert call.text == "Retry it"
-    assert call.params == {"reply_id": "opt-retry"}
+    assert call["text"] == "Retry it"
+    assert call["params"] == {"reply_id": "opt-retry"}
 
 
 async def test_reply_option_tap_without_id_bridges_without_params(fake_redis, channels, stub_conversations):
     # A reply option with no author-set id bridges the text with no enrichment params.
-    response = await slack_interactive(_signed(_reply_tap(text="Just this", option_id=None)))
+    response = await slack_interactive(signed_interactive_request(_reply_tap(text="Just this", option_id=None)))
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
-    assert call.text == "Just this"
-    assert call.params is None
+    assert call["text"] == "Just this"
+    assert call["params"] is None
 
 
 async def test_reply_option_tap_forwards_reply_id_on_the_answer_path(fake_redis, channels, stub_conversations):
@@ -252,7 +251,7 @@ async def test_reply_option_tap_forwards_reply_id_on_the_answer_path(fake_redis,
     # id rides the InboundBridge.params the ladder threads to the callback and the turn.
     await store_correlation("123.456", _CALLBACK, "int-1", datetime.now(UTC) + timedelta(minutes=10))
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
-    response = await slack_interactive(_signed(_reply_tap(text="Yes", option_id="opt-yes")))
+    response = await slack_interactive(signed_interactive_request(_reply_tap(text="Yes", option_id="opt-yes")))
 
     assert body_json(response) == {"status": "forwarded"}
     (call,) = channels.inbound_calls
@@ -266,7 +265,7 @@ async def test_link_option_tap_is_acked_ignored(fake_redis, channels, stub_conve
     tap = _reply_tap()
     tap["actions"][0]["action_id"] = "tai42_link:0"
     tap["actions"][0]["url"] = "https://app.test/dash"
-    response = await slack_interactive(_signed(tap))
+    response = await slack_interactive(signed_interactive_request(tap))
 
     assert body_json(response) == {"status": "ignored"}
     assert channels.inbound_calls == []
@@ -274,7 +273,7 @@ async def test_link_option_tap_is_acked_ignored(fake_redis, channels, stub_conve
 
 
 async def test_select_tap_without_value_is_acked_ignored(fake_redis, channels, stub_conversations):
-    response = await slack_interactive(_signed(_select_tap(value=None)))
+    response = await slack_interactive(signed_interactive_request(_select_tap(value=None)))
     assert response.status_code == 200
     assert body_json(response) == {"status": "ignored"}
     assert channels.inbound_calls == []
@@ -284,7 +283,7 @@ async def test_select_tap_without_value_is_acked_ignored(fake_redis, channels, s
 async def test_select_tap_without_anchor_ts_is_acked_ignored(fake_redis, channels, stub_conversations):
     payload = _select_tap()
     payload["container"] = {"type": "message"}  # no message_ts
-    response = await slack_interactive(_signed(payload))
+    response = await slack_interactive(signed_interactive_request(payload))
     assert response.status_code == 200
     assert body_json(response) == {"status": "ignored"}
     assert channels.inbound_calls == []
@@ -309,7 +308,7 @@ async def test_block_actions_opens_modal_with_exact_payload(fake_redis, http_scr
     await _seed_form(fake_redis)
     http_script.results.append(httpx.Response(200, json={"ok": True}))
 
-    response = await slack_interactive(_signed(_block_actions()))
+    response = await slack_interactive(signed_interactive_request(_block_actions()))
 
     assert body_json(response) == {"status": "opened"}
     (req,) = http_script.requests
@@ -344,7 +343,7 @@ async def test_block_actions_modal_carries_the_reserved_per_send_data_and_pages(
     )
     http_script.results.append(httpx.Response(200, json={"ok": True}))
 
-    await slack_interactive(_signed(_block_actions()))
+    await slack_interactive(signed_interactive_request(_block_actions()))
 
     (req,) = http_script.requests
     view = json.loads(req.content)["view"]
@@ -367,7 +366,7 @@ async def test_block_actions_modal_carries_the_number_bounds_slack_checks_inside
     await store_form_record(_INTERACTION_ID, _CALLBACK, schema, _QUESTION, datetime.now(UTC) + timedelta(minutes=10))
     http_script.results.append(httpx.Response(200, json={"ok": True}))
 
-    await slack_interactive(_signed(_block_actions()))
+    await slack_interactive(signed_interactive_request(_block_actions()))
 
     (req,) = http_script.requests
     view = json.loads(req.content)["view"]
@@ -390,11 +389,11 @@ async def test_block_actions_open_reads_cancel_and_title_off_the_record(fake_red
         _SCHEMA,
         _QUESTION,
         datetime.now(UTC) + timedelta(minutes=10),
-        wording={"form": {"open": "Start", "cancel": "Not now", "title": "Tell us"}},
+        wording=Wording.model_validate({"form": {"open": "Start", "cancel": "Not now", "title": "Tell us"}}),
     )
     http_script.results.append(httpx.Response(200, json={"ok": True}))
 
-    await slack_interactive(_signed(_block_actions()))
+    await slack_interactive(signed_interactive_request(_block_actions()))
 
     view = json.loads(http_script.requests[0].content)["view"]
     assert view["close"] == {"type": "plain_text", "text": "Not now"}
@@ -410,11 +409,11 @@ async def test_block_actions_open_reads_page_less_submit_off_the_record(fake_red
         _SCHEMA,
         _QUESTION,
         datetime.now(UTC) + timedelta(minutes=10),
-        wording={"form": {"submit": "Send it"}},
+        wording=Wording.model_validate({"form": {"submit": "Send it"}}),
     )
     http_script.results.append(httpx.Response(200, json={"ok": True}))
 
-    await slack_interactive(_signed(_block_actions()))
+    await slack_interactive(signed_interactive_request(_block_actions()))
 
     view = json.loads(http_script.requests[0].content)["view"]
     assert view["submit"] == {"type": "plain_text", "text": "Send it"}
@@ -422,7 +421,7 @@ async def test_block_actions_open_reads_page_less_submit_off_the_record(fake_red
 
 async def test_block_actions_missing_record_acks_without_opening(fake_redis, http_script):
     # The button outlived its question (record expired) — nothing to open.
-    response = await slack_interactive(_signed(_block_actions()))
+    response = await slack_interactive(signed_interactive_request(_block_actions()))
 
     assert body_json(response) == {"status": "ignored"}
     assert http_script.requests == []
@@ -431,7 +430,7 @@ async def test_block_actions_missing_record_acks_without_opening(fake_redis, htt
 async def test_block_actions_unknown_action_is_ignored(fake_redis, http_script):
     await _seed_form(fake_redis)
 
-    response = await slack_interactive(_signed(_block_actions(action_id="some_other_button")))
+    response = await slack_interactive(signed_interactive_request(_block_actions(action_id="some_other_button")))
 
     assert body_json(response) == {"status": "ignored"}
     assert http_script.requests == []
@@ -439,7 +438,7 @@ async def test_block_actions_unknown_action_is_ignored(fake_redis, http_script):
 
 async def test_block_actions_without_value_raises(fake_redis):
     with pytest.raises(ValueError, match="interaction id"):
-        await slack_interactive(_signed(_block_actions(value=None)))
+        await slack_interactive(signed_interactive_request(_block_actions(value=None)))
 
 
 async def test_block_actions_without_trigger_id_raises(fake_redis):
@@ -448,7 +447,7 @@ async def test_block_actions_without_trigger_id_raises(fake_redis):
     del payload["trigger_id"]
 
     with pytest.raises(ValueError, match="trigger_id"):
-        await slack_interactive(_signed(payload))
+        await slack_interactive(signed_interactive_request(payload))
 
 
 async def test_failed_views_open_surfaces_loudly(fake_redis, http_script):
@@ -458,7 +457,7 @@ async def test_failed_views_open_surfaces_loudly(fake_redis, http_script):
     http_script.results.append(httpx.Response(200, json={"ok": False, "error": "expired_trigger_id"}))
 
     with pytest.raises(ChannelDeliveryError, match="expired_trigger_id"):
-        await slack_interactive(_signed(_block_actions()))
+        await slack_interactive(signed_interactive_request(_block_actions()))
 
 
 async def test_failed_views_open_surfaces_every_documented_field(fake_redis, http_script):
@@ -478,7 +477,7 @@ async def test_failed_views_open_surfaces_every_documented_field(fake_redis, htt
     http_script.results.append(httpx.Response(200, json=body))
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
-        await slack_interactive(_signed(_block_actions()))
+        await slack_interactive(signed_interactive_request(_block_actions()))
 
     assert (
         "views.open failed: error='invalid_arguments' warning='missing_charset' "
@@ -494,7 +493,7 @@ async def test_view_submission_forwards_coerced_answer_and_closes(fake_redis, ch
     await _seed_form(fake_redis)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert response.status_code == 200
     assert body_json(response) == {}  # empty body closes the modal
@@ -528,7 +527,7 @@ async def test_view_submission_forwards_an_email_or_url_text_input_value(
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
     state = {"field": {FIELD_ACTION_ID: {"type": element_type, "value": submitted}}}
 
-    response = await slack_interactive(_signed(_view_submission(state=state)))
+    response = await slack_interactive(signed_interactive_request(_view_submission(state=state)))
 
     assert response.status_code == 200
     (call,) = channels.inbound_calls
@@ -543,7 +542,7 @@ async def test_view_submission_retry_kept_shows_door_reason_keeps_record(fake_re
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     channels.inbound_retry_reason = "full_name is required"
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {
         "response_action": "errors",
@@ -560,7 +559,7 @@ async def test_view_submission_retry_kept_pins_door_named_field_block(fake_redis
     channels.inbound_retry_reason = "Enter a whole number"
     channels.inbound_retry_field = "count"
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {
         "response_action": "errors",
@@ -592,7 +591,7 @@ async def test_view_submission_retry_kept_pins_an_end_time_refusal_under_the_end
         "end_time": {FIELD_ACTION_ID: {"type": "timepicker", "selected_time": "09:00"}},
     }
 
-    response = await slack_interactive(_signed(_view_submission(state=state)))
+    response = await slack_interactive(signed_interactive_request(_view_submission(state=state)))
 
     assert body_json(response) == {
         "response_action": "errors",
@@ -608,7 +607,7 @@ async def test_view_submission_retry_kept_unknown_field_falls_back_to_first(fake
     channels.inbound_retry_reason = "bad"
     channels.inbound_retry_field = "not_a_field"
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {"response_action": "errors", "errors": {"full_name": "bad"}}
 
@@ -620,7 +619,7 @@ async def test_view_submission_retry_kept_without_reason_uses_generic_text(fake_
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     channels.inbound_retry_reason = None
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {"response_action": "errors", "errors": {"full_name": _RETRY_TEXT}}
     assert fake_redis.store[_FORM_KEY]
@@ -635,12 +634,12 @@ async def test_view_submission_retry_kept_draws_caller_rejected_with_reason(fake
         _SCHEMA,
         _QUESTION,
         datetime.now(UTC) + timedelta(minutes=10),
-        wording={"answer": {"rejected": "We could not accept that: {reason}"}},
+        wording=Wording.model_validate({"answer": {"rejected": "We could not accept that: {reason}"}}),
     )
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     channels.inbound_retry_reason = "full_name is required"
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {
         "response_action": "errors",
@@ -656,12 +655,12 @@ async def test_view_submission_retry_kept_caller_rejected_without_reason_token_i
         _SCHEMA,
         _QUESTION,
         datetime.now(UTC) + timedelta(minutes=10),
-        wording={"answer": {"rejected": "Please check your entries."}},
+        wording=Wording.model_validate({"answer": {"rejected": "Please check your entries."}}),
     )
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     channels.inbound_retry_reason = "full_name is required"
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {"response_action": "errors", "errors": {"full_name": "Please check your entries."}}
 
@@ -677,12 +676,12 @@ async def test_view_submission_retry_kept_caller_rejected_without_door_reason_le
         _SCHEMA,
         _QUESTION,
         datetime.now(UTC) + timedelta(minutes=10),
-        wording={"answer": {"rejected": "Not accepted: {reason}"}},
+        wording=Wording.model_validate({"answer": {"rejected": "Not accepted: {reason}"}}),
     )
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     channels.inbound_retry_reason = None
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {
         "response_action": "errors",
@@ -696,7 +695,7 @@ async def test_view_submission_bridged_shows_expired_drops_record(fake_redis, ch
     await _seed_form(fake_redis)
     channels.inbound_outcome = InboundAnswerOutcome.BRIDGED
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {"response_action": "errors", "errors": {"full_name": _EXPIRED_TEXT}}
     assert _FORM_KEY not in fake_redis.store  # released by the ladder (mirrored)
@@ -710,7 +709,7 @@ async def test_view_submission_bridged_kept_closes_without_expired_notice(fake_r
     await _seed_form(fake_redis)
     channels.inbound_outcome = InboundAnswerOutcome.BRIDGED_KEPT
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert response.status_code == 200
     assert body_json(response) == {}  # empty body closes the modal — no expired notice
@@ -724,7 +723,7 @@ async def test_view_submission_no_correlation_shows_expired(fake_redis, channels
     await _seed_form(fake_redis)
     channels.inbound_outcome = InboundAnswerOutcome.NO_CORRELATION
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {"response_action": "errors", "errors": {"full_name": _EXPIRED_TEXT}}
 
@@ -734,7 +733,7 @@ async def test_view_submission_forward_error_raises(fake_redis, channels):
     channels.inbound_error = AnswerForwardError("callback forward failed: HTTP 500 from the interactions door")
 
     with pytest.raises(AnswerForwardError, match="HTTP 500"):
-        await slack_interactive(_signed(_view_submission()))
+        await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert fake_redis.store[_FORM_KEY]  # kept for Slack's implicit resubmit
 
@@ -742,7 +741,7 @@ async def test_view_submission_forward_error_raises(fake_redis, channels):
 async def test_view_submission_missing_record_shows_expired(fake_redis, channels):
     # The form record lapsed between opening the modal and submitting it — the channel
     # never reaches the ladder.
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {"response_action": "errors", "errors": {"full_name": _EXPIRED_TEXT}}
     assert channels.inbound_calls == []
@@ -757,11 +756,11 @@ async def test_view_submission_gone_ask_draws_the_caller_unavailable_line(fake_r
         _SCHEMA,
         _QUESTION,
         _future(),
-        wording={"status": {"unavailable": "This form is closed now."}},
+        wording=Wording.model_validate({"status": {"unavailable": "This form is closed now."}}),
     )
     channels.inbound_outcome = outcome
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {"response_action": "errors", "errors": {"full_name": "This form is closed now."}}
 
@@ -770,7 +769,7 @@ async def test_view_submission_missing_record_draws_the_carried_unavailable_line
     # The record is gone, so the caller's ``status.unavailable`` comes from the view's own carrier.
     metadata = json.dumps({"id": _INTERACTION_ID, "unavailable": "This form is closed now."})
 
-    response = await slack_interactive(_signed(_view_submission(private_metadata=metadata)))
+    response = await slack_interactive(signed_interactive_request(_view_submission(private_metadata=metadata)))
 
     assert body_json(response) == {"response_action": "errors", "errors": {"full_name": "This form is closed now."}}
     assert channels.inbound_calls == []
@@ -783,11 +782,11 @@ async def test_block_actions_open_carries_the_record_unavailable_line(fake_redis
         _SCHEMA,
         _QUESTION,
         _future(),
-        wording={"status": {"unavailable": "This form is closed now."}},
+        wording=Wording.model_validate({"status": {"unavailable": "This form is closed now."}}),
     )
     http_script.results.append(httpx.Response(200, json={"ok": True}))
 
-    await slack_interactive(_signed(_block_actions()))
+    await slack_interactive(signed_interactive_request(_block_actions()))
 
     view = json.loads(http_script.requests[0].content)["view"]
     assert decode_private_metadata(view["private_metadata"]).unavailable == "This form is closed now."
@@ -800,12 +799,12 @@ async def test_field_change_re_render_carries_the_record_unavailable_line(fake_r
         _COND_SCHEMA,
         _QUESTION,
         _future(),
-        wording={"status": {"unavailable": "This form is closed now."}},
+        wording=Wording.model_validate({"status": {"unavailable": "This form is closed now."}}),
     )
     http_script.results.append(httpx.Response(200, json={"ok": True}))
     state = {"kind": {FIELD_ACTION_ID: {"type": "radio_buttons", "selected_option": {"value": "b"}}}}
 
-    await slack_interactive(_signed(_field_action("kind", state)))
+    await slack_interactive(signed_interactive_request(_field_action("kind", state)))
 
     view = json.loads(http_script.requests[0].content)["view"]
     assert decode_private_metadata(view["private_metadata"]).unavailable == "This form is closed now."
@@ -814,11 +813,11 @@ async def test_field_change_re_render_carries_the_record_unavailable_line(fake_r
 async def test_view_submission_missing_record_and_empty_state_raises(fake_redis):
     # No record and no input block to pin the error on: malformed, raised loudly.
     with pytest.raises(ValueError, match="no input block"):
-        await slack_interactive(_signed(_view_submission(state={})))
+        await slack_interactive(signed_interactive_request(_view_submission(state={})))
 
 
 async def test_view_submission_wrong_callback_id_is_ignored(fake_redis, http_script):
-    response = await slack_interactive(_signed(_view_submission(callback_id="not_ours")))
+    response = await slack_interactive(signed_interactive_request(_view_submission(callback_id="not_ours")))
 
     assert body_json(response) == {"status": "ignored"}
     assert http_script.requests == []
@@ -826,7 +825,7 @@ async def test_view_submission_wrong_callback_id_is_ignored(fake_redis, http_scr
 
 async def test_view_submission_without_private_metadata_raises(fake_redis):
     with pytest.raises(ValueError, match="private_metadata"):
-        await slack_interactive(_signed(_view_submission(private_metadata="")))
+        await slack_interactive(signed_interactive_request(_view_submission(private_metadata="")))
 
 
 # -- B/A: a field change re-renders the modal (conditional) or runs a reaction ----------------
@@ -869,7 +868,7 @@ async def test_field_change_re_renders_conditional_without_a_consumer_call(fake_
     http_script.results.append(httpx.Response(200, json={"ok": True}))
     state = {"kind": {FIELD_ACTION_ID: {"type": "radio_buttons", "selected_option": {"value": "b"}}}}
 
-    response = await slack_interactive(_signed(_field_action("kind", state)))
+    response = await slack_interactive(signed_interactive_request(_field_action("kind", state)))
 
     assert body_json(response) == {"status": "updated"}
     assert interactions.react_calls == []  # platform-evaluated, no consumer reaction
@@ -893,12 +892,12 @@ async def test_field_change_re_render_reads_cancel_and_title_off_the_record(fake
         _COND_SCHEMA,
         _QUESTION,
         _future(),
-        wording={"form": {"cancel": "Not now", "title": "Tell us"}},
+        wording=Wording.model_validate({"form": {"cancel": "Not now", "title": "Tell us"}}),
     )
     http_script.results.append(httpx.Response(200, json={"ok": True}))
     state = {"kind": {FIELD_ACTION_ID: {"type": "radio_buttons", "selected_option": {"value": "b"}}}}
 
-    await slack_interactive(_signed(_field_action("kind", state)))
+    await slack_interactive(signed_interactive_request(_field_action("kind", state)))
 
     view = json.loads(http_script.requests[0].content)["view"]
     assert view["close"] == {"type": "plain_text", "text": "Not now"}
@@ -913,7 +912,7 @@ async def test_field_change_failed_views_update_surfaces_loudly(fake_redis, http
     state = {"kind": {FIELD_ACTION_ID: {"type": "radio_buttons", "selected_option": {"value": "b"}}}}
 
     with pytest.raises(ChannelDeliveryError, match="not_found"):
-        await slack_interactive(_signed(_field_action("kind", state)))
+        await slack_interactive(signed_interactive_request(_field_action("kind", state)))
 
 
 async def test_field_change_runs_reaction_and_applies_the_update(fake_redis, http_script, interactions):
@@ -945,7 +944,7 @@ async def test_field_change_runs_reaction_and_applies_the_update(fake_redis, htt
     http_script.results.append(httpx.Response(200, json={"ok": True}))
     state = {"qty": {FIELD_ACTION_ID: {"type": "number_input", "value": "1"}}}
 
-    response = await slack_interactive(_signed(_field_action("qty", state)))
+    response = await slack_interactive(signed_interactive_request(_field_action("qty", state)))
 
     assert body_json(response) == {"status": "updated"}
     (call,) = interactions.react_calls
@@ -990,7 +989,7 @@ async def test_field_change_reaction_clearing_a_field_drops_it_from_the_re_rende
         "note": {FIELD_ACTION_ID: {"type": "plain_text_input", "value": "hi"}},
     }
 
-    response = await slack_interactive(_signed(_field_action("note", state)))
+    response = await slack_interactive(signed_interactive_request(_field_action("note", state)))
 
     assert body_json(response) == {"status": "updated"}
     view = json.loads(http_script.requests[0].content)["view"]
@@ -1013,7 +1012,7 @@ async def _react_with_plan_options(fake_redis, http_script, interactions, plan_o
     interactions.react_result = {"options": {"plan": plan_options}}
     http_script.results.append(httpx.Response(200, json={"ok": True}))
     state = {"qty": {FIELD_ACTION_ID: {"type": "number_input", "value": "1"}}}
-    return await slack_interactive(_signed(_field_action("qty", state)))
+    return await slack_interactive(signed_interactive_request(_field_action("qty", state)))
 
 
 async def test_field_change_reaction_option_second_line_draws_on_the_re_rendered_option(
@@ -1107,7 +1106,7 @@ async def _react_over_picks(fake_redis, http_script, interactions, react_result:
     )
     interactions.react_result = react_result
     http_script.results.append(httpx.Response(200, json={"ok": True}))
-    response = await slack_interactive(_signed(_field_action("qty", _STALE_PICK_STATE)))
+    response = await slack_interactive(signed_interactive_request(_field_action("qty", _STALE_PICK_STATE)))
     assert body_json(response) == {"status": "updated"}
     return json.loads(http_script.requests[0].content)["view"]
 
@@ -1194,7 +1193,7 @@ async def test_field_change_reaction_failure_shows_a_banner(fake_redis, http_scr
     http_script.results.append(httpx.Response(200, json={"ok": True}))
     state = {"qty": {FIELD_ACTION_ID: {"type": "number_input", "value": "1"}}}
 
-    response = await slack_interactive(_signed(_field_action("qty", state)))
+    response = await slack_interactive(signed_interactive_request(_field_action("qty", state)))
 
     assert body_json(response) == {"status": "updated"}
     assert len(interactions.react_calls) == 1
@@ -1227,13 +1226,13 @@ async def test_field_change_reaction_failure_draws_the_caller_update_failed(
         _QUESTION,
         _future(),
         reactions=_QTY_REACTIONS,
-        wording={"form": {"update_failed": "Could not refresh: {reason}."}},
+        wording=Wording.model_validate({"form": {"update_failed": "Could not refresh: {reason}."}}),
     )
     interactions.react_error = error
     http_script.results.append(httpx.Response(200, json={"ok": True}))
     state = {"qty": {FIELD_ACTION_ID: {"type": "number_input", "value": "1"}}}
 
-    await slack_interactive(_signed(_field_action("qty", state)))
+    await slack_interactive(signed_interactive_request(_field_action("qty", state)))
 
     view = json.loads(http_script.requests[0].content)["view"]
     assert view["blocks"][1] == {"type": "section", "text": {"type": "mrkdwn", "text": banner}}
@@ -1247,7 +1246,7 @@ async def test_field_change_reaction_failure_without_caller_words_keeps_the_defa
     http_script.results.append(httpx.Response(200, json={"ok": True}))
     state = {"qty": {FIELD_ACTION_ID: {"type": "number_input", "value": "1"}}}
 
-    await slack_interactive(_signed(_field_action("qty", state)))
+    await slack_interactive(signed_interactive_request(_field_action("qty", state)))
 
     view = json.loads(http_script.requests[0].content)["view"]
     assert view["blocks"][1]["text"]["text"] == _REACTION_FAILURE_TEXT
@@ -1270,13 +1269,13 @@ async def test_field_change_undrawable_update_draws_the_caller_update_failed_wit
         _QUESTION,
         _future(),
         reactions=reactions,
-        wording={"form": {"update_failed": "Could not refresh: {reason}."}},
+        wording=Wording.model_validate({"form": {"update_failed": "Could not refresh: {reason}."}}),
     )
     interactions.react_result = {"options": {"plan": [{"value": "s", "label": "L" * 76}]}}
     http_script.results.append(httpx.Response(200, json={"ok": True}))
     state = {"qty": {FIELD_ACTION_ID: {"type": "number_input", "value": "1"}}}
 
-    await slack_interactive(_signed(_field_action("qty", state)))
+    await slack_interactive(signed_interactive_request(_field_action("qty", state)))
 
     view = json.loads(http_script.requests[0].content)["view"]
     assert view["blocks"][1]["text"]["text"] == "Could not refresh: ."
@@ -1300,13 +1299,13 @@ async def test_field_change_picture_slack_cannot_load_draws_the_caller_update_fa
         _future(),
         pages=pages,
         reactions=_QTY_REACTIONS,
-        wording={"form": {"update_failed": "Could not refresh: {reason}."}},
+        wording=Wording.model_validate({"form": {"update_failed": "Could not refresh: {reason}."}}),
     )
     interactions.react_result = {"display": {"chart": "/api/interactions/media/" + "S" * 43}}
     http_script.results.append(httpx.Response(200, json={"ok": True}))
     state = {"qty": {FIELD_ACTION_ID: {"type": "number_input", "value": "1"}}}
 
-    await slack_interactive(_signed(_field_action("qty", state)))
+    await slack_interactive(signed_interactive_request(_field_action("qty", state)))
 
     view = json.loads(http_script.requests[0].content)["view"]
     assert view["blocks"][1]["text"]["text"] == "Could not refresh: ."
@@ -1316,7 +1315,7 @@ async def test_field_change_picture_slack_cannot_load_draws_the_caller_update_fa
 async def test_field_change_with_no_record_is_ignored(fake_redis, http_script, interactions):
     # The modal outlived its question: nothing to re-render, no reaction run, no update sent.
     state = {"kind": {FIELD_ACTION_ID: {"type": "plain_text_input", "value": "x"}}}
-    response = await slack_interactive(_signed(_field_action("kind", state)))
+    response = await slack_interactive(signed_interactive_request(_field_action("kind", state)))
 
     assert body_json(response) == {"status": "ignored"}
     assert http_script.requests == []
@@ -1326,7 +1325,9 @@ async def test_field_change_with_no_record_is_ignored(fake_redis, http_script, i
 async def test_field_change_on_unstamped_view_is_ignored(fake_redis, http_script, interactions):
     await _seed_form(fake_redis)
     state = {"full_name": {FIELD_ACTION_ID: {"type": "plain_text_input", "value": "x"}}}
-    response = await slack_interactive(_signed(_field_action("full_name", state, private_metadata="not-json")))
+    response = await slack_interactive(
+        signed_interactive_request(_field_action("full_name", state, private_metadata="not-json"))
+    )
 
     assert body_json(response) == {"status": "ignored"}
     assert http_script.requests == []
@@ -1355,7 +1356,7 @@ async def test_view_submission_date_bound_violation_degrades_to_an_inline_error(
     channels.inbound_retry_field = "on"
     state = {"on": {FIELD_ACTION_ID: {"type": "datepicker", "selected_date": "2025-06-01"}}}
 
-    response = await slack_interactive(_signed(_view_submission(state=state)))
+    response = await slack_interactive(signed_interactive_request(_view_submission(state=state)))
 
     assert body_json(response) == {
         "response_action": "errors",
@@ -1368,7 +1369,7 @@ async def test_view_submission_submitted_reaction_errors_keep_the_modal_open(fak
     await _seed_reacting_submit(fake_redis)
     interactions.react_result = {"errors": {"full_name": "not allowed"}}
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {"response_action": "errors", "errors": {"full_name": "not allowed"}}
     (call,) = interactions.react_calls
@@ -1381,7 +1382,7 @@ async def test_view_submission_submitted_reaction_clean_forwards_the_answer(fake
     interactions.react_result = {}  # the consumer accepts
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {}  # forwarded closes the modal
     (call,) = interactions.react_calls
@@ -1398,7 +1399,7 @@ async def test_view_submission_submitted_reaction_clearing_a_field_forwards_the_
     interactions.react_result = {"values": {"count": None}}
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {}
     (forwarded,) = channels.inbound_calls
@@ -1410,7 +1411,7 @@ async def test_view_submission_submitted_reaction_finalizes_values(fake_redis, c
     interactions.react_result = {"values": {"count": 99}}  # the check normalises a value
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {}
     (forwarded,) = channels.inbound_calls
@@ -1421,7 +1422,7 @@ async def test_view_submission_submitted_reaction_failure_is_a_loud_inline_error
     await _seed_reacting_submit(fake_redis)
     interactions.react_error = RuntimeError("boom")
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {"response_action": "errors", "errors": {"full_name": _REACTION_FAILURE_TEXT}}
     assert channels.inbound_calls == []  # never silently accepted
@@ -1446,11 +1447,11 @@ async def test_view_submission_submitted_reaction_failure_draws_the_caller_updat
         _QUESTION,
         _future(),
         reactions=reactions,
-        wording={"form": {"update_failed": "Could not check: {reason}."}},
+        wording=Wording.model_validate({"form": {"update_failed": "Could not check: {reason}."}}),
     )
     interactions.react_error = error
 
-    response = await slack_interactive(_signed(_view_submission()))
+    response = await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert body_json(response) == {"response_action": "errors", "errors": {"full_name": line}}
     assert channels.inbound_calls == []
@@ -1461,7 +1462,7 @@ async def test_view_submission_without_reactions_runs_no_submitted_check(fake_re
     await _seed_form(fake_redis)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
-    await slack_interactive(_signed(_view_submission()))
+    await slack_interactive(signed_interactive_request(_view_submission()))
 
     assert interactions.react_calls == []
 
@@ -1493,7 +1494,7 @@ async def _submit_over_picks(fake_redis, interactions, react_result: dict[str, A
     )
     interactions.react_result = react_result
     interactions.shape_judge = _judge_required_plan
-    return body_json(await slack_interactive(_signed(_view_submission(state=_STALE_PICK_STATE))))
+    return body_json(await slack_interactive(signed_interactive_request(_view_submission(state=_STALE_PICK_STATE))))
 
 
 async def test_view_submission_reaction_replacing_a_list_forwards_without_the_pick_it_no_longer_offers(

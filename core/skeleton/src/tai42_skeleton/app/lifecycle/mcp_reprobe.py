@@ -95,51 +95,6 @@ class McpReprobeMixin(LifecycleState):
 
         return await reload_gate.run(_apply, reimports=False)
 
-    async def _reprobe_failed_titles(self, titles: Iterable[str]) -> list[dict[str, Any]]:
-        """Re-probe, now, those of ``titles`` failed, in the manifest and not starting; bind the recovered ones.
-
-        The set-scoped pass the background loop runs, for named titles: the snapshot is taken under the
-        reload gate, the probe runs off it on the whole start budget, and the gate is taken again only to bind
-        (each title re-verified still failed and still in the manifest with the probed config). A named title
-        that is bound, not in the manifest, or still starting (:meth:`_reprobe_snapshot`) is not probed. The
-        loop's own backoff is left as it is; a title recovered here is simply absent from its next snapshot.
-        Returns the per-title results (empty when nothing was probed).
-        """
-        async with reload_gate.synchronized():
-            manifest = self._manifest
-            mcp_map = (manifest.mcp_map if manifest else {}) or {}
-            snapshot = self._reprobe_snapshot(titles, mcp_map)
-        if not snapshot:
-            return []
-        results, _still_failed = await self._probe_and_apply_failed(snapshot)
-        logger.info(
-            "named failed-MCP re-probe: probed=%s recovered=%s",
-            sorted(snapshot),
-            sorted(r["title"] for r in results if r.get("status") == "ok"),
-        )
-        return results
-
-    async def _bring_boot_credentials_up_to_date(self) -> None:
-        """After boot's listing, refresh the credentials it could not, then re-probe the entries that now have one.
-
-        Boot lists before the refresh owner is live, so a server that demands a credential whose stored
-        token had expired is left failed. Once the owner is bound this brings those credentials up to date
-        (one reload probe budget) and re-probes, ONCE, exactly the entries of that selection the boot
-        listing left failed and that now have a credential in hand (:meth:`_reprobe_snapshot`); an entry
-        down for another reason is left to the ordinary re-probe loop.
-        """
-        in_hand = await self._bring_listed_credentials_up_to_date()
-        manifest = self._manifest
-        mcp_map = (manifest.mcp_map if manifest else {}) or {}
-        snapshot = self._reprobe_snapshot((title for title, ready in in_hand.items() if ready), mcp_map)
-        if snapshot:
-            results, _still_failed = await self._probe_and_apply_failed(snapshot)
-            logger.info(
-                "boot credential re-probe: probed=%s recovered=%s",
-                sorted(snapshot),
-                sorted(r["title"] for r in results if r.get("status") == "ok"),
-            )
-
     async def _reprobe_failed_mcps_loop(self) -> None:
         """Re-probe failed-at-boot MCP servers on an exponential backoff.
 

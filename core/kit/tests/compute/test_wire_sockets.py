@@ -21,12 +21,12 @@ from pathlib import Path
 import pytest
 
 from tai42_kit.compute.wire_sockets import EndNotReceivedError, wire_sockets
+from tai42_kit.process_testing import kill_process_group
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from ..backend.preludes import RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
-from .descriptor_limit import at_descriptor_limit
+from ..descriptor_limit import at_descriptor_limit  # noqa: TID252 shared across the suite's packages
 from .forked import fork_child, in_forked_process
-
-_BOUND = 10.0
 
 
 def _open(fd: int) -> bool:
@@ -111,12 +111,16 @@ def test_a_close_made_inside_a_call_of_the_record_on_the_same_thread_returns_and
         held_fds = [end.fileno() for end in held if end.fileno() != -1]
         # A child forked now closes every end the record holds but the kept one.
         child = fork_child(lambda: {"kept_open": _open(kept.fileno()), "held_open": [_open(fd) for fd in held_fds]})
-        seen = {"victim_closed": victim.fileno() == -1, "held": len(held_fds), "in_a_child": child.result(_BOUND)}
+        seen = {
+            "victim_closed": victim.fileno() == -1,
+            "held": len(held_fds),
+            "in_a_child": child.result(WAIT_TIMEOUT_S),
+        }
         for end in [kept, kept_peer, victim_peer, *held]:
             wire_sockets.close(end)
         return seen
 
-    seen = in_forked_process(body, _BOUND)
+    seen = in_forked_process(body, WAIT_TIMEOUT_S)
 
     assert isinstance(seen, dict)
     assert seen["held"] > 0
@@ -229,19 +233,16 @@ def fresh_interpreter() -> Iterator[Callable[..., subprocess.CompletedProcess[st
         )
         groups.append(process.pid)
         try:
-            stdout, stderr = process.communicate(timeout=_BOUND)
+            stdout, stderr = process.communicate(timeout=WAIT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
-            stdout, stderr = process.communicate()
-            pytest.fail(f"the script did not finish within {_BOUND} s:\n{stdout}\n{stderr}")
+            stdout, stderr = process.communicate(timeout=WAIT_TIMEOUT_S)
+            pytest.fail(f"the script did not finish within {WAIT_TIMEOUT_S} s:\n{stdout}\n{stderr}")
         return subprocess.CompletedProcess(process.args, process.returncode, stdout, stderr)
 
     yield run
     for group in groups:
-        try:
-            os.killpg(group, signal.SIGKILL)
-        except ProcessLookupError:
-            continue
+        kill_process_group(group)
 
 
 def test_a_close_made_by_a_fork_hook_while_the_records_fork_holds_its_lock_returns_and_the_record_stays_right(
@@ -287,7 +288,7 @@ def test_an_end_passed_while_this_process_has_no_descriptor_free_raises_and_the_
     serving, client = wire_sockets.socketpair()
     serving.setblocking(False)
     mine, theirs = wire_sockets.socketpair()
-    mine.settimeout(_BOUND)
+    mine.settimeout(WAIT_TIMEOUT_S)
     later_mine, later_theirs = wire_sockets.socketpair()
     received: list[socket.socket] = []
     try:
@@ -388,7 +389,7 @@ print(json.dumps({"child": child, "peer_read_it_closed_at_once": peer_read_it_cl
 def test_a_child_forked_while_the_process_has_no_descriptor_free_lets_go_of_its_ends_and_its_wire_calls_return(
     fresh_interpreter: Callable[..., subprocess.CompletedProcess[str]], prelude: str
 ) -> None:
-    done = fresh_interpreter(_FORK_AT_THE_LIMIT_SCRIPT, prelude, str(Path(__file__).parent))
+    done = fresh_interpreter(_FORK_AT_THE_LIMIT_SCRIPT, prelude, str(Path(__file__).parent.parent))
 
     assert done.returncode == 0, done.stderr
     assert json.loads(done.stdout.strip().splitlines()[-1]) == {
@@ -523,7 +524,7 @@ print(json.dumps(seen), flush=True)
 def test_the_record_opens_one_null_device_when_it_first_holds_an_end_and_a_pair_it_cannot_make_leaves_nothing(
     fresh_interpreter: Callable[..., subprocess.CompletedProcess[str]],
 ) -> None:
-    done = fresh_interpreter(_PLACEHOLDER_SCRIPT, str(Path(__file__).parent))
+    done = fresh_interpreter(_PLACEHOLDER_SCRIPT, str(Path(__file__).parent.parent))
 
     assert done.returncode == 0, done.stderr
     nothing_left = {"raised": "EMFILE", "opened": 0, "recorded": 0}

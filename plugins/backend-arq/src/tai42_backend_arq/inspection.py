@@ -20,8 +20,8 @@ from tai42_kit.backend import BackendInspection
 from tai42_kit.backend.job_context import in_job
 
 from tai42_backend_arq import pool
-from tai42_backend_arq.jobs import holding_queue, in_progress_handle, job_handle, known_queues
-from tai42_backend_arq.scheduler import wait_job_result
+from tai42_backend_arq.jobs import holding_queue, in_progress_handle, job_handle, known_queues, queue_entries
+from tai42_backend_arq.scheduler import task_scheduler, wait_job_result
 from tai42_backend_arq.settings import TaskFailedError, arq_settings
 
 
@@ -209,7 +209,7 @@ class ArqInspection(BackendInspection):
             return await _abort_outcome(job, task_id, timeout=arq_settings().task_timeout, unconfirmed=unconfirmed)
 
     async def active_tasks(self, worker_name: str | None) -> dict[str, Any]:
-        """Each running job's id with its ``{"status": "in_progress"}``.
+        """Each running job's id, in id order, with its ``{"status": "in_progress"}``.
 
         arq marks a running job with an in-progress key; the job's status API is the authority (a
         lingering key after completion reads complete).
@@ -221,7 +221,7 @@ class ArqInspection(BackendInspection):
                 raw = key.decode() if isinstance(key, bytes) else key
                 job_ids.append(raw.removeprefix(in_progress_key_prefix))
             tasks: dict[str, Any] = {}
-            for job_id in job_ids:
+            for job_id in sorted(job_ids):
                 status = await in_progress_handle(arq_redis, job_id).status()
                 if status == JobStatus.in_progress:
                     tasks[job_id] = {"status": status.value}
@@ -235,22 +235,28 @@ class ArqInspection(BackendInspection):
             for queue in await known_queues(arq_redis):
                 reserved[queue] = [
                     job.job_id
-                    for job in await arq_redis.queued_jobs(queue_name=queue)
+                    for job in await queue_entries(arq_redis, queue)
                     if job.job_id is not None and job.score is not None and job.score <= now_ms
                 ]
             return reserved
 
     async def scheduled_tasks(self) -> dict[str, float]:
-        """Each future-dated job id with its due time in epoch milliseconds (the queue zset score)."""
+        """Each ``eta``/``countdown`` job id with the POSIX timestamp it is due at (its queue zset score is in ms).
+
+        A schedule's pending run is a future-dated job too; it is left out by its function.
+        """
         async with pool.arq_connection() as arq_redis:
             now_ms = timestamp_ms()
             scheduled: dict[str, float] = {}
             for queue in await known_queues(arq_redis):
                 scheduled.update(
                     {
-                        job.job_id: float(job.score)
-                        for job in await arq_redis.queued_jobs(queue_name=queue)
-                        if job.job_id is not None and job.score is not None and job.score > now_ms
+                        job.job_id: job.score / 1000
+                        for job in await queue_entries(arq_redis, queue)
+                        if job.job_id is not None
+                        and job.score is not None
+                        and job.score > now_ms
+                        and job.function != task_scheduler.__qualname__
                     }
                 )
             return scheduled

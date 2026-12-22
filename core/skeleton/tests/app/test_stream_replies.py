@@ -67,7 +67,7 @@ def test_a_response_split_across_chunks_settles_only_once_its_last_chunk_is_writ
 # A reply of many megabytes, written in the small chunks a stream sends under backpressure.
 _LARGE_REPLY_CHARS = 16 * 1024 * 1024
 _SMALL_CHUNK_BYTES = 4 * 1024
-# Far above the linear cost of reading the reply (tens of milliseconds) and far below the
+# CPU time: far above the linear cost of reading the reply (tens of milliseconds) and far below the
 # cost of copying the line read so far on every chunk (many seconds at this size).
 _LARGE_REPLY_READ_BOUND_S = 1.0
 
@@ -77,12 +77,12 @@ def test_a_large_response_written_in_many_small_chunks_settles_once_in_linear_ti
     settled = _expect(replies, 9)
     body = _event(_response(9, result={"text": "x" * _LARGE_REPLY_CHARS}))
     last_chunk = len(body) - _SMALL_CHUNK_BYTES
-    start = time.perf_counter()
+    start = time.process_time()
     for offset in range(0, last_chunk, _SMALL_CHUNK_BYTES):
         replies.wrote(body[offset : min(offset + _SMALL_CHUNK_BYTES, last_chunk)])
     assert settled == []
     replies.wrote(body[last_chunk:])
-    took = time.perf_counter() - start
+    took = time.process_time() - start
     assert settled == [9]
     assert took < _LARGE_REPLY_READ_BOUND_S, f"reading the reply took {took:.2f} s"
 

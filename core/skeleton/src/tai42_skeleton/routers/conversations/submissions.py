@@ -9,11 +9,15 @@ from fastapi import Request
 from pydantic import BaseModel
 from starlette.responses import JSONResponse, Response
 from tai42_contract.conversations import (
+    API_CONVERSATIONS_MESSAGES_DOOR_NAME,
     ConversationAnswer,
     ConversationEventSubmission,
     ConversationMessage,
     ThreadQueueOverflowError,
 )
+from tai42_contract.doors import DoorDeclaration
+from tai42_contract.errors import OperationError
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -22,23 +26,34 @@ from tai42_skeleton.conversations.models import PersonThreadClosedError
 from tai42_skeleton.conversations.turn import (
     ApiSubmitResult,
     ConversationRouteResolutionError,
-    EventTargetNotToolError,
     ThreadAddressUnknownError,
     ThreadNotFoundError,
 )
 from tai42_skeleton.operations.adapter import read_json_object, validate_body
 from tai42_skeleton.operations.errors import BadRequestError, NotSupportedError
 
+#: The conversations-messages family's door.
+API_CONVERSATIONS_MESSAGES_DOOR = DoorDeclaration(
+    name=API_CONVERSATIONS_MESSAGES_DOOR_NAME,
+    identity="record",
+    thread="session",
+    may_start=("tool-run", "model-call"),
+    studio_page="conversations",
+    owner=__name__,
+)
+register_door(API_CONVERSATIONS_MESSAGES_DOOR)
+
 # This submodule's OWN package object (the one it was imported as part of), captured at
 # import time from ``sys.modules`` — NOT ``from tai42_skeleton.routers import conversations``,
 # whose parent-attribute read is stale mid-reload. The seam symbols
-# (``get_current_user_id``) are read through it at call time, so a test's
+# (``acting_principal``) are read through it at call time, so a test's
 # patch on this package alias is the single point the submission doors read.
 _pkg = sys.modules["tai42_skeleton.routers.conversations"]
 
 # The shared exception-type -> HTTP-status table for turn-submission failures; the
 # event door extends it with its event-only terminals.
 _TURN_SUBMISSION_STATUS: dict[type[Exception], int] = {
+    BadRequestError: 400,
     ConversationRouteResolutionError: 404,
     AddressRateLimitedError: 429,
     ThreadQueueOverflowError: 503,
@@ -48,7 +63,6 @@ _TURN_SUBMISSION_STATUS: dict[type[Exception], int] = {
 _EVENT_SUBMISSION_STATUS: dict[type[Exception], int] = {
     ThreadNotFoundError: 404,
     ThreadAddressUnknownError: 400,
-    EventTargetNotToolError: 409,
     **_TURN_SUBMISSION_STATUS,
 }
 
@@ -73,34 +87,26 @@ def _client_connected(request: Request) -> Callable[[], Awaitable[bool]]:
 
 
 def _door_caller_principal() -> str | None:
-    """The accountable principal for an api/event-door turn — the id the turn keys its thread and bucket on.
+    """The acting principal of an api/event-door turn — the id the turn keys its thread and bucket on.
 
-    With access control ON the auth gate binds the caller's id before the door runs. With
-    it OFF no id is bound, so the door acts AS the platform's synthetic no-auth identity
-    (the same principal the gate-off projection names), keyed exactly as a real caller's id
-    would be. ``None`` is returned only with the gate ON and no id bound — a state the auth
-    gate makes unreachable — which the turn seam refuses.
+    The principal the request's bound execution identity acts as: a minted key's owner, an account
+    itself, the ``deployment`` principal with access control off — the same principal the door
+    tools submit under. ``None`` when no identity is bound or the bound one is the platform-internal
+    principal, which the turn seam refuses.
     """
-    principal = _pkg.get_current_user_id()
-    if principal is not None and principal.strip():
-        return principal
-    from tai42_skeleton.access_control.projection import NO_AUTH_USER_ID
-    from tai42_skeleton.access_control.settings import access_control_settings
-
-    if not access_control_settings().enable:
-        return NO_AUTH_USER_ID
-    return None
+    return _pkg.acting_principal()
 
 
 def _turn_submission_error(exc: Exception, status_map: dict[type[Exception], int]) -> JSONResponse | None:
-    """Map a caught turn-submission failure to its plain-envelope error response by the status table.
+    """Map a caught turn-submission failure to its error envelope by the status table, with an operation error's extra.
 
     Returns ``None`` when the failure is not a mapped turn-submission error (the caller re-raises it —
     nothing is swallowed).
     """
     for exc_type, status in status_map.items():
         if isinstance(exc, exc_type):
-            return _error(str(exc), status)
+            extra = exc.extra if isinstance(exc, OperationError) else {}
+            return JSONResponse({"error": str(exc), **extra}, status_code=status)
     return None
 
 
@@ -133,6 +139,7 @@ class ConversationTurnAck(BaseModel):
 
 @http_surface().custom_route(
     "/api/conversations/{route_name}/messages",
+    door=API_CONVERSATIONS_MESSAGES_DOOR.name,
     methods=["POST"],
     summary="Send a message to a conversation route",
     tags=["conversations"],
@@ -150,10 +157,10 @@ class ConversationTurnAck(BaseModel):
     action="write",
 )
 async def send_conversation_message(request: Request) -> Response:
-    """Accept one authed message for ``route_name`` and run its turn AS the route's execution key.
+    """Accept one authed message for ``route_name`` and run its turn AS the route's runs_as key.
 
     The auth gate authorizes who may SEND; the turn's own authority is the route's
-    execution key, not the caller. Default answer is ``202 {message_id, thread_id}``; the
+    runs_as key, not the caller. Default answer is ``202 {message_id, thread_id}``; the
     answer is then delivered later by signed callback when the route declares a
     ``callback_url``, and otherwise read back from the poll door
     (``GET .../messages/{message_id}``). With a ``wait_seconds`` body field (clamped to
@@ -202,6 +209,7 @@ async def send_conversation_message(request: Request) -> Response:
 
 @http_surface().custom_route(
     "/api/conversations/{route_name}/events",
+    door=API_CONVERSATIONS_MESSAGES_DOOR.name,
     methods=["POST"],
     summary="Deliver a structured event to a conversation thread as a turn",
     tags=["conversations"],
@@ -210,7 +218,7 @@ async def send_conversation_message(request: Request) -> Response:
     declared=DeclaredRouteMetadata(
         reload_gated=True,
         reads_body=True,
-        error_statuses=(400, 401, 404, 409, 429, 501, 503),
+        error_statuses=(400, 401, 404, 429, 501, 503),
         success_status=202,
         additional_success_statuses=(200,),
     ),
@@ -221,9 +229,9 @@ async def send_conversation_event(request: Request) -> Response:
 
     The thread must already exist: an event enters a conversation as a turn and never mints a
     thread. Address it by the ``address`` its listing shows or by its ``thread_id`` (exactly
-    one). The turn runs the route's TOOL target AS the route's execution key — an
-    agent-target route is refused (``409``) since an event carries no rendered text. The
-    event is IDEMPOTENT on ``event_id``: a redelivery returns the original turn's
+    one). The turn runs the route's target AS the route's runs_as key; on an agent or a
+    session target the event is an input of the thread's session, as JSON text where the
+    route sets no start program. The event is IDEMPOTENT on ``event_id``: a redelivery returns the original turn's
     ``message_id`` (``202``) and runs no second turn.
 
     The answer is delivered by the TARGET route's door — a channel route texts the thread's

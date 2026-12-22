@@ -19,37 +19,18 @@ from ._working_signal_support import (
     LOGGER,
     OTHER_ADDRESS,
     TARGET,
-    CountingChannel,
-    ManualClock,
-    SignalStore,
     actives,
     clears,
-    install_app,
-    install_clock,
     install_run_target,
-    install_store,
+    manual_clock_env,
     record,
     settle,
-    stop_all,
 )
 
 RUN = "run-1"
 THREAD = "bridge:line:+15550002222"
 
-
-@pytest.fixture
-async def env(monkeypatch):
-    # A 25 s lifetime and a 5 s margin refresh every 20 s, so a 60 s stretch fits 3 asserts.
-    monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS", "60")
-    monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_REFRESH_MARGIN_SECONDS", "5")
-    clock = install_clock(monkeypatch, ManualClock())
-    channel = CountingChannel()
-    install_app(monkeypatch, channel)
-    store = SignalStore()
-    install_store(monkeypatch, store)
-    install_run_target(monkeypatch)
-    yield clock, channel, store
-    await stop_all()
+pytestmark = pytest.mark.usefixtures(manual_clock_env.__name__)
 
 
 @contextlib.contextmanager
@@ -58,8 +39,8 @@ def _held():
         yield
 
 
-async def test_a_fresh_run_loop_shows_nothing_until_no_question_it_sent_stands(env):
-    clock, channel, store = env
+async def test_a_fresh_run_loop_shows_nothing_until_no_question_it_sent_stands(manual_clock_env):
+    clock, channel, store = manual_clock_env
     store.newest[TARGET] = "mid-1"
     with _held():
         await clock.advance(40.0)
@@ -74,8 +55,8 @@ async def test_a_fresh_run_loop_shows_nothing_until_no_question_it_sent_stands(e
         assert actives(channel) == [(True, TARGET[2], "mid-1")]
 
 
-async def test_a_turns_frames_carry_the_conversations_newest_inbound_medium_id_not_its_provider_id(env):
-    _, channel, store = env
+async def test_a_turns_frames_carry_the_conversations_newest_inbound_medium_id_not_its_provider_id(manual_clock_env):
+    _, channel, store = manual_clock_env
     store.newest[TARGET] = "mid-1"
     working_signal.start_turn(record("turn-1", provider_message_id="ev-1"))
     await settle()
@@ -83,8 +64,8 @@ async def test_a_turns_frames_carry_the_conversations_newest_inbound_medium_id_n
     assert actives(channel) == [(True, TARGET[2], "mid-1")]
 
 
-async def test_a_turn_loop_pauses_for_a_standing_sibling_and_frames_the_newest_inbound_after(env):
-    clock, channel, store = env
+async def test_a_turn_loop_pauses_for_a_standing_sibling_and_frames_the_newest_inbound_after(manual_clock_env):
+    clock, channel, store = manual_clock_env
     store.newest[TARGET] = "mid-1"
     rec = record("turn-1")
     working_signal.start_turn(rec)
@@ -102,9 +83,9 @@ async def test_a_turn_loop_pauses_for_a_standing_sibling_and_frames_the_newest_i
     assert len(actives(channel)) == 2
 
 
-async def test_a_run_resumed_by_an_answer_from_no_message_frames_the_conversations_newest_inbound(env):
+async def test_a_run_resumed_by_an_answer_from_no_message_frames_the_conversations_newest_inbound(manual_clock_env):
     """An answer given elsewhere (a form, an operator, a caller, an expiry) carries no message of the user's."""
-    _, channel, store = env
+    _, channel, store = manual_clock_env
     store.newest[TARGET] = "m-1"
     with _held():
         working_signal.resumed(RUN, "q", pending=[])
@@ -113,9 +94,9 @@ async def test_a_run_resumed_by_an_answer_from_no_message_frames_the_conversatio
         assert actives(channel) == [(True, TARGET[2], "m-1")]
 
 
-async def test_a_run_resumed_by_an_answer_over_the_medium_frames_that_answers_id(env):
+async def test_a_run_resumed_by_an_answer_over_the_medium_frames_that_answers_id(manual_clock_env):
     """The answer's own message was recorded as the newest inbound before its drive resumed the run."""
-    _, channel, store = env
+    _, channel, store = manual_clock_env
     store.newest[TARGET] = "m-1"
     with _held():
         working_signal.question_sent(RUN, "q")
@@ -127,9 +108,9 @@ async def test_a_run_resumed_by_an_answer_over_the_medium_frames_that_answers_id
         assert actives(channel) == [(True, TARGET[2], "m-2")]
 
 
-async def test_a_run_resumed_by_another_participants_answer_frames_this_users_newest_inbound(env):
+async def test_a_run_resumed_by_another_participants_answer_frames_this_users_newest_inbound(manual_clock_env):
     """The run waits on the other person's answer, so its own user is shown nothing meanwhile."""
-    clock, channel, store = env
+    clock, channel, store = manual_clock_env
     store.newest[TARGET] = "m-1"
     store.newest[(TARGET[0], TARGET[1], OTHER_ADDRESS)] = "m-other"
     with _held():
@@ -142,8 +123,8 @@ async def test_a_run_resumed_by_another_participants_answer_frames_this_users_ne
         assert actives(channel) == [(True, TARGET[2], "m-1")]
 
 
-async def test_a_resumed_run_on_a_conversation_with_no_inbound_frames_none(env):
-    _, channel, _ = env
+async def test_a_resumed_run_on_a_conversation_with_no_inbound_frames_none(manual_clock_env):
+    _, channel, _ = manual_clock_env
     with _held():
         working_signal.resumed(RUN, "q", pending=[])
         await settle()
@@ -151,8 +132,8 @@ async def test_a_resumed_run_on_a_conversation_with_no_inbound_frames_none(env):
         assert actives(channel) == [(True, TARGET[2], None)]
 
 
-async def test_each_frame_reads_the_newest_inbound_afresh(env):
-    clock, channel, store = env
+async def test_each_frame_reads_the_newest_inbound_afresh(manual_clock_env):
+    clock, channel, store = manual_clock_env
     store.newest[TARGET] = "m-1"
     with _held():
         working_signal.resumed(RUN, "q", pending=[])
@@ -163,8 +144,8 @@ async def test_each_frame_reads_the_newest_inbound_afresh(env):
         assert [frame[2] for frame in actives(channel)] == ["m-1", "m-2"]
 
 
-async def test_a_clear_frame_carries_the_newest_inbound_like_an_assert(env):
-    _, channel, store = env
+async def test_a_clear_frame_carries_the_newest_inbound_like_an_assert(manual_clock_env):
+    _, channel, store = manual_clock_env
     store.newest[TARGET] = "m-1"
     rec = record("turn-1")
     working_signal.start_turn(rec)
@@ -177,8 +158,8 @@ async def test_a_clear_frame_carries_the_newest_inbound_like_an_assert(env):
     assert clears(channel) == [(False, TARGET[2], "m-2")]
 
 
-async def test_a_failed_read_of_the_newest_inbound_is_logged_and_ends_the_loop(env, caplog):
-    clock, channel, store = env
+async def test_a_failed_read_of_the_newest_inbound_is_logged_and_ends_the_loop(manual_clock_env, caplog):
+    clock, channel, store = manual_clock_env
     working_signal.start_turn(record("turn-1"))
     await settle()
     assert len(actives(channel)) == 1
@@ -194,8 +175,8 @@ async def test_a_failed_read_of_the_newest_inbound_is_logged_and_ends_the_loop(e
     assert all("turn-1" in r.getMessage() for r in errors)
 
 
-async def test_the_ceiling_ends_a_stretch_never_the_loop(env):
-    clock, channel, _ = env
+async def test_the_ceiling_ends_a_stretch_never_the_loop(manual_clock_env):
+    clock, channel, _ = manual_clock_env
     with _held():
         working_signal.resumed(RUN, "x", pending=[])
         await clock.advance(200.0)
@@ -212,8 +193,8 @@ async def test_the_ceiling_ends_a_stretch_never_the_loop(env):
     assert len(clears(channel)) == 2
 
 
-async def test_a_resume_mid_stretch_does_not_restart_the_ceiling(env):
-    clock, channel, _ = env
+async def test_a_resume_mid_stretch_does_not_restart_the_ceiling(manual_clock_env):
+    clock, channel, _ = manual_clock_env
     with _held():
         working_signal.resumed(RUN, "x", pending=[])
         await clock.advance(30.0)
@@ -223,8 +204,8 @@ async def test_a_resume_mid_stretch_does_not_restart_the_ceiling(env):
         assert len(clears(channel)) == 1
 
 
-async def test_a_question_to_the_user_pauses_and_its_answer_resumes(env):
-    clock, channel, _ = env
+async def test_a_question_to_the_user_pauses_and_its_answer_resumes(manual_clock_env):
+    clock, channel, _ = manual_clock_env
     rec = record("turn-1")
     working_signal.start_turn(rec)
     await settle()
@@ -239,8 +220,8 @@ async def test_a_question_to_the_user_pauses_and_its_answer_resumes(env):
     assert len(actives(channel)) == 2
 
 
-async def test_a_withdrawn_question_resumes_framing_the_same_newest_inbound(env):
-    clock, channel, store = env
+async def test_a_withdrawn_question_resumes_framing_the_same_newest_inbound(manual_clock_env):
+    clock, channel, store = manual_clock_env
     store.newest[TARGET] = "mid-1"
     rec = record("turn-1")
     working_signal.start_turn(rec)
@@ -259,8 +240,8 @@ async def test_a_withdrawn_question_resumes_framing_the_same_newest_inbound(env)
     assert len(clears(channel)) == 2
 
 
-async def test_withdrawing_an_unknown_question_changes_nothing(env):
-    clock, channel, _ = env
+async def test_withdrawing_an_unknown_question_changes_nothing(manual_clock_env):
+    clock, channel, _ = manual_clock_env
     working_signal.start_turn(record("turn-1"))
     await clock.advance(30.0)
     working_signal.question_withdrawn("turn-1", "never-asked")
@@ -270,9 +251,9 @@ async def test_withdrawing_an_unknown_question_changes_nothing(env):
     assert len(clears(channel)) == 1
 
 
-async def test_a_question_to_another_user_pauses_the_loop_until_its_answer(env):
+async def test_a_question_to_another_user_pauses_the_loop_until_its_answer(manual_clock_env):
     """The run waits on another person's answer, so its own user's indicator is cleared and not refreshed."""
-    clock, channel, store = env
+    clock, channel, store = manual_clock_env
     store.newest[TARGET] = "mid-1"
     store.newest[(TARGET[0], TARGET[1], OTHER_ADDRESS)] = "m-other"
     rec = record("turn-1")
@@ -291,8 +272,8 @@ async def test_a_question_to_another_user_pauses_the_loop_until_its_answer(env):
     assert len(actives(channel)) == 2
 
 
-async def test_an_answer_after_the_record_left_flight_shows_nothing_and_ends_the_loop(env):
-    _, channel, store = env
+async def test_an_answer_after_the_record_left_flight_shows_nothing_and_ends_the_loop(manual_clock_env):
+    _, channel, store = manual_clock_env
     rec = record("turn-1")
     working_signal.start_turn(rec)
     await settle()
@@ -310,8 +291,8 @@ async def test_an_answer_after_the_record_left_flight_shows_nothing_and_ends_the
     assert len(clears(channel)) == 1
 
 
-async def test_calls_before_the_user_is_known_are_applied_in_order(env, monkeypatch):
-    _, channel, _ = env
+async def test_calls_before_the_user_is_known_are_applied_in_order(manual_clock_env, monkeypatch):
+    _, channel, _ = manual_clock_env
     gate = asyncio.Event()
     install_run_target(monkeypatch, gate=gate)
     with _held():
@@ -323,8 +304,10 @@ async def test_calls_before_the_user_is_known_are_applied_in_order(env, monkeypa
         assert actives(channel) == []
 
 
-async def test_a_question_withdrawn_before_its_loop_knows_its_user_leaves_the_loop_showing(env, monkeypatch):
-    _, channel, _ = env
+async def test_a_question_withdrawn_before_its_loop_knows_its_user_leaves_the_loop_showing(
+    manual_clock_env, monkeypatch
+):
+    _, channel, _ = manual_clock_env
     gate = asyncio.Event()
     install_run_target(monkeypatch, gate=gate)
     with _held():

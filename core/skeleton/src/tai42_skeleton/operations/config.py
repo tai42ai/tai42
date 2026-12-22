@@ -105,11 +105,9 @@ async def read_env() -> dict:
     """Return the stored env map alongside the operator's secret-key marks and the deployment-set keys.
 
     ``data.env`` is the stored env key-value map (a never-written store yields
-    an empty map). ``data.secret_keys`` is the DERIVED masked-key set
+    an empty map). ``data.secret_keys`` is the masked-key set
     (:func:`~tai42_skeleton.settings.env_secret_marks.effective_secret_keys`): the
-    operator's stored ``TAI_ENV_SECRET_KEYS`` marks UNIONED with every live
-    ``connectors[*].client_secret_env``, so an oauth connector's client secret is
-    masked on display even with no operator mark. ``data.deployment_keys`` names the
+    operator's stored ``TAI_ENV_SECRET_KEYS`` marks. ``data.deployment_keys`` names the
     stored keys the deployment sets on any worker of the fleet, sorted: a key a worker's
     deployment env sets, or an accepted name of a settings field set under any of its names. Such
     a stored copy never takes effect (the deployment's value wins); a write may remove
@@ -120,7 +118,7 @@ async def read_env() -> dict:
     stored = _stored_env()
     return {
         "env": stored,
-        "secret_keys": list(effective_secret_keys(tai42_app.admin.live_manifest)),
+        "secret_keys": list(effective_secret_keys()),
         "deployment_keys": ownership.owned(stored),
     }
 
@@ -245,9 +243,13 @@ async def write_env(env: dict[str, str], secret_keys: list[str] | None = None) -
     ``roll_deferred_to`` names that member, ``recycle`` ``null`` and ``awaiting_respawn`` empty.
     A change that cannot take effect is refused with a 400 before anything is written, naming
     the key, under any spelling of its name: a key that locates the worker bus (a bus URL or the
-    bus namespace), a deployment / boot-identity (X-band) key no editor may set, and a key the
+    bus namespace), a deployment / boot-identity (X-band) key no editor may set, a key the
     deployment sets (set it in the deployment's environment and restart; removing its stored
-    copy is allowed).
+    copy is allowed), and a value its settings group refuses. A fault the group finds in its
+    settings as a whole is named by the group. What was already stored is not held against a write:
+    a group that could not be read before it refuses only what it names of the settings this write
+    changes. The few settings the server reads to check a write at all, the worker bus's among them,
+    refuse every write while a bad value is stored there, until it is mended.
 
     ``secret_keys`` (when not ``None``) replaces the operator's secret marks in the same write;
     the marks variable itself is never accepted as an ``env`` key.

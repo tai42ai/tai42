@@ -15,12 +15,15 @@ from tai42_contract.interactions import (
 )
 
 from tai42_skeleton.conversations import working_signal
-from tai42_skeleton.conversations.turn.completion_delivery import COMPLETION_TOOL_NAME
+from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import continuation_due, continuation_frame
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 
+from .._interactions_store import configure_interactions_store
+from ..interactions._continuation_support import bind_no_identity
 from ._working_signal_support import (
     TARGET,
     CountingChannel,
@@ -43,7 +46,7 @@ THREAD = "bridge:line:+15550002222"
 
 @pytest.fixture
 async def env(monkeypatch, fake_redis, fake_client_ctx):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS", "60")
     monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_REFRESH_MARGIN_SECONDS", "5")
     install_clock(monkeypatch, ManualClock())
@@ -54,9 +57,11 @@ async def env(monkeypatch, fake_redis, fake_client_ctx):
     install_store(monkeypatch, records)
     install_run_target(monkeypatch)
     settings = InteractionsSettings()
-    for module in (visit_module, continuation_module):
+    for module in (visit_module, continuation_module, continuation_due):
         monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
+
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     store = InteractionStore(settings.key_prefix)
     yield channel, store, fake_redis
     await stop_all()
@@ -87,7 +92,7 @@ async def test_two_resumes_of_one_turn_pause_for_the_open_sibling_and_show_again
         await _park(store, fake_redis, iid)
     seen: dict[str, tuple[int, int]] = {}
 
-    async def _drive(identity, fingerprint, tool, interaction_id, answer, *args, **kwargs):
+    async def _drive(tool, interaction_id, answer, *args, **kwargs):
         await settle()
         seen[interaction_id] = (len(actives(channel)), len(clears(channel)))
         return ResumeBuffered(remaining_ids=["q2"]) if interaction_id == "q1" else {"reply": "done"}
@@ -98,11 +103,10 @@ async def test_two_resumes_of_one_turn_pause_for_the_open_sibling_and_show_again
     await settle()
     assert actives(channel) == [(True, TARGET[2], "m-1")]
 
-    token = set_park_completion(COMPLETION_TOOL_NAME, {"message_id": turn.message_id}, thread_id=THREAD)
+    token = set_park_completion(DELIVER_TOOL_COMPLETION_NAME, {"message_id": turn.message_id})
     try:
         await visit_module._drive_resumes(
             store,
-            None,
             None,
             [ResumeItem(id="q1", payload="a"), ResumeItem(id="q2", payload="b")],
             {},

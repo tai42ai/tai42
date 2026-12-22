@@ -33,7 +33,7 @@ from tai42_kit.interactions.media_caps import (
     media_ingest_cap_settings,
 )
 from tai42_kit.interactions.offered_choices import find_option, offered_picks
-from tai42_kit.interactions.park_kill import ParkKillNotReadyError, ParkKillOwnerMissingError
+from tai42_kit.interactions.park_drivers import ParkKillNotReadyError, ParkKillOwnerMissingError
 
 __all__ = [
     "DATE_CONSTRAINT_KEYS",

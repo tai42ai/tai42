@@ -312,7 +312,7 @@ def test_a_server_environment_without_its_package_fails_migrate_discovery(plugin
         MigrationDiscoveryError,
         match=(
             rf"^server build {re.escape(str(current))} holds no distribution {_chain_plugin.DIST}; "
-            r"run 'tai plugins rebuild' against this deployment$"
+            r"run 'tai marketplace rebuild' against this deployment$"
         ),
     ):
         discover_all_migration_chains()

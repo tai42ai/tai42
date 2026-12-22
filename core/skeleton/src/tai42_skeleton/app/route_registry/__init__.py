@@ -27,12 +27,13 @@ route outside the ``/api/*`` spec surface, e.g. ``/health`` or ``/ready``)
 records trivial defaults, since its behavioral metadata is never emitted.
 
 ``error_statuses`` are the statuses a route answers with the plain
-``{"error": ...}`` envelope. Two other ``503`` bodies are not among them, each
-declared by a flag and its response owned by the emitter: the reload gate's
-constant-message reloading envelope with a ``Retry-After`` header (``reload_gated``)
-and a leaving worker's refusal carrying its ``leaving`` reason (``answers_leaving``,
-which a route holding the writer's exit answers too). A route declaring ``503``
-therefore says it answers a PLAIN ``503`` too, and a route with several sources
+``{"error": ...}`` envelope. Three other ``503`` answers are not among them, each
+declared by a flag: the reload gate's constant-message reloading envelope with a
+``Retry-After`` header (``reload_gated``), a leaving worker's refusal carrying its
+``leaving`` reason (``answers_leaving``, which a route holding the writer's exit
+answers too), and a landed change's owed completion, marked ``completion_owed`` and no
+retriable refusal (``answers_completion_owed``). A route declaring ``503`` therefore
+says it answers a PLAIN retriable ``503`` too, and a route with several sources
 publishes a ``503`` admitting each of their bodies.
 
 The per-method success CONTENT TYPE is the route's own ``success_media_types``
@@ -43,12 +44,13 @@ type, which the emitter publishes as declared.
 
 from __future__ import annotations
 
-from tai42_skeleton.app.route_registry.door_table import Door, DoorTable, build_door_table
+from tai42_skeleton.app.route_registry.generation_view import GenerationView
 from tai42_skeleton.app.route_registry.metadata import (
     CORE_OWNER,
     CrossOwnerRouteCollisionError,
     DeclaredRouteMetadata,
     EpochRouteAuditError,
+    RouteDoorError,
     RouteMetadata,
     RouteOwner,
 )
@@ -60,6 +62,7 @@ from tai42_skeleton.app.route_registry.route_action import (
     derive_route_action,
     method_to_action,
 )
+from tai42_skeleton.app.route_registry.route_matchers import RouteMatcher, RouteMatcherTable, build_route_matchers
 from tai42_skeleton.app.route_registry.scan import (
     _import_all_router_modules,
     _SpecApp,
@@ -75,11 +78,13 @@ __all__ = [
     "MOUNT_METHODS",
     "CrossOwnerRouteCollisionError",
     "DeclaredRouteMetadata",
-    "Door",
-    "DoorTable",
     "EpochRouteAuditError",
+    "GenerationView",
     "Handler",
     "RouteAction",
+    "RouteDoorError",
+    "RouteMatcher",
+    "RouteMatcherTable",
     "RouteMetadata",
     "RouteOwner",
     "RouteRegistry",
@@ -87,7 +92,7 @@ __all__ = [
     "_SpecApp",
     "_SpecLifecycle",
     "_import_all_router_modules",
-    "build_door_table",
+    "build_route_matchers",
     "derive_route_action",
     "load_all_routes",
     "load_api_routes",

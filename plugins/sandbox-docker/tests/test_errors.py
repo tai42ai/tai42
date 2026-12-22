@@ -2,192 +2,286 @@
 
 from __future__ import annotations
 
+import asyncio
+import gc
+import logging
+import re
 import ssl
+import weakref
+from datetime import timedelta
+from pathlib import Path
 from typing import Any
 
 import aiohttp  # pyright: ignore[reportMissingImports]
 import pytest
+import trustme
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
-from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError, SandboxSessionSpec
-from tai42_kit.sandbox import LABEL_DURABILITY, permissive_policy
+from tai42_contract.sandbox import SandboxError, SandboxFileNotFoundError, SandboxNetwork
+from tai42_kit.backend import PrivateLoop
+from tai42_kit.clients.base import advance_client_epoch
+from tai42_kit.loop_bound import close_retired_registries, release_loop_bound_resources
+from tai42_kit.sandbox import (
+    MARKER_DURABILITY,
+    MARKER_NETWORK,
+    MARKER_ROW,
+    MARKER_SANDBOX,
+    MARKER_WORKSPACE,
+    ListedCompute,
+)
+from tai42_kit.sandbox.conformance_harness import moved_clock, runtime_of
 
-from tai42_sandbox_docker import provider as provider_module
-from tai42_sandbox_docker.provider import INTERNAL_NETWORK, DockerSandbox, container_name, volume_name
-from tai42_sandbox_docker.sessions import DockerSandboxSession
-from tai42_sandbox_docker.settings import DockerSandboxSettings
+from tai42_sandbox_docker import engine_connection
+from tai42_sandbox_docker.container_config import home_volume_name, workspace_volume_name
+from tai42_sandbox_docker.provider import DockerSandbox
+from tai42_sandbox_docker.tier_networks import build_network_config
 
-from .conftest import FakeContainer, FakeDocker
-
-
-def _settings(**overrides: Any) -> DockerSandboxSettings:
-    base: dict[str, Any] = {"host": "tcp://engine:2376"}
-    base.update(overrides)
-    return DockerSandboxSettings(**base)
-
-
-def _spec(**overrides) -> SandboxSessionSpec:
-    base = {
-        "image": "img:1",
-        "workspace_key": "ws1",
-        "durability": "ephemeral",
-        "network": "egress",
-        "ttl_seconds": 300,
-    }
-    base.update(overrides)
-    return SandboxSessionSpec(**base)
-
-
-def _session(container: FakeContainer) -> DockerSandboxSession:
-    sandbox = DockerSandbox(docker=object(), settings=_settings())
-    return DockerSandboxSession(
-        sandbox=sandbox,
-        session_id=container.id,
-        container=container,
-        workspace_key="ws1",
-        durability="ephemeral",
-        base_env={},
-    )
-
+from .conftest import (
+    FakeContainer,
+    FakeDocker,
+    FakeVolume,
+    container_session,
+    docker_sandbox,
+    docker_settings,
+    session_spec,
+)
 
 # -- engine construction ---------------------------------------------------------
 
 
 async def test_engine_returns_injected_client_cached() -> None:
     client = object()
-    sandbox = DockerSandbox(docker=client, settings=_settings())
-    assert await sandbox._engine() is client
-    assert await sandbox._engine() is client  # cached
+    sandbox = DockerSandbox(docker=client, settings=docker_settings())
+    assert await sandbox._engine.client() is client
+    assert await sandbox._engine.client() is client  # cached
+
+
+async def test_the_client_the_engine_builds_is_the_one_every_later_call_gets() -> None:
+    sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    client = await sandbox._engine.client()
+    try:
+        assert await sandbox._engine.client() is client
+    finally:
+        await release_loop_bound_resources()
+
+
+def test_each_event_loop_gets_an_engine_client_of_its_own() -> None:
+    # A client's session is bound to the loop it first ran on; another loop's calls through it fail.
+    sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+
+    async def take_client() -> object:
+        client = await sandbox._engine.client()
+        assert await sandbox._engine.client() is client
+        await release_loop_bound_resources()
+        return client
+
+    assert asyncio.run(take_client()) is not asyncio.run(take_client())
+
+
+async def test_the_loop_s_release_closes_its_client_and_connector_and_the_next_call_builds_another() -> None:
+    sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    client = await sandbox._engine.client()
+    await release_loop_bound_resources()
+    assert client.session.closed
+    assert client.connector.closed
+    assert await sandbox._engine.client() is not client
+    await release_loop_bound_resources()
+
+
+def test_an_ended_job_loop_s_client_is_closed_and_the_loop_is_let_go() -> None:
+    sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    job_loop = PrivateLoop()
+    client = job_loop.run(sandbox._engine.client())
+    ended = weakref.ref(job_loop.loop)
+    job_loop.close()
+    assert client.session.closed
+    assert client.connector.closed
+    del job_loop, client
+    gc.collect()
+    assert ended() is None
+
+
+async def test_a_dropped_sandbox_s_client_is_closed_by_the_loop_s_release() -> None:
+    reported: list[str] = []
+    loop = asyncio.get_running_loop()
+    loop.set_exception_handler(lambda _loop, context: reported.append(context["message"]))
+    try:
+        sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+        client = await sandbox._engine.client()
+        dropped = weakref.ref(sandbox)
+        del sandbox
+        gc.collect()
+        assert dropped() is None
+        await release_loop_bound_resources()
+        assert client.session.closed
+        assert client.connector.closed
+        del client
+        gc.collect()
+        assert reported == []
+    finally:
+        loop.set_exception_handler(None)
+
+
+async def test_sandboxes_of_equal_settings_on_one_loop_share_one_client() -> None:
+    first = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    second = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    try:
+        assert await first._engine.client() is await second._engine.client()
+    finally:
+        await release_loop_bound_resources()
+
+
+@pytest.mark.parametrize(
+    ("host", "other_host"),
+    [("unix:///var/run/docker.sock", "unix:///run/other.sock"), ("tcp://engine:2375", "tcp://other:2375")],
+)
+async def test_sandboxes_of_another_host_get_their_own_clients_and_the_release_closes_both(
+    host: str, other_host: str
+) -> None:
+    first = await DockerSandbox(settings=docker_settings(host=host, tls_verify=False))._engine.client()
+    other = await DockerSandbox(settings=docker_settings(host=other_host, tls_verify=False))._engine.client()
+    assert other is not first
+    await release_loop_bound_resources()
+    assert first.connector.closed
+    assert other.connector.closed
+
+
+def _write_client_identity(directory: Path) -> dict[str, str]:
+    """A fresh CA and client identity written under ``directory``, as the settings' three paths."""
+    ca = trustme.CA()
+    identity = ca.issue_cert("client")
+    ca.cert_pem.write_to_path(directory / "ca.pem")
+    identity.cert_chain_pems[0].write_to_path(directory / "cert.pem")
+    identity.private_key_pem.write_to_path(directory / "key.pem")
+    return {
+        "tls_ca_path": str(directory / "ca.pem"),
+        "tls_cert_path": str(directory / "cert.pem"),
+        "tls_key_path": str(directory / "key.pem"),
+    }
+
+
+async def test_sandboxes_of_one_mtls_identity_share_a_client_and_a_rotated_identity_gets_its_own(
+    tmp_path: Path,
+) -> None:
+    paths = _write_client_identity(tmp_path)
+    settings = docker_settings(host="tcp://engine:2376", tls_verify=True, **paths)
+    first = await DockerSandbox(settings=settings)._engine.client()
+    assert await DockerSandbox(settings=settings)._engine.client() is first
+    _write_client_identity(tmp_path)
+    rotated = await DockerSandbox(settings=settings)._engine.client()
+    assert rotated is not first
+    await release_loop_bound_resources()
+    assert first.connector.closed
+    assert rotated.connector.closed
+
+
+async def test_a_retire_leaves_the_loop_s_client_open() -> None:
+    sandbox = DockerSandbox(settings=docker_settings(host="unix:///var/run/docker.sock"))
+    client = await sandbox._engine.client()
+    await close_retired_registries(advance_client_epoch())
+    assert not client.connector.closed
+    assert await sandbox._engine.client() is client
+    await release_loop_bound_resources()
 
 
 @pytest.mark.parametrize("host", ["unix:///var/run/docker.sock", "/var/run/docker.sock"])
 async def test_a_socket_host_is_dialed_through_a_unix_connector(host: str) -> None:
-    sandbox = DockerSandbox(settings=_settings(host=host))
-    client = await sandbox._engine()
+    sandbox = DockerSandbox(settings=docker_settings(host=host))
+    client = await sandbox._engine.client()
     assert client.docker_host == "unix://localhost"
     assert isinstance(client.connector, aiohttp.UnixConnector)
     assert client.connector.path == "/var/run/docker.sock"
-    await client.close()
-    await client.connector.close()
+    await release_loop_bound_resources()
 
 
 async def test_an_mtls_host_is_dialed_over_https_through_a_tcp_connector(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    sandbox = DockerSandbox(settings=_settings(host="tcp://engine:2376", tls_verify=True))
-    monkeypatch.setattr(sandbox, "_build_ssl_context", lambda settings: ssl.create_default_context())
-    client = await sandbox._engine()
+    sandbox = DockerSandbox(settings=docker_settings(host="tcp://engine:2376", tls_verify=True))
+    monkeypatch.setattr(
+        sandbox._engine, "_load_client_identity", lambda settings: (ssl.create_default_context(), "identity")
+    )
+    client = await sandbox._engine.client()
     # Under mTLS the tcp:// endpoint is normalized to https:// so aiodocker runs TLS
     # over the client identity (a bare tcp:// would dial plaintext against :2376).
     assert client.docker_host == "https://engine:2376"
     assert isinstance(client.connector, aiohttp.TCPConnector)
-    await client.close()
-    await client.connector.close()
+    await release_loop_bound_resources()
 
 
 @pytest.mark.parametrize("host", ["tcp://engine:2375", "https://engine:2376"])
 async def test_a_network_host_without_verify_is_dialed_as_given_through_a_tcp_connector(host: str) -> None:
-    sandbox = DockerSandbox(settings=_settings(host=host, tls_verify=False))
-    client = await sandbox._engine()
+    sandbox = DockerSandbox(settings=docker_settings(host=host, tls_verify=False))
+    client = await sandbox._engine.client()
     assert client.docker_host == host
     assert isinstance(client.connector, aiohttp.TCPConnector)
-    await client.close()
-    await client.connector.close()
+    await release_loop_bound_resources()
 
 
 async def test_engine_connection_failure_names_host(monkeypatch: pytest.MonkeyPatch) -> None:
     def _boom(*_, **__):
         raise OSError("connection refused")
 
-    monkeypatch.setattr(provider_module, "rest_connector", _boom)
-    sandbox = DockerSandbox(settings=_settings(host="tcp://engine:2376"))
+    monkeypatch.setattr(engine_connection, "rest_connector", _boom)
+    sandbox = DockerSandbox(settings=docker_settings(host="tcp://engine:2376"))
     # The mTLS identity loads cleanly; the engine client's construction ITSELF refuses the
     # connection, so the raised error names SANDBOX_DOCKER_HOST — not the cert paths.
-    monkeypatch.setattr(sandbox, "_build_ssl_context", lambda settings: None)
-    with pytest.raises(SandboxError, match="SANDBOX_DOCKER_HOST"):
-        await sandbox._engine()
+    monkeypatch.setattr(
+        sandbox._engine, "_load_client_identity", lambda settings: (ssl.create_default_context(), "identity")
+    )
+    with pytest.raises(SandboxError, match=re.escape("SANDBOX_DOCKER_HOST 'tcp://engine:2376'")):
+        await sandbox._engine.client()
 
 
-def test_build_ssl_context_missing_certs_raises() -> None:
-    sandbox = DockerSandbox(settings=_settings())
-    with pytest.raises(SandboxError, match="mTLS client identity"):
-        sandbox._build_ssl_context(_settings(tls_ca_path="/nonexistent/ca.pem"))
+def test_a_missing_client_identity_file_raises_naming_the_paths() -> None:
+    sandbox = DockerSandbox(settings=docker_settings())
+    settings = docker_settings(
+        tls_ca_path="/nonexistent/ca.pem", tls_cert_path="/nonexistent/cert.pem", tls_key_path="/nonexistent/key.pem"
+    )
+    with pytest.raises(
+        SandboxError,
+        match=re.escape(
+            "cannot load the Docker engine mTLS client identity from "
+            "'/nonexistent/cert.pem' / '/nonexistent/key.pem' / '/nonexistent/ca.pem'"
+        ),
+    ):
+        sandbox._engine._load_client_identity(settings)
 
 
-# -- create / adopt race ---------------------------------------------------------
+# -- persistent create ----------------------------------------------------------
 
 
-class _RaceContainers:
-    """containers.get misses on the pre-check then adopts after a 409 create race."""
-
-    def __init__(self, existing: FakeContainer) -> None:
-        self.existing = existing
-        self._get_calls = 0
-
-    async def get(self, name: str) -> FakeContainer:
-        self._get_calls += 1
-        if self._get_calls == 1:
-            raise DockerError(404, "no such container")
-        return self.existing
-
-    async def create(self, config, *, name=None):
-        raise DockerError(409, "conflict")
-
-
-async def test_create_or_adopt_loses_name_race(fake_docker: FakeDocker) -> None:
+async def test_a_persistent_create_surfaces_an_engine_error_of_its_container_create(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
-    existing = FakeContainer(container_id="race", name=container_name("wsR"), config={})
-    existing.running = True  # already running: no re-start needed
-    fake_docker.containers = _RaceContainers(existing)  # type: ignore[assignment]
+    fake_docker.create_error = 500
+    sandbox = docker_sandbox(fake_docker)
 
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    sandbox.bind_policy(permissive_policy())
-    session = await sandbox.create_session(_spec(workspace_key="wsR", durability="persistent"))
-    assert session.id == "race"
-
-
-async def test_create_or_adopt_reraises_non_409_create_error(fake_docker: FakeDocker) -> None:
-    async def _fail(config, *, name=None):
-        raise DockerError(500, "daemon error creating container")
-
-    fake_docker.containers.create = _fail  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    # No existing container of the name: the create is attempted and a non-409 engine
-    # failure is surfaced loudly, not adopted.
-    with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox._create_or_adopt(fake_docker, {}, "wsAdopt")
-
-
-async def test_get_container_reraises_non_404(fake_docker: FakeDocker) -> None:
-    async def _boom(name):
-        raise DockerError(500, "engine down")
-
-    fake_docker.containers.get = _boom  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox._get_container(fake_docker, "any")
+    with pytest.raises(SandboxError, match=r"docker engine error.*container create failed"):
+        await sandbox.create_session(session_spec(workspace_key="wsCreateFails", durability="persistent"))
+    assert workspace_volume_name("wsCreateFails") in fake_docker.store_volumes
 
 
 # -- ensure helpers --------------------------------------------------------------
 
 
-async def test_ensure_volume_adopts_existing(fake_docker: FakeDocker) -> None:
-    from .conftest import FakeVolume
+async def test_the_disks_that_stand_are_adopted(fake_docker: FakeDocker) -> None:
+    fake_docker.seed_image("img:1")
+    standing = {name: FakeVolume(name) for name in (workspace_volume_name("wsX"), home_volume_name("wsX"))}
+    fake_docker.store_volumes.update(standing)
+    sandbox = docker_sandbox(fake_docker)
+    await sandbox._ensure_disks("wsX", session_spec(workspace_key="wsX", durability="persistent"))
+    assert fake_docker.store_volumes == standing
 
-    fake_docker.store_volumes[volume_name("wsX")] = FakeVolume(volume_name("wsX"))
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    await sandbox._ensure_volume(fake_docker, _spec(workspace_key="wsX", durability="persistent"))
-    # No second volume created; the existing one is adopted.
-    assert list(fake_docker.store_volumes) == [volume_name("wsX")]
 
-
-async def test_ensure_volume_reraises_non_404(fake_docker: FakeDocker) -> None:
+async def test_a_failed_read_of_a_disk_is_loud(fake_docker: FakeDocker) -> None:
     async def _boom(name):
         raise DockerError(500, "volume backend down")
 
+    fake_docker.seed_image("img:1")
     fake_docker.volumes.get = _boom  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
+    sandbox = docker_sandbox(fake_docker)
     with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox._ensure_volume(fake_docker, _spec(workspace_key="wsVe", durability="persistent"))
+        await sandbox._ensure_disks("wsVe", session_spec(workspace_key="wsVe", durability="persistent"))
+    assert fake_docker.store_volumes == {}
 
 
 async def test_ensure_image_reraises_non_404(fake_docker: FakeDocker) -> None:
@@ -195,7 +289,7 @@ async def test_ensure_image_reraises_non_404(fake_docker: FakeDocker) -> None:
         raise DockerError(500, "registry error")
 
     fake_docker.images.inspect = _boom  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
+    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
     with pytest.raises(SandboxError, match="docker engine error"):
         await sandbox._ensure_image(fake_docker, "img:1", "missing")
 
@@ -205,37 +299,66 @@ async def test_ensure_image_pull_error_is_loud(fake_docker: FakeDocker) -> None:
         raise DockerError(500, "registry unreachable")
 
     fake_docker.images.pull = _boom  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
+    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
     # Image absent and pull_policy allows pulling: a pull engine error is surfaced loudly.
     with pytest.raises(SandboxError, match="docker engine error"):
         await sandbox._ensure_image(fake_docker, "absent:1", "missing")
 
 
-async def test_ensure_internal_network_adopts_existing(fake_docker: FakeDocker) -> None:
-    fake_docker.store_networks.add(INTERNAL_NETWORK)
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    await sandbox._ensure_internal_network(fake_docker)
-    assert fake_docker.network_configs == []  # nothing created
+@pytest.mark.parametrize("tier", ["none", "internal", "egress"])
+async def test_a_tier_network_that_stands_on_its_bridge_is_joined_as_it_is(
+    fake_docker: FakeDocker, tier: SandboxNetwork
+) -> None:
+    config = build_network_config(tier)
+    fake_docker.store_networks[config["Name"]] = {"Name": config["Name"], "Options": config["Options"]}
+    sandbox = docker_sandbox(fake_docker)
+    await sandbox._ensure_tier_network(fake_docker, tier)
+    assert fake_docker.network_configs == []
 
 
-async def test_ensure_internal_network_loses_create_race(fake_docker: FakeDocker) -> None:
-    async def _conflict(config):
-        raise DockerError(409, "network already exists")
+async def test_a_tier_network_another_create_made_first_is_joined(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = build_network_config("egress")
+    create = fake_docker.networks.create
 
-    fake_docker.networks.create = _conflict  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    await sandbox._ensure_internal_network(fake_docker)  # adopts, no raise
+    async def _made_meanwhile(asked: dict[str, Any]) -> Any:
+        await create(asked)
+        raise DockerError(409, "network with name tai-sbx-egress already exists")
+
+    monkeypatch.setattr(fake_docker.networks, "create", _made_meanwhile)
+    await docker_sandbox(fake_docker)._ensure_tier_network(fake_docker, "egress")
+    assert fake_docker.network_configs == [config]
 
 
-async def test_ensure_internal_network_create_error_is_loud(fake_docker: FakeDocker) -> None:
-    async def _boom(config):
+@pytest.mark.parametrize("options", [{}, {"com.docker.network.bridge.name": "br-0123456789ab"}])
+async def test_a_network_under_a_tier_s_name_on_another_bridge_is_refused(
+    fake_docker: FakeDocker, options: dict[str, str]
+) -> None:
+    fake_docker.store_networks["tai-sbx-internal"] = {"Name": "tai-sbx-internal", "Options": options}
+    sandbox = docker_sandbox(fake_docker)
+    with pytest.raises(SandboxError, match=r"network 'tai-sbx-internal' is not the internal tier's: its bridge is"):
+        await sandbox._ensure_tier_network(fake_docker, "internal")
+
+
+async def test_a_network_whose_name_holds_a_tier_s_name_is_not_taken_for_it(fake_docker: FakeDocker) -> None:
+    fake_docker.store_networks["tai-sbx-none-old"] = {"Name": "tai-sbx-none-old", "Options": {}}
+    await docker_sandbox(fake_docker)._ensure_tier_network(fake_docker, "none")
+    assert fake_docker.network_configs == [build_network_config("none")]
+
+
+@pytest.mark.parametrize("act", ["list", "create"])
+async def test_a_tier_network_the_engine_fails_to_read_or_make_is_loud(
+    fake_docker: FakeDocker, monkeypatch: pytest.MonkeyPatch, act: str
+) -> None:
+    async def _boom(*_: Any, **__: Any) -> Any:
         raise DockerError(500, "network driver failure")
 
-    fake_docker.networks.create = _boom  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    # A non-409 create failure is a genuine engine error, not a lost race: surfaced loudly.
+    monkeypatch.setattr(fake_docker.networks, act, _boom)
+    fake_docker.seed_image("img:1")
     with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox._ensure_internal_network(fake_docker)
+        await docker_sandbox(fake_docker).create_session(session_spec())
+    assert fake_docker.store_containers == []
 
 
 # -- connection loudness on the primitives --------------------------------------
@@ -248,10 +371,9 @@ async def test_create_session_connection_failure_is_loud(fake_docker: FakeDocker
         raise OSError("connection reset")
 
     fake_docker.containers.create = _refuse  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    sandbox.bind_policy(permissive_policy())
+    sandbox = docker_sandbox(fake_docker)
     with pytest.raises(SandboxError, match="SANDBOX_DOCKER_HOST"):
-        await sandbox.create_session(_spec(workspace_key="wsC"))
+        await sandbox.create_session(session_spec(workspace_key="wsC"))
 
 
 async def test_create_session_engine_error_is_typed(fake_docker: FakeDocker) -> None:
@@ -261,10 +383,9 @@ async def test_create_session_engine_error_is_typed(fake_docker: FakeDocker) -> 
         raise DockerError(500, "daemon error creating container")
 
     fake_docker.containers.create = _fail  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    sandbox.bind_policy(permissive_policy())
+    sandbox = docker_sandbox(fake_docker)
     with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox.create_session(_spec(workspace_key="wsErr"))
+        await sandbox.create_session(session_spec(workspace_key="wsErr"))
 
 
 async def test_orphan_sweep_connection_failure_is_loud(fake_docker: FakeDocker) -> None:
@@ -272,7 +393,7 @@ async def test_orphan_sweep_connection_failure_is_loud(fake_docker: FakeDocker) 
         raise OSError("connection reset")
 
     fake_docker.containers.list = _refuse  # type: ignore[method-assign]
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
+    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
     with pytest.raises(SandboxError, match="SANDBOX_DOCKER_HOST"):
         await sandbox.recover_orphans()
 
@@ -280,26 +401,38 @@ async def test_orphan_sweep_connection_failure_is_loud(fake_docker: FakeDocker) 
 # -- teardown error paths --------------------------------------------------------
 
 
-async def test_reap_does_not_swallow_missing_container(fake_docker: FakeDocker) -> None:
+async def test_a_reap_over_a_gone_container_ends_the_row(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    sandbox.bind_policy(permissive_policy())
-    session = await sandbox.create_session(_spec(workspace_key="wsRp"))
+    sandbox = docker_sandbox(fake_docker)
+    session = await sandbox.create_session(session_spec(workspace_key="wsRp"))
     fake_docker.store_containers[0].delete_error = 404
 
-    record = sandbox._ledger[session.id]
-    record.expires_at = record.created_at
-    # A reap (remove_workspace=False) surfaces a genuine engine error rather than
-    # swallowing it the way an explicit destroy does.
-    with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox.reap()
+    expires_at = (await session.info()).expires_at
+    assert expires_at is not None
+    with moved_clock(sandbox, expires_at + timedelta(seconds=1)):
+        assert await sandbox.reap() == [session.id]
+    assert await sandbox.session_ledger.read_row(session.id) is None
+
+
+async def test_the_explicit_destroy_of_a_container_another_worker_is_removing_goes_on_as_gone(
+    fake_docker: FakeDocker,
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    session = await sandbox.create_session(session_spec(workspace_key="wsRm", durability="persistent"))
+    [container] = fake_docker.store_containers
+    container.removing = True
+
+    await sandbox.destroy_session(session.id)
+
+    assert container.delete_calls == []
+    assert fake_docker.store_volumes[workspace_volume_name("wsRm")].deleted
 
 
 async def test_destroy_reraises_non_404_container_error(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    sandbox.bind_policy(permissive_policy())
-    session = await sandbox.create_session(_spec(workspace_key="wsDe"))
+    sandbox = docker_sandbox(fake_docker)
+    session = await sandbox.create_session(session_spec(workspace_key="wsDe"))
     fake_docker.store_containers[0].delete_error = 500
     with pytest.raises(SandboxError, match="docker engine error"):
         await sandbox.destroy_session(session.id)
@@ -307,9 +440,8 @@ async def test_destroy_reraises_non_404_container_error(fake_docker: FakeDocker)
 
 async def test_destroy_reraises_non_404_volume_get_error(fake_docker: FakeDocker) -> None:
     fake_docker.seed_image("img:1")
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    sandbox.bind_policy(permissive_policy())
-    session = await sandbox.create_session(_spec(workspace_key="wsVg", durability="persistent"))
+    sandbox = docker_sandbox(fake_docker)
+    session = await sandbox.create_session(session_spec(workspace_key="wsVg", durability="persistent"))
 
     async def _boom(name):
         raise DockerError(500, "volume lookup failed")
@@ -321,44 +453,220 @@ async def test_destroy_reraises_non_404_volume_get_error(fake_docker: FakeDocker
         await sandbox.destroy_session(session.id)
 
 
-# -- orphan reconciliation -------------------------------------------------------
+# -- the listing and the destroy of a compute ---------------------------------------
 
 
-async def test_reconcile_orphans_skips_ledgered_and_sweeps_orphan(fake_docker: FakeDocker) -> None:
+async def test_the_listing_names_each_session_container_with_its_key_durability_row_and_ref(
+    fake_docker: FakeDocker,
+) -> None:
     fake_docker.seed_image("img:1")
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
-    sandbox.bind_policy(permissive_policy())
-    session = await sandbox.create_session(_spec(workspace_key="wsLive"))
-    ledgered = fake_docker.store_containers[0]
-    assert session.id in sandbox._ledger
+    sandbox = docker_sandbox(fake_docker)
+    session = await sandbox.create_session(session_spec(workspace_key="wsLive"))
+    unkeyed = FakeContainer(
+        container_id="unkeyed-1", name=None, config={"Labels": {MARKER_SANDBOX: "1", MARKER_DURABILITY: "ephemeral"}}
+    )
+    fake_docker.store_containers.append(unkeyed)
 
+    listed = await sandbox._list_objects()
+
+    assert listed == [
+        ListedCompute(
+            workspace_key="wsLive",
+            durability="ephemeral",
+            row_id=session.id,
+            provider_ref={"container": (await runtime_of(session)).id},
+        )
+    ]
+
+
+async def test_the_listing_refuses_a_session_container_whose_markers_do_not_read(fake_docker: FakeDocker) -> None:
+    sandbox = docker_sandbox(fake_docker)
+    unread = FakeContainer(
+        container_id="unread-1",
+        name="tai-sbx-unread",
+        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "wsUnread", MARKER_DURABILITY: "ephemeral"}},
+    )
+    fake_docker.store_containers.append(unread)
+
+    with pytest.raises(SandboxError, match="the session container unread-1 does not carry the kit's markers"):
+        await sandbox._list_objects()
+    assert unread.deleted is False
+
+
+async def test_the_listing_leaves_a_stopped_session_container_out_and_removes_it(
+    fake_docker: FakeDocker, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    session = await sandbox.create_session(session_spec(workspace_key="wsLive"))
+    stopped = FakeContainer(
+        container_id="stopped-1",
+        name="tai-sbx-stopped",
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_NETWORK: "egress",
+                MARKER_WORKSPACE: "wsStopped",
+                MARKER_DURABILITY: "persistent",
+            }
+        },
+    )
+    stopped.stopped = True
+    coming_up = FakeContainer(
+        container_id="created-1",
+        name="tai-sbx-coming-up",
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_WORKSPACE: "wsComingUp",
+                MARKER_DURABILITY: "ephemeral",
+                MARKER_NETWORK: "egress",
+                MARKER_ROW: "sbx-coming-up",
+            }
+        },
+    )
+    fake_docker.store_containers.extend([stopped, coming_up])
+
+    with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.fallen_compute"):
+        listed = await sandbox._list_objects()
+
+    assert listed == [
+        ListedCompute(
+            workspace_key="wsLive",
+            durability="ephemeral",
+            row_id=session.id,
+            provider_ref={"container": (await runtime_of(session)).id},
+        ),
+        ListedCompute(
+            workspace_key="wsComingUp",
+            durability="ephemeral",
+            row_id="sbx-coming-up",
+            provider_ref={"container": "created-1"},
+        ),
+    ]
+    assert stopped.deleted is True
+    assert stopped.delete_calls == [{"force": True, "v": True}]
+    assert any("wsStopped" in message and "exited" in message for message in caplog.messages)
+
+
+async def test_the_listing_leaves_a_container_another_worker_is_removing_out_without_an_error_or_a_warning(
+    fake_docker: FakeDocker, caplog: pytest.LogCaptureFixture
+) -> None:
+    fake_docker.seed_image("img:1")
+    sandbox = docker_sandbox(fake_docker)
+    session = await sandbox.create_session(session_spec(workspace_key="wsLive"))
+    removing = FakeContainer(
+        container_id="removing-1",
+        name="tai-sbx-removing",
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_NETWORK: "egress",
+                MARKER_WORKSPACE: "wsRemoving",
+                MARKER_DURABILITY: "ephemeral",
+            }
+        },
+    )
+    removing.removing = True
+    fake_docker.store_containers.append(removing)
+
+    with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.fallen_compute"):
+        listed = await sandbox._list_objects()
+
+    assert listed == [
+        ListedCompute(
+            workspace_key="wsLive",
+            durability="ephemeral",
+            row_id=session.id,
+            provider_ref={"container": (await runtime_of(session)).id},
+        )
+    ]
+    assert not [message for message in caplog.messages if "wsRemoving" in message]
+
+
+async def test_two_listings_that_read_one_stopped_container_log_its_removal_once(
+    fake_docker: FakeDocker, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
+    stopped = FakeContainer(
+        container_id="stopped-2",
+        name="tai-sbx-stopped-twice",
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_NETWORK: "egress",
+                MARKER_WORKSPACE: "wsStoppedTwice",
+                MARKER_DURABILITY: "persistent",
+            }
+        },
+    )
+    stopped.stopped = True
+    fake_docker.store_containers.append(stopped)
+    read_once = await fake_docker.containers.list(all="true")
+
+    async def _the_read_both_listings_made(**_kwargs: Any) -> list[FakeContainer]:
+        return read_once
+
+    monkeypatch.setattr(fake_docker.containers, "list", _the_read_both_listings_made)
+    with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.fallen_compute"):
+        assert await sandbox._list_objects() == []
+        assert await sandbox._list_objects() == []
+
+    assert stopped.deleted is True
+    assert len([message for message in caplog.messages if "wsStoppedTwice" in message]) == 1
+
+
+async def test_the_destroy_of_a_compute_another_worker_is_removing_is_a_no_op(fake_docker: FakeDocker) -> None:
+    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
+    removing = FakeContainer(
+        container_id="removing-2",
+        name="tai-sbx-removing",
+        config={
+            "Labels": {
+                MARKER_SANDBOX: "1",
+                MARKER_NETWORK: "egress",
+                MARKER_WORKSPACE: "wsRemoving",
+                MARKER_DURABILITY: "persistent",
+            }
+        },
+    )
+    removing.running = True
+    fake_docker.store_containers.append(removing)
+    removing.removing = True
+
+    assert await sandbox._destroy_compute({"container": "removing-2"}) is False
+
+
+async def test_the_destroy_of_a_compute_deletes_its_container_and_is_a_no_op_once_gone(
+    fake_docker: FakeDocker,
+) -> None:
+    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
     orphan = FakeContainer(
         container_id="orphan-1",
         name="tai-sbx-stray",
-        config={"Labels": {LABEL_DURABILITY: "ephemeral"}},
+        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "stray", MARKER_DURABILITY: "ephemeral"}},
     )
     fake_docker.store_containers.append(orphan)
 
-    handled = await sandbox._reconcile_orphans(fake_docker)
+    assert await sandbox._destroy_compute({"container": "orphan-1"}) is True
+    assert await sandbox._destroy_compute({"container": "orphan-1"}) is False
 
-    # The already-ledgered live session is skipped; only the unknown ephemeral is swept.
-    assert ledgered.deleted is False
     assert orphan.deleted is True
-    assert handled == ["destroyed orphan ephemeral container tai-sbx-stray"]
+    assert orphan.delete_calls == [{"force": True, "v": True}]
 
 
-async def test_reconcile_orphans_delete_error_is_loud(fake_docker: FakeDocker) -> None:
-    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=_settings())
+async def test_the_destroy_of_a_compute_surfaces_an_engine_error(fake_docker: FakeDocker) -> None:
+    sandbox = DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings())
     orphan = FakeContainer(
         container_id="orphan-2",
         name="tai-sbx-bad",
-        config={"Labels": {LABEL_DURABILITY: "ephemeral"}},
+        config={"Labels": {MARKER_SANDBOX: "1", MARKER_WORKSPACE: "bad", MARKER_DURABILITY: "ephemeral"}},
     )
     orphan.delete_error = 500
     fake_docker.store_containers.append(orphan)
-    # A non-404 failure destroying an orphan is a genuine engine error: surfaced loudly.
+    # A non-404 failure destroying an object is a genuine engine error: surfaced loudly.
     with pytest.raises(SandboxError, match="docker engine error"):
-        await sandbox._reconcile_orphans(fake_docker)
+        await sandbox._destroy_compute({"container": "orphan-2"})
 
 
 # -- get_file miss typing --------------------------------------------------------
@@ -366,11 +674,11 @@ async def test_reconcile_orphans_delete_error_is_loud(fake_docker: FakeDocker) -
 
 async def test_get_file_404_raises_typed_not_found() -> None:
     container = FakeContainer(container_id="cGf", name=None, config={})
-    session = _session(container)
+    session = container_session(container)
     # The workspace has no such path: the engine's archive endpoint 404s, which is a
     # genuine miss and surfaces as the typed subclass carrying the requested path.
     with pytest.raises(SandboxFileNotFoundError) as excinfo:
-        await session.get_file("absent.txt")
+        await session._get_file("absent.txt")
     assert excinfo.value.path == "absent.txt"
     assert str(excinfo.value) == "sandbox file 'absent.txt' not found"
 
@@ -378,9 +686,9 @@ async def test_get_file_404_raises_typed_not_found() -> None:
 async def test_get_file_non_404_raises_base_sandbox_error() -> None:
     container = FakeContainer(container_id="cGe", name=None, config={})
     container.get_archive_error = 500
-    session = _session(container)
+    session = container_session(container)
     # A non-404 engine error is a real fault, not a miss: it stays the base error and is
     # never mistaken for the not-found subclass.
     with pytest.raises(SandboxError) as excinfo:
-        await session.get_file("note.txt")
+        await session._get_file("note.txt")
     assert not isinstance(excinfo.value, SandboxFileNotFoundError)

@@ -25,69 +25,14 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 
+from ._asgi_dispatch import asgi_get
+from ._stored_config import stub_stored_config
+
 _HEADLINE_ROUTER = "tests.app._fixtures.headline_router"
 _HEADLINE_PATH = "/api/headline-probe"
 
 
-@pytest.fixture(autouse=True)
-def _restore_process_env():
-    """A successful build+swap leaves its applied env live in ``os.environ`` (the
-    caller persists it in production). Snapshot and restore it around each test so a
-    reload's proposed env (e.g. ``ACCESS_CONTROL_ENABLE=false``) never leaks into the
-    next test, and reset the epoch env-tracking + settings caches with it."""
-    from tai42_skeleton.app import applied_env
-    from tai42_skeleton.app.route_registry import route_registry
-
-    snapshot = dict(os.environ)
-    routes_before = dict(route_registry._routes)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
-    reset_all_settings()
-    # The process-global route registry dedups and is never cleared, so drop the
-    # headline fixture route the reload added — else it leaks into the CLI-parity and
-    # route-coverage gates.
-    for key in list(route_registry._routes):
-        if key not in routes_before:
-            del route_registry._routes[key]
-
-
-async def _dispatch_get(serving_app, path: str) -> tuple[int, bytes]:
-    """Dispatch a bare GET into a live ASGI serving app and return (status, body).
-
-    The serving app's FastMCP lifespan was already entered by the swap's supervisor,
-    so a plain custom-route GET is served without re-entering it."""
-    scope = {
-        "type": "http",
-        "http_version": "1.1",
-        "method": "GET",
-        "path": path,
-        "raw_path": path.encode(),
-        "query_string": b"",
-        "headers": [],
-        "scheme": "http",
-        "server": ("testserver", 80),
-        "client": ("testclient", 1),
-        "root_path": "",
-    }
-    sent: list[dict] = []
-
-    async def receive() -> dict:
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    async def send(message: dict) -> None:
-        sent.append(message)
-
-    await serving_app(scope, receive, send)
-    status = next(m["status"] for m in sent if m["type"] == "http.response.start")
-    body = b"".join(m.get("body", b"") for m in sent if m["type"] == "http.response.body")
-    return status, body
-
-
-def _patch_reload(monkeypatch, *, manifest: dict, env: dict[str, str]) -> None:
-    monkeypatch.setattr(app.config.config_manager, "read_manifest", lambda: manifest)
-    monkeypatch.setattr(app.config.config_manager, "read_env", lambda: env)
+pytestmark = pytest.mark.usefixtures("process_env_restored", "route_registry_restored")
 
 
 def test_reload_added_router_actually_serves_after_the_epoch_cycle(monkeypatch):
@@ -102,23 +47,23 @@ def test_reload_added_router_actually_serves_after_the_epoch_cycle(monkeypatch):
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate(boot_manifest)):
-            _patch_reload(monkeypatch, manifest=boot_manifest, env=reload_env)
+            stub_stored_config(monkeypatch, manifest=boot_manifest, env=reload_env)
             # First reload lands epoch 1 (AC off, no headline router yet): the route is
             # absent from this generation's fresh http_app.
             await reload_gate.run(app.admin.reload_config, reimports=True)
             before = current_epoch().serving_app
             assert before is not None
-            status, _ = await _dispatch_get(before, _HEADLINE_PATH)
+            status, _ = await asgi_get(before, _HEADLINE_PATH)
             assert status == 404
 
             # Now reload with the router module added: the next epoch's FRESH FastMCP
             # snapshots the new route table, so the swapped-in http_app serves it.
-            _patch_reload(monkeypatch, manifest=with_router, env=reload_env)
+            stub_stored_config(monkeypatch, manifest=with_router, env=reload_env)
             await reload_gate.run(app.admin.reload_config, reimports=True)
             after = current_epoch().serving_app
             assert after is not None
             assert after is not before
-            status, body = await _dispatch_get(after, _HEADLINE_PATH)
+            status, body = await asgi_get(after, _HEADLINE_PATH)
             assert status == 200, (status, body)
             assert json.loads(body) == {"served": True}
 
@@ -138,12 +83,12 @@ def test_failed_build_keeps_old_surface_serving_and_restores_env(monkeypatch):
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({"default_routers": "none"})):
-            _patch_reload(monkeypatch, manifest=good, env=reload_env)
+            stub_stored_config(monkeypatch, manifest=good, env=reload_env)
             await reload_gate.run(app.admin.reload_config, reimports=True)
             live = current_epoch()
             live_core = live.core
             # The good epoch serves the headline route.
-            status, _ = await _dispatch_get(live.serving_app, _HEADLINE_PATH)
+            status, _ = await asgi_get(live.serving_app, _HEADLINE_PATH)
             assert status == 200
 
             os.environ["TAI_EPOCH_FAIL_MARKER"] = "sentinel"
@@ -151,14 +96,16 @@ def test_failed_build_keeps_old_surface_serving_and_restores_env(monkeypatch):
 
             # A build against a broken scalar slot: the build aborts, the half-built
             # epoch is discarded, and the failure is raised loudly.
-            _patch_reload(monkeypatch, manifest=broken, env={"ACCESS_CONTROL_ENABLE": "false", "TAI_EPOCH_NEW": "x"})
+            stub_stored_config(
+                monkeypatch, manifest=broken, env={"ACCESS_CONTROL_ENABLE": "false", "TAI_EPOCH_NEW": "x"}
+            )
             with pytest.raises(Exception, match="totally_bogus_pkg_xyz"):
                 await reload_gate.run(app.admin.reload_config, reimports=True)
 
             # Zero live-state mutation: the same epoch + core still serve.
             assert current_epoch() is live
             assert current_epoch().core is live_core
-            status, body = await _dispatch_get(current_epoch().serving_app, _HEADLINE_PATH)
+            status, body = await asgi_get(current_epoch().serving_app, _HEADLINE_PATH)
             assert status == 200, (status, body)
             assert json.loads(body) == {"served": True}
             # os.environ restored EXACTLY (the proposed key never lingered).
@@ -186,7 +133,9 @@ def test_startup_handlers_run_per_epoch(monkeypatch):
         async with app.app_context(Manifest.model_validate({"default_routers": "none"})):
             app.lifecycle.on_startup(_startup_marker)
             fired.clear()
-            _patch_reload(monkeypatch, manifest={"default_routers": "none"}, env={"ACCESS_CONTROL_ENABLE": "false"})
+            stub_stored_config(
+                monkeypatch, manifest={"default_routers": "none"}, env={"ACCESS_CONTROL_ENABLE": "false"}
+            )
             await reload_gate.run(app.admin.reload_config, reimports=True)
             # The startup handler ran during the epoch rebuild, not just at boot.
             assert fired == [1]

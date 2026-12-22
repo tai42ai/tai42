@@ -7,8 +7,7 @@ coroutine cannot run on a loop of its own there: it runs on the host's, handed t
 runtime's build. Each case builds the runtime that way in a fresh subprocess against a real Redis,
 runs its jobs on a worker thread while the host's loop runs, and prints what happened.
 
-Skipped when no Redis is reachable — set ``TAI_TEST_RQ_REDIS``
-(default ``redis://localhost:6379/15``) to run it.
+An ``integration`` test: ``TAI_TEST_RQ_REDIS`` names the live Redis; selected without it, it fails.
 """
 
 from __future__ import annotations
@@ -23,20 +22,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from redis import Redis
 
-_REDIS_URL = os.environ.get("TAI_TEST_RQ_REDIS", "redis://localhost:6379/15")
-
-
-def _redis_reachable(url: str) -> bool:
-    try:
-        Redis.from_url(url).ping()
-    except Exception:
-        return False
-    return True
-
-
-pytestmark = pytest.mark.skipif(not _redis_reachable(_REDIS_URL), reason=f"no Redis reachable at {_REDIS_URL}")
+pytestmark = pytest.mark.integration
 
 # The worker process: patch first and name the prelude, as the gevent pool's process prelude does, and bind asyncio's
 # future chaining after it, as the host's entry does; bind the suite's stub app (``conftest``); on
@@ -68,7 +55,6 @@ _WORKER_SCRIPT = textwrap.dedent(
 
     from tai42_kit.clients.base import PooledClient
     from tai42_kit.loop_bound import release_loop_bound_resources
-    from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
 
     from tai42_backend_rq import worker as worker_module
     from tai42_backend_rq.settings import rq_settings
@@ -127,7 +113,7 @@ _WORKER_SCRIPT = textwrap.dedent(
 
 
     conftest.stub_app.tools.run_tool = leases_a_pooled_client
-    tool_job = {rq_settings().tool_name_arg: "harness_tool", WORKER_SECRET_CAPABILITY_ARG: False}
+    tool_job = {rq_settings().tool_name_arg: "harness_tool"}
     CASES = {
         "where": [("__main__.where", {})],
         "timeout": [("__main__.overruns", {}), ("__main__.where", {})],
@@ -244,9 +230,9 @@ _WORKER_SCRIPT = textwrap.dedent(
 _TESTS_DIR = Path(__file__).parent
 
 
-def _run_case(case: str, budget: int = 60) -> dict[str, Any]:
+def _run_case(redis_url: str, case: str, budget: int = 60) -> dict[str, Any]:
     completed = subprocess.run(
-        [sys.executable, "-c", _WORKER_SCRIPT, _REDIS_URL, str(_TESTS_DIR), case],
+        [sys.executable, "-c", _WORKER_SCRIPT, redis_url, str(_TESTS_DIR), case],
         capture_output=True,
         text=True,
         timeout=60,
@@ -257,16 +243,16 @@ def _run_case(case: str, budget: int = 60) -> dict[str, Any]:
     return json.loads(completed.stdout.strip().splitlines()[-1])
 
 
-def test_an_async_job_runs_on_the_host_s_loop_on_its_os_thread() -> None:
-    outcome = _run_case("where")
+def test_an_async_job_runs_on_the_host_s_loop_on_its_os_thread(live_redis: str) -> None:
+    outcome = _run_case(live_redis, "where")
 
     [job] = outcome["jobs"]
     assert job["status"] == "finished", job["exc_string"]
     assert job["value"] == {"on_host_loop": True, "os_thread": outcome["host_os_thread"]}
 
 
-def test_a_job_past_its_budget_is_cancelled_on_the_host_s_loop_and_the_worker_runs_the_next() -> None:
-    outcome = _run_case("timeout", budget=1)
+def test_a_job_past_its_budget_is_cancelled_on_the_host_s_loop_and_the_worker_runs_the_next(live_redis: str) -> None:
+    outcome = _run_case(live_redis, "timeout", budget=1)
 
     overrun, following = outcome["jobs"]
     assert overrun["status"] == "failed", overrun
@@ -280,10 +266,10 @@ def test_a_job_past_its_budget_is_cancelled_on_the_host_s_loop_and_the_worker_ru
     assert following["value"]["on_host_loop"] is True
 
 
-def test_a_stop_ends_a_running_job_on_the_host_s_loop_and_the_worker_runs_the_next() -> None:
+def test_a_stop_ends_a_running_job_on_the_host_s_loop_and_the_worker_runs_the_next(live_redis: str) -> None:
     """rq's stop-job listener is a greenlet on the job's own OS thread and hub; the stop is thrown
     into the job's greenlet, its wait cancels the job's task on the host's loop, and rq marks it stopped."""
-    outcome = _run_case("stop")
+    outcome = _run_case(live_redis, "stop")
 
     stopped, following = outcome["jobs"]
     assert outcome["stop_os_thread"] == outcome["host_os_thread"], "rq's stop-job listener ran on another OS thread"
@@ -300,11 +286,11 @@ def test_a_stop_ends_a_running_job_on_the_host_s_loop_and_the_worker_runs_the_ne
     assert following["value"]["on_host_loop"] is True
 
 
-def test_a_job_that_caught_its_budget_s_cancel_takes_no_stop_and_is_marked_stopped_as_it_fails() -> None:
+def test_a_job_that_caught_its_budget_s_cancel_takes_no_stop_and_is_marked_stopped_as_it_fails(live_redis: str) -> None:
     """The budget's timer closes the job's section as it throws, so a stop sent once the job's coroutine
     has caught the cancel throws nothing into the job. The stop's mark stays: the job fails on its budget
     once its coroutine returns, rq marks it stopped, and the worker runs the next."""
-    outcome = _run_case("budget_then_stop", budget=1)
+    outcome = _run_case(live_redis, "budget_then_stop", budget=1)
 
     stopped, following = outcome["jobs"]
     assert outcome["budget_caught"] is True, "the job's coroutine was not cancelled at its budget"
@@ -316,8 +302,8 @@ def test_a_job_that_caught_its_budget_s_cancel_takes_no_stop_and_is_marked_stopp
     assert following["status"] == "finished", following["exc_string"]
 
 
-def test_a_job_leaves_the_host_s_pooled_clients_to_the_host_s_release() -> None:
-    outcome = _run_case("pooled")
+def test_a_job_leaves_the_host_s_pooled_clients_to_the_host_s_release(live_redis: str) -> None:
+    outcome = _run_case(live_redis, "pooled")
 
     [job] = outcome["jobs"]
     assert job["status"] == "finished", job["exc_string"]

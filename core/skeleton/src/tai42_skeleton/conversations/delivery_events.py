@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Any, Final
 
+from tai42_contract.conversations import door_channel
+
 from tai42_skeleton.conversations.models import TERMINAL_STATUSES, ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import person_id_of
 from tai42_skeleton.hooks.platform_events import emit_platform_event
@@ -54,7 +56,7 @@ def delivery_status_payload(record: ConversationRecord) -> dict[str, Any]:
         "person_id": person_id_of(record.thread_id),
         "route_name": record.route_name,
         "door": record.door,
-        "channel": record.channel,
+        "channel": door_channel(record.door),
         "our_identity": record.our_identity,
         "client_address": record.client_address,
         "origin": record.origin,

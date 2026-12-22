@@ -1,68 +1,38 @@
-"""Running a transformed tool in process, and the typed runner an extension branch over one wraps."""
+"""The typed runner an extension branch over a preset wraps: the preset's arguments, its run in process."""
 
 from __future__ import annotations
 
 import inspect
 from collections import OrderedDict
-from collections.abc import Callable, Mapping
-from typing import Any, cast
+from collections.abc import Callable
+from typing import Annotated, Any, cast
 
 from fastmcp import FastMCP
 from fastmcp.tools.function_tool import FunctionTool
-from fastmcp.tools.tool_transform import TransformedTool
 from makefun import create_function
+from pydantic import Field
 from tai42_kit.utils.data import makefun_func_name
-from tai42_kit.utils.unset import without_unset
+from tai42_kit.utils.unset import UNSET, without_unset
 
+from tai42_skeleton.tools.binding.in_process_run import in_process_body, preset_return
+from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.binding.schema import _resolved_signature, schema_signature
-from tai42_skeleton.tools.context_bridge import bridge_context
-from tai42_skeleton.tools.reveal_gate import InprocessRevealGate, inprocess_reveal_gate
-from tai42_skeleton.tools.run_value import _tool_result_value
 
 
-class SchemaInputTool(TransformedTool):
-    """A transformed tool whose ``parameters`` is an authored object schema its own transform validates.
-
-    Its input is not the parent's arguments, so no signature derived from the parent describes it.
-    """
-
-
-async def run_transformed_tool(fastmcp: FastMCP, tool: TransformedTool, arguments: Mapping[str, Any]) -> Any:
-    """Run ``tool`` through its own ``run`` in process and return the value an in-process caller receives.
-
-    The transform validates the arguments, applies its hidden constants and refuses a caller that
-    passes one. The in-process reveal gate is armed for the run, so a secret-bearing return comes
-    back wrapper-intact and a park comes back as the park object itself; any other result is
-    reduced by :func:`~tai42_skeleton.tools.run_value._tool_result_value`. A fresh gate per
-    call: a failed attempt's gate state never leaks into the next.
-    """
-    gate = InprocessRevealGate()
-    token = inprocess_reveal_gate.set(gate)
-    try:
-        with bridge_context(fastmcp):
-            result = await tool.run(dict(arguments))
-    finally:
-        inprocess_reveal_gate.reset(token)
-    if gate.has_park:
-        return gate.park
-    if gate.has_payload:
-        return gate.payload
-    return _tool_result_value(result)
-
-
-def _runner_signature(tool: TransformedTool) -> tuple[inspect.Signature, str | None]:
+def _runner_signature(tool: PresetTool) -> tuple[inspect.Signature, str | None]:
     """The signature ``tool``'s runner presents, and its docstring.
 
-    A :class:`SchemaInputTool` presents its authored schema. Any other transformed tool takes its
-    parent function's own arguments, so it presents that function's resolved signature kept to
-    the names its ``parameters`` lists: its hidden arguments and every injected parameter are left
-    to the transform.
+    A preset with an authored input presents its authored schema. Any other takes its parent
+    function's own arguments, so it presents that function's resolved signature kept to the names
+    its ``parameters`` lists: its hidden arguments and every injected parameter are left to its run.
+    Either way an optional argument's default is :data:`~tai42_kit.utils.unset.UNSET`: a default is
+    applied by whoever declared it.
     """
-    if isinstance(tool, SchemaInputTool):
+    if tool.authored_input:
         return schema_signature(tool.parameters), tool.description
     parent = tool.parent_tool
     if not isinstance(parent, FunctionTool):
-        raise TypeError(f"transformed tool {tool.name!r} has no function base to branch")
+        raise TypeError(f"preset {tool.name!r} has no function base to branch")
     properties = tool.parameters.get("properties", {})
     full = _resolved_signature(parent.fn)
     unknown = sorted(set(properties) - set(full.parameters))
@@ -70,21 +40,35 @@ def _runner_signature(tool: TransformedTool) -> tuple[inspect.Signature, str | N
         raise TypeError(
             f"cannot branch-bind {tool.name!r}: argument(s) {', '.join(unknown)} are not parameters of its base"
         )
-    kept = [param for param in full.parameters.values() if param.name in properties]
+    kept = [
+        param if param.default is inspect.Parameter.empty else _left_to_its_function(param, properties[param.name])
+        for param in full.parameters.values()
+        if param.name in properties
+    ]
     return full.replace(parameters=kept, return_annotation=inspect.Signature.empty), parent.fn.__doc__
 
 
-def _transformed_tool_runner(tool: TransformedTool, fastmcp: Callable[[], FastMCP]) -> Callable[..., Any]:
+def _left_to_its_function(param: inspect.Parameter, advertised: dict[str, Any]) -> inspect.Parameter:
+    """``param`` defaulting to the omitted-value marker, the default ``advertised`` states kept on its schema."""
+    if "default" not in advertised:
+        return param.replace(default=UNSET)
+    annotation = Any if param.annotation is inspect.Parameter.empty else param.annotation
+    described = Annotated[annotation, Field(json_schema_extra={"default": advertised["default"]})]
+    return param.replace(default=UNSET, annotation=described)
+
+
+def _transformed_tool_runner(tool: PresetTool, fastmcp: Callable[[], FastMCP]) -> Callable[..., Any]:
     """An async function presenting ``tool``'s arguments whose body runs ``tool`` in process.
 
-    The supplied arguments, bound through the presented signature and with every omitted-value
-    marker dropped, go to :func:`run_transformed_tool`; the transform does the rest.
+    The supplied arguments, bound through the presented signature, are the call's, less every
+    omitted-value marker; it returns the preset's return (:func:`preset_return`).
     """
     signature, doc = _runner_signature(tool)
 
     async def run(*args: Any, **kwargs: Any) -> Any:
         bound = signature.bind(*args, **kwargs)
-        return await run_transformed_tool(fastmcp(), tool, without_unset(bound.arguments))
+        returned = await in_process_body(tool.name, tool, fastmcp())(without_unset(bound.arguments))
+        return await preset_return(tool, returned)
 
     # makefun's ``doc`` is annotated ``str`` but accepts ``None`` (its own default).
     return create_function(
@@ -104,7 +88,7 @@ _runner_cache: OrderedDict[int, Callable[..., Any]] = OrderedDict()
 _runner_cache_epoch: int | None = None
 
 
-def transformed_tool_runner(tool: TransformedTool, fastmcp: Callable[[], FastMCP]) -> Callable[..., Any]:
+def transformed_tool_runner(tool: PresetTool, fastmcp: Callable[[], FastMCP]) -> Callable[..., Any]:
     """The cached :func:`_transformed_tool_runner` of ``tool``; ``fastmcp`` yields the live server at call time."""
     from tai42_skeleton.app.epoch import current_epoch_or_none
 

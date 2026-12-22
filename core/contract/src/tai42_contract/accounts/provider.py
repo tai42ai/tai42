@@ -3,18 +3,19 @@
 from __future__ import annotations
 
 from abc import abstractmethod
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel
 
 from tai42_contract.access_control.identity import IdentityProvider
-from tai42_contract.access_control.models import PrincipalKind
+from tai42_contract.access_control.models import AddedPrincipalKind
 from tai42_contract.accounts.models import (
     LoginAttachment,
     LoginCredential,
     LoginMethod,
     MemberAction,
+    MemberEntry,
     MemberListing,
     SessionRevocation,
 )
@@ -36,7 +37,7 @@ class AccountsAdminServices(Protocol):
         self,
         user_id: str,
         *,
-        kind: PrincipalKind,
+        kind: AddedPrincipalKind,
         display_name: str,
         created_by: str | None,
         role: str,
@@ -46,7 +47,10 @@ class AccountsAdminServices(Protocol):
         A ``human`` principal authenticates through an accounts provider; a
         ``service`` principal holds keys only. ``created_by`` is the principal
         id that created this one, or ``None`` for the setup door. Raises loudly
-        if the principal already exists or the role is unknown.
+        if the principal already exists or the role is unknown. Raises
+        :class:`~tai42_contract.errors.CompletionOwedError` after the principal and its role landed
+        where what the platform still owes of it failed — its enforcement refresh or its policy's
+        version-history write.
         """
         ...
 
@@ -55,7 +59,10 @@ class AccountsAdminServices(Protocol):
 
         Guarded: raises :class:`~tai42_contract.accounts.errors.LastAdminError` (nothing
         written) when the principal is the last enabled admin and ``role`` is not an
-        allow-all role. Raises ``KeyError`` on an unknown role.
+        allow-all role. Raises ``KeyError`` on an unknown role. Raises
+        :class:`~tai42_contract.errors.CompletionOwedError` after the role landed where what the
+        platform still owes of it failed — its enforcement refresh or its policy's version-history
+        write.
         """
         ...
 
@@ -63,17 +70,36 @@ class AccountsAdminServices(Protocol):
         """Delete the principal's enforced policy and row (and revoke keys it owned).
 
         Guarded: raises :class:`~tai42_contract.accounts.errors.LastAdminError` (nothing
-        written) when the principal is the last enabled admin. Raises ``KeyError`` when the
-        principal or its policy is absent.
+        written) when the principal is the last enabled admin, and
+        :class:`~tai42_contract.accounts.errors.PrincipalEndRefusedError` (nothing written) when
+        it holds things nobody can receive. Raises ``KeyError`` when the principal or its policy
+        is absent. Raises :class:`~tai42_contract.errors.CompletionOwedError` after the removal
+        landed where what the platform still owes of it failed — its owned keys' revocation, its
+        enforcement refresh, a step of its end or a reader's notification; a provider with steps of
+        its own after the call runs them on it and raises it again.
         """
         ...
 
-    async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+    async def set_user_disabled(
+        self, user_id: str, disabled: bool, *, credential_write: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         """Set/clear the disabled marker on the principal.
 
         Guarded for ``disabled=True``: raises
         :class:`~tai42_contract.accounts.errors.LastAdminError` (nothing written) when the
-        principal is the last enabled admin. Raises ``KeyError`` when no principal exists.
+        principal is the last enabled admin, and
+        :class:`~tai42_contract.accounts.errors.PrincipalEndRefusedError` (nothing written) when
+        it holds things nobody can receive. Raises ``KeyError`` when no principal exists. Raises
+        :class:`~tai42_contract.errors.CompletionOwedError` after the change landed where what the
+        platform still owes of it failed — its enforcement refresh, its policy's version-history
+        write, a step of its end or a reader's notification; a provider with steps of its own after
+        the call runs them on it and raises it again.
+
+        ``credential_write``, where given, is the provider's write of its own credential's disabled
+        state. It is awaited under the principal guard after the principal's change is written and
+        before that change commits, so the credential's state follows the principal's in the order
+        the guard gives concurrent acts on the principal; its raise rolls the principal's change
+        back (nothing written) and propagates.
         """
         ...
 
@@ -83,6 +109,14 @@ class AccountsAdminServices(Protocol):
         The reserved admin role name when its own policy is admin-shaped, else its role
         pointer, else ``None`` (a policy not written from a role template). A user id with no
         principal is absent from the mapping.
+        """
+        ...
+
+    async def remove_person_limits(self, person: str) -> None:
+        """Delete the per-person settings override kept for ``person``, the member id the provider gives.
+
+        Called wherever the provider removes a person, so no override outlives its person. A person
+        with no override: nothing to delete, nothing done.
         """
         ...
 
@@ -155,6 +189,17 @@ class AccountsProvider(IdentityProvider):
         provider partitions its accounts between the two lists is its own concern. Reads
         the provider's own store, so this is I/O (async). Backend errors raise (the
         aggregate fails loudly rather than dropping a provider's accounts silently).
+        """
+        ...
+
+    @abstractmethod
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        """The person this provider owns who holds the principal ``principal_id``, or ``None``.
+
+        The answer is a member row for that person: its ``id`` is the person's key, the ``id``
+        :meth:`list_members` gives the person, and its ``principal_ids`` every principal the
+        person holds. ``None`` when the provider owns no person holding the principal. Reads the
+        provider's own store (async); a backend error raises, never a silent ``None``.
         """
         ...
 

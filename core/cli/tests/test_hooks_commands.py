@@ -7,18 +7,32 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import data_response, error_response, run_cli, visible
+from .ascii_locale import run_cli_under_ascii_locale
+from .remote_harness import data_response, error_response, run_cli, table_cell, visible
 
 
-def test_hooks_register_body(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    "body",
+    [
+        {"name": "h1", "topic": "gh", "target_kind": "tool", "target_name": "notify"},
+        {
+            "name": "h1",
+            "topic": "gh",
+            "target_kind": "agent",
+            "target_name": "relay",
+            "input": {"text": "an event arrived"},
+            "start_expr": {"content": "{text: .body.title}"},
+        },
+        {"name": "h1", "topic": "gh", "target_kind": "session", "target_name": "sess-1"},
+    ],
+)
+def test_hooks_register_sends_the_whole_body(monkeypatch: pytest.MonkeyPatch, body: dict) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/hooks"
-        assert json.loads(request.content) == {"name": "h1", "topic": "gh", "tool": "notify"}
+        assert json.loads(request.content) == body
         return data_response({"registered": True, "name": "h1"})
 
-    result = run_cli(
-        monkeypatch, handler, ["hooks", "register", "--params", '{"name":"h1","topic":"gh","tool":"notify"}']
-    )
+    result = run_cli(monkeypatch, handler, ["hooks", "register", "--params", json.dumps(body)])
     assert result.exit_code == 0, result.output
 
 
@@ -62,7 +76,7 @@ def test_hooks_create_trigger_link_timed_composes_absolute_url(monkeypatch: pyte
         assert request.url.path == "/api/hooks/trigger-links"
         assert json.loads(request.content) == {
             "topic": "events",
-            "execution_key": "svc-events",
+            "runs_as": "svc-events",
             "ttl_seconds": 3600,
             "require_api_key": False,
         }
@@ -71,7 +85,7 @@ def test_hooks_create_trigger_link_timed_composes_absolute_url(monkeypatch: pyte
     result = run_cli(
         monkeypatch,
         handler,
-        ["hooks", "create-trigger-link", "events", "--execution-key", "svc-events", "--ttl", "3600"],
+        ["hooks", "create-trigger-link", "events", "--runs-as", "svc-events", "--ttl", "3600"],
         json_output=True,
     )
     assert result.exit_code == 0, result.output
@@ -82,14 +96,14 @@ def test_hooks_create_trigger_link_permanent_null_ttl(monkeypatch: pytest.Monkey
     def handler(request: httpx.Request) -> httpx.Response:
         assert json.loads(request.content) == {
             "topic": "events",
-            "execution_key": "svc-events",
+            "runs_as": "svc-events",
             "ttl_seconds": None,
             "require_api_key": False,
         }
         return data_response(_trigger_link_reply())
 
     result = run_cli(
-        monkeypatch, handler, ["hooks", "create-trigger-link", "events", "--execution-key", "svc-events", "--permanent"]
+        monkeypatch, handler, ["hooks", "create-trigger-link", "events", "--runs-as", "svc-events", "--permanent"]
     )
     assert result.exit_code == 0, result.output
 
@@ -99,7 +113,7 @@ def test_hooks_create_trigger_link_params_land_in_body(monkeypatch: pytest.Monke
         body = json.loads(request.content)
         assert body["tool_kwargs"] == {"example_config_kwargs": {"x": 1}}
         assert body["name"] == "mylink"
-        assert body["execution_key"] == "svc-events"
+        assert body["runs_as"] == "svc-events"
         assert body["require_api_key"] is True
         return data_response(_trigger_link_reply())
 
@@ -110,7 +124,7 @@ def test_hooks_create_trigger_link_params_land_in_body(monkeypatch: pytest.Monke
             "hooks",
             "create-trigger-link",
             "events",
-            "--execution-key",
+            "--runs-as",
             "svc-events",
             "--permanent",
             "--require-api-key",
@@ -127,7 +141,7 @@ def test_hooks_create_trigger_link_requires_neither_flag_fails(monkeypatch: pyte
     def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - never reached
         return data_response(_trigger_link_reply())
 
-    result = run_cli(monkeypatch, handler, ["hooks", "create-trigger-link", "events", "--execution-key", "svc-events"])
+    result = run_cli(monkeypatch, handler, ["hooks", "create-trigger-link", "events", "--runs-as", "svc-events"])
     # Neither flag → a loud usage error (no silent default), never a request.
     assert result.exit_code != 0
 
@@ -139,7 +153,7 @@ def test_hooks_create_trigger_link_both_flags_fails(monkeypatch: pytest.MonkeyPa
     result = run_cli(
         monkeypatch,
         handler,
-        ["hooks", "create-trigger-link", "events", "--execution-key", "svc-events", "--ttl", "60", "--permanent"],
+        ["hooks", "create-trigger-link", "events", "--runs-as", "svc-events", "--ttl", "60", "--permanent"],
     )
     # Both flags → a loud usage error, never a request.
     assert result.exit_code != 0
@@ -158,7 +172,7 @@ def test_hooks_create_trigger_link_trailing_slash_base_no_double_slash(monkeypat
             "hooks",
             "create-trigger-link",
             "events",
-            "--execution-key",
+            "--runs-as",
             "svc-events",
             "--permanent",
         ],
@@ -182,11 +196,26 @@ def test_hooks_list_filters_by_topic(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/hooks"
         assert request.url.params.get("topic") == "github"
-        return data_response({"items": [{"name": "h1", "topic": "github", "tool": "notify"}]})
+        return data_response(
+            {"items": [{"name": "h1", "topic": "github", "target_kind": "tool", "target_name": "notify"}]}
+        )
 
     result = run_cli(monkeypatch, handler, ["hooks", "list", "--topic", "github"])
     assert result.exit_code == 0, result.output
     assert "h1" in result.output
+
+
+def test_hooks_list_shows_a_session_targeted_hooks_kind_and_session(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/hooks"
+        return data_response(
+            {"items": [{"name": "h1", "topic": "github", "target_kind": "session", "target_name": "sess-7"}]}
+        )
+
+    result = run_cli(monkeypatch, handler, ["hooks", "list"])
+    assert result.exit_code == 0, result.output
+    assert table_cell(result.output, "target_kind") == "session"
+    assert table_cell(result.output, "target_name") == "sess-7"
 
 
 def test_hooks_delete(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -236,13 +265,13 @@ def _capture_hook_register(seen: dict):
 
 def test_hooks_register_reads_params_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     params_file = tmp_path / "params.json"
-    params_file.write_text('{"name":"h1","topic":"gh","tool":"notify","execution_key":"svc"}')
+    params_file.write_text('{"name":"h1","topic":"gh","target_kind":"tool","target_name":"notify","runs_as":"svc"}')
     seen: dict = {}
     result = run_cli(
         monkeypatch, _capture_hook_register(seen), ["hooks", "register", "--params-file", str(params_file)]
     )
     assert result.exit_code == 0, result.output
-    assert seen["execution_key"] == "svc"
+    assert seen["runs_as"] == "svc"
 
 
 def test_hooks_register_reads_params_from_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -251,10 +280,22 @@ def test_hooks_register_reads_params_from_stdin(monkeypatch: pytest.MonkeyPatch)
         monkeypatch,
         _capture_hook_register(seen),
         ["hooks", "register", "--params-file", "-"],
-        stdin='{"name":"h1","topic":"gh","tool":"notify","execution_key":"svc"}',
+        stdin='{"name":"h1","topic":"gh","target_kind":"tool","target_name":"notify","runs_as":"svc"}',
     )
     assert result.exit_code == 0, result.output
     assert seen["topic"] == "gh"
+
+
+@pytest.mark.parametrize("params_file", ["file", "-"])
+def test_hooks_register_reads_params_as_utf8_whatever_the_locale(tmp_path, params_file: str) -> None:
+    params = '{"name":"h1","topic":"caf\u00e9","target_kind":"tool","target_name":"notify","runs_as":"svc"}'.encode()
+    (tmp_path / "file").write_bytes(params)
+    source = str(tmp_path / "file") if params_file == "file" else "-"
+
+    exit_code, output, bodies = run_cli_under_ascii_locale(["hooks", "register", "--params-file", source], stdin=params)
+
+    assert exit_code == 0, output
+    assert [body["topic"] for body in bodies] == ["caf\u00e9"]
 
 
 def test_hooks_register_rejects_both_params_and_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -273,6 +314,36 @@ def test_hooks_register_rejects_neither_params_nor_file(monkeypatch: pytest.Monk
     result = run_cli(monkeypatch, _capture_hook_register({}), ["hooks", "register"])
     assert result.exit_code != 0
     assert "--params" in result.output
+
+
+def test_hooks_register_runs_as_lands_in_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict = {}
+    result = run_cli(
+        monkeypatch,
+        _capture_hook_register(seen),
+        [
+            "hooks",
+            "register",
+            "--params",
+            '{"name":"h1","topic":"gh","target_kind":"tool","target_name":"notify"}',
+            "--runs-as",
+            "svc",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    assert seen == {"name": "h1", "topic": "gh", "target_kind": "tool", "target_name": "notify", "runs_as": "svc"}
+
+
+def test_hooks_register_rejects_runs_as_in_both_the_flag_and_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict = {}
+    result = run_cli(
+        monkeypatch,
+        _capture_hook_register(seen),
+        ["hooks", "register", "--params", '{"name":"h1","topic":"gh","runs_as":"svc"}', "--runs-as", "svc"],
+    )
+    assert result.exit_code != 0
+    assert "give runs_as through --runs-as or the body, not both" in visible(result.output)
+    assert seen == {}
 
 
 def _capture_trigger_link(seen: dict):
@@ -295,7 +366,7 @@ def test_create_trigger_link_reads_params_file(monkeypatch: pytest.MonkeyPatch, 
             "hooks",
             "create-trigger-link",
             "events",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--permanent",
             "--params-file",
@@ -311,7 +382,7 @@ def test_create_trigger_link_reads_params_from_stdin(monkeypatch: pytest.MonkeyP
     result = run_cli(
         monkeypatch,
         _capture_trigger_link(seen),
-        ["hooks", "create-trigger-link", "events", "--execution-key", "svc", "--permanent", "--params-file", "-"],
+        ["hooks", "create-trigger-link", "events", "--runs-as", "svc", "--permanent", "--params-file", "-"],
         stdin='{"p":"hi"}',
     )
     assert result.exit_code == 0, result.output
@@ -328,7 +399,7 @@ def test_create_trigger_link_rejects_both_params_and_file(monkeypatch: pytest.Mo
             "hooks",
             "create-trigger-link",
             "events",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--permanent",
             "--params",
@@ -364,13 +435,13 @@ def test_hook_runs_list_passes_its_filters(monkeypatch: pytest.MonkeyPatch) -> N
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.url.path == "/api/hook-runs"
-        assert dict(request.url.params) == {"status": "failed", "limit": "10", "cursor": "50"}
+        assert dict(request.url.params) == {"status": "failed", "page_size": "10", "cursor": "ZmFpbGVk"}
         return data_response({"items": [_RUN], "next_cursor": None, "outstanding": 0, "failed": 1})
 
     result = run_cli(
         monkeypatch,
         handler,
-        ["hooks", "runs", "list", "--status", "failed", "--limit", "10", "--cursor", "50"],
+        ["hooks", "runs", "list", "--status", "failed", "--page-size", "10", "--cursor", "ZmFpbGVk"],
         json_output=True,
     )
     assert result.exit_code == 0, result.output
@@ -389,6 +460,16 @@ def test_hook_runs_list_renders_a_table_of_the_runs(monkeypatch: pytest.MonkeyPa
     shown = visible(result.output)
     assert "r1" in shown
     assert "acted" in shown
+    assert "Next page" not in shown
+
+
+def test_hook_runs_list_names_the_flag_that_reads_the_next_page(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return data_response({"items": [_RUN], "next_cursor": "ZmFpbGVk", "outstanding": 0, "failed": 2})
+
+    result = run_cli(monkeypatch, handler, ["hooks", "runs", "list"])
+    assert result.exit_code == 0, result.output
+    assert visible(result.output).rstrip().endswith("Next page: --cursor ZmFpbGVk")
 
 
 def test_hook_runs_retry_posts_to_the_run(monkeypatch: pytest.MonkeyPatch) -> None:

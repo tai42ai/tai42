@@ -95,10 +95,24 @@ def resolve_api_key(*, from_stdin: bool) -> str:
     return typer.prompt("API key", hide_input=True)
 
 
-def _positive_timeout(value: float, *, source: str) -> float:
+def _positive_seconds(value: float, *, name: str, source: str) -> float:
     if not math.isfinite(value) or value <= 0:
-        raise typer.BadParameter(f"timeout must be a positive finite number of seconds, got {value}", param_hint=source)
+        raise typer.BadParameter(f"{name} must be a positive finite number of seconds, got {value}", param_hint=source)
     return value
+
+
+def resolve_seconds(override: float | None, *, name: str, flag: str, env: str, default: float) -> float:
+    """A window in seconds: ``override`` → the ``env`` variable → ``default``; one not positive and finite raises."""
+    if override is not None:
+        return _positive_seconds(override, name=name, source=flag)
+    from_env = os.environ.get(env)
+    if from_env:
+        try:
+            value = float(from_env)
+        except ValueError as exc:
+            raise typer.BadParameter(f"{from_env!r} is not a number", param_hint=env) from exc
+        return _positive_seconds(value, name=name, source=env)
+    return default
 
 
 def resolve_timeout(override: float | None) -> float:
@@ -108,16 +122,9 @@ def resolve_timeout(override: float | None) -> float:
     env var → the client's default. Only the read window is tuned; connect stays
     snappy. A non-numeric, non-positive, or non-finite value raises loudly.
     """
-    if override is not None:
-        return _positive_timeout(override, source="--timeout")
-    from_env = os.environ.get(TIMEOUT_ENV)
-    if from_env:
-        try:
-            value = float(from_env)
-        except ValueError as exc:
-            raise typer.BadParameter(f"{from_env!r} is not a number", param_hint=TIMEOUT_ENV) from exc
-        return _positive_timeout(value, source=TIMEOUT_ENV)
-    return DEFAULT_READ_TIMEOUT_SECONDS
+    return resolve_seconds(
+        override, name="timeout", flag="--timeout", env=TIMEOUT_ENV, default=DEFAULT_READ_TIMEOUT_SECONDS
+    )
 
 
 class AppContext:

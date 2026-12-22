@@ -57,10 +57,10 @@ There is no auto-discovery — importing the package *is* the registration.
 Settings are read from the environment (or a `.env` file) with the
 `STORAGE_LOCAL_` prefix:
 
-| Variable                    | Default  | Description                                                                                                     |
-| --------------------------- | -------- | --------------------------------------------------------------------------------------------------------------- |
-| `STORAGE_LOCAL_ROOT_PATH`   | required | The base directory every stored path resolves under; every call that reaches the store refuses until it is set. |
-| `STORAGE_LOCAL_CREATE_DIRS` | `true`   | Create missing parent directories on write.                                                                     |
+| Variable                    | Default  | Description                                                                                                                                                                                                                                    |
+| --------------------------- | -------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `STORAGE_LOCAL_ROOT_PATH`   | required | The base directory every stored path resolves under; every call that reaches the store refuses until it is set.                                                                                                                                |
+| `STORAGE_LOCAL_CREATE_DIRS` | `true`   | Make missing parent directories on write and remove the ones a delete empties. Off, the store makes and removes no directory a key needs: the operator makes every such directory; the store's own directory of partial uploads stays its own. |
 
 The root has no default: until `STORAGE_LOCAL_ROOT_PATH` is set, every call that
 reaches the store (`list` included) raises `NotConfiguredError` naming the setting, so
@@ -73,19 +73,27 @@ exist lists as empty. A relative root resolves against the process working direc
 `LocalStorage` implements the full ten-method `Storage` contract:
 
 - **Text:** `load` (raises `FileNotFoundError` when missing), `list`, `upload`,
-  `delete`, `delete_dir`. `list(directory)` walks only that directory's subtree; a
+  `delete`. `list(directory)` walks only that directory's subtree; a
   directory that does not exist answers `[]`.
+- **Set delete:** `delete_objects` is the contract's default, `delete` per path
+  with an already-absent file taken as deleted.
 - **Binary/media:** `load_bytes` / `upload_bytes` read and write raw bytes
   directly (no encoding); `load_object` answers the bytes with the content type
   inferred from the path suffix, in one file read.
 - **Metadata and bounded reads:** `stat` answers the file's size from `os.stat`
   and infers the content type from the path suffix, since the local filesystem
   stores no content-type metadata; `load_range` seeks to `start` and reads at most
-  `length` bytes. Both raise `FileNotFoundError` for a missing path or a directory.
+  `length` bytes.
+- **Missing objects:** every read and `delete` raise `FileNotFoundError` for a path
+  that names no file — a missing path, a directory, or a path under a file.
+- **Whole uploads:** an upload is written to a new file under the store's own
+  directory `.tai42-storage-local-partial` beneath the root, then renamed over its
+  object in one step, so a reader sees the object as it stood or the new one entire.
 
 Every path is resolved under the configured root and rejected if it escapes it (a
-path-boundary check, not a string prefix), and `delete_dir` refuses the storage
-root via the shared `assert_not_root` guard.
+path-boundary check, not a string prefix), and removing the storage root is refused.
+A path under `.tai42-storage-local-partial` is refused the same way, and the listing
+never shows that directory.
 
 ## Development
 

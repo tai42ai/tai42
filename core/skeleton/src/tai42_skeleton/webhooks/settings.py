@@ -1,4 +1,4 @@
-"""``WEBHOOK_INGRESS_*`` config for the public ``universal_webhook`` door.
+"""``WEBHOOK_INGRESS_*`` config for the public ``universal_webhook`` route.
 
 The public webhook ingress reads an untrusted body and query string into memory
 and parses hostile content types, so both are bounded by a settings cap.
@@ -10,7 +10,7 @@ from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 
 class WebhookIngressSettings(TaiBaseSettings):
-    """``WEBHOOK_INGRESS_*`` config bounding the public ``universal_webhook`` door's read size."""
+    """``WEBHOOK_INGRESS_*`` config bounding the public ``universal_webhook`` route's read size."""
 
     model_config = SettingsConfigDict(env_prefix="WEBHOOK_INGRESS_", frozen=True)
 

@@ -18,16 +18,14 @@ Failure discipline splits the callers into two disciplines, selected by
   a failed local apply raises before anything is broadcast, so the siblings stay
   genuinely untouched.
 * Convergence and store-backed publishers (both ``reload_config`` doors, the
-  connector catalog write, a completed reconnect's ``reprobe_failed_mcps``) pass
+  connector catalog write, a connection act's ``bind_listed_mcps``) pass
   ``(Exception,)``: their persist/convergence intent has already committed, so a failed
   local apply still broadcasts (siblings converge on the persisted state) and then
   re-raises with the fleet report attached — a stranded fleet never hides behind a
   local error.
 
-A store-backed publisher whose apply can fail either before it mutates the store or
-once destructive mutation may have begun passes the one exception type its apply
-raises for the second case; every other failure keeps the abort-before-publish
-discipline.
+A change of shared state every process makes, a store write or delete, is no local apply:
+:func:`broadcast_after_change` runs it in every process, then publishes the fleet op.
 """
 
 from __future__ import annotations
@@ -43,6 +41,7 @@ from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome, Unk
 from tai42_skeleton.app.bus.ops import FleetOp
 from tai42_skeleton.app.recycle import RECYCLED, SELF_DEFERRED
 from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.runs.recorded_values import error_text, named_error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity
@@ -85,9 +84,9 @@ def apply_response(result: ApplyResult) -> dict[str, Any]:
     the writer whose own restart cannot follow as its exit) — and
     ``awaiting_respawn``, the operation's verdict (``result.awaiting_respawn``, computed by the
     pipeline with :func:`awaiting_respawn_after`). The local reload's own ``awaiting_respawn``
-    is a fact the verdict judges; it never reaches the top level. ``span_release_error`` is the
-    store's error when its exclusive write span failed to release after the persist, ``None``
-    when it released. ``roll_deferred`` is set when the roll is not judged in this reply, and
+    is a fact the verdict judges; it never reaches the top level. ``span_release_error`` names
+    each release of the write that failed after the persist with its error, ``None`` when every
+    one released. ``roll_deferred`` is set when the roll is not judged in this reply, and
     ``roll_deferred_to`` names the bus member carrying it out on its own when the change
     handed its roll off (``None`` otherwise). One reply on every edge: the writer's post-reply
     self-exit runs on the HTTP and the projected tool edge alike
@@ -310,8 +309,8 @@ def profile_apply_response(outcome: ProfileApplyOutcome) -> dict[str, Any]:
     built. ``awaiting_respawn`` is the operation's verdict
     (``outcome.awaiting_respawn``). ``roll_deferred`` is set when the roll is not judged in this
     reply, and ``roll_deferred_to`` names the bus member carrying it out on its own when the
-    apply handed its roll off (``None`` otherwise). ``span_release_error`` is the store's error
-    when its exclusive write span failed to release after the env persisted, ``None`` when it
+    apply handed its roll off (``None`` otherwise). ``span_release_error`` names each release of
+    the write that failed after the env persisted with its error, ``None`` when every one
     released.
     ``fanout`` is the reload broadcast's fleet-fanout summary. NAMES-ONLY: the
     report enumerates key names + worker identities, never env VALUES.
@@ -346,9 +345,9 @@ class FleetBroadcastError(RuntimeError):
     out, the recycle roll the change owes raised (a roll a bounded run could not hand to its
     member among them). The fleet report is attached (``reachable=False`` when the broadcast
     itself raised) so the caller can surface it and knows the change already landed on disk;
-    the specific failure is the ``cause`` and the report's ``error``. ``span_release_error`` is the
-    store's error when the change's exclusive write span failed to release after the persist
-    (``None`` when it released), so a caller that recovers keeps it on the result it answers with.
+    the specific failure is the ``cause`` and the report's ``error``. ``span_release_error`` names
+    each release of the change's write that failed after the persist with its error (``None``
+    when every one released), so a caller that recovers keeps it on the result it answers with.
     ``local`` is the raising worker's own entry for that op (``None`` when it ran none). For a
     reload it is the statement the recycle decision still reads, when it answers for the worker's
     env, if the broadcast could not reach the bus and so the report holds no row for it; no other
@@ -376,7 +375,7 @@ class FleetBroadcastError(RuntimeError):
         span_release_error: str | None = None,
         local: LocalApplyResult | None = None,
     ) -> None:
-        super().__init__(f"{op_name}: change persisted but fleet propagation failed — {cause}")
+        super().__init__(f"{op_name}: change persisted but fleet propagation failed — {error_text(cause)}")
         self.report = report
         self.span_release_error = span_release_error
         self.local = local
@@ -492,8 +491,7 @@ async def broadcast(
     publishes and then raises :class:`FleetBroadcastError` with the report attached. Empty
     (the default): every local failure aborts before anything is published, siblings
     untouched. ``(Exception,)``: every failure publishes — a publisher whose persist already
-    committed. A store-backed delete names the one type its apply raises once destructive
-    mutation may have begun, so a failure before it changed anything never fans out.
+    committed.
 
     Both pre-apply steps exist for the same reason: everything the report is judged
     against must be read before the local apply can change it. See
@@ -513,6 +511,56 @@ async def broadcast(
         publish_on_local_failure=publish_on_local_failure,
     )
     return published.report.model_dump(mode="json")
+
+
+async def broadcast_after_change[T](
+    op: FleetOp,
+    change: Callable[[], Awaitable[T]],
+    *,
+    publish_on_failure: tuple[type[Exception], ...] = (),
+) -> tuple[T, dict[str, Any]]:
+    """Run ``change``, then publish ``op`` to the whole fleet; answer the change's answer and the JSON-ready report.
+
+    ``change`` is a change of shared state every process makes, a non-member as well, this
+    process's own render state changed inside it; a non-member carries no self entry and its
+    member converges as a sibling. The membership is pinned before ``change`` runs
+    (:func:`snapshot_membership`). A failure of a ``publish_on_failure`` type still publishes,
+    with a ``failed`` self entry, and propagates as :class:`FleetBroadcastError` carrying the
+    report — a change that may have begun mutating; any other failure propagates with nothing
+    published.
+    """
+    bus = instance.app.bus
+    expected_at_start = await snapshot_membership(bus, op.op)
+    try:
+        answer = await change()
+    except publish_on_failure as exc:
+        await publish_applied(
+            bus, op, None, self_entry(bus, failed_apply(exc, None)), exc, expected_at_start=expected_at_start
+        )
+        raise
+    published = await publish_applied(
+        bus,
+        op,
+        None,
+        self_entry(bus, LocalApplyResult(outcome=OpOutcome.applied)),
+        None,
+        expected_at_start=expected_at_start,
+    )
+    return answer, published.report.model_dump(mode="json")
+
+
+def self_entry(bus: WorkerBus, entry: LocalApplyResult) -> LocalApplyResult | None:
+    """``entry`` as this process's self entry, or ``None`` in a process that is not a bus member.
+
+    A non-member (a job child a backend worker forked) is never a fleet target, so the bus takes
+    no self entry from it; its member applies the op as a sibling.
+    """
+    return entry if bus.identity.member else None
+
+
+def failed_apply(exc: Exception, payload: Any) -> LocalApplyResult:
+    """The ``failed`` self entry of an apply that raised ``exc``, carrying ``payload``."""
+    return LocalApplyResult(outcome=OpOutcome.failed, payload=payload, error=named_error_text(exc))
 
 
 async def validate_fleet_targets(bus: WorkerBus, targets: list[str] | None) -> None:
@@ -541,36 +589,61 @@ async def apply_and_publish(
 ) -> PublishedOp:
     """Apply locally when this worker is a target, then publish ``op``; return the report and this worker's entry.
 
-    A non-member (a forked job child) is never a fleet target — it has no serving surface of
-    its own — so it applies nothing locally and its member converges as a sibling. A failed
-    local apply aborts before anything is published unless the failure is one of the
-    ``publish_on_local_failure`` types; then it still publishes and raises
-    :class:`FleetBroadcastError` with the report attached; ``failure_payload``, when given, is
-    the payload that ``failed`` self entry states, read from the failure. ``expected_at_start`` is the
-    membership the caller read before calling (:func:`snapshot_membership`), ``None`` for a
-    targeted op. An unconfirmed worker is logged loudly (:func:`log_non_convergence`).
+    The local apply is :func:`apply_locally`'s and the publish :func:`publish_applied`'s.
+    ``expected_at_start`` is the membership the caller read before calling
+    (:func:`snapshot_membership`), ``None`` for a targeted op.
     """
-    self_targeted = bus.identity.member and (targets is None or bus.identity.name in targets)
-    local: LocalApplyResult | None = None
-    local_failure: Exception | None = None
-    if self_targeted:
-        try:
-            result = await apply()
-        except Exception as exc:
-            if not isinstance(exc, publish_on_local_failure):
-                # Abort-before-publish: nothing is broadcast, siblings untouched — a
-                # failure of a type the caller did not name as one after which the op
-                # still publishes.
-                raise
-            local_failure = exc
-            local = LocalApplyResult(
-                outcome=OpOutcome.failed,
-                payload=None if failure_payload is None else failure_payload(exc),
-                error=f"{type(exc).__name__}: {exc}",
-            )
-        else:
-            local = LocalApplyResult(outcome=OpOutcome.applied, payload=result)
+    local, local_failure = await apply_locally(
+        bus, targets, apply, publish_on_local_failure=publish_on_local_failure, failure_payload=failure_payload
+    )
+    return await publish_applied(bus, op, targets, local, local_failure, expected_at_start=expected_at_start)
 
+
+async def apply_locally(
+    bus: WorkerBus,
+    targets: list[str] | None,
+    apply: Callable[[], Awaitable[Any]],
+    *,
+    publish_on_local_failure: tuple[type[Exception], ...],
+    failure_payload: Callable[[Exception], Any] | None = None,
+) -> tuple[LocalApplyResult | None, Exception | None]:
+    """Run this worker's local apply when it is a target; answer its self entry and the failure the op publishes after.
+
+    A non-member (a forked job child) is never a fleet target — it has no serving surface of
+    its own — so it applies nothing locally (entry ``None``) and its member converges as a
+    sibling. A failed apply raises unless the failure is one of the ``publish_on_local_failure``
+    types; then it is answered with a ``failed`` self entry, whose payload ``failure_payload``,
+    when given, reads from the failure.
+    """
+    if not (bus.identity.member and (targets is None or bus.identity.name in targets)):
+        return None, None
+    try:
+        result = await apply()
+    except Exception as exc:
+        if not isinstance(exc, publish_on_local_failure):
+            # Abort-before-publish: nothing is broadcast, siblings untouched — a
+            # failure of a type the caller did not name as one after which the op
+            # still publishes.
+            raise
+        return failed_apply(exc, None if failure_payload is None else failure_payload(exc)), exc
+    return LocalApplyResult(outcome=OpOutcome.applied, payload=result), None
+
+
+async def publish_applied(
+    bus: WorkerBus,
+    op: FleetOp,
+    targets: list[str] | None,
+    local: LocalApplyResult | None,
+    local_failure: Exception | None,
+    *,
+    expected_at_start: dict[str, int] | None,
+) -> PublishedOp:
+    """Publish ``op`` with this worker's self entry ``local``; return the report and the entry.
+
+    An unconfirmed worker is logged loudly (:func:`log_non_convergence`). With a
+    ``local_failure`` the op raises :class:`FleetBroadcastError` with the report attached once
+    published.
+    """
     report = await bus.publish(op, targets, local, expected_at_start=expected_at_start)
     # The report is embedded in the response, but an unconfirmed worker is also a
     # loud, visible failure — never a silently stale sibling.

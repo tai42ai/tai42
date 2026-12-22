@@ -1,0 +1,63 @@
+name: release-npm
+
+# Publishes the repo's npm package, @tai42/e2e-playwright-target, on its component tag.
+# release-please.yml raises the version in the release PR; merging that PR tags the package,
+# and the tag lands here.
+#
+# Runs only where the repository variable NPM_PUBLISH is "true"; a fork without it skips the
+# job. A fork that publishes its own renames the package in its package.json.
+#
+# Auth: `pnpm publish` first offers the job's OIDC token (npm Trusted Publishing, which
+# `id-token: write` enables and which npm configures per existing package), then falls back
+# to the NPM_TOKEN secret, which the first publish of a new name needs. --provenance links
+# each published version to its workflow run either way.
+
+on:
+  push:
+    tags: ["tai42-e2e-playwright-target-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  publish:
+    if: vars.NPM_PUBLISH == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        working-directory: e2e/playwright-target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.9.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: e2e/pnpm-lock.yaml
+          registry-url: "https://registry.npmjs.org"
+      - name: Assert the tag matches the package version
+        run: |
+          set -euo pipefail
+          tag="${GITHUB_REF_NAME##*-v}"
+          version=$(node -p "require('./package.json').version")
+          if [ "$version" != "$tag" ]; then
+            echo "::error::tag ${GITHUB_REF_NAME} names version ${tag}, package.json has ${version}"
+            exit 1
+          fi
+      # The gates ci.yml runs, on the tagged commit. The install builds the package.
+      - name: Install deps
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Test
+        run: pnpm test
+      - name: Publish
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: pnpm publish --access public --provenance --no-git-checks

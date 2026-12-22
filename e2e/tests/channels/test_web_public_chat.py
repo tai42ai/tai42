@@ -1,8 +1,8 @@
-"""The web channel's ask/answer half, driven through the plugin's own PUBLIC doors.
+"""The web channel's ask/answer half, driven through the plugin's own PUBLIC routes.
 
 ``ask(channel="web", recipient="<identity>:<visitor id>")`` blocks a tool call on
 replica A; the web channel appends the question to that pair's transcript; the visitor's
-SSE door on replica B replays it; the visitor POSTs the answer to the public answer door on
+SSE door on replica B replays it; the visitor POSTs the answer to the public answer route on
 B, which forwards it to the interactions callback (also B-served); the blocked run resumes
 on A. No vendor and no stub sit in the middle — the doors under test ARE the medium, and
 the visitor's ``tai_web_session`` cookie is their whole credential.
@@ -24,20 +24,15 @@ import json
 from collections.abc import Callable
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.asks import ask_over
+from tai42_e2e.pending_asks import find_pending, is_pending
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.webchat import SESSION_COOKIE, mint_unregistered_token
 
-from ._support import (
-    WebChannelCase,
-    await_true,
-    cancel_and_join,
-    count_correlation_keys,
-    find_pending,
-    is_pending,
-    post_callback,
-    tool_content_text,
-)
+from ._support import WebChannelCase, await_true, count_correlation_keys, post_callback, tool_content_text
 
 pytestmark = [
     pytest.mark.backendless,
@@ -84,26 +79,12 @@ def _ask_over_web(case: WebChannelCase, question: str, **extra: object) -> async
     case's visitor pair — web has no operator default recipient, so the address is always
     the visitor's own registered session."""
 
-    async def ask() -> object:
-        async with case.stack.mcp(port=case.stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask",
-                {"question": question, "channel": case.name, "recipient": case.default_recipient, **extra},
-            )
-        return result.data.answer
-
-    return asyncio.create_task(ask())
-
-
-async def _wait_question(case: WebChannelCase, question: str) -> dict:
-    """Wait until exactly one transcript question carrying ``question`` is written."""
-    records = await await_true(
-        lambda: case.sends_matching(question),
-        deadline=8.0,
-        message=f"web: no transcript entry carrying {question!r} was written",
+    return asyncio.create_task(
+        ask_over(
+            case.stack.mcp(port=case.stack.port_a),
+            {"question": question, "channel": case.name, "recipient": case.default_recipient, **extra},
+        )
     )
-    assert len(records) == 1, f"web: expected exactly one transcript entry, saw {len(records)}"
-    return records[0]
 
 
 async def test_ask_over_web_replays_on_the_stream_and_the_answer_door_resolves_it(
@@ -117,7 +98,7 @@ async def test_ask_over_web_replays_on_the_stream_and_the_answer_door_resolves_i
     baseline_keys = count_correlation_keys(stack, case.correlation_prefix)
     ask_task = _ask_over_web(case, question)
     try:
-        record = await _wait_question(case, question)
+        record = await wait_one_send(case, question)
         # A text question is answered by interaction id through this plugin's own door, so
         # the frame carries the id and NOT the callback ticket.
         case.assert_tier2_shape(record)
@@ -140,13 +121,13 @@ async def test_ask_over_web_replays_on_the_stream_and_the_answer_door_resolves_i
 
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     # The blocked run woke on A with the whole web pipe — deliver, replay, answer door,
     # callback forward — in the middle.
     assert resolved == answer
-    assert not await is_pending(stack, stack.port_a, question)
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_a, None, question)
+    assert not await is_pending(stack, stack.port_b, None, question)
     # The settled question is recorded for the page too, and the reservation is gone.
     settled = await case.web.frames()
     assert any(event == "chat.answered" and data["answer"] == answer for event, data in settled)
@@ -167,9 +148,9 @@ async def test_answer_door_fails_closed_without_the_owning_session(
 
     ask_task = _ask_over_web(case, question)
     try:
-        record = await _wait_question(case, question)
+        record = await wait_one_send(case, question)
         # Presence proof BEFORE the absence asserts: the question is pending on B.
-        await find_pending(stack, stack.port_b, question)
+        await find_pending(stack, stack.port_b, None, question)
         interaction_id = record["interaction_id"]
 
         # No cookie at all: the door cannot derive an address, so it refuses with the code
@@ -196,7 +177,7 @@ async def test_answer_door_fails_closed_without_the_owning_session(
         bad_shape = await case.web.answer(interaction_id, [answer])
         assert bad_shape.status_code == 422, bad_shape.text
 
-        assert await is_pending(stack, stack.port_a, question)
+        assert await is_pending(stack, stack.port_a, None, question)
         assert not ask_task.done()
 
         # The owning session then resolves it — the success is the ordering sentinel.
@@ -204,14 +185,14 @@ async def test_answer_door_fails_closed_without_the_owning_session(
         assert good.status_code == 200, good.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == answer
     # The refused answers appended nothing: still exactly one question in the transcript.
     assert len(case.sends_matching(question)) == 1
 
 
-async def test_external_question_carries_the_ticket_and_a_late_web_answer_is_409(
+async def test_external_question_carries_the_ticket_and_settles_when_answered_at_its_page(
     web_case: WebChannelCase, uniq: Callable[[str], str]
 ) -> None:
     case = web_case
@@ -224,7 +205,7 @@ async def test_external_question_carries_the_ticket_and_a_late_web_answer_is_409
     # the transcript frame's own ``callback_url`` the widget opens.
     ask_task = _ask_over_web(case, question, answer_format="external")
     try:
-        record = await _wait_question(case, question)
+        record = await wait_one_send(case, question)
         # ``external`` is the ONE format whose widget opens the ticket itself, so it is the
         # one format the frame carries it for — and it resolves on replica B, the worker
         # that never asked.
@@ -236,17 +217,25 @@ async def test_external_question_carries_the_ticket_and_a_late_web_answer_is_409
         assert forwarded.status_code == 200, forwarded.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
     # An external answer resolves as the callback door's own payload, not a bare string.
     assert external_answer in json.dumps(resolved)
 
-    # The plugin's own pending record was never claimed, so the page can still POST an
-    # answer for it — the interactions door recorded SOMEONE ELSE's, so the door reports
-    # 409 and writes no ``chat.answered`` frame that would show a value never recorded.
-    late = await case.web.answer(record["interaction_id"], late_answer)
-    assert late.status_code == 409, late.text
+    # The answer reached the platform at the question's own page, so the platform settled
+    # the web delivery before the callback door answered: the transcript holds one
+    # ``chat.settled`` frame naming the end, and a late POST from the page meets the web
+    # door's not-found and writes no ``chat.answered`` frame.
     replayed = await case.web.frames()
-    assert not any(event == "chat.answered" and data["answer"] == late_answer for event, data in replayed)
+    ends = [
+        data["end"]
+        for event, data in replayed
+        if event == "chat.settled" and data["interaction_id"] == record["interaction_id"]
+    ]
+    assert ends == ["answered"]
+    late = await case.web.answer(record["interaction_id"], late_answer)
+    assert late.status_code == 404, late.text
+    replayed = await case.web.frames()
+    assert not any(event == "chat.answered" for event, _ in replayed)
 
 
 async def test_form_over_web_delivers_the_schema_and_answers_with_a_typed_dict(
@@ -260,7 +249,7 @@ async def test_form_over_web_delivers_the_schema_and_answers_with_a_typed_dict(
     baseline_keys = count_correlation_keys(stack, case.correlation_prefix)
     ask_task = _ask_over_web(case, question, answer_format="form", schema=_FORM_SCHEMA)
     try:
-        record = await _wait_question(case, question)
+        record = await wait_one_send(case, question)
         # A form question carries its answer schema for the page's form widget and, like
         # every by-id format, NOT the callback ticket (the visitor answers through this
         # plugin's own door, never the callback link).
@@ -277,7 +266,7 @@ async def test_form_over_web_delivers_the_schema_and_answers_with_a_typed_dict(
         # stays answerable — the record is restored, so the visitor can correct and re-send.
         bad = await case.web.answer(record["interaction_id"], {"label": "x", "amount": "not-an-int"})
         assert bad.status_code == 400, bad.text
-        assert await is_pending(stack, stack.port_a, question)
+        assert await is_pending(stack, stack.port_a, None, question)
         assert not ask_task.done()
 
         # A conforming object answers by id through the plugin's own door and returns the
@@ -287,13 +276,13 @@ async def test_form_over_web_delivers_the_schema_and_answers_with_a_typed_dict(
         assert good.json()["data"]["status"] == "answered"
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     # The blocked run woke on A with the whole web pipe in the middle, and the typed dict —
     # not a bare string — is what came back.
     assert resolved == good_answer
-    assert not await is_pending(stack, stack.port_a, question)
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_a, None, question)
+    assert not await is_pending(stack, stack.port_b, None, question)
     settled = await case.web.frames()
     assert any(event == "chat.answered" and data["answer"] == good_answer for event, data in settled)
     assert count_correlation_keys(stack, case.correlation_prefix) == baseline_keys

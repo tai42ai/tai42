@@ -7,7 +7,7 @@ for the TAI ecosystem. It provides the reusable building blocks the server is
 composed from: data and text transforms, LangChain/FastMCP/MCP tool glue, the
 pooled-client facade and concrete drivers (`redis`, `curl`, `mcp`, `postgres`,
 `http`), the SSRF URL guard and safe download, MCP client transports over a UDS
-socket, the settings machinery, LLM/embedding factories with checkpoint/store
+socket, the settings machinery, LLM/embedding factories with checkpoint
 backends, logging setup, and the backend liveness file with its
 `tai42-backend-probe` console script. Heavier backends are gated behind extras and
 imported lazily. Typed package (`py.typed`).
@@ -54,7 +54,7 @@ uv add --editable ../tai42/core/kit
 
 Backends are gated behind extras, so install the ones you need — e.g. the
 pooled-client drivers `tai42-kit[redis]`, `tai42-kit[postgres]`, `tai42-kit[curl]`, the
-checkpoint/store backends `tai42-kit[langgraph-checkpoint-postgres]`,
+checkpoint backends `tai42-kit[langgraph-checkpoint-postgres]`,
 `tai42-kit[langgraph-checkpoint-sqlite]`, and LLM-provider backends like
 `tai42-kit[anthropic]`, `tai42-kit[google]`, `tai42-kit[mistral]`, `tai42-kit[xai]`,
 `tai42-kit[ollama]`, `tai42-kit[huggingface]`.
@@ -62,7 +62,7 @@ checkpoint/store backends `tai42-kit[langgraph-checkpoint-postgres]`,
 ## Loop-bound resources
 
 The kit keeps its pooled clients and its long-lived async resources (checkpoint
-savers, stores) per event loop and per client epoch. `tai42_kit.loop_bound` holds
+savers) per event loop and per client epoch. `tai42_kit.loop_bound` holds
 the registry machinery behind the resources (`ResourceRegistry`,
 `LoopRegistryMap`) and the two closes. `release_loop_bound_resources()` is
 awaited on the loop by whatever ends the kit's use of it: a loop's end, or an
@@ -117,8 +117,8 @@ extensions every backend offers: `<tool>_sync_task` queues the call and waits fo
 its result, `<tool>_async_task` queues it and replies with the job's id, and
 `<tool>_schedule_task` writes a recurring schedule firing the tool. A backend
 supplies only its seams: the contract's `TaskDoor`, which queues a job and waits on
-it, and its `ScheduleWriter`, which stores a schedule and says whether it honours a
-relative interval. The task options every backend takes are
+it, and its `ScheduleWriter`, which stores a schedule and refuses a name it cannot
+hold or a cadence its scheduler cannot fire. The task options every backend takes are
 `tai42_kit.backend.BACKEND_TASK_OPTS` (`countdown`, `eta`, `expires`, `queue`,
 `callback_kwargs`); a door adds its own through `task_opts`. A `queue` value is a
 label (`tai42_kit.backend.check_queue_label`: letters, digits, `_` and `-`), and the
@@ -132,9 +132,11 @@ retains it.
 Every backend offers the same `backend_*` tools (`tai42_kit.backend.BACKEND_TOOLS`),
 each with one argument list on every backend. The schedule tools also give one reply
 shape on every backend; the task and worker views reply with what the backend reports.
-`tai42_kit.backend.register_schedule_tools` registers the ten schedule tools
-(`SCHEDULE_TOOLS`: list, get, update, enable, disable, run now, exists, delete,
-export, import) over the backend's `ScheduleStore`, and
+`tai42_kit.backend.register_schedule_tools` registers the twelve schedule tools
+(`SCHEDULE_TOOLS`: list, get, update, pause, resume, run now, exists, delete,
+share, unshare, export, import) over the backend's `ScheduleStore`, each asking the
+one ownership check of the schedule it names, and registers the schedule's owned kind
+with `tai42_app.ownership` over the same store; and
 `register_inspection_tools` registers the twelve task and worker tools
 (`INSPECTION_TOOLS`) over its worker inspection, a subclass of
 `tai42_kit.backend.BackendInspection`. A backend passes its package name
@@ -149,10 +151,15 @@ backend and the tool: each view `BackendInspection` keeps refuses, a
 `backend_cancel_task(terminate=True)` for a task whose worker cannot stop it (the
 backend raises it from the worker's own answer), a `backend_cancel_task` without `terminate` for a running task on one that cannot
 cancel a running task without stopping it, and a
-`backend_disable_schedule` on a store that holds no disabled schedule
-(`holds_disabled`), whose `backend_enable_schedule` writes nothing. A schedule
+`backend_pause_schedule` on a store that holds no paused schedule
+(`holds_paused`), whose `backend_resume_schedule` writes nothing. A schedule
 status reply is `{"status", "name"}`. `tai42_kit.backend.check_tool_surface`
 certifies a backend's registered tools against the surface.
+
+A schedule's job carries the schedule's name. When its fire is refused because
+the schedule's identity cannot be bound, the refusal is recorded on the same
+store (`ScheduleStore.set_fire_error`) and read back as the schedule's row
+`error`; the next fire that binds clears it.
 
 ## Backend liveness
 
@@ -277,11 +284,11 @@ through the app as `tai42_app.compute.run(fn, *args, timeout=...)`.
 
 ```bash
 uv venv --python 3.13
-uv pip install --no-sources --editable ".[dev,llm,jq,uvicorn,redis,curl,postgres]"
+uv pip install --no-sources --editable ".[dev,llm,jq,uvicorn,redis,curl,postgres,langgraph-checkpoint-postgres,langgraph-checkpoint-sqlite,typesafe,monitoring,anthropic,mistral,google,xai,ollama,huggingface]"
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright       # 0 errors; missing optional ML backends report as warnings
-uv run --no-sync pytest --cov --cov-report=term-missing        # optional-extra tests skip if their extra is absent
+uv run --no-sync pytest --cov --cov-report=term-missing        # needs every extra installed above; CONTRIBUTING.md names what the integration and process_namespace tests need
 ```
 
 See `CONTRIBUTING.md` for the rules.

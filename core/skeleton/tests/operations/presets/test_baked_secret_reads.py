@@ -28,7 +28,7 @@ _SECRET = "s3kr3t-literal"
 _BAKED = {"token": _SECRET, "label": "public"}
 
 
-def test_http_reads_mask_the_baked_secret(pg) -> None:
+def test_http_reads_mask_the_baked_secret(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("vaulted", base_tool="secret_sink", fixed_kwargs=_BAKED)
@@ -49,7 +49,7 @@ def test_http_reads_mask_the_baked_secret(pg) -> None:
     asyncio.run(run())
 
 
-def test_stored_body_keeps_the_real_value(pg) -> None:
+def test_stored_body_keeps_the_real_value(versioning_pg) -> None:
     # The redaction is a read-view: the store still holds the literal, so a bind /
     # execute still sees it. Only the read doors mask.
     async def run() -> None:
@@ -65,7 +65,7 @@ class _CapturingTools:
     def __init__(self) -> None:
         self.captured: dict[str, Callable[..., Awaitable[Any]]] = {}
 
-    def tool(self, *, force, name, tags, annotations):
+    def tool(self, *, force, name, tags, annotations, meta, tool_refs):
         def register(fn):
             self.captured[name] = fn
             return fn
@@ -78,7 +78,7 @@ class _CapturingApp:
         self.tools = _CapturingTools()
 
 
-def test_mcp_projected_reads_mask_the_baked_secret(pg) -> None:
+def test_mcp_projected_reads_mask_the_baked_secret(versioning_pg) -> None:
     async def run() -> None:
         from tai42_contract.manifest import ApiToolsConfig
 
@@ -102,7 +102,7 @@ def test_mcp_projected_reads_mask_the_baked_secret(pg) -> None:
     asyncio.run(run())
 
 
-def test_read_fails_closed_when_the_base_tool_is_unresolvable(pg, monkeypatch, caplog) -> None:
+def test_read_fails_closed_when_the_base_tool_is_unresolvable(versioning_pg, monkeypatch, caplog) -> None:
     # An unbindable preset (its base tool's plugin absent) offers no schema to tell a
     # secret leaf from a config one, so a read masks every baked leaf rather than leak,
     # and logs a warning naming the preset + base tool so the degraded view is visible.

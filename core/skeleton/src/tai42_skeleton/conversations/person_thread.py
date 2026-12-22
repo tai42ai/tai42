@@ -1,8 +1,10 @@
-"""Reads over a LINKED person's aggregated thread: the routes it spans and its newest record."""
+"""Reads over a LINKED person's aggregated thread: the routes it spans, its newest record and where it answers."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
+
+from tai42_skeleton.conversations.thread_ids import address_thread_id, person_id_of
 
 if TYPE_CHECKING:
     from tai42_contract.conversations import Person
@@ -33,3 +35,16 @@ async def newest_person_thread_record(
         if record.origin != "send":
             return record
     return None
+
+
+async def key_address(store: ConversationRecordStore, route_name: str, key: str) -> str | None:
+    """The address a route's address key answers at: the address it is, or where a linked person last wrote from.
+
+    A linked person's key names the person's thread; its newest record on the route that is not a send record gives
+    the address, as an event addressed to that thread answers there. ``None`` where the route holds no such record.
+    """
+    thread_id = address_thread_id(route_name, key)
+    if person_id_of(thread_id) is None:
+        return key
+    newest = await store.latest_thread_record(route_name, thread_id, skip_sends=True)
+    return None if newest is None else newest.client_address

@@ -7,7 +7,9 @@ from typing import Any
 
 import pytest
 
+from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import BackendNeedsBusError
+from tai42_skeleton.marketplace.environments import build as build_module
 from tai42_skeleton.marketplace.environments.change import OperationChange
 from tai42_skeleton.marketplace.environments.settings import PLUGINS_DIR_UNSET
 from tai42_skeleton.marketplace.errors import (
@@ -21,20 +23,33 @@ from tai42_skeleton.marketplace.errors import (
     PipFailedError,
     PluginsDirError,
     RegistryResponseError,
+    SkillPathEmptyError,
     VersionRefusedError,
 )
+from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
+from tai42_skeleton.storage import ownership as ownership_module
+from tai42_skeleton.template import NoStorageProviderError
 
-from ._specs import make_resolved, make_spec, mcp_server_item
-from .test_installer import (
-    _GH_ARTIFACT,
+from ._installer_fakes import (
+    GH_ARTIFACT,
     Harness,
-    _assert_no_pip,
-    _fake_verified_fetch,
-    build_module,
+    another_door_writes_during_the_row_record,
+    assert_no_pip,
+    fake_verified_fetch,
     layer_inputs,
     server_inputs,
 )
+from ._skill_files_world import (
+    INSTALLED_SKILL_RECORD,
+    NOTES_FILES,
+    SKILL_FOLDER,
+    SkillWorld,
+    skill_spec,
+    skill_world,
+    version_folder,
+)
+from ._specs import make_resolved, make_spec, mcp_server_item, skill_item
 
 # -- install: happy ----------------------------------------------------------
 
@@ -78,7 +93,7 @@ async def test_a_packaged_install_without_a_plugins_directory_refuses_before_any
         await h.installer().install("tai42/toolbox")
 
     assert str(caught.value) == PLUGINS_DIR_UNSET
-    _assert_no_pip(h)
+    assert_no_pip(h)
     assert h.svc.writes == []
     assert h.store.record_calls == []
 
@@ -93,7 +108,7 @@ async def test_a_descriptor_install_needs_no_plugins_directory(monkeypatch: pyte
     result = await h.installer().install("tai42/toolbox")
 
     assert result["version"] == "1.0.0"
-    _assert_no_pip(h)
+    assert_no_pip(h)
     assert h.store.record_calls != []
 
 
@@ -135,7 +150,7 @@ async def test_install_version_pinning_honoured(monkeypatch: pytest.MonkeyPatch)
 
 async def test_install_github_fetches_verifies_and_installs_local_tarball(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
-    calls = _fake_verified_fetch(monkeypatch)
+    calls = fake_verified_fetch(monkeypatch)
     h = Harness()
     spec = make_spec(version="2.0.0")
     h.registry.resolved = make_resolved(
@@ -144,13 +159,13 @@ async def test_install_github_fetches_verifies_and_installs_local_tarball(monkey
         version="2.0.0",
         repository_url="https://github.com/tai42ai/toolbox",
         tag="v2.0.0",
-        artifact_ref=_GH_ARTIFACT,
+        artifact_ref=GH_ARTIFACT,
         sha256="a" * 64,
     )
     await h.installer().install("tai42/toolbox")
 
     # The verified fetch was driven with the registry artifact_ref + sha256.
-    assert calls[0]["artifact_ref"] == _GH_ARTIFACT
+    assert calls[0]["artifact_ref"] == GH_ARTIFACT
     assert calls[0]["sha256"] == "a" * 64
     # pip installed the verified archive, kept under the plugins directory by its content
     # hash, never a git+url clone.
@@ -161,7 +176,7 @@ async def test_install_github_fetches_verifies_and_installs_local_tarball(monkey
     # The attribution row keeps the github provenance AND the verified pin, so a
     # later update-unwind can re-fetch and re-verify the old artifact.
     row = h.store.record_calls[-1]
-    assert row[3:7] == ("https://github.com/tai42ai/toolbox", "v2.0.0", _GH_ARTIFACT, "a" * 64)
+    assert row[3:7] == ("https://github.com/tai42ai/toolbox", "v2.0.0", GH_ARTIFACT, "a" * 64)
 
 
 async def test_install_github_integrity_mismatch_never_calls_pip(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -180,7 +195,7 @@ async def test_install_github_integrity_mismatch_never_calls_pip(monkeypatch: py
     )
     with pytest.raises(ArtifactIntegrityError):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
     assert h.svc.writes == []
     assert h.store.record_calls == []
 
@@ -200,7 +215,7 @@ async def test_install_github_fetch_failure_never_calls_pip(monkeypatch: pytest.
     )
     with pytest.raises(RuntimeError, match="network down"):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 # -- install: pre-flight refusals (pip never called) -------------------------
@@ -212,7 +227,7 @@ async def test_install_already_installed_raises(monkeypatch: pytest.MonkeyPatch)
     h.store.preload(spec, version="1.0.0")
     with pytest.raises(InstallStateError, match="already installed"):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 async def test_install_no_published_version_maps_to_not_found() -> None:
@@ -222,7 +237,7 @@ async def test_install_no_published_version_maps_to_not_found() -> None:
     h.registry.resolve_error = ListingNotFoundError("marketplace listing not found: tai42/toolbox")
     with pytest.raises(ListingNotFoundError):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 async def test_install_killed_version_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -230,7 +245,7 @@ async def test_install_killed_version_refused(monkeypatch: pytest.MonkeyPatch) -
     h.registry.resolve_error = VersionRefusedError("version is killed")
     with pytest.raises(VersionRefusedError):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 async def test_install_critical_advisory_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -242,7 +257,7 @@ async def test_install_critical_advisory_refused(monkeypatch: pytest.MonkeyPatch
     )
     with pytest.raises(VersionRefusedError, match="critical advisory"):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 async def test_install_noncritical_advisory_installs_and_rides_response(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -264,7 +279,7 @@ async def test_install_invalid_spec_is_registry_response_error(monkeypatch: pyte
     h.registry.resolved = resolved
     with pytest.raises(RegistryResponseError, match="invalid plugin spec"):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 async def test_install_contract_incompatible_refused(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -276,7 +291,7 @@ async def test_install_contract_incompatible_refused(monkeypatch: pytest.MonkeyP
         await h.installer().install("tai42/toolbox")
     assert ">=0.1,<1.0" in str(exc.value)
     assert "2.0.0" in str(exc.value)
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 async def test_install_dev_versioned_contract_inside_range_passes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -297,7 +312,7 @@ async def test_install_manifest_collision_preflight_refuses(monkeypatch: pytest.
     h.registry.resolved = make_resolved(spec)
     with pytest.raises(ManifestCollisionError):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 async def test_install_bad_ref_raises_malformed_ref_error() -> None:
@@ -428,25 +443,13 @@ async def test_install_store_failure_full_unwind(monkeypatch: pytest.MonkeyPatch
     assert layer_inputs(h) is None
 
 
-def _another_door_writes_during_the_row_record(h: Harness, entry: dict[str, Any]) -> None:
-    # Another config door lands its manifest edit while the row write is in flight, then the
-    # row write fails and the operation unwinds.
-    original = h.store.record
-
-    async def _record(*args: Any, **kwargs: Any) -> None:
-        await h.svc.apply_change(lambda document: document.setdefault("tools", []).append(entry))
-        await original(*args, **kwargs)
-
-    h.store.record = _record  # type: ignore[method-assign]
-
-
 async def test_an_install_unwind_keeps_a_manifest_edit_another_door_landed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness()
     h.store.record_error = RuntimeError("pg down")
     h.registry.resolved = make_resolved(make_spec())
     kept = {"title": "kept", "module": "kept_mod"}
-    _another_door_writes_during_the_row_record(h, kept)
+    another_door_writes_during_the_row_record(h, kept)
     with pytest.raises(RuntimeError, match="pg down"):
         await h.installer().install("tai42/toolbox")
     assert h.cm._manifest == {"tools": [kept]}
@@ -474,15 +477,16 @@ async def test_install_unwind_substep_failure_escalates(monkeypatch: pytest.Monk
 async def test_install_compose_failure_is_manifest_compose_error(monkeypatch: pytest.MonkeyPatch) -> None:
     # A composed manifest whose RESOLVED projection fails the schema is a registry-spec
     # + local-manifest fault: the pipeline raises inside the transaction (nothing
-    # persists) and the installer maps that ValidationError to the typed compose error
+    # persists) and the installer maps that ManifestSchemaError to the typed compose error
     # (a 500), then swaps the plugin layer back. Here a pre-existing api_tools entry carries
     # a non-bool literal, so the resolved compose fails Manifest.model_validate.
     monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
     h = Harness(manifest={"api_tools": {"expose_destructive": "not-a-bool"}})
     spec = make_spec()
     h.registry.resolved = make_resolved(spec)
-    with pytest.raises(ManifestComposeError):
+    with pytest.raises(ManifestComposeError) as exc:
         await h.installer().install("tai42/toolbox")
+    assert "input_value=" not in str(exc.value)
     # Nothing persisted; the layer is swapped back.
     assert h.svc.writes == []
     assert [c[0] for c in h.pip.calls] == ["install"]
@@ -685,3 +689,194 @@ async def test_commit_install_unwinds_when_the_recovery_remount_fails(monkeypatc
     assert "store:delete" in h.events  # the row recorded before the failed remount is dropped
     assert h.store.rows == {}
     assert h.cm._manifest == {}  # the provides patch is reversed
+
+
+# -- install: a skill item's files --------------------------------------------
+
+
+def _stored_at_the_manifest_write(world: SkillWorld, folder: str) -> list[dict[str, bytes]]:
+    """Record, at each manifest write, the objects the provider holds under ``folder`` at that moment."""
+    seen: list[dict[str, bytes]] = []
+    write = world.h.svc._write
+
+    def recording(document: dict[str, Any]) -> Any:
+        seen.append(world.stored(folder))
+        return write(document)
+
+    world.h.svc._write = recording  # type: ignore[method-assign]
+    return seen
+
+
+async def test_an_install_writes_the_skill_s_files_before_its_manifest_entry(monkeypatch: pytest.MonkeyPatch) -> None:
+    with skill_world(monkeypatch) as world:
+        spec = skill_spec()
+        world.lay(spec)
+        world.h.registry.resolved = make_resolved(spec)
+        seen = _stored_at_the_manifest_write(world, version_folder("1.0.0"))
+
+        await world.h.installer().install("tai42/toolbox")
+
+    expected = {path: text.encode("utf-8") for path, text in NOTES_FILES.items()}
+    assert seen[0] == expected
+    assert world.stored(version_folder("1.0.0")) == expected
+    assert world.stored_records(version_folder("1.0.0")) == dict.fromkeys(NOTES_FILES, INSTALLED_SKILL_RECORD)
+    assert world.h.svc.writes[-1]["skills"] == [{"name": "notes", "version": "1.0.0", "description": "Take notes"}]
+
+
+async def test_an_install_writes_no_byte_code_pip_compiled_into_the_skill_s_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        spec = skill_spec()
+        world.lay(spec)
+        world.h.registry.resolved = make_resolved(spec)
+
+        await world.h.installer().install("tai42/toolbox")
+
+    assert sorted(world.stored(version_folder("1.0.0"))) == sorted(NOTES_FILES)
+    assert sorted(world.stored_records(version_folder("1.0.0"))) == sorted(NOTES_FILES)
+
+
+async def test_a_failed_install_step_after_the_write_removes_the_folder_the_install_created(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        spec = skill_spec()
+        world.lay(spec)
+        world.h.registry.resolved = make_resolved(spec)
+        world.h.svc.fail_persist_on = {0}
+        seen = _stored_at_the_manifest_write(world, version_folder("1.0.0"))
+
+        with pytest.raises(RuntimeError, match="manifest persist failed"):
+            await world.h.installer().install("tai42/toolbox")
+
+    assert sorted(seen[0]) == sorted(NOTES_FILES)
+    assert world.stored(version_folder("1.0.0")) == {}
+    assert world.stored_records(version_folder("1.0.0")) == {}
+    assert layer_inputs(world.h) is None
+
+
+async def test_an_install_unwind_reverts_the_skill_s_entry_before_it_removes_the_folder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        spec = skill_spec()
+        world.lay(spec)
+        world.h.registry.resolved = make_resolved(spec)
+        world.h.svc.fail_reload_on = {0}
+        seen = _stored_at_the_manifest_write(world, version_folder("1.0.0"))
+
+        with pytest.raises(FleetBroadcastError):
+            await world.h.installer().install("tai42/toolbox")
+
+    # The forward write and the unwind's revert both saw the folder; it is gone after the revert.
+    assert [sorted(stored) for stored in seen] == [sorted(NOTES_FILES), sorted(NOTES_FILES)]
+    assert world.h.cm._manifest.get("skills", []) == []
+    assert world.stored(version_folder("1.0.0")) == {}
+
+
+async def test_a_failed_install_step_after_the_write_keeps_a_folder_the_install_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        world.stage_installed("1.0.0", {"SKILL.md": "# Notes, as an earlier install wrote them\n"})
+        spec = skill_spec()
+        world.lay(spec)
+        world.h.registry.resolved = make_resolved(spec)
+        world.h.svc.fail_persist_on = {0}
+
+        with pytest.raises(RuntimeError, match="manifest persist failed"):
+            await world.h.installer().install("tai42/toolbox")
+
+    expected = {path: text.encode("utf-8") for path, text in NOTES_FILES.items()}
+    assert world.stored(version_folder("1.0.0")) == expected
+    assert world.stored_records(version_folder("1.0.0")) == dict.fromkeys(NOTES_FILES, INSTALLED_SKILL_RECORD)
+
+
+def _fail_the_upload(world: SkillWorld, monkeypatch: pytest.MonkeyPatch, *, under: str, nth: int) -> None:
+    """Make the provider's ``nth`` upload (from 1) of a file under the folder ``under`` raise, as a full disk does."""
+    upload_bytes = world.provider.upload_bytes
+    seen: list[str] = []
+
+    async def failing(path: str, data: bytes, content_type: str | None = None) -> None:
+        if path.startswith(f"{under}/"):
+            seen.append(path)
+            if len(seen) == nth:
+                raise OSError("disk full")
+        await upload_bytes(path, data, content_type)
+
+    monkeypatch.setattr(world.provider, "upload_bytes", failing)
+
+
+@pytest.mark.parametrize(
+    ("under", "nth"),
+    [(version_folder("1.0.0"), 2), (version_folder("1.0.0", "extra"), 1)],
+    ids=["second-file-of-a-folder", "second-item"],
+)
+async def test_an_install_whose_skill_write_fails_part_way_leaves_no_folder_behind(
+    monkeypatch: pytest.MonkeyPatch, under: str, nth: int
+) -> None:
+    with skill_world(monkeypatch) as world:
+        spec = skill_spec(provides=[skill_item(), skill_item("extra", "skills/extra")])
+        world.lay(spec, {SKILL_FOLDER: NOTES_FILES, "skills/extra": NOTES_FILES})
+        world.h.registry.resolved = make_resolved(spec)
+        _fail_the_upload(world, monkeypatch, under=under, nth=nth)
+
+        with pytest.raises(OSError, match="disk full"):
+            await world.h.installer().install("tai42/toolbox")
+
+    assert world.provider.items == {}
+    assert world.records.records == {}
+    assert world.h.cm._manifest.get("skills", []) == []
+    assert world.h.store.record_calls == []
+    assert layer_inputs(world.h) is None
+
+
+async def test_an_install_whose_skill_folder_holds_no_file_is_refused_and_unwinds(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        spec = skill_spec()
+        world.lay(spec, {"skills/other": NOTES_FILES})
+        world.h.registry.resolved = make_resolved(spec)
+
+        with pytest.raises(SkillPathEmptyError) as refused:
+            await world.h.installer().install("tai42/toolbox")
+
+    assert str(refused.value) == "plugin item notes: skill path skills/notes holds no file in the installed package"
+    assert world.provider.items == {}
+    assert world.h.svc.writes == []
+    assert world.h.store.record_calls == []
+    assert layer_inputs(world.h) is None
+
+
+async def test_an_install_without_a_storage_provider_refuses_a_skill_item_before_pip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        monkeypatch.setattr(instance.app._storage_registry, "_provider", None)
+        spec = skill_spec()
+        world.h.registry.resolved = make_resolved(spec)
+
+        with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
+            await world.h.installer().install("tai42/toolbox")
+        with pytest.raises(NoStorageProviderError, match=r"^storage needs a storage-provider plugin$"):
+            await world.h.installer().preview("tai42/toolbox")
+
+    assert_no_pip(world.h)
+
+
+async def test_an_install_without_the_stored_file_store_refuses_a_skill_item_before_pip(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        monkeypatch.setattr(ownership_module, "_choice", ownership_module._Choice(None))
+        spec = skill_spec()
+        world.h.registry.resolved = make_resolved(spec)
+
+        with pytest.raises(NotSupportedError, match=r"^the stored file store is not configured: set TAI_DATABASE_"):
+            await world.h.installer().install("tai42/toolbox")
+        with pytest.raises(NotSupportedError, match=r"^the stored file store is not configured: set TAI_DATABASE_"):
+            await world.h.installer().preview("tai42/toolbox")
+
+    assert_no_pip(world.h)

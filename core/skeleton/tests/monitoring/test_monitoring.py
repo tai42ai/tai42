@@ -25,17 +25,10 @@ from tai42_skeleton.monitoring import (
     reset_monitoring,
 )
 
-
-@pytest.fixture(autouse=True)
-def _reset_registry():
-    """Each test starts and ends with no backend registered, so the process-global
-    registry cannot leak a backend across tests."""
-    reset_monitoring()
-    yield
-    reset_monitoring()
-
-
 # --- conformance: the no-op default satisfies the contract protocols ---------
+
+
+pytestmark = pytest.mark.usefixtures("monitoring_registry_cleared")
 
 
 def test_noop_monitoring_conforms_to_contract_protocol():

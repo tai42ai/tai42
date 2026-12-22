@@ -13,10 +13,11 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from tai42_contract.interactions import AnswerFormat, InteractionResponse
 
-from tai42_skeleton.operations.interactions import _add_data
+from tai42_skeleton.operations.interactions import pending_frame
 from tai42_skeleton.routers import interactions as router
 from tai42_skeleton.routers.interactions.stream import _CONNECT_FRAME, _stream_events
 
+from ..._http_responses import response_json
 from ._harness import (
     _EXPECTED_MEDIA_FRAME,
     _MEDIA_ITEMS,
@@ -35,6 +36,7 @@ from ._harness import (
     _seed,
     _seed_addressed,
     _sensitive_request,
+    _stream_request,
     _tail_add_frames,
     _tail_collect,
     make_request,
@@ -137,24 +139,8 @@ async def test_stream_tail_keepalive_then_disconnect(wired):
     # and a client disconnect ends the generator instead of blocking forever. A
     # zero window makes the deadline due on the first idle iteration.
     wired.monkeypatch.setattr(router, "_KEEPALIVE_SECONDS", 0)
-    scope = {
-        "type": "http",
-        "method": "GET",
-        "path": "/s",
-        "query_string": b"",
-        "headers": [],
-        "client": ("1.2.3.4", 1),
-    }
-    msgs = iter([{}, {"type": "http.disconnect"}])
-
-    async def receive():
-        try:
-            return next(msgs)
-        except StopIteration:
-            return {"type": "http.disconnect"}
-
     cursor = await _events_cursor(wired)
-    frames = await _collect_stream(_stream_events(Request(scope, receive), wired.store, cursor))
+    frames = await _collect_stream(_stream_events(_stream_request(), wired.store, cursor))
     # The connect comment flushes first (at connect, before the tail's first XREAD), then
     # the idle window's due keepalive.
     assert frames == [_CONNECT_FRAME, ": keepalive\n\n"]
@@ -229,7 +215,7 @@ async def test_keepalive_deadline_rearmed_by_delivered_frame(wired):
         # tail): window 1's XREAD returns it and the entitled keyA caller delivers it.
         if not injected["done"]:
             injected["done"] = True
-            await _seed_addressed(wired, "a1", "ga", "keyA")
+            await _seed_addressed(wired, "a1", "ga", "alice", key="keyA")
         result = await real_xread(streams, block=block)
         clock["t"] += next(advances, 0)  # model time elapsed while blocked in this window
         return result
@@ -313,7 +299,7 @@ async def test_stream_resume_delivers_gap_answered_frame(wired):
     last_seen = await _events_cursor(wired)
     # The answer lands during the disconnect gap.
     prior = InteractionResponse(
-        interaction_id="i1", answer={}, answered_by="external-callback", answered_at=datetime.now(UTC)
+        interaction_id="i1", answer={}, answered_by="system:external-callback", answered_at=datetime.now(UTC)
     )
     await wired.store.record_answer(wired.fake, prior, "g1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
     # Reconnect carrying the last-seen id as Last-Event-ID.
@@ -330,14 +316,14 @@ async def test_stream_resume_delivers_gap_answered_frame(wired):
 async def _seed_add_and_gap_answer(wired) -> None:
     await _seed(wired, iid="i1", gid="g1")
     prior = InteractionResponse(
-        interaction_id="i1", answer={}, answered_by="external-callback", answered_at=datetime.now(UTC)
+        interaction_id="i1", answer={}, answered_by="system:external-callback", answered_at=datetime.now(UTC)
     )
     await wired.store.record_answer(wired.fake, prior, "g1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
 
 
 def _refusal(resp) -> tuple[int, dict]:
     assert isinstance(resp, JSONResponse), type(resp)
-    return resp.status_code, json.loads(bytes(resp.body))
+    return resp.status_code, response_json(resp)
 
 
 async def test_stream_resume_refuses_a_trimmed_last_event_id_with_410(wired, caplog):
@@ -430,21 +416,55 @@ async def test_stream_empty_last_event_id_is_a_fresh_connect_from_the_tail(wired
     assert _add_ids(frames) == ["new"]
 
 
-async def test_restricted_stream_terminal_filtered_by_event_audience(wired):
-    # A terminal frame is filtered DIRECTLY on the audience the store stamps into the
-    # event payload: a restricted caller sees a terminal ONLY for its own addressed
-    # interaction; another identity's and an unaddressed one are suppressed.
+async def test_restricted_stream_terminal_gated_by_the_event_s_address(wired):
+    # A terminal frame is gated DIRECTLY on the address the store stamps into the event
+    # payload: a restricted key sees a terminal ONLY of an ask whose ``key`` it is; a sibling
+    # key's, the owner account's own and an unaddressed one are suppressed.
     async def _inject():
         ev = wired.store.events_key
         wired.fake._xadd(
-            ev, {"type": "interaction.answered", "interaction_id": "mine", "group_id": "gm", "audience": "keyA"}
+            ev,
+            {
+                "type": "interaction.answered",
+                "interaction_id": "mine",
+                "group_id": "gm",
+                "audience": "alice",
+                "audience_kind": "human",
+                "key": "keyA",
+            },
         )
         wired.fake._xadd(
-            ev, {"type": "interaction.answered", "interaction_id": "bob", "group_id": "gb", "audience": "bob"}
+            ev,
+            {
+                "type": "interaction.answered",
+                "interaction_id": "sibling",
+                "group_id": "gs",
+                "audience": "alice",
+                "audience_kind": "human",
+                "key": "keyB",
+            },
+        )
+        wired.fake._xadd(
+            ev,
+            {
+                "type": "interaction.answered",
+                "interaction_id": "owner",
+                "group_id": "go",
+                "audience": "alice",
+                "audience_kind": "human",
+            },
         )
         wired.fake._xadd(ev, {"type": "interaction.removed", "interaction_id": "cast", "group_id": "gc"})  # unaddressed
         wired.fake._xadd(
-            ev, {"type": "interaction.removed", "interaction_id": "mine2", "group_id": "gm2", "audience": "keyA"}
+            ev,
+            {
+                "type": "interaction.removed",
+                "interaction_id": "mine2",
+                "group_id": "gm2",
+                "audience": "alice",
+                "audience_kind": "human",
+                "key": "keyA",
+            },
         )
 
     frames = await _tail_collect(wired, _inject, identity=_identity(user_id="keyA", owner="alice"))
@@ -452,17 +472,33 @@ async def test_restricted_stream_terminal_filtered_by_event_audience(wired):
     assert _event_ids(frames, "interaction.removed") == ["mine2"]
 
 
-async def test_unrestricted_stream_terminal_sees_all_audiences(wired):
-    # An unrestricted operator receives every terminal frame regardless of its audience.
+async def test_administrator_stream_terminal_sees_the_unaddressed_and_the_service_principal_s_alone(wired):
     async def _inject():
         ev = wired.store.events_key
         wired.fake._xadd(
-            ev, {"type": "interaction.answered", "interaction_id": "a1", "group_id": "ga", "audience": "keyA"}
+            ev,
+            {
+                "type": "interaction.answered",
+                "interaction_id": "a1",
+                "group_id": "ga",
+                "audience": "alice",
+                "audience_kind": "human",
+            },
         )
         wired.fake._xadd(ev, {"type": "interaction.answered", "interaction_id": "o1", "group_id": "go"})
+        wired.fake._xadd(
+            ev,
+            {
+                "type": "interaction.answered",
+                "interaction_id": "s1",
+                "group_id": "gs",
+                "audience": "svc",
+                "audience_kind": "service",
+            },
+        )
 
-    frames = await _tail_collect(wired, _inject, identity=_identity(user_id="op1", owner=None))
-    assert sorted(_event_ids(frames, "interaction.answered")) == ["a1", "o1"]
+    frames = await _tail_collect(wired, _inject, identity=_identity(user_id="op1", is_admin=True))
+    assert sorted(_event_ids(frames, "interaction.answered")) == ["o1", "s1"]
 
 
 async def test_restricted_stream_live_add_other_identity_not_emitted(wired):
@@ -476,10 +512,10 @@ async def test_restricted_stream_live_add_other_identity_not_emitted(wired):
 
 
 async def test_restricted_stream_live_add_own_identity_emitted_and_terminal_delivered(wired):
-    # A live ADD addressed to keyA IS emitted, and its subsequent answered frame — which
-    # carries audience keyA in the event payload — is delivered to the keyA caller.
+    # A live ADD of keyA's ask IS emitted, and its subsequent answered frame — which carries
+    # the ask's address in the event payload — is delivered to the keyA caller.
     async def _inject():
-        await _seed_addressed(wired, "a1", "ga", "keyA")
+        await _seed_addressed(wired, "a1", "ga", "alice", key="keyA")
         await wired.store.record_answer(
             wired.fake,
             InteractionResponse(interaction_id="a1", answer="x", answered_by="t", answered_at=datetime.now(UTC)),
@@ -496,8 +532,8 @@ async def test_stream_add_frame_carries_no_ticket_field(wired):
     # The ticket-containment invariant: no add frame carries a ticket for ANY caller,
     # so a restricted caller consuming the stream can never obtain one — the callback
     # door (channel-only ticket delivery) stays the sole ticket-bearing surface.
-    assert "ticket" not in _add_data(_external_request(wired.store))
-    assert "ticket" not in _add_data(_plain_request(wired.store, AnswerFormat.TEXT, audience="alice"))
+    assert "ticket" not in pending_frame(_external_request(wired.store))
+    assert "ticket" not in pending_frame(_plain_request(wired.store, AnswerFormat.TEXT, audience="alice"))
 
 
 async def test_stream_off_when_store_unconfigured_returns_501(wired):
@@ -511,6 +547,6 @@ async def test_stream_off_when_store_unconfigured_returns_501(wired):
     assert isinstance(resp, JSONResponse)
     assert not isinstance(resp, StreamingResponse)
     assert resp.status_code == 501
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["code"] == "interactions-not-configured"
     assert "error" in body

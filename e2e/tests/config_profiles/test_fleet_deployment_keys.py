@@ -43,13 +43,15 @@ import redis
 from tai42_e2e import child_env, wait_for_async
 from tai42_e2e.binaries import spawn_expect_refusal, tai_bin
 from tai42_e2e.httpapi import WorkerLeavingError
-from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import build_recycle_stack
 from tai42_e2e.readiness import expected_fleet_present
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.topology import StackConfig
 from tai42_e2e.variants import BusWorker, bus_key_root
 from tai42_e2e.waiting import WaitTimeoutError, wait_absent_async
+from tai42_e2e.worker_lives import census_lives, lives_of
+
+from ._settings_schema_support import schema_field
 
 _KEY = "TAI_LOG_LEVEL"
 _BACKEND_VALUE = "WARNING"
@@ -60,11 +62,10 @@ _IGNORED_WARNING = f"stored env keys ignored, the deployment sets them and its v
 pytestmark = pytest.mark.needs("process", "mutable", "files")
 
 
-def _backend_owned_stack(fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub) -> TaiStack:
+def _backend_owned_stack(fresh_stack: Callable[..., TaiStack]) -> TaiStack:
     """The recycle stack whose backend process alone is started with ``_KEY``."""
     stack = fresh_stack(
         build_recycle_stack,
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
         process_env_overrides={"backend": {_KEY: _BACKEND_VALUE}},
     )
     assert stack.process("backend").env.get(_KEY) == _BACKEND_VALUE
@@ -73,21 +74,13 @@ def _backend_owned_stack(fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
     return stack
 
 
-async def _schema_field(stack: TaiStack, env_var: str) -> dict[str, Any]:
-    """The settings-schema row of the field read from ``env_var``, as the serve worker answers."""
-    schema = await stack.api().get("/api/config/settings-schema")
-    rows = [field for group in schema["groups"] for field in group["fields"] if field["env_var"] == env_var]
-    assert len(rows) == 1, f"expected one settings-schema field for {env_var}: {rows}"
-    return rows[0]
-
-
 async def test_a_key_only_the_backend_starts_with_is_refused_and_reported_on_serve(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
+    fresh_stack: Callable[..., TaiStack],
 ) -> None:
-    stack = _backend_owned_stack(fresh_stack, llm_stub)
+    stack = _backend_owned_stack(fresh_stack)
     api = stack.api()
 
-    field = await _schema_field(stack, _KEY)
+    field = await schema_field(stack, _KEY)
     assert field["value_source"] == "deployment", field
 
     before = await api.get("/api/config/env")
@@ -100,9 +93,9 @@ async def test_a_key_only_the_backend_starts_with_is_refused_and_reported_on_ser
 
 
 async def test_no_process_applies_a_stored_copy_of_a_key_only_the_backend_starts_with(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
+    fresh_stack: Callable[..., TaiStack],
 ) -> None:
-    stack = _backend_owned_stack(fresh_stack, llm_stub)
+    stack = _backend_owned_stack(fresh_stack)
     api = stack.api()
     backend_log = stack.process("backend").log_path
     offset = len(backend_log.read_text(encoding="utf-8", errors="replace"))
@@ -118,7 +111,7 @@ async def test_no_process_applies_a_stored_copy_of_a_key_only_the_backend_starts
     assert view["deployment_keys"] == [_KEY], view
 
     # The serve worker runs its field default, not the stored copy.
-    field = await _schema_field(stack, _KEY)
+    field = await schema_field(stack, _KEY)
     assert (field["value_source"], field["value"]) == ("deployment", _FIELD_DEFAULT), field
 
     # The backend, which the deployment gave the value, names the ignored stored copy.
@@ -140,11 +133,10 @@ _DOCKET_OTHER_NAMES = ("FASTMCP_DOCKET__URL", "FASTMCP_DOCKET")
 
 @pytest.mark.parametrize("name", _DOCKET_OTHER_NAMES)
 async def test_a_fastmcp_setting_only_the_backend_starts_with_is_refused_on_serve_under_every_name_fastmcp_reads(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub, name: str
+    fresh_stack: Callable[..., TaiStack], name: str
 ) -> None:
     stack = fresh_stack(
         build_recycle_stack,
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
         process_env_overrides={"backend": {_DOCKET_KEY: "memory://"}},
     )
     assert not any(key.upper().startswith("FASTMCP_DOCKET") for key in stack.process("serve").env), (
@@ -189,16 +181,6 @@ def _recycle_stack_storing(stored: dict[str, str]) -> Callable[..., StackConfig]
         return config
 
     return build
-
-
-def _census_lives(census: Sequence[BusWorker]) -> dict[str, tuple[str, int]]:
-    """The lives of the census rows ``census``, ``{name: (kind, generation)}``."""
-    return {worker.name: (worker.kind, worker.generation) for worker in census}
-
-
-def _lives(stack: TaiStack) -> dict[str, tuple[str, int]]:
-    """The live census ``{name: (kind, generation)}``."""
-    return _census_lives(stack.census())
 
 
 # Reload outcomes of a fleet still settling: a life that ended mid-op (``departed``) or a row
@@ -255,11 +237,11 @@ async def _wait_no_worker_awaits_a_respawn(stack: TaiStack) -> None:
         last[:] = [report]
         awaiting = _awaiting_respawn(report)
         after = stack.census()
-        lives = _census_lives(after)
+        lives = lives_of(after)
         return (
             awaiting is not None
             and full_and_ready(after)
-            and lives == _census_lives(before)
+            and lives == lives_of(before)
             and awaiting.keys() == lives.keys()
             and all(keys == [] for keys in awaiting.values())
         )
@@ -273,7 +255,7 @@ async def _wait_no_worker_awaits_a_respawn(stack: TaiStack) -> None:
 
 async def _assert_serve_runs_the_field_default(stack: TaiStack) -> None:
     """The serve worker reports the recycle-class field as the deployment's and runs its default."""
-    field = await _schema_field(stack, _RECYCLE_KEY)
+    field = await schema_field(stack, _RECYCLE_KEY)
     assert (field["value_source"], field["value"]) == ("deployment", _RECYCLE_DEFAULT), field
     view = await stack.api().get("/api/config/env")
     assert view["env"].get(_RECYCLE_KEY) == _RECYCLE_STORED, view
@@ -283,11 +265,10 @@ async def _assert_serve_runs_the_field_default(stack: TaiStack) -> None:
 @pytest.mark.timeout(400)
 @_RECYCLE_NEEDS
 async def test_no_process_runs_a_recycle_class_stored_copy_of_a_key_only_the_backend_starts_with(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
+    fresh_stack: Callable[..., TaiStack],
 ) -> None:
     stack = fresh_stack(
         _recycle_stack_storing({_RECYCLE_KEY: _RECYCLE_STORED}),
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
         process_env_overrides={"backend": {_RECYCLE_KEY: _RECYCLE_DEPLOYED}},
     )
     assert _RECYCLE_KEY not in stack.process("serve").env, "the serve worker must start without the key"
@@ -300,21 +281,20 @@ async def test_no_process_runs_a_recycle_class_stored_copy_of_a_key_only_the_bac
 @pytest.mark.timeout(500)
 @_RECYCLE_NEEDS
 async def test_a_worker_that_ran_a_stored_copy_is_recycled_when_a_deployment_starts_setting_the_key(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
+    fresh_stack: Callable[..., TaiStack],
 ) -> None:
     stack = fresh_stack(
         _recycle_stack_storing({_RECYCLE_KEY: _RECYCLE_STORED}),
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
     )
     # No deployment sets the key: every worker runs the stored value, and none awaits a respawn.
     report = await _fleet_reload(stack)
     awaiting = _awaiting_respawn(report)
     assert awaiting is not None, f"not every worker applied the fleet reload: {report}"
     assert all(keys == [] for keys in awaiting.values()), awaiting
-    field = await _schema_field(stack, _RECYCLE_KEY)
+    field = await schema_field(stack, _RECYCLE_KEY)
     assert (field["value_source"], field["value"]) == ("stored", _RECYCLE_STORED), field
 
-    before = _lives(stack)
+    before = census_lives(stack)
     serve_before = {name: gen for name, (kind, gen) in before.items() if kind == "serve"}
     assert serve_before, f"no serve life before the respawn: {before}"
     backend_log = stack.process("backend").log_path
@@ -326,7 +306,7 @@ async def test_a_worker_that_ran_a_stored_copy_is_recycled_when_a_deployment_sta
     # The backend that joined recycles the serve worker, which ran the stored copy: one new life.
     stack.wait_generation_bump("serve", serve_before, deadline=240.0)
     await _wait_no_worker_awaits_a_respawn(stack)
-    serve_after = {name: gen for name, (kind, gen) in _lives(stack).items() if kind == "serve"}
+    serve_after = {name: gen for name, (kind, gen) in census_lives(stack).items() if kind == "serve"}
     assert serve_after == {name: gen + 1 for name, gen in serve_before.items()}, (serve_before, serve_after)
     await _assert_serve_runs_the_field_default(stack)
 
@@ -357,11 +337,10 @@ def _bus_url_stored_stack(*args: Any) -> StackConfig:
 @pytest.mark.timeout(500)
 @_RECYCLE_NEEDS
 async def test_a_fleet_that_reaches_its_bus_through_a_stored_url_settles_and_stays_settled(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
+    fresh_stack: Callable[..., TaiStack],
 ) -> None:
     stack = fresh_stack(
         _bus_url_stored_stack,
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
         process_env_overrides={"backend": {_HEARTBEAT_KEY: _HEARTBEAT_DEPLOYED}},
     )
     for name in ("serve", "backend"):
@@ -369,7 +348,7 @@ async def test_a_fleet_that_reaches_its_bus_through_a_stored_url_settles_and_sta
     assert _HEARTBEAT_KEY not in stack.process("serve").env, "the serve worker must start without the heartbeat"
 
     await _wait_no_worker_awaits_a_respawn(stack)
-    settled = _lives(stack)
+    settled = census_lives(stack)
     # A worker that booted before another worker's row existed may run a stored copy of a key
     # that worker's deployment sets; that worker's join recycles it once, never more, and may do
     # so while the stack is already booted. Each slot of the stack's own bus starts at generation
@@ -380,7 +359,7 @@ async def test_a_fleet_that_reaches_its_bus_through_a_stored_url_settles_and_sta
 
     async def a_worker_left_ready_or_its_life() -> dict[str, Any] | None:
         census = stack.census()
-        lives = _lives(stack)
+        lives = census_lives(stack)
         if any(worker.state != "ready" for worker in census) or lives != settled:
             return {"census": census, "lives": lives}
         for name, (pid, pttl) in _presence_pttls_ms(stack).items():
@@ -399,7 +378,7 @@ async def test_a_fleet_that_reaches_its_bus_through_a_stored_url_settles_and_sta
     awaiting = _awaiting_respawn(report)
     assert awaiting is not None, f"not every worker applied the fleet reload: {report}"
     assert all(keys == [] for keys in awaiting.values()), awaiting
-    assert _lives(stack) == settled, (settled, _lives(stack))
+    assert census_lives(stack) == settled, (settled, census_lives(stack))
 
     # Each worker heartbeats with the TTL it runs: the process whose deployment sets the heartbeat
     # runs that value, and every other process (the serve worker, the queue worker) the field
@@ -455,10 +434,10 @@ def _recycle_stack_storing_the_bus_url(res: Any, variants: Any) -> StackConfig:
 @pytest.mark.timeout(300)
 @_RECYCLE_NEEDS
 async def test_a_process_that_reaches_the_bus_only_through_a_stored_url_another_worker_is_started_with_refuses_to_boot(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub, tmp_path: Path
+    fresh_stack: Callable[..., TaiStack], tmp_path: Path
 ) -> None:
-    stack = fresh_stack(_recycle_stack_storing_the_bus_url, resource_kwargs={"llm_base_url": llm_stub.base_url})
-    before = _lives(stack)
+    stack = fresh_stack(_recycle_stack_storing_the_bus_url)
+    before = census_lives(stack)
 
     # Another serve process of the same deployment, started without the bus URL.
     tmpdir = tmp_path / "tmp"
@@ -472,7 +451,7 @@ async def test_a_process_that_reaches_the_bus_only_through_a_stored_url_another_
     assert stack.resources.bus_redis_url not in stderr, stderr
     # The fleet the deployment gave the bus stays up on the same lives.
     assert all(worker.state == "ready" for worker in stack.census())
-    assert _lives(stack) == before, (before, _lives(stack))
+    assert census_lives(stack) == before, (before, census_lives(stack))
 
 
 # -- the env-reader description a presence row names ------------------------------
@@ -507,11 +486,10 @@ def _rows_whose_reader_body_dies_first(stack: TaiStack) -> dict[str, tuple[str, 
 
 
 async def test_a_reader_description_outlives_every_row_naming_it_whatever_each_worker_s_heartbeat(
-    fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub
+    fresh_stack: Callable[..., TaiStack],
 ) -> None:
     stack = fresh_stack(
         build_recycle_stack,
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
         process_env_overrides={"backend": {_HEARTBEAT_KEY: _SHORT_HEARTBEAT}},
     )
     assert _HEARTBEAT_KEY not in stack.process("serve").env, "the serve worker must start without the heartbeat"

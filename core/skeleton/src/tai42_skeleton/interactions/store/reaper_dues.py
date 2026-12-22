@@ -1,7 +1,8 @@
 """The reaper's work lists and its due-record claims.
 
 Each reaper leg reads its due members by score off one index (the expiry index, the
-continuation-due index, the kill-due index, the waiting-outcome retention index) and claims a
+continuation-due index, the kill-due index, the settle-due index, the waiting-outcome retention
+index) and claims a
 member atomically before acting on it, so two racing reapers never both act on one record.
 """
 
@@ -13,25 +14,30 @@ from datetime import datetime
 from typing import Any, cast
 
 from redis.asyncio import Redis
-from tai42_contract.interactions import CallerAskLanding, DeliveryAddress
+from tai42_contract.interactions import CallerAskLanding, DeferredBinding, DeliveryAddress
 from tai42_contract.presets import PresetParkStages
-from tai42_contract.states import StateBinding, StateContext
+from tai42_contract.states import StateContext
 
-from . import scripts, serde
+from . import scripts, serde, ttl
 from .keys import _StoreKeys
 from .records import (
     CONTINUATION_DROPPED,
     KILL_DROPPED,
+    SETTLE_DROPPED,
     ContinuationDue,
     ContinuationRetryDrop,
     KillDue,
     KillRetryDrop,
+    SettleDue,
+    SettleRetryDrop,
     decode_chain_keys,
+    decode_kill_due,
+    decode_settle_due,
 )
 
 
 class _StoreReaperDues(_StoreKeys):
-    """The reaper's due lists (expiries, continuations, kills, untaken outcomes) and their atomic claims."""
+    """The reaper's due lists (expiries, continuations, kills, settles, untaken outcomes) and their atomic claims."""
 
     async def due_expiries(self, r: Redis, now: datetime) -> list[str]:
         """The interaction ids of async parks whose ``expiry_at`` is at or before ``now``.
@@ -42,7 +48,7 @@ class _StoreReaperDues(_StoreKeys):
         is either a pending park or one whose keys lapsed unresolved, which the
         reaper surfaces and reconciles through :meth:`drop_expiry_member`.
         """
-        cutoff = int(now.timestamp() * 1000)
+        cutoff = ttl.instant_ms(now)
         raw = await r.zrangebyscore(self.pending_expiry_key, 0, cutoff)
         return [serde.as_str(member) for member in raw]
 
@@ -70,7 +76,7 @@ class _StoreReaperDues(_StoreKeys):
         continuation's ``run_tool`` returns (or its record TTL-expires and the
         retry-claim reconciles the orphan member off).
         """
-        cutoff = int(now.timestamp() * 1000)
+        cutoff = ttl.instant_ms(now)
         raw = await r.zrangebyscore(self.continuation_due_index_key, 0, cutoff)
         return [serde.as_str(member) for member in raw]
 
@@ -80,12 +86,13 @@ class _StoreReaperDues(_StoreKeys):
         """Atomically claim a due continuation-due record for redelivery.
 
         Advance its next-attempt score by an exponential backoff (base doubled
-        per prior attempt, capped) and return the record to re-fire. Returns
+        per prior attempt, capped) and return the record whole — its ``deadline_ms`` and
+        ``giveup_since`` with it — to re-fire. Returns
         ``None`` when the member is not (or no longer) due — already cleared or
         already re-claimed this window by a racing reaper. Returns
         ``CONTINUATION_DROPPED`` when the member is an orphan whose record hash
         TTL-expired past its retention horizon (which this reconciles off the
-        index): a permanent give-up the caller must surface loudly. redis-py's
+        index): a permanent drop the caller states as abandoned, loudly. redis-py's
         async ``eval`` stub types a non-awaitable return; it is awaitable at runtime.
         """
         raw = await cast(
@@ -96,7 +103,7 @@ class _StoreReaperDues(_StoreKeys):
                 self.continuation_due_index_key,
                 self.continuation_due_key(interaction_id),
                 interaction_id,
-                str(int(now.timestamp() * 1000)),
+                str(ttl.instant_ms(now)),
                 str(backoff_base_ms),
                 str(backoff_cap_ms),
             ),
@@ -112,27 +119,29 @@ class _StoreReaperDues(_StoreKeys):
         raw_delivery = fields.get("delivery")
         raw_landing = fields.get("caller_ask_landing")
         raw_binding = fields.get("deferred_binding")
-        raw_run_input = fields.get("run_input")
         raw_params = fields.get("params")
         raw_stages = fields.get("deferred_output_stages")
+        raw_giveup_since = fields.get("giveup_since")
         return ContinuationDue(
             interaction_id=interaction_id,
             tool=fields["tool"],
             identity=fields["identity"],
             fingerprint=fields["fingerprint"],
             answer=json.loads(fields["answer"]),
+            answered_by=fields["answered_by"],
             attempts=int(fields["attempts"]),
+            deadline_ms=int(fields["deadline_ms"]),
+            giveup_since=int(raw_giveup_since) if raw_giveup_since is not None else None,
             state_context=StateContext.model_validate_json(raw_context) if raw_context is not None else None,
             asked_by=json.loads(raw_asked_by) if raw_asked_by is not None else [],
             delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
             run_delivery_id=fields.get("run_delivery_id"),
             caller_ask_landing=CallerAskLanding.model_validate_json(raw_landing) if raw_landing is not None else None,
-            deferred_binding=StateBinding.model_validate_json(raw_binding) if raw_binding is not None else None,
-            run_input=json.loads(raw_run_input) if raw_run_input is not None else None,
-            door_id=fields.get("door_id"),
+            deferred_binding=DeferredBinding.model_validate_json(raw_binding) if raw_binding is not None else None,
             chain_keys=decode_chain_keys(fields),
             reply_to_medium_message_id=fields.get("reply_to_medium_message_id"),
             params=json.loads(raw_params) if raw_params is not None else None,
+            session=fields.get("session"),
             deferred_output_stages=(
                 PresetParkStages.model_validate_json(raw_stages) if raw_stages is not None else None
             ),
@@ -142,10 +151,10 @@ class _StoreReaperDues(_StoreKeys):
         """The interaction ids of kill-due records whose next-attempt time is at or before ``now``.
 
         The kill-due reaper leg's work list, mirroring :meth:`due_continuations`. A member survives
-        until the kill's teardown, channel withdrawal and terminal delivery commit
-        (``clear_kill_due``), or the reaper gives it up past its deadline.
+        until the kill's teardown and terminal delivery commit
+        (``clear_kill_due``), or, past its deadline, the reaper closes it.
         """
-        cutoff = int(now.timestamp() * 1000)
+        cutoff = ttl.instant_ms(now)
         raw = await r.zrangebyscore(self.kill_due_index_key, 0, cutoff)
         return [serde.as_str(member) for member in raw]
 
@@ -155,9 +164,10 @@ class _StoreReaperDues(_StoreKeys):
         """Atomically claim a due kill-due record for redelivery, advancing its backoff.
 
         Reuses the continuation retry-claim script (index + record key generic): advances the
-        record's next-attempt score by an exponential backoff and returns it to re-fire, ``None``
+        record's next-attempt score by an exponential backoff, never past the record's
+        ``deadline_ms`` while the claim is before it, and returns it to re-fire, ``None``
         when not (or no longer) due, and :data:`KILL_DROPPED` when the record hash TTL-expired and
-        the orphan index member is reconciled off. The reaper's ordinary give-up is governed by the
+        the orphan index member is reconciled off. The reaper's close at the deadline is governed by the
         record's own ``deadline_ms`` (read here while the record still stands), not by this drop.
         The record's ``terminal`` is REQUIRED: a record without it raises ``KeyError`` rather than
         being read as any terminal. redis-py's async ``eval`` stub types a non-awaitable return; it
@@ -171,9 +181,10 @@ class _StoreReaperDues(_StoreKeys):
                 self.kill_due_index_key,
                 self.kill_due_key(interaction_id),
                 interaction_id,
-                str(int(now.timestamp() * 1000)),
+                str(ttl.instant_ms(now)),
                 str(backoff_base_ms),
                 str(backoff_cap_ms),
+                "deadline",
             ),
         )
         if not raw:
@@ -182,23 +193,49 @@ class _StoreReaperDues(_StoreKeys):
             return KILL_DROPPED
         it = iter(cast("list[Any]", raw))
         fields = {serde.as_str(k): serde.as_str(v) for k, v in zip(it, it, strict=True)}
-        raw_delivery = fields.get("delivery")
-        raw_subjects = fields.get("subjects")
-        return KillDue(
-            interaction_id=interaction_id,
-            reason=fields.get("reason", ""),
-            attempts=int(fields["attempts"]),
-            deadline_ms=int(fields["deadline_ms"]),
-            terminal=fields["terminal"],
-            delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
-            run_delivery_id=fields.get("run_delivery_id"),
-            subjects=json.loads(raw_subjects) if raw_subjects is not None else None,
-            chain_keys=decode_chain_keys(fields),
-            channel=fields.get("channel"),
-            recipient=fields.get("recipient"),
-            sender_identity=fields.get("sender_identity"),
-            continuation_tool=fields.get("continuation_tool"),
-            turn_id=fields.get("turn_id"),
+        return decode_kill_due(interaction_id, fields)
+
+    async def due_settles(self, r: Redis, now: datetime) -> list[str]:
+        """The interaction ids of settle-due records whose next-attempt time is at or before ``now``.
+
+        The settle reaper leg's work list. A member survives until its settle is completed
+        (``clear_settle_due``), or its record lapses at the question's deadline and the retry-claim
+        reconciles the orphan member off.
+        """
+        cutoff = ttl.instant_ms(now)
+        raw = await r.zrangebyscore(self.settle_due_index_key, 0, cutoff)
+        return [serde.as_str(member) for member in raw]
+
+    async def claim_settle_retry(
+        self, r: Redis, interaction_id: str, now: datetime, backoff_base_ms: int, backoff_cap_ms: int
+    ) -> SettleDue | SettleRetryDrop | None:
+        """Atomically claim a due settle-due record, advancing its backoff.
+
+        Reuses the continuation retry-claim script (index + record key generic): returns the record
+        to complete, ``None`` when not (or no longer) due, and :data:`SETTLE_DROPPED` when the
+        record lapsed at its deadline and the orphan index member is reconciled off. redis-py's
+        async ``eval`` stub types a non-awaitable return; it is awaitable at runtime.
+        """
+        raw = await cast(
+            "Awaitable[list[Any] | str | bytes | None]",
+            r.eval(
+                scripts._CONTINUATION_RETRY_CLAIM_LUA,
+                2,
+                self.settle_due_index_key,
+                self.settle_due_key(interaction_id),
+                interaction_id,
+                str(ttl.instant_ms(now)),
+                str(backoff_base_ms),
+                str(backoff_cap_ms),
+            ),
+        )
+        if not raw:
+            return None
+        if raw in (b"dropped", "dropped"):
+            return SETTLE_DROPPED
+        it = iter(cast("list[Any]", raw))
+        return decode_settle_due(
+            interaction_id, {serde.as_str(k): serde.as_str(v) for k, v in zip(it, it, strict=True)}
         )
 
     async def due_untaken_outcomes(self, r: Redis, now: datetime, horizon_seconds: int) -> list[str]:
@@ -209,6 +246,6 @@ class _StoreReaperDues(_StoreKeys):
         an untaken outcome the sweep drops (atomically, via :meth:`claim_outcome`, so a racing take or
         a concurrent sweep pass resolves to exactly one winner).
         """
-        cutoff = int(now.timestamp() * 1000) - horizon_seconds * 1000
+        cutoff = ttl.instant_ms(now) - horizon_seconds * 1000
         raw = await r.zrangebyscore(self.outcome_retention_index_key, 0, cutoff)
         return [serde.as_str(member) for member in raw]

@@ -22,6 +22,7 @@ from tai42_contract.states.models import (
     TemplateJqApplyResult,
     TemplateJqCall,
     TemplateJqResult,
+    UnitCommitResult,
     WriteOrigin,
     WritesPage,
 )
@@ -77,11 +78,14 @@ class AppStates(Protocol):
         schema that removes or narrows a field or that a stored record does not fit raises
         :class:`~tai42_contract.states.SchemaNarrowsError`, and removing a subject kind
         still present in records raises :class:`~tai42_contract.states.DeclarationInUseError`.
-        Never a silent overwrite. The state's pending saves are applied first; a save held by a
-        failed save or by a reply's outcome counts as records present, so a re-declare that
-        would refuse its document or remove a kind it writes raises
-        :class:`~tai42_contract.states.DeclarationInUseError`, and an accepted one names it in
-        ``held``.
+        Never a silent overwrite. The state's pending saves are applied first. A re-declare that
+        removes a subject kind a save held by a failed save or by a reply's outcome writes, or whose
+        schema refuses the document such a save was staged with, raises
+        :class:`~tai42_contract.states.DeclarationInUseError`; an accepted one names the save in
+        ``held``. A save of writes on a reply's outcome has no document before it is applied: a
+        schema that refuses what it then writes fails that save. A save the re-declare
+        did not count, written meanwhile or held for the asking turn's own reply, raises
+        :class:`~tai42_contract.states.DeclarationInUseError`; retry once it is applied.
 
         ``migration`` rewrites every stored document into the new shape in the re-declare's own
         transaction, so a schema that narrows is accepted: each result is validated against the new
@@ -98,7 +102,11 @@ class AppStates(Protocol):
     async def delete_declaration(self, name: str) -> None:
         """Delete a state with its records and attachments.
 
-        Raises :class:`~tai42_contract.states.DeclarationInUseError` when a consumer still binds it.
+        Raises :class:`~tai42_contract.states.DeclarationInUseError` when a consumer still binds it, or
+        when a save on it, other than a parked one, is not applied yet. The state's pending saves are
+        applied first; a failed one raises
+        :class:`~tai42_contract.states.StatePendingSaveFailedError`, and one still not applied
+        when the wait runs out raises :class:`~tai42_contract.states.StatePendingSaveTimeoutError`.
         """
         ...
 
@@ -420,6 +428,22 @@ class AppStates(Protocol):
         """
         ...
 
+    async def save_staged(self) -> UnitCommitResult:
+        """Save what the ambient unit of work has staged so far as one pending save; the unit stays open.
+
+        For a run that pauses under a unit it does not own: its writes, and those staged before
+        them, are durable and ordered before anything may act on the pause. The result names the
+        save and the provisional results of its writes. The unit's deferred calls and what it holds
+        for the reply stay with it until its commit.
+
+        With no ambient unit, one already committed or discarded, or nothing staged, nothing is
+        written and the result is empty; it asks nothing of a deployment without the states
+        feature. A save that fails, a cancelled one included, raises its error and ends the unit:
+        the staging is dropped, and every later use of the unit, this one included, raises
+        :class:`~tai42_contract.states.StateUnitSaveFailedError`.
+        """
+        ...
+
     async def erase(self, state: str, subject: StateSubject, *, origin: WriteOrigin) -> None:
         """Erase ``subject``'s record, recording the write."""
         ...
@@ -487,15 +511,16 @@ class AppStates(Protocol):
 
         The ``items`` (each a write with its completed origin and touched paths) plus the
         ``next_cursor`` that pages the trail like ``list_subjects``/``search`` page
-        theirs (the last row's id when the page is full, else ``None``).
+        theirs (``None`` when the page is not full).
         """
         ...
 
     async def prune_expired(self) -> PruneResult:
         """Delete records past their state's ``retention_days`` and return the per-state deletion counts.
 
-        A subject held by a failed save or by a reply's outcome keeps its record; the held saves are named in
-        ``held``.
+        A record that a save not yet applied writes is kept; a parked save keeps none. ``held`` names the saves
+        found held by a failed save or by a reply's outcome before the delete, except one the asking turn
+        itself holds.
         """
         ...
 
@@ -503,13 +528,13 @@ class AppStates(Protocol):
     def context(self) -> StateContext | None:
         """The ambient :class:`~tai42_contract.states.StateContext` the current door deposited.
 
-        ``None`` outside a door (an ``api`` write completes from the request principal instead).
+        ``None`` outside a door, where a write is refused.
         """
         ...
 
     # --- Consumers ---
     def register_consumer_lister(self, kind: str, lister: ConsumerLister) -> None:
-        """Register a lister for consumer ``kind`` (``hook`` / ``schedule`` / ``agent`` / ``preset`` / a plugin's own).
+        """Register a lister for consumer ``kind`` (``hook`` / ``schedule`` / ``preset`` / a plugin's own).
 
         A plugin calls this through the ``tai42_app`` handle when its module loads;
         ``consumers`` unions every registered lister. Registering two listers for one

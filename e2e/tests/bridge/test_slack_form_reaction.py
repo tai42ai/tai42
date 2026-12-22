@@ -17,17 +17,13 @@ import pytest
 from tai42_e2e.channel_stubs import FakeSlack
 from tai42_e2e.manifests import SLACK_ALLOWED_RECIPIENTS
 from tai42_e2e.provider_stub import SignedInbound
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import BridgeHarness, post_inbound
 
 pytestmark = [
     pytest.mark.needs("kind:identity", "kind:channels:slack", "helper:slack"),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("slack"),
-        reason="the reaction banner leg drives the Slack stub's views.update; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "slack"),
 ]
 
 _SLACK_INTERACTIVE_PATH = "/api/channels/slack/interactive"
@@ -93,27 +89,26 @@ def _form_open_value(blocks: list[dict[str, Any]] | None) -> str:
     raise AssertionError(f"no form open button in {blocks!r}")
 
 
-async def test_slack_modal_reaction_failure_shows_the_callers_could_not_update_banner(
-    media_bridge: BridgeHarness, uniq: Callable[[str], str]
-) -> None:
-    question = uniq("slack-react-q")
+async def _open_reacting_form(
+    media_bridge: BridgeHarness, uniq: Callable[[str], str], prefix: str, wording: dict[str, Any] | None = None
+) -> dict[str, Any]:
+    """Ask the reacting form over Slack under a fresh key, open its modal from the posted message's
+    open button, and return the opened view; ``prefix`` scopes the run's unique names."""
+    question = uniq(f"{prefix}-q")
     fake_slack = media_bridge.slack
-    signing_secret = media_bridge.stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
-    caller_key = await media_bridge.mint_key(user_id=uniq("slack-react-key"), scopes=["e2e-all"])
-
+    caller_key = await media_bridge.mint_key(user_id=uniq(f"{prefix}-key"), scopes=["e2e-all"])
+    arguments: dict[str, Any] = {
+        "question": question,
+        "channel": "slack",
+        "recipient": SLACK_ALLOWED_RECIPIENTS[0],
+        "schema": _REACTING_SCHEMA,
+        "reactions": {"field_changed": ["tier"]},
+        "expiry_seconds": 120.0,
+    }
+    if wording is not None:
+        arguments["wording"] = wording
     async with media_bridge.stack.mcp(port=media_bridge.stack.port_a, auth=caller_key) as mcp:
-        await mcp.call_tool(
-            "e2e_reacting_form_ask",
-            {
-                "question": question,
-                "channel": "slack",
-                "recipient": SLACK_ALLOWED_RECIPIENTS[0],
-                "schema": _REACTING_SCHEMA,
-                "reactions": {"field_changed": ["tier"]},
-                "expiry_seconds": 120.0,
-                "wording": {"form": {"update_failed": "No update ({reason})"}},
-            },
-        )
+        await mcp.call_tool("e2e_reacting_form_ask", arguments)
 
     async def message_posted() -> list[dict[str, Any]]:
         return fake_slack.sends_matching(question)
@@ -124,42 +119,33 @@ async def test_slack_modal_reaction_failure_shows_the_callers_could_not_update_b
         media_bridge.stack,
         _SLACK_INTERACTIVE_PATH,
         fake_slack.build_interactive(
-            signing_secret=signing_secret,
+            signing_secret=media_bridge.stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"],
             payload={
                 "type": "block_actions",
-                "trigger_id": uniq("slack-react-trigger"),
+                "trigger_id": uniq(f"{prefix}-trigger"),
                 "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
             },
         ),
     )
     assert opened.status_code == 200, opened.text
-    view = fake_slack.views[-1]
+    return fake_slack.views[-1]
+
+
+async def test_slack_modal_reaction_failure_shows_the_callers_could_not_update_banner(
+    media_bridge: BridgeHarness, uniq: Callable[[str], str]
+) -> None:
+    fake_slack = media_bridge.slack
+    signing_secret = media_bridge.stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
+    view = await _open_reacting_form(
+        media_bridge, uniq, "slack-react", wording={"form": {"update_failed": "No update ({reason})"}}
+    )
 
     # Picking silver runs the reaction, which raises: the modal re-renders with the caller's banner
     # right under the question, its {reason} the reaction door's own sentence.
     changed = await post_inbound(
         media_bridge.stack,
         _SLACK_INTERACTIVE_PATH,
-        fake_slack.build_interactive(
-            signing_secret=signing_secret,
-            payload={
-                "type": "block_actions",
-                "actions": [{"action_id": _SLACK_FIELD_ACTION, "block_id": "tier"}],
-                "view": {
-                    "id": uniq("slack-react-view"),
-                    "hash": uniq("slack-react-hash"),
-                    "private_metadata": view["private_metadata"],
-                    "state": {
-                        "values": {
-                            "label": {_SLACK_FIELD_ACTION: {"type": "plain_text_input", "value": "x"}},
-                            "tier": {
-                                _SLACK_FIELD_ACTION: {"type": "radio_buttons", "selected_option": {"value": "silver"}}
-                            },
-                        }
-                    },
-                },
-            },
-        ),
+        _tier_change(fake_slack, signing_secret, view["private_metadata"], "x", "silver", uniq("slack-react-view")),
     )
     assert changed.status_code == 200, changed.text
     assert changed.json() == {"status": "updated"}
@@ -170,43 +156,9 @@ async def test_slack_modal_reaction_failure_shows_the_callers_could_not_update_b
 async def test_slack_modal_reaction_sets_then_clears_a_field(
     media_bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
-    question = uniq("slack-clear-q")
     fake_slack = media_bridge.slack
     signing_secret = media_bridge.stack.config.env["CHANNEL_SLACK_SIGNING_SECRET"]
-    caller_key = await media_bridge.mint_key(user_id=uniq("slack-clear-key"), scopes=["e2e-all"])
-
-    async with media_bridge.stack.mcp(port=media_bridge.stack.port_a, auth=caller_key) as mcp:
-        await mcp.call_tool(
-            "e2e_reacting_form_ask",
-            {
-                "question": question,
-                "channel": "slack",
-                "recipient": SLACK_ALLOWED_RECIPIENTS[0],
-                "schema": _REACTING_SCHEMA,
-                "reactions": {"field_changed": ["tier"]},
-                "expiry_seconds": 120.0,
-            },
-        )
-
-    async def message_posted() -> list[dict[str, Any]]:
-        return fake_slack.sends_matching(question)
-
-    posts = await wait_for_async(message_posted, deadline=15.0, message=f"the slack form message for {question}")
-    interaction_id = _form_open_value(posts[0]["blocks"])
-    opened = await post_inbound(
-        media_bridge.stack,
-        _SLACK_INTERACTIVE_PATH,
-        fake_slack.build_interactive(
-            signing_secret=signing_secret,
-            payload={
-                "type": "block_actions",
-                "trigger_id": uniq("slack-clear-trigger"),
-                "actions": [{"action_id": _SLACK_FORM_OPEN_ACTION, "value": interaction_id}],
-            },
-        ),
-    )
-    assert opened.status_code == 200, opened.text
-    private_metadata = fake_slack.views[-1]["private_metadata"]
+    private_metadata = (await _open_reacting_form(media_bridge, uniq, "slack-clear"))["private_metadata"]
 
     # A gold pick re-renders the label with the reaction's value as its initial value.
     set_change = await post_inbound(

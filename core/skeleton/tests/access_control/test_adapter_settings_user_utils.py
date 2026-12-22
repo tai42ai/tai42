@@ -5,13 +5,14 @@ api-key / context-var utilities.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 from fastmcp.server.auth import AccessToken
 from starlette.authentication import AuthenticationError
 from starlette.middleware import Middleware
 from starlette.requests import HTTPConnection
 from starlette.responses import JSONResponse
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import (
     get_current_user_id,
     reset_request_user_id,
@@ -30,60 +31,41 @@ from tai42_skeleton.access_control.backend import (
     IdentityProviderUnavailableError,
 )
 from tai42_skeleton.access_control.challenge import McpChallengeMiddleware
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    reset_request_is_admin,
-    set_request_identity_claims,
-    set_request_is_admin,
-)
 from tai42_skeleton.access_control.settings import (
     AccessControlSettings,
     access_control_settings,
 )
 from tai42_skeleton.access_control.user import (
     TaiUser,
+    acting_principal,
     is_admin_policy,
     request_identity,
     restricted_identity,
 )
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity
+
+from .._identity_provider import install_sole_identity_provider
+from .._process_app import record_active_auth_provider
 
 # -- AuthAdapter -------------------------------------------------------------
 
 
 class _StubProvider(IdentityProvider):
-    def __init__(self, settings: AccessControlSettings) -> None:
-        self.settings = settings
-
     async def validate_token(self, token: str) -> AuthIdentity | None:
         return AuthIdentity(user_id="stub-user", claims={"src": "stub"})
 
 
 @pytest.fixture(autouse=True)
-def _clear_active_providers():
+def _bound_to_the_serving_app(active_auth_providers: dict[str, IdentityProvider]) -> Iterator[None]:
     """The adapter resolves the CURRENT epoch's recorded providers through
-    ``tai42_app.accounts``, so bind the forwarding handle to the serving app and record
-    into (and isolate on) its ``active_auth_providers`` for each test."""
+    ``tai42_app.accounts``, so bind the forwarding handle to the serving app for each test."""
     from tai42_contract.app import tai42_app
 
     from tai42_skeleton.app.instance import app
 
-    core = app._serving_core
-    saved = dict(core.active_auth_providers)
-    core.active_auth_providers.clear()
-    try:
-        with tai42_app.bound(app):
-            yield
-    finally:
-        core.active_auth_providers.clear()
-        core.active_auth_providers.update(saved)
-
-
-def _record_active_provider(name: str, provider: IdentityProvider) -> None:
-    """Record a provider on the serving core as the epoch build's ``probe`` would, so
-    the adapter's ``active_provider`` resolution finds it."""
-    from tai42_skeleton.app.instance import app
-
-    app._serving_core.active_auth_providers[name] = provider
+    with tai42_app.bound(app):
+        yield
 
 
 def test_adapter_builds_middleware_stack_without_resolving_provider():
@@ -103,7 +85,7 @@ def test_adapter_get_identity_providers_resolves_redis_from_active_providers():
     # The adapter resolves the epoch's recorded provider instance (the epoch build's
     # ``probe`` instantiates and records it), not a per-request registry rebuild.
     settings = AccessControlSettings()
-    _record_active_provider("redis", RedisApiKeyProvider(settings))
+    record_active_auth_provider("redis", RedisApiKeyProvider(settings))
     adapter = AuthAdapter(settings)
     providers = adapter._get_identity_providers()
     assert len(providers) == 1
@@ -113,8 +95,8 @@ def test_adapter_get_identity_providers_resolves_redis_from_active_providers():
 def test_adapter_resolves_every_configured_provider_in_order():
     # A two-provider chain resolves both names in configured order.
     settings = AccessControlSettings(auth_providers=["first-stub", "second-stub"])
-    _record_active_provider("first-stub", _StubProvider(settings))
-    _record_active_provider("second-stub", _StubProvider(settings))
+    record_active_auth_provider("first-stub", _StubProvider())
+    record_active_auth_provider("second-stub", _StubProvider())
     adapter = AuthAdapter(settings)
     providers = adapter._get_identity_providers()
     assert len(providers) == 2
@@ -140,7 +122,7 @@ async def test_adapter_resolves_provider_lazily_after_registration():
     # verify_token resolves through the lazily-selected recorded provider.
     settings = AccessControlSettings(auth_providers=["lazy-stub"])
     adapter = AuthAdapter(settings)
-    _record_active_provider("lazy-stub", _StubProvider(settings))
+    record_active_auth_provider("lazy-stub", _StubProvider())
     token = await adapter.verify_token("raw")
     assert token is not None
     assert token.client_id == "stub-user"
@@ -179,8 +161,8 @@ async def test_provider_resolved_once_and_memoized():
     # so every later verify_token reuses the SAME recorded instance rather than
     # re-resolving it from the epoch.
     settings = AccessControlSettings(auth_providers=["memo-stub"])
-    recorded = _StubProvider(settings)
-    _record_active_provider("memo-stub", recorded)
+    recorded = _StubProvider()
+    record_active_auth_provider("memo-stub", recorded)
     adapter = AuthAdapter(settings)
     await adapter.verify_token("a")
     await adapter.verify_token("b")
@@ -258,6 +240,11 @@ def test_settings_refuse_a_malformed_path_patterns_template():
         AccessControlSettings(path_patterns={r"^/a/\d+$": "/a%00/{id}"})
 
 
+def test_settings_refuse_a_path_patterns_key_that_is_no_regex():
+    with pytest.raises(ValueError, match=r"path_patterns key '\(' is not a valid regex: "):
+        AccessControlSettings(path_patterns={"(": "/a/{id}"})
+
+
 def test_access_control_settings_accessor_returns_settings():
     assert isinstance(access_control_settings(), AccessControlSettings)
 
@@ -281,16 +268,8 @@ def test_settings_carry_no_route_knowledge_by_default():
 def test_auth_providers_derives_from_any_registered_provider(monkeypatch):
     # A NEUTRAL (non-redis) identity provider boots under the derived chain with NO env and
     # NO hardcoded default — the agnostic proof that another provider can use the contract.
-    from tai42_kit.access_control import registry
-
-    saved = dict(registry._PROVIDERS._generation.write_target())
-    registry._PROVIDERS._generation.write_target().clear()
-    try:
-        registry.register_identity_provider("neutral-idp", lambda s: _StubProvider(s))
-        assert AccessControlSettings().resolved_auth_providers() == ["neutral-idp"]
-    finally:
-        registry._PROVIDERS._generation.write_target().clear()
-        registry._PROVIDERS._generation.write_target().update(saved)
+    install_sole_identity_provider(_StubProvider(), "neutral-idp")
+    assert AccessControlSettings().resolved_auth_providers() == ["neutral-idp"]
 
 
 def test_auth_providers_parses_json_list_from_env(monkeypatch):
@@ -410,77 +389,71 @@ def test_tai_user_exposes_identity():
 # -- restricted_identity / request_identity seam -----------------------------
 
 
-def test_restricted_identity_and_request_identity_for_owned_key():
-    # An owned key carries OWNER_USER_ID_CLAIM, so it is restricted — but confined to
-    # its OWN id, not its owner's (each key is its own island). The owner claim here is
-    # deliberately DIFFERENT from the key's own id, so the key-own model is exercised:
-    # restricted_identity returns the key's own id, and request_identity is (self, self).
-    claims_token = set_request_identity_claims({OWNER_USER_ID_CLAIM: "owner-9"})
+def _identity(
+    user_id: str | None, principal: str | None, *, is_admin: bool = False, principal_is_admin: bool = False
+) -> CallerIdentity:
+    return CallerIdentity(
+        user_id=user_id,
+        principal=principal,
+        is_admin=is_admin,
+        principal_is_admin=principal_is_admin,
+        key_fingerprint="fp",
+    )
+
+
+def test_acting_principal_is_the_bound_identitys_principal_never_its_key():
+    with execution_identity_scope(_identity("key-1", "owner-9")):
+        assert acting_principal() == "owner-9"
+
+
+def test_acting_principal_never_reads_the_request_scope_caller():
     uid_token = set_request_user_id("key-1")
     try:
-        assert restricted_identity() == "key-1"
-        assert request_identity() == ("key-1", "key-1")
+        assert acting_principal() is None
     finally:
         reset_request_user_id(uid_token)
-        reset_request_identity_claims(claims_token)
+
+
+def test_restricted_identity_and_request_identity_for_owned_key():
+    # A non-administrator's owned key acts as its owner but is confined to its OWN key, not its
+    # owner's (each key is its own island): restricted_identity returns the key, and
+    # request_identity is (key, key).
+    with execution_identity_scope(_identity("key-1", "owner-9")):
+        assert restricted_identity() == "key-1"
+        assert request_identity() == ("key-1", "key-1")
 
 
 def test_restricted_identity_none_for_admin_owned_key():
-    # Identity-first stamps an owner claim on the owner's OWN admin key, but the guard binds
-    # the backend's admin verdict and an admin is never restricted: it keeps the full view
-    # even though its claims carry an owner reference.
-    claims_token = set_request_identity_claims({OWNER_USER_ID_CLAIM: "root"})
-    uid_token = set_request_user_id("k-admin")
-    admin_token = set_request_is_admin(True)
-    try:
+    # An administrator is never restricted: its owned key keeps the full view.
+    with execution_identity_scope(_identity("k-admin", "root", is_admin=True, principal_is_admin=True)):
         assert restricted_identity() is None
         assert request_identity() == ("k-admin", None)
-    finally:
-        reset_request_is_admin(admin_token)
-        reset_request_user_id(uid_token)
-        reset_request_identity_claims(claims_token)
 
 
-def test_restricted_identity_none_for_unrestricted_key():
-    # Claims are bound but carry no owner claim (an ownerless/unrestricted key):
-    # restricted_identity is None, and request_identity's isolation half is None while
-    # the caller id still resolves.
-    claims_token = set_request_identity_claims({"src": "stub"})
-    uid_token = set_request_user_id("key-2")
-    try:
+def test_restricted_identity_none_for_an_administrator_s_key_narrowed_below_admin():
+    # The role is the principal's: a key whose own grants are narrower than its administrator's is never restricted.
+    with execution_identity_scope(_identity("k-narrow", "root", principal_is_admin=True)):
         assert restricted_identity() is None
-        assert request_identity() == ("key-2", None)
-    finally:
-        reset_request_user_id(uid_token)
-        reset_request_identity_claims(claims_token)
+        assert request_identity() == ("k-narrow", None)
 
 
-def test_restricted_identity_none_for_empty_claims():
-    # Empty claims (present but no owner reference) restrict nobody.
-    claims_token = set_request_identity_claims({})
-    try:
+@pytest.mark.parametrize("own_id", ["key-2", "alice"], ids=["ownerless-key", "account"])
+def test_restricted_identity_none_for_an_identity_acting_as_itself(own_id: str):
+    # An ownerless key or an account acts as itself: nothing to confine it to but its own view.
+    with execution_identity_scope(_identity(own_id, own_id)):
         assert restricted_identity() is None
-    finally:
-        reset_request_identity_claims(claims_token)
+        assert request_identity() == (own_id, None)
 
 
-def test_restricted_identity_and_request_identity_when_no_claims_bound():
-    # No claims bound at all (gate off / unauthenticated): no identity to restrict,
-    # and request_identity is (None, None).
+def test_restricted_identity_none_for_the_internal_principal():
+    with execution_identity_scope(INTERNAL_PRINCIPAL):
+        assert restricted_identity() is None
+        assert request_identity() == (None, None)
+
+
+def test_restricted_identity_and_request_identity_when_no_identity_bound():
     assert restricted_identity() is None
     assert request_identity() == (None, None)
-
-
-def test_restricted_identity_raises_when_owner_claim_but_no_own_id():
-    # A caller whose claims carry an owner is always authenticated, so its own id is
-    # always bound. An owner claim with no bound own id is a broken invariant, raised
-    # loudly rather than silently confined to None (which would open the full view).
-    claims_token = set_request_identity_claims({OWNER_USER_ID_CLAIM: "owner-9"})
-    try:
-        with pytest.raises(RuntimeError):
-            restricted_identity()
-    finally:
-        reset_request_identity_claims(claims_token)
 
 
 # -- utils -------------------------------------------------------------------

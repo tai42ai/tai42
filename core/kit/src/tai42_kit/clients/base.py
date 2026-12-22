@@ -6,7 +6,7 @@ import json
 import logging
 import threading
 from asyncio import AbstractEventLoop
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable, Collection
 from contextlib import asynccontextmanager
 from typing import cast
 from weakref import WeakKeyDictionary
@@ -14,6 +14,7 @@ from weakref import WeakKeyDictionary
 from tai42_contract.errors import ClientDisconnectedError
 
 from tai42_kit.loop_closing import loop_is_closing, refuse_lease_on_closing_loop
+from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 logger = logging.getLogger(__name__)
 
@@ -22,17 +23,21 @@ class _ClientEntry:
     """A pooled client plus its live-lease bookkeeping.
 
     ``leases`` counts the ``current()`` bodies holding this client right now. A
-    client belonging to a retired epoch closes on its last lease release;
-    ``closing`` marks the entry as being (or already) torn down so no path closes
-    it twice. ``build_options`` are the non-identity build kwargs the client was
-    created with; a later request for the same identity carrying different build
-    options is a configuration conflict.
+    client belonging to a retired epoch, or evicted while held or while still being
+    created, closes on its last lease release. Whoever takes an entry out of its map
+    to close it marks it ``closing`` under the registry lock, so no path closes it
+    twice. ``build_options`` are the non-identity build kwargs the client was created
+    with; a later request for the same identity carrying different build options is a
+    configuration conflict. ``creator`` is the :class:`PooledClient` instance that created
+    the client; a drain and the loop's shutdown, which have no caller's instance, close it
+    through that one.
     """
 
-    __slots__ = ("build_options", "client", "closing", "leases")
+    __slots__ = ("build_options", "client", "closing", "creator", "leases")
 
-    def __init__(self, client: object, build_options: dict) -> None:
+    def __init__(self, client: object, creator: "PooledClient", build_options: dict) -> None:
         self.client = client
+        self.creator = creator
         self.leases = 0
         self.closing = False
         self.build_options = build_options
@@ -49,6 +54,10 @@ class _ClientEntry:
 _loop_clients: "WeakKeyDictionary[AbstractEventLoop, dict[int, dict[type, dict[str, _ClientEntry]]]]" = (
     WeakKeyDictionary()
 )
+# The clients :meth:`PooledClient.close` and :meth:`PooledClient.close_where` dropped from their pool
+# while leased, or while still being created for a caller: no new lease reaches them, and each closes on
+# its last release or at the loop's shutdown.
+_loop_evicted: "WeakKeyDictionary[AbstractEventLoop, dict[type, list[_ClientEntry]]]" = WeakKeyDictionary()
 _loop_locks: "WeakKeyDictionary[AbstractEventLoop, dict[tuple[int, type, str], asyncio.Lock]]" = WeakKeyDictionary()
 
 # The maps above are module-global and reached from many threads: each event loop
@@ -59,7 +68,9 @@ _loop_locks: "WeakKeyDictionary[AbstractEventLoop, dict[tuple[int, type, str], a
 # read/write of the epoch counter below — is serialized
 # under this lock. The lock is held only around dict bookkeeping and the counter,
 # never across an await (client creation/closing happens outside it). The lock is
-# non-reentrant: no path holds it while calling a helper that re-acquires it. The
+# non-reentrant: no path holds it while calling a helper that re-acquires it, nor
+# while running code of a client class or of a caller (a ``close_where`` match),
+# which may read the client epoch and so take it. The
 # lease paths also read the loop's closing mark under it, which takes
 # :mod:`tai42_kit.loop_closing`'s own lock nested inside: the order is always this
 # lock first, and ``loop_closing`` never takes this lock. The
@@ -236,10 +247,21 @@ class PooledClient[T]:
                 per_loop[(epoch, self.__class__, key)] = lock
             return lock
 
+    def _creates_under(self, loop: AbstractEventLoop, epoch: int, key: str, lock: asyncio.Lock) -> bool:
+        """Whether ``lock`` is still the create lock of ``key``: an eviction drops it.
+
+        The caller holds the registry lock.
+        """
+        return _loop_locks.get(loop, {}).get((epoch, self.__class__, key)) is lock
+
     def _register(
-        self, loop: AbstractEventLoop, epoch: int, key: str, created: T, build_options: dict
+        self, loop: AbstractEventLoop, epoch: int, key: str, lock: asyncio.Lock, created: T, build_options: dict
     ) -> _ClientEntry | None:
-        """Register a freshly created client under ``epoch``, or refuse it when it cannot be pooled.
+        """Register a client freshly created under ``lock``, or refuse it when its epoch or loop is over.
+
+        The entry is pooled while ``lock`` is still the create lock of ``key``. An
+        eviction during ``_create`` dropped it: the entry then joins the evicted ones,
+        for its caller's lease alone, and closes when that lease ends.
 
         Returns the new entry, or ``None`` when the epoch advanced during
         ``_create`` — the client then belongs to a now-retired (possibly already
@@ -252,9 +274,11 @@ class PooledClient[T]:
         with _registry_lock:
             if epoch != _client_epoch or loop_is_closing(loop):
                 return None
-            clients = self._class_pools(loop, epoch)
-            entry = _ClientEntry(created, build_options)
-            clients[key] = entry
+            entry = _ClientEntry(created, self, build_options)
+            if self._creates_under(loop, epoch, key, lock):
+                self._class_pools(loop, epoch)[key] = entry
+            else:
+                _loop_evicted.setdefault(loop, {}).setdefault(self.__class__, []).append(entry)
             return entry
 
     async def _acquire(self, loop: AbstractEventLoop, key: str, kwargs: dict) -> tuple[_ClientEntry, int]:
@@ -263,8 +287,10 @@ class PooledClient[T]:
         Captures the epoch once and pools consistently under it: a client created
         under epoch N lands in epoch N's dict or is closed-and-retried, never
         orphaned in N+1. Creation is double-checked under a per-(epoch, class, key)
-        lock so two concurrent first-use callers build exactly one client. A caller
-        cancelled once the client exists still hands it over before re-raising.
+        lock so two concurrent first-use callers build exactly one client. An eviction
+        drops that lock: the client being created goes to its own caller alone, and a
+        caller that waited on the lock starts over. A caller cancelled once the client
+        exists still hands it over before re-raising.
         """
         build_options = self._build_options(**kwargs)
         while True:
@@ -274,13 +300,16 @@ class PooledClient[T]:
             if entry is not None:
                 self._ensure_build_options_match(entry, kwargs)
                 return entry, epoch
-            async with self._create_lock(loop, epoch, key):
+            lock = self._create_lock(loop, epoch, key)
+            async with lock:
                 # The captured epoch may have retired while we waited for the lock;
                 # retry under the fresh epoch instead of resurrecting the dead
                 # epoch's dict (setdefault would re-materialize an emptied pool for
-                # a doomed create-and-refuse).
-                if current_client_epoch() != epoch:
-                    continue
+                # a doomed create-and-refuse). An eviction may have dropped the lock
+                # meanwhile: retry under the key's new one, which later callers share.
+                with _registry_lock:
+                    if epoch != _client_epoch or not self._creates_under(loop, epoch, key, lock):
+                        continue
                 # Re-fetch the live inner dict now that the lock is held:
                 # _shutdown_all_clients()/drain_epoch may have detached this
                 # epoch's pool between the capture above and acquiring the lock.
@@ -305,9 +334,13 @@ class PooledClient[T]:
                     # cancelled after the creation finished, before it resumed, gets the
                     # cancellation instead of the client: the client is still handed
                     # over (pooled, or closed when its epoch retired or its loop is
-                    # closing) before the cancellation propagates.
+                    # closing) before the cancellation propagates. One evicted during
+                    # its creation has no lease whose end would close it, so it is
+                    # closed here.
                     if creation.done() and not creation.cancelled() and creation.exception() is None:
-                        await self._register_or_close(loop, epoch, key, creation.result(), build_options)
+                        entry = await self._register_or_close(loop, epoch, key, lock, creation.result(), build_options)
+                        if entry is not None:
+                            await self._release_if_retired(loop, epoch, key, entry)
                     raise
                 # ``_create`` awaited, so the epoch may have advanced, a
                 # shutdown/drain may have detached the pool and the loop may have
@@ -316,20 +349,21 @@ class PooledClient[T]:
                 # (epoch retired, loop closing) so it is closed and we retry rather
                 # than orphan it in a dict nothing drains; on a closing loop the
                 # retry's lookup raises the refusal.
-                registered = await self._register_or_close(loop, epoch, key, created, build_options)
+                registered = await self._register_or_close(loop, epoch, key, lock, created, build_options)
                 if registered is not None:
                     return registered, epoch
 
     async def _register_or_close(
-        self, loop: AbstractEventLoop, epoch: int, key: str, created: T, build_options: dict
+        self, loop: AbstractEventLoop, epoch: int, key: str, lock: asyncio.Lock, created: T, build_options: dict
     ) -> _ClientEntry | None:
-        """Pool ``created`` under ``epoch`` and return its entry, or close it.
+        """Register ``created`` under ``epoch`` and return its entry, or close it.
 
+        One evicted during its creation is not pooled: it closes when its caller's lease ends.
         ``None`` once ``created`` is closed because its epoch has retired or its loop is closing.
         """
-        registered = self._register(loop, epoch, key, created, build_options)
+        registered = self._register(loop, epoch, key, lock, created, build_options)
         if registered is None:
-            await self._close(created)
+            await self._close_to_its_end(created)
         return registered
 
     @asynccontextmanager
@@ -359,7 +393,7 @@ class PooledClient[T]:
             # and the re-fetch discipline rebuilds a fresh client.
             if self._detach(loop, epoch, key, entry):
                 try:
-                    await self._close(cast("T", entry.client))
+                    await self._close_to_its_end(cast("T", entry.client))
                 except Exception:
                     logger.debug("Failed to close disconnected client %s", type(entry.client).__name__, exc_info=True)
             raise ClientDisconnectedError(
@@ -377,7 +411,7 @@ class PooledClient[T]:
         """
 
     def _detach(self, loop: AbstractEventLoop, epoch: int, key: str, entry: _ClientEntry) -> bool:
-        """Mark the entry closing and drop it from its pool; return whether WE closed it.
+        """Mark the entry closing and drop it from its pool, or from the evicted; return whether WE closed it.
 
         Returns ``False`` if another path (drain force-close) already claimed the
         teardown, so the caller does not close a client twice.
@@ -390,54 +424,146 @@ class PooledClient[T]:
             clients = per_epoch.get(self.__class__) if per_epoch is not None else None
             if clients is not None and clients.get(key) is entry:
                 del clients[key]
+            self._drop_evicted(loop, entry)
             return not already
 
-    async def _release_if_retired(self, loop: AbstractEventLoop, epoch: int, key: str, entry: _ClientEntry) -> None:
-        """Close a retired epoch's client once its last lease releases.
+    def _drop_create_locks(self, loop: AbstractEventLoop, epoch: int, keys: Collection[str]) -> None:
+        """Drop the create lock of each of ``keys`` that has one; the caller holds the registry lock.
 
-        A current-epoch client stays pooled; a retired epoch's client closes on
-        the release that drops its lease count to zero (unless a drain already
-        claimed it).
+        A client being created under a dropped one is evicted as it registers, and who waited on it creates anew.
+        """
+        locks = _loop_locks.get(loop, {})
+        for key in keys:
+            locks.pop((epoch, self.__class__, key), None)
+
+    def _keys(self, loop: AbstractEventLoop, epoch: int) -> set[str]:
+        """The keys of this class's clients in ``epoch``: pooled, still being created, or created before and gone.
+
+        Each has its create lock: only an eviction and the epoch's drain drop one, and the pooled client with it.
         """
         with _registry_lock:
-            if entry.leases > 0 or entry.closing or epoch == _client_epoch:
+            return {key for of, cls, key in _loop_locks.get(loop, {}) if (of, cls) == (epoch, self.__class__)}
+
+    def _evict(self, loop: AbstractEventLoop, clients: dict[str, _ClientEntry], key: str) -> _ClientEntry | None:
+        """Drop the entry of ``key`` from its pool ``clients``; the caller holds the lock.
+
+        Returns an entry no lease holds, marked closing, for the caller to close now; ``None`` for a held one, which
+        closes on its last release.
+        """
+        entry = clients.pop(key)
+        if entry.leases > 0:
+            _loop_evicted.setdefault(loop, {}).setdefault(self.__class__, []).append(entry)
+            return None
+        entry.closing = True
+        return entry
+
+    def _drop_evicted(self, loop: AbstractEventLoop, entry: _ClientEntry) -> bool:
+        """Drop ``entry`` from the loop's evicted entries; whether it was one. The caller holds the lock."""
+        evicted = _loop_evicted.get(loop, {}).get(self.__class__, [])
+        if entry not in evicted:
+            return False
+        evicted.remove(entry)
+        return True
+
+    async def _release_if_retired(self, loop: AbstractEventLoop, epoch: int, key: str, entry: _ClientEntry) -> None:
+        """Close a retired epoch's client, or an evicted one of any epoch, once its last lease releases.
+
+        A current-epoch client still pooled stays pooled; the others close on the
+        release that drops their lease count to zero (unless a drain or a shutdown
+        already claimed them).
+        """
+        with _registry_lock:
+            if entry.leases > 0 or entry.closing:
                 return
-            per_loop = _loop_clients.get(loop)
-            per_epoch = per_loop.get(epoch) if per_loop is not None else None
-            clients = per_epoch.get(self.__class__) if per_epoch is not None else None
-            if clients is None or clients.get(key) is not entry:
-                return
+            if not self._drop_evicted(loop, entry):
+                if epoch == _client_epoch:
+                    return
+                per_loop = _loop_clients.get(loop)
+                per_epoch = per_loop.get(epoch) if per_loop is not None else None
+                clients = per_epoch.get(self.__class__) if per_epoch is not None else None
+                if clients is None or clients.get(key) is not entry:
+                    return
+                del clients[key]
             entry.closing = True
-            del clients[key]
         # A cleanup close failure on lease release must not mask the caller body's
         # in-flight exception (nor inject an error into a clean return); isolate it
         # as the disconnection path and drain/shutdown already do.
         try:
-            await self._close(cast("T", entry.client))
+            await self._close_to_its_end(cast("T", entry.client))
         except Exception:
-            logger.exception("Error closing retired client %s", type(entry.client).__name__)
+            logger.exception("Error closing released client %s", type(entry.client).__name__)
 
     async def close(self, **kwargs) -> None:
-        """Close and drop the pooled client for ``kwargs`` in the current epoch, if one is pooled."""
+        """Drop the current epoch's client for ``kwargs``, pooled or still being created, and close it.
+
+        One a lease still holds takes no new lease and closes on its last release; one still being
+        created serves the caller it is created for alone, and closes when that caller's lease ends.
+        """
         loop = asyncio.get_running_loop()
         epoch = current_client_epoch()
         key = self.pool_key(**kwargs)
         with _registry_lock:
+            self._drop_create_locks(loop, epoch, (key,))
             per_loop = _loop_clients.get(loop)
             per_epoch = per_loop.get(epoch) if per_loop is not None else None
             clients = per_epoch.get(self.__class__) if per_epoch is not None else None
             entry = clients.get(key) if clients is not None else None
-            if clients is None or entry is None or entry.closing:
+            if clients is None or entry is None:
                 return
-            entry.closing = True
-            del clients[key]
-        await self._close(cast("T", entry.client))
+            idle = self._evict(loop, clients, key)
+        if idle is not None:
+            await self._close_to_its_end(cast("T", idle.client))
+
+    async def close_where(self, match: Callable[[dict], bool]) -> int:
+        """Drop and close every client of the current epoch whose identity ``match`` accepts.
+
+        Returns how many were pooled.
+
+        ``match`` reads a client's identity: the kwargs it pools on (:meth:`_identity`).
+        Every match is dropped, and one no lease holds is closed now, whatever an earlier close
+        raised; the failures are raised together after the last. A held one is counted too: it
+        takes no new lease and closes on its last release. One still being created is dropped
+        too, but not counted: it serves the caller it is created for alone, and closes when that
+        caller's lease ends.
+        """
+        loop = asyncio.get_running_loop()
+        epoch = current_client_epoch()
+        # Nothing awaits between the reading of the keys and the eviction, so no client of this loop is
+        # created or pooled in between.
+        matched = {key for key in self._keys(loop, epoch) if match(json.loads(key))}
+        with _registry_lock:
+            self._drop_create_locks(loop, epoch, matched)
+            per_loop = _loop_clients.get(loop)
+            per_epoch = per_loop.get(epoch) if per_loop is not None else None
+            clients = per_epoch.get(self.__class__) if per_epoch is not None else None
+            if clients is None:
+                return 0
+            dropped = 0
+            idle: list[_ClientEntry] = []
+            for key, entry in list(clients.items()):
+                if key not in matched:
+                    continue
+                dropped += 1
+                if self._evict(loop, clients, key) is not None:
+                    idle.append(entry)
+        errors: list[Exception] = []
+        await _close_detached(idle, errors)
+        if errors:
+            raise ExceptionGroup(f"Errors closing pooled {type(self).__name__} clients", errors)
+        return dropped
 
     async def _create(self, **kwargs) -> T:
         raise NotImplementedError
 
     async def _close(self, client: T) -> None:
         raise NotImplementedError
+
+    async def _close_to_its_end(self, client: T) -> None:
+        """Close ``client`` through every cancellation of the caller; the door every close of a client goes through.
+
+        A cancellation met during the close is raised once the close has ended, a close failure noted on it.
+        """
+        await finish_through_cancellation(self._close(client), what=f"closing a {type(self).__name__} client")
 
     def _disconnection_exceptions(self) -> tuple[type[BaseException], ...]:
         # Cancellation is deliberately excluded: a cancelled ``current()`` body
@@ -457,24 +583,42 @@ class PooledClient[T]:
         return isinstance(exc, self._disconnection_exceptions())
 
 
-async def _close_epoch_clients(per_epoch: dict[type, dict[str, _ClientEntry]], errors: list[Exception]) -> None:
-    """Force-close every pooled client of a detached epoch map, regardless of held leases.
+def _claim(entries: list[_ClientEntry]) -> list[_ClientEntry]:
+    """Mark each of ``entries`` closing, for the caller, who holds the lock, to close; returns them."""
+    for entry in entries:
+        entry.closing = True
+    return entries
 
-    Each close failure is collected into ``errors`` so none is dropped.
-    The map must already be detached from the live registry (its entries are
-    unreachable to a concurrent lease release), so marking each entry closing and
-    closing it here cannot race a second teardown.
+
+def _detached_batch(per_epochs: list[dict[type, dict[str, _ClientEntry]]]) -> list[_ClientEntry]:
+    """Every pooled client of detached epoch maps, each marked closing and each map emptied.
+
+    The caller holds the lock it detached the maps under, so no other path closes one of them.
     """
-    for cls, clients in per_epoch.items():
-        closer = cls()
-        for entry in list(clients.values()):
-            entry.closing = True
-            try:
-                await closer._close(entry.client)
-            except Exception as e:
-                logger.exception("Error closing client %s", type(entry.client).__name__)
-                errors.append(e)
-        clients.clear()
+    batch: list[_ClientEntry] = []
+    for per_epoch in per_epochs:
+        for clients in per_epoch.values():
+            batch.extend(_claim(list(clients.values())))
+            clients.clear()
+    return batch
+
+
+async def _close_detached(batch: list[_ClientEntry], errors: list[Exception]) -> None:
+    """Close each detached entry through its creator, collecting each failure into ``errors``.
+
+    The whole batch is closed through every cancellation of the caller; the first cancellation met is raised after
+    the last close.
+    """
+    await finish_through_cancellation(_close_each(batch, errors), what="closing detached clients")
+
+
+async def _close_each(batch: list[_ClientEntry], errors: list[Exception]) -> None:
+    for entry in batch:
+        try:
+            await entry.creator._close_to_its_end(entry.client)
+        except Exception as e:
+            logger.exception("Error closing client %s", type(entry.client).__name__)
+            errors.append(e)
 
 
 async def _wait_for_epoch_leases(loop: AbstractEventLoop, epoch: int, deadline: float) -> None:
@@ -495,13 +639,11 @@ async def _wait_for_epoch_leases(loop: AbstractEventLoop, epoch: int, deadline: 
         await asyncio.sleep(_DRAIN_POLL_SECONDS)
 
 
-def _detach_epoch(loop: AbstractEventLoop, epoch: int) -> dict[type, dict[str, _ClientEntry]] | None:
-    """Atomically pop ``epoch``'s pools and its epoch-scoped locks under the lock.
+def _detach_epoch(loop: AbstractEventLoop, epoch: int) -> list[_ClientEntry]:
+    """Atomically pop ``epoch``'s pools and its epoch-scoped locks; return its clients, for the caller to close.
 
-    Detaching first is what makes a concurrent lease release safe: its
-    ``_release_if_retired`` finds the epoch gone and closes nothing, so no client
-    is closed twice — the closing-flag setters all ``del`` under this same lock, so
-    no in-dict entry is ever mid-teardown.
+    Each is marked closing under the lock it leaves the pool under, so a concurrent
+    lease release or disconnection closes nothing and no client is closed twice.
     """
     with _registry_lock:
         per_loop = _loop_clients.get(loop)
@@ -510,7 +652,7 @@ def _detach_epoch(loop: AbstractEventLoop, epoch: int) -> dict[type, dict[str, _
         if locks is not None:
             for lock_key in [k for k in locks if k[0] == epoch]:
                 del locks[lock_key]
-    return per_epoch
+        return _detached_batch([per_epoch] if per_epoch is not None else [])
 
 
 async def drain_epoch(epoch: int, deadline: float) -> None:
@@ -533,12 +675,8 @@ async def drain_epoch(epoch: int, deadline: float) -> None:
 
     await _wait_for_epoch_leases(loop, epoch, deadline)
 
-    per_epoch = _detach_epoch(loop, epoch)
-    if not per_epoch:
-        return
-
     errors: list[Exception] = []
-    await _close_epoch_clients(per_epoch, errors)
+    await _close_detached(_detach_epoch(loop, epoch), errors)
     if errors:
         raise ExceptionGroup(f"Errors force-closing client epoch {epoch}", errors)
 
@@ -547,7 +685,8 @@ async def _shutdown_all_clients() -> None:
     """Close every live client pool for the running event loop.
 
     Sweeps every epoch of the per-loop class-keyed cache and closes each pooled
-    client — process-teardown semantics, independent of leases. Closes are
+    client, and each evicted one a lease still holds — process-teardown semantics,
+    independent of leases. Closes are
     best-effort — failures are collected and raised together, never silently
     dropped. On a loop its end has marked closing (:mod:`tai42_kit.loop_closing`)
     no lease builds a pool for it again; on a loop that lives on, the next lease
@@ -557,17 +696,20 @@ async def _shutdown_all_clients() -> None:
     # raises loudly if that invariant is ever broken.
     loop = asyncio.get_running_loop()
     # Detach this loop's pools atomically, then close their clients without
-    # holding the registry lock across the awaits. Detaching first makes a
-    # concurrent lease release a no-op (its _release_if_retired finds the pool
-    # gone), so no client is closed twice.
+    # holding the registry lock across the awaits. Each client is marked closing
+    # under the lock it leaves its map under, so a concurrent lease release or
+    # disconnection closes nothing and no client is closed twice.
     with _registry_lock:
-        per_loop = _loop_clients.pop(loop, None)
-    if not per_loop:
+        per_loop = _loop_clients.pop(loop, {})
+        evicted = _loop_evicted.pop(loop, {})
+        batch = _detached_batch(list(per_loop.values()))
+        for entries in evicted.values():
+            batch.extend(_claim(entries))
+    if not batch:
         return
 
     errors: list[Exception] = []
-    for per_epoch in per_loop.values():
-        await _close_epoch_clients(per_epoch, errors)
+    await _close_detached(batch, errors)
 
     if errors:
         raise ExceptionGroup("Errors while shutting down clients", errors)

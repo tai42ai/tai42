@@ -9,12 +9,10 @@ from __future__ import annotations
 
 import re
 from collections.abc import Iterator
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
-
-pytest.importorskip("jq")
-
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.tools import ReferenceHolder
@@ -158,10 +156,10 @@ async def test_a_set_leaving_out_a_held_file_is_refused_with_nothing_written(ins
         await put_jq_library_files({"base.jq": "def base: 6;", "new.jq": "def fresh: 2;"})
     with pytest.raises(ConflictError) as deleted:
         async with template_door():
-            await tai42_app.storage.resource_manager.delete_template("jq-library/files/old.jq")
+            await tai42_app.storage.resource_manager.delete_template("jq-library/files/old.jq", standing=nullcontext())
 
     assert excinfo.value.status == 409
-    assert "stored template 'jq-library/files/old.jq' cannot be deleted" in str(excinfo.value)
+    assert "file jq-library/files/old.jq cannot be deleted" in str(excinfo.value)
     assert str(excinfo.value) == str(deleted.value)
     assert installed.store.items == before
     assert installed.published() == []
@@ -303,7 +301,7 @@ async def test_a_delete_whose_file_is_held_is_refused_and_keeps_the_document(ins
         await template_ops.delete_state_template("summary")
 
     assert excinfo.value.status == 409
-    assert f"stored template '{_SIZE_FILE}' cannot be deleted" in str(excinfo.value)
+    assert f"file {_SIZE_FILE} cannot be deleted" in str(excinfo.value)
     assert await installed.states.get_template("summary") is not None
     assert installed.store.items[_SIZE_FILE] == _SIZE_DEF
     assert installed.published() == []

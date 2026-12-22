@@ -25,9 +25,11 @@ import pytest
 import redis
 
 from tai42_e2e import Infra, wait_for_async
+from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests.core import build_core_stack
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tcprelay import TcpRelay, wait_relay_ready
+from tai42_e2e.tool_runs import await_status, submit
 from tai42_e2e.topology import StackConfig, StackResources
 
 if TYPE_CHECKING:
@@ -43,6 +45,10 @@ _POSTGRES_RETRY_WARNING = ("Postgres connection ", "failed (attempt")
 # The scheduler key's expiry after a pass of the variant's ``beat -i 1``.
 _BEAT_KEY_TTL = 11
 _BACKEND_NEEDS = ("kind:backend", "probe-tools", "setting:extension:sync_task", "setting:harness-backend-variant")
+# The background run the Redis outage legs submit, through the helper and as a raw request.
+_ECHO_TOOL = "e2e_echo"
+_ECHO_ARGUMENTS = {"payload": "x"}
+_ECHO_RUN = {"tool_name": _ECHO_TOOL, "arguments": _ECHO_ARGUMENTS}
 
 
 @pytest.fixture
@@ -113,10 +119,11 @@ async def _wait_for_log(stack: TaiStack, name: str, offset: int, *markers: str, 
     await wait_for_async(logged, deadline=deadline, message=f"{name} never logged {markers!r}")
 
 
-def _skip_unless_backend(infra: Infra, *names: str, reason: str) -> None:
-    backend = infra.variants.backend.name
-    if backend not in names:
-        pytest.skip(f"{backend}: {reason}")
+async def _wait_submits_again(api: ApiClient) -> None:
+    async def submits() -> bool:
+        return (await api.request_raw("POST", "/api/tool-runs", json=_ECHO_RUN)).status_code == 202
+
+    await wait_for_async(submits, deadline=20.0, message="stack never recovered after redis was restored")
 
 
 async def _run_on_worker(stack: TaiStack, payload: str) -> Any:
@@ -151,15 +158,13 @@ async def test_redis_outage_fails_loudly_then_recovers(
     api = stack.api()
     # Submitting a background run writes to the tool-runs Redis store; healthy,
     # it returns 202.
-    await api.post("/api/tool-runs", json={"tool_name": "e2e_echo", "arguments": {"payload": "x"}}, expect=202)
+    await submit(api, _ECHO_TOOL, _ECHO_ARGUMENTS)
 
     redis_relay.sever()
     # The same request now fails LOUDLY at the HTTP surface — a 5xx, within the
     # client timeout (a hang would raise TimeoutException, failing the test and
     # surfacing a silent-hang product bug).
-    resp = await api.request_raw(
-        "POST", "/api/tool-runs", json={"tool_name": "e2e_echo", "arguments": {"payload": "x"}}
-    )
+    resp = await api.request_raw("POST", "/api/tool-runs", json=_ECHO_RUN)
     assert resp.status_code >= 500, f"expected a loud 5xx during the redis outage, got {resp.status_code}"
 
     redis_relay.restore()
@@ -167,13 +172,7 @@ async def test_redis_outage_fails_loudly_then_recovers(
 
     # Recovery WITHOUT a restart: the pooled clients re-establish and a fresh
     # request succeeds again.
-    async def submits() -> bool:
-        r = await api.request_raw(
-            "POST", "/api/tool-runs", json={"tool_name": "e2e_echo", "arguments": {"payload": "x"}}
-        )
-        return r.status_code == 202
-
-    await wait_for_async(submits, deadline=20.0, message="stack never recovered after redis was restored")
+    await _wait_submits_again(api)
 
 
 @pytest.mark.needs("probe-tools", "store:redis")
@@ -182,19 +181,15 @@ async def test_redis_retry_is_logged_then_fails_loudly(
 ) -> None:
     stack, redis_relay, _pg_relay = relayed_core_stack(env_overrides={"TAI_TOOL_RUNS_RETRY_ATTEMPTS": "2"})
     api = stack.api()
-    body = {"tool_name": "e2e_echo", "arguments": {"payload": "x"}}
-    run_id = (await api.post("/api/tool-runs", json=body, expect=202))["run_id"]
+    run_id = await submit(api, _ECHO_TOOL, _ECHO_ARGUMENTS)
 
     # The run writes its record as it goes; once it has succeeded, the request below is
     # the only use of the tool-runs Redis during the outage.
-    async def succeeded() -> bool:
-        return (await api.get(f"/api/tool-runs/{run_id}"))["status"] == "succeeded"
-
-    await wait_for_async(succeeded, deadline=20.0, message=f"run {run_id} never succeeded")
+    await await_status(api, run_id, "succeeded", deadline=20.0)
 
     redis_relay.sever()
     offset = _log_size(stack, "serve")
-    resp = await api.request_raw("POST", "/api/tool-runs", json=body)
+    resp = await api.request_raw("POST", "/api/tool-runs", json=_ECHO_RUN)
     assert resp.status_code >= 500, f"expected a loud 5xx once the retries ran out, got {resp.status_code}"
 
     # Two retries: one WARNING per retried failure, then the error. The response can
@@ -208,10 +203,7 @@ async def test_redis_retry_is_logged_then_fails_loudly(
     redis_relay.restore()
     wait_relay_ready(redis_relay)
 
-    async def submits() -> bool:
-        return (await api.request_raw("POST", "/api/tool-runs", json=body)).status_code == 202
-
-    await wait_for_async(submits, deadline=20.0, message="stack never recovered after redis was restored")
+    await _wait_submits_again(api)
 
 
 @pytest.mark.needs("store:postgres")
@@ -301,10 +293,12 @@ async def test_postgres_connect_retry_exhausted_fails_loudly(
 
 
 @pytest.mark.needs(*_BACKEND_NEEDS, "store:redis")
+@pytest.mark.variants(
+    backend=("celery",), reason="only the celery variant keeps task results on a Redis result backend"
+)
 async def test_celery_result_backend_retry_is_logged_then_fails_loudly(
-    infra: Infra, relayed_core_stack: Callable[..., RelayedStack]
+    relayed_core_stack: Callable[..., RelayedStack],
 ) -> None:
-    _skip_unless_backend(infra, "celery", reason="only the celery variant keeps task results on a Redis result backend")
     stack, redis_relay, _pg_relay = relayed_core_stack(env_overrides={"CELERY_RESULT_BACKEND_RETRY_ATTEMPTS": "2"})
     assert _echoed(await _run_on_worker(stack, "before")) == "before"
 
@@ -340,12 +334,12 @@ async def test_celery_result_backend_retry_is_logged_then_fails_loudly(
 
 
 @pytest.mark.needs(*_BACKEND_NEEDS, "store:redis")
+@pytest.mark.variants(
+    backend=("arq", "rq"), reason="the celery worker waits on RabbitMQ; the plugin's live test covers a Redis broker"
+)
 async def test_worker_rides_a_redis_restart_while_waiting(
     infra: Infra, relayed_core_stack: Callable[..., RelayedStack]
 ) -> None:
-    _skip_unless_backend(
-        infra, "arq", "rq", reason="the worker waits on RabbitMQ here; the plugin's live test covers a Redis broker"
-    )
     if infra.variants.backend.name == "arq":
         # arq's poll loop has no reconnect: the seam's retry, a window longer than the
         # outage, is what rides it.
@@ -368,8 +362,8 @@ async def test_worker_rides_a_redis_restart_while_waiting(
 
 
 @pytest.mark.needs(*_BACKEND_NEEDS, "store:redis")
+@pytest.mark.variants(backend=("rq",), reason="only the rq variant runs a beat on the stack's Redis")
 async def test_rq_beat_rides_a_redis_restart(infra: Infra, relayed_core_stack: Callable[..., RelayedStack]) -> None:
-    _skip_unless_backend(infra, "rq", reason="only the rq variant runs a beat on the stack's Redis")
     # Thirty retries are a window far longer than the outage; the scheduler's own loop
     # has no reconnect.
     stack, redis_relay, _pg_relay = relayed_core_stack(env_overrides={"RQ_RETRY_ATTEMPTS": "30"})

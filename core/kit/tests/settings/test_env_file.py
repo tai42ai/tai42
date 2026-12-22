@@ -31,6 +31,7 @@ from tai42_kit.settings import (
 )
 from tai42_kit.settings import default_namespace as default_namespace_module
 from tai42_kit.settings import env_file as env_file_module
+from tai42_kit.time_testing import poll_until_blocking
 
 
 @pytest.fixture(autouse=True)
@@ -142,8 +143,7 @@ def test_a_fifo_is_read_on_every_construction(tmp_path: Path, parse_count: list[
         feeder = threading.Thread(target=_feed, daemon=True)
         feeder.start()
         name = SampleSettings().name
-        feeder.join(timeout=5)
-        assert not feeder.is_alive()
+        poll_until_blocking(lambda: not feeder.is_alive())
         return name
 
     assert _construct_while_feeding("SAMPLE_NAME=first\n") == "first"
@@ -560,10 +560,7 @@ async def test_a_task_created_inside_the_block_skips_the_suspended_file(
     assert name == "unset"
 
 
-@pytest.mark.skipif(
-    bool(getattr(sys.flags, "thread_inherit_context", 0)), reason="this interpreter makes threads inherit the context"
-)
-def test_a_thread_started_inside_the_block_reads_the_suspended_file(
+def test_a_thread_started_inside_the_block_follows_the_interpreter_s_context_mode(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _write(tmp_path / ".env", "SAMPLE_NAME=from-file\n")
@@ -573,9 +570,12 @@ def test_a_thread_started_inside_the_block_reads_the_suspended_file(
     with env_file_reads_suspended(tmp_path / ".env"):
         thread = threading.Thread(target=lambda: names.append(SampleSettings().name))
         thread.start()
-        thread.join()
+        poll_until_blocking(lambda: not thread.is_alive())
 
-    assert names == ["from-file"]
+    # A thread that inherits the context skips the suspended file; one that starts from an empty context reads it.
+    # The flag is absent on an interpreter whose threads never inherit.
+    inherits = bool(getattr(sys.flags, "thread_inherit_context", 0))
+    assert names == ["unset" if inherits else "from-file"]
 
 
 # ---------------------------------------------------------------------------
@@ -643,7 +643,7 @@ def test_a_thread_reads_no_stored_env(config_dir: Path) -> None:
 
     thread = threading.Thread(target=lambda: names.append(SampleSettings().name))
     thread.start()
-    thread.join()
+    poll_until_blocking(lambda: not thread.is_alive())
 
     assert names == ["unset"]
 

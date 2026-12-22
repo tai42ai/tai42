@@ -9,9 +9,7 @@ and nothing is stored.
 
 from __future__ import annotations
 
-import asyncio
 import sys
-from collections.abc import Callable, Coroutine
 from typing import Any
 
 import pytest
@@ -20,6 +18,7 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import presets as preset_ops
 
+from ..._coroutine_running import run_within
 from .conftest import _MANIFEST
 
 _EXTENSIONS_MODULE = "tests.app._fixtures.ext_check"
@@ -37,14 +36,6 @@ def _manifest() -> Manifest:
     return Manifest.model_validate(
         {**_MANIFEST, "extensions_modules": [*_MANIFEST["extensions_modules"], _EXTENSIONS_MODULE]}
     )
-
-
-def _booted(body: Callable[[], Coroutine[Any, Any, None]]) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(_manifest()):
-            await body()
-
-    asyncio.run(run())
 
 
 def _factory_calls() -> list[str]:
@@ -73,7 +64,9 @@ async def _active_version() -> int:
 
 
 @pytest.mark.parametrize(("combo", "refusal"), [(_REFUSED, _REFUSAL), (_MISSING_LABEL, _SCHEMA_REFUSAL)])
-def test_create_refuses_a_combo_the_bind_refuses_before_storing(pg, combo: dict[str, Any], refusal: str) -> None:
+def test_create_refuses_a_combo_the_bind_refuses_before_storing(
+    versioning_pg, combo: dict[str, Any], refusal: str
+) -> None:
     async def body() -> None:
         with pytest.raises(preset_ops.BadRequestError) as caught:
             await _create([[combo]])
@@ -81,11 +74,13 @@ def test_create_refuses_a_combo_the_bind_refuses_before_storing(pg, combo: dict[
         assert await instance.app.presets.store.list_presets() == []
         assert "p" not in instance.app.preset_manager.registered_names()
 
-    _booted(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
 @pytest.mark.parametrize(("combo", "refusal"), [(_REFUSED, _REFUSAL), (_MISSING_LABEL, _SCHEMA_REFUSAL)])
-def test_save_version_refuses_a_combo_the_bind_refuses_before_storing(pg, combo: dict[str, Any], refusal: str) -> None:
+def test_save_version_refuses_a_combo_the_bind_refuses_before_storing(
+    versioning_pg, combo: dict[str, Any], refusal: str
+) -> None:
     async def body() -> None:
         await _create([])
         with pytest.raises(preset_ops.BadRequestError) as caught:
@@ -95,12 +90,12 @@ def test_save_version_refuses_a_combo_the_bind_refuses_before_storing(pg, combo:
         assert await _active_version() == 1
         assert "p" in instance.app.preset_manager.registered_names()
 
-    _booted(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
 @pytest.mark.parametrize(("combo", "refusal"), [(_REFUSED, _REFUSAL), (_MISSING_LABEL, _SCHEMA_REFUSAL)])
 def test_rollback_refuses_a_stored_version_whose_combo_the_bind_refuses(
-    pg, combo: dict[str, Any], refusal: str
+    versioning_pg, combo: dict[str, Any], refusal: str
 ) -> None:
     async def body() -> None:
         await _create([])
@@ -114,11 +109,13 @@ def test_rollback_refuses_a_stored_version_whose_combo_the_bind_refuses(
         assert await _active_version() == 3
         assert "p" in instance.app.preset_manager.registered_names()
 
-    _booted(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
 @pytest.mark.parametrize(("combo", "refusal"), [(_REFUSED, _REFUSAL), (_MISSING_LABEL, _SCHEMA_REFUSAL)])
-def test_the_validate_door_reports_the_refusal_in_both_modes(pg, combo: dict[str, Any], refusal: str) -> None:
+def test_the_validate_door_reports_the_refusal_in_both_modes(
+    versioning_pg, combo: dict[str, Any], refusal: str
+) -> None:
     async def body() -> None:
         created = await preset_ops.validate_preset(
             name="p", base_tool="echo", description="d", extensions_present=True, extensions_value=[[combo]]
@@ -131,10 +128,10 @@ def test_the_validate_door_reports_the_refusal_in_both_modes(pg, combo: dict[str
         assert versioned["valid"] is False
         assert versioned["error"] == refusal
 
-    _booted(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-def test_a_combo_the_bind_accepts_passes_every_door(pg) -> None:
+def test_a_combo_the_bind_accepts_passes_every_door(versioning_pg) -> None:
     async def body() -> None:
         verdict = await preset_ops.validate_preset(
             name="p", base_tool="echo", description="d", extensions_present=True, extensions_value=[[_ACCEPTED]]
@@ -148,10 +145,10 @@ def test_a_combo_the_bind_accepts_passes_every_door(pg) -> None:
         await preset_ops.rollback_preset(name="p", version=1)
         assert await _active_version() == 1
 
-    _booted(body)
+    run_within(instance.app.app_context(_manifest()), body)
 
 
-def test_a_bake_refusal_still_reads_as_the_preset_bind_refusal(pg) -> None:
+def test_a_bake_refusal_still_reads_as_the_preset_bind_refusal(versioning_pg) -> None:
     async def body() -> None:
         with pytest.raises(preset_ops.BadRequestError) as caught:
             await preset_ops.create_preset(
@@ -164,4 +161,4 @@ def test_a_bake_refusal_still_reads_as_the_preset_bind_refusal(pg) -> None:
             )
         assert str(caught.value).startswith("preset 'p' cannot bind: ")
 
-    _booted(body)
+    run_within(instance.app.app_context(_manifest()), body)

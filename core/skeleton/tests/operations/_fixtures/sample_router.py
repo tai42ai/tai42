@@ -7,10 +7,14 @@ from __future__ import annotations
 
 from pydantic import BaseModel
 from tai42_contract.app import tai42_app
+from tai42_kit.doors import register_door
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.operations import operation, register_operation_route
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import NotFoundError
+
+register_door(TEST_ROUTES_DOOR)
 
 
 class GreetBody(BaseModel):
@@ -37,4 +41,5 @@ register_operation_route(
     path="/api/sample/greet",
     method="POST",
     action="write",
+    door=TEST_ROUTES_DOOR.name,
 )

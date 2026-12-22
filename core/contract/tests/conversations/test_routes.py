@@ -19,6 +19,9 @@ from tai42_contract.conversations import (
     ConversationRouteBody,
     ConversationRouteCreateBody,
     ReplyTexts,
+    channel_door,
+    conversation_door_kind,
+    door_channel,
 )
 from tai42_contract.conversations.routes import _require_https_url  # pyright: ignore[reportPrivateUsage]
 
@@ -26,11 +29,10 @@ from tai42_contract.conversations.routes import _require_https_url  # pyright: i
 def _route_kwargs(**overrides: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "route_name": "chat-sms",
-        "door": "channel",
+        "door": "channel:twilio",
         "target_kind": "agent",
         "target_name": "assistant",
-        "execution_key": "svc-bridge",
-        "channel": "twilio",
+        "runs_as": "svc-bridge",
         "our_identity": "+15550001111",
     }
     base.update(overrides)
@@ -40,10 +42,10 @@ def _route_kwargs(**overrides: Any) -> dict[str, Any]:
 def _api_kwargs(**overrides: Any) -> dict[str, Any]:
     base: dict[str, Any] = {
         "route_name": "api-assistant",
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "assistant",
-        "execution_key": "svc-bridge",
+        "runs_as": "svc-bridge",
     }
     base.update(overrides)
     return base
@@ -60,7 +62,7 @@ def _errors(caught: pytest.ExceptionInfo[ValidationError]) -> list[tuple[str, tu
 def test_channel_route_round_trips_and_is_frozen():
     route = _create(_route_kwargs())
     assert isinstance(route, ChannelConversationRouteCreate)
-    assert route.door == "channel"
+    assert route.door == "channel:twilio"
     assert route.callback_url is None
     with pytest.raises(ValidationError):
         route.target_name = "changed"
@@ -72,7 +74,6 @@ def test_api_route_callback_is_optional_https_when_set_and_forbids_channel_field
     no_callback = _create(_api_kwargs())
     assert isinstance(no_callback, ApiConversationRouteCreate)
     assert no_callback.callback_url is None
-    assert no_callback.channel is None
     assert no_callback.our_identity is None
     ok = _create(_api_kwargs(callback_url="https://host.example/hook"))
     assert ok.callback_url == "https://host.example/hook"
@@ -86,31 +87,40 @@ def test_api_route_callback_is_optional_https_when_set_and_forbids_channel_field
     for residual in ("https://[::1/hook", "https://:443"):
         with pytest.raises(ValidationError, match="callback_url must be an absolute https URL with no userinfo"):
             _create(_api_kwargs(callback_url=residual))
-    # api rows carry no channel/our_identity
-    for field, value in (("channel", "twilio"), ("our_identity", "+15550001111")):
-        with pytest.raises(ValidationError) as caught:
-            _create(_api_kwargs(**{field: value}))
-        assert _errors(caught) == [("none_required", ("api", field))]
+    # api rows carry no our_identity
+    with pytest.raises(ValidationError) as caught:
+        _create(_api_kwargs(our_identity="+15550001111"))
+    assert _errors(caught) == [("none_required", ("api", "our_identity"))]
 
 
-def test_channel_route_requires_channel_and_identity_forbids_callback():
-    for field in ("channel", "our_identity"):
-        with pytest.raises(ValidationError) as caught:
-            _create(_route_kwargs(**{field: None}))
-        assert _errors(caught) == [("string_type", ("channel", field))]
-    for field, blank in (("channel", "  "), ("our_identity", " \t")):
-        with pytest.raises(ValidationError) as caught:
-            _create(_route_kwargs(**{field: blank}))
-        assert _errors(caught) == [("string_pattern_mismatch", ("channel", field))]
+def test_channel_route_requires_identity_forbids_callback():
+    with pytest.raises(ValidationError) as caught:
+        _create(_route_kwargs(our_identity=None))
+    assert _errors(caught) == [("string_type", ("channel", "our_identity"))]
+    with pytest.raises(ValidationError) as caught:
+        _create(_route_kwargs(our_identity=" \t"))
+    assert _errors(caught) == [("string_pattern_mismatch", ("channel", "our_identity"))]
     with pytest.raises(ValidationError) as caught:
         _create(_route_kwargs(callback_url="https://host.example/hook"))
     assert _errors(caught) == [("none_required", ("channel", "callback_url"))]
 
 
-def test_an_unknown_door_is_refused_by_the_discriminator():
+@pytest.mark.parametrize("door", ["email", "api", "channel", "channel:", "channel: ", "api:sessions", "hook"])
+def test_a_door_of_neither_kind_is_refused_by_the_discriminator(door: str):
     with pytest.raises(ValidationError) as caught:
-        _create(_route_kwargs(door="email"))
-    assert _errors(caught) == [("union_tag_invalid", ())]
+        _create(_route_kwargs(door=door))
+    assert _errors(caught) == [("conversation_door", ())]
+
+
+def test_the_door_kind_predicate_and_the_channel_reader():
+    assert conversation_door_kind("api:conversations-messages") == "api"
+    assert conversation_door_kind("channel:twilio") == "channel"
+    for other in ("api", "channel", "channel:", "channel:a:b", "api:conversations", "mcp"):
+        assert conversation_door_kind(other) is None
+    assert channel_door("twilio") == "channel:twilio"
+    assert door_channel("channel:twilio") == "twilio"
+    assert door_channel("api:conversations-messages") is None
+    assert door_channel("channel:a:b") is None
 
 
 _DOOR_EXPR_FIELDS = ("start_expr", "cancel_expr", "resume_expr", "extras_expr", "reply_expr")
@@ -152,22 +162,75 @@ def test_tool_target_carries_exprs_by_id():
     assert route.reply_expr == TemplatedText(id="route-reply")
 
 
-def test_agent_target_carries_the_door_exprs():
-    # An agent target may carry the parkable-door jqs and a reply_expr: the run's start kwargs, its
-    # cancel/resume over parked interactions, its extras, and the reply mapping are all valid on an
-    # agent route (the turn engine evaluates them the same way it does for a tool target).
+_SESSION_TARGETS = [("agent", "an agent"), ("session", "a session")]
+_TOOL_TARGET_ONLY_FIELDS = ("cancel_expr", "resume_expr", "extras_expr")
+
+
+@pytest.mark.parametrize("field", _TOOL_TARGET_ONLY_FIELDS)
+@pytest.mark.parametrize(("target_kind", "noun"), _SESSION_TARGETS)
+def test_a_target_that_is_no_tool_refuses_each_tool_target_only_program(target_kind: str, noun: str, field: str):
+    for kwargs, name in ((_route_kwargs, "chat-sms"), (_api_kwargs, "api-assistant")):
+        with pytest.raises(ValidationError) as caught:
+            _create(kwargs(target_kind=target_kind, **{field: {"content": "."}}))
+        assert [error["msg"] for error in caught.value.errors()] == [
+            f"Value error, conversation route {name} targets {noun}; {field} can only shape a tool target's turn"
+        ]
+
+
+def test_the_program_refusal_names_every_refused_program_set_in_field_order():
+    with pytest.raises(ValidationError) as caught:
+        _create(
+            _route_kwargs(
+                extras_expr={"content": "{}"},
+                start_expr={"id": "route-start"},
+                cancel_expr={"content": "null"},
+                reply_expr={"content": ".text"},
+            )
+        )
+    assert [error["msg"] for error in caught.value.errors()] == [
+        "Value error, conversation route chat-sms targets an agent; "
+        "cancel_expr and extras_expr can only shape a tool target's turn"
+    ]
+
+
+@pytest.mark.parametrize(("target_kind", "noun"), _SESSION_TARGETS)
+def test_a_stored_row_whose_target_is_no_tool_refuses_a_tool_target_only_program(target_kind: str, noun: str):
+    row = _route_kwargs(target_kind=target_kind, owner="alice", runs_as_fingerprint="fp")
+    assert ConversationRouteBody.model_validate(row).root.start_expr is None
+    with pytest.raises(ValidationError, match=f"targets {noun}; resume_expr can only shape a tool target's turn"):
+        ConversationRouteBody.model_validate({**row, "resume_expr": {"content": "null"}})
+
+
+@pytest.mark.parametrize("target_kind", ["agent", "session"])
+def test_a_target_that_is_no_tool_carries_no_program(target_kind: str):
+    route = _create(_route_kwargs(target_kind=target_kind))
+    assert [getattr(route, field) for field in _DOOR_EXPR_FIELDS] == [None] * len(_DOOR_EXPR_FIELDS)
+
+
+@pytest.mark.parametrize("target_kind", ["agent", "session"])
+def test_a_target_that_is_no_tool_takes_a_start_and_a_reply_program(target_kind: str):
     from tai42_contract.template import TemplatedText
 
-    route = _create(
-        _route_kwargs(
-            target_kind="agent",
-            target_name="assistant",
-            start_expr={"content": "{user_message: {content: .message}}"},
-            reply_expr={"content": ".answer"},
+    for kwargs in (_route_kwargs, _api_kwargs):
+        route = _create(
+            kwargs(
+                target_kind=target_kind,
+                start_expr={"content": "{text: .message, attachments: [], unseen: .turn.lines}"},
+                reply_expr={"id": "route-reply"},
+            )
         )
-    )
-    assert route.start_expr == TemplatedText(content="{user_message: {content: .message}}")
-    assert route.reply_expr == TemplatedText(content=".answer")
+        assert route.start_expr == TemplatedText(content="{text: .message, attachments: [], unseen: .turn.lines}")
+        assert route.reply_expr == TemplatedText(id="route-reply")
+
+
+@pytest.mark.parametrize("target_kind", ["agent", "session"])
+def test_a_stored_row_whose_target_is_no_tool_keeps_its_start_and_reply_programs(target_kind: str):
+    row = _route_kwargs(target_kind=target_kind, owner="alice", runs_as_fingerprint="fp")
+    stored = ConversationRouteBody.model_validate(
+        {**row, "start_expr": {"content": ".message"}, "reply_expr": {"content": ".text"}}
+    ).root
+    assert stored.start_expr is not None
+    assert stored.reply_expr is not None
 
 
 @pytest.mark.parametrize("field", _DOOR_EXPR_FIELDS)
@@ -245,6 +308,7 @@ def test_turns_per_hour_override_defaults_to_none_and_must_be_positive():
 
 _REPLY_MEMBERS = (
     "error",
+    "unavailable",
     "slow_down",
     "pairing_linked",
     "pairing_unlinked",
@@ -337,7 +401,7 @@ def test_route_locale_defaults_to_none_round_trips_and_canonicalizes():
     assert _create(_route_kwargs(locale="he-il")).locale == "he-IL"
     # It round-trips onto the stored row and survives a JSON persist cycle unchanged.
     stored = ConversationRouteBody.model_validate(
-        {**_route_kwargs(locale="fr"), "execution_key_fingerprint": "fp"}
+        {**_route_kwargs(locale="fr"), "owner": "alice", "runs_as_fingerprint": "fp"}
     ).root
     assert stored.locale == "fr"
     assert ConversationRouteBody.model_validate_json(stored.model_dump_json()).root.locale == "fr"
@@ -355,8 +419,8 @@ def test_channel_route_rejects_a_colon_in_the_channel_name():
     # The channel name prefixes the dedupe/outbound-index keys; a ``:`` in it would let
     # one (channel, provider id) pair read another's entry.
     with pytest.raises(ValidationError) as caught:
-        _create(_route_kwargs(channel="twi:lio"))
-    assert _errors(caught) == [("string_pattern_mismatch", ("channel", "channel"))]
+        _create(_route_kwargs(door="channel:twi:lio"))
+    assert _errors(caught) == [("conversation_door", ())]
 
 
 @pytest.mark.parametrize("bad", ["Relay", "relay sms", "relay:sms", "relay/sms", "", "café"])
@@ -367,50 +431,74 @@ def test_route_name_rejects_non_slug(bad: str):
     assert _errors(caught) == [("string_pattern_mismatch", ("channel", "route_name"))]
 
 
-def test_stored_route_adds_the_two_server_derived_fields():
-    stored = ConversationRouteBody.model_validate({**_route_kwargs(), "execution_key_fingerprint": "fp-abc"}).root
+def test_stored_route_adds_the_ownership_fields_and_the_two_server_derived_fields():
+    stored = ConversationRouteBody.model_validate(
+        {**_route_kwargs(), "owner": "alice", "runs_as_fingerprint": "fp-abc"}
+    ).root
     assert isinstance(stored, ChannelConversationRoute)
-    assert stored.execution_key_fingerprint == "fp-abc"
+    assert stored.runs_as_fingerprint == "fp-abc"
     assert stored.callback_secret is None
-    # each stored variant is its create variant plus exactly the two derived fields
+    assert stored.owner == "alice"
+    assert stored.visibility == "private"
+    assert stored.enabled is True
+    # each stored variant is its create variant plus the ownership fields and the two derived fields
     for stored_cls, create_cls in (
         (ApiConversationRoute, ApiConversationRouteCreate),
         (ChannelConversationRoute, ChannelConversationRouteCreate),
     ):
         assert set(stored_cls.model_fields) - set(create_cls.model_fields) == {
+            "owner",
+            "visibility",
+            "enabled",
+            "shared_with",
+            "transferred_by",
+            "transferred_at",
             "callback_secret",
-            "execution_key_fingerprint",
+            "runs_as_fingerprint",
         }
-    # the fingerprint is required on the stored row
-    with pytest.raises(ValidationError):
-        ConversationRouteBody.model_validate(_route_kwargs())
+    # a stored row names its owner
+    with pytest.raises(ValidationError, match="has no owner"):
+        ConversationRouteBody.model_validate({**_route_kwargs(), "runs_as_fingerprint": "fp"})
+    # the fingerprint is present exactly where the key is
+    owned = {**_route_kwargs(), "owner": "alice"}
+    with pytest.raises(ValidationError, match="present exactly where runs_as is"):
+        ConversationRouteBody.model_validate(owned)
+    with pytest.raises(ValidationError, match="present exactly where runs_as is"):
+        ConversationRouteBody.model_validate({**owned, "runs_as": None, "runs_as_fingerprint": "fp"})
+    keyless = ConversationRouteBody.model_validate({**owned, "runs_as": None}).root
+    assert keyless.runs_as is None
+    assert keyless.runs_as_fingerprint is None
     # a channel row never carries a callback secret
     with pytest.raises(ValidationError):
-        ConversationRouteBody.model_validate(
-            {**_route_kwargs(), "execution_key_fingerprint": "fp", "callback_secret": "s3cret"}
-        )
+        ConversationRouteBody.model_validate({**owned, "runs_as_fingerprint": "fp", "callback_secret": "s3cret"})
 
 
 # The stored JSON of one row per door, as the manager persists and backup exports it.
 _STORED_API_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":null,"extras_expr":null,"route_name":"relay-api",'
-    '"door":"api","target_kind":"tool","target_name":"echo","reply_expr":null,"initial_mode":"agent",'
-    '"execution_key":"svc","channel":null,"our_identity":null,"callback_url":"https://host.example/hook",'
+    '"door":"api:conversations-messages","target_kind":"tool","target_name":"echo","reply_expr":null,'
+    '"initial_mode":"agent","runs_as":"svc","our_identity":null,"callback_url":"https://host.example/hook",'
     '"turns_per_hour_override":5,"reply_texts":null,"locale":"fr","overlap":{"running":"continue",'
-    '"deliver":"one","settle_seconds":0},"callback_secret":"s3cret","execution_key_fingerprint":"fp-1"}'
+    '"deliver":"one","settle_seconds":0},"callback_secret":"s3cret",'
+    '"owner":"alice","visibility":"private","enabled":true,"shared_with":null,'
+    '"transferred_by":null,"transferred_at":null,'
+    '"runs_as_fingerprint":"fp-1"}'
 )
 _STORED_CHANNEL_ROW = (
     '{"cancel_expr":null,"resume_expr":null,"start_expr":{"content":".message"},"extras_expr":null,'
-    '"route_name":"relay-sms","door":"channel","target_kind":"agent","target_name":"assistant",'
-    '"reply_expr":null,"initial_mode":"agent","execution_key":"svc","channel":"twilio",'
+    '"route_name":"relay-sms","door":"channel:twilio","target_kind":"tool","target_name":"echo",'
+    '"reply_expr":null,"initial_mode":"agent","runs_as":"svc",'
     '"our_identity":"+15550001111","callback_url":null,"turns_per_hour_override":null,'
-    '"reply_texts":{"error":"sorry","slow_down":null,"pairing_linked":null,"pairing_unlinked":null,'
+    '"reply_texts":{"error":"sorry","unavailable":null,"slow_down":null,"pairing_linked":null,"pairing_unlinked":null,'
     '"pairing_not_linked":null,"pairing_code_invalid":null,"pairing_code":null,'
     '"pairing_link_unavailable":null,"pairing_unlink_unavailable":null,'
     '"rejected_unsupported_type":null,"rejected_too_large":null,"rejected_could_not_receive":null,'
     '"rejected_unreadable":null,"rejected_choice_unavailable":null},'
     '"locale":null,"overlap":{"running":"continue","deliver":"one",'
-    '"settle_seconds":0},"callback_secret":null,"execution_key_fingerprint":"fp-2"}'
+    '"settle_seconds":0},"callback_secret":null,'
+    '"owner":"alice","visibility":"private","enabled":true,"shared_with":null,'
+    '"transferred_by":null,"transferred_at":null,'
+    '"runs_as_fingerprint":"fp-2"}'
 )
 
 
@@ -433,19 +521,12 @@ def _create_document() -> dict[str, Any]:
     return ConversationRouteCreateBody.model_json_schema(ref_template="#/$defs/{model}")
 
 
-def test_the_create_document_is_a_door_discriminated_union():
+def test_the_create_document_is_a_union_of_the_two_door_kinds():
     document = _create_document()
     assert document["oneOf"] == [
         {"$ref": "#/$defs/ApiConversationRouteCreate"},
         {"$ref": "#/$defs/ChannelConversationRouteCreate"},
     ]
-    assert document["discriminator"] == {
-        "propertyName": "door",
-        "mapping": {
-            "api": "#/$defs/ApiConversationRouteCreate",
-            "channel": "#/$defs/ChannelConversationRouteCreate",
-        },
-    }
 
 
 def test_each_variant_publishes_its_door_rules():
@@ -456,22 +537,19 @@ def test_each_variant_publishes_its_door_rules():
         assert variant["properties"]["reply_texts"]["anyOf"][0] == {"$ref": "#/$defs/ReplyTexts"}
     error_text = defs["ReplyTexts"]["properties"]["error"]["anyOf"][0]
     assert error_text == {"maxLength": 2000, "minLength": 1, "pattern": "\\S", "type": "string"}
-    assert api["properties"]["door"]["const"] == "api"
-    assert channel["properties"]["door"]["const"] == "channel"
-    assert api["properties"]["channel"]["type"] == "null"
+    assert api["properties"]["door"]["const"] == "api:conversations-messages"
+    assert channel["properties"]["door"]["pattern"] == "^channel:[^:]*[^:\\s][^:]*$"
     assert api["properties"]["our_identity"]["type"] == "null"
     assert api["properties"]["callback_url"]["anyOf"][0] == {"pattern": HTTPS_CALLBACK_PATTERN, "type": "string"}
     assert channel["properties"]["callback_url"]["type"] == "null"
-    assert channel["properties"]["channel"]["pattern"] == "^[^:]*[^:\\s][^:]*$"
     assert channel["properties"]["our_identity"]["pattern"] == "\\S"
-    assert {"door", "channel", "our_identity"} <= set(channel["required"])
+    assert {"door", "our_identity"} <= set(channel["required"])
     assert "door" in api["required"]
-    assert not {"channel", "our_identity", "callback_url"} & set(api["required"])
+    assert not {"our_identity", "callback_url"} & set(api["required"])
 
 
-def test_the_stored_document_is_a_door_discriminated_union():
+def test_the_stored_document_is_a_union_of_the_two_door_kinds():
     document = ConversationRouteBody.model_json_schema(ref_template="#/$defs/{model}")
-    assert document["discriminator"]["propertyName"] == "door"
     assert document["oneOf"] == [
         {"$ref": "#/$defs/ApiConversationRoute"},
         {"$ref": "#/$defs/ChannelConversationRoute"},

@@ -53,7 +53,7 @@ def _install_fake_redis(monkeypatch: pytest.MonkeyPatch, scan_keys: dict[str, st
 def test_allocate_db_refuses_a_db_with_a_live_orphan(monkeypatch: pytest.MonkeyPatch) -> None:
     presence = {"tai42_e2e_old:bus:presence:backend-0": '{"pid": 4242, "kind": "backend"}'}
     _install_fake_redis(monkeypatch, presence)
-    monkeypatch.setattr(redisx, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(redisx, "process_exists", lambda pid: True)
 
     admin = redisx.RedisAdmin("127.0.0.1", 6379)
     with pytest.raises(RuntimeError, match=r"live worker.*pid 4242.*kind=backend"):
@@ -63,7 +63,7 @@ def test_allocate_db_refuses_a_db_with_a_live_orphan(monkeypatch: pytest.MonkeyP
 def test_allocate_db_ignores_stale_keys_from_a_dead_process(monkeypatch: pytest.MonkeyPatch) -> None:
     presence = {"tai42_e2e_old:bus:presence:serve-0": '{"pid": 99, "kind": "serve"}'}
     fake = _install_fake_redis(monkeypatch, presence)
-    monkeypatch.setattr(redisx, "_pid_alive", lambda pid: False)
+    monkeypatch.setattr(redisx, "process_exists", lambda pid: False)
 
     admin = redisx.RedisAdmin("127.0.0.1", 6379)
     idx = admin.allocate_db()
@@ -74,7 +74,7 @@ def test_allocate_db_ignores_stale_keys_from_a_dead_process(monkeypatch: pytest.
 
 def test_allocate_db_leases_a_clean_db(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _install_fake_redis(monkeypatch, {})
-    monkeypatch.setattr(redisx, "_pid_alive", lambda pid: True)
+    monkeypatch.setattr(redisx, "process_exists", lambda pid: True)
 
     admin = redisx.RedisAdmin("127.0.0.1", 6379)
     idx = admin.allocate_db()

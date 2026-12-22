@@ -17,8 +17,6 @@ from langchain_core.runnables import Runnable
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, SecretStr
 from typing_extensions import TypedDict
 
-pytest.importorskip("langgraph")
-
 from tai42_kit.llm import classifier, embedding, models
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.llm.classifier import (
@@ -77,6 +75,17 @@ def _install_fake_backend(monkeypatch, module_name: str, class_name: str):
         reasoning: str | None = None
         client_kwargs: dict | None = None
         model_kwargs: dict | None = None
+        # The connection fields of the providers this class stands in for, read by a build given ``model_kwargs``.
+        base_url: str | None = None
+        api_key: str | None = None
+        anthropic_proxy: str | None = None
+        client: Any = None
+        async_client: Any = None
+        client_args: dict | None = None
+        http_client: Any = None
+        http_async_client: Any = None
+        sync_client_kwargs: dict | None = None
+        async_client_kwargs: dict | None = None
 
         def __init__(self, **kwargs):
             captured.update(kwargs)
@@ -269,6 +278,19 @@ def test_build_llm_openai_branch_builds_real_chatopenai():
 
     built = models._build_llm("openai", model="gpt-4o", api_key="sk-test")
     assert isinstance(built, ChatOpenAI)
+
+
+def test_build_llm_openai_streams_usage_under_a_base_url():
+    built: Any = models._build_llm("openai", model="gpt-4o", api_key="sk-test", base_url="http://models.test/v1")
+    assert built.stream_usage is True
+
+
+@pytest.mark.parametrize("stream_usage", [False, True])
+def test_build_llm_openai_keeps_the_callers_stream_usage(stream_usage: bool):
+    built: Any = models._build_llm(
+        "openai", model="gpt-4o", api_key="sk-test", base_url="http://models.test/v1", stream_usage=stream_usage
+    )
+    assert built.stream_usage is stream_usage
 
 
 def _assert_replays(built: Any, vendor: type, mixin: type, hooks: tuple[str, ...]) -> None:
@@ -492,7 +514,6 @@ def test_an_ollama_embedding_recording_names_the_vector_size_and_context(monkeyp
 
 
 def test_a_google_embedding_recording_names_the_vector_size_and_task(monkeypatch, tmp_path):
-    pytest.importorskip("langchain_google_genai")
     set_replay(monkeypatch, "replay", tmp_path)
     shape = {"output_dimensionality": 256, "task_type": "CLUSTERING"}
     built = embedding._build_embedding("google", model="e", google_api_key="k", **shape)

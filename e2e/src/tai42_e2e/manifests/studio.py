@@ -8,11 +8,11 @@ from typing import TYPE_CHECKING
 from tai42_e2e.manifests.auth import _SETUP_TOKEN
 from tai42_e2e.manifests.channels import _web_channel_env
 from tai42_e2e.manifests.connectors import (
-    _FIXTURE_IDP_BASE_FALLBACK,
+    FIXTURE_IDP_BASE_PLACEHOLDER,
     MANAGED_SERVER_RELOAD_PROBE_ENV,
-    _fixture_connector_descriptors,
+    fixture_connector_manifest,
 )
-from tai42_e2e.manifests.feature_env import _base_env, _memory_agent_state_env
+from tai42_e2e.manifests.feature_env import _base_env, _memory_checkpoint_env
 from tai42_e2e.manifests.marketplace import stack_plugins_dir
 from tai42_e2e.manifests.tool_entries import (
     _EXTENSION_MODULES,
@@ -52,6 +52,7 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     ``ACCESS_CONTROL_PATH_PATTERNS`` or an always-public prefix."""
     if res.studio_dist_path is None:
         raise RuntimeError("build_studio_stack requires resources.studio_dist_path (the built Studio dist)")
+    fixtures = fixture_connector_manifest(res.idp_base_url or FIXTURE_IDP_BASE_PLACEHOLDER)
     manifest = {
         "default_routers": "all",
         "lifecycle_modules": [
@@ -62,9 +63,9 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
             "tai42_accounts_postgres",
             "tai42_webhook_verifier_github",
         ],
-        # The fixture OAuth connector provider rides the manifest ``connectors`` field —
-        # registered SUT-side through the ``tai42_app.connectors.register_connector`` facet.
-        "connectors": _fixture_connector_descriptors(res.idp_base_url or _FIXTURE_IDP_BASE_FALLBACK),
+        # The fixture items' connectors and managed entries, as their installs write them.
+        "connectors": fixtures["connectors"],
+        "mcp": fixtures["mcp"],
         # The ``"all"`` default set already mounts every core + feature router; the only
         # routers NOT in it are the accounts plugin's own routes, so they are the sole
         # extras named here. The SPA catch-all is force-appended last by the loader.
@@ -81,21 +82,17 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
             # The reference plugin's demo tools: studio_demo_echo (the custom tool
             # panel's subject) plus studio_demo_form/fail (auto-form fallbacks).
             {"title": "reference-plugin-tools", "module": "reference_plugin.tools"},
-            # notify_user projects via ``api_tools`` (the notifications router registers
-            # the op); notify_user(channel=None) records to the internal sink the
-            # notifications screen renders.
+            # notify_user projects via ``api_tools``; notify_user(channel=None) records to
+            # the internal sink the notifications screen renders.
             *_builtin_entries(),
-        ],
-        "agents": [
-            {"title": "tai-agents", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]},
         ],
         # Installed studio plugins whose built ``studio/`` dists the skeleton serves via
         # the injected import map: the reference plugin. The accounts plugin ships no Studio
         # page — member administration is the Studio's own generic Members page.
         "studio_plugins": ["reference_plugin"],
-        # The web channel: its PUBLIC chat page, asset, stream and answer doors serve the
+        # The web channel: its PUBLIC chat page, asset, stream and answer routes serve the
         # browser widget alongside the Studio, so the ``ui/`` suite can drive a real
-        # web-channel ``ask`` in the rendered widget. The doors are ``public: true``
+        # web-channel ``ask`` in the rendered widget. The routes are ``public: true``
         # and bypass access control by their own declaration (as in build_bridge_stack).
         "channel_modules": ["tai42_channel_web.register"],
         "api_tools": _PROJECTED_API_TOOLS,
@@ -149,7 +146,7 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     env["TAI_RATE_LIMIT_FAMILIES__INTERACTIONS_CALLBACK__BURST"] = "100000"
     # No failed-MCP reprobe-interval override: the reprobe probes OFF the reload gate (only the
     # brief snapshot and apply take the gate, never the network probe), so the never-recovering
-    # stub MCPs the secret-ref / mcp specs seed no longer stall reload-gated writes — the default
+    # stub MCPs the secret-ref / mcp specs seed do not stall reload-gated writes — the default
     # reprobe interval is safe under the browser run and needs no deferral.
     # The github webhook verifier reads its secret from this env var; a bound-but-unsigned
     # delivery then fails verification with a clean 401 rather than a 500.
@@ -159,7 +156,7 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     # (app_origin_env_keys below): the web channel's answer door forwards the widget's answer
     # to that callback URL, so it must resolve back on this single-port stack, not an
     # off-host placeholder.
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_env())
     if res.llm_base_url is not None:
         env["LLM_BASE_URL"] = res.llm_base_url
         env["LLM_API_KEY"] = "e2e-test"
@@ -167,16 +164,13 @@ def build_studio_stack(res: StackResources, variants: Variants) -> StackConfig:
     # The connectors surface: the connector store binds to the ``default`` database
     # (skeleton component) _base_env already declares, so it is live (store-configured);
     # its Redis cache rides the shared ``_redis_feature_env``. Wire the fixture provider's
-    # crypto keys + stub-IdP client credentials when the runner supplied them — mirroring
-    # build_connectors_stack. The fixture OAuth endpoints are stamped into the manifest
-    # ``connectors`` descriptor above.
+    # crypto keys when the runner supplied them — mirroring build_connections_stack. The fixture
+    # OAuth endpoints are stamped into the installed connectors above; a spec sets the vendor app
+    # through the marketplace's vendor-app route.
     if res.connectors_kek is not None:
         env["CONNECTORS_KEK"] = res.connectors_kek
     if res.connectors_state_hmac_key is not None:
         env["CONNECTORS_STATE_HMAC_KEY"] = res.connectors_state_hmac_key
-    if res.idp_base_url is not None:
-        env["E2E_IDP_CLIENT_ID"] = "e2e-client"
-        env["E2E_IDP_CLIENT_SECRET"] = "e2e-secret"
     # Optional marketplace wiring for the browser leg. The marketplace router is always
     # mounted under ``"all"``, so this block only points it at the harness-run registry;
     # with marketplace_url unset the router still answers non-404 but has no registry to

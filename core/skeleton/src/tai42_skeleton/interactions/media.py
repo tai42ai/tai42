@@ -19,6 +19,7 @@ from typing import cast
 
 from redis.asyncio import Redis
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaItem, MediaKind, check_media_list
+from tai42_kit.data_uri import read_data_uri
 
 from tai42_skeleton.interactions.store import InteractionStore, as_str
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
@@ -32,18 +33,17 @@ def _parse_data_image(data_url: str) -> tuple[str, bytes]:
     A missing ``;base64`` marker, a mime outside ``MEDIA_INGEST_IMAGE_MIME_ALLOWLIST``, an
     empty or non-strict-base64 payload raises ValueError — never a silent skip.
     """
-    if not data_url.startswith("data:"):
-        raise ValueError("media data url must start with 'data:'")
-    header, sep, payload = data_url[len("data:") :].partition(",")
-    if not sep:
-        raise ValueError("media data url is missing the ',' payload separator")
-    if not header.endswith(";base64"):
+    try:
+        read = read_data_uri(data_url)
+    except ValueError as exc:
+        raise ValueError(f"media data url: {exc}") from exc
+    if not read.is_base64:
         raise ValueError("media data url must be base64-encoded (a ';base64' marker)")
-    mime = header[: -len(";base64")]
+    mime = read.media_type
     if mime not in media_ingest_settings().image_mime_allowlist:
         raise ValueError(f"media data url mime {mime!r} is not an accepted image type")
     try:
-        raw = base64.b64decode(payload, validate=True)
+        raw = base64.b64decode(read.payload, validate=True)
     except (binascii.Error, ValueError) as exc:
         raise ValueError("media data url payload is not valid base64") from exc
     if not raw:
@@ -67,6 +67,15 @@ async def store_data_image(store: InteractionStore, r: Redis, data_url: str, ttl
     pipe.expire(key, ttl_seconds)
     await pipe.execute()
     return media_id
+
+
+async def stored_media_ids(store: InteractionStore, r: Redis, media_ids: Sequence[str]) -> frozenset[str]:
+    """The ids among ``media_ids`` whose media is stored and not expired, read in one round trip."""
+    pipe = r.pipeline()
+    for media_id in media_ids:
+        pipe.exists(store.media_key(media_id))
+    found = await pipe.execute()
+    return frozenset(media_id for media_id, count in zip(media_ids, found, strict=True) if count)
 
 
 async def read_media(store: InteractionStore, r: Redis, media_id: str) -> tuple[str, bytes] | None:

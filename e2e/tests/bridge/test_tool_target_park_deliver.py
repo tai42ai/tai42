@@ -31,13 +31,15 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.probe_records import wait_decoded_records
+from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
+from tai42_e2e.seeding import BRIDGE_OWNER
+
 from ._bridge_support import (
-    ERROR_ANSWER_TEXT,
     BridgeHarness,
     open_tool_target_web_visitor,
     outbound_message,
     park_tool_target_message,
-    wait_probe_record,
 )
 
 # The sentinel answer the ``e2e_tool_target_deliver`` fixture reads as a NON-SUCCESS terminal (an
@@ -80,7 +82,7 @@ async def test_tool_target_park_delivers_its_resumed_reply_back_to_the_conversat
 
     # The resume fired its clean-success terminal, and the reply — the reply_expr-mapped answer,
     # not the raw result — is delivered back into the visitor's transcript.
-    fired = await wait_probe_record(bridge, f"tool_target_deliver:{interaction_id}", deadline=20.0)
+    fired = await wait_decoded_records(bridge.stack, f"tool_target_deliver:{interaction_id}", deadline=20.0)
     assert fired[0]["status"] == "succeeded"
     delivered = await web.frames(until=outbound_message(answer), deadline=40.0)
     out_texts = [data["text"] for event, data in delivered if event == "chat.message" and data["direction"] == "out"]
@@ -94,7 +96,11 @@ async def test_tool_target_park_delivers_its_resumed_reply_back_to_the_conversat
     async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
         again = await mcp.call_tool(
             "e2e_tool_target_deliver",
-            {"interaction_id": interaction_id, "ask_result": {"answer": answer, "reply_to": None, "params": None}},
+            {
+                "interaction_id": interaction_id,
+                "ask_result": {"answer": answer, "reply_to": None, "params": None},
+                "answered_by": BRIDGE_OWNER,
+            },
         )
     assert again.data["result"]["answer"] == answer
 
@@ -121,7 +127,7 @@ async def test_tool_target_park_non_success_resume_delivers_the_error_notice(
     )
     assert answered["status"] == "answered"
 
-    fired = await wait_probe_record(bridge, f"tool_target_deliver:{interaction_id}", deadline=20.0)
+    fired = await wait_decoded_records(bridge.stack, f"tool_target_deliver:{interaction_id}", deadline=20.0)
     assert fired[0]["status"] == "failed"
 
     # The delivered reply is the client-safe error notice — never a mapped reply, never silence.
@@ -148,7 +154,7 @@ async def test_tool_target_park_non_success_resume_delivers_the_routes_own_error
         f"/api/interactions/{interaction_id}/answer", json={"answer": _ABORT_ANSWER}
     )
     assert answered["status"] == "answered"
-    fired = await wait_probe_record(bridge, f"tool_target_deliver:{interaction_id}", deadline=20.0)
+    fired = await wait_decoded_records(bridge.stack, f"tool_target_deliver:{interaction_id}", deadline=20.0)
     assert fired[0]["status"] == "failed"
 
     delivered = await web.frames(until=outbound_message(error_reply), deadline=40.0)

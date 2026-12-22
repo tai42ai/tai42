@@ -1,8 +1,8 @@
 """Record models for the generic versioned-document store.
 
 The store is a first-class persistence primitive: append-only versions over an
-opaque JSONB ``body``, plus an active-version pointer, discriminated by ``kind``.
-It knows nothing about what any ``kind`` stores — presets, AC policies, authored
+opaque JSON ``body``, read back as it was written, plus an active-version pointer,
+discriminated by ``kind``. It knows nothing about what any ``kind`` stores — presets, AC policies, authored
 agents are all typed VIEWS on top. Identity is ``(kind, name)`` throughout.
 """
 
@@ -19,7 +19,9 @@ class DocumentRecord(BaseModel):
     ``active_version`` names the version currently served for ``(kind, name)``;
     rollback re-points it without copying data. ``is_active`` is the soft-delete
     flag — a soft-deleted document keeps its version history (audit) but drops out
-    of ``list``/``get``. ``created_at`` is an ISO-8601 timestamp string.
+    of ``list``/``get``. ``created_at`` is an ISO-8601 timestamp string. ``ownership`` is the
+    ownership fields of a document of an owned kind, as opaque to the store as ``body`` and
+    shared by every version; ``None`` for a kind whose documents have no owner.
     """
 
     kind: str
@@ -27,6 +29,7 @@ class DocumentRecord(BaseModel):
     active_version: int
     is_active: bool = True
     created_at: str
+    ownership: dict[str, Any] | None = None
 
 
 class DocumentVersion(BaseModel):

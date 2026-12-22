@@ -32,10 +32,10 @@ async def test_route_to_an_unserved_tool_is_refused(bridge: BridgeHarness, uniq:
         "POST",
         f"/api/conversations/{route}",
         json={
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "tool",
             "target_name": ghost,
-            "execution_key": exec_key,
+            "runs_as": exec_key,
             "callback_url": _UNREACHABLE_CALLBACK,
         },
     )
@@ -62,7 +62,7 @@ async def test_delete_preview_lists_a_bound_route(bridge: BridgeHarness, uniq: C
     await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
     route = uniq("ref-bound-route").replace("_", "-")
     await bridge.create_tool_api_route(
-        route_name=route, tool=preset, execution_key=exec_key, callback_url=_UNREACHABLE_CALLBACK
+        route_name=route, tool=preset, runs_as=exec_key, callback_url=_UNREACHABLE_CALLBACK
     )
 
     holder = {
@@ -70,14 +70,16 @@ async def test_delete_preview_lists_a_bound_route(bridge: BridgeHarness, uniq: C
         "tag": "conversations",
         "name": route,
         "locator": {},
-        "summary": f"conversation route {route!r}",
+        "summary": f"conversation route {route!r} targets {preset!r}",
+        "owned_kind": "routes",
     }
     assert await api.get(f"/api/presets/{preset}/referees?action=delete") == {"action": "delete", "holders": [holder]}
 
     refused = await api.request_raw("DELETE", f"/api/presets/{preset}")
     assert refused.status_code == 409, refused.text
     assert refused.json()["error"] == (
-        f"preset {preset!r} cannot be deleted — held by:\n- conversation route {route!r}\nremove those references first"
+        f"preset {preset!r} cannot be deleted — held by:\n- conversation route {route!r} targets {preset!r}\n"
+        "remove those references first"
     )
     assert refused.json()["holders"] == [holder]
 

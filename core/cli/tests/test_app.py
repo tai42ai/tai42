@@ -18,13 +18,15 @@ from tai42_cli import app as app_module
 from tai42_cli.client import ApiClient, ApiError
 from tai42_cli.context import AppContext
 
+from .remote_harness import error_response, run_cli
+
 # The remote client groups tai42-cli owns outright, plus the two native commands.
 _REMOTE_GROUPS = {
     "tools",
     "presets",
     "agents",
     "extensions",
-    "connectors",
+    "connections",
     "hooks",
     "manifest",
     "mcp",
@@ -168,6 +170,46 @@ def test_api_error_renders_as_clean_cli_error(monkeypatch: pytest.MonkeyPatch) -
 
     assert result.exit_code != 0
     assert "server refused the request" in result.output
+
+
+def test_unreachable_server_renders_as_clean_cli_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    group = _slim(monkeypatch)
+
+    @click.command("boom")
+    def boom() -> None:
+        raise httpx.ConnectError("[Errno 111] Connection refused")
+
+    group.add_command(boom, "boom")
+    result = CliRunner().invoke(group, ["boom"])
+
+    assert result.exit_code == 1
+    assert result.stderr == "Error: [Errno 111] Connection refused\n"
+    assert not isinstance(result.exception, httpx.TransportError)
+
+
+# click drops a whole ANSI sequence where the stream is no terminal, but never a bell or a C1 character.
+_DIRTY = "first\x07 line\n\tsecond\x9b line"
+_CLEAN = "first line\n\tsecond line"
+
+
+def test_a_refusal_s_server_text_is_stripped_and_keeps_its_lines(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = run_cli(monkeypatch, lambda r: error_response(f"\x1b[2J{_DIRTY}", 409), ["tools", "list"])
+
+    assert (result.exit_code, result.stderr) == (1, f"Error (HTTP 409): [2J{_CLEAN}\n")
+
+
+@pytest.mark.parametrize("error", [httpx.ProxyError(_DIRTY), click.ClickException(_DIRTY)], ids=["transport", "click"])
+def test_an_error_s_text_is_stripped_and_keeps_its_lines(monkeypatch: pytest.MonkeyPatch, error: Exception) -> None:
+    group = _slim(monkeypatch)
+
+    @click.command("boom")
+    def boom() -> None:
+        raise error
+
+    group.add_command(boom, "boom")
+    result = CliRunner().invoke(group, ["boom"])
+
+    assert (result.exit_code, result.stderr) == (1, f"Error: {_CLEAN}\n")
 
 
 def test_entry_point_discovery_mounts_a_registered_command(monkeypatch: pytest.MonkeyPatch) -> None:

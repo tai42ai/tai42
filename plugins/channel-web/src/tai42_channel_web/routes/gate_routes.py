@@ -1,6 +1,6 @@
 """The entry-gate management doors (authed, platform api key): read/toggle the gate, mint/revoke entry codes.
 
-Unlike the public chat doors these require the platform api key (declared ``public:
+Unlike the public chat routes these require the platform api key (declared ``public:
 false``) and declare an explicit ``read``/``write`` action-class — an authed route
 with none REFUSES TO REGISTER (fail-closed fence). They refuse with the standard JSON
 envelope; they are not navigations and get no refusal pages.
@@ -15,6 +15,7 @@ from pydantic import ValidationError
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.app import tai42_app
+from tai42_kit.doors import register_door
 
 from tai42_channel_web.routes.dtos import (
     _IDENTITY_REQUIREMENT,
@@ -27,6 +28,7 @@ from tai42_channel_web.routes.dtos import (
     _clean_identity,
 )
 from tai42_channel_web.routes.envelope import _body_refusal, _error, _json_body, _ok
+from tai42_channel_web.routes.plugin_door import PLUGIN_DOOR
 from tai42_channel_web.routes.session_access import _store_off
 from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.entry_gate import (
@@ -37,6 +39,8 @@ from tai42_channel_web.store.entry_gate import (
     revoke_entry_code,
     set_gate,
 )
+
+register_door(PLUGIN_DOOR)
 
 
 def _managed_identity(request: Request) -> str | None:
@@ -58,6 +62,7 @@ def _code_view(code: EntryCode) -> dict[str, Any]:
 
 @tai42_app.http.custom_route(
     "/gates/{identity}",
+    door=PLUGIN_DOOR.name,
     methods=["GET"],
     summary="Read a web route's entry-gate state and its codes",
     tags=["channels"],
@@ -82,6 +87,7 @@ async def web_gate_read(request: Request) -> Response:
 
 @tai42_app.http.custom_route(
     "/gates/{identity}",
+    door=PLUGIN_DOOR.name,
     methods=["PUT"],
     summary="Turn a web route's entry gate on or off",
     tags=["channels"],
@@ -108,13 +114,14 @@ async def web_gate_toggle(request: Request) -> Response:
     try:
         body = GateToggleBody.model_validate(raw)
     except ValidationError as exc:
-        return _error(_body_refusal(exc), 422)
+        return _error(_body_refusal(GateToggleBody, exc), 422)
     await set_gate(identity, body.enabled)
     return _ok({"enabled": body.enabled})
 
 
 @tai42_app.http.custom_route(
     "/gates/{identity}/codes",
+    door=PLUGIN_DOOR.name,
     methods=["POST"],
     summary="Mint an entry code for a web route",
     tags=["channels"],
@@ -141,7 +148,7 @@ async def web_gate_mint_code(request: Request) -> Response:
     try:
         body = MintCodeBody.model_validate(raw)
     except ValidationError as exc:
-        return _error(_body_refusal(exc), 422)
+        return _error(_body_refusal(MintCodeBody, exc), 422)
     raw_code, code_id = await mint_entry_code(identity, body.label, body.expires_at)
     expires_at = body.expires_at.astimezone(UTC).isoformat() if body.expires_at is not None else None
     return _ok({"code": raw_code, "code_id": code_id, "expires_at": expires_at})
@@ -149,6 +156,7 @@ async def web_gate_mint_code(request: Request) -> Response:
 
 @tai42_app.http.custom_route(
     "/gates/{identity}/codes/{code_id}",
+    door=PLUGIN_DOOR.name,
     methods=["DELETE"],
     summary="Revoke a web route's entry code",
     tags=["channels"],

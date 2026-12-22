@@ -10,26 +10,32 @@ none, so the channel resolves its own default identity as before.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDelivery, ChannelNotification, SendOutcome
+from tai42_contract.channels import ChannelDelivery, SendOutcome
+from tai42_contract.conversations import channel_door
 from tai42_contract.interactions import DeliveryAddress, InteractionResponse
+from tai42_contract.states.models import StateContext
 from tai42_contract.tools import RunDelivery, run_delivery
-from tests._helpers import AddressingChannel, await_add_event
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.conversations.thread_ids import route_thread_id
-from tai42_skeleton.conversations.turn.completion_delivery import COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME
+from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.conversations.turn.errors import CompletionDeliveryError
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.states.context import state_context
 
-from .._helpers import set_public_base_url
+from .._deployment_settings import set_public_base_url
+from .._fakes.addressing_channels import DeliverOnlyChannel
+from .._interactions_store import await_add_event
 from .conftest import LuaEnv, _channel_route
 
 _CHANNEL = "twilio"
@@ -38,7 +44,7 @@ _DEFAULT_IDENTITY = "+15550009999"
 _PARTICIPANT = "+15550002222"
 
 
-class _CapturingChannel(AddressingChannel):
+class _CapturingChannel(DeliverOnlyChannel):
     """Records each delivery and the question stored for it when it is handed over."""
 
     default_identity = _DEFAULT_IDENTITY
@@ -54,9 +60,6 @@ class _CapturingChannel(AddressingChannel):
         assert state is not None
         self.stored_identities.append(state.request.sender_identity)
         return self.outcome(delivery, ["ask-1"])
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        raise NotImplementedError
 
 
 @pytest.fixture
@@ -80,14 +83,18 @@ def line(interactions, lua_env: LuaEnv):
     app._channel_registry.reset()
 
 
-def _turn(completion_tool: str = COMPLETION_TOOL_NAME, participant: str = _PARTICIPANT) -> Any:
-    """The run delivery a conversation turn of the route binds, for the participant's thread."""
-    address = DeliveryAddress(
-        tool=completion_tool,
-        context={"message_id": "turn-1"},
-        thread_id=route_thread_id(_channel_route().route_name, participant),
+@contextmanager
+def _turn() -> Iterator[None]:
+    """What a conversation's tool turn binds for its run: the participant's thread and the completion address."""
+    context = StateContext(
+        door=channel_door(_CHANNEL),
+        candidates=None,
+        thread=route_thread_id(_channel_route().route_name, _PARTICIPANT),
+        turn_id="turn-1",
     )
-    return run_delivery(RunDelivery("rd-turn", address))
+    address = DeliveryAddress(tool=DELIVER_TOOL_COMPLETION_NAME, context={"message_id": "turn-1"})
+    with state_context(context), run_delivery(RunDelivery("rd-turn", address)):
+        yield
 
 
 async def _answer_when_asked(interactions) -> None:
@@ -112,13 +119,10 @@ async def _ask_record_identity(lua_env: LuaEnv, interaction_id: str) -> tuple[st
     return record.our_identity, record.thread_id
 
 
-@pytest.mark.parametrize("completion_tool", [COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME])
-async def test_an_ask_to_the_turns_participant_goes_from_the_routes_identity(
-    interactions, lua_env, line, completion_tool
-):
+async def test_an_ask_to_the_turns_participant_goes_from_the_routes_identity(interactions, lua_env, line):
     await lua_env.manager.put_route(_channel_route(our_identity=_ROUTE_IDENTITY))
 
-    with _turn(completion_tool):
+    with _turn():
         await _ask_answered(interactions, _CHANNEL, _PARTICIPANT)
 
     [delivery] = line.delivered

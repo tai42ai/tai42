@@ -34,8 +34,8 @@ All transient runtime state (NOT a backup section) and all Redis-backed:
 
 The outbound-order keys:
 
-- Receipt flag: ``conversations:receipt:{channel}:{provider_message_id}`` → the receipt status and
-  the provider's error detail, written by the receipt door before the id resolves.
+- Receipt flag: ``conversations:receipt:{channel}:{provider_message_id}`` → a hash of the receipt
+  ``status`` and the provider's ``errors`` detail, written by the receipt door before the id resolves.
 - Last-outbound marker: ``conversations:order:{sha256}`` → the last provider id sent to one
   participant conversation and its send time (the hash folds the channel, our identity and the
   participant address), which the next send there holds for.
@@ -55,8 +55,7 @@ The send-record keys:
 Indexes 7 and 8 name rows that expire under the retention TTL. Reclaiming those members is
 :meth:`ConversationRecordStore.prune_expired_terminal_indexes`'s job ALONE: a read logs the
 orphan it walks over and returns the page it was asked for, because a read that mutated the
-index it is paging would drop rows out from under its own offsets and compute ``next_page``
-from a total it had already changed.
+index it is paging would change the set and the total it answers from while it reads them.
 
 That pass walks LIVE routes only, so nothing may leave either index standing for a route
 that no longer routes: a create writes them only while the routing row stands (keyspace 4,

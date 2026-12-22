@@ -1,4 +1,4 @@
-"""What a reload does to the loop-bound registries (checkpoint savers, stores).
+"""What a reload does to the loop-bound registries (checkpoint savers).
 
 A loop's current-epoch registries keep serving through every build, whichever loop drives it and
 whether the build swaps, is discarded or fails; the retire closes the retired epoch's registries
@@ -9,18 +9,16 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Iterator
 from typing import Any, cast
 
 import pytest
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
-from tai42_kit.llm.store.store_registry import store_registry
 from tai42_kit.settings import reset_all_settings
 from tests._fakes.rebuild import no_rebuild
 
-from tai42_skeleton.app import applied_env, epoch_retire, instance
 from tai42_skeleton.app import epoch as epoch_mod
+from tai42_skeleton.app import epoch_retire, instance
 from tai42_skeleton.app.epoch import Epoch, build_and_discard_epoch
 from tai42_skeleton.app.recycle import orchestrate_recycle
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -29,7 +27,7 @@ from tai42_skeleton.config.service import ConfigService
 
 from .._fakes.bus import FakeBus
 from .._writer_exit_edge import admit_change
-from ..config.fake_pipeline import ComboChecks, FakeConfigStore, FakeReloadAdmin
+from ..config.fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
 from ..connectors.credential_path import bind_as_serving, job_loop, owner_loop
 from .lifecycle._doubles import _EnvConfig, _Mixin
 
@@ -37,23 +35,16 @@ from .lifecycle._doubles import _EnvConfig, _Mixin
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
 
 
-async def _cache_resources(closed: list[str], label: str) -> None:
-    """Cache a checkpoint saver and a store on the running loop's current-epoch registries.
+async def _cache_saver(closed: list[str], label: str) -> None:
+    """Cache a checkpoint saver on the running loop's current-epoch registry; its closer notes ``label``."""
 
-    Each resource's closer notes ``<label>-checkpoint`` / ``<label>-store`` in ``closed``.
-    """
+    async def _close() -> None:
+        closed.append(label)
 
-    def _resource(kind: str):
-        async def _close() -> None:
-            closed.append(f"{label}-{kind}")
+    async def _factory() -> tuple[Any, Any]:
+        return object(), _close
 
-        async def _factory() -> tuple[Any, Any]:
-            return object(), _close
-
-        return _factory
-
-    await checkpoint_registry()._get_or_init_resource("saver", _resource("checkpoint"))
-    await store_registry()._get_or_init_resource("store", _resource("store"))
+    await checkpoint_registry()._get_or_init_resource("saver", _factory)
 
 
 async def _build_resetting_settings(env: dict[str, str], *, ownership: DeploymentOwnership) -> Epoch:
@@ -82,7 +73,7 @@ async def test_an_apply_a_job_drives_after_its_loop_cached_a_saver_builds_on_the
         config_manager=store,
         admin=FakeReloadAdmin(),
         bus=cast("Any", bus),
-        combo_check=ComboChecks(),
+        live_surface_checks=FakeLiveSurfaceChecks(),
         orchestrate=orchestrate_recycle,
     )
     built_on: list[asyncio.AbstractEventLoop] = []
@@ -93,7 +84,7 @@ async def test_an_apply_a_job_drives_after_its_loop_cached_a_saver_builds_on_the
         return await _build_resetting_settings(env, ownership=ownership)
 
     async def _job() -> None:
-        await _cache_resources(closed, "job")
+        await _cache_saver(closed, "job")
         await service.apply_replace_env({"MY_APP_FLAG": "new"}, save_previous=_PrevSpy(), build_and_swap=_build)
 
     with job_loop() as job:
@@ -120,7 +111,7 @@ async def test_a_reload_a_job_drives_after_its_loop_cached_a_saver_builds_on_the
     monkeypatch.setattr(instance, "_app", mixin)
 
     async def _job() -> dict[str, Any]:
-        await _cache_resources(closed, "job")
+        await _cache_saver(closed, "job")
         return await reload_gate.run(mixin._reload_config, reimports=True)
 
     with owner_loop() as serving, job_loop() as job:
@@ -134,18 +125,6 @@ async def test_a_reload_a_job_drives_after_its_loop_cached_a_saver_builds_on_the
 # ---------------------------------------------------------------------------
 # A build that does not swap closes nothing
 # ---------------------------------------------------------------------------
-
-
-@pytest.fixture
-def _epoch_state() -> Iterator[None]:
-    """Restore the epoch spine globals and the applied-env record a real build path touches."""
-    loaded_before = set(applied_env._loaded_env_keys)
-    try:
-        yield
-    finally:
-        for name in ("_current", "_serving_slot"):
-            setattr(epoch_mod, name, None)
-        applied_env._loaded_env_keys = loaded_before
 
 
 class _ProofBuildError(RuntimeError):
@@ -164,10 +143,10 @@ async def _failing_rebuild(_epoch: Epoch) -> None:
     raise _ProofBuildError("the proposed env does not build")
 
 
-@pytest.mark.usefixtures("_epoch_state")
+@pytest.mark.usefixtures("serving_generation_cleared")
 async def test_a_discarded_build_leaves_the_current_registries_open() -> None:
     closed: list[str] = []
-    await _cache_resources(closed, "current")
+    await _cache_saver(closed, "current")
 
     await build_and_discard_epoch(
         {"TAI_LOOP_RESOURCES_TEST_KEY": "proposed"},
@@ -178,13 +157,12 @@ async def test_a_discarded_build_leaves_the_current_registries_open() -> None:
 
     assert closed == []
     assert checkpoint_registry().has_live_resources is True
-    assert store_registry().has_live_resources is True
 
 
-@pytest.mark.usefixtures("_epoch_state")
+@pytest.mark.usefixtures("serving_generation_cleared")
 async def test_a_failed_build_leaves_the_current_registries_open() -> None:
     closed: list[str] = []
-    await _cache_resources(closed, "current")
+    await _cache_saver(closed, "current")
 
     with pytest.raises(_ProofBuildError):
         await build_and_discard_epoch(
@@ -231,17 +209,16 @@ async def test_the_retire_closes_the_retired_epochs_registries_and_keeps_the_cur
 ) -> None:
     closed: list[str] = []
     steps: list[str] = []
-    await _cache_resources(closed, "retired")
+    await _cache_saver(closed, "retired")
     retired = advance_client_epoch()
-    await _cache_resources(closed, "current")
+    await _cache_saver(closed, "current")
     monkeypatch.setattr(epoch_retire, "drain_epoch", _pool_drain(steps))
 
     await epoch_retire._close_generation(cast("Epoch", _Generation(steps)), retired, 0.0)
 
-    assert sorted(closed) == ["retired-checkpoint", "retired-store"]
+    assert closed == ["retired"]
     assert steps == ["transports", "pools"]
     assert checkpoint_registry().has_live_resources is True
-    assert store_registry().has_live_resources is True
 
 
 async def test_the_retired_registries_close_when_the_transport_close_and_the_pool_drain_fail(
@@ -249,7 +226,7 @@ async def test_the_retired_registries_close_when_the_transport_close_and_the_poo
 ) -> None:
     closed: list[str] = []
     steps: list[str] = []
-    await _cache_resources(closed, "retired")
+    await _cache_saver(closed, "retired")
     retired = advance_client_epoch()
     monkeypatch.setattr(epoch_retire, "drain_epoch", _pool_drain(steps, fails=True))
 
@@ -257,7 +234,7 @@ async def test_the_retired_registries_close_when_the_transport_close_and_the_poo
         await epoch_retire._close_generation(cast("Epoch", _Generation(steps, fails=True)), retired, 0.0)
 
     assert steps == ["transports", "pools"]
-    assert sorted(closed) == ["retired-checkpoint", "retired-store"]
+    assert closed == ["retired"]
     assert [r.getMessage() for r in caplog.records] == [
         "epoch 7 retire: serving-lifespan close failed",
         f"epoch {retired} retire: client-pool drain failed",

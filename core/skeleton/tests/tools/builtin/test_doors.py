@@ -19,39 +19,34 @@ from starlette.testclient import TestClient
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import ConversationEvent
-from tai42_identity_redis import redis_api_key_provider as provider_module
 from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
+from tests._route_generations import ProbeRoute, commit_generation
 
 import tai42_skeleton.conversations as conversations_package
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-from tai42_skeleton.access_control import policy as policy_module
+from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control import role_grants as role_grants_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.authz.check import reset_tool_edge_verifier
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.conversations import turn as turn_module
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn.errors import UnauthenticatedApiCallerError
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.tools.builtin import doors
 
+from ..._fakes.access_control_gate import set_access_control
 from ...access_control.conftest import (
     FakeAccessControlPg,
-    make_pg_ctx,
+    install_access_control_redis,
+    install_access_control_stores,
 )
 from ...access_control.conftest import FakeRedis as ACFakeRedis
 from ...access_control.conftest import (
     _FakeApp as ACFakeApp,
 )
-from ...access_control.conftest import (
-    make_client_ctx as ac_make_client_ctx,
-)
 from ...conversations.conftest import (
-    EchoAgent,
     FakeManager,
     _accepting_callback,
     _all_record_ids,
@@ -63,7 +58,7 @@ from ...conversations.conftest import (
     _wire,
     _wire_tool,
     delivery_module,
-    env,  # noqa: F401  (re-exported fixture)
+    echo,
 )
 
 
@@ -90,15 +85,11 @@ def ac(monkeypatch) -> FakeAccessControlPg:
     """Wire the access-control fakes the tool-edge check reads through and return the fake PG to seed.
 
     Concrete route rows map the synthesized door path to a scope; a policy row carries the run
-    key's scopes and its per-mint fingerprint.
+    key's scopes and its per-mint fingerprint. Access control is on.
     """
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+    set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()
-    redis = ACFakeRedis()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", ac_make_client_ctx(redis))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", ac_make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", ac_make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, ACFakeRedis())
     role_grants_module.reset_role_grants_cache()
     reset_tool_edge_verifier()
     return pg
@@ -122,20 +113,20 @@ def _seed_key(pg: FakeAccessControlPg, user_id: str, scopes: list[str], **policy
 
 
 async def test_message_tool_posts_to_an_authorized_route_as_the_run_identity(
-    env,  # noqa: F811
+    conversations_env,
     ac,
     bound_app,
     door_routes_registered,
     monkeypatch,
 ):
-    _wire(monkeypatch, FakeManager(_api_route()))
-    env.seed_route("chat")
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    conversations_env.seed_route("chat")
+    _wire_tool(monkeypatch, echo)
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     _seed_key(ac, "runner", ["conv-x"])
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         result = await doors.send_conversation_message("chat", "u-7", "hello")
     await _settle()
 
@@ -148,18 +139,18 @@ async def test_message_tool_posts_to_an_authorized_route_as_the_run_identity(
 
 
 async def test_message_tool_is_refused_on_a_route_the_run_lacks_scope_for(
-    env,  # noqa: F811
+    conversations_env,
     ac,
     bound_app,
     door_routes_registered,
     monkeypatch,
 ):
-    _wire(monkeypatch, FakeManager(_api_route("other")))
-    env.seed_route("other")
+    _wire(monkeypatch, FakeManager(_api_route("other", target_kind="tool")))
+    conversations_env.seed_route("other")
     ac.add_route("/api/conversations/other/messages", "conv-y")
     _seed_key(ac, "runner", ["conv-x"])
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         with pytest.raises(PermissionDeniedError):
             await doors.send_conversation_message("other", "u-7", "hello")
 
@@ -168,28 +159,28 @@ async def test_message_tool_is_refused_on_a_route_the_run_lacks_scope_for(
 
 
 async def test_a_star_identity_posts_anywhere(
-    env,  # noqa: F811
+    conversations_env,
     ac,
     bound_app,
     door_routes_registered,
     monkeypatch,
 ):
-    _wire(monkeypatch, FakeManager(_api_route()))
-    env.seed_route("chat")
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    conversations_env.seed_route("chat")
+    _wire_tool(monkeypatch, echo)
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     # No route row scopes the door, yet a ``*`` identity still passes the scope test.
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     _seed_key(ac, "super", ["*"])
 
-    async with bind_execution_identity("super", bound_fingerprint="fp-super"):
+    async with bind_execution_identity("super", bound_fingerprint="fp-super", door="schedule", owner=None):
         result = await doors.send_conversation_message("chat", "u-7", "hi")
     await _settle()
     assert set(result) == {"message_id", "thread_id"}
 
 
 async def test_an_owned_key_whose_owners_scopes_were_narrowed_is_refused(
-    env,  # noqa: F811
+    conversations_env,
     ac,
     bound_app,
     door_routes_registered,
@@ -200,11 +191,11 @@ async def test_an_owned_key_whose_owners_scopes_were_narrowed_is_refused(
     _seed_key(ac, "owned", ["conv-x"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
     ac.add_policy("owner1", scopes=["conv-x"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-owner1"})
 
-    async with bind_execution_identity("owned", bound_fingerprint="fp-owned"):
+    async with bind_execution_identity("owned", bound_fingerprint="fp-owned", door="schedule", owner=None):
         # Before the narrowing: the effective (owner-attenuated) scope still covers the door.
-        _wire(monkeypatch, FakeManager(_api_route()))
-        env.seed_route("chat")
-        monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+        _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+        conversations_env.seed_route("chat")
+        _wire_tool(monkeypatch, echo)
         monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
         result = await doors.send_conversation_message("chat", "u-7", "hi")
         assert set(result) == {"message_id", "thread_id"}
@@ -224,7 +215,7 @@ async def test_a_failing_jq_condition_refuses_the_run(ac, bound_app, door_routes
     # A condition the run cannot satisfy (its subject is not "nobody").
     _seed_key(ac, "runner", ["conv-x"], condition={"content": '.sub == "nobody"'})
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         with pytest.raises(PermissionDeniedError):
             await doors.send_conversation_message("chat", "u-7", "hi")
 
@@ -240,14 +231,14 @@ async def test_no_bound_identity_is_refused_by_name(door_routes_registered):
 
 
 async def test_event_tool_addresses_an_existing_thread_by_id_as_the_run_identity(
-    env,  # noqa: F811
+    conversations_env,
     ac,
     bound_app,
     door_routes_registered,
     monkeypatch,
 ):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
-    env.seed_route("tool-api")
+    conversations_env.seed_route("tool-api")
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, lambda kw: "seed")
     seed = await turn_module.submit_api_message(
@@ -260,7 +251,7 @@ async def test_event_tool_addresses_an_existing_thread_by_id_as_the_run_identity
     _wire_tool(monkeypatch, lambda kw: "handled")
     event = ConversationEvent(event_id="evt-1", kind="provider.update")
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         result = await doors.send_conversation_event("tool-api", event, thread_id=seed.thread_id)
     await _settle()
 
@@ -277,7 +268,7 @@ async def test_event_tool_is_refused_on_a_route_the_run_lacks_scope_for(ac, boun
     _seed_key(ac, "runner", ["conv-x"])
     event = ConversationEvent(event_id="evt-1", kind="provider.update")
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         with pytest.raises(PermissionDeniedError):
             await doors.send_conversation_event("tool-api", event, thread_id="bridge:tool-api:x")
 
@@ -325,7 +316,7 @@ async def test_the_message_tool_hands_the_engine_the_quoted_message_id_as_a_stri
     monkeypatch.setattr(conversations_package, "submit_api_message", recorder)
     quoted = UUID("3f2b8c1e-5a4d-4e6f-9b7a-1c2d3e4f5a6b")
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         await doors.send_conversation_message("chat", "u-7", "hi", reply_to_message_id=quoted)
         await doors.send_conversation_message("chat", "u-7", "hi")
 
@@ -338,15 +329,14 @@ async def test_the_http_door_and_the_tool_reach_the_same_verdict(ac, bound_app, 
     ac_settings = AccessControlSettings()
     redis = ACFakeRedis(
         hashes={
-            f"{redis_identity_settings().key_prefix}{hash_api_key('run-key')}": {
+            redis_identity_settings().record_key(hash_api_key("run-key")): {
                 "user_id": "runner",
                 "description": "d",
                 "owner_user_id": "owner1",
             }
         }
     )
-    monkeypatch.setattr(policy_module, "client_ctx", ac_make_client_ctx(redis))
-    monkeypatch.setattr(provider_module, "client_ctx", ac_make_client_ctx(redis))
+    install_access_control_redis(monkeypatch, redis)
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     ac.add_route("/api/conversations/locked/messages", "conv-y")
     _seed_key(ac, "runner", ["conv-x"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
@@ -366,19 +356,70 @@ async def test_the_http_door_and_the_tool_reach_the_same_verdict(ac, bound_app, 
             headers={"X-API-Key": "run-key"},
         )
 
-    # The AUTHORIZED route: both surfaces admit and reach the (stubbed) engine as the SAME principal.
+    # The AUTHORIZED route: both surfaces admit and reach the (stubbed) engine as the SAME principal,
+    # the key's owner, so both key the one thread.
     assert _http("chat").status_code == 202
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         await doors.send_conversation_message("chat", "u-7", "hi")
-    assert ("chat", "u-7", "runner") in recorder.calls
+    assert recorder.calls == [("chat", "u-7", "owner1"), ("chat", "u-7", "owner1")]
     admitted = len(recorder.calls)
 
     # The FORBIDDEN route: the HTTP door answers 403 and the tool raises — neither reaches the engine.
     assert _http("locked").status_code == 403
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         with pytest.raises(PermissionDeniedError):
             await doors.send_conversation_message("locked", "u-7", "hi")
     assert len(recorder.calls) == admitted
+
+
+async def test_a_minted_key_s_event_tool_reaches_the_thread_its_http_message_opened(
+    ac, bound_app, door_routes_registered, monkeypatch
+):
+    # One minted key acts as its owner on both surfaces: the HTTP message door opens the api
+    # thread its caller principal keys, and the event tool under the same key addresses it.
+    redis = ACFakeRedis(
+        hashes={
+            redis_identity_settings().record_key(hash_api_key("run-key")): {
+                "user_id": "runner",
+                "description": "d",
+                "owner_user_id": "owner1",
+            }
+        }
+    )
+    install_access_control_redis(monkeypatch, redis)
+    ac.add_route("/api/conversations/chat/messages", "conv-x")
+    ac.add_route("/api/conversations/chat/events", "conv-x")
+    _seed_key(ac, "runner", ["conv-x"], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
+    ac.add_policy("owner1", scopes=["*"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-owner1"})
+
+    messages = _Recorder()
+    monkeypatch.setattr(conversations_package, "submit_api_message", messages)
+    event_principals: list[str | None] = []
+
+    async def _record_event(route_name, submission, caller_principal, *, client_connected):
+        from tai42_skeleton.conversations.turn import ApiSubmitResult
+
+        event_principals.append(caller_principal)
+        return ApiSubmitResult(message_id="e-1", thread_id="t-1", answer=None)
+
+    monkeypatch.setattr(conversations_package, "submit_event", _record_event)
+
+    door_handler = _message_door_handler()
+    routes = [Route("/api/conversations/{route_name}/messages", door_handler, methods=["POST"])]
+    client = TestClient(Starlette(routes=routes, middleware=AuthAdapter(AccessControlSettings()).get_middleware()))
+    response = client.post(
+        "/api/conversations/chat/messages",
+        json={"external_user_id": "u-7", "text": "hi"},
+        headers={"X-API-Key": "run-key"},
+    )
+    assert response.status_code == 202
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
+        await doors.send_conversation_event(
+            "chat", ConversationEvent(event_id="evt-1", kind="provider.update"), address="u-7"
+        )
+
+    assert messages.calls == [("chat", "u-7", "owner1")]
+    assert event_principals == ["owner1"]
 
 
 def _message_door_handler():
@@ -392,7 +433,7 @@ def _message_door_handler():
 
 
 async def test_a_door_tool_run_while_reloading_fails_unavailable(
-    env,  # noqa: F811
+    conversations_env,
     ac,
     bound_app,
     door_routes_registered,
@@ -406,14 +447,37 @@ async def test_a_door_tool_run_while_reloading_fails_unavailable(
 
     from tai42_skeleton.conversations.turn import admission
 
-    _wire(monkeypatch, FakeManager(_api_route()))
-    env.seed_route("chat")
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    conversations_env.seed_route("chat")
     ac.add_route("/api/conversations/chat/messages", "conv-x")
     _seed_key(ac, "runner", ["conv-x"])
     monkeypatch.setattr(admission, "reload_gate", SimpleNamespace(reloading=True))
 
-    async with bind_execution_identity("runner", bound_fingerprint="fp-runner"):
+    async with bind_execution_identity("runner", bound_fingerprint="fp-runner", door="schedule", owner=None):
         with pytest.raises(ServerReloadingError) as excinfo:
             await doors.send_conversation_message("chat", "u-7", "hello")
     assert error_kind(excinfo.value) is ErrorKind.UNAVAILABLE
     assert await _all_record_ids(_store()) == []
+
+
+@pytest.mark.usefixtures("route_registry_restored")
+def test_a_door_is_pinned_to_the_route_the_committed_generation_serves() -> None:
+    # A reload moved the door's route: the map keeps both records, the served generation the new one.
+    from tai42_skeleton.app.route_registry import route_registry
+    from tai42_skeleton.tools.builtin import doors
+
+    async def probe_door() -> None:
+        """A door handler stand-in."""
+
+    commit_generation(
+        route_registry, ProbeRoute("/probe-door/old", methods=("POST",), action="write", name="probe_door")
+    )
+    commit_generation(
+        route_registry, ProbeRoute("/probe-door/new", methods=("POST",), action="write", name="probe_door")
+    )
+
+    assert {meta.path for meta in route_registry.routes() if meta.name == "probe_door"} == {
+        "/probe-door/old",
+        "/probe-door/new",
+    }
+    assert doors._door_operation_metadata(probe_door).route_template == "/probe-door/new"

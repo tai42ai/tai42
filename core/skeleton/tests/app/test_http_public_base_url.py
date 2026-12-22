@@ -7,26 +7,15 @@ settings are reloaded from an applied stored env.
 
 from __future__ import annotations
 
-import os
-from collections.abc import Iterator
-
 import pytest
-from tests._helpers import recapture_deployment_env, set_public_base_url
+from tests._deployment_env import recapture_deployment_env
+from tests._deployment_settings import set_public_base_url
 from tests.app._fixtures import public_address_reader
 
 from tai42_skeleton.app import applied_env
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
-
-@pytest.fixture
-def _process_env_restored() -> Iterator[None]:
-    """An applied stored env writes real process env: restore it and the applied-key tracker after the test."""
-    snapshot = dict(os.environ)
-    loaded_before = set(applied_env._loaded_env_keys)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = loaded_before
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 
 def test_a_plugin_reads_the_normalised_public_address(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -39,7 +28,7 @@ def test_a_plugin_reads_none_while_the_public_address_is_unset(monkeypatch: pyte
     assert public_address_reader.callback_url() is None
 
 
-@pytest.mark.usefixtures("_process_env_restored")
+@pytest.mark.usefixtures("process_env_restored")
 def test_a_plugin_reads_the_new_public_address_after_a_settings_reload(monkeypatch: pytest.MonkeyPatch) -> None:
     set_public_base_url(monkeypatch, "https://first.example.com")
     recapture_deployment_env()

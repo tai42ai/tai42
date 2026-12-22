@@ -9,7 +9,6 @@ inside a pipe stream's ``write``, holding that stream's buffer lock.
 from __future__ import annotations
 
 import json
-import logging
 import os
 import re
 import subprocess
@@ -152,24 +151,10 @@ def test_the_fork_guard_registers_its_hooks_after_the_logging_hooks(monkeypatch)
     monkeypatch.setattr(os, "register_at_fork", lambda **hooks: registered.append(hooks["after_in_child"]))
     gate = ForkGate()
 
-    try:
+    with gate.without_fork_guard():
         gate.guard_forks(timeout=_GUARD_WAIT)
-    finally:
-        gate._fork_hooks.guard = None
 
     assert registered == [fork_safety._after_in_child, gate._fork_hooks.after_in_child]
-
-
-@pytest.fixture
-def root_logger_restored():
-    """Snapshot the root logger; setup_logging (force=True) replaces its handlers."""
-    root = logging.getLogger()
-    level, handlers = root.level, root.handlers[:]
-    try:
-        yield root
-    finally:
-        root.handlers[:] = handlers
-        root.setLevel(level)
 
 
 def test_setup_logging_registers_the_fork_hooks_once_across_repeat_calls(monkeypatch, root_logger_restored):

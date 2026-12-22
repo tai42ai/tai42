@@ -1,14 +1,18 @@
-"""Fakes the working-signal tests share: the recording channels, the clocks, a conversations store."""
+"""Fakes and fixtures the working-signal tests share: the recording channels, the clocks, a conversations store."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
 import time
+from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Protocol
 
+import pytest
 from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.conversations import channel_door
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import instance as instance_module
 from tai42_skeleton.conversations import cache as cache_module
@@ -32,8 +36,7 @@ TARGET = (CHANNEL, OUR_IDENTITY, USER_ADDRESS)
 def record(
     message_id: str = "m1",
     *,
-    door: str = "channel",
-    channel: str | None = CHANNEL,
+    door: str = channel_door(CHANNEL),
     status: DeliveryStatus = DeliveryStatus.ACCEPTED,
     provider_message_id: str | None = "wamid-1",
     client_address: str = USER_ADDRESS,
@@ -43,10 +46,9 @@ def record(
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door=door,  # type: ignore[arg-type]
+        door=door,
         thread_id=f"bridge:line:{client_address}",
         client_address=client_address,
-        channel=channel,
         our_identity=OUR_IDENTITY,
         provider_message_id=provider_message_id,
         origin="client",
@@ -87,7 +89,7 @@ class GatedChannel(CountingChannel):
         self.calls.append((active, recipient, medium_message_id))
         if active and not self.gate.is_set():
             self.entered.set()
-            await self.gate.wait()
+            await park_until(self.gate)
         self.finished.append(active)
 
 
@@ -120,7 +122,7 @@ class App:
 
 
 def install_app(monkeypatch, channel, *, missing: bool = False) -> None:
-    monkeypatch.setattr(instance_module, "app", App(channel, missing=missing))
+    monkeypatch.setattr(instance_module, "_app", App(channel, missing=missing))
 
 
 class InstantClock:
@@ -212,10 +214,10 @@ def install_run_target(monkeypatch, *, gate: asyncio.Event | None = None, fail: 
 
     async def _resolve(thread_id: str):
         if gate is not None:
-            await gate.wait()
+            await park_until(gate)
         if fail:
             raise CompletionDeliveryError(f"no route for {thread_id}")
-        return SimpleNamespace(channel=CHANNEL, our_identity=OUR_IDENTITY), USER_ADDRESS
+        return SimpleNamespace(door=channel_door(CHANNEL), our_identity=OUR_IDENTITY), USER_ADDRESS
 
     monkeypatch.setattr(completion_delivery, "resolve_completion_target", _resolve)
 
@@ -227,3 +229,22 @@ async def stop_all() -> None:
         if signal.task is not None:
             with contextlib.suppress(asyncio.CancelledError):
                 await signal.task
+
+
+@pytest.fixture
+async def manual_clock_env(
+    monkeypatch: pytest.MonkeyPatch,
+) -> AsyncIterator[tuple[ManualClock, CountingChannel, SignalStore]]:
+    """A manual clock, a counting channel and a signal store installed with a run target; yields the
+    three and stops every loop after. A 25 s lifetime and a 5 s margin refresh every 20 s, so a
+    60 s stretch fits 3 asserts."""
+    monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS", "60")
+    monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_REFRESH_MARGIN_SECONDS", "5")
+    clock = install_clock(monkeypatch, ManualClock())
+    channel = CountingChannel()
+    install_app(monkeypatch, channel)
+    store = SignalStore()
+    install_store(monkeypatch, store)
+    install_run_target(monkeypatch)
+    yield clock, channel, store
+    await stop_all()

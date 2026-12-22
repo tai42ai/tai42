@@ -7,12 +7,20 @@ import re
 from typing import Any
 
 import pytest
+from pydantic import ValidationError
 from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import StateTemplateDocument
 from tai42_contract.template import TemplatedText
 
 from tai42_kit.states.template_refs import state_template_program_bodies
-from tai42_kit.states.templates import StateTemplate, regime_for, substitute_parameters, validate_template
+from tai42_kit.states.templates import (
+    StateTemplate,
+    regime_for,
+    substitute_parameters,
+    validate_template,
+    validate_template_document,
+    validate_template_fragment,
+)
 
 from ._schema_refusals import APPLICATOR, M20, meta_schema_id_taken, not_an_index
 from ._template_documents import program_template_doc, template_doc
@@ -34,7 +42,7 @@ async def test_wrong_kind_refused() -> None:
 
 
 async def test_bad_name_refused() -> None:
-    with pytest.raises(TemplateValidationError, match="template name"):
+    with pytest.raises(ValidationError, match="template name"):
         validate_template(template_doc(name="Not A Name"))
 
 
@@ -42,7 +50,7 @@ async def test_bad_name_refused() -> None:
 async def test_template_name_slug_forbids_edge_and_double_hyphens(name: str) -> None:
     # The slug rule keeps the qualified ``tjq_<template>__<jq>`` handle unambiguous: a
     # leading/trailing/consecutive hyphen is refused.
-    with pytest.raises(TemplateValidationError, match="template name"):
+    with pytest.raises(ValidationError, match="template name"):
         validate_template(template_doc(name=name))
 
 
@@ -54,7 +62,7 @@ async def test_template_name_accepts_a_single_internal_hyphen() -> None:
 async def test_unknown_key_refused_plainly(key: str) -> None:
     # Any key outside the platform set is refused, naming what a state-template document
     # holds (template_jq/reconcile are IN the set; a consumer's own key like ``loop`` is not).
-    with pytest.raises(TemplateValidationError, match=f"{key}\n  Extra inputs are not permitted"):
+    with pytest.raises(ValidationError, match=f"{key}\n  Extra inputs are not permitted"):
         validate_template(template_doc(**{key: {}}))
 
 
@@ -248,9 +256,9 @@ async def test_program_bad_name_or_param_refused() -> None:
 
 
 async def test_bad_or_missing_purpose_refused() -> None:
-    with pytest.raises(TemplateValidationError, match="purpose"):
+    with pytest.raises(ValidationError, match="purpose"):
         validate_template(program_template_doc(template_jq={"v": {"jq": {"content": "."}}}))
-    with pytest.raises(TemplateValidationError, match="purpose"):
+    with pytest.raises(ValidationError, match="purpose"):
         validate_template(program_template_doc(template_jq={"v": {"purpose": "verdict", "jq": {"content": "."}}}))
 
 
@@ -258,13 +266,13 @@ async def test_purpose_specific_keys_refused() -> None:
     # An ``input`` program may not declare ``reads``/``writes``; ``params`` is admitted on
     # BOTH purposes (an update's ``params`` names its ``$input`` keys). A key outside a
     # purpose's set is refused.
-    with pytest.raises(TemplateValidationError, match="declares no reads or writes"):
+    with pytest.raises(ValidationError, match="declares no reads or writes"):
         validate_template(
             program_template_doc(
                 template_jq={"v": {"purpose": "input", "writes": [["ledger"]], "jq": {"content": "."}}}
             )
         )
-    with pytest.raises(TemplateValidationError, match="reads_x\n  Extra inputs are not permitted"):
+    with pytest.raises(ValidationError, match="reads_x\n  Extra inputs are not permitted"):
         validate_template(
             program_template_doc(template_jq={"u": {"purpose": "update", "reads_x": [["a"]], "jq": {"content": "[]"}}})
         )
@@ -382,7 +390,7 @@ async def test_a_blank_reconcile_input_check_is_refused() -> None:
 
 
 async def test_reconcile_missing_a_program_is_refused() -> None:
-    with pytest.raises(TemplateValidationError, match=r"reconcile\.close\n  Field required"):
+    with pytest.raises(ValidationError, match=r"reconcile\.close\n  Field required"):
         validate_template(program_template_doc(reconcile={"orphans": {"content": "."}}))
 
 
@@ -434,11 +442,11 @@ async def test_reconcile_by_id_is_accepted_and_round_trips() -> None:
 
 async def test_program_body_with_a_stray_key_is_refused() -> None:
     # A stray key inside the nested templated-text value is refused by the value type.
-    with pytest.raises(TemplateValidationError, match=r"template_jq\.v\.jq\.extra\n  Extra inputs are not permitted"):
+    with pytest.raises(ValidationError, match=r"template_jq\.v\.jq\.extra\n  Extra inputs are not permitted"):
         validate_template(
             program_template_doc(template_jq={"v": {"purpose": "input", "jq": {"content": ".", "extra": 1}}})
         )
-    with pytest.raises(TemplateValidationError, match=r"reconcile\.orphans\.extra\n  Extra inputs are not permitted"):
+    with pytest.raises(ValidationError, match=r"reconcile\.orphans\.extra\n  Extra inputs are not permitted"):
         validate_template(
             program_template_doc(
                 reconcile={
@@ -447,6 +455,31 @@ async def test_program_body_with_a_stray_key_is_refused() -> None:
                 }
             )
         )
+
+
+def test_a_by_id_fragment_document_is_checked_without_its_fragment() -> None:
+    typed = validate_template_document(template_doc(schema={"id": "schemas/base"}))
+    assert typed.schema_ == TemplatedText(id="schemas/base")
+    with pytest.raises(TemplateValidationError, match="template_jq name"):
+        validate_template_document(
+            template_doc(
+                schema={"id": "schemas/base"}, template_jq={"Bad": {"purpose": "input", "jq": {"content": "."}}}
+            )
+        )
+
+
+def test_a_fragment_is_checked_against_its_document_and_answered_with_the_defaults_in_place() -> None:
+    typed = validate_template_document(
+        template_doc(
+            schema={"id": "schemas/base"},
+            parameters={"cap": {"schema": {"type": "object"}, "default": {"type": "integer"}}},
+            regimes=[{"path": ["cap"], "regime": "single"}],
+        )
+    )
+    fragment = {"type": "object", "properties": {"cap": {"$parameter": "cap"}}}
+    assert validate_template_fragment(typed, fragment) == {"type": "object", "properties": {"cap": {"type": "integer"}}}
+    with pytest.raises(TemplateValidationError, match="not a property of the fragment"):
+        validate_template_fragment(typed, {"type": "object", "properties": {"other": {"type": "string"}}})
 
 
 def test_the_program_bodies_are_listed_with_their_sites_in_document_order() -> None:

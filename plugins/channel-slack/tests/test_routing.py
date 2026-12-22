@@ -8,11 +8,10 @@ before either, so no message bridges without passing them first.
 from __future__ import annotations
 
 import json
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from tai42_contract.channels import Correlation, InboundAnswerOutcome
+from tai42_contract.channels import InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.settings import reset_all_settings
 
@@ -25,6 +24,7 @@ from .conftest import (
     TEST_SIGNING_SECRET,
     body_json,
     make_request,
+    seed_correlation,
     signed_headers,
 )
 
@@ -57,13 +57,6 @@ def _message(**overrides: Any) -> dict[str, Any]:
     return event
 
 
-def _seed_correlation(fake_redis) -> None:
-    fake_redis.store[_CORR_KEY] = Correlation(
-        callback_url=_CALLBACK, interaction_id="int-7", ttl_deadline=datetime(2999, 1, 1, tzinfo=UTC)
-    ).model_dump_json()
-    fake_redis.ttls[_CORR_KEY] = 300
-
-
 async def test_uncorrelated_routed_message_reaches_accept_with_bridge_args(fake_redis, stub_conversations):
     # our_identity = bot user id, client_address = event channel, provider_message_id
     # = event_id.
@@ -71,16 +64,16 @@ async def test_uncorrelated_routed_message_reaches_accept_with_bridge_args(fake_
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
-    assert call.channel == "slack"
-    assert call.our_identity == TEST_BOT_USER_ID
-    assert call.client_address == "C0OUTSIDE"
+    assert call["channel"] == "slack"
+    assert call["our_identity"] == TEST_BOT_USER_ID
+    assert call["client_address"] == "C0OUTSIDE"
     # The provider attests the channel id, so the accountable turn-cap key is that same
     # attested address — no separate keying.
-    assert call.cap_key == "C0OUTSIDE"
-    assert call.cap_key == call.client_address
-    assert call.text == "how do I reset my password?"
-    assert call.provider_message_id == "Ev001"
-    assert call.medium_message_id == "1712345679.000200"
+    assert call["cap_key"] == "C0OUTSIDE"
+    assert call["cap_key"] == call["client_address"]
+    assert call["text"] == "how do I reset my password?"
+    assert call["provider_message_id"] == "Ev001"
+    assert call["medium_message_id"] == "1712345679.000200"
     assert _DEDUPE_KEY in fake_redis.store  # processed: retries ack as duplicate
 
 
@@ -113,11 +106,11 @@ async def test_a_blank_message_gets_one_unreadable_notice_and_no_turn(text, fake
     assert body_json(response) == {"status": "ignored"}
     assert stub_conversations.accept_calls == []
     (rejected,) = stub_conversations.rejected_calls
-    assert rejected.channel_id == "slack"
-    assert rejected.recipient == TEST_DEFAULT_RECIPIENT
-    assert rejected.sender_identity == TEST_BOT_USER_ID
-    assert rejected.kind == "text"
-    assert rejected.reason is InboundRejectionReason.UNREADABLE
+    assert rejected["channel_id"] == "slack"
+    assert rejected["recipient"] == TEST_DEFAULT_RECIPIENT
+    assert rejected["sender_identity"] == TEST_BOT_USER_ID
+    assert rejected["kind"] == "text"
+    assert rejected["reason"] is InboundRejectionReason.UNREADABLE
     assert _DEDUPE_KEY in fake_redis.store  # acked, claim kept
 
 
@@ -135,7 +128,7 @@ async def test_bridge_infrastructure_failure_propagates_and_releases_claim(fake_
 async def test_pending_question_reply_resolves_ask_and_never_bridges(fake_redis, channels, stub_conversations):
     # Correlation precedence: a thread reply matching a pending question resolves via
     # the ladder; the caller's bridge is never reached.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     event = _message(thread_ts=_THREAD_TS, text="yes, do it")
@@ -155,8 +148,8 @@ async def test_expired_thread_reply_bridges_not_ignored(fake_redis, http_script,
     assert body_json(response) == {"status": "accepted"}
     assert http_script.requests == []  # no forward: nothing correlated
     (call,) = stub_conversations.accept_calls
-    assert call.client_address == TEST_ALLOWED_RECIPIENT
-    assert call.text == "following up"
+    assert call["client_address"] == TEST_ALLOWED_RECIPIENT
+    assert call["text"] == "following up"
 
 
 @pytest.mark.parametrize(
@@ -225,7 +218,7 @@ async def test_bot_user_id_unset_does_not_block_ask_path(fake_redis, channels, s
     # context the ladder uses on a terminal 404, not the forward).
     monkeypatch.delenv("CHANNEL_SLACK_BOT_USER_ID")
     reset_all_settings()
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     event = _message(thread_ts=_THREAD_TS, text="yes")
@@ -244,7 +237,9 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(fa
     from tai42_channel_slack.inbound.routing import bridge_message
 
     def _dropped() -> float:
-        return REGISTRY.get_sample_value("tai_entry_params_dropped_total", {"door": "slack", "unit": "set"}) or 0.0
+        return (
+            REGISTRY.get_sample_value("tai_entry_params_dropped_total", {"door": "channel:slack", "unit": "set"}) or 0.0
+        )
 
     before = _dropped()
     over_bound = {f"k{i}": "v" for i in range(17)}
@@ -255,9 +250,9 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(fa
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
-    assert call.params is None
-    assert call.text == "hello"
+    assert call["params"] is None
+    assert call["text"] == "hello"
     assert _dropped() == before + 1
     warnings = [r for r in caplog.records if r.levelname == "WARNING" and "entry params dropped" in r.getMessage()]
     assert len(warnings) == 1
-    assert "slack" in warnings[0].getMessage()
+    assert "channel:slack" in warnings[0].getMessage()

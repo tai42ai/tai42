@@ -17,7 +17,6 @@ from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any, Final, Protocol, cast
 
 from tai42_kit.llm.checkpoint.retention import ThreadRetention, platform_retention
-from tai42_kit.llm.settings import llm_provider_settings
 
 if TYPE_CHECKING:
     from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
@@ -76,7 +75,7 @@ class FinishedThreadLedger(Protocol):
 def as_utc(at: datetime) -> datetime:
     """``at`` in UTC; a naive time raises ``ValueError``."""
     if at.tzinfo is None:
-        raise ValueError("a finished-thread ledger time must be timezone-aware")
+        raise ValueError("a checkpoint store time must be timezone-aware")
     return at.astimezone(UTC)
 
 
@@ -117,12 +116,9 @@ async def stale_threads_by_walk(
 
 
 async def _ledger(provider: str | None, conn_string: str | None) -> FinishedThreadLedger:
-    from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
+    from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry, configured_store
 
-    settings = llm_provider_settings()
-    resolved_provider = settings.checkpoint if provider is None else provider
-    resolved_conn = settings.checkpoint_conn_string if conn_string is None else conn_string
-    return await checkpoint_registry().ledger(resolved_provider, resolved_conn)
+    return await checkpoint_registry().ledger(*configured_store(provider, conn_string))
 
 
 async def mark_threads_finished(

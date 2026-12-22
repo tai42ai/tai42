@@ -30,11 +30,11 @@ lifecycle_modules:          # modules with on_startup / on_reload handlers
   # - tai42_skeleton.webhooks.builtin.shared_secret
 routers_modules: []         # modules adding HTTP routers
   # The interactions HTTP surface (SSE stream + human answer door + the public
-  # callback doors that external-format ask questions wake through) ships as
+  # callback routes that external-format ask questions wake through) ships as
   # a router module; opt it in when you use ask, and required for `external`.
   # - tai42_skeleton.routers.interactions
-  # The agents HTTP surface (list registered agents + run one over an SSE stream
-  # of its StreamEvents); opt it in to drive agents from a UI.
+  # The agents HTTP surface (the versioned agent templates, the agent defaults,
+  # kinds and skills); opt it in to manage agent templates from a UI.
   # - tai42_skeleton.routers.agents
   # The background tool-runs surface (submit a tool run, poll its result, list
   # recent runs) — for long / interactive tool runs that outlive one request.
@@ -57,10 +57,10 @@ routers_modules: []         # modules adding HTTP routers
   # when an accounts provider is installed.
   # - tai42_skeleton.routers.login
 middlewares_modules: []     # modules adding your own middlewares
-  # The app-level rate limiter is registered automatically — always on, so an open
-  # door never ships without flood control. Its coverage is DERIVED from the route
+  # The app-level rate limiter is registered automatically — always on, so a public
+  # route never ships without flood control. Its coverage is DERIVED from the route
   # registry: every route registered `authed=False` is throttled, a plugin's new
-  # public door included, with no list to keep in step. Tune or turn off a door
+  # public route included, with no list to keep in step. Tune or turn off a route
   # family's budget via TAI_RATE_LIMIT_* env (every family enabled by default).
 extensions_modules: []      # modules registering tool extensions
   # The skeleton ships built-in tool extensions; opt one in by naming its module
@@ -102,16 +102,16 @@ extensions_modules: []      # modules registering tool extensions
 #   api_tools:
 #     enabled: true               # project operations as MCP tools (default true)
 #     expose_destructive: true    # include destructive ops (default true)
-#     include: []                 # op names to add (e.g. a tier-2 op like update_manifest)
-#     exclude: []                 # op names to drop from the projected surface
+#     include: []                 # operation faces to add (e.g. a tier-2 op like update_manifest)
+#     exclude: []                 # operation faces to drop from the projected surface
 tools:
   - title: my_tools
     module: myapp.tools
     include: [greet]
 
 # --- Agents -----------------------------------------------------------------
-# Each entry imports `module`; its `@tai42_app.agents.agent` decorator registers
-# the agent and auto-generates its run tool.
+# Each entry imports `module`, which registers its item's agent kind
+# (`tai42_app.agent_kinds.register`).
 agents:
   - title: my_agents
     module: myapp.agents

@@ -75,7 +75,7 @@ first: the same process id and the same arguments, and one
 `restarting with process prelude gevent.monkey:patch_all` log line. Every job's
 coroutine then runs on the host's event loop, the one loop the process's OS
 thread runs, beside the process's own work on it (the worker-bus subscription);
-the kit resources bound to that loop (pooled clients, checkpoint savers, stores)
+the kit resources bound to that loop (pooled clients, checkpoint savers)
 are the host's, released at its stop. rq's own scheduler, which moves delayed
 (`eta` / `countdown`) jobs onto the queue, runs as a thread of the worker
 process on every pool; on this one a job that holds the CPU stalls the host loop
@@ -126,6 +126,12 @@ logged at ERROR, outside `RQ_RETRY_ATTEMPTS`.
 like the worker's: the URL falls back to `TAI_DEFAULT_REDIS_URL`, and `-u/--url`
 replaces only the URL. The scheduler loop has no reconnect of its own, so the
 beat rides a Redis outage only within `RQ_RETRY_ATTEMPTS`; a longer one ends it.
+Each fire of a schedule is a job of its own, its id the schedule's name, `-fire-`
+and a fresh hex, while the schedule's job stays in the scheduler for the next
+run; a fire's job requeued after a failure runs under the same id again. A fire's
+job that succeeds is kept for the worker's result TTL; one that fails is kept, with
+its result, for the time from its fire to the schedule's next run, or, for a run by
+hand, to the cadence's next time counted from it.
 
 The dashboard opens its own Redis connection from its `--redis-url` option,
 outside the backend's connection settings, so the `RQ_` retry and timeouts do
@@ -198,9 +204,9 @@ need a worker without a label.
   finds its predecessor failed or unfinished raises). `sync_task` and
   `backend_task_result` (given a `timeout`)
   are for callers outside a job and raise `RuntimeError` inside one.
-- RQ has no disabled-schedule state, so `backend_list_schedules` always reports a
-  schedule as enabled, `backend_enable_schedule` writes nothing, and
-  `backend_disable_schedule` raises `UnsupportedBackendTool`, leaving the
+- RQ has no paused-schedule state, so `backend_list_schedules` always reports a
+  schedule as not paused, `backend_resume_schedule` writes nothing, and
+  `backend_pause_schedule` raises `UnsupportedBackendTool`, leaving the
   schedule as it is.
 - `backend_registered_tasks` and `backend_list_failed_tasks` raise
   `UnsupportedBackendTool`.
@@ -225,9 +231,13 @@ need a worker without a label.
   says so.
 - The rq scheduler cannot honour a relative interval: a schedule with `relative: true`
   is refused on create, update and import.
+- A schedule is an rq job whose id is its name, so a name holding anything but letters,
+  numbers, underscores and dashes is refused.
 - The worker runs every job — enqueued, or fired by the scheduler — under its own
   `RQ_TASK_TIMEOUT`, whatever timeout the job was stored with, so a change converges
   through a worker recycle.
+- A running worker keeps the Redis connection it built at boot, so a change to
+  `RQ_REDIS_URL` converges through a worker recycle.
 
 ## See also
 

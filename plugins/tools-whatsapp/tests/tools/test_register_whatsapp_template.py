@@ -12,14 +12,9 @@ import pytest
 
 from tai42_tools_whatsapp.tools.register_whatsapp_template import register_whatsapp_template
 
+from .conftest import json_responder
+
 _COMPONENTS = [{"type": "BODY", "text": "Hello {{1}}"}]
-
-
-def _responder(*, code: int = 200, body: str = '{"id": "tpl_1", "status": "PENDING"}') -> Callable[..., Any]:
-    def responder(_request: dict[str, Any]) -> tuple[int, dict[str, str], str]:
-        return code, {"Content-Type": "application/json"}, body
-
-    return responder
 
 
 def _call(**overrides: Any) -> dict[str, Any]:
@@ -36,7 +31,7 @@ def _call(**overrides: Any) -> dict[str, Any]:
 @pytest.mark.usefixtures("curl_app")
 def test_happy_path_posts_json_body(whatsapp_env: Callable[..., None], stub_server: Any) -> None:
     whatsapp_env(api_base_url=stub_server.base_url)
-    stub_server.set_responder(_responder())
+    stub_server.set_responder(json_responder('{"id": "tpl_1", "status": "PENDING"}'))
 
     result = _call()
     assert result == {"id": "tpl_1", "status": "PENDING"}
@@ -67,7 +62,7 @@ def test_empty_argument_raises(field: str, value: Any, match: str) -> None:
 @pytest.mark.usefixtures("curl_app")
 def test_non_2xx_propagates_without_leaking_token(whatsapp_env: Callable[..., None], stub_server: Any) -> None:
     whatsapp_env(access_token="super-secret-token", api_base_url=stub_server.base_url)
-    stub_server.set_responder(_responder(code=400, body='{"error": {"message": "invalid category"}}'))
+    stub_server.set_responder(json_responder(code=400, body='{"error": {"message": "invalid category"}}'))
     with pytest.raises(ValueError, match="register failed") as excinfo:
         _call()
     message = str(excinfo.value)

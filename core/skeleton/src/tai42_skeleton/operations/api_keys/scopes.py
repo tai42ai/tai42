@@ -51,6 +51,7 @@ async def add_scope_url(scope_id: str, url: str, pattern: str | None) -> dict[st
 @operation(
     summary="Remove a URL from all scopes",
     tags=["access-control"],
+    destructive=True,
     errors=[BadRequestError, NotFoundError, NotSupportedError],
     request_model=ScopeUrlRemove,
     response_model=UrlAck,
@@ -83,6 +84,7 @@ async def remove_scope_url(url: str) -> dict[str, str]:
 @operation(
     summary="Delete a scope",
     tags=["access-control"],
+    destructive=True,
     errors=[BadRequestError, NotFoundError, NotSupportedError],
     response_model=ScopeDeleteResult,
 )

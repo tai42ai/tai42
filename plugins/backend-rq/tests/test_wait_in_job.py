@@ -52,7 +52,7 @@ def enqueued(monkeypatch: pytest.MonkeyPatch, finished: Job) -> list[dict[str, A
 def _call(name: str, job_id: str) -> Callable[[], Awaitable[Any]]:
     if name == "backend_task_result":
         return lambda: tools.backend_task_result(job_id, timeout=5)
-    branch = stub_app.extensions.factories["sync_task"](sample_tool, "sample_tool", "doc")
+    branch = stub_app.extensions.registered["sync_task"][1](sample_tool, "sample_tool", "doc")
     return lambda: branch(text="hi")
 
 

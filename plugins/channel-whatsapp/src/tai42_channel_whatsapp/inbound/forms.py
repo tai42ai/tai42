@@ -18,7 +18,6 @@ from typing import Any
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import AnswerForwardError, SendOutcome
 from tai42_contract.conversations import AnswerPart, InboundRejectionReason
-from tai42_contract.interactions.models import Wording
 from tai42_kit.conversations.entry_params import put_entry_param
 from tai42_kit.utils.data.form_text import render_form_text
 
@@ -30,6 +29,7 @@ from tai42_channel_whatsapp.channel.forms import (
     form_boolean_words,
     form_field_words,
 )
+from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
 from tai42_channel_whatsapp.client import send_message, send_outcome
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
@@ -51,7 +51,7 @@ logger = logging.getLogger(__name__)
 # Flow before the participant is told it could not be processed and the ask is left to
 # time out. Each re-send spends a slot of the callback door's own rate limit
 # (keyed on this server's egress IP, shared across every channel), so the loop is
-# bounded — matching the web channel's answer-restore cap in spirit.
+# bounded.
 _MAX_FORM_REJECTIONS = 5
 
 # The lead-in prefixed to the door's own rejection message in a re-sent Flow body.
@@ -205,8 +205,8 @@ async def handle_form_reply(
     values ride keyed as the Flow submitted them: the schema that would map them back to
     the ask's property names is gone with the ask. A ``response_json`` that is not a JSON
     object carries no values to bridge and no text the intake would take: it is logged with a
-    warning and the participant gets one ``UNREADABLE`` rejection notice; the ``wamid``'s claim
-    stays, so a redelivery sends no second notice.
+    warning, the participant gets one ``UNREADABLE`` rejection notice, and its ``wamid`` is
+    marked handled, so a redelivery sends no second notice.
     ``params`` are the message-level referral entries, carried onto a bridged turn (the
     correlated-answer path takes none); ``reply_to_medium_message_id`` is the ``wamid`` the
     reply quotes, carried on both the answer and the bridged turn. The pending ask is peeked
@@ -239,10 +239,10 @@ async def handle_form_reply(
         return
 
     pending = await peek_pending(phone_number_id, wa_id)
-    if pending is None or not isinstance(flow_token, str) or flow_token != pending.interaction_id:
+    if pending is None or not isinstance(flow_token, str) or flow_token != pending.correlation.interaction_id:
         values = _submitted_values(response)
         form_params: dict[str, str] = {}
-        put_entry_param(form_params, "flow_token", flow_token, door="whatsapp")
+        put_entry_param(form_params, "flow_token", flow_token, door=CHANNEL_DOOR_NAME)
         await bridge_inbound(
             phone_number_id,
             wa_id,
@@ -390,21 +390,19 @@ async def recover_form_rejection(
       Meta's redelivery re-runs the ladder, re-hits the 400, and re-enters this path (the
       counter is spent only by a re-send that reached the participant).
     * At the cap — tell the participant once the form could not be processed (the caller's
-      ``answer.rejected_final`` with the same line in each ``{reason}``, else the default sentence)
-      and the ask times out on its side.
+      ``answer.rejected_final`` with the same line in each ``{reason}``, else the default sentence);
+      the ask times out on its side.
     """
-    if pending.interaction_id is None or pending.schema is None or pending.question is None:
+    if pending.schema is None or pending.question is None:
         raise AnswerForwardError(
-            f"cannot recover the form rejection for {wamid}: the pending record is missing its "
-            "interaction id, schema, or question text"
+            f"cannot recover the form rejection for {wamid}: the pending record is missing its schema or question text"
         )
-    interaction_id, schema = pending.interaction_id, pending.schema
+    interaction_id, schema = pending.correlation.interaction_id, pending.schema
     # Reproduce every per-send text from the stored wording catalogue: the form chapter's open
     # button, screen title, submit label and readback words so the re-sent Flow looks identical, the
     # caller's error line in place of the door's reason, and the caller's refusal sentences
-    # (``wording.answer.rejected`` / ``rejected_final``) carrying that line. A stored catalogue that
-    # fails to validate is a loud server-bug backstop, never a silent default.
-    wording = Wording.model_validate(pending.wording) if pending.wording is not None else None
+    # (``wording.answer.rejected`` / ``rejected_final``) carrying that line.
+    wording = pending.correlation.wording
     form = wording.form if wording is not None else None
     answer = wording.answer if wording is not None else None
     door_line = form.error_line if form is not None and form.error_line is not None else None
@@ -447,7 +445,7 @@ async def recover_form_rejection(
     )
     body_text = _rejection_body(pending.question, tail)
 
-    # A re-send that fails must NOT count the rejection, and its raise releases the wamid's claim:
+    # A re-send that fails must NOT count the rejection:
     # the record is still held (the ladder kept it), so letting the error propagate is
     # enough — Meta's redelivery re-runs the ladder and re-enters this path. The one
     # sender reproduces the SAME Flow from the pending record's inputs (re-creating it if

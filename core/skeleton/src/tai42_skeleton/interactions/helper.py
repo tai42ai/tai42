@@ -11,7 +11,7 @@ band.
 
 The ``external`` answer format acts on an EXTERNAL surface (sign, approve, pay):
 the caller blocks exactly as for any other format while the external system
-delivers the answer through a public callback door. ``link`` supplies that
+delivers the answer through a public callback route. ``link`` supplies that
 surface — a template carrying ``{callback_url}`` or a callable that builds the
 external resource from the callback URL and returns its final URL.
 """
@@ -21,10 +21,9 @@ from __future__ import annotations
 # ``secrets`` is the callback-ticket token source ``ask.timing`` mints with; it is
 # re-exported here so this module and the mint reference one shared module object.
 import secrets
-import uuid
 from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal
 
 from pydantic import BaseModel
@@ -39,16 +38,19 @@ from tai42_contract.interactions import (
     MediaItem,
     SuspendedInteraction,
     Wording,
+    check_ask_timing,
 )
+from tai42_contract.states import THREAD_KIND
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.settings import require
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.run_identity import conversation_sender_identity
-from tai42_skeleton.interactions.ask import delivery, park, persist, timing, validate, wait
-from tai42_skeleton.interactions.ask import payload as payload_shaping
+from tai42_skeleton.interactions.ask import park, validate, wait
+from tai42_skeleton.interactions.ask.delivery import DeliveryFrames
 from tai42_skeleton.interactions.ask.errors import InteractionLimitError, InteractionTimeoutError
+from tai42_skeleton.interactions.ask.prepared import AskShape, draft_ask
+from tai42_skeleton.interactions.session_ask import current_session_asker, refuse_elsewhere
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 
@@ -100,12 +102,13 @@ async def cancel_parks_for_thread(
     The entry point a conversation thread/route/person delete calls so a parked question the deletion
     would orphan is torn down instead of lingering muted until its expiry deadline. Reaches every park
     through the thread reverse index (a thread-bound background park) UNION the subject index for
-    ``(kind="thread", key=thread_id)`` (a conversation park on any scope) UNION the subject index of
+    ``(kind=THREAD_KIND, key=thread_id)`` (a conversation park on any scope) UNION the subject index of
     every ``(kind, key)`` in ``also_subjects``, and routes each through the ONE whole-run kill seam
-    (:func:`kill_park`): the driver teardown fires, the channel delivery is withdrawn and the run's
-    single ``withdrawn`` terminal is delivered (nothing is said into a thread being erased), never a
-    bare prune. Runs on one connection. A no-op when the interactions store is unconfigured.
-    Idempotent — safe to re-run under a delete's retry. Returns the interaction ids reached.
+    (:func:`kill_park`): the driver teardown fires, the settle the park owes its channel is completed
+    or left to its own record, and the run's single ``withdrawn`` terminal is delivered (nothing is
+    said into a thread being erased), never a bare prune. Runs on one connection. A no-op when the
+    interactions store is unconfigured. Idempotent — safe to re-run under a delete's retry. Returns the
+    interaction ids reached.
     """
     from tai42_skeleton.interactions.kill import kill_members
 
@@ -116,7 +119,7 @@ async def cancel_parks_for_thread(
     store = InteractionStore(interactions_settings().key_prefix)
     async with client_ctx(RedisClient, interactions_settings().redis) as conn:
         thread_members = await store.thread_park_members(conn, thread_id)
-        members = [*thread_members, *await store.subject_members(conn, "thread", thread_id)]
+        members = [*thread_members, *await store.subject_members(conn, THREAD_KIND, thread_id)]
         for kind, key in also_subjects:
             members.extend(await store.subject_members(conn, kind, key))
         reached = await kill_members(conn, store, members, reason=reason, terminal=PARK_COMPLETION_WITHDRAWN)
@@ -182,12 +185,14 @@ async def ask(
     the answering reply quoted (``None`` when it quoted none), and the answer's ``params``.
     Raises ``InteractionTimeoutError`` on expiry, ``InteractionLimitError`` when
     the ``max_concurrent`` guard trips, ``ValueError`` for a bad format/argument
-    combination or a blank ``audience``, ``CrossIdentityAudienceError`` when a
-    RESTRICTED caller addresses another identity (a loud cross-identity authorization
-    denial), and ``RuntimeError`` when an external question is asked without
-    ``TAI_PUBLIC_BASE_URL``. Invalid ``media`` raises
-    ``pydantic.ValidationError`` when the ``InteractionRequest`` is built, before
-    any state is written.
+    combination or a blank ``audience``,
+    :class:`~tai42_skeleton.access_control.write_audience.UnknownAudienceError` (a
+    ``ValueError``) for an ``audience`` no principal bears,
+    :class:`~tai42_skeleton.access_control.write_audience.AudienceOutsidePersonError` when a
+    non-administrator addresses a principal outside their own person, and ``RuntimeError``
+    when an external question is asked without ``TAI_PUBLIC_BASE_URL``. Invalid ``media`` raises
+    ``pydantic.ValidationError``, and one naming a stored media the ask may not take
+    ``BadRequestError``, each before any state is written.
 
     ``link`` is required for ``answer_format="external"`` (unless a ``channel``
     delivers the question) and forbidden otherwise.
@@ -209,7 +214,7 @@ async def ask(
     ``channel`` names a registered channel that delivers the question to a human
     on an external medium; ``None`` keeps the default Studio-inbox-only surface.
     A set channel forces the ticket + callback-URL mint for EVERY answer format
-    (the channel bridges the reply back through the public callback door),
+    (the channel bridges the reply back through the public callback route),
     forbids ``link`` and ``verifier`` (the channel owns delivery, and its
     forward is unsigned). ``answer_format="form"`` is delivered only over a
     channel that advertises ``supports_form_delivery``; a channel without the
@@ -260,12 +265,11 @@ async def ask(
     (the ladder's authoritative read). It takes effect only on a channel-delivered
     ask; an inbox-only ask records it but never reaches the ladder.
 
-    ``audience`` is the identity (a user_id) the question is addressed to:
-    a restricted identity sees and answers ONLY questions addressed to it, while an
-    unrestricted operator sees and may answer everything. Leave it unset for an
-    operator/broadcast question. It is the isolation axis — a WHO, distinct from
+    ``audience`` is the principal the question is addressed to; the write clamp decides it by
+    the asker's role (unset: a non-administrator's ask addresses their own principal, an
+    administrator's none) and the record carries its kind beside it. It is the isolation axis — a WHO, distinct from
     ``recipient`` (a channel delivery address — a WHERE) — and the two may be set
-    together (address the question to identity A AND deliver it over a channel).
+    together (address the question to principal A AND deliver it over a channel).
 
     ``media`` is optional display content rendered WITH the question — a list of
     ``MediaItem`` (or their dict form) each ``{"kind": "image"|"link", "url",
@@ -279,6 +283,9 @@ async def ask(
     channel shows it alongside the question text. Media is an ENHANCEMENT, not
     structure, so it rides no capability flag: a channel that renders only text simply
     ignores ``delivery.media`` and shows the question, never refusing the send.
+    An item, or a form page's image, naming a stored media by its served reference may be the asking principal's
+    pending upload where the question is delivered into a conversation, whose record then
+    owns it; any other question takes only a media the platform already holds.
 
     ``options`` is the SELECT answer set (required there) and, for a ``text`` question,
     an OPTIONAL list of SUGGESTED REPLIES: a tapped option submits its own text as the
@@ -340,8 +347,36 @@ async def ask(
     ``on_expiry`` selects what the expiry reaper does when a parked ask's deadline lapses
     unanswered: ``"kill"`` (the default) tears the whole run chain down; ``"resume"`` resumes the
     continuation with the expiry marker. Read only for an async park.
+
+    Inside a session (the session deposited its asker around the act) the ask is the session's:
+    addressed to its owner and delivered through its door, so an ``audience`` naming anyone else, a
+    ``channel`` and a ``recipient`` raise ``ValueError``; ``mode``, ``to`` and ``on_expiry`` are not
+    read, the call waits for the answer the session hands it, and a ``timeout`` is the ask's expiry.
     """
-    validation = validate.validate_ask_arguments(
+    shape = AskShape(
+        question=question,
+        options=options,
+        data=data,
+        pages=pages,
+        reaction_tool=reaction_tool,
+        reactions=reactions,
+        wording=wording,
+        link=link,
+        group_id=group_id,
+        on_mismatch=on_mismatch,
+        sensitive=sensitive,
+        media=media,
+        payload=payload,
+    )
+    asker = current_session_asker()
+    if asker is not None:
+        # Inside a session every ask of a person is the session's: addressed to its owner, delivered through its
+        # door, and answered to this call whatever ``mode`` or ``to`` it passed; a ``timeout`` is its expiry.
+        refuse_elsewhere(asker.owner, audience=audience, channel=channel, recipient=recipient)
+        check_ask_timing(timeout=timeout, expiry_at=expiry_at)
+        expires = expiry_at if timeout is None else datetime.now(UTC) + timedelta(seconds=timeout)
+        return await asker.ask(shape, answer_format=answer_format, schema=schema, verifier=verifier, expiry_at=expires)
+    validation = await validate.validate_ask_arguments(
         question,
         answer_format=answer_format,
         options=options,
@@ -361,157 +396,53 @@ async def ask(
         reaction_tool=reaction_tool,
         reactions=reactions,
     )
-    fmt = validation.fmt
-    schema = validation.schema
-    audience = validation.audience
-
-    # The ask reads its settings through the cached accessor at each use and keeps none across an
-    # await: a sync ask blocks for its answer, and a configuration reload in the meantime retires
-    # the instance a held local would pin.
-    # OFF gate — a loud, named raise before any state is written: an unconfigured
-    # interactions store cannot hold the question, so ``ask`` fails naming the
-    # env var that turns the feature on rather than reaching for an absent Redis.
-    require(
-        interactions_settings().redis.redis_url,
-        "the interactions store",
-        "INTERACTIONS_REDIS_URL",
-        "TAI_DEFAULT_REDIS_URL",
-    )
 
     # Async resolves its resume continuation up front, before any state is written: an
     # async ask with no bound driver or no identity to rebind it as is a caller error
     # that must fail loudly. A sync ask carries an empty (all-None) binding.
     park_binding = park.resolve_async_continuation(to) if mode == "async" else park.AsyncParkBinding()
 
-    window = timing.resolve_deadline(mode, timeout, expiry_at, interactions_settings())
-
-    interaction_id = str(uuid.uuid4())
-    group = group_id or str(uuid.uuid4())
-    store = InteractionStore(interactions_settings().key_prefix)
-    reply_key = store.reply_key(interaction_id)
-
     # A ``to="caller"`` ask addresses another RUN, never a human: it performs NO send of any
-    # kind (no callback ticket, no external link, no channel delivery, no re-park notice). Its
+    # kind (no callback ticket, no external link, no channel delivery). Its
     # question fields are shape-validated above but not acted on; its answer is handed back by
     # the run that resolves it.
     caller_addressed = to == "caller"
-
-    # A set channel or the external format bridges the reply back through the public
-    # callback door, so it forces the ticket + callback-URL mint for EVERY answer format —
-    # never for a caller-addressed ask, which is not delivered.
-    callback = (
-        None
-        if caller_addressed
-        else timing.mint_callback_ticket(
-            interactions_settings(), window, mode, force=validation.is_external or channel is not None
-        )
-    )
-
-    if validation.is_external and not caller_addressed:
-        if callback is None:
-            raise AssertionError
-        if channel is not None:
-            # Channel-delivered external ask: the channel presents the tappable URL and
-            # that URL IS the callback door — no link builder runs.
-            final_url = callback.callback_url
-        else:
-            # ``link`` is non-None here (validated above); resolve BEFORE any persist so
-            # a failed builder leaves zero state.
-            final_url = await payload_shaping.resolve_link(link, callback.callback_url)  # type: ignore[arg-type]
-        format_payload = payload_shaping.build_payload(
-            fmt, options, schema, url=final_url, verifier=validation.verifier, wording=wording
-        )
-    else:
-        format_payload = payload_shaping.build_payload(
-            fmt,
-            options,
-            schema,
-            data=data,
-            pages=pages,
-            reactions=reactions,
-            wording=wording,
-        )
-
     # An ask delivered into the conversation the run answers goes from that conversation's
     # identity, as the conversation's reply does; any other delivery from the channel's default.
     sender_identity = (
         await conversation_sender_identity(channel, recipient) if channel is not None and not caller_addressed else None
     )
 
-    stored_media = await persist.persist_question(
-        store,
-        window,
-        callback,
+    draft = await draft_ask(
+        validation,
+        shape,
         park_binding,
-        interaction_id=interaction_id,
-        group=group,
-        question=question,
-        fmt=fmt,
-        format_payload=format_payload,
-        reaction_tool=reaction_tool,
-        on_mismatch=on_mismatch,
-        reply_to=reply_key,
-        sensitive=sensitive,
+        schema=validation.schema,
+        verifier=validation.verifier,
         channel=channel,
         recipient=recipient,
         sender_identity=sender_identity,
-        audience=audience,
-        media=media,
         mode=mode,
+        timeout=timeout,
         expiry_at=expiry_at,
         to=to,
-        payload=payload,
         on_expiry=on_expiry,
+        session=None,
     )
-
+    prepared = await draft.persist()
+    interaction_id = prepared.interaction_id
     with _question_standing(working_signal.current_run_id(), interaction_id) as answered:
         # Deliver through the channel AFTER the question is persisted (the callback ticket
         # must be claimable before any human can act on it) and BEFORE the blocking wait.
         # A caller-addressed ask is never delivered — it addresses a run, not a human.
         if channel is not None and not caller_addressed:
-            if validation.channel_obj is None:
-                raise AssertionError
-            if callback is None:
-                raise AssertionError
-            delivery_frame = delivery.build_delivery_frame(
-                interaction_id=interaction_id,
-                recipient=recipient,
-                sender_identity=sender_identity,
-                question=question,
-                fmt=fmt,
-                options=options,
-                format_payload=format_payload,
-                stored_media=stored_media,
-                on_mismatch=on_mismatch,
-                callback_url=callback.callback_url,
-                timeout_at=window.timeout_at,
-                sensitive=sensitive,
-            )
-            await delivery.deliver_with_retry(
-                validation.channel_obj,
-                delivery_frame,
-                store,
-                window,
-                channel=channel,
-                recipient=recipient,
-                interaction_id=interaction_id,
-                group=group,
-                question=question,
-                sensitive=sensitive,
-            )
+            await prepared.deliver_frames(DeliveryFrames(first=prepared.delivery_frame(), fallback=None))
 
         # Async park: the question is persisted (and, when a channel was given, delivered)
         # exactly as sync — but the caller is NOT blocked. Return the sentinel now; a later
         # answer (either door) or the expiry reaper resumes work by running the stored
         # generic continuation as the stored identity.
         if mode == "async":
-            # A CHAINED caller waiting on this run inherited ITS horizon from the run's
-            # previous ask, so tell it this park's deadline. Fired only for a re-park of a run
-            # a chained caller waits on (a first park and the dispatcher's own park notify
-            # nothing) and only once the park is persisted — never for a caller-addressed ask,
-            # which performs no send of any kind.
-            if not caller_addressed:
-                await park.notify_repark(expiry_at, interaction_id=interaction_id)
             # The sentinel names the resume continuation this park was stamped with, so a
             # caller that would adopt the park as its OWN suspended state can check it owns
             # it instead of parking behind a resume fired elsewhere. ``caller_interaction_ids``
@@ -526,11 +457,11 @@ async def ask(
             )
 
         answer = await wait.await_answer(
-            store,
-            window,
+            prepared.store,
+            prepared.window,
             interaction_id=interaction_id,
-            group=group,
-            reply_key=reply_key,
+            group=prepared.group,
+            reply_key=prepared.reply_key,
             question=question,
             sensitive=sensitive,
         )

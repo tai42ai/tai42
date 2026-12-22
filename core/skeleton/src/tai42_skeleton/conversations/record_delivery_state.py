@@ -16,9 +16,9 @@ from tai42_skeleton.conversations import records as _records
 from tai42_skeleton.conversations.models import DeliveryStatus, SentMessage
 from tai42_skeleton.conversations.record_keys import _member
 from tai42_skeleton.conversations.record_scripts import (
+    _BUMP_ATTEMPT_LUA,
     _CLAIM_DELIVERY_LUA,
     _DELIVERED_LUA,
-    _F_ATTEMPTS,
     _FAILED_LUA,
     _PROVISIONAL_LUA,
     _RECEIPT_LUA,
@@ -27,7 +27,7 @@ from tai42_skeleton.conversations.record_scripts import (
 from tai42_skeleton.conversations.record_send_scripts import (
     _INDEX_OUTBOUND_LUA,
 )
-from tai42_skeleton.conversations.record_store_base import RecordStoreBase, decode_landing
+from tai42_skeleton.conversations.record_store_base import Landing, RecordStoreBase, decode_landing
 from tai42_skeleton.utils.redis_typing import awaited, eval_script
 
 logger = logging.getLogger(__name__)
@@ -62,19 +62,22 @@ class RecordDeliveryMixin(RecordStoreBase):
             )
 
     async def bump_attempt(self, message_id: str) -> int:
-        """Increment and return the record's attempt count — one per send attempt."""
+        """Increment and return the record's attempt count — one per send attempt.
+
+        -1 when the record is gone, and nothing is written.
+        """
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
-            return int(await awaited(r.hincrby(self.settings.keyspace.record_key(message_id), _F_ATTEMPTS, 1)))
+            return int(await eval_script(r, _BUMP_ATTEMPT_LUA, 1, self.settings.keyspace.record_key(message_id)))
 
     async def mark_provisional(
         self, message_id: str, sends: list[SentMessage], attempts: int, now: float, token: str
     ) -> int:
         """Move ``message_id`` to ``provisional`` awaiting an async delivery receipt or grace expiry.
 
-        Returns 1 transitioned, 0 already terminal, -1 gone, -3 a different worker's live lease. A
-        receipt that arrived during the send is applied in this same step, straight to its terminal
-        (skipping ``provisional``): 2 when the parked receipt was ``delivered``, 3 when it was
-        ``failed``. ``token`` is the delivery lease this caller holds.
+        Returns 1 transitioned, 0 already terminal, -1 gone, -3 a different worker's live lease. Where
+        the receipts the record took during the send already decide it, this same step writes that
+        terminal (skipping ``provisional``): 2 when every message was reported ``delivered``, 3 when
+        any was reported ``failed``. ``token`` is the delivery lease this caller holds.
         """
         grace_deadline = now + self.settings.delivery_grace_seconds
         keys = self._record_keys(message_id, DeliveryStatus.PROVISIONAL)
@@ -129,18 +132,13 @@ class RecordDeliveryMixin(RecordStoreBase):
 
     async def mark_failed(
         self, message_id: str, attempts: int, now: float, token: str, *, sends: list[SentMessage]
-    ) -> int:
+    ) -> Landing:
         """Terminal failed write with the retention TTL, recording the parts already sent (``sends``).
 
-        Returns 1 transitioned, 0 already failed, -1 gone, -2 the send already completed
-        (delivered/shed/provisional), -3 a different worker's live lease. ``token`` is the delivery
-        lease this caller holds.
-
-        A sender-side failure that reaches this real terminal beats a receipt only staged against
-        an in-flight record: the Lua drops the staged ``pending_receipt`` in the same step and
-        signals it with code 2, which this wrapper logs at WARNING (the drop is operator-visible)
-        and remaps to 1 — the record's failed state is the truthful outcome, so the drop is a
-        defined, logged next state, never an error hidden.
+        The landing's ``code`` is 1 transitioned, 0 already failed, -1 gone, -2 the send already
+        completed (delivered/shed/provisional), -3 a different worker's live lease. Its ``detail`` is
+        ``FAILED_BY_RECEIPT`` where this write ended the record and a message ``sends`` names is
+        reported failed by receipt, else empty. ``token`` is the delivery lease this caller holds.
         """
         keys = self._record_keys(message_id, DeliveryStatus.FAILED)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
@@ -160,15 +158,7 @@ class RecordDeliveryMixin(RecordStoreBase):
                 )
             )
         await self._announce_landed(message_id, landing)
-        result = landing.code
-        if result == 2:
-            logger.warning(
-                "conversations: record %r failed while a receipt was parked; the parked receipt is dropped "
-                "— the send-side terminal is the outcome",
-                message_id,
-            )
-            return 1
-        return result
+        return landing
 
     async def mark_unreadable(self, message_id: str, now: float) -> int:
         """Move an unrecoverable sweep row to the terminal ``failed`` state, applying the retention TTL.
@@ -179,10 +169,6 @@ class RecordDeliveryMixin(RecordStoreBase):
         worker holds a live delivery lease — in which case the row is left to that holder (it finishes
         it, or its lease lapses and the next sweep transitions it) and the -3 is logged at WARNING, a
         defined next state, never a swallow.
-
-        A corrupt row that carried a staged receipt has it dropped in the same step, signalled by
-        code 2, which this wrapper logs at WARNING and remaps to 1: first terminal wins, the sweep's
-        failed state is the truthful outcome and the drop is operator-visible, never hidden.
         """
         keys = self._record_keys(message_id, DeliveryStatus.FAILED)
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
@@ -199,49 +185,43 @@ class RecordDeliveryMixin(RecordStoreBase):
                 )
             )
         await self._announce_landed(message_id, landing)
-        result = landing.code
-        if result == 2:
-            logger.warning(
-                "conversations: record %r unreadable while a receipt was parked; the parked receipt is dropped "
-                "— the send-side terminal is the outcome",
-                message_id,
-            )
-            return 1
-        if result == -3:
+        if landing.code == -3:
             logger.warning(
                 "conversations: record %r is under a live foreign delivery lease; left to its holder this sweep",
                 message_id,
             )
-        return result
+        return landing.code
 
     async def ingest_receipt(
-        self, message_id: str, channel: str, provider_message_id: str, receipt: DeliveryReceipt, now: float
+        self, message_id: str, provider_message_id: str, receipt: DeliveryReceipt, now: float
     ) -> int:
-        """Ingest an out-of-band receipt for the outbound ``provider_message_id`` on ``channel``.
+        """Ingest an out-of-band receipt for the record's outbound ``provider_message_id``.
 
-        Returns 1 transitioned (a ``provisional`` record settled), 2 parked (the record's send is
-        still in flight — the receipt is staged and applied by the completing provisional write), 0
-        already in the receipt's terminal state or re-parked to the same target, -1 gone, -2 a
-        conflicting terminal or a different target already parked, -3 the id resolved to a record in
-        a state that never sent an answer. While the record's send is in flight the id's receipt flag
-        is kept for the answer retention, whatever the record's verdict: a worker that resumes the send
-        reads it.
+        The receipt is kept on the record under its message, whose first report stands, and the record's
+        outcome is the verdict of the messages its ``sends`` names: ``failed`` once any is reported failed,
+        ``delivered`` once every one is reported delivered. Returns 1 transitioned (a ``provisional`` record settled),
+        2 recorded with the outcome not yet decided (the send is still in flight, or other messages are
+        unreported), 0 already in the receipt's terminal state or the same report again, -1 gone, -2 the
+        other terminal or a different report of the same message, -3 the id resolved to a record in a
+        state that never sent an answer, 4 recorded for a message a settled send's ``sends`` does not name
+        (a worker sent it after losing the delivery lease), which decides nothing.
         """
         target = DeliveryStatus.DELIVERED if receipt is DeliveryReceipt.DELIVERED else DeliveryStatus.FAILED
         keys = self._record_keys(message_id, target)
-        keys.append(self.settings.keyspace.receipt_flag_key(channel, provider_message_id))
-        return await self._apply_receipt(keys, message_id, target, now)
+        return await self._apply_receipt(keys, message_id, target, now, provider_message_id)
 
     async def confirm_after_grace(self, message_id: str, now: float) -> int:
-        """Confirm ``message_id`` ``delivered`` because its grace window elapsed with no receipt.
+        """Confirm ``message_id`` ``delivered``: its grace window elapsed before its messages' receipts decided it.
 
-        The record step a ``delivered`` receipt takes, with no provider id: a record a receipt already
+        The record step of a receipt, with no provider id: a record a receipt already
         made terminal is left as it is. Returns :meth:`ingest_receipt`'s codes.
         """
         keys = self._record_keys(message_id, DeliveryStatus.DELIVERED)
-        return await self._apply_receipt(keys, message_id, DeliveryStatus.DELIVERED, now)
+        return await self._apply_receipt(keys, message_id, DeliveryStatus.DELIVERED, now, "")
 
-    async def _apply_receipt(self, keys: list[str], message_id: str, target: DeliveryStatus, now: float) -> int:
+    async def _apply_receipt(
+        self, keys: list[str], message_id: str, target: DeliveryStatus, now: float, provider_message_id: str
+    ) -> int:
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             landing = decode_landing(
                 await eval_script(
@@ -254,6 +234,7 @@ class RecordDeliveryMixin(RecordStoreBase):
                     self.settings.answer_retention_ttl_seconds * 1000,
                     message_id,
                     self._index_score(target, now),
+                    provider_message_id,
                 )
             )
         await self._announce_landed(message_id, landing)
@@ -268,8 +249,8 @@ class RecordDeliveryMixin(RecordStoreBase):
 
         One script on the record's row, idempotent per (key, record), so re-indexing a chunk that
         is already indexed changes nothing. ``client_address`` is the address inbound uses for the
-        participant (the record's own). Written with the retention TTL; a receipt flag an id's early
-        receipt already set is kept for the retention too, since the record's send is in flight. Returns 1
+        participant (the record's own). Written with the retention TTL; the receipt a flag
+        holds of an id reported before it was indexed is taken onto the record. Returns 1
         written (or nothing to write), -1 the row is gone and nothing was written.
         """
         ids = list(dict.fromkeys(outbound_ids))
@@ -289,6 +270,7 @@ class RecordDeliveryMixin(RecordStoreBase):
                     message_id,
                     self.settings.answer_retention_ttl_seconds * 1000,
                     len(ids),
+                    json.dumps(ids),
                 )
             )
 

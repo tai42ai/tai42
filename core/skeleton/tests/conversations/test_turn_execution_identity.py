@@ -1,32 +1,28 @@
-"""The turn runs AS the route's execution key: the shared tool seam enforces every tool
-the agent calls mid-turn, and revocation follows the key's live grants.
+"""The turn runs AS the route's runs_as key: the shared tool seam enforces the tool the
+turn dispatches, and revocation follows the key's live grants.
 
-Driven over the LIVE authz stack (real bind, run authorization and ``tools/binding.py``
-seam) with only the routing-row manager, answer store and outbound channel faked. What
-is pinned is the bridge's wiring: the identity is set for the turn, a denied tool never
-runs and becomes a delivered error outcome, and the contextvar is released at turn end.
+Driven over the LIVE authz stack (real bind and ``tools/binding.py`` seam) with only the
+routing-row manager, answer store and outbound channel faked. What is pinned is the
+bridge's wiring: the identity is set for the turn, a denied tool never runs and becomes a
+delivered error outcome, and the contextvar is released at turn end.
 """
 
 from __future__ import annotations
 
+import json
 import time
 
 import pytest
-from pydantic import BaseModel
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
-from tai42_contract.app import tai42_app
 from tai42_contract.conversations import ChannelConversationRoute, ConversationRoute
 from tai42_contract.template import TemplatedText
-from tests._helpers import AddressingChannel
-from tests.agent._memoryless import MemorylessTestAgent
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import poll_until
 
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.authz.execution_identity import get_execution_identity
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
@@ -38,23 +34,29 @@ from tai42_skeleton.conversations import target_config as target_config_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import reply_window as reply_window_module
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations.registry import operation_registry
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
-from .conftest import FakeManager
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .._fakes.access_control_gate import set_access_control
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    install_access_control_stores,
+)
+from .conftest import (
+    FakeChannel,
+    FakeManager,
+    _FakeApp,
+)
+from .fake_record_redis import FakeRecordRedis
+
+pytestmark = pytest.mark.usefixtures("unbound_with_registries_restored")
 
 _PROBE_ROUTER = "tests.authz._fixtures.execution_probe"
-_AGENT = "conv-agent"
-_RUN_PATH = f"/api/agents/{_AGENT}/runs"
 _FENCED_PATH = "/api/exec-probe/deploy/fenced"
 _READ_PATH = "/api/exec-probe/read"
 _PROBE_SCOPE = "probe"
-_RUN_SCOPE = "agents"
 _KEPT_SCOPE = "misc"
 
 
@@ -63,91 +65,43 @@ def _manifest() -> Manifest:
         {
             "api_tools": {"enabled": True},
             "tools": [{"title": "fxt", "module": "tests.app._fixtures.extended_tools", "include": ["shout"]}],
-            "routers_modules": [_PROBE_ROUTER, "tai42_skeleton.routers.agents"],
+            "routers_modules": [_PROBE_ROUTER],
             "default_routers": "none",
         }
     )
 
 
-class _ToolInput(BaseModel):
-    user_message: TemplatedText | None = None
-
-
-class ToolCallingAgent(MemorylessTestAgent):
-    """Resolves ONE tool by name mid-turn from the process-global facet and invokes it,
-    answering with its result — the agent-facing seam an agent (or a subagent) crosses for
-    a tool it resolves itself."""
-
-    tool_name = "conv-agent"
-    ToolInput = _ToolInput
-
-    def __init__(self, tool: str, arguments: dict) -> None:
-        self._tool = tool
-        self._arguments = arguments
-
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        [tool] = await tai42_app.tools.get_client_tools([self._tool])
-        return str(await tool.invoke(self._arguments))
-
-
-class FakeChannel(AddressingChannel):
-    def __init__(self) -> None:
-        self.sends: list = []
-
-    async def notify(self, notification):
-        self.sends.append(notification)
-        return self.outcome(notification, [f"out-{len(self.sends)}"])
-
-
-class _FakeChannels:
-    def __init__(self, channel: FakeChannel) -> None:
-        self._channel = channel
-
-    def get(self, name: str) -> FakeChannel:
-        return self._channel
-
-
-class _FakeDeliveryApp:
-    def __init__(self, channel: FakeChannel) -> None:
-        self.channels = _FakeChannels(channel)
-
-
-def _route(execution_key: str) -> ConversationRoute:
+def _route(runs_as: str, tool: str, arguments: dict) -> ConversationRoute:
+    """A route whose ``tool`` target the turn dispatches with ``arguments``."""
     return ChannelConversationRoute(
+        owner=runs_as,
         route_name="line",
-        door="channel",
-        target_kind="agent",
-        target_name=_AGENT,
-        execution_key=execution_key,
-        channel="twilio",
+        door="channel:twilio",
+        target_kind="tool",
+        target_name=tool,
+        start_expr=TemplatedText(content=json.dumps(arguments)),
+        runs_as=runs_as,
         our_identity="+15550001111",
-        execution_key_fingerprint=f"fp-{execution_key}",
+        runs_as_fingerprint=f"fp-{runs_as}",
     )
 
 
 @pytest.fixture
 def ac(monkeypatch) -> FakeAccessControlPg:
+    """A faked policy store carrying the turn's keys, under access control on: a dispatch is decided only then."""
+    set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()
     redis = FakeRedis()
-    pg.add_route(_RUN_PATH, _RUN_SCOPE)
     pg.add_route(_FENCED_PATH, _PROBE_SCOPE)
     pg.add_route(_READ_PATH, _PROBE_SCOPE)
     # An admin key — clears the run door and the fenced fence.
     pg.add_policy("k-admin", scopes=["*"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-admin"})
-    # A non-admin key holding the run door's scope AND the probe scope: runs the agent,
-    # clears the grantable read op's scope, but is fenced out of the fenced op.
-    pg.add_policy(
-        "k-run", scopes=[_RUN_SCOPE, _PROBE_SCOPE, _KEPT_SCOPE], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-run"}
-    )
-    # A non-admin key holding the run door's scope but NOT the probe scope: runs the agent
-    # but is denied the grantable read op for want of scope.
-    pg.add_policy("k-runonly", scopes=[_RUN_SCOPE, _KEPT_SCOPE], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-runonly"})
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
+    # A non-admin key holding the probe scope: clears the grantable read op's scope, but is
+    # fenced out of the fenced op.
+    pg.add_policy("k-run", scopes=[_PROBE_SCOPE, _KEPT_SCOPE], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-run"})
+    # A non-admin key NOT holding the probe scope: denied the grantable read op for want of scope.
+    pg.add_policy("k-runonly", scopes=[_KEPT_SCOPE], policy_data={KEY_FINGERPRINT_CLAIM: "fp-k-runonly"})
+    install_access_control_stores(monkeypatch, pg, redis)
     reset_route_index()
     role_grants_module.reset_role_grants_cache()
     return pg
@@ -158,37 +112,23 @@ def store(monkeypatch) -> ConversationRecordStore:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     caps_module._CAPS_CACHE.clear()
     fake = FakeRecordRedis()
-    monkeypatch.setattr(records_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(ledger_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(target_config_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(mode_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(redis_lease_module, "client_ctx", make_record_client_ctx(fake))
+    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(ledger_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(target_config_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(redis_lease_module, "client_ctx", client_ctx_yielding(fake))
     return ConversationRecordStore(ConversationsSettings())
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registries():
-    routes_snapshot = dict(route_registry._routes)
-    ops_snapshot = dict(operation_registry._generation.committed())
-    with tai42_app.bound(None):
-        try:
-            yield
-        finally:
-            route_registry._routes = routes_snapshot
-            operation_registry._generation.committed().clear()
-            operation_registry._generation.committed().update(ops_snapshot)
-
-
-def _wire_turn(monkeypatch, execution_key: str, tool: str, arguments: dict) -> tuple[FakeChannel, ConversationRoute]:
-    route = _route(execution_key)
+def _wire_turn(monkeypatch, runs_as: str, tool: str, arguments: dict) -> tuple[FakeChannel, ConversationRoute]:
+    route = _route(runs_as, tool, arguments)
     manager = FakeManager(route)
     channel = FakeChannel()
     monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
     monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: manager)
     # The reply's send and the turn's reply-window read resolve the SAME registered channel.
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeDeliveryApp(channel))
-    monkeypatch.setattr(reply_window_module, "tai42_app", _FakeDeliveryApp(channel))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {_AGENT: ToolCallingAgent(tool, arguments)})
+    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
+    monkeypatch.setattr(reply_window_module, "tai42_app", _FakeApp(channel))
     return channel, route
 
 
@@ -196,8 +136,8 @@ async def _run_turn_answer(store: ConversationRecordStore) -> tuple[str, str, st
     """Accept one channel message, wait for its turn to write an outcome, and return the
     record's ``(answer_status, answer, error)``. The record exists from the moment the
     message is accepted, so the wait is for the outcome, not for the record."""
-    import asyncio
-
+    # The channel's door, as the channel plugin declares it at registration.
+    app.channels.declare_door("twilio", "tests.conversations.channel")
     message_id = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -208,13 +148,17 @@ async def _run_turn_answer(store: ConversationRecordStore) -> tuple[str, str, st
         medium_message_id=None,
         reply_to_medium_message_id=None,
     )
-    for _ in range(200):
+
+    async def _outcome_written() -> bool:
         record = await store.get_record(message_id)
-        if record is not None and record.answer_status is not None:
-            assert record.answer is not None
-            return (record.answer_status, record.answer, record.error)
-        await asyncio.sleep(0.01)
-    raise AssertionError("the turn never wrote its outcome")
+        return record is not None and record.answer_status is not None
+
+    await poll_until(_outcome_written)
+    record = await store.get_record(message_id)
+    assert record is not None
+    assert record.answer_status is not None
+    assert record.answer is not None
+    return (record.answer_status, record.answer, record.error)
 
 
 # -- the seam fires under the turn's bound identity ----------------------------
@@ -230,18 +174,6 @@ async def test_a_capability_tool_runs_within_a_turn(ac, store, monkeypatch):
     assert answer == "hi there"
 
 
-class _IdentityProbeAgent(MemorylessTestAgent):
-    """Reads the bound execution identity from inside the running turn and answers with
-    the principal it is running as."""
-
-    tool_name = _AGENT
-    ToolInput = _ToolInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        identity = get_execution_identity()
-        return "unbound" if identity is None else identity.user_id
-
-
 async def test_the_identity_is_bound_for_the_turn_and_released_when_it_ends(ac, store, monkeypatch):
     # The binding lives in the TURN TASK's context (a copy of the accept-time one), so
     # both halves are read from inside that task: during the run, and at the record
@@ -254,15 +186,14 @@ async def test_the_identity_is_bound_for_the_turn_and_released_when_it_ends(ac, 
         released.append(None if identity is None else identity.user_id)
         return await complete_turn(self, record)
 
-    _wire_turn(monkeypatch, "k-run", "shout", {})
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {_AGENT: _IdentityProbeAgent()})
+    _wire_turn(monkeypatch, "k-run", "exec_probe_read", {"mark": "m"})
     monkeypatch.setattr(ConversationRecordStore, "complete_turn", _observe_then_complete)
 
     async with app.app_context(_manifest()):
         answer_status, answer, _error = await _run_turn_answer(store)
 
-    # The agent ran under the route's key...
-    assert (answer_status, answer) == ("answered", "k-run")
+    # The tool ran under the route's key, the one that holds its scope...
+    assert (answer_status, answer) == ("answered", "read:m")
     # ...and the moment the bound block exited, the turn's own context carried nothing —
     # the binding does not leak past the turn that opened it.
     assert released == [None]
@@ -281,9 +212,8 @@ async def test_an_operation_tool_the_key_lacks_is_denied_and_never_runs(ac, stor
     async with app.app_context(_manifest()):
         _probe_calls().clear()
         answer_status, answer, error = await _run_turn_answer(store)
-        # The key runs the agent (holds the run scope) but lacks the read op's scope: the
-        # seam denies the tool, so the turn is a delivered error outcome and the op body
-        # never ran.
+        # The key lacks the read op's scope: the seam denies the tool, so the turn is a
+        # delivered error outcome and the op body never ran.
         assert answer_status == "error"
         assert "something went wrong" in answer.lower()
         assert error is not None
@@ -330,7 +260,7 @@ async def test_a_fenced_operation_runs_under_an_admin_key(ac, store, monkeypatch
 # -- revocation is automatic: no cascade, just the key's live grants -----------
 
 
-async def test_a_deleted_execution_key_denies_the_turn(ac, store, monkeypatch):
+async def test_a_deleted_runs_as_key_denies_the_turn(ac, store, monkeypatch):
     # A key with no policy: the identity build itself refuses, so deleting the key
     # revokes the route with no cascade.
     _wire_turn(monkeypatch, "ghost", "shout", {"text": "hi"})
@@ -344,13 +274,12 @@ async def test_a_deleted_execution_key_denies_the_turn(ac, store, monkeypatch):
 async def test_descoping_the_key_denies_the_next_turn(ac, store, monkeypatch):
     from tai42_skeleton.access_control.settings import access_control_settings
 
-    # First turn: k-run holds the run-door scope, so the run is authorized and the
-    # capability tool answers.
-    _wire_turn(monkeypatch, "k-run", "shout", {"text": "ok"})
+    # First turn: k-run holds the probe scope, so the read op answers.
+    _wire_turn(monkeypatch, "k-run", "exec_probe_read", {"mark": "m"})
     async with app.app_context(_manifest()):
         answer_status, answer, _error = await _run_turn_answer(store)
         assert answer_status == "answered"
-        assert answer == "ok"
+        assert answer == "read:m"
 
         # De-scope the LIVE key; the version bump makes the next read a cache miss.
         policy = ac.policy("k-run")
@@ -362,8 +291,7 @@ async def test_descoping_the_key_denies_the_next_turn(ac, store, monkeypatch):
             await r.set(version_key, "2")
 
         answer_status2, _answer2, error2 = await _run_turn_answer(store)
-    # The next turn under the SAME key is denied at the run gate: every turn reads the
-    # key's live grants.
+    # The next turn under the SAME key is denied: every turn reads the key's live grants.
     assert answer_status2 == "error"
     assert error2 is not None
     assert "denied" in error2
@@ -372,7 +300,7 @@ async def test_descoping_the_key_denies_the_next_turn(ac, store, monkeypatch):
 # -- the turn waits for its subject's pending saves once, at its visit -----------
 
 
-async def test_an_agent_turn_drains_its_subjects_once_and_the_agents_own_tool_call_adds_none(ac, store, monkeypatch):
+async def test_a_tool_turn_drains_its_subjects_once(ac, store, monkeypatch):
     from .._drain_spy import spy_on_drains
 
     spy = spy_on_drains(monkeypatch)
@@ -380,9 +308,8 @@ async def test_an_agent_turn_drains_its_subjects_once_and_the_agents_own_tool_ca
     async with app.app_context(_manifest()):
         answer_status, answer, _error = await _run_turn_answer(store)
     assert (answer_status, answer) == ("answered", "hi there")
-    # One drain at the turn's visit, over the turn's candidate subjects; the agent's own tool call
-    # reaches the tool body inside that visit and makes no run entry of its own.
+    # One drain at the turn's visit, over the turn's candidate subjects.
     assert len(spy.queries) == 1
     (keys,) = spy.keys
     assert keys
-    assert all(key.startswith(f'["agent","{_AGENT}",') for key in keys)
+    assert all(key.startswith('["tool","shout",') for key in keys)

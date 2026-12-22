@@ -1,6 +1,6 @@
 """Tests for the additive facade seams a plugin reads without importing the
 skeleton: the monitoring run-attribution model + ``attribute_run`` wrapper, the
-``ResolvedConnectionAuth`` model + ``resolve_connection_auth`` accessor, and the
+``ResolvedConnection`` model + the three connection resolvers, and the
 ``sandbox_exec`` preset-mechanism accessors on ``AppPresets``."""
 
 from __future__ import annotations
@@ -8,6 +8,8 @@ from __future__ import annotations
 from collections.abc import Generator
 from contextlib import AbstractContextManager, contextmanager
 from typing import Any, cast, get_type_hints
+
+import pytest
 
 from ._helpers import protocol_members
 
@@ -116,52 +118,48 @@ def test_attribute_run_stamps_even_before_a_trace_is_open():
     assert writer.exited == 1
 
 
-# -- Connectors: ResolvedConnectionAuth + accessor -----------------------------
+# -- Connectors: ResolvedConnection + the three resolvers ----------------------
 
 
-def test_resolved_connection_auth_defaults_empty():
-    from tai42_contract.connectors import ResolvedConnectionAuth
-
-    auth = ResolvedConnectionAuth()
-    assert auth.access_token is None
-    assert auth.env == {}
-    assert auth.headers == {}
-
-
-def test_resolved_connection_auth_masks_every_channel():
+def test_the_resolved_connection_masks_its_credential():
     from pydantic import SecretStr
 
-    from tai42_contract.connectors import ResolvedConnectionAuth
+    from tai42_contract.connectors import ResolvedConnection
 
-    auth = ResolvedConnectionAuth.model_validate(
+    resolved = ResolvedConnection.model_validate(
         {
-            "access_token": "tok-AAAA",
-            "env": {"STDIO_KEY": "stdio-BBBB"},
-            "headers": {"Authorization": "hdr-CCCC"},
+            "id": "0b6f6d0e-2f6a-4f4c-9a3c-5d1e2f3a4b5c",
+            "connector_id": "acme",
+            "shared": True,
+            "way": "signin",
+            "enabled_sub_services": ["mail"],
+            "credential": {"access_token": "tok-AAAA", "fields": {"api_key": "form-BBBB"}},
         }
     )
-    assert auth.access_token is not None
-    assert isinstance(auth.access_token, SecretStr)
-    assert isinstance(auth.env["STDIO_KEY"], SecretStr)
-    assert isinstance(auth.headers["Authorization"], SecretStr)
-    assert auth.access_token.get_secret_value() == "tok-AAAA"
-    # None of the three channel secrets leak into repr.
-    for secret in ("tok-AAAA", "stdio-BBBB", "hdr-CCCC"):
-        assert secret not in repr(auth)
+    assert isinstance(resolved.credential.access_token, SecretStr)
+    assert isinstance(resolved.credential.fields["api_key"], SecretStr)
+    for secret in ("tok-AAAA", "form-BBBB"):
+        assert secret not in repr(resolved)
 
 
-def test_resolve_connection_auth_accessor_return_type_is_optional_model():
+@pytest.mark.parametrize(
+    ("name", "parameters"),
+    [
+        ("resolve_connection", ["connector_id", "principal", "connection"]),
+        ("resolve_shared_connection", ["setting", "connection_id"]),
+        ("resolve_named_connection", ["connection_id", "principal"]),
+    ],
+)
+def test_the_resolvers_answer_a_resolved_connection_over_async_io(name: str, parameters: list[str]):
     import inspect
 
     from tai42_contract.app import AppConnectors
-    from tai42_contract.connectors import ResolvedConnectionAuth
+    from tai42_contract.connectors import ResolvedConnection
 
-    hints = get_type_hints(AppConnectors.resolve_connection_auth)
-    assert hints["return"] == ResolvedConnectionAuth | None
-    # The accessor resolves credentials over async I/O (OAuth refresh under the connection
-    # lock), so the contract types it ``async`` — callers ``await`` it and the fail-close
-    # raise fires as the awaited coroutine runs.
-    assert inspect.iscoroutinefunction(AppConnectors.resolve_connection_auth)
+    method = getattr(AppConnectors, name)
+    assert get_type_hints(method)["return"] is ResolvedConnection
+    assert list(inspect.signature(method).parameters)[1:] == parameters
+    assert inspect.iscoroutinefunction(method)
 
 
 # -- Presets: the four sandbox_exec preset-mechanism accessors -----------------
@@ -206,6 +204,13 @@ def test_app_tools_declares_the_run_time_tier_accessors():
     members = protocol_members(AppTools)
     for name in ("register_tier", "tier"):
         assert name in members, f"AppTools is missing {name}"
+
+
+def test_app_tools_declares_the_read_of_a_branchs_origin():
+    from tai42_contract.tools import AppTools
+
+    assert "base_of" in protocol_members(AppTools)
+    assert get_type_hints(AppTools.base_of) == {"name": str, "return": str}
 
 
 def test_tools_tier_reuses_the_route_action_vocabulary():

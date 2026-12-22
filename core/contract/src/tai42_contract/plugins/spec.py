@@ -13,9 +13,9 @@ from tai42_contract.plugins.field_validation import (
     ICON_RE,
     LICENSE_RE,
     LISTING_SLUG_RE,
-    MIGRATIONS_DIR_RE,
     PACKAGE_RE,
     check_one_line,
+    check_package_dir,
     check_tags,
     has_disallowed_control_char,
 )
@@ -49,18 +49,18 @@ class PluginSpec(BaseModel):
     Frozen and ``extra="forbid"``: a typo'd key fails validation loudly. The
     listing reference is ``namespace/name`` (:attr:`ref`); ``package`` is the
     normalized pip distribution the listing points at, OPTIONAL because a spec
-    whose every item is a data item (``mcp-server``/``connector``) may ship no
+    whose every item is an ``mcp-server`` data item may ship no
     package — a *descriptor-only* plugin that installs nothing but its manifest
     entry. :attr:`delivery` derives the one word every surface shows
     (``"package"`` when ``package`` is set, ``"descriptor"`` when absent); a
-    spec with any module item MUST name a package. ``version`` must equal the
+    spec with any module item or any ``skill`` item (its files travel in the
+    wheel) MUST name a package. ``version`` must equal the
     built wheel's version (each plugin repo's spec test and the registry's
     ingest validation both pin that); ``contract`` is the tai42-contract
     compatibility range as a PEP 440 specifier set, required unless every
     provided item is kind ``mcp-server`` (such a package imports no contract),
-    and a spec may not mix ``mcp-server`` with any other kind. A connector
-    item's ``provider.origin`` is ``system`` iff the listing namespace is
-    ``tai42`` — a community listing may not claim the system label.
+    and a spec may not mix ``mcp-server`` with any other kind. Two items of one
+    spec never ship one connector id.
     ``display_name`` and ``icon`` are optional marketplace display metadata;
     ``premium`` marks a paid listing.
 
@@ -244,16 +244,7 @@ class PluginSpec(BaseModel):
     @field_validator("migrations")
     @classmethod
     def _check_migrations(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        if not MIGRATIONS_DIR_RE.fullmatch(value):
-            raise ValueError(
-                f"migrations {value!r} must be a package-relative POSIX directory path "
-                "(no leading '/', no trailing '/', no drive, no backslash)"
-            )
-        if ".." in value.split("/"):
-            raise ValueError(f"migrations path {value!r} must not contain a '..' segment")
-        return value
+        return None if value is None else check_package_dir(value, field="migrations path")
 
     @field_validator("requires")
     @classmethod
@@ -287,15 +278,17 @@ class PluginSpec(BaseModel):
 
     @model_validator(mode="after")
     def _package_by_payload(self) -> PluginSpec:
-        # Delivery axis: a plugin with any code (module-payload) item must name
-        # the pip distribution that ships it; an all-data spec may be
+        # Delivery axis: a plugin with any code (module-payload) item, or any
+        # skill item (its files travel in the wheel), must name the pip
+        # distribution that ships it; any other all-data spec may be
         # descriptor-only (no package). ``migrations`` are packaged SQL — a
         # cross-field rule the ``migrations`` field validator cannot see — so
         # they also require a package. ``requires`` is checked when a deployment
         # loads the plugin's code, so a spec with no code item may not declare it.
         has_module_item = any(KIND_MANIFEST_BINDINGS[item.kind].payload == "module" for item in self.provides)
-        if has_module_item and self.package is None:
-            raise ValueError("a plugin with code items must name its package")
+        has_skill_item = any(item.kind is PluginItemKind.SKILL for item in self.provides)
+        if (has_module_item or has_skill_item) and self.package is None:
+            raise ValueError("a plugin with code items or a skill item must name its package")
         if self.migrations is not None and self.package is None:
             raise ValueError("migrations require a package")
         if self.requires and not has_module_item:
@@ -312,20 +305,16 @@ class PluginSpec(BaseModel):
         return self
 
     @model_validator(mode="after")
-    def _connector_origin_matches_namespace(self) -> PluginSpec:
-        # The ``system`` label is reserved for the ``tai42`` namespace: a
-        # community listing may not ship a connector marked ``system`` and a
-        # ``tai42`` listing may not mark one ``community``. The value is never
-        # rewritten — a mismatch is a loud reject.
+    def _one_connector_per_id(self) -> PluginSpec:
+        # A connector id names one connector of the deployment: two items of one spec may not
+        # both ship it.
+        shipped: dict[str, str] = {}
         for item in self.provides:
-            if item.kind is PluginItemKind.CONNECTOR:
-                if item.provider is None:
-                    raise AssertionError
-                if (item.provider.origin == "system") != (self.namespace == "tai42"):
-                    raise ValueError(
-                        f"connector {item.name!r} origin {item.provider.origin!r} must be 'system' "
-                        f"iff namespace is 'tai42' (namespace is {self.namespace!r})"
-                    )
+            if item.connector is None:
+                continue
+            first = shipped.setdefault(item.connector.id, item.name)
+            if first != item.name:
+                raise ValueError(f"items {first!r} and {item.name!r} both ship connector {item.connector.id!r}")
         return self
 
     @model_validator(mode="after")

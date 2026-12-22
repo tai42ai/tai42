@@ -2,13 +2,12 @@
 
 A store whose waiting horizon is not its key TTL lists every thread whose newest checkpoint (in any
 namespace) is older than its waiting retention — the declared one, else the default — before ``now``;
-a store whose waiting horizon is its key TTL holds no thread past it and lists none. The in-process
-and sqlite stores always run; real Redis and Postgres run when they are configured.
+a store whose waiting horizon is its key TTL holds no thread past it and lists none. The stores that
+need no backend run in the unit pass; real Redis and Postgres run in the ``integration`` pass.
 """
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
@@ -16,52 +15,23 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-
-pytest.importorskip("langgraph")
-
 from langgraph.checkpoint.base import empty_checkpoint
 
-from tai42_kit.llm.checkpoint import ThreadRetention, checkpoint_provider_facts, checkpoint_providers
+from tai42_kit.llm.checkpoint import ThreadRetention, checkpoint_provider_facts
 from tai42_kit.llm.checkpoint.checkpoint_registry import CheckpointRegistry
 
-from ._real_redis import real_redis_url
+from ._checkpoint_store_params import checkpoint_store_conn_string, checkpoint_store_params
 
 pytestmark = pytest.mark.usefixtures("noop_monitoring")
 
 _METADATA: dict[str, Any] = {"source": "input", "step": 0, "parents": {}}
 
 
-def _conn_string(provider: str, tmp: Path) -> str | None:
-    if provider == "sqlite":
-        pytest.importorskip("aiosqlite")
-        return str(tmp / "checkpoints.db")
-    if provider == "redis":
-        return real_redis_url()
-    if provider == "postgres":
-        if os.environ.get("TAI42_KIT_REAL_PG") not in ("1", "true", "True"):
-            pytest.skip(
-                "real-Postgres stale-thread test is opt-in: set TAI42_KIT_REAL_PG=1 and the "
-                "TAI_DATABASE_DEFAULT_PG_* env"
-            )
-        from tai42_kit.db import database_settings
-
-        return database_settings("default").pg_dsn
-    return None
-
-
-_LOCAL: frozenset[str] = frozenset({"memory", "sqlite"})
-
-
-@pytest.fixture(
-    params=[
-        provider if provider in _LOCAL else pytest.param(provider, marks=pytest.mark.integration)
-        for provider in checkpoint_providers()
-    ]
-)
+@pytest.fixture(params=checkpoint_store_params())
 async def store(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[tuple[str, Any, Any]]:
     """``(provider, saver, ledger)`` of one registered store, built through the checkpoint registry."""
     provider = request.param
-    conn_string = _conn_string(provider, tmp_path)
+    conn_string = checkpoint_store_conn_string(provider, tmp_path)
     registry = CheckpointRegistry()
     try:
         saver = await registry.get_checkpointer(provider, conn_string)

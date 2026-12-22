@@ -27,10 +27,9 @@ def _send(**overrides) -> ConversationRecord:
     fields: dict = {
         "message_id": "s1",
         "route_name": "chat",
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": "bridge:chat:+1",
         "client_address": "+1",
-        "channel": "twilio",
         "our_identity": "+15550001111",
         "origin": "send",
         "sent_by": "notify",
@@ -183,6 +182,16 @@ def test_sends_pair_each_part_with_its_ids():
         sends=[SentMessage(part=0, chars=5, provider_message_ids=["SM1"])],
     )
     assert record.sends[0].provider_message_ids == ["SM1"]
+
+
+def test_the_owner_reads_a_count_of_attempts_only_where_one_is_taken():
+    assert _send().view()["attempts"] is None
+    asked = _send(sent_by="ask", ask=_ask()).view()
+    assert asked["attempts"] is None
+    assert isinstance(asked["ask"], dict)
+    assert asked["ask"]["attempts"] == 1
+    assert _operator(attempts=2).view()["attempts"] == 2
+    assert _operator().view()["attempts"] == 0
 
 
 def test_caller_view_carries_the_send_fields_and_withholds_sends():

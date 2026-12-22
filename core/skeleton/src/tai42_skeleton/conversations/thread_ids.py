@@ -16,8 +16,11 @@ from tai42_contract.errors import ErrorKind
 # The reserved thread namespace the messaging bridge alone writes.
 BRIDGE_THREAD_PREFIX: Final = "bridge:"
 
+# The mark a LINKED person's addresses go by as one address.
+PERSON_ADDRESS_PREFIX: Final = "@person:"
+
 # The sub-namespace a LINKED person's aggregated thread is keyed under.
-PERSON_THREAD_PREFIX: Final = f"{BRIDGE_THREAD_PREFIX}@person:"
+PERSON_THREAD_PREFIX: Final = f"{BRIDGE_THREAD_PREFIX}{PERSON_ADDRESS_PREFIX}"
 
 
 @dataclass(frozen=True)
@@ -77,3 +80,22 @@ def person_id_of(thread_id: str) -> str | None:
     except ThreadIdError:
         return None
     return parsed.person_id if isinstance(parsed, PersonThreadId) else None
+
+
+def thread_address(thread_id: str) -> str:
+    """The address a thread's conversation goes by: a route-keyed thread's client address, a person thread's mark.
+
+    A person thread's mark is ``@person:{person_id}``, so every address of a linked person is one address. Raises
+    :class:`ThreadIdError` for an id outside the grammar.
+    """
+    parsed = parse_thread_id(thread_id)
+    if isinstance(parsed, PersonThreadId):
+        return f"{PERSON_ADDRESS_PREFIX}{parsed.person_id}"
+    return parsed.client_address
+
+
+def address_thread_id(route_name: str, address: str) -> str:
+    """The thread ``address`` goes by on route ``route_name``: a linked person's mark names the person's thread."""
+    if address.startswith(PERSON_ADDRESS_PREFIX):
+        return person_thread_id(address[len(PERSON_ADDRESS_PREFIX) :])
+    return route_thread_id(route_name, address)

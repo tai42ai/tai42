@@ -11,13 +11,20 @@ from typing import TYPE_CHECKING
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 
+from tai42_e2e.manifests.agent_templates import agent_kind_row
 from tai42_e2e.manifests.channels import (
     _require_stub,
     _slack_channel_env,
     _telegram_channel_env,
     _web_channel_env,
 )
-from tai42_e2e.manifests.feature_env import _base_env, _llm_env, _memory_agent_state_env, _switch
+from tai42_e2e.manifests.feature_env import (
+    STUB_CHANNEL_MODULE,
+    _base_env,
+    _memory_checkpoint_env,
+    _switch,
+)
+from tai42_e2e.manifests.sessions import SANDBOX_FAKE_MODULE
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
@@ -26,6 +33,7 @@ from tai42_e2e.manifests.tool_entries import (
     _probe_tools_entry,
 )
 from tai42_e2e.topology import StackConfig, StackResources, Topology
+from tai42_e2e_kinds.names import FAKE_KIND_MODULE
 
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
@@ -240,13 +248,17 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     checkpoint provider (conversation continuity lives in the serve worker that ran the
     turn, so a spec pins its inbound fires to one replica), the twilio + whatsapp + web
     channel plugins (twilio/whatsapp outbound pointed at their in-process stubs; web has no
-    vendor — its public chat page, message door and SSE stream ARE the medium), and the
-    ``tools_agent`` + ``langchain_deep_agent`` agents on the scripted LLM stub. Access control is ON so
+    vendor — its public chat page, message route and SSE stream ARE the medium). Access control is ON so
     the API door resolves a caller principal and the turn runs AS a route's bound execution
-    key; the ``bridge_stack`` fixture seeds the root key + the public-channel-door route
+    key; the ``bridge_stack`` fixture seeds the root key + the public-channel-route
     table before boot. The backup router is mounted so a suite on this stack can read what the
     platform stored through a backup export: the ``versioned_documents`` section a preset save
-    leaves (exported and restored), and the ``storage`` section the media ingest writes."""
+    leaves (exported and restored), and the ``storage`` section the media ingest writes. The principals
+    door is mounted so a suite on this stack makes an owner other than the root's. The agents and
+    sessions families are mounted with the fake kind over the fake sandbox provider, so a route whose
+    ``agent`` target names a template of the fake kind opens a session per address, whose turn answers
+    its input's text back; the media door is mounted so an api door message names the uploads its
+    attachments carry."""
     manifest = {
         "default_routers": "none",
         "lifecycle_modules": [variants.identity.lifecycle_module],
@@ -261,10 +273,15 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             "tai42_skeleton.routers.channels",
             "tai42_skeleton.routers.checkpoints",
             "tai42_skeleton.routers.api_keys",
-            "tai42_skeleton.routers.agents",
+            "tai42_skeleton.routers.principals",
             "tai42_skeleton.routers.notifications",
             "tai42_skeleton.routers.backup",
+            "tai42_skeleton.routers.agents",
+            "tai42_skeleton.routers.sessions",
+            "tai42_skeleton.routers.media",
         ],
+        "agents": [agent_kind_row(FAKE_KIND_MODULE)],
+        "sandbox_module": SANDBOX_FAKE_MODULE,
         "extensions_modules": _EXTENSION_MODULES,
         "backend_module": variants.backend.module,
         "storage_module": variants.storage.module,
@@ -279,17 +296,9 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             # posts to a route or an existing thread under the deployment's own identity.
             {"title": "builtin-doors", "module": "tai42_skeleton.tools.builtin.doors"},
         ],
-        "agents": [
-            {"title": "tai-agents-tools", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]},
-            {
-                "title": "tai-agents-deep",
-                "module": "tai42_agents.langchain_deep_agent",
-                "include": ["langchain_deep_agent"],
-            },
-        ],
         "api_tools": _PROJECTED_API_TOOLS,
-        # notify_user rides the mounted notifications router (projected via api_tools): the
-        # bridge suite drives it for the whatsapp media/template and recipient-policy legs.
+        # notify_user projects via ``api_tools``: the bridge suite drives it for the whatsapp
+        # media/template and recipient-policy legs.
         "user_tools": ["ask", "notify_user", "reload_config"],
     }
     env = _base_env(res, variants)
@@ -297,8 +306,7 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
     env.update(variants.identity.auth_provider_env())
     env["CONVERSATIONS_REDIS_URL"] = res.redis_url
     env["CONVERSATIONS_PREFIX"] = f"{res.bus_namespace}:conversations"
-    env.update(_memory_agent_state_env())
-    env.update(_llm_env(res))
+    env.update(_memory_checkpoint_env())
     env.update(_bridge_channel_env(res))
     # Small delivery ceiling + backoff so an undeliverable answer reaches terminal ``failed`` fast.
     env["CONVERSATIONS_DELIVERY_MAX_ATTEMPTS"] = "2"
@@ -329,6 +337,60 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
         replica_b_origin_env_keys=["TAI_PUBLIC_BASE_URL"],
         public_base_url_env_keys=bridge_public_keys,
         public_base_url=switch.public_base_url,
+    )
+
+
+def build_route_park_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The bridge profile with its web route doors parking caller asks in-process.
+
+    - only the ``web`` channel: its public chat page + SSE stream ARE the medium a route's notice is
+      read back on;
+    - NO backend worker and NO metrics process: the turn engine, the delivery machine and the expiry
+      reaper are plain ``asyncio`` tasks and the probe tools are entered with no backend branches, so
+      the module that drives it is ``backendless``.
+
+    Access control stays ON, as on the bridge profile, so the turn runs AS the route's runs_as key."""
+    manifest = {
+        "default_routers": "none",
+        "lifecycle_modules": [variants.identity.lifecycle_module],
+        "channel_modules": ["tai42_channel_web.register"],
+        "routers_modules": [
+            *_CORE_ROUTERS,
+            "tai42_skeleton.routers.conversations",
+            "tai42_skeleton.routers.api_keys",
+            "tai42_skeleton.routers.agents",
+        ],
+        "extensions_modules": _EXTENSION_MODULES,
+        "tools": [
+            _probe_tools_entry(with_backend_branches=False),
+            *_builtin_entries(),
+        ],
+        "api_tools": _PROJECTED_API_TOOLS,
+        "user_tools": ["ask", "reload_config"],
+    }
+    env = _base_env(res, variants)
+    env["ACCESS_CONTROL_ENABLE"] = "true"
+    env.update(variants.identity.auth_provider_env())
+    env["CONVERSATIONS_REDIS_URL"] = res.redis_url
+    env["CONVERSATIONS_PREFIX"] = f"{res.bus_namespace}:conversations"
+    env.update(_memory_checkpoint_env())
+    env.update(_web_channel_env(res))
+    # Pin the expiry reaper cadence low so a park killed on expiry resolves in seconds rather than
+    # on the 30s default; a live park with a far deadline is unaffected.
+    env["INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS"] = "1"
+    # Small delivery ceiling + backoff so an undeliverable answer reaches terminal fast.
+    env["CONVERSATIONS_DELIVERY_MAX_ATTEMPTS"] = "2"
+    env["CONVERSATIONS_DELIVERY_BACKOFF_BASE_SECONDS"] = "1"
+    env["CONVERSATIONS_DELIVERY_BACKOFF_MAX_SECONDS"] = "1"
+    return StackConfig(
+        name="route-park",
+        topology=Topology.REPLICAS,
+        manifest=manifest,
+        env=env,
+        run_backend=False,
+        run_metrics=False,
+        auth=True,
+        replica_b_origin_env_keys=["TAI_PUBLIC_BASE_URL"],
     )
 
 
@@ -387,7 +449,7 @@ def build_media_bridge_no_store_stack(res: StackResources, variants: Variants) -
 def build_web_media_stack(res: StackResources, variants: Variants) -> StackConfig:
     """The bridge profile tuned for the WEB inbound-media (upload door + attachment bridging) suite.
 
-    Identical to :func:`build_bridge_stack` (the web channel + its public chat doors, the redis
+    Identical to :func:`build_bridge_stack` (the web channel + its public chat routes, the redis
     conversations backend a bridged turn accepts into, and the ``storage_module`` blob provider the
     ingest chokepoint writes through — already live on the base stack) with only the ``MEDIA_INGEST_*``
     byte caps pinned: every per-kind cap is small so the upload door's declared body bound
@@ -443,7 +505,7 @@ def build_working_signal_stack(res: StackResources, variants: Variants) -> Stack
     base = build_bridge_stack(res, variants)
     manifest = {
         **base.manifest,
-        "channel_modules": [*base.manifest["channel_modules"], "tai42_e2e_fixtures.stub_channel"],
+        "channel_modules": [*base.manifest["channel_modules"], STUB_CHANNEL_MODULE],
     }
     env = {
         **base.env,

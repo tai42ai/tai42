@@ -4,7 +4,8 @@ Covers ``run_tool`` / ``reload_tool`` / ``remove_tool``. ``run_tool`` takes a
 ``tool_name`` argument (the route's request-model shape) and shares the
 ``/api/run-tool`` route's typed error surface — an unknown tool is a
 :class:`NotFoundError` (404), a typed error from the dispatch seam (a
-:class:`PermissionDeniedError` 403) passes through untouched, a projected operation's
+:class:`PermissionDeniedError` 403) passes through untouched, the arguments the tool itself refuses
+are a :class:`BadRequestError` (400), a projected operation's
 ``ToolError`` raised from a typed error answers that typed error (the leaving 503 included),
 and any other raise DURING execution is an :class:`OperationFailedError` (500). ``reload_tool`` / ``remove_tool`` apply
 locally when this worker is a target, then broadcast on the bus; the response is the per-origin
@@ -22,14 +23,17 @@ from typing import Any
 import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.app import tai42_app
-from tai42_contract.errors import OperationError
+from tai42_contract.errors import CompletionOwedError, OperationError
 from tai42_contract.interactions import RunResultAnswer
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.secrets import SecretValue
+from tai42_contract.states import StateContext
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import LocalApplyResult, OpOutcome
 from tai42_skeleton.app.writer_exit import WorkerLeavingError
+from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import (
     BadRequestError,
     NotFoundError,
@@ -41,9 +45,19 @@ from tai42_skeleton.operations import (
 from tai42_skeleton.operations import tools as tools_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.projection import project_operations
+from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.tools.binding import UnknownToolError
 
 from .._fakes.bus import FakeBus
+from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._log_assertions import assert_nothing_logged, assert_one_error_logged, assert_one_warning_naming
+
+pytestmark = pytest.mark.usefixtures("ownership_gate_off")
+
+
+@pytest.fixture(autouse=True)
+def _entered_through_the_tools_door(door_context: StateContext) -> None:
+    """The run-tool door reads the door its request entered through, as the route's entry deposited it."""
 
 
 class _Tools:
@@ -125,40 +139,6 @@ def _install(
     return bus
 
 
-def _assert_logged_server_side(caplog: pytest.LogCaptureFixture, detail: str) -> None:
-    """Exactly one ERROR record from the tools ops logger, carrying the caught exception,
-    with ``detail`` present in the formatted log — the full server-side record, traceback
-    included, of a failure the envelope reports as a message alone."""
-    errors = [r for r in caplog.records if r.levelno == logging.ERROR and r.name == tools_ops.logger.name]
-    assert len(errors) == 1
-    assert errors[0].exc_info is not None
-    # Formatting the record renders its own message and appends the attached traceback,
-    # so ``detail`` is pinned to THAT record rather than to anything else the capture
-    # happens to hold.
-    assert detail in logging.Formatter().format(errors[0])
-
-
-def _assert_warned_server_side(caplog: pytest.LogCaptureFixture, door: str, tool_name: str) -> None:
-    """Exactly one WARNING record from the tools ops logger, naming the door and the tool
-    that did not resolve at the dispatch."""
-    warnings = [r for r in caplog.records if r.levelno == logging.WARNING and r.name == tools_ops.logger.name]
-    assert len(warnings) == 1
-    message = warnings[0].getMessage()
-    assert door in message
-    assert tool_name in message
-
-
-def _assert_nothing_logged_server_side(caplog: pytest.LogCaptureFixture) -> None:
-    """No record at all from the tools ops logger, at any level. Silence is the contract on
-    all three quiet branches: a name that never resolved at all is the caller's own typo,
-    answered in full by the 404; the typed-``OperationError`` passthrough is the tool's own
-    answer handed to the caller intact — a routine refusal such as a 403, not a server-side
-    incident; and a resolve that fails for anything OTHER than an unknown tool leaves the
-    door untouched, so the raise surfaces as itself rather than as a door's log line.
-    Pinning the absence keeps a later log line from reporting any of them as a failure."""
-    assert [r for r in caplog.records if r.name == tools_ops.logger.name] == []
-
-
 # -- run_tool --------------
 
 
@@ -174,17 +154,12 @@ async def test_run_tool_delegates_and_returns(monkeypatch: pytest.MonkeyPatch) -
 
 
 async def test_run_tool_deposits_caller_identity_as_run_attribution(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The sync door deposits the caller's identity as the run attribution, so a runs-index
+    # The sync door deposits the bound identity's key as the run attribution, so a runs-index
     # row the dispatch registers is born with a ``user_id`` rather than NULL. Read the
     # ambient attribution at dispatch time to prove it is in scope for the chokepoint.
-    from tai42_skeleton.access_control import user as user_mod
-    from tai42_skeleton.authz import execution_identity as exec_id_mod
+    from tai42_skeleton.authz.execution import execution_identity_scope
+    from tai42_skeleton.authz.identity import CallerIdentity
     from tai42_skeleton.tools.attribution import get_run_attribution
-
-    monkeypatch.setattr(user_mod, "request_identity", lambda: ("person-9", None))
-    # A bound identity skips the opportunistic rebuild branch, keeping the test hermetic;
-    # the attribution deposit is independent of it.
-    monkeypatch.setattr(exec_id_mod, "get_execution_identity", lambda: object())
 
     seen: dict[str, str | None] = {}
 
@@ -199,7 +174,8 @@ async def test_run_tool_deposits_caller_identity_as_run_attribution(monkeypatch:
     tools = _AttrTools({"calc"}, run_result={"ok": True})
     _install(monkeypatch, tools=tools)
 
-    await tools_ops.run_tool("calc", {})
+    with execution_identity_scope(CallerIdentity(user_id="person-9", principal="person-9", key_fingerprint="")):
+        await tools_ops.run_tool("calc", {})
 
     assert seen["user_id"] == "person-9"
 
@@ -215,6 +191,7 @@ async def test_run_tool_reveals_wrapped_secrets_for_the_live_caller(monkeypatch:
     assert result == RunResultAnswer(result={"token": "tok-4242-xyzzy"})
 
 
+@pytest.mark.usefixtures("preset_use_admitted", "as_the_platform")
 async def test_run_tool_of_a_secret_preset_reveals_to_the_live_caller() -> None:
     # A real PRESET run by name through the sync door: the in-process dispatch carries
     # the wrapper out intact, and the door reveals it — the live caller gets the real
@@ -235,6 +212,7 @@ async def test_run_tool_of_a_secret_preset_reveals_to_the_live_caller() -> None:
     assert result == RunResultAnswer(result={"account": "acme", "token": "tok-acme"})
 
 
+@pytest.mark.usefixtures("preset_use_admitted", "as_the_platform")
 async def test_run_tool_of_a_preset_over_a_failed_connector_answers_the_error_envelope() -> None:
     # A connector's failed call keeps its error flag through a preset over it: the sync door
     # answers the same error envelope for the preset as for the connector itself, and a preset
@@ -311,6 +289,7 @@ async def test_run_tool_unencodable_key_502_body_is_ascii_safe_and_encodes(monke
     json.dumps(body).encode("utf-8")
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_run_tool_of_an_unencodable_model_leaf_is_a_502_with_the_field_path() -> None:
     # A tool whose result holds a model the encoder cannot render (a surrogate dict key inside) is
     # refused at the real dispatch seam and mapped by the sync door to a 502 naming the tool and
@@ -350,7 +329,7 @@ async def test_run_tool_unknown_is_404(monkeypatch: pytest.MonkeyPatch, caplog) 
         pytest.raises(NotFoundError, match="unknown tool: missing"),
     ):
         await tools_ops.run_tool("missing", {})
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 async def test_run_tool_raise_during_execution_is_500(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
@@ -363,7 +342,7 @@ async def test_run_tool_raise_during_execution_is_500(monkeypatch: pytest.Monkey
     with caplog.at_level(logging.ERROR, logger=tools_ops.logger.name), pytest.raises(OperationFailedError) as caught:
         await tools_ops.run_tool("calc", {})
     assert caught.value.message == "kaboom at 10.0.0.7:6379"
-    _assert_logged_server_side(caplog, "kaboom at 10.0.0.7:6379")
+    assert_one_error_logged(caplog, tools_ops.logger.name, "kaboom at 10.0.0.7:6379")
 
 
 async def test_run_tool_passes_a_501_from_the_tool_through_unchanged(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
@@ -373,7 +352,7 @@ async def test_run_tool_passes_a_501_from_the_tool_through_unchanged(monkeypatch
         await tools_ops.run_tool("file_loader", {"source": "a.txt"})
     assert caught.value is refusal
     assert caught.value.status == 501
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 def _projected_refusal(refusal: OperationError) -> ToolError:
@@ -397,7 +376,20 @@ async def test_run_tool_answers_a_projected_leaving_refusal_as_the_leaving_503(
     assert caught.value is refusal
     assert caught.value.status == 503
     assert caught.value.extra == {"leaving": "the writer's own restart"}
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
+
+
+async def test_run_tool_answers_a_projected_owed_completion_as_the_marked_503(
+    monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    owed = CompletionOwedError("preset p is usr-2's now", "its former owner is not yet told", OSError("store down"))
+    _install(monkeypatch, tools=_Tools({"transfer_team_thing"}, run_exc=_projected_refusal(owed)))
+    with caplog.at_level(logging.DEBUG, logger=tools_ops.logger.name), pytest.raises(CompletionOwedError) as caught:
+        await tools_ops.run_tool("transfer_team_thing", {})
+    assert caught.value is owed
+    assert caught.value.status == 503
+    assert caught.value.extra == {"completion_owed": True}
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 async def test_run_tool_answers_a_projected_not_found_refusal_as_its_404(
@@ -408,7 +400,7 @@ async def test_run_tool_answers_a_projected_not_found_refusal_as_its_404(
     with caplog.at_level(logging.DEBUG, logger=tools_ops.logger.name), pytest.raises(NotFoundError) as caught:
         await tools_ops.run_tool("get_preset", {"name": "alpha"})
     assert caught.value is refusal
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 async def test_run_tool_answers_a_tool_error_with_no_typed_cause_as_a_500(
@@ -420,7 +412,47 @@ async def test_run_tool_answers_a_tool_error_with_no_typed_cause_as_a_500(
     with caplog.at_level(logging.ERROR, logger=tools_ops.logger.name), pytest.raises(OperationFailedError) as caught:
         await tools_ops.run_tool("calc", {})
     assert caught.value.message == "division by zero"
-    _assert_logged_server_side(caplog, "division by zero")
+    assert_one_error_logged(caplog, tools_ops.logger.name, "division by zero")
+
+
+def _leaf_manifest() -> Manifest:
+    """A tool that takes a city, and one that calls the tool it is named with no arguments."""
+    module = "tests.presets._run_index_fixtures"
+    return Manifest.model_validate({"tools": [{"title": "fx", "module": module, "include": ["leaf", "redispatch"]}]})
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "as_the_platform", "preset_manager_restored")
+@pytest.mark.parametrize(
+    ("tool", "arguments", "refusals"),
+    [
+        ("leaf", {"city": ["a-given-value"]}, "city: Input should be a valid string"),
+        ("leaf_set", {"city": ["a-given-value"]}, "city: Input should be a valid string"),
+        ("leaf_set", {}, "city: Missing required argument"),
+        ("leaf_schema", {}, "caller input does not match the preset's input_schema"),
+    ],
+    ids=["a tool", "a preset", "a preset's missing argument", "a preset's own input schema"],
+)
+async def test_run_tool_answers_the_arguments_its_tool_refuses_as_a_400(
+    tool: str, arguments: dict[str, Any], refusals: str, caplog
+) -> None:
+    schema = {"type": "object", "properties": {"where": {"type": "string"}}, "required": ["where"]}
+    async with instance.app.app_context(_leaf_manifest()):
+        await instance.app.preset_manager.register("leaf_set", "leaf", {}, [], "A preset")
+        await instance.app.preset_manager.register(
+            "leaf_schema", "leaf", {}, [], "A preset", input_schema=schema, input_map="{city: .where}"
+        )
+        with caplog.at_level(logging.ERROR, logger=tools_ops.logger.name), pytest.raises(BadRequestError) as caught:
+            await tools_ops.run_tool(tool, arguments)
+    assert caught.value.message.startswith(f"Error calling tool {tool!r}: invalid arguments: {refusals}")
+    assert [record for record in caplog.records if record.name == tools_ops.logger.name] == []
+
+
+@pytest.mark.usefixtures("preset_use_admitted", "as_the_platform")
+async def test_run_tool_answers_arguments_another_tool_refuses_inside_the_run_as_a_500() -> None:
+    async with instance.app.app_context(_leaf_manifest()):
+        with pytest.raises(OperationFailedError) as caught:
+            await tools_ops.run_tool("redispatch", {"target": "leaf"})
+    assert caught.value.message == "Error calling tool 'leaf': invalid arguments: city: Missing required argument"
 
 
 async def test_run_tool_failed_terminal_delivers_the_outcome_whole_as_data(
@@ -450,7 +482,7 @@ async def test_run_tool_failed_terminal_delivers_the_outcome_whole_as_data(
     assert body["outcome"] == outcome
     json.dumps(body).encode("utf-8")
     # The server-side record still carries the capped detail (the 200 cap stays for what is logged).
-    _assert_logged_server_side(caplog, "graceful-surface-GRACE123")
+    assert_one_error_logged(caplog, tools_ops.logger.name, "graceful-surface-GRACE123")
 
 
 async def test_run_tool_failed_terminal_delivers_a_large_nested_outcome_untruncated(
@@ -530,7 +562,7 @@ async def test_run_tool_resolve_unrelated_runtime_error_propagates(monkeypatch: 
         pytest.raises(RuntimeError, match="registry backend unreachable"),
     ):
         await tools_ops.run_tool("calc", {})
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 async def test_run_tool_vanished_after_resolve_is_404(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
@@ -544,7 +576,7 @@ async def test_run_tool_vanished_after_resolve_is_404(monkeypatch: pytest.Monkey
         pytest.raises(NotFoundError, match="unknown tool: calc"),
     ):
         await tools_ops.run_tool("calc", {})
-    _assert_warned_server_side(caplog, "run-tool", "calc")
+    assert_one_warning_naming(caplog, tools_ops.logger.name, "run-tool", "calc")
 
 
 async def test_run_tool_maps_inner_unknown_tool_to_structured_500(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
@@ -560,7 +592,7 @@ async def test_run_tool_maps_inner_unknown_tool_to_structured_500(monkeypatch: p
         pytest.raises(OperationFailedError, match=re.escape("No such tool: some_other_tool.")),
     ):
         await tools_ops.run_tool("calc", {})
-    _assert_logged_server_side(caplog, "No such tool: some_other_tool.")
+    assert_one_error_logged(caplog, tools_ops.logger.name, "No such tool: some_other_tool.")
 
 
 async def test_run_tool_permission_denied_passes_through(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
@@ -574,7 +606,7 @@ async def test_run_tool_permission_denied_passes_through(monkeypatch: pytest.Mon
         pytest.raises(PermissionDeniedError, match="insufficient scope"),
     ):
         await tools_ops.run_tool("calc", {})
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 async def test_run_tool_message_less_raise_names_the_exception_class(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -683,21 +715,14 @@ async def test_tool_schema_unknown_is_404(monkeypatch: pytest.MonkeyPatch) -> No
 # -- projection ---------------------------------------------------------------
 
 
-class _Rec:
-    def __init__(self) -> None:
-        self.registered: dict[str, Any] = {}
-
-    def tool(self, *, force, name, tags, annotations):
-        self.registered[name] = {"annotations": annotations}
-        return lambda fn: fn
-
-
 def test_run_tool_is_tier1_never_projected() -> None:
     reg = OperationRegistry()
     reg.register(operation_metadata_of(tools_ops.run_tool))
-    app = SimpleNamespace(tools=_Rec())
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
     # Even named in include, a tier-1 meta-executor is hardcode-blocked.
-    names = project_operations(app, ApiToolsConfig(include=["run_tool"]), registry=reg)
+    names = project_operations(
+        app, ApiToolsConfig(include=["run_tool"]), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert names == []
     assert "run_tool" not in app.tools.registered
 
@@ -706,14 +731,16 @@ def test_reload_and_remove_tool_project_with_destructive_hint() -> None:
     reg = OperationRegistry()
     reg.register(operation_metadata_of(tools_ops.reload_tool))
     reg.register(operation_metadata_of(tools_ops.remove_tool))
-    app = SimpleNamespace(tools=_Rec())
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert set(names) == {"reload_tool", "remove_tool"}
     assert app.tools.registered["reload_tool"]["annotations"].destructiveHint is True
     assert app.tools.registered["remove_tool"]["annotations"].destructiveHint is True
 
 
-# -- the sync door binds the caller's own execution identity -----------------
+# -- the sync door dispatches under the identity the guard bound -------------
 
 
 class _IdentityReadingTools(_Tools):
@@ -731,109 +758,27 @@ class _IdentityReadingTools(_Tools):
         return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
 
 
-def _wire_caller(monkeypatch: pytest.MonkeyPatch, identity_result) -> None:
-    from tai42_skeleton.access_control import user as ac_user
-    from tai42_skeleton.authz import execution as authz_execution
-
-    monkeypatch.setattr(ac_user, "request_identity", lambda: ("usr-caller", False))
-
-    async def _rebuild(key: str):
-        assert key == "usr-caller"
-        return identity_result
-
-    monkeypatch.setattr(authz_execution, "rebuild_execution_identity", _rebuild)
-
-
-async def test_run_tool_binds_the_callers_own_execution_identity(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The sync door rebuilds the CALLER'S OWN key (live grants) around the dispatch,
-    # so an async-parking tool can rebind its continuation instead of 500ing; the
-    # binding never outlives the dispatch.
+async def test_run_tool_dispatches_under_the_identity_the_guard_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The sync door runs the dispatch under the identity the HTTP guard bound for the request,
+    # so an async-parking tool can rebind its continuation; nothing of it outlives the request.
+    from tai42_skeleton.authz.execution import execution_identity_scope
     from tai42_skeleton.authz.execution_identity import get_execution_identity
     from tai42_skeleton.authz.identity import CallerIdentity
 
     tools = _IdentityReadingTools()
     _install(monkeypatch, tools=tools)
-    rebuilt = CallerIdentity(user_id="usr-caller", execution_key_fingerprint="fp-live")
-    _wire_caller(monkeypatch, rebuilt)
+    bound = CallerIdentity(user_id="usr-caller", principal="usr-caller", key_fingerprint="")
 
-    await tools_ops.run_tool("calc", {"a": 1})
-
-    assert tools.seen_identities == [rebuilt]
-    assert get_execution_identity() is None
-
-
-async def test_run_tool_releases_the_binding_when_the_tool_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-    from tai42_skeleton.authz.identity import CallerIdentity
-
-    tools = _IdentityReadingTools()
-
-    async def _boom(key, arguments, *, offload_sync=False):
-        raise RuntimeError("boom")
-
-    tools.run_tool = _boom  # type: ignore[method-assign]
-    _install(monkeypatch, tools=tools)
-    _wire_caller(monkeypatch, CallerIdentity(user_id="usr-caller", execution_key_fingerprint="fp-live"))
-
-    with pytest.raises(OperationFailedError):
+    with execution_identity_scope(bound):
         await tools_ops.run_tool("calc", {"a": 1})
 
-    assert get_execution_identity() is None
-
-
-async def test_run_tool_keeps_an_existing_binding_untouched(monkeypatch: pytest.MonkeyPatch) -> None:
-    # An inline fire reaching this op is already bound; the door must never clobber
-    # the fire's authority with the request-scope caller. The caller IS
-    # authenticated here and the rebuild WOULD return a different identity — only
-    # the no-clobber guard keeps the fire's binding in place, so removing the
-    # guard flips the dispatch to the caller identity and fails this test.
-    from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
-    from tai42_skeleton.authz.identity import CallerIdentity
-
-    tools = _IdentityReadingTools()
-    _install(monkeypatch, tools=tools)
-    _wire_caller(monkeypatch, CallerIdentity(user_id="usr-caller", execution_key_fingerprint="fp-live"))
-    fire_identity = CallerIdentity(user_id="svc-fire", execution_key_fingerprint="fp-fire")
-
-    token = set_execution_identity(fire_identity)
-    try:
-        await tools_ops.run_tool("calc", {"a": 1})
-    finally:
-        reset_execution_identity(token)
-
-    assert tools.seen_identities == [fire_identity]
-
-
-async def test_run_tool_degrades_to_unbound_when_the_rebuild_cannot_answer(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The bind is opportunistic, never this door's authz gate: a rebuild the
-    # infrastructure cannot answer (redis down, enforcer fault) degrades to the
-    # pre-bind behavior — the tool still runs, unbound — instead of failing the door.
-    from tai42_skeleton.access_control import user as ac_user
-    from tai42_skeleton.authz import execution as authz_execution
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-
-    tools = _IdentityReadingTools()
-    _install(monkeypatch, tools=tools)
-    monkeypatch.setattr(ac_user, "request_identity", lambda: ("usr-caller", False))
-
-    async def _rebuild_raises(key: str):
-        raise RuntimeError("policy store unreachable")
-
-    monkeypatch.setattr(authz_execution, "rebuild_execution_identity", _rebuild_raises)
-
-    result = await tools_ops.run_tool("calc", {"a": 1})
-
-    assert result == RunResultAnswer(result={"ok": 1})
-    assert tools.seen_identities == [None]
+    assert tools.seen_identities == [bound]
     assert get_execution_identity() is None
 
 
 async def test_run_tool_unauthenticated_binds_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    from tai42_skeleton.access_control import user as ac_user
-
     tools = _IdentityReadingTools()
     _install(monkeypatch, tools=tools)
-    monkeypatch.setattr(ac_user, "request_identity", lambda: (None, False))
 
     await tools_ops.run_tool("calc", {"a": 1})
 
@@ -875,12 +820,12 @@ async def test_run_tool_of_an_undeclared_park_is_a_501_naming_the_tool(monkeypat
         "register it with meta={'tai42/pauses': True}"
     )
     assert caught.value.extra == {"tool": "parky"}
-    _assert_nothing_logged_server_side(caplog)
+    assert_nothing_logged(caplog, tools_ops.logger.name)
 
 
 async def test_run_tool_deposits_the_api_subject_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A named subject deposits the ``door="api"`` state context around the dispatch, so an async park
-    # of the run would index under the caller's subject.
+    # A named subject deposits the state context under the door the request entered through around
+    # the dispatch, so an async park of the run would index under the caller's subject.
     from tai42_contract.states import StateSubject
 
     from tai42_skeleton.states.context import current_state_context
@@ -891,7 +836,7 @@ async def test_run_tool_deposits_the_api_subject_context(monkeypatch: pytest.Mon
         async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras: object = None):
             ctx = current_state_context()
             seen["door"] = ctx.door if ctx is not None else None
-            seen["by_kind"] = dict(ctx.candidates.by_kind) if ctx is not None else None
+            seen["by_kind"] = dict(ctx.candidates.by_kind) if ctx is not None and ctx.candidates else None
             return await super().run_tool(key, arguments, offload_sync=offload_sync, extras=extras)
 
     tools = _CtxTools({"calc"}, run_result={"ok": 1})
@@ -900,5 +845,5 @@ async def test_run_tool_deposits_the_api_subject_context(monkeypatch: pytest.Mon
 
     await tools_ops.run_tool("calc", {}, subject=subject)
 
-    assert seen["door"] == "api"
+    assert seen["door"] == API_TOOLS_DOOR.name
     assert seen["by_kind"] == {"thread": "t-1"}

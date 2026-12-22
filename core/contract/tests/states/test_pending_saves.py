@@ -114,14 +114,10 @@ def test_a_state_unit_defers_calls_and_holds_writes_for_the_outcome():
         async def discard(self) -> None:  # pragma: no cover
             return None
 
-        async def defer_call(
-            self, tool: str, arguments: dict[str, Any], *, run_id: str | None = None
-        ) -> None:  # pragma: no cover
+        async def defer_call(self, tool: str, arguments: dict[str, Any]) -> None:  # pragma: no cover
             return None
 
-        async def defer_call_on_outcome(
-            self, tool: str, arguments: dict[str, Any], *, run_id: str | None = None
-        ) -> None:  # pragma: no cover
+        async def defer_call_on_outcome(self, tool: str, arguments: dict[str, Any]) -> None:  # pragma: no cover
             return None
 
     class _NoDefer:

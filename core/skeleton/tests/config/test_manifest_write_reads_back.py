@@ -10,18 +10,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
-from ruamel.yaml.comments import CommentedMap
-from tai42_kit.utils.data.yaml_util import dump_manifest
-
 from tai42_skeleton.config.file_manager import FileConfigManager
 
-from .fake_pipeline import (  # noqa: F401  — autouse fixture, active on import
-    _no_bus,
-    _oauth_descriptor,
-    _reset_settings_after,
-    _service,
-    _with_bus,
-)
+from .._worker_bus import disable_bus
+from .fake_pipeline import _service
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -38,7 +30,7 @@ _MERGED_ENTRY = "- <<: *base\n  title: copy\n"
 def _manager(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, defaults: str = "", stored: str | None = None
 ) -> FileConfigManager:
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     monkeypatch.delenv("TAI_MANIFEST_PATH", raising=False)
     (tmp_path / "templates").mkdir()
     (tmp_path / "templates" / "manifest.yml").write_text(defaults, encoding="utf-8")
@@ -93,24 +85,6 @@ async def test_apply_change_over_a_merge_key_reads_back(tmp_path: Path, monkeypa
     await service.apply_change(_add("added"))
     assert _titles(manager) == ["base", "copy", "added"]
     assert _includes(manager) == [["tool_a"], ["tool_a"], None]
-
-
-async def test_apply_change_dropping_a_connector_reads_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Dropping an oauth connector writes its secret name to the env and the manifest as one unit.
-    stored = _BLANK_BEFORE_SEQUENCES + dump_manifest(CommentedMap(connectors=[_oauth_descriptor("acme")]))
-    manager = _manager(tmp_path, monkeypatch, stored=stored)
-    _with_bus(monkeypatch)
-    service, _admin, _bus = _service(manager)
-
-    def drop_and_add(document: dict[str, Any]) -> None:
-        document["connectors"] = []
-        _add("added")(document)
-
-    await service.apply_change(drop_and_add)
-    assert _titles(manager) == ["base", "added"]
-    assert _includes(manager) == [["tool_a"], None]
-    assert manager.read_manifest()["connectors"] == []
-    assert "ACME_CLIENT_SECRET" in (tmp_path / ".env").read_text(encoding="utf-8")
 
 
 async def test_apply_replace_reads_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

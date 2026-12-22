@@ -1,8 +1,9 @@
 """Shared fakes and helpers for the :class:`~tai42_skeleton.config.service.ConfigService`
 pipeline oracles — an in-memory config store (the transactional seams), a fake reload admin
 and the failure a reload raises when its epoch build is discarded,
-a recording worker bus, a recording extension combo check, the service wiring helper, the
-env-toggle helpers, and the oauth / none connector descriptors the stickiness tests drive."""
+a recording worker bus, a bus whose siblings report a moved env (and a forked job child's),
+recording live-surface checks, the service wiring helper, and the oauth / none connector
+descriptors the stickiness tests drive."""
 
 from __future__ import annotations
 
@@ -12,7 +13,6 @@ from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, cast
 
 import pytest
-from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app.bus import (
     FleetResult,
@@ -28,33 +28,37 @@ from tai42_skeleton.app.recycle import RECYCLED, FreshLife, RecycleError, Recycl
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
 from tai42_skeleton.config.recycle_policy import RecycleDecision
 from tai42_skeleton.config.service import ConfigService
+from tai42_skeleton.operations.projection import refuse_curation_naming_no_face
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 
-from .._fakes.bus import GracefulExit, _row
+from .._fakes.bus import FakeBus, GracefulExit, _row
 from .._writer_exit_edge import admit_change
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 
-    from tai42_contract.manifest import ExtensionElement
+    from tai42_contract.manifest import ApiToolsConfig, ExtensionElement
     from tai42_kit.settings import EnvReader
 
     from tai42_skeleton.config.file_manager import FileConfigManager
-    from tai42_skeleton.config.service.results import _ComboCheck
+    from tai42_skeleton.config.service.results import _LiveSurfaceChecks
 
 
-class ComboChecks:
-    """A recording ``combo_check``: serves ``served`` and keeps every ``(tool, combo, base)`` it is handed.
+class FakeLiveSurfaceChecks:
+    """Recording ``live_surface_checks``: serves ``served`` and keeps every ``(tool, combo, base)`` it is handed.
 
     ``served`` is what :meth:`served_bases` lists, read through the attribute on every call so a
     test can change it mid-write. With ``refuse`` set, a combo carrying that value anywhere in an
     element's settings is refused with :class:`ExtensionComboRefusedError` naming the extension
-    and the tool.
+    and the tool. ``faces`` are the operation faces an ``api_tools`` curation is checked against.
     """
 
-    def __init__(self, *, refuse: object = None, served: Mapping[str, Any] | None = None) -> None:
+    def __init__(
+        self, *, refuse: object = None, served: Mapping[str, Any] | None = None, faces: frozenset[str] = frozenset()
+    ) -> None:
         self.refuse = refuse
         self.served: Mapping[str, Any] = dict(served or {})
+        self.faces = faces
         self.calls: list[tuple[str, list[ExtensionElement], Any]] = []
 
     async def served_bases(self) -> Mapping[str, Any]:
@@ -67,6 +71,9 @@ class ComboChecks:
         for element in combo:
             if isinstance(element, dict) and self.refuse in element["config"].values():
                 raise ExtensionComboRefusedError(f"extension '{element['name']}' on tool '{tool}' cannot bind: refused")
+
+    def check_curation(self, config: ApiToolsConfig) -> None:
+        refuse_curation_naming_no_face(config, self.faces)
 
 
 class FakeConfigStore:
@@ -297,13 +304,41 @@ class RecordingBus(GracefulExit):
         return FleetResult(op=op.op, results=results)
 
 
+class MovedBus(FakeBus):
+    """A fake bus whose every sibling answers the reload with ``moved``, the report of an env that moved."""
+
+    def __init__(self, moved: dict[str, Any], **kwargs: Any) -> None:
+        super().__init__(**kwargs)
+        for name in kwargs.get("remotes") or []:
+            self.remote_payloads[name] = dict(moved)
+
+
+class ForkChildBus(MovedBus):
+    """A forked job child's bus: a non-member acting for its member parent ``backend-1``.
+
+    The census carries the member parent and a serve sibling, never the child; the parent
+    answers the published reload as a sibling, stating ``moved`` as every reload does.
+    """
+
+    def __init__(self, moved: dict[str, Any]) -> None:
+        super().__init__(moved, origin="backend-1/fork-7", remotes=["backend-1", "serve-1"])
+        self._identity = WorkerIdentity(
+            name="backend-1/fork-7", kind=WorkerKind.backend, pid=7, generation=0, member=False
+        )
+        self._member = WorkerIdentity(name="backend-1", kind=WorkerKind.backend, pid=1, generation=3)
+
+    async def census(self) -> list[WorkerRow]:
+        rows = await super().census()
+        return [rows[1].model_copy(update={"kind": WorkerKind.backend, "generation": 3}), rows[2]]
+
+
 def _service(
     store: FakeConfigStore | FileConfigManager,
     *,
     admin: Any = None,
     bus: Any = None,
     orchestrate: Callable[..., Awaitable[RecycleReport]] = orchestrate_recycle,
-    combo_check: _ComboCheck | None = None,
+    live_surface_checks: _LiveSurfaceChecks | None = None,
 ) -> tuple[ConfigService, Any, Any]:
     """The config service over ``store``.
 
@@ -316,7 +351,7 @@ def _service(
         config_manager=store,
         admin=admin,
         bus=cast("Any", bus),
-        combo_check=combo_check or ComboChecks(),
+        live_surface_checks=live_surface_checks or FakeLiveSurfaceChecks(),
         orchestrate=orchestrate,
     )
     return service, admin, bus
@@ -379,59 +414,3 @@ def _orchestrate_spy(
         return out
 
     return spy, seen
-
-
-@pytest.fixture(autouse=True)
-def _reset_settings_after() -> Iterator[None]:
-    yield
-    reset_all_settings()
-
-
-def _with_bus(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
-
-
-def _no_bus(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
-    reset_all_settings()
-
-
-def _oauth_descriptor(provider_id: str = "acme") -> dict[str, Any]:
-    return {
-        "id": provider_id,
-        "display_name": provider_id.title(),
-        "icon_url": f"https://example.com/{provider_id}.png",
-        "kind": "oauth",
-        "origin": "system",
-        "category": "productivity",
-        "oauth": {"authorize": "https://auth.example.com/authorize", "token": "https://auth.example.com/token"},
-        "client_id_env": f"{provider_id.upper()}_CLIENT_ID",
-        "client_secret_env": f"{provider_id.upper()}_CLIENT_SECRET",
-        "sub_services": {
-            "main": {
-                "id": "main",
-                "display_name": "Main",
-                "scopes": ["read"],
-                "mcp_server": {"type": "http", "url": "https://mcp.example.com/mcp"},
-            }
-        },
-    }
-
-
-def _none_descriptor(provider_id: str = "acme") -> dict[str, Any]:
-    return {
-        "id": provider_id,
-        "display_name": provider_id.title(),
-        "icon_url": f"https://example.com/{provider_id}.png",
-        "kind": "none",
-        "origin": "system",
-        "category": "productivity",
-        "sub_services": {
-            "main": {
-                "id": "main",
-                "display_name": "Main",
-                "mcp_server": {"type": "http", "url": "https://mcp.example.com/mcp"},
-            }
-        },
-    }

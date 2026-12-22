@@ -10,6 +10,7 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_status, submit
 
 pytestmark = pytest.mark.needs("kind:tool_runs", "probe-tools", "topology:replicas")
 
@@ -18,16 +19,9 @@ async def test_tool_run_started_on_a_polls_terminal_on_b(replicas_stack: TaiStac
     api_a = replicas_stack.api(port=replicas_stack.port_a)
     api_b = replicas_stack.api(port=replicas_stack.port_b)
 
-    submitted = await api_a.post(
-        "/api/tool-runs", json={"tool_name": "e2e_sleep", "arguments": {"seconds": 1}}, expect=202
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(api_a, "e2e_sleep", {"seconds": 1})
 
-    async def terminal_on_b() -> bool:
-        view = await api_b.get(f"/api/tool-runs/{run_id}")
-        return view["status"] == "succeeded"
-
-    await wait_for_async(terminal_on_b, deadline=10.0, message="tool run never reached succeeded on B")
+    await await_status(api_b, run_id, "succeeded", deadline=10.0)
 
 
 async def test_a_failed_terminal_records_the_plain_message_and_its_outcome(
@@ -36,10 +30,7 @@ async def test_a_failed_terminal_records_the_plain_message_and_its_outcome(
     api_a = replicas_stack.api(port=replicas_stack.port_a)
     api_b = replicas_stack.api(port=replicas_stack.port_b)
     reason = uniq("reason")
-    submitted = await api_a.post(
-        "/api/tool-runs", json={"tool_name": "e2e_failed_terminal", "arguments": {"reason": reason}}, expect=202
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(api_a, "e2e_failed_terminal", {"reason": reason})
 
     async def terminal_on_b() -> dict | None:
         view = await api_b.get(f"/api/tool-runs/{run_id}")

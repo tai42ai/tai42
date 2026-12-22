@@ -14,18 +14,31 @@ import multiprocessing
 import multiprocessing.connection
 import os
 import select
+import subprocess
+import sys
 import threading
-import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from multiprocessing.connection import Connection
 from multiprocessing.context import SpawnContext
 from multiprocessing.process import BaseProcess
 from multiprocessing.synchronize import Event
+from pathlib import Path
 
 import pytest
 import yaml
+from tai42_kit.capability_testing import argv_without_capabilities
 from tai42_kit.process_lock import ProcessLock
+from tai42_kit.process_testing import flock_pids, posix_lock_pids
+from tai42_kit.time_testing import (
+    STAYS_CLEAR_S,
+    WAIT_TIMEOUT_S,
+    condition_holds_within_bound_blocking,
+    park_until,
+    park_until_blocking,
+    poll_until_blocking,
+)
+from tests._ascii_locale import run_python_under_ascii_locale
 from tests.config._file_manager_children import (
     LockTraffic,
     env_writer,
@@ -44,18 +57,7 @@ from tai42_skeleton.config.file_manager import FileConfigManager
 # A spawned child spends its start-up in a fresh interpreter importing the children module,
 # which takes host time only. So the start-up is awaited on events: each child reports ready
 # on a pipe just before its locked work, and a child that exits before reporting fails the test
-# at once with its exit code. A child that stays alive and never reports fails at the start-up
-# bound.
-
-# The start-up bound: twice the slowest measured start-up (2 s on an idle host, 21 s at load
-# 276, 87.8 s for a two-writer test in a full suite at load 250-300), rounded up to the next
-# 10 s.
-_START_UP_BOUND_S = 180.0
-
-# The work a child does after it reports ready: at most two writers' serialized
-# read-merge-write rounds (ten rounds). Measured at most 0.90 s with sixteen writers racing at
-# load 276.
-_LOCKED_PHASE_BOUND_S = 10.0
+# at once with its exit code. A child that stays alive and never reports fails at the one bound.
 
 
 def _spawn_reporting(ctx: SpawnContext, target: Callable[..., None], args: tuple) -> tuple[BaseProcess, Connection]:
@@ -72,30 +74,30 @@ def _spawn_reporting(ctx: SpawnContext, target: Callable[..., None], args: tuple
 def _await_ready(*started: tuple[str, BaseProcess, Connection]) -> None:
     """Wait until every child reported ready; fail at once when one exits first, at the bound when one never reports."""
     pending = {reader: (name, proc) for name, proc, reader in started}
-    deadline = time.monotonic() + _START_UP_BOUND_S
-    while pending:
-        woke = multiprocessing.connection.wait(list(pending), timeout=max(0.0, deadline - time.monotonic()))
-        if not woke:
-            names = ", ".join(name for name, _proc in pending.values())
-            pytest.fail(f"{names} did not report ready within {_START_UP_BOUND_S} s of starting")
+
+    def all_reported() -> bool:
+        woke = multiprocessing.connection.wait(list(pending), timeout=0)
         for reader in [r for r in pending if r in woke]:
             name, proc = pending.pop(reader)
             try:
                 reader.recv()
             except EOFError:
-                proc.join()
+                poll_until_blocking(lambda proc=proc: not proc.is_alive())
                 pytest.fail(f"{name} exited with code {proc.exitcode} before it reported ready")
             finally:
                 reader.close()
+        return not pending
+
+    if not condition_holds_within_bound_blocking(all_reported):
+        names = ", ".join(name for name, _proc in pending.values())
+        pytest.fail(f"{names} did not report ready within {WAIT_TIMEOUT_S} s of starting")
 
 
 def _join_after_ready(*procs: tuple[str, BaseProcess]) -> None:
-    """Join every child within ``_LOCKED_PHASE_BOUND_S``; fail naming one still running or exiting non-zero."""
-    deadline = time.monotonic() + _LOCKED_PHASE_BOUND_S
-    for _name, proc in procs:
-        proc.join(timeout=max(0.0, deadline - time.monotonic()))
+    """Wait until every child ended, up to ``WAIT_TIMEOUT_S``; fail naming one still running or exiting non-zero."""
+    condition_holds_within_bound_blocking(lambda: not any(proc.is_alive() for _name, proc in procs))
     for name, proc in procs:
-        assert proc.exitcode is not None, f"{name} still running {_LOCKED_PHASE_BOUND_S} s after it reported ready"
+        assert proc.exitcode is not None, f"{name} still running {WAIT_TIMEOUT_S} s after it reported ready"
         assert proc.exitcode == 0, f"{name} exited with code {proc.exitcode}"
 
 
@@ -103,7 +105,25 @@ def _stop_leftovers(*procs: BaseProcess) -> None:
     for proc in procs:
         if proc.is_alive():
             proc.terminate()
-            proc.join()
+            poll_until_blocking(lambda proc=proc: not proc.is_alive())
+
+
+def _until_blocked_on(
+    lock_file: Path,
+    lock_pids: Callable[[Path], tuple[frozenset[int], frozenset[int]]],
+    pid: int | None,
+    entered: Callable[[], bool],
+    message: str,
+) -> None:
+    """Return once ``pid`` is blocked waiting for the lock on *lock_file* that ``lock_pids`` reads;
+    fail with ``message`` the moment it gets in instead."""
+
+    def blocked() -> bool:
+        if entered():
+            pytest.fail(message)
+        return pid in lock_pids(lock_file)[1]
+
+    poll_until_blocking(blocked)
 
 
 def _run_two_writers(target, args_a: tuple, args_b: tuple) -> None:
@@ -443,6 +463,121 @@ def test_read_manifest_preserved_missing_raises(tmp_path) -> None:
         mgr.read_manifest_preserved()
 
 
+_CONFIG_FILE_CALL_IN_CHILD = """
+import sys
+
+from tai42_skeleton.config.file_manager import FileConfigManager
+
+manager = FileConfigManager(config_dir_path=sys.argv[1])
+calls = {
+    "read_manifest": manager.read_manifest,
+    "read_manifest_preserved": manager.read_manifest_preserved,
+    "read_defaults_manifest": manager.read_defaults_manifest,
+    "mutate_manifest": lambda: manager.mutate_manifest(lambda document: None),
+    "replace_manifest": lambda: manager.replace_manifest({}),
+    "read_env": manager.read_env,
+    "write_env": lambda: manager.write_env({"KEY": "value"}),
+}
+calls[sys.argv[2]]()
+"""
+
+
+@pytest.mark.parametrize(
+    ("refused", "call"),
+    [
+        ("manifest.yml", "read_manifest"),
+        ("manifest.yml", "read_manifest_preserved"),
+        ("templates/manifest.yml", "read_defaults_manifest"),
+        ("templates/manifest.yml", "mutate_manifest"),
+        ("templates/manifest.yml", "replace_manifest"),
+        (".env", "read_env"),
+        (".env.lock", "write_env"),
+    ],
+)
+def test_a_config_file_in_a_directory_the_process_cannot_search_raises_permission_denied(
+    tmp_path: Path, refused: str, call: str
+) -> None:
+    config_dir = tmp_path / "config"
+    (config_dir / "templates").mkdir(parents=True)
+    (config_dir / "manifest.yml").write_text("{}\n", encoding="utf-8")
+    (config_dir / "templates" / "manifest.yml").write_text("{}\n", encoding="utf-8")
+    (config_dir / ".env").write_text('KEY="stored"\n', encoding="utf-8")
+    refused_path = config_dir / refused
+    locked = refused_path.parent
+    locked.chmod(0o600)
+    try:
+        child = subprocess.run(
+            argv_without_capabilities([sys.executable, "-c", _CONFIG_FILE_CALL_IN_CHILD, str(config_dir), call]),
+            capture_output=True,
+            text=True,
+            timeout=WAIT_TIMEOUT_S,
+            check=False,
+        )
+    finally:
+        locked.chmod(0o700)
+
+    assert child.returncode == 1, child.stderr
+    assert child.stderr.splitlines()[-1] == f"PermissionError: [Errno 13] Permission denied: '{refused_path}'"
+
+
+_CONFIG_STORE_CALL_UNDER_ASCII_LOCALE = """
+import sys
+
+from tai42_skeleton.config.file_manager import FileConfigManager
+
+manager = FileConfigManager(config_dir_path=sys.argv[1])
+calls = {
+    "read_env": manager.read_env,
+    "read_manifest": manager.read_manifest,
+    "read_manifest_preserved": manager.read_manifest_preserved,
+    "read_defaults_manifest": manager.read_defaults_manifest,
+    "write_env": lambda: manager.write_env({"WRITTEN": "caf\\u00e9"}),
+    "replace_env": lambda: manager.replace_env({"WRITTEN": "caf\\u00e9"}),
+    "mutate_manifest": lambda: manager.mutate_manifest(lambda document: document.update(written="caf\\u00e9")),
+    "replace_manifest": lambda: manager.replace_manifest({"written": "caf\\u00e9"}),
+}
+print(ascii(calls[sys.argv[2]]()))
+"""
+
+
+def _config_store_call_under_ascii_locale(config_dir: Path, call: str) -> str:
+    """Run one config-store call in a child whose locale encoding is ASCII; return its stdout."""
+    child = run_python_under_ascii_locale("-c", _CONFIG_STORE_CALL_UNDER_ASCII_LOCALE, str(config_dir), call)
+    assert child.returncode == 0, child.stderr
+    return child.stdout
+
+
+@pytest.mark.parametrize("call", ["read_env", "read_manifest", "read_manifest_preserved", "read_defaults_manifest"])
+def test_a_config_store_read_decodes_utf8_whatever_the_locale(tmp_path: Path, call: str) -> None:
+    config_dir = tmp_path / "config"
+    (config_dir / "templates").mkdir(parents=True)
+    (config_dir / ".env").write_bytes(b'STORED="caf\xc3\xa9"\n')
+    (config_dir / "manifest.yml").write_bytes(b"stored: caf\xc3\xa9\n")
+    (config_dir / "templates" / "manifest.yml").write_bytes(b"stored: caf\xc3\xa9\n")
+
+    assert "'caf\\xe9'" in _config_store_call_under_ascii_locale(config_dir, call)
+
+
+@pytest.mark.parametrize(
+    ("call", "written", "stored"),
+    [
+        ("write_env", ".env", b'WRITTEN="caf\xc3\xa9"\n'),
+        ("replace_env", ".env", b'WRITTEN="caf\xc3\xa9"\n'),
+        ("mutate_manifest", "manifest.yml", b"written: caf\xc3\xa9\n"),
+        ("replace_manifest", "manifest.yml", b"written: caf\xc3\xa9\n"),
+    ],
+)
+def test_a_config_store_write_encodes_utf8_whatever_the_locale(
+    tmp_path: Path, call: str, written: str, stored: bytes
+) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+
+    _config_store_call_under_ascii_locale(config_dir, call)
+
+    assert (config_dir / written).read_bytes() == stored
+
+
 def _count_manifest_parses(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     """Record the text of every manifest parse the preserved read makes."""
     import tai42_kit.utils.data.yaml_util as yaml_util
@@ -563,18 +698,11 @@ def test_read_defaults_manifest_bad_yaml_raises(tmp_path) -> None:
 # --- read/write error propagation, probe & atomic write ---------------------
 
 
-def test_read_env_os_error_propagates(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
-    """A read failure from the parser is logged and re-raised, never swallowed
-    into an empty config."""
-    (tmp_path / ".env").write_text("A=1\n", encoding="utf-8")  # exists() True
-    import tai42_skeleton.config.file_manager as fm
-
-    def boom(path, interpolate=True):
-        raise OSError("disk error")
-
-    monkeypatch.setattr(fm, "dotenv_values", boom)
+def test_read_env_os_error_propagates(tmp_path) -> None:
+    """A ``.env`` that is there and cannot be read raises, never read as an empty config."""
+    (tmp_path / ".env").mkdir()
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    with pytest.raises(OSError, match="disk error"):
+    with pytest.raises(IsADirectoryError):
         mgr.read_env()
 
 
@@ -840,11 +968,13 @@ def test_write_env_blocks_on_held_sidecar_lock(tmp_path) -> None:
     child, ready = _spawn_reporting(ctx, single_env_write, (str(tmp_path), "A", "1"))
     try:
         _await_ready(("the writer", child, ready))
-        child.join(timeout=2.0)
-        # While the sidecar lock is held the child cannot acquire it — it is still
-        # running and has written nothing.
-        assert child.is_alive()
-        assert not (tmp_path / ".env").exists()
+        _until_blocked_on(
+            Path(f"{mgr.env_path}.lock"),
+            flock_pids,
+            child.pid,
+            (tmp_path / ".env").exists,
+            "the writer wrote .env while the sidecar lock was held",
+        )
         # Release the lock; the child now acquires it and completes the write.
         fcntl.flock(fd, fcntl.LOCK_UN)
         _join_after_ready(("the writer", child))
@@ -877,39 +1007,12 @@ def test_write_env_locks_the_sidecar_not_the_target(tmp_path) -> None:
         os.close(fd)
 
 
-def test_windows_lock_path_refuses_the_write(monkeypatch, tmp_path) -> None:
-    """On Windows ``fcntl`` is unavailable, so a serialized write cannot be
-    guaranteed and the write is REFUSED with a clear error (not a warn-and-proceed
-    no-op). Simulated by faking the module's ``sys.platform`` (the real lock path is
-    POSIX-only and untestable on Linux)."""
-    import types
-
-    monkeypatch.setattr(fm, "sys", types.SimpleNamespace(platform="win32"))
-    mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    with pytest.raises(RuntimeError, match="POSIX"):
-        mgr.write_env({"A": "1"})
-    # The write is refused before anything lands: no file is created.
-    assert not (tmp_path / ".env").exists()
-
-
-def test_windows_lock_path_refuses_manifest_seams(monkeypatch, tmp_path) -> None:
-    """The Windows refusal covers every manifest writer — ``mutate_manifest`` and
-    ``replace_manifest`` both raise before writing."""
-    import types
-
-    monkeypatch.setattr(fm, "sys", types.SimpleNamespace(platform="win32"))
-    mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    with pytest.raises(RuntimeError, match="POSIX"):
-        mgr.mutate_manifest(lambda doc: doc.__setitem__("a", 1))
-    with pytest.raises(RuntimeError, match="POSIX"):
-        mgr.replace_manifest({"a": 1})
-    assert not (tmp_path / "manifest.yml").exists()
-
-
 # --- the store-wide write span ----------------------------------------------
 
-# How long a child that must stay blocked on the span is watched before the test releases it.
-_BLOCKED_WATCH_S = 1.0
+
+def _until_blocked_on_the_span(config_dir: Path, pid: int | None, entered: Callable[[], bool], message: str) -> None:
+    """``_until_blocked_on`` for the record lock of *config_dir*'s write span."""
+    _until_blocked_on(config_dir / ".config-write.lock", posix_lock_pids, pid, entered, message)
 
 
 def _hold_span_in_child(ctx: SpawnContext, config_dir: str) -> tuple[BaseProcess, Event]:
@@ -917,7 +1020,7 @@ def _hold_span_in_child(ctx: SpawnContext, config_dir: str) -> tuple[BaseProcess
     entered, release = ctx.Event(), ctx.Event()
     holder, ready = _spawn_reporting(ctx, hold_write_span, (config_dir, entered, release))
     _await_ready(("the holder", holder, ready))
-    assert entered.wait(_LOCKED_PHASE_BOUND_S), "the holder did not enter the span"
+    assert entered.wait(WAIT_TIMEOUT_S), "the holder did not enter the span"
     return holder, release
 
 
@@ -928,9 +1031,11 @@ def test_the_write_span_excludes_a_second_process_until_the_holder_leaves(tmp_pa
     taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
     try:
         _await_ready(("the taker", taker, ready))
-        assert not acquired.wait(_BLOCKED_WATCH_S), "a second process entered the span while it was held"
+        _until_blocked_on_the_span(
+            tmp_path, taker.pid, acquired.is_set, "a second process entered the span while it was held"
+        )
         release.set()
-        assert acquired.wait(_LOCKED_PHASE_BOUND_S)
+        assert acquired.wait(WAIT_TIMEOUT_S)
         _join_after_ready(("the holder", holder), ("the taker", taker))
     finally:
         _stop_leftovers(holder, taker)
@@ -943,10 +1048,12 @@ def test_the_write_span_is_released_when_its_holder_dies(tmp_path) -> None:
     taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
     try:
         _await_ready(("the taker", taker, ready))
-        assert not acquired.wait(_BLOCKED_WATCH_S)
+        _until_blocked_on_the_span(
+            tmp_path, taker.pid, acquired.is_set, "a second process entered the span while its holder lived"
+        )
         holder.kill()
-        holder.join()
-        assert acquired.wait(_LOCKED_PHASE_BOUND_S), "the span stayed held after its holder died"
+        poll_until_blocking(lambda: not holder.is_alive())
+        assert acquired.wait(WAIT_TIMEOUT_S), "the span stayed held after its holder died"
         _join_after_ready(("the taker", taker))
     finally:
         _stop_leftovers(holder, taker)
@@ -965,12 +1072,14 @@ def test_per_file_writes_inside_the_span_leave_it_held(tmp_path) -> None:
         taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
         try:
             _await_ready(("the taker", taker, ready))
-            assert not acquired.wait(_BLOCKED_WATCH_S), "a per-file write inside the span released it"
+            _until_blocked_on_the_span(
+                tmp_path, taker.pid, acquired.is_set, "a per-file write inside the span released it"
+            )
         except BaseException:
             _stop_leftovers(taker)
             raise
     try:
-        assert acquired.wait(_LOCKED_PHASE_BOUND_S)
+        assert acquired.wait(WAIT_TIMEOUT_S)
         _join_after_ready(("the taker", taker))
     finally:
         _stop_leftovers(taker)
@@ -1019,7 +1128,7 @@ def test_a_lock_file_close_that_fails_raises_from_the_exit_and_leaves_the_span_f
     taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
     try:
         _await_ready(("the taker", taker, ready))
-        assert acquired.wait(_LOCKED_PHASE_BOUND_S), "the span stayed held after its lock file failed to close"
+        assert acquired.wait(WAIT_TIMEOUT_S), "the span stayed held after its lock file failed to close"
         _join_after_ready(("the taker", taker))
     finally:
         _stop_leftovers(taker)
@@ -1033,15 +1142,6 @@ def test_the_write_span_raises_when_its_lock_file_cannot_be_opened(tmp_path) -> 
         pytest.fail("the span was entered without its lock file")
 
 
-def test_windows_lock_path_refuses_the_write_span(monkeypatch, tmp_path) -> None:
-    import types
-
-    monkeypatch.setattr(fm, "sys", types.SimpleNamespace(platform="win32"))
-    mgr = FileConfigManager(config_dir_path=str(tmp_path))
-    with pytest.raises(RuntimeError, match="POSIX"), mgr.exclusive_write():
-        pytest.fail("the span was entered on Windows")
-
-
 def test_two_threads_of_one_process_hold_the_write_span_one_at_a_time(tmp_path) -> None:
     """A record lock does not exclude its own process; the span still admits one thread at a time."""
     mgr = FileConfigManager(config_dir_path=str(tmp_path))
@@ -1052,7 +1152,7 @@ def test_two_threads_of_one_process_hold_the_write_span_one_at_a_time(tmp_path) 
         try:
             with mgr.exclusive_write():
                 entered.set()
-                if not release.wait(_LOCKED_PHASE_BOUND_S):
+                if not release.wait(WAIT_TIMEOUT_S):
                     raise TimeoutError("the test never released the first span")
         except BaseException as exc:
             errors.append(exc)
@@ -1065,14 +1165,14 @@ def test_two_threads_of_one_process_hold_the_write_span_one_at_a_time(tmp_path) 
     second = threading.Thread(target=take)
     first.start()
     try:
-        assert entered.wait(_LOCKED_PHASE_BOUND_S), "the first thread did not enter the span"
+        assert entered.wait(WAIT_TIMEOUT_S), "the first thread did not enter the span"
         second.start()
-        assert not acquired.wait(_BLOCKED_WATCH_S), "a second thread of the holding process entered the span"
+        assert not acquired.wait(STAYS_CLEAR_S), "a second thread of the holding process entered the span"
     finally:
         release.set()
-        first.join(_LOCKED_PHASE_BOUND_S)
-    assert acquired.wait(_LOCKED_PHASE_BOUND_S), "the second thread did not enter the span after the first left it"
-    second.join(_LOCKED_PHASE_BOUND_S)
+        poll_until_blocking(lambda: not first.is_alive())
+    assert acquired.wait(WAIT_TIMEOUT_S), "the second thread did not enter the span after the first left it"
+    poll_until_blocking(lambda: not second.is_alive())
     assert errors == []
 
 
@@ -1087,7 +1187,7 @@ def test_a_span_exited_on_another_thread_than_entered_it_is_released_for_every_h
         # Stays alive until the exit is done, so the exiting thread is a different live thread.
         span.__enter__()
         span_entered.set()
-        span_exited.wait(_LOCKED_PHASE_BOUND_S)
+        park_until_blocking(span_exited)
 
     def exit_span() -> None:
         try:
@@ -1100,13 +1200,13 @@ def test_a_span_exited_on_another_thread_than_entered_it_is_released_for_every_h
     entering = threading.Thread(target=enter_span)
     entering.start()
     try:
-        assert span_entered.wait(_LOCKED_PHASE_BOUND_S), "the first thread did not enter the span"
+        assert span_entered.wait(WAIT_TIMEOUT_S), "the first thread did not enter the span"
         exiting = threading.Thread(target=exit_span)
         exiting.start()
-        exiting.join(_LOCKED_PHASE_BOUND_S)
+        poll_until_blocking(lambda: not exiting.is_alive())
     finally:
         span_exited.set()
-        entering.join(_LOCKED_PHASE_BOUND_S)
+        poll_until_blocking(lambda: not entering.is_alive())
     assert errors == []
 
     ctx = multiprocessing.get_context("spawn")
@@ -1115,24 +1215,25 @@ def test_a_span_exited_on_another_thread_than_entered_it_is_released_for_every_h
     def hold() -> None:
         with FileConfigManager(config_dir_path=str(tmp_path)).exclusive_write():
             entered.set()
-            # The hold spans the taker's start-up as well as its locked phase.
-            release.wait(_START_UP_BOUND_S + _LOCKED_PHASE_BOUND_S)
+            park_until_blocking(release)
 
     third = threading.Thread(target=hold)
     third.start()
     taker: BaseProcess | None = None
     try:
-        assert entered.wait(_LOCKED_PHASE_BOUND_S), "a third thread could not enter after a foreign-thread exit"
+        assert entered.wait(WAIT_TIMEOUT_S), "a third thread could not enter after a foreign-thread exit"
         taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
         _await_ready(("the taker", taker, ready))
-        assert not acquired.wait(_BLOCKED_WATCH_S), "another process entered the span while the third thread held it"
+        _until_blocked_on_the_span(
+            tmp_path, taker.pid, acquired.is_set, "another process entered the span while the third thread held it"
+        )
         release.set()
-        third.join(_LOCKED_PHASE_BOUND_S)
-        assert acquired.wait(_LOCKED_PHASE_BOUND_S), "another process could not enter after the third thread left"
+        poll_until_blocking(lambda: not third.is_alive())
+        assert acquired.wait(WAIT_TIMEOUT_S), "another process could not enter after the third thread left"
         _join_after_ready(("the taker", taker))
     finally:
         release.set()
-        third.join(_LOCKED_PHASE_BOUND_S)
+        poll_until_blocking(lambda: not third.is_alive())
         _stop_leftovers(*([taker] if taker is not None else []))
 
 
@@ -1157,7 +1258,7 @@ async def test_a_waiter_cancelled_on_the_span_keeps_the_next_writer_of_its_proce
     @asynccontextmanager
     async def write_exclusion() -> AsyncIterator[None]:
         async with (
-            hold_recorded(queue, GateParty(admission=None, task=None, task_epoch=None)) as party,
+            hold_recorded(queue.held(), GateParty(admission=None, task=None, task_epoch=None)) as (party, _held),
             hold_recorded_blocking(mgr.exclusive_write(), party),
         ):
             yield
@@ -1171,32 +1272,38 @@ async def test_a_waiter_cancelled_on_the_span_keeps_the_next_writer_of_its_proce
     async def next_writer() -> None:
         async with write_exclusion():
             inside.set()
-            await done.wait()
+            await park_until(done)
 
     holder, release = _hold_span_in_child(ctx, str(tmp_path))
     taker: BaseProcess | None = None
     try:
         first = asyncio.create_task(cancelled_writer())
-        assert await asyncio.to_thread(blocking.wait, _LOCKED_PHASE_BOUND_S), "the first writer never took the lock"
+        assert await asyncio.to_thread(blocking.wait, WAIT_TIMEOUT_S), "the first writer never took the lock"
         first.cancel()
         with pytest.raises(asyncio.CancelledError):
             await first
         second = asyncio.create_task(next_writer())
-        await asyncio.sleep(_BLOCKED_WATCH_S)
+        await asyncio.sleep(STAYS_CLEAR_S)
         assert not inside.is_set(), "the next writer entered while another process held the span"
         release.set()
         await asyncio.to_thread(_join_after_ready, ("the holder", holder))
-        await asyncio.wait_for(inside.wait(), _LOCKED_PHASE_BOUND_S)
+        await asyncio.wait_for(inside.wait(), WAIT_TIMEOUT_S)
         acquired = ctx.Event()
         taker, ready = _spawn_reporting(ctx, take_write_span, (str(tmp_path), acquired))
         await asyncio.to_thread(_await_ready, ("the taker", taker, ready))
-        held_out = not await asyncio.to_thread(acquired.wait, _BLOCKED_WATCH_S)
+        await asyncio.to_thread(
+            _until_blocked_on_the_span,
+            tmp_path,
+            taker.pid,
+            acquired.is_set,
+            "another process entered the span while the next writer held it",
+        )
         done.set()
         await second
-        assert held_out, "another process entered the span while the next writer held it"
-        assert await asyncio.to_thread(acquired.wait, _LOCKED_PHASE_BOUND_S)
+        assert await asyncio.to_thread(acquired.wait, WAIT_TIMEOUT_S)
         await asyncio.to_thread(_join_after_ready, ("the taker", taker))
     finally:
+        done.set()
         release.set()
         _stop_leftovers(holder, *([taker] if taker is not None else []))
 
@@ -1211,12 +1318,12 @@ def test_a_child_forked_while_a_thread_holds_the_span_takes_the_span_once_the_pa
     def hold() -> None:
         with mgr.exclusive_write():
             entered.set()
-            release.wait(_LOCKED_PHASE_BOUND_S)
+            park_until_blocking(release)
 
     holder = threading.Thread(target=hold)
     holder.start()
     try:
-        assert entered.wait(_LOCKED_PHASE_BOUND_S), "the thread did not enter the span"
+        assert entered.wait(WAIT_TIMEOUT_S), "the thread did not enter the span"
         read_fd, write_fd = os.pipe()
         pid = os.fork()
         if pid == 0:  # pragma: no cover - the child exits through os._exit
@@ -1228,10 +1335,14 @@ def test_a_child_forked_while_a_thread_holds_the_span_takes_the_span_once_the_pa
                 os._exit(0)
         os.close(write_fd)
         try:
-            early, _, _ = select.select([read_fd], [], [], _BLOCKED_WATCH_S)
-            assert early == [], "the child entered the span while the parent held it"
+            _until_blocked_on_the_span(
+                tmp_path,
+                pid,
+                lambda: select.select([read_fd], [], [], 0)[0] != [],
+                "the child entered the span while the parent held it",
+            )
             release.set()
-            woke, _, _ = select.select([read_fd], [], [], _LOCKED_PHASE_BOUND_S)
+            woke, _, _ = select.select([read_fd], [], [], WAIT_TIMEOUT_S)
             assert woke == [read_fd], "the child did not enter the span after the parent left it"
             assert os.read(read_fd, 1) == b"1"
         finally:
@@ -1241,4 +1352,4 @@ def test_a_child_forked_while_a_thread_holds_the_span_takes_the_span_once_the_pa
                 os.waitpid(pid, 0)
     finally:
         release.set()
-        holder.join(_LOCKED_PHASE_BOUND_S)
+        poll_until_blocking(lambda: not holder.is_alive())

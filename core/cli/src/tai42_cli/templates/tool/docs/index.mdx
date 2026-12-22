@@ -1,0 +1,25 @@
+---
+title: Acme tools
+description: Scaffold for a tools plugin. Replace the placeholders before publishing.
+---
+
+This is a scaffolded tools plugin: the `acme-tools` package ships the module
+`acme_tools.tools`, which registers the `acme_status` tool. Replace the `acme`
+identifiers, every `example.invalid` endpoint, and the icon with your real values
+before you publish.
+
+## Install
+
+Install it from the marketplace:
+
+```sh
+tai marketplace install acme/your-plugin-name
+```
+
+## Connector
+
+When the item declares a connector, each user connects their own account under
+Connections, and every call of the tool receives the calling user's connection
+(`call_connection()`), never a token from the deployment's settings. An OAuth
+connector signs in through the connector's vendor app, which an administrator sets
+in the marketplace once the plugin is installed.

@@ -70,10 +70,10 @@ WEB_IDENTITY = "e2e-web-site"
 WEB_MAX_STREAMS_PER_VISITOR = 4
 
 
-# How often ONE web question's record may be put back after a refused or failed answer
-# forward. No leg drives a refused forward, so this only has to stay clear of an accidental
-# re-answer; pinned rather than inherited so the number the suite runs on is the harness's.
-WEB_MAX_ANSWER_RESTORES = 50
+# How many times a visitor may re-answer ONE web question whose forward was refused or
+# failed. No leg drives a lost forward, so this only has to stay clear of an accidental re-answer;
+# pinned rather than inherited so the number the suite runs on is the harness's.
+WEB_MAX_ANSWER_RETRIES = 50
 
 
 # Bytes read from a web POST body before the door refuses with 413, pinned for the same
@@ -170,7 +170,7 @@ def _web_channel_env(res: StackResources) -> dict[str, str]:
     stub base URL to point at and no real/mock split. Its own transcript store, the
     plain-http cookie relaxation (the harness serves the chat page over ``http``, and a
     ``Secure`` cookie is never stored there — every visitor would get a fresh session),
-    and the limiter windows for its own public door family.
+    and the limiter windows for its own public route family.
 
     ``/api/channels/web/*`` is a rate-limited PUBLIC family whose per-IP bucket collapses
     every harness client into one 127.0.0.1 entry, and one visitor action is several
@@ -179,13 +179,13 @@ def _web_channel_env(res: StackResources) -> dict[str, str]:
     window. The stock 120/min + 30/10s are not comfortably above that, so the windows are
     pinned high exactly as the interactions-callback family's are — the limiter stays ON,
     and no leg's determinism rests on the operator defaults. The per-visitor stream cap, the
-    answer-restore cap and the POST body cap are pinned so their legs read them back off this
+    answer-retry cap and the POST body cap are pinned so their legs read them back off this
     env instead of restating the plugin's defaults."""
     return {
         "CHANNEL_WEB_REDIS_URL": res.redis_url,
         "CHANNEL_WEB_SESSION_COOKIE_SECURE": "false",
         "CHANNEL_WEB_MAX_STREAMS_PER_VISITOR": str(WEB_MAX_STREAMS_PER_VISITOR),
-        "CHANNEL_WEB_MAX_ANSWER_RESTORES": str(WEB_MAX_ANSWER_RESTORES),
+        "CHANNEL_WEB_MAX_ANSWER_RETRIES": str(WEB_MAX_ANSWER_RETRIES),
         "CHANNEL_WEB_MAX_BODY_BYTES": str(WEB_MAX_BODY_BYTES),
         "TAI_RATE_LIMIT_FAMILIES__CHANNELS_WEB__LIMIT": "100000",
         "TAI_RATE_LIMIT_FAMILIES__CHANNELS_WEB__BURST": "100000",
@@ -249,7 +249,7 @@ def build_channel_stack(res: StackResources, variants: Variants) -> StackConfig:
 
     Loads four channel plugins so one stack exercises telegram + slack + twilio + web:
     the first three each register a channel, a signed inbound door, and (telegram) a
-    setWebhook hook; web registers its channel and its PUBLIC chat doors, whose credential
+    setWebhook hook; web registers its channel and its PUBLIC chat routes, whose credential
     is the visitor's session cookie. Two replicas give the deterministic act-on-A /
     inbound-on-B addressing the loop needs; ``run_backend=False`` makes the module honestly
     ``backendless``, so it runs on the default backend leg only. Auth off. Carries
@@ -277,9 +277,8 @@ def build_channel_stack(res: StackResources, variants: Variants) -> StackConfig:
             "tai42_skeleton.routers.interactions",
             "tai42_skeleton.routers.notifications",
         ],
-        # reload_config + notify_user project via ``api_tools`` (the notifications router
-        # registers the notify_user op); ask loads as a builtin module. So tools[]
-        # carries only the interactions entry.
+        # reload_config + notify_user project via ``api_tools``; ask loads as a builtin
+        # module. So tools[] carries only the interactions entry.
         "tools": [_INTERACTIONS_ENTRY],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "notify_user", "reload_config"],

@@ -16,31 +16,29 @@ from tai42_contract.backend.runtime import PROCESS_PRELUDE_ENV, BackendRuntime, 
 
 from tai42_kit.backend import check_runtime_declarations, future_chaining_bound
 
-from .fakes import FakeApp, FakeOnLoopBackend, FakeOnLoopWorker, FakeSchedulerRuntime
+from .fakes import FakeApp, FakeOnLoopBackend, FakeOnLoopWorker, FakeSchedulerRuntime, RecordingRuntime
 
 _Runtimes = Mapping[str, type[BackendRuntime]]
 
 _PRELUDE = "engine.patch:apply"
 
 
-class _PreludeWorker(FakeOnLoopWorker):
+class _DeclaringPrelude(RecordingRuntime):
+    """A runtime whose launch option declares a process prelude."""
+
+    @classmethod
+    def from_args(cls, args: Sequence[str]) -> Self:
+        runtime = super().from_args(args)
+        runtime.process_prelude = _PRELUDE
+        return runtime
+
+
+class _PreludeWorker(_DeclaringPrelude, FakeOnLoopWorker):
     """A consuming runtime whose launch option declares a process prelude."""
 
-    @classmethod
-    def from_args(cls, args: Sequence[str]) -> Self:
-        runtime = super().from_args(args)
-        runtime.process_prelude = _PRELUDE
-        return runtime
 
-
-class _PreludeScheduler(FakeSchedulerRuntime):
+class _PreludeScheduler(_DeclaringPrelude, FakeSchedulerRuntime):
     """A runtime that pulls no work and declares a process prelude."""
-
-    @classmethod
-    def from_args(cls, args: Sequence[str]) -> Self:
-        runtime = super().from_args(args)
-        runtime.process_prelude = _PRELUDE
-        return runtime
 
 
 class _PreludeBackend(FakeOnLoopBackend):

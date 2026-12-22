@@ -1,78 +1,99 @@
 """The rq worker fires every dequeued job through the kit ``backend_fire`` seam.
 
-A job carrying a stamped firing identity (a contract-bearing schedule, or a background task that
-forwarded the ambient subject/identity) binds that identity and drives the schedule door; a plain
-job carrying no door signal runs the tool directly, context-free (its ``api`` door is stamped at the
-platform write chokepoint)."""
+A schedule's job binds its ``runs_as`` pair and drives the schedule door; a background task's job is
+the ``continuation`` door's run, bound to its submitter's pair and driven under the state context it
+carries; a task's job carrying no context runs the tool directly, with no deposit."""
 
 from __future__ import annotations
 
+import pytest
+from tai42_contract.backend import IntervalCadence, ScheduleRowError, StoredSchedule
+from tai42_kit.backend.testing import RecordingFireStore, fire_store_on
 from tai42_kit.utils.schedule_subject import (
+    FORWARDED_STATE_CONTEXT_ARG,
     SCHEDULE_CONTRACT_ARG,
-    SCHEDULE_EXECUTION_FINGERPRINT_ARG,
-    SCHEDULE_EXECUTION_KEY_ARG,
+    SCHEDULE_DOOR_ARG,
+    SCHEDULE_RUNS_AS_ARG,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
     SCHEDULE_SUBJECT_ARG,
+    SCHEDULE_TARGET_KIND_ARG,
 )
-from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
 
-from tai42_backend_rq import tasks
 from tai42_backend_rq.settings import rq_settings
 
+from .conftest import SCHEDULE_OWNERSHIP, perform_tool_job
+
 _SUBJECT = {"target_kind": "tool", "target_name": "assistant", "kind": "person", "key": "p-1"}
+_CONTEXT = {
+    "door": "api",
+    "candidates": {"target_kind": "tool", "target_name": "assistant", "by_kind": {"person": "p-1"}},
+    "thread": "th-1",
+    "actor": "alice",
+}
 
 
-async def test_scheduled_fire_with_key_and_contract_drives_the_door(app) -> None:
+def test_scheduled_fire_with_key_and_contract_drives_the_door(app, monkeypatch: pytest.MonkeyPatch) -> None:
+    store = RecordingFireStore(
+        StoredSchedule(
+            name="nightly",
+            cadence=IntervalCadence(every=60),
+            paused=False,
+            ownership=SCHEDULE_OWNERSHIP,
+            error=ScheduleRowError(message="an earlier refusal"),
+        )
+    )
     app.tools.run_result = "ok"
     arg = rq_settings().tool_name_arg
-    await tasks.tool_execution(
-        **{
-            arg: "greet",
-            WORKER_SECRET_CAPABILITY_ARG: False,
-            SCHEDULE_SUBJECT_ARG: _SUBJECT,
-            SCHEDULE_EXECUTION_KEY_ARG: "svc",
-            SCHEDULE_EXECUTION_FINGERPRINT_ARG: "fp-1",
-            SCHEDULE_CONTRACT_ARG: {"start_expr": {"content": "{greeting: .m}"}},
-            "m": "hi",
-        }
-    )
+    with fire_store_on(store):
+        perform_tool_job(
+            **{
+                arg: "greet",
+                SCHEDULE_DOOR_ARG: "nightly",
+                SCHEDULE_TARGET_KIND_ARG: "tool",
+                SCHEDULE_SUBJECT_ARG: _SUBJECT,
+                SCHEDULE_RUNS_AS_ARG: "svc",
+                SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
+                SCHEDULE_CONTRACT_ARG: {"start_expr": {"content": "{greeting: .m}"}},
+                "m": "hi",
+            }
+        )
     # The stamped identity is bound and the door is driven receiver-less; the contract's ``start_expr``
     # replaces the base arguments, and the tool runs under the ``schedule`` subject context.
-    assert app.interactions.binds == [("svc", "fp-1")]
+    assert app.interactions.binds == [("schedule", "svc", "fp-1")]
+    # The bind held, so the fire clears the error the row held.
+    assert store.fire_errors == [("nightly", None)]
     assert app.interactions.visit_calls[0].receives_outcome is False
     assert app.interactions.visit_calls[0].context.door == "schedule"
     assert app.interactions.visit_calls[0].context.candidates.by_kind == {"person": "p-1"}
     assert app.tools.run_calls == [("greet", {"greeting": "hi"})]
 
 
-async def test_task_job_with_forwarded_subject_drives_the_door(app) -> None:
+def test_task_job_runs_as_the_continuation_door_on_its_carried_context(app) -> None:
     app.tools.run_result = "ok"
     arg = rq_settings().tool_name_arg
-    await tasks.tool_execution(
+    perform_tool_job(
         **{
             arg: "greet",
-            WORKER_SECRET_CAPABILITY_ARG: False,
-            SCHEDULE_SUBJECT_ARG: _SUBJECT,
-            SCHEDULE_EXECUTION_KEY_ARG: "svc",
-            SCHEDULE_EXECUTION_FINGERPRINT_ARG: "fp-1",
+            FORWARDED_STATE_CONTEXT_ARG: _CONTEXT,
+            SCHEDULE_RUNS_AS_ARG: "svc",
+            SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
             "message": "hi",
         }
     )
-    # A forwarded pair with no contract drives the empty door: the base arguments start unchanged under
-    # the bound identity and the ``schedule`` subject context.
-    assert app.interactions.binds == [("svc", "fp-1")]
+    # The submitter's pair binds as the ``continuation`` door and the run is driven receiver-less under the
+    # carried context, its door ``continuation``: the base arguments start unchanged.
+    assert app.interactions.binds == [("continuation", "svc", "fp-1")]
     assert app.interactions.visit_calls[0].receives_outcome is False
-    assert app.interactions.visit_calls[0].context.door == "schedule"
+    assert app.interactions.visit_calls[0].context.door == "continuation"
     assert app.tools.run_calls == [("greet", {"message": "hi"})]
 
 
-async def test_plain_background_job_runs_the_tool_directly(app) -> None:
+def test_plain_background_job_runs_the_tool_directly(app) -> None:
     app.tools.run_result = "ok"
     arg = rq_settings().tool_name_arg
-    # A top-level ``subject`` argument with NO stamped door signal is an ordinary tool argument: the run
-    # stays a plain ``run_tool`` with no door drive (its ``api`` door is stamped at the write chokepoint).
-    await tasks.tool_execution(
-        **{arg: "greet", WORKER_SECRET_CAPABILITY_ARG: False, "subject": _SUBJECT, "message": "hi"}
-    )
+    # A top-level ``subject`` argument is an ordinary tool argument; a job carrying no context is bound as
+    # the ``continuation`` door and runs as a plain ``run_tool``, with no deposit and no door drive.
+    perform_tool_job(**{arg: "greet", "subject": _SUBJECT, "message": "hi"})
     assert app.interactions.visit_calls == []
-    assert app.interactions.binds == []
+    assert app.interactions.binds == [("continuation", None, None)]
     assert app.tools.run_calls == [("greet", {"subject": _SUBJECT, "message": "hi"})]

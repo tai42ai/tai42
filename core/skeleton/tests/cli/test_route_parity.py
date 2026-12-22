@@ -8,9 +8,9 @@ shared enumeration primitive
 :func:`load_api_routes` — the SAME primitive the OpenAPI coverage gate uses.
 
 A newly added ``/api/*`` route with no CLI command FAILS this test loudly, so the
-parity can never silently drift. A route deliberately withheld from the CLI is named
-in the explicit allowlist below (its caller is a browser / external non-operator or
-it serves assets — not an operator function).
+parity can never silently drift. Every route with no CLI command is named in the
+explicit allowlist below: one deliberately withheld from the CLI (its caller is a
+browser or an external party, or it serves assets) or one the CLI carries no command for.
 """
 
 from __future__ import annotations
@@ -21,17 +21,17 @@ from tai42_cli.commands._common import COVERED_ROUTES
 
 from tai42_skeleton.app.route_registry import load_api_routes
 
-# Routes intentionally not CLI-exposed: their caller is a browser or an external
-# non-operator party, or they serve assets — none are operator functions. Each entry
+# Routes with no CLI command: those withheld from the CLI (their caller is a browser or an
+# external party, or they serve assets) and those the CLI carries no command for. Each entry
 # is a ``(METHOD, path)`` pair, so an allowlisted path excuses ONLY its named
 # method(s), never every method that path might also carry. (Internal health probes
 # such as ``/health`` and ``/metrics`` are not ``/api/*`` routes, so
 # ``load_api_routes`` never enumerates them and they need no entry here.)
 ALLOWLIST: set[tuple[str, str]] = {
-    ("POST", "/api/connectors/oauth/complete"),  # browser OAuth callback
-    ("GET", "/api/interactions/callback/{ticket}"),  # unauthenticated external answer door
-    ("POST", "/api/interactions/callback/{ticket}"),  # unauthenticated external answer door
-    ("POST", "/api/interactions/callback/{ticket}/react"),  # unauthenticated channel mid-form reaction door
+    ("POST", "/api/connections/oauth/complete"),  # browser OAuth callback
+    ("GET", "/api/interactions/callback/{ticket}"),  # unauthenticated external answer route
+    ("POST", "/api/interactions/callback/{ticket}"),  # unauthenticated external answer route
+    ("POST", "/api/interactions/callback/{ticket}/react"),  # unauthenticated channel mid-form reaction route
     ("POST", "/api/interactions/{interaction_id}/react"),  # in-app Studio mid-form reaction door (browser)
     ("GET", "/api/interactions/media/{media_id}"),  # unauthenticated served-media capability url (browser/vendor)
     ("HEAD", "/api/interactions/media/{media_id}"),  # same capability url, headers-only probe (browser/vendor)
@@ -45,7 +45,7 @@ ALLOWLIST: set[tuple[str, str]] = {
     ("GET", "/api/auth/members"),  # studio members-admin listing (browser)
     # NB the settings-profiles surface is CLI-covered (``tai config profile ...``), so
     # those routes are attributed via ``@covers`` and NOT allowlisted.
-    # manifest secret-env + preserved-read surface — Studio-only (no CLI command yet).
+    # manifest secret-env + preserved-read surface — a Studio door; no CLI command covers it.
     ("GET", "/api/manifest/preserved"),  # studio manifest-screen MCP editor read
     ("GET", "/api/manifest/mcp-env-refs"),  # studio mcp !ENV-refs checklist (names/booleans only)
     ("POST", "/api/mcp-config/secret-env"),  # studio combined env+manifest secret write

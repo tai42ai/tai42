@@ -1,4 +1,4 @@
-"""The unauthenticated mid-form reaction door of a ticketed callback form.
+"""The unauthenticated mid-form reaction route of a ticketed callback form.
 
 Serves ``/api/interactions/callback/{ticket}/react``: a sibling of the answer callback
 door under the SAME ticket capability and the SAME size caps. It runs the one reaction
@@ -19,10 +19,11 @@ from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.reaction import react
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.middleware.rate_limit import SKELETON_DOOR_BUDGET
+from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
 
@@ -93,6 +94,7 @@ class InteractionReactionAck(BaseModel):
 
 @http_surface().custom_route(
     "/api/interactions/callback/{ticket}/react",
+    door=CONTINUATION_DOOR.name,
     methods=["POST"],
     summary="External interaction mid-form reaction door",
     tags=["interactions"],
@@ -103,15 +105,15 @@ class InteractionReactionAck(BaseModel):
         reads_body=False,
         error_statuses=(400, 404, 409, 413, 502),
         success_status=200,
-        rate_limit_budget=SKELETON_DOOR_BUDGET,
+        rate_limit_budget=SKELETON_ROUTE_BUDGET,
     ),
 )
 async def callback_react(request: Request) -> Response:
-    """Serve the unauthenticated mid-form reaction door (POST only), under the ticket capability."""
+    """Serve the unauthenticated mid-form reaction route (POST only), under the ticket capability."""
     settings = _pkg.interactions_settings()
     store = InteractionStore(settings.key_prefix)
     # OFF gate — same uniform-404 (after the shared size guard) the answer callback door gives,
-    # so an unconfigured store is no oracle on this public door.
+    # so an unconfigured store is no oracle on this public route.
     if not _pkg.interactions_store_configured():
         oversized = await callback_post_size_guard(request, settings)
         if isinstance(oversized, Response):

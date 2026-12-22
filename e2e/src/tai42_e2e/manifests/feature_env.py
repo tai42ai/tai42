@@ -10,9 +10,11 @@ from tai42_e2e.settings import (
     HarnessSettings,
     real_classifier_provider,
     real_embedding_provider,
+    real_llm_model,
     real_llm_provider,
 )
 from tai42_e2e.topology import StackResources
+from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
 if TYPE_CHECKING:
     from tai42_e2e.variants import Variants
@@ -20,6 +22,20 @@ if TYPE_CHECKING:
 # The deployment public address a stack declares as ``TAI_PUBLIC_BASE_URL`` when it mints
 # callback URLs or advertises the MCP door; the host is never dialled.
 PUBLIC_BASE_URL = "https://e2e.local"
+
+# The deliver-only stub channel: its startup refuses a deployment with no ``TAI_PUBLIC_BASE_URL``.
+STUB_CHANNEL_MODULE = "tai42_e2e_fixtures.stub_channel"
+
+
+#: The parent of every stack's fake sandbox disks: one with no home among its own parents. A program a session
+#: runs reads its working directory's parents, as Claude Code reads each parent's ``CLAUDE.md`` and ``.claude``,
+#: so a disk under a home would hand the session that home's files.
+SANDBOX_FAKE_PARENT = "/tmp"
+
+
+def sandbox_fake_root(res: StackResources) -> str:
+    """The directory of the stack's fake sandbox disks."""
+    return os.path.join(SANDBOX_FAKE_PARENT, f"{res.bus_namespace}-sandbox-fake")
 
 
 def _switch() -> HarnessSettings:
@@ -75,6 +91,10 @@ def _redis_feature_env(res: StackResources) -> dict[str, str]:
         "SUB_MCP_PREFIX": f"{res.bus_namespace}:sub_mcp",
         "CONNECTOR_STORE_REDIS_URL": res.redis_url,
         "CONNECTOR_STORE_KEY_PREFIX": f"{res.bus_namespace}:connectors:",
+        "TAI_SANDBOX_REDIS_URL": res.redis_url,
+        "TAI_SANDBOX_KEY_PREFIX": f"{res.bus_namespace}:sandbox:",
+        "TAI_SESSIONS_REDIS_URL": res.redis_url,
+        "TAI_OWNERSHIP_COMPLETE_REDIS_URL": res.redis_url,
         "E2E_PROBE_REDIS_URL": res.probe_redis_url,
     }
 
@@ -108,7 +128,7 @@ def _llm_env(res: StackResources) -> dict[str, str]:
         provider = real_llm_provider(os.environ)
         env["LLM_PROVIDER_LLM"] = provider.provider
         env["LLM_API_KEY"] = os.environ[provider.api_key_env]
-        env["LLM_MODEL"] = os.environ.get("REAL_E2E_LLM_MODEL", provider.default_llm_model)
+        env["LLM_MODEL"] = real_llm_model(os.environ, provider)
     elif res.llm_base_url is not None:
         env["LLM_BASE_URL"] = res.llm_base_url
         env["LLM_API_KEY"] = "e2e-test"
@@ -143,44 +163,37 @@ def _llm_env(res: StackResources) -> dict[str, str]:
     return env
 
 
-def _memory_agent_state_env() -> dict[str, str]:
-    """Pin the agent's langgraph checkpoint + long-term store to the in-process
-    ``memory`` provider. The default ``redis`` provider's saver builds RediSearch
-    indexes on setup, which the module-free plain ``redis:7-alpine`` rejects; a single
-    run's checkpoint/store lives only for the run, so in-process is faithful here."""
-    return {
-        "LLM_PROVIDER_CHECKPOINT": "memory",
-        "LLM_PROVIDER_STORE": "memory",
-    }
+def _memory_checkpoint_env() -> dict[str, str]:
+    """Pin the langgraph checkpoint to the in-process ``memory`` provider. The default
+    ``redis`` provider's saver builds RediSearch indexes on setup, which the module-free
+    plain ``redis:7-alpine`` rejects; a single run's checkpoint lives only for the run,
+    so in-process is faithful here."""
+    return {"LLM_PROVIDER_CHECKPOINT": "memory"}
 
 
-def _redis_agent_state_env(res: StackResources) -> dict[str, str]:
-    """Pin the agent's langgraph checkpoint + long-term store to the production default
-    ``redis`` provider on the module-capable checkpoint Redis, this stack's logical DB.
-    The saver/store build RediSearch indexes + RedisJSON on setup, which the plain shared
-    ``redis:7-alpine`` rejects. Both connection strings target the same DB (their key
-    namespaces do not collide)."""
+def _redis_checkpoint_env(res: StackResources) -> dict[str, str]:
+    """Pin the langgraph checkpoint to the production default ``redis`` provider on the
+    module-capable checkpoint Redis, this stack's logical DB. The saver builds RediSearch
+    indexes + RedisJSON on setup, which the plain shared ``redis:7-alpine`` rejects."""
     if res.checkpoint_redis_url is None:
         raise RuntimeError(
-            "build_agents_redis_stack requires resources.checkpoint_redis_url; allocate_resources must run "
+            "the redis checkpoint requires resources.checkpoint_redis_url; allocate_resources must run "
             "with allocate_checkpoint_db=True (and TAI_E2E_CHECKPOINT_REDIS_URL must be set)"
         )
     return {
         "LLM_PROVIDER_CHECKPOINT": "redis",
         "LLM_PROVIDER_CHECKPOINT_CONN_STRING": res.checkpoint_redis_url,
-        "LLM_PROVIDER_STORE": "redis",
-        "LLM_PROVIDER_STORE_CONN_STRING": res.checkpoint_redis_url,
     }
 
 
-def _pg_env(prefix: str, res: StackResources) -> dict[str, str]:
-    """The five ``<prefix>PG_*`` connection keys — the ``TAI_DATABASE_DEFAULT_`` named
-    database the platform binds every store to, or the external postgres-mcp's bare
-    ``PG_`` env."""
+def _pg_env(prefix: str, res: StackResources, *, dbname: str | None = None) -> dict[str, str]:
+    """The five ``<prefix>PG_*`` connection keys to the stack's database, or to ``dbname`` on
+    the same server — the ``TAI_DATABASE_DEFAULT_`` named database the platform binds every
+    store to, or the external postgres-mcp's bare ``PG_`` env."""
     return {
         f"{prefix}PG_HOST": res.pg_host,
         f"{prefix}PG_PORT": str(res.pg_port),
-        f"{prefix}PG_DB": res.pg_db,
+        f"{prefix}PG_DB": res.pg_db if dbname is None else dbname,
         f"{prefix}PG_USER": res.pg_user,
         f"{prefix}PG_PASSWORD": res.pg_password,
     }
@@ -198,6 +211,11 @@ def _base_env(res: StackResources, variants: Variants) -> dict[str, str]:
     # Harness targets all bind 127.0.0.1, which the SSRF/URL guard refuses by default.
     # Opt the loopback ranges in, keeping the guard ON for everything else.
     env["TAI_URL_GUARD_ALLOW_CIDRS"] = json.dumps(["127.0.0.0/8", "::1/128"])
+    # The process-based fake sandbox's disks, on a per-stack dir every worker of the stack
+    # shares, as its workers share the stack's sandbox ledger.
+    env[ROOT_SETTING] = sandbox_fake_root(res)
+    # The process-based providers reach no isolation, so the operator floor sits at the one they offer.
+    env["TAI_MCP_SANDBOX_ISOLATION"] = "none"
     # Every skeleton store (versioning, tool_meta, connectors, marketplace, access
     # control) binds to the ``default`` named database, which points at this stack's
     # isolated PG clone. Declaring the default database configures them all — a store

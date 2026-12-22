@@ -21,7 +21,6 @@ arrived on.
 from __future__ import annotations
 
 from collections.abc import Callable
-from urllib.parse import urlencode
 
 import pytest
 
@@ -31,7 +30,6 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID,
 )
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
     LINK_REPLY_PREFIX,
@@ -42,12 +40,14 @@ from ._bridge_support import (
     BridgeHarness,
     extract_pair_code,
     post_inbound,
+    post_twilio_text,
+    post_whatsapp_text,
+    transcript_path,
     wait_record_key_for_value,
     wait_send_to,
 )
 
-# FakeTwilio + FakeWhatsApp are the 'twilio'/'whatsapp' mock leg; no LLM turn runs (a tool
-# target dispatches directly, the pairing turns reach no target), so the 'llm' seam is unused.
+# FakeTwilio + FakeWhatsApp are the 'twilio'/'whatsapp' mock leg.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:twilio",
@@ -61,20 +61,13 @@ pytestmark = [
         "setting:seeded-access-control",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio") or HarnessSettings().is_real("whatsapp"),
-        reason="FakeTwilio + FakeWhatsApp are the 'twilio'/'whatsapp' mock leg; real under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio", "whatsapp"),
 ]
 
 _TOOL = "e2e_record"
 # The person the turn ran as keys the probe list; the message is its value, so a per-fire
 # marker resolves the key (person id) the turn minted.
 _PAYLOAD_EXPR = "{key: .person_id, value: .message}"
-
-
-def _transcript_path(route_name: str, thread_id: str) -> str:
-    return f"/api/conversations/{route_name}/transcript?{urlencode({'thread_id': thread_id})}"
 
 
 async def test_tool_state_keys_on_person_id_across_a_link_and_unlink(
@@ -94,7 +87,7 @@ async def test_tool_state_keys_on_person_id_across_a_link_and_unlink(
     await bridge.create_tool_channel_route(
         route_name=route_tw,
         tool=_TOOL,
-        execution_key=exec_tw,
+        runs_as=exec_tw,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr=_PAYLOAD_EXPR,
@@ -103,32 +96,22 @@ async def test_tool_state_keys_on_person_id_across_a_link_and_unlink(
     await bridge.create_tool_channel_route(
         route_name=route_wa,
         tool=_TOOL,
-        execution_key=exec_wa,
+        runs_as=exec_wa,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
         start_expr=_PAYLOAD_EXPR,
         reply_expr="null",
     )
 
-    async def twilio_msg(text: str) -> None:
-        inbound = bridge.twilio_inbound(
-            our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, text=text, port=port
-        )
-        assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
-
-    async def whatsapp_msg(text: str) -> None:
-        inbound = bridge.whatsapp_inbound(
-            phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, text=text
-        )
-        assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=port)).status_code == 200
-
     # (a) Before pairing: the first message on each channel is a fresh provisional person, so
     # the two turns write under TWO DIFFERENT keys — both non-empty ids.
     marker_tw1 = uniq("l21-tw1")
-    await twilio_msg(marker_tw1)
+    await post_twilio_text(bridge, marker_tw1, our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, port=port)
     id_tw = await wait_record_key_for_value(bridge, marker_tw1)
     marker_wa1 = uniq("l21-wa1")
-    await whatsapp_msg(marker_wa1)
+    await post_whatsapp_text(
+        bridge, marker_wa1, phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, port=port
+    )
     id_wa = await wait_record_key_for_value(bridge, marker_wa1)
     assert id_tw, "twilio's first turn recorded no person id"
     assert id_wa, "whatsapp's first turn recorded no person id"
@@ -152,22 +135,24 @@ async def test_tool_state_keys_on_person_id_across_a_link_and_unlink(
     # survivor, which is one of the two pre-link ids. The second channel now sees the first
     # channel's state (they share one key).
     marker_tw2 = uniq("l21-tw2")
-    await twilio_msg(marker_tw2)
+    await post_twilio_text(bridge, marker_tw2, our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, port=port)
     key_tw2 = await wait_record_key_for_value(bridge, marker_tw2)
     marker_wa2 = uniq("l21-wa2")
-    await whatsapp_msg(marker_wa2)
+    await post_whatsapp_text(
+        bridge, marker_wa2, phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, port=port
+    )
     key_wa2 = await wait_record_key_for_value(bridge, marker_wa2)
     assert key_tw2 == key_wa2, f"the linked channels wrote under different keys ({key_tw2!r} vs {key_wa2!r})"
     survivor = key_tw2
     assert survivor in {id_tw, id_wa}, f"the survivor {survivor!r} is neither pre-link id {id_tw!r}/{id_wa!r}"
 
     # (d) The post-link turns key the aggregated person thread ``bridge:@person:{survivor}``.
-    # Read it back through the admin thread doors: the route lists that thread and its
+    # Read it back through the route owner's thread doors: the route lists that thread and its
     # transcript carries the post-link twilio turn.
     listing = await bridge.api().get(f"/api/conversations/{route_tw}/threads")
     person_threads = [item["thread_id"] for item in listing["items"] if item["thread_id"].endswith(survivor)]
     assert person_threads == [f"bridge:@person:{survivor}"], listing["items"]
-    transcript = await bridge.api().get(_transcript_path(route_tw, f"bridge:@person:{survivor}"))
+    transcript = await bridge.api().get(transcript_path(route_tw, f"bridge:@person:{survivor}"))
     assert marker_tw2 in [item["inbound_text"] for item in transcript["items"]], transcript["items"]
     # The transcript serves the person it aggregates (the studio's erase button reads it).
     assert transcript["person_id"] == survivor
@@ -182,10 +167,12 @@ async def test_tool_state_keys_on_person_id_across_a_link_and_unlink(
     assert unlinked_reply["body"] == UNLINKED_TEXT
 
     marker_wa3 = uniq("l21-wa3")
-    await whatsapp_msg(marker_wa3)
+    await post_whatsapp_text(
+        bridge, marker_wa3, phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, port=port
+    )
     key_wa3 = await wait_record_key_for_value(bridge, marker_wa3)
     assert key_wa3 != survivor, f"the unlinked whatsapp channel still wrote under the survivor ({survivor!r})"
     marker_tw3 = uniq("l21-tw3")
-    await twilio_msg(marker_tw3)
+    await post_twilio_text(bridge, marker_tw3, our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, port=port)
     key_tw3 = await wait_record_key_for_value(bridge, marker_tw3)
     assert key_tw3 == survivor, f"twilio stopped writing under the survivor ({survivor!r} vs {key_tw3!r})"

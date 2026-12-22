@@ -279,3 +279,23 @@ class TestPostgresConnectionSettings:
             PostgresConnectionSettings(pg_connect_timeout=0)
         with pytest.raises(ValidationError):
             PostgresConnectionSettings(pg_statement_timeout_seconds=0)
+
+
+@pytest.mark.parametrize(
+    ("low", "high", "rule"),
+    [
+        (20, 10, r"PG_MIN_CONNECTIONS \(20\) must not exceed PG_MAX_CONNECTIONS \(10\)"),
+        (-1, 10, "greater than or equal to 0"),
+        (0, 0, "greater than or equal to 1"),
+    ],
+)
+def test_a_pool_size_the_pool_refuses_is_refused_by_the_settings(low: int, high: int, rule: str) -> None:
+    with pytest.raises(ValidationError, match=rule):
+        _pg(pg_min_connections=low, pg_max_connections=high)
+
+
+@pytest.mark.parametrize(("low", "high"), [(0, 1), (3, 3)])
+def test_a_pool_size_at_its_bounds_is_read(low: int, high: int) -> None:
+    kwargs = _pg(pg_min_connections=low, pg_max_connections=high).client_kwargs()
+
+    assert (kwargs["min_size"], kwargs["max_size"]) == (low, high)

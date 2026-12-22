@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import re
 from abc import ABC, abstractmethod
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from types import MappingProxyType
@@ -23,14 +24,16 @@ from typing import TYPE_CHECKING, Any, ClassVar, Final, Literal, cast, get_args
 
 from tai42_contract.app import tai42_app
 
-from tai42_kit.llm.settings import llm_provider_settings
+from tai42_kit.llm.settings import LLMProviderSettings, llm_provider_settings
 from tai42_kit.registry.staged import NamedFactoryRegistry
+from tai42_kit.settings import TaiBaseSettings
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+    from collections.abc import Awaitable, Callable, Collection, Iterator, Mapping, Sequence
 
     from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.base import BaseCheckpointSaver, ChannelVersions, Checkpoint
+    from pydantic_settings import BaseSettings
 
     from tai42_kit.llm.checkpoint.checkpoint import CheckpointResource, _GuardedSerializer
     from tai42_kit.llm.checkpoint.chunking import ValueChunker, ValueEncoding
@@ -145,6 +148,8 @@ class CheckpointProvider(ABC):
     # The ``LLM_PROVIDER_CHECKPOINT`` value: lowercase letters, digits, ``_`` and ``-``, a letter first.
     name: ClassVar[str]
     facts: ClassVar[CheckpointProviderFacts]
+    # The settings class :meth:`open` builds when it is given no conn string; ``None`` when it builds none.
+    default_connection: ClassVar[type[BaseSettings] | None] = None
 
     @abstractmethod
     async def open(self, conn_string: str | None) -> tuple[CheckpointResource, Callable[[], Awaitable[None]]]:
@@ -167,6 +172,18 @@ class CheckpointProvider(ABC):
         store's retention is ``native_ttl``.
         """
         raise NotImplementedError(f"the {self.name!r} checkpoint provider has no saver with its own waiting")
+
+    async def keep_thread(self, resource: CheckpointResource, thread_id: str, until: datetime) -> None:
+        """Keep every key ``thread_id`` holds in ``resource`` at least until ``until``, its shared values included.
+
+        It shortens no life and creates no key. Required when the store's retention is ``native_ttl``, the
+        only one the kit calls it for: every other store's threads never expire by themselves.
+        """
+        raise NotImplementedError(f"the {self.name!r} checkpoint provider keeps no thread longer")
+
+    def check_thread_name(self, name: str) -> None:
+        """Raise where the store cannot keep a thread of ``name``; nothing is written. Default: every name is kept."""
+        return
 
     def serializer(
         self, saver: BaseCheckpointSaver, compress_threshold: int | None
@@ -231,8 +248,8 @@ def register_checkpoint_provider[P: type[CheckpointProvider]](cls: P) -> P:
 
     Raises ``TypeError`` for a class that is not a :class:`CheckpointProvider`, misses a hook or
     declares facts that are not :class:`CheckpointProviderFacts`, and ``ValueError`` for a malformed
-    name, a ``native_ttl`` store without :meth:`~CheckpointProvider.saver_with_waiting`, or a name
-    another class holds. The same class registered again is a no-op.
+    name, a ``native_ttl`` store without :meth:`~CheckpointProvider.saver_with_waiting` or
+    :meth:`~CheckpointProvider.keep_thread`, or a name another class holds. The same class registered again is a no-op.
     """
     if not (isinstance(cls, type) and issubclass(cls, CheckpointProvider)):
         raise TypeError(f"a checkpoint provider registration is a CheckpointProvider subclass, got {cls!r}")
@@ -242,11 +259,13 @@ def register_checkpoint_provider[P: type[CheckpointProvider]](cls: P) -> P:
     facts = getattr(cls, "facts", None)
     if not isinstance(facts, CheckpointProviderFacts):
         raise TypeError(f"checkpoint provider {name!r} declares facts {facts!r}, not CheckpointProviderFacts")
-    if facts.retention == "native_ttl" and cls.saver_with_waiting is CheckpointProvider.saver_with_waiting:
-        raise ValueError(
-            f"checkpoint provider {name!r} keeps threads by its keys' TTL (retention native_ttl) "
-            "but defines no saver_with_waiting"
-        )
+    if facts.retention == "native_ttl":
+        for hook in ("saver_with_waiting", "keep_thread"):
+            if getattr(cls, hook) is getattr(CheckpointProvider, hook):
+                raise ValueError(
+                    f"checkpoint provider {name!r} keeps threads by its keys' TTL (retention native_ttl) "
+                    f"but defines no {hook}"
+                )
     instance = cls()
 
     def _hold() -> None:
@@ -254,6 +273,18 @@ def register_checkpoint_provider[P: type[CheckpointProvider]](cls: P) -> P:
 
     _PROVIDERS.register(name, cls, before_add=_hold)
     return cls
+
+
+@contextmanager
+def registrations_kept() -> Iterator[None]:
+    """Run the block; on exit the registered checkpoint providers, and the instance held for each, are as on entry."""
+    instances = dict(_instances)
+    with _PROVIDERS.registrations_kept():
+        try:
+            yield
+        finally:
+            _instances.clear()
+            _instances.update(instances)
 
 
 def checkpoint_provider(name: str) -> CheckpointProvider:
@@ -276,17 +307,38 @@ def checkpoint_provider_facts(provider: str) -> CheckpointProviderFacts:
     return checkpoint_provider(provider).facts
 
 
+class _ConfiguredStore(TaiBaseSettings):
+    """The deployment's store and its conn string alone: free text, so no other checkpoint setting stops the reading."""
+
+    registry_exclude: ClassVar[bool] = True
+
+    model_config = LLMProviderSettings.model_config
+
+    checkpoint: str | None = LLMProviderSettings.model_fields["checkpoint"].default
+    checkpoint_conn_string: str | None = None
+
+
+def default_checkpoint_connection() -> type[BaseSettings] | None:
+    """The settings class the deployment's store takes its connection from, read from the env as it is now.
+
+    ``None`` with a conn string set, for a store that reads no such class, and for an unknown store.
+    """
+    configured = _ConfiguredStore()
+    if configured.checkpoint_conn_string is not None:
+        return None
+    return next((cls.default_connection for name, cls in _PROVIDERS.items() if name == configured.checkpoint), None)
+
+
 def durable_checkpoint_providers() -> frozenset[str]:
     """The providers whose checkpoints survive a process restart."""
     return frozenset(name for name, cls in _PROVIDERS.items() if cls.facts.durable)
 
 
 def checkpoint_park_horizon(provider: str, retention: ThreadRetention | None = None) -> timedelta | None:
-    """How long a parked run's checkpoint is kept on ``provider``; ``None`` when the store does not outlive the process.
+    """How long a park keeps its run's checkpoint on ``provider``; ``None`` when the store does not outlive the process.
 
-    On a durable provider a parked thread's last write is its park checkpoint, and the thread is kept its
-    waiting retention after it — the owner's declared one, else the platform's — so a park may wait at
-    most that long.
+    On a durable provider a park keeps the whole thread its waiting retention from then — the owner's
+    declared one, else the platform's — so a park may wait at most that long.
     """
     if not checkpoint_provider_facts(provider).durable:
         return None
@@ -298,16 +350,26 @@ def checkpoint_park_horizon(provider: str, retention: ThreadRetention | None = N
 def latest_park_deadline(provider: str, retention: ThreadRetention | None = None) -> datetime | None:
     """The latest ask deadline a park taken now on ``provider`` can serve; ``None`` on a store dying with the process.
 
-    The park's checkpoint is written at or after now and kept :func:`checkpoint_park_horizon` after
-    it. The platform may deliver an ask's answer or expiry up to its redelivery horizon after the
-    deadline, so the latest deadline is the checkpoint's earliest expiry less that horizon: a
+    The park keeps the whole thread :func:`checkpoint_park_horizon` from a moment at or after now. The
+    latest deadline is the one whose :func:`checkpoint_needed_until` is the end of that time: a
     delivery at any moment the platform still holds the ask finds the checkpoint.
     """
     horizon = checkpoint_park_horizon(provider, retention)
     if horizon is None:
         return None
-    redelivery = timedelta(seconds=tai42_app.interactions.redelivery_horizon_seconds())
-    return datetime.now(UTC) + horizon - redelivery
+    return datetime.now(UTC) + horizon - _redelivery_horizon()
+
+
+def checkpoint_needed_until(deadline: datetime) -> datetime:
+    """Until when the checkpoint of a run waiting on an ask due at ``deadline`` is needed.
+
+    The platform may deliver the ask's answer or expiry up to its redelivery horizon after the deadline.
+    """
+    return deadline + _redelivery_horizon()
+
+
+def _redelivery_horizon() -> timedelta:
+    return timedelta(seconds=tai42_app.interactions.redelivery_horizon_seconds())
 
 
 def shared_value_threshold(provider: str) -> int | None:

@@ -6,7 +6,8 @@ platform's own resume/delivery of that run. These predicates are the gate: the f
 the platform's run-authorization or delivery-fire context before it acts, keyed to the thing it is
 about to resume or deliver — never a blanket "hidden tools refuse outside doors" rule. A
 cross-driver chain re-entry names a chained call rather than an interaction; it is keyed to the
-chain lineage the parked interaction recorded, which the platform deposits around every drive of it.
+chain lineage the parked interaction recorded, which the platform deposits around every drive of it,
+and to the keys the driver admits inside that drive.
 """
 
 from __future__ import annotations
@@ -40,9 +41,10 @@ async def assert_resume_authorized(interaction_id: str) -> None:
       another interaction of the same run;
     * ``interaction_id`` is a chain key (:func:`~tai42_contract.interactions.is_chained_park_key`) in
       the ambient resume lineage — a chained call the driven interaction's run is nested under, which
-      its park recorded and the drive deposited. A chain key holds no interaction state, so the
-      lineage is its only authority: the driven run re-entering a waiting caller across drivers is
-      admitted at any nesting depth, on every door that drives the interaction.
+      its park recorded and the drive deposited, or one the driver admitted for its fire
+      (:func:`~tai42_skeleton.interactions.park_lineage.chain_keys_admitted`). A chain key holds no
+      interaction state, so the lineage is its only authority: the driven run re-entering a waiting
+      caller across drivers is admitted at any nesting depth, on every door that drives the interaction.
 
     A ``None`` origin — an external run-tool / MCP caller naming the face — is refused, as is an
     interaction of another run and a chain key outside the driven interaction's lineage (a resume

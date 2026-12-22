@@ -70,6 +70,7 @@ The verifier rides the attachment's author-bound `config`, so an agent can never
 tools:
   - title: stripe-checkout
     module: tai42_tools_stripe.tools.create_stripe_checkout
+    connector: stripe
     extensions:
       create_stripe_checkout:
         - - name: ask_external
@@ -81,8 +82,10 @@ tools:
                   secret_env: TAI_BRIDGE_CALLBACK_SECRET
   - title: stripe-confirm
     module: tai42_tools_stripe.tools.confirm_stripe_payment
+    connector: stripe
   - title: stripe-reconcile
     module: tai42_tools_stripe.tools.reconcile_stripe_payments
+    connector: stripe
 ```
 
 On the composed tool the builder's own parameters — `amount`, `currency`, `product_name`,
@@ -129,8 +132,8 @@ The preset's exposed schema is then `question` and `timeout` and nothing else. D
 agent toolset — they hold the bridge secret and answer payment asks. Agents get the money-pinned
 preset over the composed tool, never the tool itself.
 
-**Livemode.** Both bridge tools assert a session's `livemode` against the configured
-`STRIPE_SECRET_KEY`'s mode (`sk_live_`/`rk_live_` → live, `sk_test_`/`rk_test_` → test) and refuse
+**Livemode.** Both bridge tools assert a session's `livemode` against the mode of the
+Stripe connection's key (`sk_live_`/`rk_live_` → live, `sk_test_`/`rk_test_` → test) and refuse
 a mismatch loudly. Never point a test-mode webhook endpoint at a production payments topic: a
 test-mode session is free to mint for any amount and satisfies a const pin exactly as a live one.
 
@@ -148,8 +151,10 @@ load). After an outage LONGER than the lookback, run `reconcile_stripe_payments`
 
 **Operator prerequisites.** Register the account webhook endpoint at the same API version the tools
 pin (the endpoint's own API version governs the event payload shape); register the topic hook with
-the canonical projection `expr` and a `checkout.session.completed` `condition`; set
-`STRIPE_SECRET_KEY`, `TAI_BRIDGE_CALLBACK_SECRET` and `TAI_PUBLIC_BASE_URL`; and schedule
+the canonical projection `expr` and a `checkout.session.completed` `condition`; connect the
+`stripe` connector (each tool call acts as the caller's own connection of it, else the deployment's
+shared one — the webhook hook and the schedule call as their owner); set
+`TAI_BRIDGE_CALLBACK_SECRET` and `TAI_PUBLIC_BASE_URL`; and schedule
 `reconcile_stripe_payments`. `STRIPE_API_BASE` is settings-overridable and is a privileged
 capability — a host it points at receives the `Authorization: Bearer <key>` header, so treat env
 write as privileged.
@@ -224,7 +229,6 @@ together enable it.
 
 | Setting | Env var | Default | Purpose |
 | --- | --- | --- | --- |
-| Secret key | `STRIPE_SECRET_KEY` | — | The Stripe secret/restricted key (`sk_…`/`rk_…`). Required. |
 | API base | `STRIPE_API_BASE` | `https://api.stripe.com` | Stripe REST base. Privileged — receives the `Authorization` header. |
 | Request timeout | `STRIPE_REQUEST_TIMEOUT_SECONDS` | `20` | Per-request timeout. |
 | Reconcile pacing | `STRIPE_RECONCILE_ANSWER_INTERVAL_SECONDS` | `1.2` | Delay between reconcile answers. |

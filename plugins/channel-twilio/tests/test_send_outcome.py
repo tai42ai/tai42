@@ -15,10 +15,11 @@ from tai42_contract.channels import (
     ChannelNotification,
     SendOutcome,
 )
+from tai42_kit.clients.testing import queued_response
 
 from tai42_channel_twilio.channel import TwilioChannel
 
-from .conftest import FakeHttpx, FakeRedis, make_delivery, response
+from .conftest import FakeHttpx, FakeRedis, make_delivery
 
 pytestmark = pytest.mark.usefixtures("twilio_env")
 
@@ -77,7 +78,7 @@ def test_resolve_address_with_no_from_number_is_a_delivery_error(monkeypatch: py
 async def test_notify_from_a_sender_identity_reports_the_pair_the_inbound_door_passes(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    fake_httpx.responses.append(response(201, json={"sid": "SM_reply"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_reply"}))
     channel = TwilioChannel()
     notification = ChannelNotification(
         message="Reply.", recipient="whatsapp:+15559999999", sender_identity="+15550000042"
@@ -98,7 +99,7 @@ async def test_notify_from_a_sender_identity_reports_the_pair_the_inbound_door_p
 
 
 async def test_notify_to_the_default_reports_the_default_pair(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(201, json={"sid": "SM_default"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_default"}))
 
     outcome = await TwilioChannel().notify(ChannelNotification(message="Deploy finished."))
 
@@ -109,7 +110,7 @@ async def test_notify_to_the_default_reports_the_default_pair(fake_redis: FakeRe
 async def test_deliver_reports_the_pair_and_the_question_message_sid(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx, recipient: str | None, address: str
 ):
-    fake_httpx.responses.append(response(201, json={"sid": "SM_question"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_question"}))
     channel = TwilioChannel()
 
     outcome = await channel.deliver(make_delivery(recipient=recipient))

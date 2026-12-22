@@ -14,32 +14,25 @@ from unittest.mock import MagicMock
 import pytest
 
 from tai42_skeleton.app import server as server_module
-from tai42_skeleton.tools import binding as binding_module
 from tai42_skeleton.tools.binding import ToolBinding
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 
+from ..._fakes.async_returning import async_returning
+from ..._fakes.function_tool import function_tool_running
 
-def _function_tool(fn):
-    tool = MagicMock(spec=binding_module.FunctionTool)
-    tool.fn = fn
-    return tool
-
-
-def _async_return(value):
-    async def _coro(*_args, **_kwargs):
-        return value
-
-    return _coro
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 def _binding_for(fn) -> ToolBinding:
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     # A mock app answers every property with a Mock; the dispatch seam must see a
     # REAL empty retry registry (no declarations), never a Mock "policy".
     app_mock._tool_retry_registry = ToolRetryRegistry()
     app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
-    binding.get_tool = _async_return(_function_tool(fn))
+    binding.get_tool = async_returning(function_tool_running(fn))
     return binding
 
 
@@ -134,10 +127,12 @@ def test_offload_true_still_resolves_a_ctx_tool():
         return f"x={x}|ctx={type(ctx).__name__}"
 
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     app_mock._tool_retry_registry = ToolRetryRegistry()
     app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
-    binding.get_tool = _async_return(FunctionTool.from_function(ctx_tool))
+    binding.get_tool = async_returning(FunctionTool.from_function(ctx_tool))
     server = FastMCP("ctx-test")
 
     async def run() -> str:

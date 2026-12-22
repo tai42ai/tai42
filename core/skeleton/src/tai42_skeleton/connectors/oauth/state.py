@@ -9,13 +9,7 @@ Two parts:
       base64url(json({"f": flow_id, "o": origin})) + "." + hex(hmac_sha256(payload_b64, key))
 
   The HMAC is over the base64url payload string (not the decoded JSON) so the
-  verifier never re-serialises JSON. The origin rides in the readable base64
-  payload (not behind the key) precisely so a central OAuth bridge — a different
-  deployment holding no HMAC key — can read it to route the code back to the
-  originating deployment; the bridge treats it as UNTRUSTED and allow-lists it
-  before bouncing, while the destination re-verifies the HMAC on
-  :func:`decode`. With ``CONNECTORS_OAUTH_BRIDGE_URL`` unset the provider
-  redirects to this deployment directly and the signed origin is simply its own.
+  verifier never re-serialises JSON; :func:`decode` re-verifies it.
 
 - A redis-backed transient store for the in-flight flow record (TTL 600s).
   Single-use: :func:`get_and_delete` removes the key on the call that returns
@@ -144,8 +138,10 @@ class OAuthFlowState(BaseModel):
     """The transient record of an in-flight OAuth connect flow, held in redis until callback."""
 
     flow_id: str
-    provider_id: str
-    alias: str
+    connector_id: str
+    # The principal the connection is made for, and the way it is made under.
+    owner: str
+    way: str
     requested_scopes: list[str]
     enabled_sub_services: list[str]
     pkce_verifier: str
@@ -156,13 +152,14 @@ class OAuthFlowState(BaseModel):
     redirect_uri: str
     operation: FlowOperation
     reconnect_connection_id: str | None = None
-    # Discovered provider only: the issuer of the validated metadata the login was started with,
-    # the protected resource it asks for, the stored client it uses (``None``: the env client), and
-    # whether the server said it sends ``iss`` on the redirect.
-    issuer: str | None = None
+    # The issuer the login was started with, the protected resource it asks for (a discovered
+    # sign-in only), the client it uses, and whether the server said it sends ``iss`` on the redirect.
+    issuer: str
     resource: str | None = None
-    client_id: str | None = None
+    client_id: str
     iss_required: bool = False
+    # The session's connect ask the flow's completion answers; None where the start named none.
+    ask: str | None = None
 
 
 def _key(flow_id: str) -> str:

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 
 import pytest
@@ -69,18 +70,6 @@ async def test_delete(storage, storage_root):
 async def test_delete_missing_raises_file_not_found(storage):
     with pytest.raises(FileNotFoundError, match="Object not found"):
         await storage.delete("nope.txt")
-
-
-async def test_delete_dir(storage, storage_root):
-    await storage.upload("dir/a.txt", "a")
-    await storage.delete_dir("dir")
-    assert not (storage_root / "dir").exists()
-
-
-@pytest.mark.parametrize("root", ["", ".", "/", "..", "../x", "/.."])
-async def test_delete_dir_root_escape_refused(storage, root):
-    with pytest.raises(ValueError, match="storage root"):
-        await storage.delete_dir(root)
 
 
 # --- traversal guard on read/write -----------------------------------------
@@ -160,11 +149,25 @@ async def test_stat_missing_raises_file_not_found(storage):
         await storage.stat("never/written.mp3")
 
 
-async def test_a_directory_is_not_an_object(storage, storage_root):
+_MISSING_OBJECT_DOORS = {
+    "load": lambda storage, path: storage.load(path),
+    "load_bytes": lambda storage, path: storage.load_bytes(path),
+    "load_object": lambda storage, path: storage.load_object(path),
+    "load_range": lambda storage, path: storage.load_range(path, 0, 4),
+    "stat": lambda storage, path: storage.stat(path),
+    "delete": lambda storage, path: storage.delete(path),
+}
+
+
+@pytest.mark.parametrize("method", list(_MISSING_OBJECT_DOORS), ids=list(_MISSING_OBJECT_DOORS))
+@pytest.mark.parametrize("path", ["jq", "a.txt/x"], ids=["a-directory", "under-a-file"])
+async def test_a_path_that_is_no_regular_file_is_a_missing_object(storage, storage_root, method, path):
     (storage_root / "jq").mkdir()
     (storage_root / "jq" / "fetch.jq").write_text(".items")
-    with pytest.raises(FileNotFoundError, match="Object not found: jq"):
-        await storage.stat("jq")
+    (storage_root / "a.txt").write_text("a")
+
+    with pytest.raises(FileNotFoundError, match=f"^Object not found: {path}$"):
+        await _MISSING_OBJECT_DOORS[method](storage, path)
     assert await storage.stat("jq/fetch.jq") == ObjectStat(content_type=None, size=6)
 
 
@@ -200,13 +203,6 @@ async def test_load_range_past_the_end_answers_empty(storage, storage_root):
 async def test_load_range_missing_raises_file_not_found(storage):
     with pytest.raises(FileNotFoundError, match=r"Object not found: nope\.bin"):
         await storage.load_range("nope.bin", 0, 4)
-
-
-async def test_load_range_of_a_directory_raises_file_not_found(storage, storage_root):
-    (storage_root / "jq").mkdir()
-    (storage_root / "jq" / "fetch.jq").write_text(".items")
-    with pytest.raises(FileNotFoundError, match="Object not found: jq"):
-        await storage.load_range("jq", 0, 4)
 
 
 async def test_load_range_zero_length_opens_no_file(storage, storage_root, monkeypatch):
@@ -265,7 +261,6 @@ def unconfigured(monkeypatch: pytest.MonkeyPatch, tmp_path):
         ("list", ()),
         ("upload", ("a.txt", "text")),
         ("delete", ("a.txt",)),
-        ("delete_dir", ("dir",)),
         ("list", ("dir",)),
         ("load_bytes", ("a.txt",)),
         ("load_object", ("a.txt",)),
@@ -288,3 +283,23 @@ async def test_an_empty_root_reads_as_unset(unconfigured, monkeypatch):
     assert storage_settings().root_path is None
     with pytest.raises(NotConfiguredError, match="STORAGE_LOCAL_ROOT_PATH"):
         await unconfigured.list()
+
+
+# --- a configured root that is no directory ------------------------------------
+
+
+@pytest.fixture
+def root_is_a_file(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    """The configured root names a file."""
+    (tmp_path / "root").write_text("a file")
+    monkeypatch.setenv("STORAGE_LOCAL_ROOT_PATH", str(tmp_path / "root"))
+    storage_settings.cache_clear()  # type: ignore[attr-defined]
+    yield LocalStorage()
+    storage_settings.cache_clear()  # type: ignore[attr-defined]
+
+
+async def test_an_upload_into_a_root_that_is_a_file_is_refused_as_the_configuration_s_error(root_is_a_file, tmp_path):
+    with pytest.raises(RuntimeError) as exc:
+        await asyncio.wait_for(root_is_a_file.upload("a.txt", "text"), 5)
+    assert str(exc.value) == "the storage root is not a directory"
+    assert (tmp_path / "root").read_text() == "a file"

@@ -29,10 +29,10 @@ def test_create_carries_the_initial_mode(monkeypatch: pytest.MonkeyPatch) -> Non
             "create",
             "chat",
             "--door",
-            "api",
+            "api:conversations-messages",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--callback-url",
             "https://cb.example/x",
@@ -131,9 +131,8 @@ def test_conversations_create_builds_full_body(monkeypatch: pytest.MonkeyPatch) 
         assert request.method == "POST"
         assert request.url.path == "/api/conversations/chat"
         body = json.loads(request.content)
-        assert body["door"] == "channel"
+        assert body["door"] == "channel:twilio"
         assert body["target_name"] == "relay"
-        assert body["channel"] == "twilio"
         assert body["our_identity"] == "+15550001111"
         return data_response({"created": True})
 
@@ -145,13 +144,11 @@ def test_conversations_create_builds_full_body(monkeypatch: pytest.MonkeyPatch) 
             "create",
             "chat",
             "--door",
-            "channel",
+            "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
-            "--channel",
-            "twilio",
             "--identity",
             "+15550001111",
         ],
@@ -178,10 +175,10 @@ def test_conversations_create_with_tool_target_maps_exprs(monkeypatch: pytest.Mo
             "create",
             "chat",
             "--door",
-            "api",
+            "api:conversations-messages",
             "--target-name",
             "echo",
-            "--execution-key",
+            "--runs-as",
             "svc",
             "--target-kind",
             "tool",
@@ -202,6 +199,46 @@ def test_conversations_create_with_tool_target_maps_exprs(monkeypatch: pytest.Mo
     assert result.exit_code == 0, result.output
 
 
+@pytest.mark.parametrize("kind", ["agent", "session"])
+def test_conversations_create_sends_the_start_and_reply_programs_of_an_agent_and_a_session_target(
+    monkeypatch: pytest.MonkeyPatch, kind: str
+) -> None:
+    bodies: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(request.content))
+        return data_response({"created": True})
+
+    result = run_cli(
+        monkeypatch,
+        handler,
+        [
+            "conversations",
+            "create",
+            "chat",
+            "--door",
+            "api:conversations-messages",
+            "--target-kind",
+            kind,
+            "--target-name",
+            "relay",
+            "--runs-as",
+            "svc",
+            "--callback-url",
+            "https://cb.example",
+            "--start-expr",
+            "{text: .text}",
+            "--reply-expr",
+            ".text",
+        ],
+    )
+    assert result.exit_code == 0, result.output
+    (body,) = bodies
+    assert (body["target_kind"], body["target_name"]) == (kind, "relay")
+    assert body["start_expr"] == {"content": "{text: .text}"}
+    assert body["reply_expr"] == {"content": ".text"}
+
+
 def test_conversations_create_sets_turns_per_hour_override(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         body = json.loads(request.content)
@@ -216,13 +253,11 @@ def test_conversations_create_sets_turns_per_hour_override(monkeypatch: pytest.M
             "create",
             "chat",
             "--door",
-            "channel",
+            "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
-            "--channel",
-            "twilio",
             "--identity",
             "+15550001111",
             "--turns-per-hour-override",
@@ -246,13 +281,11 @@ def test_conversations_create_omits_turns_per_hour_override_when_unset(monkeypat
             "create",
             "chat",
             "--door",
-            "channel",
+            "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
-            "--channel",
-            "twilio",
             "--identity",
             "+15550001111",
         ],
@@ -265,19 +298,18 @@ _CHANNEL_ROUTE_ARGS = [
     "create",
     "chat",
     "--door",
-    "channel",
+    "channel:twilio",
     "--target-name",
     "relay",
-    "--execution-key",
+    "--runs-as",
     "svc",
-    "--channel",
-    "twilio",
     "--identity",
     "+15550001111",
 ]
 
 _REPLY_FLAGS = [
     ("--reply-error", "error"),
+    ("--reply-unavailable", "unavailable"),
     ("--reply-slow-down", "slow_down"),
     ("--reply-pairing-linked", "pairing_linked"),
     ("--reply-pairing-unlinked", "pairing_unlinked"),
@@ -357,13 +389,11 @@ def test_conversations_create_sets_locale(monkeypatch: pytest.MonkeyPatch) -> No
             "create",
             "chat",
             "--door",
-            "channel",
+            "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
-            "--channel",
-            "twilio",
             "--identity",
             "+15550001111",
             "--locale",
@@ -387,13 +417,11 @@ def test_conversations_create_omits_locale_when_unset(monkeypatch: pytest.Monkey
             "create",
             "chat",
             "--door",
-            "channel",
+            "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
-            "--channel",
-            "twilio",
             "--identity",
             "+15550001111",
         ],
@@ -415,13 +443,11 @@ def test_conversations_create_packs_full_overlap_policy(monkeypatch: pytest.Monk
             "create",
             "chat",
             "--door",
-            "channel",
+            "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
-            "--channel",
-            "twilio",
             "--identity",
             "+15550001111",
             "--overlap-running",
@@ -449,13 +475,11 @@ def test_conversations_create_packs_only_given_overlap_keys(monkeypatch: pytest.
             "create",
             "chat",
             "--door",
-            "channel",
+            "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
-            "--channel",
-            "twilio",
             "--identity",
             "+15550001111",
             "--overlap-deliver",
@@ -479,13 +503,11 @@ def test_conversations_create_omits_overlap_when_no_knob_given(monkeypatch: pyte
             "create",
             "chat",
             "--door",
-            "channel",
+            "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
-            "--channel",
-            "twilio",
             "--identity",
             "+15550001111",
         ],
@@ -506,13 +528,11 @@ def test_conversations_create_forwards_a_server_overlap_rejection(monkeypatch: p
             "create",
             "chat",
             "--door",
-            "channel",
+            "channel:twilio",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "svc",
-            "--channel",
-            "twilio",
             "--identity",
             "+15550001111",
             "--overlap-settle-seconds",
@@ -525,12 +545,12 @@ def test_conversations_create_forwards_a_server_overlap_rejection(monkeypatch: p
 
 def test_conversations_create_prints_the_account_refusal_and_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
     refusal = (
-        "execution key 'alice' is an account, not an api key; a route, hook, trigger link or schedule runs as an "
-        "api key, so bind an api key instead"
+        "runs_as key 'alice' is an account, not an api key; a route, hook, trigger link or schedule runs as an "
+        "api key, so set runs_as to an api key instead"
     )
 
     def handler(request: httpx.Request) -> httpx.Response:
-        assert json.loads(request.content)["execution_key"] == "alice"
+        assert json.loads(request.content)["runs_as"] == "alice"
         return error_response(refusal, 400)
 
     result = run_cli(
@@ -541,10 +561,10 @@ def test_conversations_create_prints_the_account_refusal_and_exits_1(monkeypatch
             "create",
             "chat",
             "--door",
-            "api",
+            "api:conversations-messages",
             "--target-name",
             "relay",
-            "--execution-key",
+            "--runs-as",
             "alice",
         ],
     )
@@ -576,6 +596,19 @@ def test_conversations_create_help_says_the_error_reply_yields_to_the_targets_ow
         "Reply sent when a turn the participant sent fails and the target gave no reply of its own. "
         "Unset sends the built-in English text."
     ) in visible(result.output)
+
+
+def test_conversations_create_help_says_the_start_and_reply_programs_shape_a_session_target_too(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - --help exits before any call
+        raise AssertionError("--help must not reach the server")
+
+    result = run_cli(monkeypatch, handler, ["conversations", "create", "--help"])
+    assert result.exit_code == 0, result.output
+    text = visible(result.output)
+    assert "or to the session's input {text, attachments, unseen} on an agent or a session target" in text
+    assert "or each final message {text, structured?} on an agent or a session target, to the reply" in text
 
 
 def test_conversations_list_renders_the_overlap_column(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -618,7 +651,7 @@ def test_conversations_delete_thread(monkeypatch: pytest.MonkeyPatch) -> None:
         # The thread id rides the query, so an api-door id carrying a ``/`` reaches the door
         # spelled exactly as it was given.
         assert request.url.path == "/api/conversations/chat/thread"
-        assert request.url.params["thread_id"] == "bridge:chat:+15550001111/user-7"
+        assert dict(request.url.params) == {"thread_id": "bridge:chat:+15550001111/user-7"}
         return data_response({"removed": 1, "route_name": "chat", "thread_id": "bridge:chat:+15550001111/user-7"})
 
     result = run_cli(
@@ -627,6 +660,41 @@ def test_conversations_delete_thread(monkeypatch: pytest.MonkeyPatch) -> None:
         ["conversations", "delete-thread", "chat", "bridge:chat:+15550001111/user-7"],
     )
     assert result.exit_code == 0, result.output
+
+
+def test_conversations_delete_thread_force_is_sent(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert dict(request.url.params) == {"thread_id": "bridge:chat:t-1", "force": "true"}
+        return data_response({"removed": 1, "route_name": "chat", "thread_id": "bridge:chat:t-1"})
+
+    result = run_cli(monkeypatch, handler, ["conversations", "delete-thread", "chat", "bridge:chat:t-1", "--force"])
+    assert result.exit_code == 0, result.output
+
+
+def test_conversations_delete_thread_prints_the_close_s_refusal_and_exits_1(monkeypatch: pytest.MonkeyPatch) -> None:
+    refusal = "a turn is running; close with force to stop it"
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return error_response(refusal, 409)
+
+    result = run_cli(monkeypatch, handler, ["conversations", "delete-thread", "chat", "bridge:chat:t-1"])
+    assert result.exit_code == 1, result.output
+    assert refusal in result.stderr
+    assert result.stdout == ""
+
+
+def test_conversations_delete_thread_help_says_what_goes_and_what_stays(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - --help exits before any call
+        raise AssertionError("--help must not reach the server")
+
+    result = run_cli(monkeypatch, handler, ["conversations", "delete-thread", "--help"])
+    assert result.exit_code == 0, result.output
+    assert (
+        "Delete one thread of a route. An agent's thread is closed with its session: the workspace is removed, "
+        "the history stays, and a running turn or open background work refuses the close unless --force. "
+        "Where the route names an existing session, the thread is forgotten and the session stays open. "
+        "A tool's thread is forgotten; any other memory of the conversation may stay."
+    ) in visible(result.output)
 
 
 def test_conversations_delete_person_of_an_absorbed_id_surfaces_the_409_and_exits_non_zero(
@@ -709,13 +777,16 @@ def test_conversations_get_message(monkeypatch: pytest.MonkeyPatch) -> None:
 def test_conversations_threads(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/conversations/chat/threads"
-        assert request.url.params["page"] == "2"
-        assert request.url.params["pageSize"] == "10"
-        return data_response({"items": [{"thread_id": "t1"}]})
+        assert request.url.params["cursor"] == "Y3Vyc29y"
+        assert request.url.params["page_size"] == "10"
+        return data_response({"items": [{"thread_id": "t1"}], "next_cursor": "bmV4dA"})
 
-    result = run_cli(monkeypatch, handler, ["conversations", "threads", "chat", "--page", "2", "--page-size", "10"])
+    result = run_cli(
+        monkeypatch, handler, ["conversations", "threads", "chat", "--cursor", "Y3Vyc29y", "--page-size", "10"]
+    )
     assert result.exit_code == 0, result.output
     assert "t1" in result.output
+    assert result.output.rstrip().endswith("Next page: --cursor bmV4dA")
 
 
 def test_conversations_transcript(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -723,14 +794,27 @@ def test_conversations_transcript(monkeypatch: pytest.MonkeyPatch) -> None:
         assert request.url.path == "/api/conversations/chat/transcript"
         assert request.url.params["thread_id"] == "bridge:chat:+1"
         assert request.url.params["order"] == "desc"
-        return data_response({"items": [{"message_id": "m1"}]})
+        assert request.url.params["cursor"] == "Y3Vyc29y"
+        return data_response({"items": [{"message_id": "m1"}], "next_cursor": "bmV4dA"})
 
     result = run_cli(
         monkeypatch,
         handler,
-        ["conversations", "transcript", "chat", "bridge:chat:+1", "--order", "desc"],
+        ["conversations", "transcript", "chat", "bridge:chat:+1", "--order", "desc", "--cursor", "Y3Vyc29y"],
     )
     assert result.exit_code == 0, result.output
+    assert result.output.rstrip().endswith("Next page: --cursor bmV4dA")
+
+
+def test_conversations_search_reads_on_from_a_cursor(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/conversations/chat/messages/search"
+        assert dict(request.url.params) == {"q": "widget", "page_size": "50", "cursor": "Y3Vyc29y"}
+        return data_response({"items": [{"message_id": "m1"}], "next_cursor": None})
+
+    result = run_cli(monkeypatch, handler, ["conversations", "search", "chat", "--q", "widget", "--cursor", "Y3Vyc29y"])
+    assert result.exit_code == 0, result.output
+    assert "Next page" not in result.output
 
 
 def test_conversations_failed(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -907,3 +991,37 @@ def test_config_set_surfaces_a_read_failure_other_than_not_found(monkeypatch: py
     result = run_cli(monkeypatch, handler, ["conversations", "config-set", "tool", "relay", "--multichannel"])
     assert result.exit_code != 0
     assert "the config read failed" in visible(result.output)
+
+
+@pytest.mark.parametrize(("target_kind", "target_name"), [("agent", "assistant"), ("session", "s-1")])
+def test_config_set_sends_a_state_binding_for_an_agent_or_a_session_target(
+    monkeypatch: pytest.MonkeyPatch, target_kind: str, target_name: str
+) -> None:
+    path = f"/api/conversation-configs/{target_kind}/{target_name}"
+    puts: list[dict] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == path
+        if request.method == "GET":
+            return error_response(f"conversation config not found: {target_kind}/{target_name}", 404)
+        puts.append(json.loads(request.content))
+        return data_response({"created": True, "target_kind": target_kind, "target_name": target_name})
+
+    result = run_cli(
+        monkeypatch,
+        handler,
+        ["conversations", "config-set", target_kind, target_name, "--state-binding", json.dumps(_BINDING)],
+    )
+
+    assert result.exit_code == 0, result.output
+    assert [put["state_binding"] for put in puts] == [_BINDING]
+
+
+def test_config_set_help_says_the_binding_applies_whatever_the_target_s_kind(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - --help exits before any call
+        raise AssertionError("--help must not reach the server")
+
+    result = run_cli(monkeypatch, handler, ["conversations", "config-set", "--help"])
+
+    assert result.exit_code == 0, result.output
+    assert "around each turn of its target, whatever the target's kind" in " ".join(visible(result.output).split())

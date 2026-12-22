@@ -36,7 +36,7 @@ def test_a_finished_job_reads_its_return_value(conn: Any) -> None:
 
 
 def test_a_job_run_more_than_once_reads_its_latest_run(conn: Any) -> None:
-    """A recurring job reuses its id, so its newest result is the one read."""
+    """A job run again (rq's requeue of it) keeps its id, so its newest result is the one read."""
     job = finished_job(conn, "old")
     finish(job, "new")
     assert read_job_outcome(Job(job.id, connection=conn)) == JobFinished("new")

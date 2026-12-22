@@ -16,6 +16,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from fakeredis import aioredis
 from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.clients.testing import client_ctx_yielding
 
 import tai42_skeleton.connectors.runtime.locks as locks
 import tai42_skeleton.connectors.store.redis_pg as redis_pg
@@ -29,8 +30,8 @@ from tai42_skeleton.connectors.store.redis_pg import (
 )
 from tai42_skeleton.utils.redis_typing import eval_script
 
+from ._connections_pg import SLOT, FakePg, connection_row
 from .conftest import CID
-from .test_store_redis_pg import FakePg, _row
 
 
 @pytest.fixture
@@ -38,9 +39,7 @@ async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.F
     """A Lua-executing fake Redis wired behind the store's + lock's client_ctx."""
     client = aioredis.FakeRedis()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield client
+    fake_client_ctx = client_ctx_yielding(client)
 
     monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(locks, "client_ctx", fake_client_ctx)
@@ -205,9 +204,7 @@ async def restore_stack(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[
 
 
 def _record(blob: bytes, exp: datetime | None = None) -> StoredConnection:
-    return StoredConnection(
-        connection_id=CID, provider_id="acme", alias="work", encrypted_blob=blob, session_expires_at=exp
-    )
+    return StoredConnection(connection_id=CID, slot=SLOT, encrypted_blob=blob, session_expires_at=exp)
 
 
 async def _cached(client) -> tuple[bytes | None, bytes | None]:
@@ -218,7 +215,7 @@ async def _cached(client) -> tuple[bytes | None, bytes | None]:
 
 async def test_refill_at_the_old_version_before_restore_is_overtaken(restore_stack):
     client, pg = restore_stack
-    pg.rows[CID] = _row(b"old", ver=1)
+    pg.rows[CID] = connection_row(b"old", ver=1)
     store = RedisPgConnectorTokenStore()
     await store._cache_set(CID, b"old", None, 1)
     await store.restore([_record(b"restored")], overwrite=True)
@@ -228,7 +225,7 @@ async def test_refill_at_the_old_version_before_restore_is_overtaken(restore_sta
 async def test_refill_at_the_old_version_after_restore_is_a_no_op(restore_stack):
     """A reader that loaded the pre-restore row installs it only after the restore's write-back."""
     client, pg = restore_stack
-    pg.rows[CID] = _row(b"old", ver=1)
+    pg.rows[CID] = connection_row(b"old", ver=1)
     store = RedisPgConnectorTokenStore()
     await store.restore([_record(b"restored")], overwrite=True)
     await store._cache_set(CID, b"old", None, 1)
@@ -238,7 +235,7 @@ async def test_refill_at_the_old_version_after_restore_is_a_no_op(restore_stack)
 async def test_refill_after_the_commit_and_before_the_write_back_holds(restore_stack, monkeypatch):
     """A reader that loads the restored row between the commit and the write-back installs V+1 itself."""
     client, pg = restore_stack
-    pg.rows[CID] = _row(b"old", ver=1)
+    pg.rows[CID] = connection_row(b"old", ver=1)
     store = RedisPgConnectorTokenStore()
     install = store._cache_install
     write_backs: list[int] = []
@@ -258,7 +255,7 @@ async def test_refill_after_the_commit_and_before_the_write_back_holds(restore_s
 
 async def test_warm_key_at_the_old_version_moves_to_the_restored_version(restore_stack):
     client, pg = restore_stack
-    pg.rows[CID] = _row(b"old", ver=1)
+    pg.rows[CID] = connection_row(b"old", ver=1)
     store = RedisPgConnectorTokenStore()
     await store.get(CID)
     assert await _cached(client) == (b"old", b"1")
@@ -270,7 +267,7 @@ async def test_warm_key_at_the_old_version_moves_to_the_restored_version(restore
 async def test_expired_restore_tombstones_and_fences_a_late_refill(restore_stack):
     """An expired restored row leaves a tombstone at V+1; a refill holding V cannot re-install the old blob."""
     client, pg = restore_stack
-    pg.rows[CID] = _row(b"old", ver=1)
+    pg.rows[CID] = connection_row(b"old", ver=1)
     store = RedisPgConnectorTokenStore()
     await store.get(CID)
     past = datetime(2000, 1, 1, tzinfo=UTC)

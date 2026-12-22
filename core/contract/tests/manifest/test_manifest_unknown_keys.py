@@ -16,54 +16,77 @@ from pydantic import ValidationError
 
 from tai42_contract.manifest import Manifest
 
-_CONNECTION_ID = "0b6f6d0e-2f6a-4f4c-9a3c-5d1e2f3a4b5c"
-
 
 def _valid_manifest() -> dict[str, Any]:
     return {
-        "tools": [{"title": "tools", "module": "acme.tools", "extensions": {"echo": ["chain"]}}],
+        "tools": [{"title": "tools", "module": "acme.tools", "connector": "acme", "extensions": {"echo": ["chain"]}}],
         "agents": [{"title": "agents", "module": "acme.agents"}],
         "mcp": [
             {
-                "title": "relay",
-                "config": {"url": "http://localhost:9000/mcp", "headers": {"X-Key": "v"}},
-                "managed": {"connection_id": _CONNECTION_ID, "provider_id": "acme", "sub_service": "files"},
+                "title": "acme_files",
+                "config": {"url": "https://acme.example/mcp", "headers": {"X-Key": "v"}},
+                "managed": {"connector_id": "acme", "sub_service": "files"},
             }
         ],
         "api_tools": {"expose_destructive": False},
         "connectors": [
             {
-                "id": "acme",
+                "item": "acme",
+                "cardinality": "one",
                 "display_name": "Acme",
-                "kind": "oauth",
-                "origin": "system",
-                "category": "utilities",
-                "oauth": {"authorize": "https://acme.example/authorize", "token": "https://acme.example/token"},
-                "client_id_env": "ACME_CLIENT_ID",
-                "client_secret_env": "ACME_CLIENT_SECRET",
-                "sub_services": {
-                    "files": {
-                        "id": "files",
-                        "display_name": "Files",
-                        "scopes": ["files.read"],
-                        "mcp_server": {"type": "http", "url": "https://acme.example/mcp"},
-                    }
+                "connector": {
+                    "id": "acme",
+                    "category": "productivity",
+                    "ways": [
+                        {
+                            "id": "signin",
+                            "label": "Sign in",
+                            "credential": {
+                                "kind": "oauth",
+                                "oauth": {
+                                    "endpoints": {
+                                        "authorize": "https://acme.example/authorize",
+                                        "token": "https://acme.example/token",
+                                    },
+                                    "issuer": "https://acme.example",
+                                },
+                            },
+                        }
+                    ],
+                    "sub_services": {
+                        "files": {
+                            "id": "files",
+                            "display_name": "Files",
+                            "scopes": ["files.read"],
+                            "mcp_server": {"type": "http", "url": "https://acme.example/mcp"},
+                        }
+                    },
                 },
             },
             {
-                "id": "alpha",
+                "item": "alpha",
+                "cardinality": "many",
                 "display_name": "Alpha",
-                "kind": "none",
-                "origin": "community",
-                "category": "utilities",
-                "sub_services": {
-                    "status": {
-                        "id": "status",
-                        "display_name": "Status",
-                        "mcp_server": {"type": "stdio", "command": "alpha-mcp"},
-                    }
+                "connector": {
+                    "id": "alpha",
+                    "ways": [
+                        {
+                            "id": "token",
+                            "label": "Token",
+                            "credential": {
+                                "kind": "form",
+                                "fields": [{"key": "api_key", "label": "API key", "target": "env"}],
+                            },
+                        }
+                    ],
+                    "sub_services": {
+                        "status": {
+                            "id": "status",
+                            "display_name": "Status",
+                            "mcp_server": {"type": "stdio", "command": "alpha-mcp"},
+                        }
+                    },
                 },
-                "config_fields": [{"key": "api_key", "label": "API key", "target": "env"}],
             },
         ],
     }
@@ -82,15 +105,28 @@ _NESTED_PLACES: list[tuple[tuple[Any, ...], str, str]] = [
     (("mcp", 0, "config"), "header", "mcp.0.config.header"),
     (("mcp", 0, "managed"), "sub_servic", "mcp.0.managed.sub_servic"),
     (("api_tools",), "expose_destrutive", "api_tools.expose_destrutive"),
-    (("connectors", 0), "client_id_envv", "connectors.0.client_id_envv"),
-    (("connectors", 0, "oauth"), "revok", "connectors.0.oauth.revok"),
-    (("connectors", 0, "sub_services", "files"), "scope", "connectors.0.sub_services.files.scope"),
+    (("connectors", 0), "itme", "connectors.0.itme"),
+    (("connectors", 0, "connector"), "client_id_env", "connectors.0.connector.client_id_env"),
     (
-        ("connectors", 0, "sub_services", "files", "mcp_server"),
-        "extra_header",
-        "connectors.0.sub_services.files.mcp_server.extra_header",
+        ("connectors", 0, "connector", "ways", 0, "credential", "oauth", "endpoints"),
+        "revok",
+        "connectors.0.connector.ways.0.credential.oauth.endpoints.revok",
     ),
-    (("connectors", 1, "config_fields", 0), "requird", "connectors.1.config_fields.0.requird"),
+    (
+        ("connectors", 0, "connector", "sub_services", "files"),
+        "scope",
+        "connectors.0.connector.sub_services.files.scope",
+    ),
+    (
+        ("connectors", 0, "connector", "sub_services", "files", "mcp_server"),
+        "extra_header",
+        "connectors.0.connector.sub_services.files.mcp_server.extra_header",
+    ),
+    (
+        ("connectors", 1, "connector", "ways", 0, "credential", "fields", 0),
+        "requird",
+        "connectors.1.connector.ways.0.credential.fields.0.requird",
+    ),
 ]
 
 

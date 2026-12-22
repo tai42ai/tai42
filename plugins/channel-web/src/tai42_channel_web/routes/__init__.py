@@ -4,7 +4,7 @@ Importing this package registers every door as a side effect: each door submodul
 carries its ``@tai42_app.http.custom_route`` declaration, and the imports at the foot
 of this module load them all.
 
-The chat doors are PUBLIC; the entry-gate and words management doors are AUTHED — they
+The chat routes are PUBLIC; the entry-gate and words management routes are AUTHED — they
 carry the platform api key and declare an explicit action-class.
 
 * ``GET /api/channels/web/chat/{identity}`` — the standalone chat page for one web
@@ -52,7 +52,7 @@ carry the platform api key and declare an explicit action-class.
   session for that web route (the visitor's "new conversation"); the next message
   opens a conversation on the new address.
 
-The chat doors are PUBLIC (declared ``public: true`` in ``tai-plugin.yml``): the
+The chat routes are PUBLIC (declared ``public: true`` in ``tai-plugin.yml``): the
 transport credential is the visitor's session cookie, and no chat door reads the
 platform api key or a Studio session. A session is a capability on ONE web route: it
 is minted against the route it was minted on, and a door presented with it on any other
@@ -64,11 +64,15 @@ refusals a caller must tell apart from their status alone — ``session_missing`
 ``web_transcript_store_off`` (501), and the upload door's ingestion refusals
 ``media_too_large`` (413), ``media_type_not_allowed`` (415),
 ``media_store_unavailable`` (503), ``media_read_failed`` (400) and ``invalid_upload``
-(400), the message door's attachment-bind refusals ``media_unbindable`` (400) and
-``media_already_bound`` (409), and the answer door's refusals of a forwarded answer
-``answer_refused`` (400, the question may be answered again) and ``answer_retries_spent``
-(400, it can no longer be answered). A refusal the interactions door gave a reason for —
-the answer door's 400 and the react door's 400/409/413/502 — also carries that reason as
+(400), the message door's attachment-bind refusal ``media_unbindable`` (400), the
+answer door's refusals of a forwarded answer
+``answer_refused`` (400, the question may be answered again), ``answer_retries_spent``
+(400, it can no longer be answered here), ``already_answered`` (409, it was answered
+elsewhere), ``question_closed`` (409, it was withdrawn) and ``question_expired`` (409, its
+deadline passed before the answer landed), and the question doors' one not-found
+``question_gone`` (404, unknown, ended or another conversation's — the cause is not
+told). A refusal the interactions door gave a reason for —
+the answer door's 400 and the react door's 400/413/502 — also carries that reason as
 ``reason``, so a client can fill it into a sentence of its own; ``error`` is never more
 than that reason or the door's fixed line.
 
@@ -91,13 +95,13 @@ uniformly. The words doors (``GET`` / ``PUT`` / ``DELETE /api/channels/web/words
 read, replace and clear a web route's own words: its refusal pages, drawn by the chat page
 door, and the widget's refusal sentences, handed to the bundle on ``#root``'s ``data-words``.
 
-Flood control on these doors is NOT this plugin's: the platform's public-door limiter
+Flood control on these doors is NOT this plugin's: the platform's public-route limiter
 bounds requests per caller ahead of them, and the operator's ingress bounds what
 reaches the platform. What the plugin bounds is the one resource it owns — the
 dedicated store connection an open SSE stream pins (``stream.py``). The one client
 address it reads is on the messages door: the visitor id keys the conversation, but a
 visitor mints and rotates that id freely, so the accountable turn cap is keyed on the
-request's network client bucket instead — the same value the public-door limiter
+request's network client bucket instead — the same value the public-route limiter
 derives — never on the resettable visitor id.
 """
 

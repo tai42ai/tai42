@@ -9,22 +9,20 @@ fault never changes the stored outcome.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 from tai42_contract.conversations import ReplyTexts
 from tai42_contract.interactions import PARK_COMPLETION_FAILED, RunTerminalFailed
 
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn.failed_turn import TURN_FAILED_EVENT_TOPIC
 from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
 
+from .._fakes.hooks_manager import FailingHooksManager, RecordingHooksManager
 from .conftest import (
-    EchoAgent,
+    EchoTool,
     FakeChannel,
     FakeManager,
     _channel_route,
@@ -35,37 +33,23 @@ from .conftest import (
     _tool_channel_route,
     _wire,
     _wire_tool,
+    serve_tool,
 )
-from .test_redrive import _accepted_event_record, _strand_event_record
-from .test_target_failure_reply import (
-    _OUTCOME,
-    _ROUTE_TEXT,
-    _accept_turn,
-    _event_submission,
-    _fire,
-    _open_channel_thread,
-    _raising,
+from .failing_turns import (
+    OUTCOME,
+    ROUTE_TEXT,
+    accept_turn,
+    event_submission,
+    fire_in_delivery,
+    open_channel_thread,
+    raising,
 )
+from .stranded_event_records import accepted_event_record, strand_event_record
 
 
-class _RecordingHooksManager:
-    def __init__(self) -> None:
-        self.events: list[SimpleNamespace] = []
-
-    async def on_event(self, topic, payload, *, tool_kwargs_override=None):
-        self.events.append(SimpleNamespace(topic=topic, payload=payload))
-
+class _RecordingHooksManager(RecordingHooksManager):
     def turn_failed(self) -> list[dict]:
         return [event.payload for event in self.events if event.topic == TURN_FAILED_EVENT_TOPIC]
-
-
-class _FailingHooksManager:
-    def __init__(self) -> None:
-        self.topics: list[str] = []
-
-    async def on_event(self, topic, payload, *, tool_kwargs_override=None):
-        self.topics.append(topic)
-        raise RuntimeError("hooks backend unreachable")
 
 
 def _recording_hooks(monkeypatch) -> _RecordingHooksManager:
@@ -78,40 +62,41 @@ def test_the_topic_name_is_the_documented_one():
     assert TURN_FAILED_EVENT_TOPIC == "conversations_turn_failed"
 
 
-async def test_a_failed_message_turn_emits_the_event_once(env, monkeypatch):
+async def test_a_failed_message_turn_emits_the_event_once(conversations_env, monkeypatch):
     hooks = _recording_hooks(monkeypatch)
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=_ROUTE_TEXT))), channel)
-    _wire_tool(monkeypatch, _raising(RunTerminalFailed(_OUTCOME)))
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
-    message_id = await _accept_turn()
+    message_id = await accept_turn()
 
     record = await _store().get_record(message_id)
     assert record is not None
-    assert record.answer == _ROUTE_TEXT
+    assert record.answer == ROUTE_TEXT
     assert hooks.turn_failed() == [
         {
             "message_id": message_id,
             "thread_id": "bridge:tool-line:+15550002222",
             "route_name": "tool-line",
-            "door": "channel",
-            "channel": "twilio",
+            "door": "channel:twilio",
             "client_address": "+15550002222",
             "inbound_kind": "message",
-            "error": failed_outcome_detail(_OUTCOME),
+            "error": failed_outcome_detail(OUTCOME),
         }
     ]
 
 
-async def test_a_failed_event_turn_emits_the_event_once(env, monkeypatch):
+async def test_a_failed_event_turn_is_logged_with_its_record_and_emits_the_event_once(
+    conversations_env, monkeypatch, caplog
+):
     hooks = _recording_hooks(monkeypatch)
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=_ROUTE_TEXT))), channel)
-    await _open_channel_thread(env, monkeypatch, channel)
-    _wire_tool(monkeypatch, _raising(RunTerminalFailed(_OUTCOME)))
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    await open_channel_thread(conversations_env, monkeypatch, channel)
+    _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
 
     result = await turn_module.submit_event(
-        "tool-line", _event_submission(address="+15550002222"), "svc-int", client_connected=_connected
+        "tool-line", event_submission(address="+15550002222"), "svc-int", client_connected=_connected
     )
     await _settle()
 
@@ -119,27 +104,32 @@ async def test_a_failed_event_turn_emits_the_event_once(env, monkeypatch):
     assert record is not None
     assert record.delivery_status is DeliveryStatus.SILENT
     assert channel.sends == []
+    assert [
+        logged.getMessage() for logged in caplog.records if "owes the participant no line" in logged.getMessage()
+    ] == [
+        f"conversations: the event turn {result.message_id} on route 'tool-line' failed and owes the participant no "
+        f"line; nothing is sent to them and the record carries the error: {record.error}"
+    ]
     assert hooks.turn_failed() == [
         {
             "message_id": result.message_id,
             "thread_id": "bridge:tool-line:+15550002222",
             "route_name": "tool-line",
-            "door": "channel",
-            "channel": "twilio",
+            "door": "channel:twilio",
             "client_address": "+15550002222",
             "inbound_kind": "event",
-            "error": failed_outcome_detail(_OUTCOME),
+            "error": failed_outcome_detail(OUTCOME),
         }
     ]
 
 
-async def test_a_successful_turn_emits_no_event(env, monkeypatch):
+async def test_a_successful_turn_emits_no_event(conversations_env, monkeypatch):
     hooks = _recording_hooks(monkeypatch)
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     _wire_tool(monkeypatch, lambda _kw: "all good")
 
-    message_id = await _accept_turn()
+    message_id = await accept_turn()
 
     record = await _store().get_record(message_id)
     assert record is not None
@@ -147,14 +137,14 @@ async def test_a_successful_turn_emits_no_event(env, monkeypatch):
     assert hooks.turn_failed() == []
 
 
-async def test_a_stranded_turn_the_redrive_fails_emits_the_event_once(env, monkeypatch):
+async def test_a_stranded_turn_the_redrive_fails_emits_the_event_once(conversations_env, monkeypatch):
     hooks = _recording_hooks(monkeypatch)
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
-    await _create_stranded_intake(store, env, "stranded")
+    await _create_stranded_intake(store, conversations_env, "stranded")
     assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"
 
     await turn_module.redrive_accepted()
@@ -166,8 +156,7 @@ async def test_a_stranded_turn_the_redrive_fails_emits_the_event_once(env, monke
             "message_id": "stranded",
             "thread_id": "bridge:line:+15550002222",
             "route_name": "line",
-            "door": "channel",
-            "channel": "twilio",
+            "door": "channel:twilio",
             "client_address": "+15550002222",
             "inbound_kind": "message",
             "error": "turn was interrupted before it produced an answer",
@@ -175,13 +164,13 @@ async def test_a_stranded_turn_the_redrive_fails_emits_the_event_once(env, monke
     ]
 
 
-async def test_a_redrive_that_loses_the_guard_emits_no_event(env, monkeypatch):
+async def test_a_redrive_that_loses_the_guard_emits_no_event(conversations_env, monkeypatch):
     hooks = _recording_hooks(monkeypatch)
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     store = _store()
-    record = _accepted_event_record("raced-event")
-    await _strand_event_record(store, env, record)
+    record = accepted_event_record("raced-event")
+    await strand_event_record(store, conversations_env, record)
     assert await store.claim_event("tool-line", "evt-1", "raced-event") == "raced-event"
 
     async def _lost_the_guard(self, completed):
@@ -196,16 +185,16 @@ async def test_a_redrive_that_loses_the_guard_emits_no_event(env, monkeypatch):
     assert channel.sends == []
 
 
-async def test_a_failed_completion_of_a_parked_turn_emits_the_event_once(env, monkeypatch):
+async def test_a_failed_completion_of_a_parked_turn_emits_the_event_once(conversations_env, monkeypatch):
     hooks = _recording_hooks(monkeypatch)
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=_ROUTE_TEXT))), channel)
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
 
-    out = await _fire(
+    out = await fire_in_delivery(
         turn_module.deliver_tool_completion,
         thread_id="bridge:tool-line:+15550002222",
         completion_id="c-1",
-        result=_OUTCOME,
+        result=OUTCOME,
         status=PARK_COMPLETION_FAILED,
         inbound_kind="event",
         target_name="echo-tool",
@@ -219,27 +208,26 @@ async def test_a_failed_completion_of_a_parked_turn_emits_the_event_once(env, mo
             "message_id": "c-1",
             "thread_id": "bridge:tool-line:+15550002222",
             "route_name": "tool-line",
-            "door": "channel",
-            "channel": "twilio",
+            "door": "channel:twilio",
             "client_address": "+15550002222",
             "inbound_kind": "event",
-            "error": failed_outcome_detail(_OUTCOME),
+            "error": failed_outcome_detail(OUTCOME),
         }
     ]
 
 
-async def test_a_hooks_manager_fault_leaves_the_failed_turn_stored_as_it_was(env, monkeypatch):
+async def test_a_hooks_manager_fault_leaves_the_failed_turn_stored_as_it_was(conversations_env, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=_ROUTE_TEXT))), channel)
-    _wire_tool(monkeypatch, _raising(RunTerminalFailed(_OUTCOME)))
-    hooks = _FailingHooksManager()
+    _wire(monkeypatch, FakeManager(_tool_channel_route(reply_texts=ReplyTexts(error=ROUTE_TEXT))), channel)
+    _wire_tool(monkeypatch, raising(RunTerminalFailed(OUTCOME)))
+    hooks = FailingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
 
-    message_id = await _accept_turn()
+    message_id = await accept_turn()
 
     record = await _store().get_record(message_id)
     assert record is not None
     assert record.answer_status == "error"
-    assert record.error == failed_outcome_detail(_OUTCOME)
-    assert [n.message for n in channel.sends] == [_ROUTE_TEXT]
+    assert record.error == failed_outcome_detail(OUTCOME)
+    assert [n.message for n in channel.sends] == [ROUTE_TEXT]
     assert hooks.topics.count(TURN_FAILED_EVENT_TOPIC) == 1

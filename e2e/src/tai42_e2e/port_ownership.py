@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal, NamedTuple
 
 from tai42_e2e import child_env, ports, spawning
 from tai42_e2e.waiting import wait_for
@@ -21,9 +21,16 @@ if TYPE_CHECKING:
 
 logger = logging.getLogger(__name__)
 
-# How many fresh ports one process may be handed before its bind is declared a
-# genuine failure rather than an ephemeral-port collision.
+# How many fresh ports one process may be handed, each checked, before its bind is
+# declared a genuine failure rather than an ephemeral-port collision.
 PORT_OWNERSHIP_ATTEMPTS = 6
+
+
+class _PortBinding(NamedTuple):
+    """A port's fate; for a collision, ``seen`` says what was read of the port when it was decided."""
+
+    fate: Literal["owned", "collision", "released"]
+    seen: str = ""
 
 
 def ensure_own_ports(stack: TaiStack) -> None:
@@ -35,7 +42,7 @@ def ensure_own_ports(stack: TaiStack) -> None:
     process that binds a port — the serve fleet, the embed host, the metrics server alike —
     wait until the port is held by this process's own session; on the child's bind-failure
     exit, or a foreign pid holding the port, re-allocate a fresh port and respawn, and after
-    the attempts are spent raise loudly naming the port and the foreign holder. Runs at the
+    the attempts are spent raise loudly naming the port and what was read of its holder. Runs at the
     one boot seam, so every stack shape is covered without a per-stack copy.
     """
     for name in [n for n in list(stack.procs) if stack.ports_for(n)]:
@@ -47,50 +54,61 @@ def pids_in_session(pids: list[int], leader_pid: int) -> bool:
     master is a session leader (``start_new_session=True``), so its sid equals its pid
     and its uvicorn worker children inherit that session. A pid that vanished mid-check
     is skipped; confirming none is not ownership."""
-    confirmed = False
+    return _all_in_session(_sessions(pids), leader_pid)
+
+
+def _all_in_session(sessions: dict[int, int], leader_pid: int) -> bool:
+    return bool(sessions) and all(sid == leader_pid for sid in sessions.values())
+
+
+def _sessions(pids: list[int]) -> dict[int, int]:
+    """The session id of each pid whose session can be read; a vanished pid is left out."""
+    sessions: dict[int, int] = {}
     for pid in pids:
         try:
-            if os.getsid(pid) != leader_pid:
-                return False
+            sessions[pid] = os.getsid(pid)
         except (ProcessLookupError, PermissionError):
             continue
-        confirmed = True
-    return confirmed
+    return sessions
 
 
 def _heal_process_port(stack: TaiStack, name: str) -> None:
-    for _ in range(PORT_OWNERSHIP_ATTEMPTS):
+    reallocations = 0
+    while True:
         port = stack.ports_for(name)[0]
-        if _await_port_binding(stack, name, port) != "collision":
+        binding = _await_port_binding(stack, name, port)
+        if binding.fate != "collision":
             # "owned": the process holds its own port. "released": the child exited for
             # its OWN reason (not a bind collision) — leave it untouched so readiness
             # surfaces the child's failure unchanged; NEVER respawn a child that died on
             # its own, and log no heal warning.
             return
+        if reallocations == PORT_OWNERSHIP_ATTEMPTS:
+            raise RuntimeError(
+                f"stack {stack.config.name!r}: process {name!r} could not bind an owned port after "
+                f"{reallocations} re-allocations — port {port} {binding.seen}"
+            )
         logger.warning(
-            "stack %r: process %r did not own its port %d (foreign pid(s) %s) — re-allocating and respawning",
+            "stack %r: process %r did not own its port %d (%s) — re-allocating and respawning",
             stack.config.name,
             name,
             port,
-            _foreign_holder_text(port),
+            binding.seen,
         )
         _reallocate_and_respawn(stack, name, port)
-    port = stack.ports_for(name)[0]
-    raise RuntimeError(
-        f"stack {stack.config.name!r}: process {name!r} could not bind an owned port after "
-        f"{PORT_OWNERSHIP_ATTEMPTS} re-allocations — port {port} held by foreign pid(s) "
-        f"{_foreign_holder_text(port)}"
-    )
+        reallocations += 1
 
 
-def _foreign_holder_text(port: int) -> str:
-    """The pid(s) holding ``port`` as a plain, comma-joined string for a loud error, or
-    ``unknown`` when no diagnostic tool could attribute the listener."""
-    pids = ports.listening_pids(port)
-    return ", ".join(str(pid) for pid in pids) if pids else "unknown"
+def _collision_with(pids: list[int], sessions: dict[int, int], leader_pid: int) -> _PortBinding:
+    """The collision with the listeners ``pids``, naming those read outside ``leader_pid``'s session."""
+    foreign = [str(pid) for pid, sid in sessions.items() if sid != leader_pid]
+    if foreign:
+        return _PortBinding("collision", f"held by foreign pid(s) {', '.join(foreign)}")
+    listed = ", ".join(str(pid) for pid in pids)
+    return _PortBinding("collision", f"held by pid(s) {listed}, whose session could not be read")
 
 
-def _await_port_binding(stack: TaiStack, name: str, port: int) -> str:
+def _await_port_binding(stack: TaiStack, name: str, port: int) -> _PortBinding:
     """Decide the port's fate, distinguishing a bind COLLISION (the heal's to fix) from
     the child's own early exit (readiness's to surface):
 
@@ -105,7 +123,7 @@ def _await_port_binding(stack: TaiStack, name: str, port: int) -> str:
     hang and raises through :func:`wait_for`."""
     handle = stack.procs[name]
 
-    def decide() -> str | None:
+    def decide() -> _PortBinding | None:
         # Cheap gate first: only reach for the (subprocess-priced) pid attribution once
         # something is actually listening on the port.
         if ports.is_free(port):
@@ -113,14 +131,21 @@ def _await_port_binding(stack: TaiStack, name: str, port: int) -> str:
                 return None  # nothing bound yet; keep waiting
             # Exited without ever binding: only a recorded bind failure (a foreign
             # holder since gone) is the heal's; any other exit is the child's own.
-            return "collision" if _exited_on_bind_error(handle) else "released"
+            if _exited_on_bind_error(handle):
+                return _PortBinding("collision", "refused its bind and nothing listens on it now")
+            return _PortBinding("released")
         pids = ports.listening_pids(port)
         if pids:
-            return "owned" if pids_in_session(pids, handle.pid) else "collision"
+            sessions = _sessions(pids)
+            if _all_in_session(sessions, handle.pid):
+                return _PortBinding("owned")
+            return _collision_with(pids, sessions, handle.pid)
         # Bound but the diagnostic tools cannot attribute it: ours while our child is
         # alive (a foreign holder would have failed our bind and exited it); a foreign
         # holder once our child has exited.
-        return "owned" if handle.is_running() else "collision"
+        if handle.is_running():
+            return _PortBinding("owned")
+        return _PortBinding("collision", "held by a listener no tool could name")
 
     return wait_for(
         decide,
@@ -133,7 +158,7 @@ def _exited_on_bind_error(handle: ProcessHandle) -> bool:
     """Whether an exited child's output shows it failed to BIND its port (``EADDRINUSE``)
     — the only early exit the port heal owns; every other exit is the child's own boot
     failure, which readiness surfaces unchanged."""
-    tail = handle.log_tail().lower()
+    tail = handle.life_log_tail().lower()
     return "address already in use" in tail or "[errno 98]" in tail
 
 

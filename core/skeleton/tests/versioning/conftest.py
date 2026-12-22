@@ -25,16 +25,18 @@ partial-failure rollback paths.
 from __future__ import annotations
 
 import copy
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from psycopg.errors import InFailedSqlTransaction, UniqueViolation
-from tai42_kit.clients.impl.postgres import Json, PostgresClient
+from tai42_kit.clients.impl.postgres import Json
 
 import tai42_skeleton.versioning.store as store_module
+
+from .._fakes.client_ctx import serve_fake_postgres
+from ._backup_pg import FakeVersioningBackupPg, serve_fake_versioning_backup_pg
 
 _ACTIVE_NAME_UNIQUE_INDEX = "versioned_documents_active_name_unique"
 _BASE_TIME = datetime(2024, 1, 1, tzinfo=UTC)
@@ -123,7 +125,7 @@ class _FakeCursor:
         self.rowcount = 0
 
         if norm.startswith("INSERT INTO versioned_documents"):
-            kind, name = params
+            kind, name, ownership = params
             if any(d["kind"] == kind and d["name"] == name and d["is_active"] for d in pg.documents):
                 # ``ON CONFLICT ... DO NOTHING`` absorbs the live duplicate (nothing
                 # written, empty RETURNING); a plain insert trips the index.
@@ -140,6 +142,7 @@ class _FakeCursor:
                 "active_version": 1,
                 "is_active": True,
                 "created_at": pg.next_time(),
+                "ownership": _unwrap(ownership),
             }
             pg.documents.append(doc)
             self._one = (doc["id"], doc["created_at"])
@@ -182,8 +185,14 @@ class _FakeCursor:
                     raise _ActiveNameViolation()
                 doc["name"] = new_name
                 self.rowcount = 1
-                if "RETURNING active_version, created_at" in norm:
-                    self._one = (doc["active_version"], doc["created_at"])
+                if "RETURNING active_version, created_at, ownership" in norm:
+                    self._one = (doc["active_version"], doc["created_at"], doc["ownership"])
+        elif norm.startswith("UPDATE versioned_documents SET ownership"):
+            ownership, kind, name = params
+            doc = pg.active_doc(kind, name)
+            if doc is not None:
+                doc["ownership"] = _unwrap(ownership)
+                self.rowcount = 1
         elif norm.startswith("UPDATE versioned_document_versions SET tags"):
             tags, doc_id, version = params
             ver = pg.version_row(doc_id, version)
@@ -205,16 +214,18 @@ class _FakeCursor:
                 self.rowcount = 1
         elif norm.startswith("SELECT id, active_version FROM versioned_documents"):
             self._one = self._active_doc_tuple(params, ("id", "active_version"))
-        elif norm.startswith("SELECT id, created_at FROM versioned_documents"):
-            self._one = self._active_doc_tuple(params, ("id", "created_at"))
+        elif norm.startswith("SELECT id, created_at, ownership FROM versioned_documents"):
+            self._one = self._active_doc_tuple(params, ("id", "created_at", "ownership"))
         elif norm.startswith("SELECT id FROM versioned_documents"):
             self._one = self._active_doc_tuple(params, ("id",))
-        elif norm.startswith("SELECT active_version, created_at FROM versioned_documents"):
-            self._one = self._active_doc_tuple(params, ("active_version", "created_at"))
-        elif norm.startswith("SELECT kind, name, active_version, is_active, created_at FROM versioned_documents"):
+        elif norm.startswith("SELECT active_version, created_at, ownership FROM versioned_documents"):
+            self._one = self._active_doc_tuple(params, ("active_version", "created_at", "ownership"))
+        elif norm.startswith(
+            "SELECT kind, name, active_version, is_active, created_at, ownership FROM versioned_documents"
+        ):
             (kind,) = params
             self._all = [
-                (d["kind"], d["name"], d["active_version"], d["is_active"], d["created_at"])
+                (d["kind"], d["name"], d["active_version"], d["is_active"], d["created_at"], d["ownership"])
                 for d in sorted(pg.documents, key=lambda d: d["name"])
                 if d["kind"] == kind and d["is_active"]
             ]
@@ -228,6 +239,15 @@ class _FakeCursor:
                 if ver is not None:
                     versioned_rows.append((doc["name"], doc["active_version"], ver["body"]))
             self._all = versioned_rows
+        elif norm.startswith("SELECT COUNT(*) FROM versioned_documents WHERE kind = %s AND is_active AND ownership"):
+            kind, owners = params
+            self._one = (
+                sum(
+                    1
+                    for d in pg.documents
+                    if d["kind"] == kind and d["is_active"] and (d["ownership"] or {}).get("owner") in owners
+                ),
+            )
         elif norm.startswith("SELECT d.name, v.version, v.body FROM versioned_documents d"):
             (kind,) = params
             version_rows: list[tuple[str, int, Any]] = []
@@ -360,18 +380,14 @@ class FakeVersioningPg:
         return next((v for v in self.versions if v["document_id"] == doc_id and v["version"] == version), None)
 
 
-@pytest.fixture
-def pg(monkeypatch) -> FakeVersioningPg:
-    # The store resolves its bound database through the registry; a fake transport
-    # models a configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+def serve_fake_versioning_pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningPg:
+    """A fresh ``FakeVersioningPg`` served as the versioning store's Postgres, the default database turned on."""
     fake = FakeVersioningPg()
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield fake
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
+    serve_fake_postgres(monkeypatch, store_module, fake)
     return fake
+
+
+@pytest.fixture
+def pg(monkeypatch: pytest.MonkeyPatch) -> FakeVersioningBackupPg:
+    """The versioned-document backup's Postgres fake, served fresh for the test."""
+    return serve_fake_versioning_backup_pg(monkeypatch)

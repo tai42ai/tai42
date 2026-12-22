@@ -2,15 +2,15 @@
 
 A ``bridge:@person:{id}`` thread's records live in one per-route index PER ROUTE; the read is
 a k-way merge across them, so one full created_at-ordered history is served (never a partial
-leg), and a grant-holder reads BOTH the api-leg records and the merged channel-leg records.
-The read is grant-gated: any authenticated grant-holder reads it, an admin the whole records
-and a non-admin the caller-safe projection. The supplied ``route_name`` must be one of the
-person's routes; an unknown route is its own loud 404, and a target mismatch or a route the
-person never wrote under answers the one uniform not-found."""
+leg), over the api-leg and the channel-leg records alike. A person thread names no principal,
+so the route's readers alone read it: the supplied ``route_name`` is read through the one
+check, and the aggregate spans the person's routes the caller reaches; a record of a route the
+caller owns is served whole, any other as the caller projection. The supplied ``route_name``
+must be one of the person's routes; a target mismatch or a route the person never wrote under
+answers the one uniform not-found."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from datetime import UTC, datetime
 
 import pytest
@@ -21,19 +21,20 @@ from tai42_contract.conversations import (
     Person,
     PersonAddress,
 )
+from tai42_contract.ownership import RecordOutOfReachError
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
-from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import PERSON_THREAD_PREFIX
 from tai42_skeleton.operations import conversations as ops
 from tai42_skeleton.operations.errors import NotFoundError
 
-from .conftest import create_record
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .conftest import _store, create_record
+from .fake_record_redis import FakeRecordRedis
+from .read_doors_harness import reading_as, serve_read_routes, the_route_owner_reading
 
 _PERSON_ID = "P1"
 _THREAD = f"{PERSON_THREAD_PREFIX}{_PERSON_ID}"
@@ -41,62 +42,34 @@ _THREAD = f"{PERSON_THREAD_PREFIX}{_PERSON_ID}"
 
 def _api_route(route_name: str) -> ConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="assistant",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://cb.example/x",
-        execution_key_fingerprint="fp",
+        runs_as_fingerprint="fp",
     )
 
 
 def _channel_route(route_name: str) -> ConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name=route_name,
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="assistant",
-        execution_key="svc",
-        channel="twilio",
+        runs_as="svc",
         our_identity="+15550009999",
-        execution_key_fingerprint="fp",
+        runs_as_fingerprint="fp",
     )
 
 
-class _DictManager(BaseConversationsManager):
-    @property
-    def durable(self) -> bool:
-        return True
-
-    def __init__(self, routes: dict[str, ConversationRoute]) -> None:
-        super().__init__(ConversationsSettings())
-        self._routes = routes
-
-    async def put_route(self, route):
-        raise NotImplementedError
-
-    async def get_route(self, route_name):
-        return self._routes.get(route_name)
-
-    async def delete_route(self, route_name):
-        return False
-
-    async def list_routes(self):
-        return dict(self._routes), 0
-
-
-@dataclass
-class _Caller:
-    caller_id: str | None
-    is_admin: bool
-
-
-def _addr(*, door, address, routes, channel=None, our_identity=None) -> PersonAddress:
+def _addr(*, door, address, routes, our_identity=None) -> PersonAddress:
     return PersonAddress(
         door=door,
         routes=list(routes),
-        channel=channel,
         our_identity=our_identity,
         address=address,
         linked_at=datetime.now(UTC),
@@ -121,10 +94,9 @@ def _person_record(
         route_name=route_name,
         door=door,
         thread_id=_THREAD,
-        client_address="alice/u7" if door == "api" else "+2000",
-        channel=None if door == "api" else "twilio",
-        our_identity=None if door == "api" else "+15550009999",
-        callback_url="https://cb.example/x" if door == "api" else None,
+        client_address="alice/u7" if door == "api:conversations-messages" else "+2000",
+        our_identity=None if door == "api:conversations-messages" else "+15550009999",
+        callback_url="https://cb.example/x" if door == "api:conversations-messages" else None,
         caller_principal=caller_principal,
         origin="client",
         inbound_text=f"ask {message_id}",
@@ -140,7 +112,7 @@ def _person_record(
 def fake(monkeypatch) -> FakeRecordRedis:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fk = FakeRecordRedis()
-    ctx = make_record_client_ctx(fk)
+    ctx = client_ctx_yielding(fk)
     monkeypatch.setattr(records_module, "client_ctx", ctx)
     monkeypatch.setattr(persons_module, "client_ctx", ctx)
     return fk
@@ -148,21 +120,6 @@ def fake(monkeypatch) -> FakeRecordRedis:
 
 def _seed_person(fake: FakeRecordRedis, person: Person) -> None:
     fake._strings[ConversationsSettings().keyspace.person_key(person.person_id)] = person.model_dump_json()
-
-
-def _as_caller(monkeypatch, caller: _Caller) -> None:
-    async def _resolve():
-        return caller
-
-    monkeypatch.setattr(ops, "resolve_caller", _resolve)
-
-
-def _wire_manager(monkeypatch, *routes: ConversationRoute) -> None:
-    monkeypatch.setattr(ops, "get_conversations_manager", lambda: _DictManager({r.route_name: r for r in routes}))
-
-
-def _store() -> ConversationRecordStore:
-    return ConversationRecordStore(ConversationsSettings())
 
 
 # -- records.list_person_thread_records: the k-way merge ---------------------
@@ -178,27 +135,24 @@ async def test_aggregated_read_merges_two_routes_in_both_orders(fake):
         _person(
             [
                 _addr(
-                    door="channel",
+                    door="channel:twilio",
                     address="+2000",
                     routes=["line-a", "line-b"],
-                    channel="twilio",
                     our_identity="+15550009999",
                 )
             ]
         ),
     )
-    await create_record(store, _person_record("a1", "line-a", door="channel", created_at=10.0))
-    await create_record(store, _person_record("b1", "line-b", door="channel", created_at=20.0))
-    await create_record(store, _person_record("a2", "line-a", door="channel", created_at=30.0))
-    await create_record(store, _person_record("b2", "line-b", door="channel", created_at=40.0))
+    await create_record(store, _person_record("a1", "line-a", door="channel:twilio", created_at=10.0))
+    await create_record(store, _person_record("b1", "line-b", door="channel:twilio", created_at=20.0))
+    await create_record(store, _person_record("a2", "line-a", door="channel:twilio", created_at=30.0))
+    await create_record(store, _person_record("b2", "line-b", door="channel:twilio", created_at=40.0))
 
-    asc, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, offset=0, limit=10)
+    asc, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, limit=10)
     assert [r.message_id for r in asc.records] == ["a1", "b1", "a2", "b2"]
     assert asc.total == 4
 
-    desc, _ = await store.list_person_thread_records(
-        ["line-a", "line-b"], _THREAD, offset=0, limit=10, newest_first=True
-    )
+    desc, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, limit=10, newest_first=True)
     assert [r.message_id for r in desc.records] == ["b2", "a2", "b1", "a1"]
 
 
@@ -211,24 +165,54 @@ async def test_aggregated_read_pages_across_the_index_boundary(fake):
         _person(
             [
                 _addr(
-                    door="channel",
+                    door="channel:twilio",
                     address="+2000",
                     routes=["line-a", "line-b"],
-                    channel="twilio",
                     our_identity="+15550009999",
                 )
             ]
         ),
     )
-    await create_record(store, _person_record("a1", "line-a", door="channel", created_at=10.0))
-    await create_record(store, _person_record("b1", "line-b", door="channel", created_at=20.0))
-    await create_record(store, _person_record("a2", "line-a", door="channel", created_at=30.0))
+    await create_record(store, _person_record("a1", "line-a", door="channel:twilio", created_at=10.0))
+    await create_record(store, _person_record("b1", "line-b", door="channel:twilio", created_at=20.0))
+    await create_record(store, _person_record("a2", "line-a", door="channel:twilio", created_at=30.0))
 
-    page1, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, offset=0, limit=2)
-    page2, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, offset=2, limit=2)
+    page1, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, limit=2)
+    page2, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, limit=2, after=page1.next)
     assert [r.message_id for r in page1.records] == ["a1", "b1"]
     assert [r.message_id for r in page2.records] == ["a2"]
     assert page1.total == page2.total == 3
+    assert page2.next is None
+
+
+async def test_a_message_written_ahead_of_a_newest_first_aggregate_between_pages_repeats_none(fake):
+    fake.seed_route("line-a")
+    fake.seed_route("line-b")
+    store = _store()
+    _seed_person(
+        fake,
+        _person(
+            [
+                _addr(
+                    door="channel:twilio",
+                    address="+2000",
+                    routes=["line-a", "line-b"],
+                    our_identity="+15550009999",
+                )
+            ]
+        ),
+    )
+    await create_record(store, _person_record("a1", "line-a", door="channel:twilio", created_at=10.0))
+    await create_record(store, _person_record("b1", "line-b", door="channel:twilio", created_at=20.0))
+    await create_record(store, _person_record("a2", "line-a", door="channel:twilio", created_at=30.0))
+    await create_record(store, _person_record("b2", "line-b", door="channel:twilio", created_at=40.0))
+
+    routes = ["line-a", "line-b"]
+    page1, _ = await store.list_person_thread_records(routes, _THREAD, limit=2, newest_first=True)
+    await create_record(store, _person_record("a9", "line-a", door="channel:twilio", created_at=90.0))
+    page2, _ = await store.list_person_thread_records(routes, _THREAD, limit=2, after=page1.next, newest_first=True)
+    assert [r.message_id for r in page1.records] == ["b2", "a2"]
+    assert [r.message_id for r in page2.records] == ["b1", "a1"]
 
 
 async def test_aggregated_read_breaks_equal_created_at_ties_deterministically(fake):
@@ -241,29 +225,26 @@ async def test_aggregated_read_breaks_equal_created_at_ties_deterministically(fa
         _person(
             [
                 _addr(
-                    door="channel",
+                    door="channel:twilio",
                     address="+2000",
                     routes=["line-a", "line-b"],
-                    channel="twilio",
                     our_identity="+15550009999",
                 )
             ]
         ),
     )
-    await create_record(store, _person_record("m-aaa", "line-a", door="channel", created_at=50.0))
-    await create_record(store, _person_record("m-bbb", "line-b", door="channel", created_at=50.0))
+    await create_record(store, _person_record("m-aaa", "line-a", door="channel:twilio", created_at=50.0))
+    await create_record(store, _person_record("m-bbb", "line-b", door="channel:twilio", created_at=50.0))
 
-    asc, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, offset=0, limit=10)
+    asc, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, limit=10)
     assert [r.message_id for r in asc.records] == ["m-aaa", "m-bbb"]
-    desc, _ = await store.list_person_thread_records(
-        ["line-a", "line-b"], _THREAD, offset=0, limit=10, newest_first=True
-    )
+    desc, _ = await store.list_person_thread_records(["line-a", "line-b"], _THREAD, limit=10, newest_first=True)
     assert [r.message_id for r in desc.records] == ["m-bbb", "m-aaa"]
 
 
 async def test_aggregated_read_of_an_empty_person_is_total_zero(fake):
     fake.seed_route("line-a")
-    page, _ = await _store().list_person_thread_records(["line-a"], _THREAD, offset=0, limit=10)
+    page, _ = await _store().list_person_thread_records(["line-a"], _THREAD, limit=10)
     assert page.total == 0
     assert page.records == []
 
@@ -278,23 +259,22 @@ async def test_aggregated_read_skips_a_missing_or_corrupt_row_keeping_the_total(
         _person(
             [
                 _addr(
-                    door="channel",
+                    door="channel:twilio",
                     address="+2000",
                     routes=["line-a", "line-b"],
-                    channel="twilio",
                     our_identity="+15550009999",
                 )
             ]
         ),
     )
-    await create_record(store, _person_record("a1", "line-a", door="channel", created_at=10.0))
+    await create_record(store, _person_record("a1", "line-a", door="channel:twilio", created_at=10.0))
     settings = ConversationsSettings()
     thread_key = settings.keyspace.thread_index_key("line-a", _THREAD)
     fake._zsets.setdefault(thread_key, {})["missing"] = 20.0  # indexed, no row
     fake._zsets[thread_key]["corrupt"] = 30.0
     fake.seed_hash(settings.keyspace.record_key("corrupt"), {"data": "{}"})  # indexed, unparseable row
 
-    page, unreadable = await store.list_person_thread_records(["line-a"], _THREAD, offset=0, limit=10)
+    page, unreadable = await store.list_person_thread_records(["line-a"], _THREAD, limit=10)
     assert [r.message_id for r in page.records] == ["a1"]
     assert page.total == 3
     assert unreadable == 2
@@ -303,7 +283,11 @@ async def test_aggregated_read_skips_a_missing_or_corrupt_row_keeping_the_total(
 # -- the transcript door: authz + both directions ----------------------------
 
 
-async def test_api_caller_reads_both_its_api_leg_and_the_channel_leg(fake, monkeypatch):
+def _shared_with_alice(route: ConversationRoute) -> ConversationRoute:
+    return route.model_copy(update={"visibility": "shared", "shared_with": ["alice"]})
+
+
+async def _seed_both_legs(fake) -> None:
     fake.seed_route("chat-api")
     fake.seed_route("line-b")
     store = _store()
@@ -311,80 +295,84 @@ async def test_api_caller_reads_both_its_api_leg_and_the_channel_leg(fake, monke
         fake,
         _person(
             [
-                _addr(door="api", address="alice/u7", routes=["chat-api"]),
+                _addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"]),
                 _addr(
-                    door="channel",
+                    door="channel:twilio",
                     address="+2000",
                     routes=["line-b"],
-                    channel="twilio",
                     our_identity="+15550009999",
                 ),
             ]
         ),
     )
     await create_record(
-        store, _person_record("api-1", "chat-api", door="api", caller_principal="alice", created_at=10.0)
+        store,
+        _person_record(
+            "api-1", "chat-api", door="api:conversations-messages", caller_principal="alice", created_at=10.0
+        ),
     )
-    await create_record(store, _person_record("chan-1", "line-b", door="channel", created_at=20.0))
-    _wire_manager(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
-    _as_caller(monkeypatch, _Caller("alice", is_admin=False))
+    await create_record(store, _person_record("chan-1", "line-b", door="channel:twilio", created_at=20.0))
 
-    read = await ops.get_conversation_thread("chat-api", _THREAD, order="asc")
+
+@pytest.mark.parametrize("is_admin", [False, True])
+async def test_the_routes_owner_reads_both_legs_whole(fake, monkeypatch, is_admin):
+    await _seed_both_legs(fake)
+    serve_read_routes(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
+    with reading_as(monkeypatch, "svc", is_admin=is_admin):
+        read = await ops.get_conversation_thread("chat-api", _THREAD, order="asc")
     # BOTH legs, one merged history — the api leg AND the channel-leg record.
     assert [item["message_id"] for item in read["items"]] == ["api-1", "chan-1"]
     assert read["total"] == 2
+    assert all("error" in item for item in read["items"])
     # The transcript serves the person the thread aggregates.
     assert read["person_id"] == _PERSON_ID
 
 
-async def test_another_grant_holder_reads_the_person_thread(fake, monkeypatch):
-    # Grant-gated: a non-admin who is not the person still reads the aggregated thread, as the
-    # caller-safe projection.
-    fake.seed_route("chat-api")
-    store = _store()
-    _seed_person(fake, _person([_addr(door="api", address="alice/u7", routes=["chat-api"])]))
-    await create_record(
-        store, _person_record("api-1", "chat-api", door="api", caller_principal="alice", created_at=10.0)
-    )
-    _wire_manager(monkeypatch, _api_route("chat-api"))
-    _as_caller(monkeypatch, _Caller("bob", is_admin=False))
-    read = await ops.get_conversation_thread("chat-api", _THREAD)
+async def test_a_sharee_reads_the_legs_of_the_routes_it_reaches_as_the_caller_projection(fake, monkeypatch):
+    await _seed_both_legs(fake)
+    serve_read_routes(monkeypatch, _shared_with_alice(_api_route("chat-api")), _channel_route("line-b"))
+    with reading_as(monkeypatch, "alice"):
+        read = await ops.get_conversation_thread("chat-api", _THREAD)
     assert [item["message_id"] for item in read["items"]] == ["api-1"]
     assert "error" not in read["items"][0]
 
 
-async def test_admin_reads_any_person_thread_on_a_valid_route(fake, monkeypatch):
-    fake.seed_route("chat-api")
-    store = _store()
-    _seed_person(fake, _person([_addr(door="api", address="alice/u7", routes=["chat-api"])]))
-    await create_record(
-        store, _person_record("api-1", "chat-api", door="api", caller_principal="alice", created_at=10.0)
-    )
-    _wire_manager(monkeypatch, _api_route("chat-api"))
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
-    read = await ops.get_conversation_thread("chat-api", _THREAD)
-    assert [item["message_id"] for item in read["items"]] == ["api-1"]
+@pytest.mark.parametrize(
+    ("principal", "is_admin", "route_name"),
+    [("bob", False, "chat-api"), ("root", True, "chat-api"), ("alice", False, "line-b")],
+)
+async def test_a_caller_outside_the_named_route_is_out_of_reach(fake, monkeypatch, principal, is_admin, route_name):
+    # ``alice`` reaches ``chat-api`` alone; the person thread names no principal, so no api
+    # address of hers opens another route's read.
+    await _seed_both_legs(fake)
+    serve_read_routes(monkeypatch, _shared_with_alice(_api_route("chat-api")), _channel_route("line-b"))
+    with (
+        reading_as(monkeypatch, principal, is_admin=is_admin),
+        pytest.raises(RecordOutOfReachError, match=rf"^route {route_name} is not yours or does not exist$"),
+    ):
+        await ops.get_conversation_thread(route_name, _THREAD)
 
 
-async def test_admin_unknown_route_keeps_its_own_404(fake, monkeypatch):
-    _seed_person(fake, _person([_addr(door="api", address="alice/u7", routes=["chat-api"])]))
-    _wire_manager(monkeypatch, _api_route("chat-api"))
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
-    with pytest.raises(NotFoundError, match="route not found"):
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
+async def test_an_unknown_route_is_out_of_reach(fake, monkeypatch):
+    _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
+    serve_read_routes(monkeypatch, _api_route("chat-api"))
+    with pytest.raises(RecordOutOfReachError, match=r"^route nope is not yours or does not exist$"):
         await ops.get_conversation_thread("nope", _THREAD)
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 async def test_a_route_the_person_never_wrote_under_is_404(fake, monkeypatch):
     # ``other`` is a valid route on the same target, but not one of the person's routes:
     # governs authz only, so it 404s the same as an unknown thread.
     fake.seed_route("chat-api")
-    _seed_person(fake, _person([_addr(door="api", address="alice/u7", routes=["chat-api"])]))
-    _wire_manager(monkeypatch, _api_route("chat-api"), _api_route("other"))
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
+    _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
+    serve_read_routes(monkeypatch, _api_route("chat-api"), _api_route("other"))
     with pytest.raises(NotFoundError, match="thread not found"):
         await ops.get_conversation_thread("other", _THREAD)
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 async def test_person_transcript_q_search_filters_the_merged_history(fake, monkeypatch):
     # ``q`` on the aggregated door runs the BOUNDED person search across every route index and
     # merges only the matching records; a filter that keeps a whole page reports truncated False.
@@ -395,22 +383,25 @@ async def test_person_transcript_q_search_filters_the_merged_history(fake, monke
         fake,
         _person(
             [
-                _addr(door="api", address="alice/u7", routes=["chat-api"]),
-                _addr(
-                    door="channel", address="+2000", routes=["line-b"], channel="twilio", our_identity="+15550009999"
-                ),
+                _addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"]),
+                _addr(door="channel:twilio", address="+2000", routes=["line-b"], our_identity="+15550009999"),
             ]
         ),
     )
     await create_record(
-        store, _person_record("m-widget-a", "chat-api", door="api", caller_principal="alice", created_at=10.0)
+        store,
+        _person_record(
+            "m-widget-a", "chat-api", door="api:conversations-messages", caller_principal="alice", created_at=10.0
+        ),
     )
     await create_record(
-        store, _person_record("m-plain-a", "chat-api", door="api", caller_principal="alice", created_at=20.0)
+        store,
+        _person_record(
+            "m-plain-a", "chat-api", door="api:conversations-messages", caller_principal="alice", created_at=20.0
+        ),
     )
-    await create_record(store, _person_record("m-widget-b", "line-b", door="channel", created_at=30.0))
-    _wire_manager(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
+    await create_record(store, _person_record("m-widget-b", "line-b", door="channel:twilio", created_at=30.0))
+    serve_read_routes(monkeypatch, _api_route("chat-api"), _channel_route("line-b"))
 
     read = await ops.get_conversation_thread("chat-api", _THREAD, q="widget")
 
@@ -420,50 +411,55 @@ async def test_person_transcript_q_search_filters_the_merged_history(fake, monke
     assert read["truncated"] is False
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 async def test_person_transcript_q_search_reports_truncated_on_budget(fake, monkeypatch):
     # A route index that fills its per-index scan window may hold more, so the bounded person
     # search reports truncated LOUDLY rather than silently serving a partial filter.
     monkeypatch.setattr(records_module, "_FILTER_RECORD_SCAN", 2)
     fake.seed_route("chat-api")
     store = _store()
-    _seed_person(fake, _person([_addr(door="api", address="alice/u7", routes=["chat-api"])]))
+    _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
     for index in range(3):
         await create_record(
             store,
             _person_record(
-                f"m-widget-{index}", "chat-api", door="api", caller_principal="alice", created_at=10.0 + index
+                f"m-widget-{index}",
+                "chat-api",
+                door="api:conversations-messages",
+                caller_principal="alice",
+                created_at=10.0 + index,
             ),
         )
-    _wire_manager(monkeypatch, _api_route("chat-api"))
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
+    serve_read_routes(monkeypatch, _api_route("chat-api"))
 
     read = await ops.get_conversation_thread("chat-api", _THREAD, q="widget")
 
     assert read["truncated"] is True
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 async def test_a_target_mismatch_is_404(fake, monkeypatch):
     # The route resolves to a DIFFERENT target than the person is scoped to.
     other_target = ApiConversationRoute(
+        owner="svc",
         route_name="chat-api",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="other-agent",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://cb.example/x",
-        execution_key_fingerprint="fp",
+        runs_as_fingerprint="fp",
     )
-    _seed_person(fake, _person([_addr(door="api", address="alice/u7", routes=["chat-api"])]))
-    _wire_manager(monkeypatch, other_target)
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
+    _seed_person(fake, _person([_addr(door="api:conversations-messages", address="alice/u7", routes=["chat-api"])]))
+    serve_read_routes(monkeypatch, other_target)
     with pytest.raises(NotFoundError, match="thread not found"):
         await ops.get_conversation_thread("chat-api", _THREAD)
 
 
+@pytest.mark.usefixtures(the_route_owner_reading.__name__)
 @pytest.mark.parametrize("q", [None, "anything"])
 async def test_a_person_thread_naming_no_person_is_the_uniform_404(fake, monkeypatch, q):
     fake.seed_route("chat-api")
-    _wire_manager(monkeypatch, _api_route("chat-api"))
-    _as_caller(monkeypatch, _Caller("root", is_admin=True))
+    serve_read_routes(monkeypatch, _api_route("chat-api"))
     with pytest.raises(NotFoundError, match="thread not found"):
         await ops.get_conversation_thread("chat-api", PERSON_THREAD_PREFIX, q=q)

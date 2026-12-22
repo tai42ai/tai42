@@ -3,8 +3,8 @@ proves the identity-axis switch actually switched: identity records land in
 Postgres, NOT in the redis provider's ``ac:key:*`` hashes, and core's ``/ready``
 health-checks the provider's Postgres store through the generic readiness seam.
 
-Fixture-identity only: on the redis-identity leg these skip loudly (the axis is
-not the one under test). They ride the fixture leg's
+Fixture-identity only: the run leaves these out on the redis-identity leg (the
+axis is not the one under test). They ride the fixture leg's
 ``tests/redis_semantics tests/storage tests/harness`` selection."""
 
 from __future__ import annotations
@@ -12,11 +12,11 @@ from __future__ import annotations
 from collections.abc import Callable
 from typing import cast
 
-import psycopg
 import pytest
 import redis as redis_lib
 
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stack_postgres import connect_stack_postgres
 
 # The scope the auth bootstrap seeds (a catch-all route resolves every non-public
 # path to it, and the root ``*`` policy satisfies it), so a key minted with it
@@ -30,12 +30,10 @@ pytestmark = [
         "setting:tai42_e2e_fixtures.identity_provider",
         "setting:seeded-access-control",
     ),
+    pytest.mark.variants(
+        identity=("fixture",), reason="the spec reads the fixture identity provider's Postgres records"
+    ),
 ]
-
-
-def _skip_unless_fixture(stack: TaiStack) -> None:
-    if stack.infra.variants.identity.name != "fixture":
-        pytest.skip("fixture-identity spec; runs only on TAI_E2E_IDENTITY=fixture")
 
 
 def _redis_identity_keys(stack: TaiStack) -> list[str]:
@@ -54,9 +52,7 @@ def _pg_identity_user_ids(stack: TaiStack) -> list[str]:
     """The user ids in the fixture provider's Postgres table."""
     res = stack.resources
     with (
-        psycopg.connect(
-            host=res.pg_host, port=res.pg_port, user=res.pg_user, password=res.pg_password, dbname=res.pg_db
-        ) as conn,
+        connect_stack_postgres(res) as conn,
         conn.cursor() as cur,
     ):
         cur.execute("SELECT user_id FROM fixture_identity_keys")
@@ -65,7 +61,6 @@ def _pg_identity_user_ids(stack: TaiStack) -> list[str]:
 
 @pytest.mark.needs("store:postgres", "store:redis")
 async def test_identity_records_live_in_pg_not_redis(auth_stack: TaiStack, uniq: Callable[[str], str]) -> None:
-    _skip_unless_fixture(auth_stack)
     user = uniq("user")
     api = auth_stack.api()
 
@@ -86,7 +81,6 @@ async def test_identity_records_live_in_pg_not_redis(auth_stack: TaiStack, uniq:
 
 @pytest.mark.needs("store:redis")
 async def test_absent_key_is_rejected(auth_stack: TaiStack) -> None:
-    _skip_unless_fixture(auth_stack)
     # A token the provider has no record for is rejected at the public surface — the
     # provider did not silently fall back to the redis provider (which has no record
     # either, but the point is the fixture provider owns the deny).
@@ -96,7 +90,6 @@ async def test_absent_key_is_rejected(auth_stack: TaiStack) -> None:
 
 
 async def test_ready_reports_fixture_identity_readiness_target(auth_stack: TaiStack) -> None:
-    _skip_unless_fixture(auth_stack)
     # Core's /ready enumerates the ACTIVE identity provider's readiness targets
     # generically; the fixture provider declares its Postgres store, which pings
     # clean, so the "access_control" check is present and ok.

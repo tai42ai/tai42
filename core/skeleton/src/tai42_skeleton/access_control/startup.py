@@ -2,11 +2,10 @@
 
 The policy RULES live in Postgres and the live-context/version-counter surfaces are
 plain Redis reads that fail closed at request time, so neither needs a boot probe.
-What DOES get boot-time treatment lives here: the gate state is handed to the kit in
-every epoch build, and, when access control is enabled, the configured identity
-providers' OWN storage is probed; the roles the
-control plane hands out are seeded; the pre-auth surface is enumerated and guarded
-against an authenticated route on it; and a registered accounts provider left
+What DOES get boot-time treatment lives here: when access control is enabled, the
+configured identity providers' OWN storage is probed; the roles the control plane hands
+out are seeded, and the deployment's own principal under the editor role; the pre-auth
+surface is enumerated and guarded against an authenticated route on it; and a registered accounts provider left
 out of the resolution chain fails the boot rather than minting dead sessions. A
 registered accounts provider with access control disabled fails the boot too: no
 provider is ever instantiated then, so its login routes would serve a broken door.
@@ -17,27 +16,21 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterable
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 from tai42_contract.access_control.identity import IdentityProvider
 from tai42_contract.accounts import AccountsProvider
 from tai42_kit.access_control.registry import get_identity_provider_factory_staged
 from tai42_kit.accounts.registry import iter_accounts_provider_factories_staged
-from tai42_kit.utils.worker_secret_capability import set_access_control_gate_state
 
 from tai42_skeleton.access_control.advertised import validate_declared_authorization_servers
 from tai42_skeleton.access_control.path_canon import MalformedPathError, canonicalize_path, under_prefix
 from tai42_skeleton.access_control.settings import access_control_settings
 
+if TYPE_CHECKING:
+    from tai42_skeleton.app.route_registry import RouteMetadata
+
 logger = logging.getLogger(__name__)
-
-
-def declare_gate_state_to_kit() -> None:
-    """Hand the access-control gate state to the kit, which stamps it onto every enqueued callback job.
-
-    Run first in every epoch build, so the generation the build assembles carries the gate
-    state its own settings resolve.
-    """
-    set_access_control_gate_state(access_control_settings().enable)
 
 
 async def probe_identity_provider() -> None:
@@ -106,9 +99,10 @@ def validate_declared_display_names(providers: Iterable[tuple[str, IdentityProvi
 
 
 async def seed_roles() -> None:
-    """Seed the default role templates (admin/editor/viewer) at startup whenever access control is enabled.
+    """Seed the default role templates (admin/editor/viewer) at startup.
 
-    Idempotent create-only: an operator-edited template is never overwritten. Runs
+    Registered to run only while access control is enabled. Idempotent create-only: an
+    operator-edited template is never overwritten. Runs
     before the server accepts traffic so a bootstrap ``apply_role(user_id, "admin")``
     can never ``KeyError`` on a fresh deployment. A seeding failure fails the boot
     loudly, the same posture as the provider probe.
@@ -124,9 +118,29 @@ async def seed_roles() -> None:
 
     if not component_store_configured(SKELETON_COMPONENT):
         return
-    from tai42_skeleton.access_control.roles import seed_default_roles
+    from tai42_skeleton.access_control.role_surface import seed_default_roles
 
     await seed_default_roles()
+
+
+async def seed_deployment_principal() -> None:
+    """Seed the deployment's own principal at startup, under the editor role, never an administrator.
+
+    Registered to run only while access control is enabled, after :func:`seed_roles`: the
+    platform's own principal exists in every access-controlled deployment before any door is
+    served. Idempotent create-only, a row present left as it is. Gated like :func:`seed_roles` —
+    skipped when no skeleton store is configured.
+    """
+    from tai42_kit.db import component_store_configured
+
+    from tai42_skeleton.db import SKELETON_COMPONENT
+
+    if not component_store_configured(SKELETON_COMPONENT):
+        return
+    from tai42_skeleton.access_control import principal_lifecycle, roles
+
+    if await principal_lifecycle.seed_deployment_principal(roles.EDITOR_ROLE):
+        logger.info("access_control: seeded the deployment's own principal under the %r role", roles.EDITOR_ROLE)
 
 
 async def check_route_rows_canonical() -> None:
@@ -210,8 +224,9 @@ async def check_always_public_routes() -> None:
 async def check_spa_shell_public() -> None:
     """Audit the route surface outside the control plane — every method — against the public-admission rules.
 
-    Driven by the ROUTE REGISTRY, never a static list, and EXHAUSTIVE: it iterates EVERY
-    registered handler route outside the control plane (``RouteRegistry.control_plane_prefixes``:
+    Driven by the ROUTE REGISTRY, never a static list, and EXHAUSTIVE: it judges the generation
+    being built — the routes the build commits — and iterates EVERY handler route of it outside
+    the control plane (``RouteRegistry.control_plane_prefixes``:
     ``/api`` and the mounted streamable-http transport) — CONCRETE AND TEMPLATED, on EVERY
     method — and never silently skips one. Each must fall into exactly ONE bucket, or the
     boot FAILS closed:
@@ -219,7 +234,7 @@ async def check_spa_shell_public() -> None:
     * consciously ACKNOWLEDGED public — its REGISTERED path (the template string for a
       templated route) is in ``acknowledged_public_routes``. This is a registry-level
       match: templates are ordinary keys. The operational probes, the webhook and trigger
-      ingress doors, and the SPA shell catch-all itself are the app's acknowledged public
+      ingress routes, and the SPA shell catch-all itself are the app's acknowledged public
       routes;
     * ``authed=True`` and visible to the GET-only shell fallback's derivation — a CONCRETE
       authed GET route is in the DERIVED reserved set (the shell fallback skips it). A
@@ -233,10 +248,10 @@ async def check_spa_shell_public() -> None:
       always-public authed refusal. An authed route that serves NO GET passes: the GET-only
       shell can never reach it, and the declared-protection tier protects it at runtime;
     * ``authed=False`` and NOT acknowledged → the boot FAILS on ANY method: a boot-log flag
-      is not a control; a publicly declared non-API door — a public GET page or a public
+      is not a control; a publicly declared non-API route — a public GET page or a public
       POST ingress — must be a consciously reviewed decision. This is what keeps the gate
-      from weakening when the verifier's declared-public tier opens public POST doors: such
-      a door exists only after a reviewer acknowledged it.
+      from weakening when the verifier's declared-public tier opens public POST routes: such
+      a route exists only after a reviewer acknowledged it.
 
     Control-plane routes (concrete and templated alike) are excluded: the SPA catch-all never
     matches them, so the shell tier can never reach them regardless of auth or templating. A
@@ -268,7 +283,8 @@ async def check_spa_shell_public() -> None:
                     f"access_control: acknowledged_public_routes entry {entry!r} is under the control-plane "
                     f"prefix {prefix!r} — an acknowledged PUBLIC control-plane route is a contradiction"
                 )
-    derived = registered_reserved_get_paths()
+    routes = route_registry.pending_routes()
+    derived = registered_reserved_get_paths(routes)
     acknowledged = frozenset(settings.acknowledged_public_routes)
 
     logger.info(
@@ -278,7 +294,7 @@ async def check_spa_shell_public() -> None:
         ", ".join(sorted(derived)) or "(none)",
     )
 
-    audit = _classify_spa_shell_routes(acknowledged, derived)
+    audit = _classify_spa_shell_routes(routes, acknowledged, derived)
     _assert_spa_shell_audit_clean(audit)
 
     if audit.acknowledged_present:
@@ -313,17 +329,18 @@ class _SpaShellAudit:
     unacknowledged: list[str] = field(default_factory=list)
 
 
-def _classify_spa_shell_routes(acknowledged: frozenset[str], derived: frozenset[str]) -> _SpaShellAudit:
-    """Bucket every registered non-mounted handler route outside the control plane (every method).
+def _classify_spa_shell_routes(
+    routes: Iterable[RouteMetadata], acknowledged: frozenset[str], derived: frozenset[str]
+) -> _SpaShellAudit:
+    """Bucket every non-mounted handler route of ``routes`` outside the control plane (every method).
 
     See :func:`check_spa_shell_public` for the rule each bucket encodes.
     """
     from tai42_skeleton.access_control.path_canon import canonicalize_path
-    from tai42_skeleton.access_control.verifier import under_control_plane
     from tai42_skeleton.app.route_registry import route_registry
 
     audit = _SpaShellAudit()
-    for meta in route_registry.routes():
+    for meta in routes:
         # A MOUNTED surface (an MCP transport, the sub-MCP mount) is never served by the
         # SPA shell — the mount matches first and answers behind its own credential gate
         # — so it is outside this audit's subject: the handler route surface.
@@ -334,7 +351,7 @@ def _classify_spa_shell_routes(acknowledged: frozenset[str], derived: frozenset[
         # SpaFallbackRoute), so the shell tier never reaches it. The literal REGISTERED prefix
         # decides (registered paths carry clean, un-encoded prefixes), so a templated /api
         # route is excluded too.
-        if under_control_plane(registered):
+        if route_registry.under_control_plane(registered):
             continue
         templated = "{" in registered
         # Acknowledgment is REGISTRY-LEVEL: the REGISTERED path — the template string for a
@@ -363,8 +380,8 @@ def _classify_spa_shell_routes(acknowledged: frozenset[str], derived: frozenset[
                 audit.invisible_authed.append(registered)
         else:
             # authed=False and not acknowledged: public by declaration with no conscious
-            # review — on ANY method. A public POST ingress door exists only after a reviewer
-            # acknowledged it, the same conscious step the public GET doors already require.
+            # review — on ANY method. A public POST ingress route exists only after a reviewer
+            # acknowledged it, the same conscious step the public GET routes already require.
             audit.unacknowledged.append(registered)
     return audit
 
@@ -430,26 +447,21 @@ async def check_fenced_routes_resolvable() -> None:
     rather than serving that route past its fence until a restart. Runs after the routers
     register so the whole surface is audited.
 
-    The resolver's route index is rebuilt first so it reflects the routes that just
-    registered — the audit then validates the live surface, and leaves the runtime index
-    consistent with what it verified rather than trusting a possibly-stale earlier build.
-
-    Enumerates through ``load_all_routes`` so the enumeration universe is imported before
-    the audit runs — in this started process that is the deployment's served router
-    surface, so the fence guarantee is verified against exactly what the deployment serves;
-    iterating the raw registry could pass VACUOUSLY (an empty loop verifies nothing) had the
-    routers not yet been imported.
+    The audit judges the generation being built — the routes the build commits — through the
+    resolver's own index over it, before the commit, so a failed audit discards the build; the
+    served resolver follows the commit through the registry version.
     """
-    from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_route_meta
-    from tai42_skeleton.app.route_registry import load_all_routes
+    from tai42_skeleton.access_control.role_gate import RouteIndex
+    from tai42_skeleton.app.route_registry import route_registry
 
-    reset_route_index()
+    routes = route_registry.pending_routes()
+    index = RouteIndex(routes, route_registry)
     unresolvable: list[str] = []
-    for meta in load_all_routes():
+    for meta in routes:
         if meta.action not in ("fenced", "secret"):
             continue
         unresolvable.extend(
-            f"{method} {meta.path}" for method in meta.methods if resolve_route_meta(meta.path, method) is not meta
+            f"{method} {meta.path}" for method in meta.methods if index.resolve_handler(meta.path, method) is not meta
         )
 
     if unresolvable:
@@ -471,22 +483,25 @@ async def check_raw_path_routes_resolvable() -> None:
     ``resolve_route_meta``, back to ITSELF under an encoded-slash probe — else the marked
     door would refuse the exact keys it exists to serve, and the run refuses to proceed.
     Wired as both a startup and a reload handler; runs after the routers register so the
-    whole marked surface is audited (a raw-path family re-marked each epoch).
+    whole marked surface is audited (a raw-path family re-marked each epoch). Like
+    :func:`check_fenced_routes_resolvable` it judges the generation being built through the
+    resolver's own index over it.
     """
     import re
 
     from tai42_skeleton.access_control.path_canon import MalformedPathError
-    from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_route_meta
-    from tai42_skeleton.app.route_registry import load_all_routes
+    from tai42_skeleton.access_control.role_gate import RouteIndex
+    from tai42_skeleton.app.route_registry import route_registry
 
     def _probe(template: str) -> str:
         # A plain ``{name}`` becomes an ENCODED-slash value (exercises the raw-path fence);
         # a ``{name:path}`` becomes a plain multi-segment value.
         return re.sub(r"\{[^}]+\}", lambda m: "a/b" if ":path" in m.group(0) else "a%2Fb", template)
 
-    reset_route_index()
+    routes = route_registry.pending_routes()
+    index = RouteIndex(routes, route_registry)
     unresolvable: list[str] = []
-    for meta in load_all_routes():
+    for meta in routes:
         if not meta.raw_path_matched:
             continue
         probe = _probe(meta.path)
@@ -494,7 +509,7 @@ async def check_raw_path_routes_resolvable() -> None:
             # A raise means the encoded slash fenced off a route the mark no longer covers:
             # the condition audited here, so it counts as unresolvable rather than propagating.
             try:
-                resolved = resolve_route_meta(probe, method)
+                resolved = index.resolve_handler(probe, method)
             except MalformedPathError:
                 resolved = None
             if resolved is not meta:

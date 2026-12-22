@@ -6,9 +6,10 @@ import json
 import logging
 from typing import Any
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from tai42_kit.model_refusals import refusals_text
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 
 from tai42_channel_web.page import HTML_CONTENT_TYPE, REFUSAL_CSP
@@ -76,18 +77,12 @@ async def _json_body(request: Request, settings: WebSettings) -> tuple[Any, JSON
         # ``RecursionError`` is what ``json.loads`` raises past the interpreter's
         # recursion limit, and a body far under the byte cap nests deep enough to
         # reach it — the same clean refusal the contract's iterative depth walk
-        # gives deep nesting, never an opaque 500 from a public door.
+        # gives deep nesting, never an opaque 500 from a public route.
         return json.loads(raw), None
     except (ValueError, RecursionError):
         return None, _error("invalid JSON body", 400)
 
 
-def _body_refusal(exc: ValidationError) -> str:
-    """The first field-level reason a message body was refused.
-
-    So a caller can tell a malformed retry key from an unusable identity or an over-long text.
-    Every part quoted is this door's own field name or message.
-    """
-    first = exc.errors()[0]
-    field = ".".join(str(part) for part in first["loc"]) or "body"
-    return f"invalid request body: {field}: {first['msg']}"
+def _body_refusal(model: type[BaseModel], exc: ValidationError) -> str:
+    """Each reason ``model`` refused a body, at its declared field path, never the value sent."""
+    return f"invalid request body: {refusals_text(model, exc)}"

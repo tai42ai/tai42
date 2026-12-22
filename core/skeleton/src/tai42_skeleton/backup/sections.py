@@ -1,7 +1,8 @@
 """The host's own backup sections — the skeleton as first consumer of its ``app.backup`` facet.
 
-Each section is a thin exporter/importer pair over the owning subsystem's existing
-read/write seam; no backup logic lives in the subsystems. Exporters/importers reach
+Each section here is a thin exporter/importer pair over the owning subsystem's existing
+read/write seam; a section with restore checks of its own has its own module, and
+:func:`register_core_sections` registers every one in replay order. Exporters/importers reach
 the live subsystems through ``tai42_app`` at CALL time, so a section is a closure
 over the running app, not a snapshot taken at registration.
 
@@ -21,44 +22,24 @@ the fleet report and roll it still ran, so the roll is never lost to a zero-coun
 from __future__ import annotations
 
 import logging
-from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any
 
-from pydantic import TypeAdapter, ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.app.responses import FanoutSummary, RecycleRoll
-from tai42_contract.backend import (
-    SCHEDULE_EXPORT_TOOL,
-    SCHEDULE_IMPORT_TOOL,
-    ScheduleImportError,
-    ScheduleImportMode,
-    ScheduleImportReport,
-    ScheduleRecord,
-)
 from tai42_contract.backup import BackupSectionReport
-from tai42_contract.interactions import ParkableDoorMixin
-from tai42_contract.states import StateBinding
-from tai42_contract.states.errors import StatesError
-from tai42_kit.utils.schedule_subject import SCHEDULE_CONTRACT_ARG, SCHEDULE_STATE_BINDING_ARG
 
 from tai42_skeleton.backup.jq_library_section import register_jq_library_backup_section
 from tai42_skeleton.backup.registry import _empty_report, current_import_mode
-from tai42_skeleton.backup.storage_section import export_storage, import_storage
+from tai42_skeleton.backup.schedules_section import register_schedules_backup_section
+from tai42_skeleton.backup.storage_section import register_storage_backup_section
 from tai42_skeleton.backup.webhooks_section import _export_webhooks, _import_webhooks
-from tai42_skeleton.operations.errors import translate_orphan_env_write
-from tai42_skeleton.schedules import check_schedule_definition
 from tai42_skeleton.states.backup import register_states_backup_section
-from tai42_skeleton.tools.binding_save import binding_save, is_binding_refusal
 
 if TYPE_CHECKING:
     from tai42_skeleton.config.service import ApplyResult
     from tai42_skeleton.operations._broadcast import FleetBroadcastError
-    from tai42_skeleton.tools.binding_save import BindingSave
 
 logger = logging.getLogger(__name__)
-
-_SCHEDULE_RECORDS: TypeAdapter[list[ScheduleRecord]] = TypeAdapter(list[ScheduleRecord])
-
 
 # -- manifest ----------------------------------------------------------------
 
@@ -76,13 +57,9 @@ async def _import_manifest(payload: dict[str, Any]) -> BackupSectionReport:
 
     # Replaces the persisted manifest as a whole through the pipeline (validate on the
     # resolved projection, persist, reload, broadcast). Validation failure raises here
-    # with nothing persisted; the router records it as this section's error. When the
-    # replacement DROPS an oauth connector the replace crosses the combined env+manifest
-    # seam (to keep the leaving secret masked), so a manifest-persist partial failure is
-    # mapped to a loud, typed OperationFailedError exactly as the marketplace / manifest doors.
+    # with nothing persisted; the router records it as this section's error.
     try:
-        with translate_orphan_env_write():
-            result = await ConfigService.from_app().apply_replace(payload)
+        result = await ConfigService.from_app().apply_replace(payload)
     except FleetBroadcastError as exc:
         return _landed_change_report("manifest", exc, updated=1)
     return _applied_change_report(result, updated=1)
@@ -252,151 +229,6 @@ async def _import_conversation_target_config(payload: dict[str, Any]) -> BackupS
     return await import_target_configs(payload, current_import_mode())
 
 
-# -- schedules ---------------------------------------------------------------
-
-
-async def _export_schedules() -> list[dict[str, Any]]:
-    """The backend's export validated as ``list[ScheduleRecord]``, dumped.
-
-    An unbound backend has no export tool, so ``run_tool`` raises the unknown-tool error and the
-    router records it per-section; an export of another shape raises loudly the same way.
-    """
-    raw = await tai42_app.tools.run_tool(SCHEDULE_EXPORT_TOOL, {})
-    records = _SCHEDULE_RECORDS.validate_python(raw)
-    return [record.model_dump(mode="json") for record in records]
-
-
-async def _check_schedule_row(row: Any, save: BindingSave | None) -> str | None:
-    """Run the schedule definition check over one row carrying a door contract or a door binding.
-
-    Returns the refusal text, or ``None`` for a row the backend may be handed. ``save`` is the
-    row's open binding save region, ``None`` exactly when the row carries no binding. A
-    ``ScheduleRecord`` row carries its contract and its binding under the reserved keys of its
-    ``kwargs``; a row of any other shape carries neither in a form the platform can read and is
-    forwarded untouched for the backend to judge (it refuses a row that is not a ``ScheduleRecord``
-    as a per-row error). A refusal (a malformed contract or binding, a stored id the store lacks, a
-    binding the states store refuses) keeps the row from the backend; any other error fails the
-    section.
-    """
-    kwargs = row.get("kwargs") if isinstance(row, dict) else None
-    raw = _row_binding(row)
-    raw_contract = kwargs.get(SCHEDULE_CONTRACT_ARG) if isinstance(kwargs, dict) else None
-    if raw is None and raw_contract is None:
-        return None
-    name = row.get("name") if isinstance(row, dict) else None
-    try:
-        await check_schedule_definition(
-            save,
-            StateBinding.model_validate(raw) if raw is not None else None,
-            ParkableDoorMixin.model_validate(raw_contract) if raw_contract is not None else None,
-            name=name if isinstance(name, str) else None,
-        )
-    except ValueError as exc:
-        return str(exc)
-    except StatesError as exc:
-        if not is_binding_refusal(exc):
-            raise
-        return str(exc)
-    return None
-
-
-def _row_binding(row: Any) -> Any:
-    """The raw door binding a schedule row carries under its ``kwargs``, or ``None``."""
-    kwargs = row.get("kwargs") if isinstance(row, dict) else None
-    return kwargs.get(SCHEDULE_STATE_BINDING_ARG) if isinstance(kwargs, dict) else None
-
-
-async def _import_schedules(payload: Any) -> BackupSectionReport:
-    """Restore the schedules one row per import call.
-
-    A row carrying a binding is restored in a binding save region of its own, because the backend
-    commits per row. The region admits the row's binding, the row is handed to the backend alone,
-    and the attachments stay only if the backend reports it wrote the row: a row it reports as an
-    error or as already existing is undone. The mode is forwarded on every call (a backend cannot
-    read this process's import-mode context). A document that is not a row list is the backend's
-    to judge and is forwarded as it is, in one call.
-    """
-    mode = current_import_mode()
-    if not isinstance(payload, list):
-        raw = await tai42_app.tools.run_tool(SCHEDULE_IMPORT_TOOL, {"schedules": payload, "mode": mode})
-        return _schedules_report(_schedule_import_report(raw), [])
-    report = _empty_report()
-    for index, row in enumerate(payload):
-        restored = await _restore_schedule_row(index, row, mode)
-        report.created += restored.created
-        report.updated += restored.updated
-        report.skipped += restored.skipped
-        report.details["skipped_existing"] += restored.details["skipped_existing"]
-        report.errors.extend(restored.errors)
-    return report
-
-
-async def _restore_schedule_row(index: int, row: Any, mode: ScheduleImportMode) -> BackupSectionReport:
-    """Restore the payload's row ``index``: checked, then handed to the backend alone (the backend validates it)."""
-    from tai42_skeleton.app import instance
-
-    region = binding_save(instance.app) if _row_binding(row) is not None else nullcontext(None)
-    async with region as save:
-        refusal = await _check_schedule_row(row, save)
-        if refusal is not None:
-            return BackupSectionReport(
-                skipped=1,
-                errors=[_schedule_error_text({"index": index, "name": row.get("name"), "error": refusal})],
-                details={"skipped_existing": 0},
-            )
-        raw = await tai42_app.tools.run_tool(SCHEDULE_IMPORT_TOOL, {"schedules": [row], "mode": mode})
-        imported = _schedule_import_report(raw)
-        if save is not None and (imported.errors or imported.skipped_existing):
-            await save.undo()
-    return _schedules_report(imported, [index])
-
-
-def _schedule_import_report(raw: Any) -> ScheduleImportReport:
-    """The scheduling backend's import result as a ``ScheduleImportReport``; any other shape raises ``TypeError``.
-
-    The section errors loudly rather than mis-reporting a restore.
-    """
-    try:
-        return ScheduleImportReport.model_validate(raw)
-    except ValidationError as exc:
-        raise TypeError(
-            f"the scheduling backend's {SCHEDULE_IMPORT_TOOL} returned a report that is not ScheduleImportReport: {exc}"
-        ) from exc
-
-
-def _schedules_report(report: ScheduleImportReport, positions: list[int]) -> BackupSectionReport:
-    """Map the scheduling backend's import report into the typed section report.
-
-    Its counts fill the typed fields, its per-row errors (each rendered as a string) fill
-    ``errors``, and the count of its ``skipped_existing`` rows rides ``details``. ``positions``
-    maps the backend's row index (over the rows it was handed) back to the row's index in the
-    restored document.
-    """
-    return BackupSectionReport(
-        created=report.created,
-        updated=report.updated,
-        skipped=report.skipped,
-        errors=[_schedule_error_text(_document_row(entry, positions)) for entry in report.errors],
-        details={"skipped_existing": len(report.skipped_existing)},
-    )
-
-
-def _document_row(entry: ScheduleImportError, positions: list[int]) -> dict[str, Any]:
-    """A backend error record re-indexed from the backend's row to the document's row.
-
-    An out-of-range ``index`` is kept as the backend reported it.
-    """
-    row = entry.model_dump()
-    if 0 <= entry.index < len(positions):
-        row["index"] = positions[entry.index]
-    return row
-
-
-def _schedule_error_text(entry: dict[str, Any]) -> str:
-    """Render one ``{"index", "name", "error"}`` error record as a string for the typed report."""
-    return f"schedule {entry['name']!r} (row {entry['index']}): {entry['error']}"
-
-
 # -- connector_categories / connector_connections / connector_oauth_clients ----
 
 
@@ -477,13 +309,14 @@ def register_core_sections(registry: Any) -> None:
     deciding its records against live state another section restores is registered AFTER it.
     """
     registry.register_section("manifest", _export_manifest, _import_manifest)
+    # Before every section whose records name a stored resource by id (the env's settings,
+    # access control, states, webhooks, conversations, schedules): they are checked against
+    # the objects this section restores. Its rows lowering a file's sharing run at the import's
+    # end, against the configurations those sections leave.
+    register_storage_backup_section(registry)
     registry.register_section("env", _export_env, _import_env, secret=True)
-    # Before every section whose records name a stored resource by id (access control,
-    # states, webhooks, conversations, schedules): they are checked against the objects
-    # this section restores.
-    registry.register_section("storage", export_storage, import_storage)
-    # The library and the state templates it is checked against, one checked write: after ``storage`` (a library
-    # file or a document may name a stored resource), before ``states``, whose attachments name the templates.
+    # The jq library's files, one checked write: after ``storage``, before ``states``, whose templates' programs call
+    # the library's defs.
     register_jq_library_backup_section(registry)
     registry.register_section("access_control", _export_access_control, _import_access_control, secret=True)
     registry.register_section("sub_mcp", _export_sub_mcp, _import_sub_mcp)
@@ -505,8 +338,7 @@ def register_core_sections(registry: Any) -> None:
         _export_conversation_target_config,
         _import_conversation_target_config,
     )
-    # Unconditional: an unbound scheduling backend surfaces as a per-section error, not a gap.
-    registry.register_section("schedules", _export_schedules, _import_schedules, secret=True)
+    register_schedules_backup_section(registry)
     registry.register_section("connector_categories", _export_connector_categories, _import_connector_categories)
     registry.register_section(
         "connector_connections", _export_connector_connections, _import_connector_connections, secret=True

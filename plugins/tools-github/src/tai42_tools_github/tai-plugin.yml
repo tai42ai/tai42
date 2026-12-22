@@ -33,6 +33,19 @@ provides:
     tags:
       - github
       - provisioning
+    connector:
+      id: github_tools
+      category: dev-tools
+      ways:
+        - id: token
+          label: Paste a GitHub token
+          credential:
+            kind: form
+            fields:
+              - key: token
+                label: GitHub token
+                target: header
+                secret: true
   - kind: tool
     name: list_github_webhooks
     module: tai42_tools_github.tools.list_github_webhooks
@@ -42,6 +55,7 @@ provides:
     tags:
       - github
       - provisioning
+    uses_connector: github_tools
   - kind: tool
     name: delete_github_webhook
     module: tai42_tools_github.tools.delete_github_webhook
@@ -49,3 +63,4 @@ provides:
     tags:
       - github
       - provisioning
+    uses_connector: github_tools

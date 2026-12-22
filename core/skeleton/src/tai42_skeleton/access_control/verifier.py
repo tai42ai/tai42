@@ -2,7 +2,7 @@
 
 import logging
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from re import Pattern
 
 from fastmcp.server.auth import AccessToken, TokenVerifier
@@ -21,7 +21,7 @@ from tai42_skeleton.access_control.path_canon import (
 from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.store import access_control_store
-from tai42_skeleton.app.route_registry import RouteMetadata, load_all_routes, route_registry
+from tai42_skeleton.app.route_registry import GenerationView, RouteMetadata, route_registry
 
 logger = logging.getLogger(__name__)
 
@@ -49,18 +49,10 @@ def matches_always_public_route_pattern(path: str, settings: AccessControlSettin
     return any(pattern.fullmatch(path) for pattern in settings.compiled_always_public_route_patterns)
 
 
-def under_control_plane(path: str) -> bool:
-    """Whether the canonical ``path`` is under a control-plane prefix.
+def registered_reserved_get_paths(routes: Iterable[RouteMetadata]) -> frozenset[str]:
+    """The DERIVED SPA-shell reserved set of ``routes``.
 
-    See :meth:`~tai42_skeleton.app.route_registry.RouteRegistry.control_plane_prefixes`.
-    """
-    return any(under_prefix(path, prefix) for prefix in route_registry.control_plane_prefixes())
-
-
-def registered_reserved_get_paths() -> frozenset[str]:
-    """The DERIVED SPA-shell reserved set.
-
-    The canonical path of every CONCRETE registered GET route outside the control plane
+    The canonical path of every CONCRETE GET route of ``routes`` outside the control plane
     (``/health``, ``/ready``, and any future such route).
 
     A path that IS a registered route is not the SPA shell, so the GET fallback must
@@ -72,7 +64,7 @@ def registered_reserved_get_paths() -> frozenset[str]:
     credential gate, so the shell never answers for them.
     """
     paths: set[str] = set()
-    for meta in load_all_routes():
+    for meta in routes:
         if "GET" not in meta.methods or "{" in meta.path:
             continue
         # A MOUNTED surface (an MCP transport, the sub-MCP mount) is served by the mount
@@ -81,42 +73,29 @@ def registered_reserved_get_paths() -> frozenset[str]:
         if meta.mounted:
             continue
         canonical = canonicalize_path(meta.path)
-        if under_control_plane(canonical):
+        if route_registry.under_control_plane(canonical):
             continue
         paths.add(canonical)
     return frozenset(paths)
 
 
-_registered_reserved_paths: frozenset[str] | None = None
+# The reserved set of the committed generation. MODULE scope, not per verifier: the HTTP-edge
+# verifier is baked into the ASGI stack and outlives an in-place reload, whose commit bumps the
+# registry version this set follows.
+_served_reserved_get_paths: GenerationView[frozenset[str]] = GenerationView(
+    route_registry, registered_reserved_get_paths
+)
 
 
-def registered_reserved_get_paths_cached() -> frozenset[str]:
-    """The module-level memo of :func:`registered_reserved_get_paths`.
-
-    Lets the SPA-shell fallback decide against the reserved set without re-walking the registry
-    per request.
-
-    MODULE scope, not per verifier: the HTTP-edge verifier is baked into the ASGI stack at
-    ``build_app`` and OUTLIVES an in-place reload, so a per-instance memo would keep
-    answering the pre-reload surface and serve a reload-added authed route as the anonymous
-    SPA shell. Dropped by :func:`reset_registered_reserved_paths`.
-    """
-    global _registered_reserved_paths
-    if _registered_reserved_paths is None:
-        _registered_reserved_paths = registered_reserved_get_paths()
-    return _registered_reserved_paths
+def served_reserved_get_paths() -> frozenset[str]:
+    """The SPA-shell reserved set of the committed generation — the routes the epoch serves."""
+    return _served_reserved_get_paths.current()
 
 
 @register_settings_reset
 def reset_registered_reserved_paths() -> None:
-    """Drop the module-level SPA-shell reserved-set memo so it rebuilds against the current registry.
-
-    A settings reset fires at the START of a reload, before the router modules are
-    re-imported, so it cannot describe the new surface on its own; this is ALSO registered
-    as a post-reimport reload handler, and both drops are needed.
-    """
-    global _registered_reserved_paths
-    _registered_reserved_paths = None
+    """Drop the served SPA-shell reserved set so the next read rebuilds it."""
+    _served_reserved_get_paths.reset()
 
 
 def spa_shell_fallback_admits(path: str, method: str | None, settings: AccessControlSettings) -> bool:
@@ -128,7 +107,7 @@ def spa_shell_fallback_admits(path: str, method: str | None, settings: AccessCon
     API/control-plane surface.
 
     The registered-route check is CONCRETE-only:
-    ``registered_reserved_get_paths_cached()`` holds the canonical paths of concrete
+    ``served_reserved_get_paths()`` holds the canonical paths of concrete
     GET routes outside the control plane, so a concrete request matching a TEMPLATED route's pattern
     (e.g. ``/reports/5`` for ``/reports/{id}``) is not seen here and — absent a route
     row — would be served the shell. The boot audit (``check_spa_shell_public``) closes
@@ -143,11 +122,11 @@ def spa_shell_fallback_admits(path: str, method: str | None, settings: AccessCon
         and method == "GET"
         # Segment-aware, mirroring the SPA catch-all's own control-plane exclusion, so the
         # public surface is exactly the shell surface: the control plane never opens.
-        and not under_control_plane(path)
+        and not route_registry.under_control_plane(path)
         # The DERIVED reserved check (both sides canonical): any real registered
         # GET route outside the control plane (health/ready/…) resolves via its own path,
         # never via the shell fallback — no static list.
-        and path not in registered_reserved_get_paths_cached()
+        and path not in served_reserved_get_paths()
         # Operational paths the registry does not surface as concrete GET routes.
         and path not in settings.reserved_operational_supplement
         # Belt-and-suspenders: keeps ``/api/auth`` (and any reserved prefix) gated.
@@ -509,7 +488,7 @@ class AccessControlVerifier(TokenVerifier):
             return []
 
         compiled = []
-        for regex, template in raw_patterns.items():
+        for regex, template in raw_patterns:
             try:
                 compiled.append((re.compile(regex), template))
             except re.error as e:

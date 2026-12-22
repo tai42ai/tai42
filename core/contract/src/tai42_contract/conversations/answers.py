@@ -258,7 +258,7 @@ def joined_answer_text(parts: Sequence[AnswerPart]) -> str:
 class ConversationAnswer(BaseModel):
     r"""The outcome of one conversation turn.
 
-    The body POSTed (HMAC-signed) to a ``door=api`` row's ``callback_url`` AND the bounded
+    The body POSTed (HMAC-signed) to an api-door row's ``callback_url`` AND the bounded
     sync-wait payload.
 
     ``message_id`` correlates it to the ``202``/``200`` the door returned. On

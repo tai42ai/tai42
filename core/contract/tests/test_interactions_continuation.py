@@ -24,9 +24,11 @@ from tai42_contract.interactions import (
     reset_chained_resume,
     reset_park_completion,
     reset_resume_continuation_tool,
+    reset_resumed_lineage,
     set_chained_resume,
     set_park_completion,
     set_resume_continuation_tool,
+    set_resumed_lineage,
 )
 
 
@@ -55,25 +57,25 @@ def test_reset_restores_previous_value():
 
 def test_completion_default_names_no_delivery():
     # No completion delivery bound: a resumed run's driver fires nothing.
-    assert get_park_completion() == DeliveryAddress(tool=None, context=None, thread_id=None)
+    assert get_park_completion() == DeliveryAddress(tool=None, context=None)
 
 
 def test_completion_set_get_reset_round_trip():
     token = set_park_completion("conversation_deliver")
-    # A bare bind carries no context and no thread; the tool name alone is bound.
-    assert get_park_completion() == DeliveryAddress(tool="conversation_deliver", context=None, thread_id=None)
+    # A bare bind carries no context; the tool name alone is bound.
+    assert get_park_completion() == DeliveryAddress(tool="conversation_deliver", context=None)
     reset_park_completion(token)
     assert get_park_completion().tool is None
 
 
-def test_completion_carries_the_opaque_context_and_the_thread():
+def test_completion_carries_the_opaque_context():
     context = {"route_name": "chat", "message_id": "m-1"}
-    token = set_park_completion("deliver_tool_completion", context, thread_id="thread-1")
+    token = set_park_completion("deliver_tool_completion", context)
     try:
         address = get_park_completion()
     finally:
         reset_park_completion(token)
-    assert address == DeliveryAddress(tool="deliver_tool_completion", context=context, thread_id="thread-1")
+    assert address == DeliveryAddress(tool="deliver_tool_completion", context=context)
     # The bound context is a copy: a later mutation of the caller's mapping never reaches it.
     context["route_name"] = "other"
     assert address.context == {"route_name": "chat", "message_id": "m-1"}
@@ -89,22 +91,22 @@ def test_a_delivery_address_may_not_carry_the_reply_key():
     # ``reply`` is the fire's own key on a failed fire that carries a target reply; a bound
     # context carrying it would pass itself off as the target's participant-facing text.
     with pytest.raises(ValidationError, match="fire payload's own key\\(s\\) \\['reply'\\]"):
-        DeliveryAddress(tool="deliver_tool_completion", context={"reply": "x"}, thread_id="thread-1")
+        DeliveryAddress(tool="deliver_tool_completion", context={"reply": "x"})
 
 
 def test_a_delivery_address_round_trips_its_json():
-    address = DeliveryAddress(tool="deliver_tool_completion", context={"route_name": "chat"}, thread_id="thread-1")
+    address = DeliveryAddress(tool="deliver_tool_completion", context={"route_name": "chat"})
     assert DeliveryAddress.model_validate_json(address.model_dump_json()) == address
 
 
 @pytest.mark.parametrize(
     "stored",
     [
-        {"tool": "deliver_tool_completion", "context": {"route_name": "chat"}},
+        {"tool": "deliver_tool_completion"},
         ["deliver_tool_completion", {"route_name": "chat"}],
-        {"tool": "deliver_tool_completion", "context": None, "thread_id": None, "extra": 1},
+        {"tool": "deliver_tool_completion", "context": None, "extra": 1},
     ],
-    ids=["no-thread", "pair", "unknown-field"],
+    ids=["no-context", "pair", "unknown-field"],
 )
 def test_a_delivery_address_of_any_other_shape_is_refused(stored: object):
     with pytest.raises(ValidationError):
@@ -256,6 +258,31 @@ def test_re_binding_the_innermost_routing_does_not_repeat_its_key():
         assert chained_lineage() == ("tai42:chained-park:outer", "tai42:chained-park:inner")
 
 
+def test_binding_under_a_key_already_in_the_lineage_returns_to_that_call():
+    # A caller is woken inside the drive of the run it waited on: it is nested under none of its own calls.
+    with _nested_run("tai42:chained-park:outer"), _nested_run("tai42:chained-park:inner"):
+        with _nested_run("tai42:chained-park:outer"):
+            assert chained_lineage() == ("tai42:chained-park:outer",)
+            with _nested_run("tai42:chained-park:new"):
+                assert chained_lineage() == ("tai42:chained-park:outer", "tai42:chained-park:new")
+        assert chained_lineage() == ("tai42:chained-park:outer", "tai42:chained-park:inner")
+
+
+def test_a_resumed_run_binds_under_every_chained_call_it_is_nested_in():
+    with _nested_run("tai42:chained-park:the-resumers"):
+        resumed = set_resumed_lineage(["tai42:chained-park:outer", "tai42:chained-park:inner"])
+        try:
+            assert get_chained_resume() is None
+            assert chained_lineage() == ("tai42:chained-park:outer", "tai42:chained-park:inner")
+            # Its driver binds the one routing it captured.
+            with _nested_run("tai42:chained-park:inner"):
+                assert chained_lineage() == ("tai42:chained-park:outer", "tai42:chained-park:inner")
+        finally:
+            reset_resumed_lineage(resumed)
+        assert get_chained_resume() == _routing("tai42:chained-park:the-resumers")
+        assert chained_lineage() == ("tai42:chained-park:the-resumers",)
+
+
 def test_the_chained_lineage_is_isolated_per_task():
     async def _nested(key: str) -> tuple[str, ...]:
         with _nested_run(key):
@@ -291,11 +318,10 @@ def test_run_failed_is_exported_beside_resume_buffered():
     assert InteractionsRunFailed is ModelsRunFailed
 
 
-def test_the_withdrawn_terminal_is_its_own_exported_value():
+def test_the_completion_statuses_are_distinct_exported_values():
     import tai42_contract.interactions as interactions
     from tai42_contract.interactions import (
         PARK_COMPLETION_FAILED,
-        PARK_COMPLETION_REPARKED,
         PARK_COMPLETION_SUCCEEDED,
         PARK_COMPLETION_WITHDRAWN,
     )
@@ -305,7 +331,6 @@ def test_the_withdrawn_terminal_is_its_own_exported_value():
     vocabulary = {
         PARK_COMPLETION_SUCCEEDED,
         PARK_COMPLETION_FAILED,
-        PARK_COMPLETION_REPARKED,
         PARK_COMPLETION_WITHDRAWN,
     }
-    assert len(vocabulary) == 4
+    assert len(vocabulary) == 3

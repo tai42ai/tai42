@@ -6,11 +6,8 @@ from datetime import datetime
 from typing import cast
 
 import pytest
-from pydantic import BaseModel, Field, ValidationError
-
-pytest.importorskip("langgraph")
-
 from langchain_core.messages import AIMessage, SystemMessage
+from pydantic import BaseModel, Field, ValidationError
 
 from tai42_kit.llm.runtime import (
     build_agent_input,
@@ -158,11 +155,6 @@ _INVALID = {"name": "ada", "age": -1}  # violates the ``minimum`` constraint
 class _Person(BaseModel):
     name: str
     age: int
-
-
-def test_extract_present_returns_structured_response():
-    out = extract_structured_output({"structured_response": _VALID}, response_format=object())
-    assert out == _VALID
 
 
 def test_extract_missing_raises_loudly():

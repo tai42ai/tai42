@@ -397,9 +397,7 @@ def test_mcp_app_master_activates_multiproc_before_prometheus_import_in_clean_en
 
 def test_lock_helpers_provide_real_mutual_exclusion(tmp_path) -> None:
     """The lock helpers are REAL exclusion, never a no-op: while one fd holds the
-    posix exclusive lock, a second fd's non-blocking acquire fails. (The win32
-    branch uses ``msvcrt.locking``, unimportable here, so this pins the posix
-    path — the one that runs in this environment.)"""
+    exclusive lock, a second fd's non-blocking acquire fails."""
     import fcntl
 
     lock_path = tmp_path / "x.lock"

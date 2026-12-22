@@ -15,7 +15,6 @@ import signal
 import subprocess
 import sys
 import textwrap
-import time
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,17 +22,21 @@ from pathlib import Path
 import pytest
 from tai42_contract.backend import PROCESS_PRELUDE_ENV
 
-from ..backend.preludes import PROCESS_BOUND_SECONDS, RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
+from tai42_kit.process_existence import process_group_exists
+from tai42_kit.process_testing import kill_process_group
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound_blocking
+
+from ..backend.preludes import RESHAPING_PRELUDES  # noqa: TID252 shared with the backend tests
 
 PRELUDES = [*RESHAPING_PRELUDES, "prelude_without_poll:remove_poll"]
 
 # The owner script's opening: argv[1] names its prelude, argv[2] the directory of the tests' own
-# prelude. A process ended (reaped, or a zombie) reads as ``ended``.
+# prelude, argv[3] that of the suite's shared helpers. A process ended (reaped, or a zombie) reads as ``ended``.
 _OWNER_OPENING = """
 import importlib
 import sys
 
-sys.path.insert(0, sys.argv[2])
+sys.path[:0] = [sys.argv[2], sys.argv[3]]
 module_name, _, callable_name = sys.argv[1].partition(":")
 getattr(importlib.import_module(module_name), callable_name)()
 
@@ -47,6 +50,8 @@ import time
 
 from tai42_kit.backend.reshaped_threads import bind_future_chaining
 from tai42_kit.compute import ComputePool, ComputePoolUnavailableError, compute_pool, stop_compute_pool
+from tai42_kit.process_testing import process_stat_fields
+from tai42_kit.time_testing import condition_holds_within_bound_blocking
 
 bind_future_chaining()
 logging.basicConfig(level=logging.WARNING)
@@ -57,22 +62,16 @@ def report(seen):
 
 
 def ended(pid):
-    # A main thread that ended shows as a zombie while the process's other threads still run.
-    try:
-        with open(f"/proc/{pid}/stat") as stat:
-            zombie = stat.read().rpartition(")")[2].split()[0] == "Z"
-        return zombie and len(os.listdir(f"/proc/{pid}/task")) == 1
-    except (FileNotFoundError, ProcessLookupError):
-        return True
+    # A main thread that ended shows as a zombie while the process's other threads still run, so a
+    # zombie has ended once its thread count, the 20th field of its stat, is one.
+    fields = process_stat_fields(pid)
+    return not fields or (fields[0] == "Z" and fields[17] == "1")
 
 
-def ended_within(pid, seconds):
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if ended(pid):
-            return True
-        time.sleep(0.01)
-    return False
+def ends_within_bound(what, *pids):
+    # The owner's run takes the same one bound, so the wait names itself first: cut short, it shows in the output.
+    print(f"waiting for {what} ({', '.join(map(str, pids))}) to end", file=sys.stderr, flush=True)
+    return condition_holds_within_bound_blocking(lambda: all(ended(pid) for pid in pids))
 
 
 def run(fn, *args):
@@ -95,21 +94,9 @@ class Owner:
         return json.loads(self.stdout.strip().splitlines()[-1])
 
 
-def _group_alive(group: int) -> bool:
-    try:
-        os.killpg(group, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
-def _group_ends_within(group: int, seconds: float) -> bool:
-    deadline = time.monotonic() + seconds
-    while time.monotonic() < deadline:
-        if not _group_alive(group):
-            return True
-        time.sleep(0.02)
-    return False
+def _group_ends_within(group: int) -> bool:
+    """Whether every process of ``group`` ends within ``WAIT_TIMEOUT_S``."""
+    return condition_holds_within_bound_blocking(lambda: not process_group_exists(group))
 
 
 @pytest.fixture
@@ -119,7 +106,14 @@ def owner() -> Iterator[Callable[[str, str], Owner]]:
 
     def run(prelude: str, body: str) -> Owner:
         process = subprocess.Popen(
-            [sys.executable, "-c", _OWNER_OPENING + textwrap.dedent(body), prelude, str(Path(__file__).parent)],
+            [
+                sys.executable,
+                "-c",
+                _OWNER_OPENING + textwrap.dedent(body),
+                prelude,
+                str(Path(__file__).parent),
+                str(Path(__file__).parent.parent),
+            ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             stdin=subprocess.DEVNULL,
@@ -129,19 +123,16 @@ def owner() -> Iterator[Callable[[str, str], Owner]]:
         )
         groups.append(process.pid)
         try:
-            stdout, stderr = process.communicate(timeout=PROCESS_BOUND_SECONDS)
+            stdout, stderr = process.communicate(timeout=WAIT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
-            stdout, stderr = process.communicate()
-            pytest.fail(
-                f"the owner under {prelude} did not finish within {PROCESS_BOUND_SECONDS} s:\n{stdout}\n{stderr}"
-            )
+            stdout, stderr = process.communicate(timeout=WAIT_TIMEOUT_S)
+            pytest.fail(f"the owner under {prelude} did not finish within {WAIT_TIMEOUT_S} s:\n{stdout}\n{stderr}")
         return Owner(process.returncode, stdout, stderr, process.pid)
 
     yield run
     for group in groups:
-        if _group_alive(group):
-            os.killpg(group, signal.SIGKILL)
+        kill_process_group(group)
 
 
 @pytest.mark.parametrize("prelude", PRELUDES)
@@ -222,7 +213,7 @@ def test_the_owner_leaves_through_the_interpreter_and_its_host_ends_with_it(
 
     assert done.returncode == 0, done.stderr
     assert done.seen() == {"result": 2}, done.stderr
-    assert _group_ends_within(done.group, 5), "the owner's host or its workers outlived it"
+    assert _group_ends_within(done.group), "the owner's host or its workers outlived it"
 
 
 @pytest.mark.parametrize("prelude", PRELUDES)
@@ -247,7 +238,7 @@ def test_a_host_killed_mid_job_fails_the_job_and_the_next_job_runs_in_a_fresh_ho
                 lost = "ComputePoolUnavailableError"
             else:
                 lost = "returned"
-            host_ended = ended_within(host, 10)
+            host_ended = ends_within_bound("the host", host)
             replacement = await compute_pool().run(os.getppid, timeout=30)
             return {"lost": lost, "host_ended": host_ended, "fresh_host": replacement not in (host, os.getpid())}
 
@@ -368,7 +359,7 @@ def test_a_pool_taken_before_its_host_was_killed_runs_a_later_job_in_a_fresh_hos
             if host == os.getpid():
                 return {"host": "none"}
             os.kill(host, signal.SIGKILL)
-            host_ended = ended_within(host, 10)
+            host_ended = ends_within_bound("the host", host)
             replacement = await pool.run(os.getppid, timeout=30)
             return {"host_ended": host_ended, "fresh_host": replacement not in (host, os.getpid())}
 
@@ -422,7 +413,7 @@ def test_a_child_forked_by_another_thread_while_the_host_starts_keeps_a_killed_h
             if host == os.getpid():
                 return {"host": "none"}
             os.kill(host, signal.SIGKILL)
-            host_ended = ended_within(host, 10)
+            host_ended = ends_within_bound("the host", host)
             try:
                 replacement = await asyncio.wait_for(compute_pool().run(os.getppid, timeout=30), 10)
             except TimeoutError:
@@ -443,7 +434,7 @@ def test_a_child_forked_by_another_thread_while_the_host_starts_keeps_a_killed_h
     assert done.returncode == 0, done.stderr
     assert done.seen() == {"forked": 1, "host_ended": True, "next_job": True}, done.stderr
     assert "compute pool host replaced after it ended" in done.stderr
-    assert _group_ends_within(done.group, 5), "the owner left a process running"
+    assert _group_ends_within(done.group), "the owner left a process running"
 
 
 # An owner script part: ``fork_a_paused_child()`` forks at most one child, from any thread, which
@@ -545,7 +536,7 @@ def test_a_child_forked_by_another_thread_while_a_job_is_sent_leaves_a_killed_ho
 
     assert done.returncode == 0, done.stderr
     assert done.seen() == {"forked": 1, "lost": "ComputePoolUnavailableError", "at_once": True}, done.stderr
-    assert _group_ends_within(done.group, 5), "the owner left a process running"
+    assert _group_ends_within(done.group), "the owner left a process running"
 
 
 @pytest.mark.parametrize("prelude", PRELUDES)
@@ -573,7 +564,7 @@ def test_a_child_forked_by_another_thread_while_a_job_waits_for_its_outcome_leav
                 await job
             except asyncio.CancelledError:
                 pass
-            worker_stopped = ended_within(worker, 5)
+            worker_stopped = ends_within_bound("the worker", worker)
             child_lives = bool(children) and not ended(children[0])
             return {
                 "forked": FORKS,
@@ -596,7 +587,7 @@ def test_a_child_forked_by_another_thread_while_a_job_waits_for_its_outcome_leav
 
     assert done.returncode == 0, done.stderr
     assert done.seen() == {"forked": 1, "worker_ran": True, "worker_stopped": True, "child_lives": True}, done.stderr
-    assert _group_ends_within(done.group, 5), "the owner left a process running"
+    assert _group_ends_within(done.group), "the owner left a process running"
 
 
 @pytest.mark.parametrize("prelude", PRELUDES)
@@ -644,7 +635,7 @@ def test_a_child_forked_by_another_thread_as_the_host_is_published_reaches_that_
 
     assert done.returncode == 0, done.stderr
     assert done.seen() == {"forked": 1, "child_reaches_the_host": True}, done.stderr
-    assert _group_ends_within(done.group, 5), "the owner left a process running"
+    assert _group_ends_within(done.group), "the owner left a process running"
 
 
 @pytest.mark.parametrize("prelude", PRELUDES)
@@ -711,12 +702,8 @@ def test_a_host_that_ends_before_it_reads_the_search_path_fails_its_start_and_le
             seen = {{"raised": None}}
         children = []
         for entry in filter(str.isdigit, os.listdir("/proc")):
-            try:
-                with open(f"/proc/{{entry}}/stat") as stat:
-                    if stat.read().rpartition(")")[2].split()[1] == str(os.getpid()):
-                        children.append(entry)
-            except (FileNotFoundError, ProcessLookupError):
-                continue  # the process ended as the list was read
+            if process_stat_fields(int(entry))[1:2] == [str(os.getpid())]:
+                children.append(entry)
         seen["children"] = children
         report(seen)
         """,
@@ -808,7 +795,7 @@ def test_a_killed_owner_leaves_neither_its_host_nor_its_workers(
 
     assert done.returncode == -signal.SIGKILL, done.stderr
     assert done.seen() == {"host_apart": True}, done.stderr
-    assert _group_ends_within(done.group, 5), "the killed owner's host or its workers kept running"
+    assert _group_ends_within(done.group), "the killed owner's host or its workers kept running"
 
 
 @pytest.mark.parametrize("prelude", PRELUDES)
@@ -824,7 +811,7 @@ def test_stopping_the_pool_ends_the_host_and_its_workers_and_a_later_job_starts_
             sys.exit(0)
         worker = run(os.getpid)
         stop_compute_pool()
-        stopped = ended_within(host, 5) and ended_within(worker, 5)
+        stopped = ends_within_bound("the host and the worker", host, worker)
         fresh = run(os.getppid)
         report({"stopped": stopped, "fresh_host": fresh not in (host, os.getpid())})
         stop_compute_pool()
@@ -866,7 +853,7 @@ def test_a_stop_whose_signal_reaches_the_host_after_its_serving_ended_still_ends
             job = asyncio.ensure_future(pool.run(time.sleep, 60, timeout=20))
             await asyncio.sleep(0.5)
             stop_compute_pool()
-            worker_ended = ended_within(worker, 5)
+            worker_ended = ends_within_bound("the worker", worker)
             try:
                 await job
             except ComputePoolUnavailableError:

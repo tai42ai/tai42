@@ -26,7 +26,7 @@ timeouts) is allowed.
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Iterator, Mapping
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, cast
 
@@ -41,27 +41,12 @@ from tai42_skeleton.app.server import ServingCore
 from tai42_skeleton.cli import mcp_app
 from tai42_skeleton.manifest import Manifest as ConcreteManifest
 
+from .._deployment_env import recapture_deployment_env
 from .._fakes.bus import FakeBus
-from .._helpers import recapture_deployment_env
+from .._worker_bus import disable_bus, enable_bus
 
 if TYPE_CHECKING:
     from tai42_skeleton.manifest import Manifest
-
-
-@pytest.fixture(autouse=True)
-def _reset_settings_after() -> Iterator[None]:
-    yield
-    reset_all_settings()
-
-
-def _busless(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
-    reset_all_settings()
-
-
-def _with_bus(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
 
 
 class _Manifest:
@@ -88,20 +73,20 @@ def test_single_worker_busless_is_allowed() -> None:
 
 
 def test_the_bus_face_refuses_the_stamped_worker_count_with_no_bus(monkeypatch: pytest.MonkeyPatch) -> None:
-    _busless(monkeypatch)
+    disable_bus(monkeypatch)
     monkeypatch.setenv("TAI_SERVE_WORKERS", "3")
     with pytest.raises(RuntimeError, match=r"3 workers with no worker bus.*TAI_BUS_REDIS_URL"):
         boot_rules.require_bus_for_workers()
 
 
 def test_the_bus_face_allows_the_stamped_worker_count_with_the_bus(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("TAI_SERVE_WORKERS", "3")
     boot_rules.require_bus_for_workers()
 
 
 def test_the_bus_face_allows_an_unstamped_busless_process(monkeypatch: pytest.MonkeyPatch) -> None:
-    _busless(monkeypatch)
+    disable_bus(monkeypatch)
     monkeypatch.delenv("TAI_SERVE_WORKERS", raising=False)
     boot_rules.require_bus_for_workers()
 
@@ -251,7 +236,7 @@ def test_run_mcp_app_stamps_the_worker_count_and_leaves_the_workers_rules_to_the
     # are in-memory. The launch wipes the multiproc dir, so it gets this test's own dir
     # rather than the one this process's counters write to.
     monkeypatch.setenv("PROMETHEUS_MULTIPROC_DIR", str(tmp_path / "prometheus"))
-    _busless(monkeypatch)
+    disable_bus(monkeypatch)
     _no_sub_mcp_store(monkeypatch)
     _no_hooks_store(monkeypatch)
     _unset(monkeypatch, "TAI_SERVE_WORKERS")
@@ -295,19 +280,30 @@ def test_run_mcp_app_under_reload_stamps_the_one_process_it_serves(
 
 
 def test_registered_backend_busless_refuses_naming_the_bus_var(monkeypatch: pytest.MonkeyPatch) -> None:
-    _busless(monkeypatch)
+    disable_bus(monkeypatch)
     with pytest.raises(RuntimeError, match="TAI_BUS_REDIS_URL"):
         boot_rules.require_bus_for_backend(cast("Manifest", _Manifest("myapp.backend")))
 
 
 def test_registered_backend_with_bus_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     boot_rules.require_bus_for_backend(cast("Manifest", _Manifest("myapp.backend")))
 
 
 def test_no_backend_busless_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
-    _busless(monkeypatch)
+    disable_bus(monkeypatch)
     boot_rules.require_bus_for_backend(cast("Manifest", _Manifest("")))
+
+
+@pytest.mark.parametrize(
+    ("backend_module", "registered"),
+    [("myapp.backend", True), ("", False), (None, False)],
+    ids=["module", "empty", "none"],
+)
+def test_an_execution_backend_is_registered_by_a_manifest_naming_its_module(
+    backend_module: str | None, registered: bool
+) -> None:
+    assert boot_rules.registers_execution_backend(backend_module) is registered
 
 
 # -- backend hooks-store rule ---------------------------------------------------
@@ -319,7 +315,7 @@ def test_no_backend_busless_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 def test_registered_backend_without_hooks_store_refuses_naming_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _no_hooks_store(monkeypatch)
     with pytest.raises(boot_rules.BackendNeedsHooksStoreError, match="HOOKS_REDIS_URL") as exc:
         boot_rules.require_hooks_store_for_backend(cast("Manifest", _Manifest("myapp.backend")))
@@ -352,7 +348,7 @@ def test_no_backend_without_hooks_store_is_allowed(monkeypatch: pytest.MonkeyPat
 
 def test_shared_config_mode_busless_refuses_on_the_bus_var_not_the_provider(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_CONFIG_MODE", "external")
-    _busless(monkeypatch)
+    disable_bus(monkeypatch)
     with pytest.raises(RuntimeError) as exc:
         boot_rules.require_bus_for_shared_config()
     message = str(exc.value)
@@ -364,13 +360,13 @@ def test_shared_config_mode_busless_refuses_on_the_bus_var_not_the_provider(monk
 
 def test_shared_config_mode_with_bus_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_CONFIG_MODE", "external")
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     boot_rules.require_bus_for_shared_config()
 
 
 def test_file_mode_busless_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_CONFIG_MODE", "file")
-    _busless(monkeypatch)
+    disable_bus(monkeypatch)
     boot_rules.require_bus_for_shared_config()
 
 
@@ -378,7 +374,7 @@ def test_run_mcp_app_shared_config_busless_raises_on_the_bus_var(monkeypatch: py
     # A busless shared-config `tai serve` boot refuses naming TAI_BUS_REDIS_URL — the
     # check precedes config-manager construction, so no provider is contacted first.
     monkeypatch.setenv("TAI_CONFIG_MODE", "external")
-    _busless(monkeypatch)
+    disable_bus(monkeypatch)
     with pytest.raises(RuntimeError) as exc:
         mcp_app.run_mcp_app(
             manifest_path="unused.yml",
@@ -552,19 +548,19 @@ def _window_and_drain(monkeypatch: pytest.MonkeyPatch, *, window: str, drain: st
 
 
 def test_the_boot_face_allows_a_window_at_the_floor(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _window_and_drain(monkeypatch, window="30", drain="10")
     boot_rules.require_apply_window_covers_drain()
 
 
 def test_the_boot_face_allows_a_short_window_on_the_busless_local_bus(monkeypatch: pytest.MonkeyPatch) -> None:
-    _busless(monkeypatch)
+    disable_bus(monkeypatch)
     _window_and_drain(monkeypatch, window="20", drain="10")
     boot_rules.require_apply_window_covers_drain()
 
 
 def test_the_platform_defaults_satisfy_the_apply_window_rule(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.delenv("TAI_BUS_APPLY_TIMEOUT", raising=False)
     monkeypatch.delenv("TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS", raising=False)
     reset_all_settings()
@@ -587,7 +583,7 @@ class _Lifecycle(TaiMCPLifecycleMixin):
 
 
 async def test_app_context_refuses_a_window_below_the_drain_floor(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _window_and_drain(monkeypatch, window="20", drain="10")
     lifecycle = _Lifecycle()
     with pytest.raises(boot_rules.ApplyWindowBelowDrainError, match="TAI_BUS_APPLY_TIMEOUT=20"):
@@ -599,7 +595,7 @@ async def test_app_context_refuses_a_window_below_the_drain_floor(monkeypatch: p
 async def test_a_reload_refuses_a_window_below_the_drain_floor_before_rebuilding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _window_and_drain(monkeypatch, window="20", drain="10")
     lifecycle = _Lifecycle()
     with pytest.raises(boot_rules.ApplyWindowBelowDrainError, match="TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS=10"):
@@ -609,7 +605,7 @@ async def test_a_reload_refuses_a_window_below_the_drain_floor_before_rebuilding
 
 
 async def test_app_context_refuses_a_backend_without_hooks_store(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _no_hooks_store(monkeypatch)
     lifecycle = _Lifecycle()
     with pytest.raises(boot_rules.BackendNeedsHooksStoreError, match="HOOKS_REDIS_URL"):
@@ -621,7 +617,7 @@ async def test_app_context_refuses_a_backend_without_hooks_store(monkeypatch: py
 async def test_a_reload_refuses_a_backend_without_hooks_store_before_rebuilding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _no_hooks_store(monkeypatch)
     lifecycle = _Lifecycle()
     with pytest.raises(boot_rules.BackendNeedsHooksStoreError, match="HOOKS_REDIS_URL"):
@@ -675,7 +671,7 @@ def _booting_lifecycle(monkeypatch: pytest.MonkeyPatch, stored_env: dict[str, st
 
 def _shared_stores_only_in(monkeypatch: pytest.MonkeyPatch) -> dict[str, str]:
     # The container env carries neither store; the stored env carries both.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _no_sub_mcp_store(monkeypatch)
     _no_hooks_store(monkeypatch)
     return {"SUB_MCP_REDIS_URL": "redis://localhost:6379/1", "HOOKS_REDIS_URL": "redis://localhost:6379/2"}
@@ -696,7 +692,7 @@ async def test_a_worker_keeps_the_container_store_url_over_a_stored_empty_value(
 ) -> None:
     # The container env shares both stores; the deployment's value wins at the worker's boot,
     # so a stored empty value for one of them is ignored and the store stays shared.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _serve_workers(monkeypatch, 2)
     _unset(monkeypatch, "TAI_DEFAULT_REDIS_URL")
     monkeypatch.setenv("SUB_MCP_REDIS_URL", "redis://localhost:6379/1")
@@ -713,7 +709,7 @@ async def test_a_worker_keeps_the_container_store_url_over_a_stored_empty_value(
 
 async def test_a_single_worker_boots_over_in_memory_stores(monkeypatch: pytest.MonkeyPatch) -> None:
     _serve_workers(monkeypatch, 1)
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _no_sub_mcp_store(monkeypatch)
     _no_hooks_store(monkeypatch)
     lifecycle = _booting_lifecycle(monkeypatch, {})
@@ -736,7 +732,7 @@ async def test_a_reload_refuses_an_in_memory_store_on_a_multi_worker_server_befo
     error: type[Exception],
     setting: str,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _serve_workers(monkeypatch, 2)
     monkeypatch.setenv("SUB_MCP_REDIS_URL", "redis://localhost:6379/1")
     monkeypatch.setenv("HOOKS_REDIS_URL", "redis://localhost:6379/2")
@@ -756,7 +752,7 @@ def _shared_stores(monkeypatch: pytest.MonkeyPatch) -> None:
 
 async def test_a_worker_boots_with_its_bus_only_in_the_stored_env(monkeypatch: pytest.MonkeyPatch) -> None:
     _serve_workers(monkeypatch, 2)
-    _busless(monkeypatch)
+    disable_bus(monkeypatch)
     _shared_stores(monkeypatch)
     lifecycle = _booting_lifecycle(monkeypatch, {"TAI_BUS_REDIS_URL": "redis://localhost:6379/0"})
     await lifecycle._apply_stored_env_at_boot(kind=WorkerKind.serve)
@@ -771,7 +767,7 @@ async def test_a_worker_keeps_the_container_bus_url_over_a_stored_empty_value(
     # The container env configures the bus; the deployment's value wins at the worker's boot,
     # so a stored empty value is ignored and every worker joins the one bus.
     _serve_workers(monkeypatch, 2)
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _shared_stores(monkeypatch)
     lifecycle = _booting_lifecycle(monkeypatch, {"TAI_BUS_REDIS_URL": ""})
     await lifecycle._apply_stored_env_at_boot(kind=WorkerKind.serve)
@@ -785,7 +781,7 @@ async def test_a_reload_refuses_a_busless_multi_worker_server_before_rebuilding(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     _serve_workers(monkeypatch, 2)
-    _busless(monkeypatch)
+    disable_bus(monkeypatch)
     _shared_stores(monkeypatch)
     lifecycle = _Lifecycle()
     with pytest.raises(RuntimeError, match=r"2 workers with no worker bus.*TAI_BUS_REDIS_URL"):

@@ -21,6 +21,8 @@ from tai42_skeleton.states.service import StatesService
 
 from ..states.fake_service_store import FakeStatesStore
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 tai42_app.bind(instance.build_app())
 
 _RECORD = ("notes", "agent", "a", "thread", "t1")

@@ -1,7 +1,7 @@
 """Streaming remote commands render SSE frames incrementally, never buffered.
 
-The agent-run and interactions doors are SSE streams; their commands must print
-each frame as it arrives. Incrementality is proven with a stream that emits frames
+The interactions stream door is an SSE stream; its command must print each frame
+as it arrives. Incrementality is proven with a stream that emits frames
 and then FAILS mid-stream: a buffering client would surface nothing, so seeing the
 earlier frames in the output proves they reached stdout before the stream ended.
 """
@@ -13,66 +13,25 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import run_cli, sse_response
-
-
-def test_agents_run_streams_each_frame(monkeypatch: pytest.MonkeyPatch) -> None:
-    frames = [{"type": "agent.step", "n": 1}, {"type": "agent.step", "n": 2}, {"type": "stream.end"}]
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.method == "POST"
-        assert request.url.path == "/api/agents/researcher/runs"
-        assert request.headers["accept"] == "text/event-stream"
-        assert json.loads(request.content) == {"query": "weather"}
-        return sse_response(frames)
-
-    result = run_cli(monkeypatch, handler, ["agents", "run", "researcher", "--input", '{"query":"weather"}'])
-    assert result.exit_code == 0, result.output
-    lines = [line for line in result.output.splitlines() if line.strip()]
-    assert len(lines) == len(frames)
-    assert json.loads(lines[0]) == frames[0]
-    assert json.loads(lines[-1]) == frames[-1]
-
-
-def test_agents_authored_run_streams(monkeypatch: pytest.MonkeyPatch) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/agents/authored/my_agent/runs"
-        return sse_response([{"type": "stream.end"}])
-
-    result = run_cli(monkeypatch, handler, ["agents", "authored-run", "my_agent", "--input", "{}"])
-    assert result.exit_code == 0, result.output
-    assert '"stream.end"' in result.output
+from .remote_harness import run_cli
 
 
 def test_stream_is_incremental_not_buffered(monkeypatch: pytest.MonkeyPatch) -> None:
     def failing_body():
-        yield b'data: {"type": "agent.step", "n": 1}\n\n'
-        yield b'data: {"type": "agent.step", "n": 2}\n\n'
+        yield b'data: {"type": "interaction.added", "n": 1}\n\n'
+        yield b'data: {"type": "interaction.added", "n": 2}\n\n'
         raise httpx.ReadError("connection dropped mid-stream")
 
     def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/api/interactions/stream"
         return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=failing_body())
 
-    result = run_cli(monkeypatch, handler, ["agents", "run", "researcher", "--input", "{}"])
-    # The run failed mid-stream, but the frames emitted before the failure must
+    result = run_cli(monkeypatch, handler, ["interactions", "stream"])
+    # The stream failed mid-way, but the frames emitted before the failure must
     # already be in the output — proof the frames were rendered as they arrived,
-    # not held until the whole run completed.
+    # not held until the whole stream completed.
     assert '"n": 1' in result.output
     assert '"n": 2' in result.output
-
-
-def test_streamed_frame_control_chars_are_stripped(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A frame is the most attacker-influenced data the CLI prints; a terminal escape
-    # smuggled into a ``data`` line must be stripped before it reaches stdout.
-    def handler(request: httpx.Request) -> httpx.Response:
-        body = "data: hello\x1b[31minjected\x07world\n\n"
-        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body.encode())
-
-    result = run_cli(monkeypatch, handler, ["agents", "run", "researcher", "--input", "{}"])
-    assert result.exit_code == 0, result.output
-    assert "\x1b" not in result.output  # the ESC that arms an ANSI sequence is gone
-    assert "\x07" not in result.output  # BEL is gone
-    assert "hello[31minjectedworld" in result.output  # inert printable remainder survives
 
 
 def test_interactions_list_gets_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -81,20 +40,19 @@ def test_interactions_list_gets_a_page(monkeypatch: pytest.MonkeyPatch) -> None:
     page = {
         "items": [{"interaction_id": "i1", "question": "one?"}],
         "total": 1,
-        "page": 2,
         "page_size": 25,
-        "next_page": None,
+        "next_cursor": None,
         "truncated": False,
     }
 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.url.path == "/api/interactions"
-        assert request.url.params.get("page") == "2"
-        assert request.url.params.get("pageSize") == "25"
+        assert request.url.params.get("cursor") == "Y3Vyc29y"
+        assert request.url.params.get("page_size") == "25"
         return httpx.Response(200, json={"data": page})
 
-    result = run_cli(monkeypatch, handler, ["interactions", "list", "--page", "2", "--page-size", "25"])
+    result = run_cli(monkeypatch, handler, ["interactions", "list", "--cursor", "Y3Vyc29y", "--page-size", "25"])
     assert result.exit_code == 0, result.output
     assert "i1" in result.output
 
@@ -124,6 +82,28 @@ def test_interactions_stream_distinguishes_event_types(monkeypatch: pytest.Monke
     assert removed["event"] == "interaction.removed"
     # The discriminator is what distinguishes them — the data alone is identical.
     assert answered["data"] == removed["data"] == payload
+
+
+def test_a_frame_prints_as_one_json_line_led_by_its_id(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The third frame has neither an id nor a type, the fourth a payload that is not JSON.
+    body = (
+        b'id: 5-0\nevent: add\ndata: {"n": 1}\n\n'
+        b'event: add\ndata: {"n": 2}\n\n'
+        b'data: {"n": 3}\n\n'
+        b"id: 6-0\nevent: add\ndata: plain\n\n"
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-type": "text/event-stream"}, content=body)
+
+    result = run_cli(monkeypatch, handler, ["interactions", "stream"])
+    assert result.exit_code == 0, result.output
+    assert result.output.splitlines() == [
+        '{"id": "5-0", "event": "add", "data": {"n": 1}}',
+        '{"event": "add", "data": {"n": 2}}',
+        '{"event": null, "data": {"n": 3}}',
+        '{"id": "6-0", "event": "add", "data": "plain"}',
+    ]
 
 
 def test_framed_event_control_chars_are_stripped(monkeypatch: pytest.MonkeyPatch) -> None:

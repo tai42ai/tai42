@@ -1,7 +1,7 @@
 """The async park's continuation dispatch: both answer doors and the expiry reaper
 funnel through the single post-claim seam, so a resolved park fires its stored
 continuation EXACTLY ONCE, bound to the STORED identity (never the answerer's),
-carrying ``{interaction_id, ask_result}``. The reaper resolves an expired park by the
+carrying ``{interaction_id, ask_result, answered_by}``. The reaper resolves an expired park by the
 generic EXPIRY answer and prunes it, run-and-clear clears the record on return, and
 the detached fire runs out of band.
 """
@@ -12,7 +12,6 @@ import asyncio
 import contextvars
 import json
 import logging
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
@@ -21,23 +20,31 @@ import pytest
 from redis.asyncio import Redis
 from tai42_contract.access_control import reset_request_user_id, set_request_user_id
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, SuspendedInteraction
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions import InteractionStore, continuation_due, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
+from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaper as reaper_module
-from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER
+from tai42_skeleton.interactions.continuation_dispatch import EXPIRY_ANSWER, EXPIRY_ANSWERED_BY
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.operations import interactions as ops
 
+from .._fakes.access_control_gate import set_execution_gate
+from .._fakes.caller_identity import bound_caller_identity, gate_on_with_built_keys
+from .._fakes.hooks_manager import FailingHooksManager, RecordingHooksManager
+from .._fakes.settling_channel import record_settles
+from .._interactions_store import configure_interactions_store
 from ._continuation_support import (
     EvalBarrierRedis,
-    RecordingHooks,
     async_req,
-    configure_interactions_store,
+    await_continuation_tasks,
     drain,
     make_captured,
     make_wired,
+    record_frame_binds,
 )
 
 
@@ -61,10 +68,11 @@ async def test_answer_door_fires_continuation_under_stored_identity(wired, captu
     # Answerer is a DIFFERENT identity than the stored continuation identity.
     token = set_request_user_id("answerer-x")
     try:
-        assert await ops.answer_interaction("a1", "yes") == {"interaction_id": "a1", "status": "answered"}
+        with bound_caller_identity("answerer-x", is_admin=True):
+            assert await ops.answer_interaction("a1", "yes") == {"interaction_id": "a1", "status": "answered"}
     finally:
         reset_request_user_id(token)
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     call = captured[0]
     assert call["identity"] == "svc-key"  # the STORED identity, never "answerer-x"
@@ -86,8 +94,9 @@ async def test_sync_answer_fires_no_continuation(wired, captured):
         timeout_at=now + timedelta(seconds=60),
     )
     await wired.store.add(wired.fake, sync_req, idle_ttl=86400)
-    assert await ops.answer_interaction("s1", "hello") == {"interaction_id": "s1", "status": "answered"}
-    await drain()
+    with bound_caller_identity("answerer-x", is_admin=True):
+        assert await ops.answer_interaction("s1", "hello") == {"interaction_id": "s1", "status": "answered"}
+    await await_continuation_tasks()
     assert captured == []
 
 
@@ -98,7 +107,7 @@ async def test_reaper_fires_expiry_continuation_once_then_prunes(wired, captured
     )
     fired = await reaper_module.reap_expired_parks_once()
     assert fired == 1
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["identity"] == "svc-key"
     assert captured[0]["fingerprint"] == "fp-1"
@@ -111,7 +120,7 @@ async def test_reaper_fires_expiry_continuation_once_then_prunes(wired, captured
     assert state.status == "answered"
     # A second pass fires nothing.
     assert await reaper_module.reap_expired_parks_once() == 0
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
 
 
@@ -121,13 +130,14 @@ async def test_answer_racing_expiry_yields_exactly_one_continuation(wired, captu
         wired.fake, async_req(wired.store, iid="r1", expiry_at=past), idle_ttl=86400, continuation_fingerprint="fp-1"
     )
     # A human answer lands first and claims the park.
-    assert await ops.answer_interaction("r1", "human") == {"interaction_id": "r1", "status": "answered"}
-    await drain()
+    with bound_caller_identity("answerer-x", is_admin=True):
+        assert await ops.answer_interaction("r1", "human") == {"interaction_id": "r1", "status": "answered"}
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["answer"] == "human"
     # The reaper then finds it already answered: it claims nothing and fires nothing.
     assert await reaper_module.reap_expired_parks_once() == 0
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
 
 
@@ -138,7 +148,7 @@ async def test_reaper_emits_ask_expired_unanswered_with_payload(wired, captured,
     # the continuation the reaper still fires.
     from tai42_skeleton.hooks import cache as hooks_cache
 
-    hooks = RecordingHooks()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     past = datetime.now(UTC) - timedelta(seconds=1)
     req = InteractionRequest(
@@ -158,10 +168,11 @@ async def test_reaper_emits_ask_expired_unanswered_with_payload(wired, captured,
         recipient="@ops",
     )
     await wired.store.add(wired.fake, req, idle_ttl=86400, continuation_fingerprint="fp-1")
+    record_settles(monkeypatch)
 
     fired = await reaper_module.reap_expired_parks_once()
     assert fired == 1
-    await drain()
+    await await_continuation_tasks()
 
     assert len(captured) == 1  # the expiry continuation still fired
     assert len(hooks.events) == 1
@@ -180,7 +191,7 @@ async def test_reaper_emits_null_channel_recipient_when_unset(wired, captured, m
     # as ``None`` rather than being dropped.
     from tai42_skeleton.hooks import cache as hooks_cache
 
-    hooks = RecordingHooks()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     past = datetime.now(UTC) - timedelta(seconds=1)
     await wired.store.add(
@@ -188,7 +199,7 @@ async def test_reaper_emits_null_channel_recipient_when_unset(wired, captured, m
     )
 
     assert await reaper_module.reap_expired_parks_once() == 1
-    await drain()
+    await await_continuation_tasks()
 
     assert len(hooks.events) == 1
     assert hooks.events[0].payload["channel"] is None
@@ -200,11 +211,7 @@ async def test_reaper_hooks_failure_does_not_break_continuation_fire(wired, capt
     # the park and fires its continuation, and the pass reports the fire.
     from tai42_skeleton.hooks import cache as hooks_cache
 
-    class BoomHooks:
-        async def on_event(self, topic, payload, *, tool_kwargs_override=None):
-            raise RuntimeError("hooks down")
-
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: BoomHooks())
+    monkeypatch.setattr(hooks_cache, "get_hooks_manager", FailingHooksManager)
     past = datetime.now(UTC) - timedelta(seconds=1)
     await wired.store.add(
         wired.fake, async_req(wired.store, iid="h1", expiry_at=past), idle_ttl=86400, continuation_fingerprint="fp-1"
@@ -212,7 +219,7 @@ async def test_reaper_hooks_failure_does_not_break_continuation_fire(wired, capt
 
     fired = await reaper_module.reap_expired_parks_once()
     assert fired == 1  # the pass did not abort on the hooks failure
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1  # the continuation still fired despite the hooks failure
 
 
@@ -248,7 +255,7 @@ async def test_park_state_survives_past_idle_ttl_so_reaper_can_fire(wired, captu
     monkeypatch.setattr(reaper_module, "datetime", _Clock)
     fired = await reaper_module.reap_expired_parks_once()
     assert fired == 1
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["identity"] == "svc-key"
     assert captured[0]["answer"] == EXPIRY_ANSWER
@@ -262,10 +269,8 @@ async def test_an_expired_resume_park_hands_the_continuation_the_ask_answer_of_t
     # The REAL ``_run_continuation`` behind the REAL reaper: a park with ``on_expiry="resume"``
     # that lapses unanswered runs its continuation with the ``AskAnswer`` JSON whose answer is
     # the expiry marker and whose quote and params are null.
-    from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.authz import execution as execution_module
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_execution_gate(monkeypatch, enable=False)
 
     seen: list[dict] = []
 
@@ -299,6 +304,7 @@ async def test_an_expired_resume_park_hands_the_continuation_the_ask_answer_of_t
             "arguments": {
                 "interaction_id": "ex1",
                 "ask_result": {"answer": EXPIRY_ANSWER, "reply_to": None, "params": None},
+                "answered_by": EXPIRY_ANSWERED_BY,
             },
         }
     ]
@@ -310,11 +316,9 @@ async def test_run_continuation_runs_tool_under_stored_identity(wired, monkeypat
     # must see the stored identity, never the answerer's, and its result path works.
     # Local imports: pulling the access_control package at module top reorders the
     # import graph into a circular init.
-    from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.authz import execution as execution_module
     from tai42_skeleton.authz.execution_identity import get_execution_identity
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    gate_on_with_built_keys(monkeypatch)
 
     seen: list[dict] = []
 
@@ -334,7 +338,8 @@ async def test_run_continuation_runs_tool_under_stored_identity(wired, monkeypat
     )
     token = set_request_user_id("answerer-x")  # a DIFFERENT identity resolves the park
     try:
-        assert await ops.answer_interaction("rc1", "go") == {"interaction_id": "rc1", "status": "answered"}
+        with bound_caller_identity("answerer-x", is_admin=True):
+            assert await ops.answer_interaction("rc1", "go") == {"interaction_id": "rc1", "status": "answered"}
     finally:
         reset_request_user_id(token)
     await drain()
@@ -343,6 +348,7 @@ async def test_run_continuation_runs_tool_under_stored_identity(wired, monkeypat
     assert seen[0]["arguments"] == {
         "interaction_id": "rc1",
         "ask_result": {"answer": "go", "reply_to": None, "params": None},
+        "answered_by": "answerer-x",
     }
     assert seen[0]["user_id"] == "svc-key"  # the STORED identity, never "answerer-x"
 
@@ -350,11 +356,9 @@ async def test_run_continuation_runs_tool_under_stored_identity(wired, monkeypat
 async def test_detached_continuation_drive_runs_in_a_fresh_root_context(wired, monkeypatch):
     # The detached drive is a root: a ContextVar set by the answerer does not leak into it,
     # while the STORED continuation identity is still rebound (never the answerer's).
-    from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.authz import execution as execution_module
     from tai42_skeleton.authz.execution_identity import get_execution_identity
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    gate_on_with_built_keys(monkeypatch)
 
     probe: contextvars.ContextVar[str] = contextvars.ContextVar("continuation_probe", default="default")
     seen: dict = {}
@@ -374,7 +378,8 @@ async def test_detached_continuation_drive_runs_in_a_fresh_root_context(wired, m
     probe_token = probe.set("answerer-value")
     token = set_request_user_id("answerer-x")
     try:
-        assert await ops.answer_interaction("fc1", "go") == {"interaction_id": "fc1", "status": "answered"}
+        with bound_caller_identity("answerer-x", is_admin=True):
+            assert await ops.answer_interaction("fc1", "go") == {"interaction_id": "fc1", "status": "answered"}
     finally:
         reset_request_user_id(token)
         probe.reset(probe_token)
@@ -389,11 +394,9 @@ async def test_run_continuation_deposits_resume_origin_for_lifecycle_correlation
     # interaction's id (the ambient ``resume_origin``) around its ``run_tool``
     # re-entry, so the resume dispatch's runs-index row can name the lifecycle it
     # continues — and the deposit is scoped to the fire, reset afterwards.
-    from tai42_skeleton.access_control.settings import AccessControlSettings
-    from tai42_skeleton.authz import execution as execution_module
     from tai42_skeleton.runs.chokepoint import get_resume_origin
 
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_execution_gate(monkeypatch, enable=False)
 
     seen: list[str | None] = []
 
@@ -409,7 +412,8 @@ async def test_run_continuation_deposits_resume_origin_for_lifecycle_correlation
     )
     token = set_request_user_id("answerer-x")
     try:
-        assert await ops.answer_interaction("ro1", "go") == {"interaction_id": "ro1", "status": "answered"}
+        with bound_caller_identity("answerer-x", is_admin=True):
+            assert await ops.answer_interaction("ro1", "go") == {"interaction_id": "ro1", "status": "answered"}
     finally:
         reset_request_user_id(token)
     await drain()
@@ -424,24 +428,20 @@ async def test_dispatch_continuation_retains_task_until_done(wired, monkeypatch)
     release = asyncio.Event()
 
     async def _slow(
-        identity,
-        fingerprint,
         tool,
         interaction_id,
         answer,
-        park_context=None,
         park_asked_by=(),
-        caller_ask_landing=None,
-        chain_keys=(),
         *,
+        answered_by,
         reply_to_medium_message_id,
         params,
-        mark_detached=True,
     ):
         started.set()
-        await release.wait()
+        await park_until(release)
         return SuspendedInteraction(interaction_id=interaction_id)
 
+    record_frame_binds(monkeypatch)
     monkeypatch.setattr(continuation_module, "_run_continuation", _slow)
 
     continuation_dispatch_module.dispatch_continuation(
@@ -450,10 +450,10 @@ async def test_dispatch_continuation_retains_task_until_done(wired, monkeypatch)
         "fp-1",
         InteractionResponse(interaction_id="gc1", answer="answer", answered_by="u-1", answered_at=datetime.now(UTC)),
     )
-    await started.wait()
+    await wait_reached(started, "the continuation's start")
     assert any(t.get_name() == "interaction-continuation-gc1" for t in continuation_dispatch_module._CONTINUATION_TASKS)
     release.set()
-    await drain()
+    await await_continuation_tasks()
     assert not any(
         t.get_name() == "interaction-continuation-gc1" for t in continuation_dispatch_module._CONTINUATION_TASKS
     )
@@ -472,15 +472,17 @@ async def test_concurrent_same_group_parks_never_shrink_shared_ttls(monkeypatch,
     r = cast(Redis, barrier)  # the store methods type their client as ``Redis``
     settings = InteractionsSettings()
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield barrier
+    _ctx = client_ctx_yielding(barrier)
 
     monkeypatch.setattr(reaper_module, "client_ctx", _ctx)
     monkeypatch.setattr(reaper_module, "interactions_settings", lambda: settings)
     # The detached fire clears its durable due-record through the continuation seam.
     monkeypatch.setattr(continuation_module, "client_ctx", _ctx)
+    monkeypatch.setattr(continuation_due, "client_ctx", _ctx)
+    monkeypatch.setattr(delivery_ladder_module, "client_ctx", _ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(continuation_due, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
     store = InteractionStore(settings.key_prefix)
 
     idle_ttl = 100
@@ -534,7 +536,7 @@ async def test_concurrent_same_group_parks_never_shrink_shared_ttls(monkeypatch,
     monkeypatch.setattr(reaper_module, "datetime", _Clock)
     fired = await reaper_module.reap_expired_parks_once()
     assert fired == 1
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["interaction_id"] == "long"
     assert captured[0]["fingerprint"] == "fp-l"
@@ -542,7 +544,7 @@ async def test_concurrent_same_group_parks_never_shrink_shared_ttls(monkeypatch,
 
     # No strand and no double-fire: a second pass claims nothing.
     assert await reaper_module.reap_expired_parks_once() == 0
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
 
 
@@ -554,33 +556,30 @@ async def test_due_record_is_consumer_agnostic_and_cleared_on_return(wired, monk
     release = asyncio.Event()
 
     async def _block(
-        identity,
-        fingerprint,
         tool,
         interaction_id,
         answer,
-        park_context=None,
         park_asked_by=(),
-        caller_ask_landing=None,
-        chain_keys=(),
         *,
+        answered_by,
         reply_to_medium_message_id,
         params,
-        mark_detached=True,
     ):
-        await release.wait()
+        await park_until(release)
         return SuspendedInteraction(interaction_id=interaction_id)
 
+    record_frame_binds(monkeypatch)
     monkeypatch.setattr(continuation_module, "_run_continuation", _block)
     await wired.store.add(
         wired.fake, async_req(wired.store, iid="fb1"), idle_ttl=86400, continuation_fingerprint="fp-1"
     )
-    assert await ops.answer_interaction("fb1", "yes") == {"interaction_id": "fb1", "status": "answered"}
+    with bound_caller_identity("answerer-x", is_admin=True):
+        assert await ops.answer_interaction("fb1", "yes") == {"interaction_id": "fb1", "status": "answered"}
     await drain()
 
     # While the fire is in flight the record stands and is consumer-agnostic.
     raw = await wired.fake.hgetall(wired.store.continuation_due_key("fb1"))
-    assert set(raw.keys()) == {"tool", "identity", "fingerprint", "answer", "attempts"}
+    assert set(raw.keys()) == {"tool", "identity", "fingerprint", "answer", "answered_by", "attempts", "deadline_ms"}
     assert raw["tool"] == "resume_tool"
     assert raw["identity"] == "svc-key"
     assert raw["fingerprint"] == "fp-1"
@@ -589,7 +588,7 @@ async def test_due_record_is_consumer_agnostic_and_cleared_on_return(wired, monk
 
     # ``run_tool`` returns → the record is cleared, index member dropped.
     release.set()
-    await drain()
+    await await_continuation_tasks()
     assert await wired.fake.hgetall(wired.store.continuation_due_key("fb1")) == {}
     assert await wired.store.due_continuations(wired.fake, datetime.now(UTC) + timedelta(hours=1)) == []
 
@@ -615,7 +614,7 @@ async def test_expiry_pass_survives_a_poison_member(wired, monkeypatch, caplog):
 
     caplog.set_level(logging.ERROR)
     assert await reaper_module.reap_expired_parks_once() == 0
-    assert any("poison" in rec.message and "skipping it this pass" in rec.message for rec in caplog.records)
+    assert any("poison" in rec.message and "retried by the next pass" in rec.message for rec in caplog.records)
     # The healthy (vanished) member was reconciled off despite the poison member; the
     # poison member is left for the next pass rather than starving the index.
     remaining = await wired.fake.zrangebyscore(wired.store.pending_expiry_key, 0, past_ms + 1)
@@ -645,8 +644,7 @@ async def test_reaper_loop_survives_a_raising_pass(monkeypatch, caplog):
 
     caplog.set_level(logging.ERROR)
     task = asyncio.create_task(reaper_module.run_expiry_reaper_loop())
-    while calls["n"] < 2:  # the failing pass AND at least one that follows it
-        await asyncio.sleep(0.005)
+    await poll_until(lambda: calls["n"] >= 2)  # the failing pass AND at least one that follows it
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -654,32 +652,34 @@ async def test_reaper_loop_survives_a_raising_pass(monkeypatch, caplog):
     assert any("expiry reaper pass failed" in r.message for r in caplog.records)
 
 
-async def test_continuation_resume_runs_detached(monkeypatch):
-    # A continuation resume runs OUT OF BAND on a fresh task with no live caller, so it
-    # must be flagged detached — else a set ``TAI_TURN_TIMEOUT_SECONDS`` would arm the
-    # turn budget around the resume and cancel a legitimately long resume mid-flight.
+@pytest.mark.parametrize("receives_outcome", [True, False])
+async def test_a_resumed_driver_is_told_whether_its_drive_is_redelivered(monkeypatch, receives_outcome):
+    # With no resumer waiting the resume runs out of band: the platform redelivers it, and it is
+    # detached, else a set ``TAI_TURN_TIMEOUT_SECONDS`` would cancel a legitimately long resume. A
+    # waiting resumer takes the raise itself and nobody redelivers.
     from tai42_contract.app import tai42_app
+    from tai42_contract.interactions import drive_is_redelivered
     from tai42_kit.utils.detached_util import in_detached_run
 
     seen: dict[str, bool] = {}
-
-    @asynccontextmanager
-    async def _fake_bind(identity, *, bound_fingerprint=""):
-        yield
-
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
+    record_frame_binds(monkeypatch)
 
     class _Tools:
         async def run_tool(self, key, arguments, *, offload_sync=False, continues_chain=None):
-            seen["detached"] = in_detached_run()
+            seen["detached"], seen["redelivered"] = in_detached_run(), drive_is_redelivered()
             return None
 
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=_Tools()))
 
-    await continuation_module._run_continuation(
-        "id-1", None, "resume_tool", "iid-1", {"a": 1}, reply_to_medium_message_id=None, params=None
-    )
+    async with continuation_frame.continuation_scope(
+        "id-1", None, "iid-1", None, None, (), receives_outcome=receives_outcome
+    ):
+        await continuation_module._run_continuation(
+            "resume_tool", "iid-1", {"a": 1}, answered_by="alice", reply_to_medium_message_id=None, params=None
+        )
 
-    assert seen["detached"] is True
-    # The flag is unwound once the resume ends — never leaked past it.
+    assert seen == {"detached": not receives_outcome, "redelivered": not receives_outcome}
+    # Both are unwound once the resume ends — never leaked past it.
     assert in_detached_run() is False
+    with pytest.raises(RuntimeError):
+        drive_is_redelivered()

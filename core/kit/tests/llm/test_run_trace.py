@@ -1,8 +1,8 @@
 """Unit tests for ``bind_run_trace`` (``tai42_kit.llm.run_trace``).
 
-``bind_run_trace`` returns the per-invoke ``RunnableConfig`` with the kit's monitoring callback handler bound to
-the given context appended after the caller's, when a context is given and the active writer records; nothing is
-appended otherwise. Exercised against a fake app bound to ``tai42_app``.
+``bind_run_trace`` returns the per-invoke ``RunnableConfig`` with the kit's dispatch-usage reporter appended after
+the caller's callbacks, and the monitoring callback handler bound to the given context after it when a context is given
+and the active writer records. Exercised against a fake app bound to ``tai42_app``.
 """
 
 from __future__ import annotations
@@ -12,11 +12,13 @@ from typing import Any
 import pytest
 from langchain_core.callbacks import BaseCallbackHandler
 from opentelemetry import context as otel_context
-from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import TraceContext
 
+from tai42_kit.llm.model_call_usage import DispatchUsageCallbackHandler
 from tai42_kit.llm.monitoring_callbacks import MonitoringCallbackHandler
 from tai42_kit.llm.run_trace import bind_run_trace
+
+from ..bound_monitoring import bound_monitoring_writer  # noqa: TID252 shared across the suite's packages
 
 T1 = "1" * 32
 PARENT = "c" * 16
@@ -36,29 +38,10 @@ class _RecordingWriter:
         return self.recording
 
 
-class _Monitoring:
-    def __init__(self, writer: _RecordingWriter) -> None:
-        self.writer = writer
-
-
-class _MonitoringFacet:
-    def __init__(self, writer: _RecordingWriter) -> None:
-        self._backend = _Monitoring(writer)
-
-    @property
-    def active(self) -> _Monitoring:
-        return self._backend
-
-
-class _FakeApp:
-    def __init__(self, writer: _RecordingWriter) -> None:
-        self.monitoring = _MonitoringFacet(writer)
-
-
 @pytest.fixture
 def writer() -> Any:
     recording = _RecordingWriter()
-    with tai42_app.bound(_FakeApp(recording)):
+    with bound_monitoring_writer(recording):
         yield recording
 
 
@@ -76,10 +59,11 @@ def test_bind_returns_the_config_with_the_handler_bound_to_the_context(writer: _
     assert handler.chain_payloads == "references"
 
 
-def test_bind_with_no_context_appends_no_handler(writer: _RecordingWriter) -> None:
+def test_bind_with_no_context_appends_only_the_usage_reporter(writer: _RecordingWriter) -> None:
     existing = BaseCallbackHandler()
     config = bind_run_trace({"callbacks": [existing]}, None)
-    assert config["callbacks"] == [existing]
+    assert config["callbacks"][0] is existing
+    assert [type(cb) for cb in config["callbacks"][1:]] == [DispatchUsageCallbackHandler]
 
 
 def test_bind_passes_the_recording_options(writer: _RecordingWriter) -> None:
@@ -93,14 +77,15 @@ def test_bind_binds_no_handler_when_the_writer_records_nothing(writer: _Recordin
     writer.recording = False
     existing = BaseCallbackHandler()
     config = bind_run_trace({"callbacks": [existing]}, CONTEXT)
-    assert config["callbacks"] == [existing]
+    assert config["callbacks"][0] is existing
+    assert [type(cb) for cb in config["callbacks"][1:]] == [DispatchUsageCallbackHandler]
 
 
 def test_bind_appends_callbacks_after_the_callers(writer: _RecordingWriter) -> None:
     existing = BaseCallbackHandler()
     config = bind_run_trace({"callbacks": [existing]}, CONTEXT)
     assert config["callbacks"][0] is existing
-    assert len(config["callbacks"]) == 2
+    assert [type(cb) for cb in config["callbacks"][1:]] == [DispatchUsageCallbackHandler, MonitoringCallbackHandler]
 
 
 def test_bind_does_not_mutate_the_input(writer: _RecordingWriter) -> None:

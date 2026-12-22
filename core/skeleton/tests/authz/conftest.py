@@ -1,5 +1,5 @@
-"""Shared fakes for the authz suite — reuses the access_control fakes and wires
-the redis/pg client seams the verifier + policy enforcer read through."""
+"""The authz suite's recorded routes — the probe routes every test dispatches at and the fenced templated
+route with the grantable route shadowing it — and the policy store over the config routes and two callers."""
 
 from __future__ import annotations
 
@@ -8,14 +8,21 @@ from contextlib import contextmanager
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response
+from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
+from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.role_gate import reset_route_index
+from tai42_skeleton.access_control.role_surface import editor_jq
 from tai42_skeleton.app.route_registry import RouteAction, route_registry
 
-from .._helpers import inline_templated_text
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .._fakes.access_control_gate import set_access_control
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
+
+# The config routes the caller-fence policy store maps to one scope: the secret env dump (GET, and its
+# fenced POST) and a grantable read beside it.
+SECRET_PATH = "/api/config/env"
+GRANTABLE_PATH = "/api/config/mode"
+_CONFIG_SCOPE = "config"
 
 # The routes the suite's probe operations are registered at — all grantable ``write``.
 PROBE_ROUTES = ("/api/things/wipe", "/api/things/write", "/api/things/read")
@@ -25,24 +32,6 @@ PROBE_METHOD = "POST"
 # SHADOWS one instantiation of it.
 FENCED_TEMPLATE_ROUTE = "/api/things/{target}/fenced"
 SHADOW_ROUTE = "/api/things/shadow/fenced"
-
-
-class _FakeResourceManager:
-    """Renders a policy condition by returning its inline jq unchanged; it resolves no
-    stored resource."""
-
-    async def render_templated_text(self, text, locale=None):
-        return inline_templated_text(text)
-
-
-class _FakeStorage:
-    def __init__(self) -> None:
-        self.resource_manager = _FakeResourceManager()
-
-
-class _FakeApp:
-    def __init__(self) -> None:
-        self.storage = _FakeStorage()
 
 
 async def _probe_handler(request: Request) -> Response:
@@ -72,6 +61,7 @@ def _recorded_routes(paths: tuple[str, ...], action: RouteAction):
             response_model=None,
             no_body_reason="test fixture: response body not under test",
             action=action,
+            door=TEST_ROUTES_DOOR.name,
         )
     reset_route_index()
     try:
@@ -102,26 +92,22 @@ def fenced_template_route():
 
 
 @pytest.fixture
-def bound_app():
-    """Bind a minimal fake app onto ``tai42_app`` (the condition renderer the authz check
-    reaches through), restoring whatever was bound before."""
-    from tai42_contract.app import tai42_app
+def config_route_policies(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
+    """A faked policy store carrying the config routes and the two callers.
 
-    app = _FakeApp()
-    with tai42_app.bound(app):
-        yield app
-
-
-@pytest.fixture
-def ac_env(monkeypatch):
-    """A fake access-control backend: an empty PG (routes + policies) and a shared
-    Redis, wired over the store/verifier/policy client seams. Returns the PG so a
-    test seeds routes/policies on it."""
-    # The policy store resolves its Postgres through the registry; a fake transport
-    # models a configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+    ``editor-key`` clears both base-tier terms on every config path, so any deny it takes is
+    the per-tag LEVEL pass alone; ``root`` is admin (unowned, condition-free ``"*"``).
+    Access control is on: a caller's dispatch is decided only then.
+    """
+    set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()
     redis = FakeRedis()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
+    pg.add_route(SECRET_PATH, _CONFIG_SCOPE)
+    pg.add_route(GRANTABLE_PATH, _CONFIG_SCOPE)
+    pg.add_policy("editor-key", scopes=["*"], condition={"content": editor_jq()})
+    pg.add_policy("root", scopes=["*"])
+    install_access_control_stores(monkeypatch, pg, redis)
+    # Route index and grant cache are process-global; rebuild against this test's registry.
+    reset_route_index()
+    role_grants_module.reset_role_grants_cache()
     return pg

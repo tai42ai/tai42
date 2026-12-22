@@ -13,11 +13,13 @@ from tai42_contract.states.models import StateDeclaration, StateTemplateDocument
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 
+from tai42_kit.template.stored_names import stored_ids_named
+
 
 def _ref(text: Any, site: str) -> list[TemplateRef]:
-    if isinstance(text, TemplatedText) and text.id is not None:
-        return [TemplateRef(id=text.id, site=site)]
-    return []
+    if not isinstance(text, TemplatedText):
+        return []
+    return [TemplateRef(id=resource_id, site=site) for resource_id in stored_ids_named(text)]
 
 
 def declaration_template_refs(decl: StateDeclaration) -> list[TemplateRef]:

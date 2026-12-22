@@ -11,8 +11,9 @@ its statically rendered artifact — no live cluster needed:
 - *compose*: the one-shot ``db-migrate`` service runs ``db migrate`` and serve +
   backend gate on its successful completion.
 
-The artifacts live in the tai-distribution checkout and render through
-``helm`` / ``docker compose``; a missing checkout or CLI is an env-limited skip.
+The artifacts live in the tai-distribution checkout ``TAI_E2E_DISTRIBUTION_PATH``
+names and render through ``helm`` / ``docker compose``; without that setting the leg
+is left out of the run, and a missing chart or CLI fails it.
 """
 
 from __future__ import annotations
@@ -22,13 +23,14 @@ import pytest
 from ._upgrade_path_support import (
     GATE_CONDITION,
     MIGRATE_ARGS,
+    UPGRADE_PATH_LEG,
     compose_config,
     distribution_root,
     render_schema_init_job,
     require_cli,
 )
 
-pytestmark = pytest.mark.needs("no-stack", "cli", "setting:tai-distribution-checkout")
+pytestmark = [pytest.mark.needs("no-stack", "cli", "setting:tai-distribution-checkout"), UPGRADE_PATH_LEG]
 
 
 def _schema_init_container(job: dict) -> dict:

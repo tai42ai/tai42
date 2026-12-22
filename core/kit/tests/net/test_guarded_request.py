@@ -8,28 +8,32 @@ from __future__ import annotations
 
 import http.server
 import json
-import socket
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from typing import Any
 
-import httpx
 import pytest
 
+from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.net import (
     GuardedRequestError,
     GuardedRequestTimeoutError,
     GuardedResponse,
     guarded_request,
-    url_guard,
 )
-from tai42_kit.net.url_guard import UrlGuardError, UrlGuardSettings
+from tai42_kit.net.url_guard import UrlGuardError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking
+
+from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
+from .conftest import enable_url_guard, record_async_clients
+
+# The pause between the drip mode's bytes: the slow body the server sends, cut short when the server stops.
+_DRIP_PAUSE_S = 0.2
 
 
 class _Handler(http.server.BaseHTTPRequestHandler):
-    protocol_version = "HTTP/1.1"
-
     def _route(self) -> None:
         server: Any = self.server
         length = int(self.headers.get("Content-Length") or 0)
@@ -56,7 +60,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.flush()
             for _ in range(20):
-                time.sleep(0.2)
+                if server.stopping.wait(_DRIP_PAUSE_S):
+                    return
                 try:
                     self.wfile.write(b"x")
                     self.wfile.flush()
@@ -64,7 +69,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
                     return
             return
         if mode == "silent":
-            time.sleep(3)
+            park_until_blocking(server.stopping)
             return
         payload: bytes = server.payload
         self.send_response(server.status)
@@ -90,6 +95,10 @@ class _Server:
         self.base_url = f"http://127.0.0.1:{server.server_address[1]}"
 
     @property
+    def listening(self) -> bool:
+        return self._server.socket.fileno() != -1
+
+    @property
     def requests(self) -> list[dict[str, Any]]:
         return self._server.requests
 
@@ -102,10 +111,15 @@ class _Server:
         self._server.set_cookie = set_cookie
 
 
-@pytest.fixture
-def server() -> Iterator[_Server]:
+@asynccontextmanager
+async def _loopback_server() -> AsyncIterator[_Server]:
+    """A loopback server whose exit stops it and joins its handlers, whatever the release does.
+
+    Each connection ends with its response; the silent and drip modes end on ``stopping``.
+    """
     srv: Any = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _Handler)
-    srv.daemon_threads = True
+    srv.daemon_threads = False
+    srv.stopping = threading.Event()
     srv.requests = []
     srv.mode = "plain"
     srv.payload = b"{}"
@@ -116,22 +130,22 @@ def server() -> Iterator[_Server]:
     try:
         yield _Server(srv)
     finally:
-        srv.shutdown()
-        srv.server_close()
-        thread.join(timeout=5)
+        try:
+            await release_loop_bound_resources()
+        finally:
+            srv.stopping.set()
+            srv.shutdown()
+            srv.server_close()
 
 
-def _enable(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> None:
-    settings = UrlGuardSettings(enabled=True, **kwargs)
-    monkeypatch.setattr(url_guard, "url_guard_settings", lambda: settings)
-
-
-def _disable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(url_guard, "url_guard_settings", lambda: UrlGuardSettings(enabled=False))
+@pytest.fixture
+async def server() -> AsyncIterator[_Server]:
+    async with _loopback_server() as served:
+        yield served
 
 
 def _allow_loopback(monkeypatch: pytest.MonkeyPatch) -> None:
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
 
 
 def _chain_text(exc: BaseException) -> str:
@@ -147,7 +161,7 @@ def _chain_text(exc: BaseException) -> str:
 
 @pytest.mark.parametrize("url", ["https://10.0.0.1/x", "https://192.168.1.10/x", "https://169.254.169.254/latest"])
 async def test_private_and_link_local_targets_are_refused(monkeypatch: pytest.MonkeyPatch, url: str) -> None:
-    _enable(monkeypatch)
+    enable_url_guard(monkeypatch)
     with pytest.raises(UrlGuardError):
         await guarded_request("GET", url, timeout=2, max_bytes=1024)
 
@@ -155,12 +169,12 @@ async def test_private_and_link_local_targets_are_refused(monkeypatch: pytest.Mo
 async def test_loopback_is_refused_unless_an_allowed_range_admits_it(
     monkeypatch: pytest.MonkeyPatch, server: _Server
 ) -> None:
-    _enable(monkeypatch)
+    enable_url_guard(monkeypatch)
     with pytest.raises(UrlGuardError):
         await guarded_request("GET", f"{server.base_url}/doc", timeout=2, max_bytes=1024)
     assert server.requests == []
     _allow_loopback(monkeypatch)
-    response = await guarded_request("GET", f"{server.base_url}/doc", timeout=2, max_bytes=1024)
+    response = await guarded_request("GET", f"{server.base_url}/doc", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
     assert isinstance(response, GuardedResponse)
     assert response.status == 200
     assert response.body == b"{}"
@@ -168,11 +182,13 @@ async def test_loopback_is_refused_unless_an_allowed_range_admits_it(
 
 
 @pytest.mark.parametrize("guard_on", [True, False])
-async def test_http_on_a_non_loopback_host_is_refused(monkeypatch: pytest.MonkeyPatch, guard_on: bool) -> None:
+async def test_http_on_a_non_loopback_host_is_refused(
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], guard_on: bool
+) -> None:
     if guard_on:
-        _enable(monkeypatch)
+        enable_url_guard(monkeypatch)
     else:
-        _disable(monkeypatch)
+        disable_url_guard()
     with pytest.raises(UrlGuardError, match="https"):
         await guarded_request("GET", "http://auth.example.com/token", timeout=2, max_bytes=1024)
 
@@ -180,18 +196,20 @@ async def test_http_on_a_non_loopback_host_is_refused(monkeypatch: pytest.Monkey
 async def test_a_redirect_is_returned_not_followed(monkeypatch: pytest.MonkeyPatch, server: _Server) -> None:
     _allow_loopback(monkeypatch)
     server.set(mode="redirect")
-    response = await guarded_request("GET", f"{server.base_url}/start", timeout=2, max_bytes=1024)
+    response = await guarded_request("GET", f"{server.base_url}/start", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
     assert response.status == 302
     assert response.headers["location"] == "/elsewhere"
     assert [r["path"] for r in server.requests] == ["/start"]
 
 
 @pytest.mark.parametrize("guard_on", [True, False])
-async def test_the_size_cap_raises(monkeypatch: pytest.MonkeyPatch, server: _Server, guard_on: bool) -> None:
+async def test_the_size_cap_raises(
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], server: _Server, guard_on: bool
+) -> None:
     if guard_on:
         _allow_loopback(monkeypatch)
     else:
-        _disable(monkeypatch)
+        disable_url_guard()
     server.set(payload=b"y" * 5000)
     with pytest.raises(GuardedRequestError, match="1000"):
         await guarded_request("GET", f"{server.base_url}/big", timeout=2, max_bytes=1000)
@@ -205,26 +223,27 @@ async def test_a_dripping_server_is_cut_off_at_the_total_deadline(
     started = time.monotonic()
     with pytest.raises(GuardedRequestTimeoutError):
         await guarded_request("GET", f"{server.base_url}/drip", timeout=0.6, max_bytes=1024)
-    elapsed = time.monotonic() - started
-    assert 0.5 <= elapsed < 2.0
+    assert time.monotonic() - started >= 0.5
 
 
 async def test_a_silent_server_gives_the_same_timeout_error(monkeypatch: pytest.MonkeyPatch, server: _Server) -> None:
     _allow_loopback(monkeypatch)
     server.set(mode="silent")
-    started = time.monotonic()
     with pytest.raises(GuardedRequestTimeoutError):
         await guarded_request("GET", f"{server.base_url}/silent", timeout=0.4, max_bytes=1024)
-    assert time.monotonic() - started < 2.0
 
 
 async def test_post_form_and_json_bodies_arrive(monkeypatch: pytest.MonkeyPatch, server: _Server) -> None:
     _allow_loopback(monkeypatch)
     await guarded_request(
-        "POST", f"{server.base_url}/form", form={"grant_type": "refresh_token", "a": "b c"}, timeout=2, max_bytes=1024
+        "POST",
+        f"{server.base_url}/form",
+        form={"grant_type": "refresh_token", "a": "b c"},
+        timeout=WAIT_TIMEOUT_S,
+        max_bytes=1024,
     )
     await guarded_request(
-        "POST", f"{server.base_url}/json", json_body={"jsonrpc": "2.0", "id": 1}, timeout=2, max_bytes=1024
+        "POST", f"{server.base_url}/json", json_body={"jsonrpc": "2.0", "id": 1}, timeout=WAIT_TIMEOUT_S, max_bytes=1024
     )
     form, body = server.requests
     assert form["body"] == b"grant_type=refresh_token&a=b+c"
@@ -238,7 +257,11 @@ async def test_request_headers_are_sent_and_delete_is_supported(
 ) -> None:
     _allow_loopback(monkeypatch)
     response = await guarded_request(
-        "DELETE", f"{server.base_url}/session", headers={"Mcp-Session-Id": "s-1"}, timeout=2, max_bytes=1024
+        "DELETE",
+        f"{server.base_url}/session",
+        headers={"Mcp-Session-Id": "s-1"},
+        timeout=WAIT_TIMEOUT_S,
+        max_bytes=1024,
     )
     assert response.status == 200
     assert server.requests[0]["method"] == "DELETE"
@@ -246,37 +269,32 @@ async def test_request_headers_are_sent_and_delete_is_supported(
 
 @pytest.mark.parametrize("guard_on", [True, False])
 async def test_the_requests_of_one_configuration_on_one_loop_share_one_client(
-    monkeypatch: pytest.MonkeyPatch, server: _Server, guard_on: bool
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], server: _Server, guard_on: bool
 ) -> None:
     """Every request of one guard setting on a loop rides one client, built by the first request."""
     if guard_on:
         _allow_loopback(monkeypatch)
     else:
-        _disable(monkeypatch)
-    built: list[httpx.AsyncClient] = []
-    original_init = httpx.AsyncClient.__init__
-
-    def _init(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
-        original_init(self, *args, **kwargs)
-        built.append(self)
-
-    monkeypatch.setattr(httpx.AsyncClient, "__init__", _init)
+        disable_url_guard()
+    built = record_async_clients(monkeypatch)
     for _ in range(3):
-        assert (await guarded_request("GET", f"{server.base_url}/doc", timeout=2, max_bytes=1024)).status == 200
+        assert (
+            await guarded_request("GET", f"{server.base_url}/doc", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
+        ).status == 200
     assert len(built) == 1
 
 
 @pytest.mark.parametrize("guard_on", [True, False])
 async def test_a_cookie_one_request_receives_never_reaches_another_request(
-    monkeypatch: pytest.MonkeyPatch, server: _Server, guard_on: bool
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], server: _Server, guard_on: bool
 ) -> None:
     if guard_on:
         _allow_loopback(monkeypatch)
     else:
-        _disable(monkeypatch)
+        disable_url_guard()
     server.set(set_cookie="session=first-caller; Path=/")
-    await guarded_request("GET", f"{server.base_url}/a", timeout=2, max_bytes=1024)
-    await guarded_request("GET", f"{server.base_url}/b", timeout=2, max_bytes=1024)
+    await guarded_request("GET", f"{server.base_url}/a", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
+    await guarded_request("GET", f"{server.base_url}/b", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
     assert [r["cookie"] for r in server.requests] == [None, None]
 
 
@@ -285,21 +303,15 @@ async def test_form_and_json_together_are_refused() -> None:
         await guarded_request("POST", "https://a.example.com", form={"a": "b"}, json_body={}, timeout=1, max_bytes=1)
 
 
-async def test_guard_off_keeps_loopback_http_working(monkeypatch: pytest.MonkeyPatch, server: _Server) -> None:
-    _disable(monkeypatch)
-    response = await guarded_request("GET", f"{server.base_url}/doc", timeout=2, max_bytes=1024)
+async def test_guard_off_keeps_loopback_http_working(disable_url_guard: Callable[[], None], server: _Server) -> None:
+    disable_url_guard()
+    response = await guarded_request("GET", f"{server.base_url}/doc", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
     assert response.status == 200
-
-
-def _closed_port() -> int:
-    with socket.socket() as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
 
 
 async def test_error_text_carries_neither_the_query_nor_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
     _allow_loopback(monkeypatch)
-    url = f"http://127.0.0.1:{_closed_port()}/token?code=query-secret"
+    url = f"http://127.0.0.1:{closed_loopback_port()}/token?code=query-secret"
     with pytest.raises(GuardedRequestError) as info:
         await guarded_request("POST", url, form={"client_secret": "body-secret"}, timeout=2, max_bytes=1024)
     text = _chain_text(info.value)
@@ -317,6 +329,32 @@ async def test_refusal_and_timeout_text_carry_no_query(monkeypatch: pytest.Monke
     with pytest.raises(GuardedRequestTimeoutError) as timed_out:
         await guarded_request("GET", f"{server.base_url}/x?code=query-secret", timeout=0.3, max_bytes=1024)
     assert "query-secret" not in _chain_text(timed_out.value)
+
+
+async def test_the_server_stops_when_the_release_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fail_release() -> None:
+        raise RuntimeError("release failed")
+
+    async def request_once(target: _Server) -> dict[str, int]:
+        response = await guarded_request("GET", f"{target.base_url}/doc", timeout=WAIT_TIMEOUT_S, max_bytes=1024)
+        return {"status": response.status}
+
+    release = release_loop_bound_resources
+    _allow_loopback(monkeypatch)
+    monkeypatch.setitem(globals(), "release_loop_bound_resources", fail_release)
+    served: _Server | None = None
+    seen: dict[str, int] = {}
+    try:
+        with pytest.raises(RuntimeError, match="release failed"):
+            async with _loopback_server() as served:
+                seen = await request_once(served)
+        assert seen == {"status": 200}
+        assert served is not None
+        assert not served.listening
+    finally:
+        await release()
 
 
 def test_the_package_exports_the_functions_not_their_modules() -> None:

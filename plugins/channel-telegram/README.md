@@ -85,7 +85,7 @@ tool parameter, never visible to the LLM:
 | `CHANNEL_TELEGRAM_API_BASE_URL` | `https://api.telegram.org` | Bot API origin (stub servers/e2e only) |
 | `CHANNEL_TELEGRAM_HTTP_TIMEOUT_SECONDS` | `30` | Budget per outbound HTTP call |
 | `CHANNEL_TELEGRAM_OPTION_TAP_TTL_SECONDS` | `86400` | How long a notification's tappable options stay resolvable |
-| `CHANNEL_TELEGRAM_DEDUPE_TTL` | `172800` | Refused-media notice replay-guard window, seconds |
+| `CHANNEL_TELEGRAM_DEDUPE_TTL` | `172800` | Handled-update and refused-media notice replay-guard window, seconds |
 
 Optional Redis connection tuning (see `TelegramCorrelationSettings`):
 
@@ -179,7 +179,9 @@ is the retry contract:
 | --- | --- |
 | Configured secret unset/empty, or no recipient chat configured | 500 (fail closed, logged) |
 | Header missing or mismatched | 401 (one constant deny body) |
-| Body over the cap / not a JSON object | 413 / 400 |
+| Body over the cap / not a JSON object / no integer `update_id` | 413 / 400 |
+| Update id already handled | 200 "ignored", nothing handled again |
+| Update id still being handled by an earlier delivery | 503, so Telegram repeats it once that delivery has finished |
 | Update out of scope (no message, or no conversation route for it) | 200 "ignored" (reason logged) |
 | Message whose text is blank | 200 "ignored", one "could not be read" notice and an `unreadable` event (kind `text`); a pending question stays open |
 | Content the channel has no reader for (a poll, a venue, any content member it does not read) | 200 "ignored", one "not supported" notice and an `unsupported_type` event |
@@ -290,7 +292,7 @@ formats it.
 ```bash
 uv venv --python 3.13
 uv pip install --no-sources --group dev --editable .
-uv run --no-sync pytest --cov --cov-report=term-missing
+uv run --no-sync pytest -m "not integration" --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright
@@ -298,10 +300,9 @@ uv run --no-sync pyright
 
 The offline suite is fully self-contained (fake transport, in-memory Redis).
 The live suite (`uv run pytest -m integration`) sends real messages through the
-Bot API when `CHANNEL_TELEGRAM_BOT_TOKEN` / `CHANNEL_TELEGRAM_DEFAULT_RECIPIENT`
-are set
-in the ambient environment, and skips cleanly otherwise; it never calls
-`setWebhook`.
+Bot API with the `CHANNEL_TELEGRAM_BOT_TOKEN` / `CHANNEL_TELEGRAM_DEFAULT_RECIPIENT`
+of the ambient environment; with either unset, a test fails naming it. It never
+calls `setWebhook`.
 
 ## License
 

@@ -4,49 +4,17 @@ description: "Set up the Atlassian 3LO app, granular scopes, and credentials for
 ---
 
 Registers the `atlassian` connector: one Atlassian OAuth 2.0 (3LO) connection per
-alias, unlocking three services — Jira, Confluence, and Compass. Every service is a
+user, unlocking three services — Jira, Confluence, and Compass. Every service is a
 remote HTTP MCP endpoint hosted by Atlassian, so nothing is launched locally. The
-plugin is pure descriptor data; the runtime's connector engine runs the OAuth flow,
+plugin is descriptor-only: an `mcp-server` item that ships the connector and serves its sub-services; the runtime's connector engine runs the OAuth flow,
 seals the tokens, and reaches Atlassian's hosted MCP endpoint with the connection's
 own token.
 
 ## Install
 
 ```bash
-tai plugins install tai42/connector-atlassian \
-  --env CONNECTORS_ATLASSIAN_CLIENT_ID=... \
-  --secret CONNECTORS_ATLASSIAN_CLIENT_SECRET
+tai marketplace install tai42/connector-atlassian
 ```
-
-Or add it by hand to the manifest under `connectors:` (the descriptor block the
-plugin provides):
-
-```yaml manifest.yml
-connectors:
-  - id: atlassian
-    kind: oauth
-    origin: system
-    category: dev-tools
-    display_name: Atlassian
-    description: Connect Jira, Confluence, and Compass.
-    icon_url: https://raw.githubusercontent.com/tai42ai/tai42/main/plugins/connector-atlassian/icon.png
-    oauth:
-      authorize: https://auth.atlassian.com/authorize
-      token: https://auth.atlassian.com/oauth/token
-      revoke: null
-    client_id_env: CONNECTORS_ATLASSIAN_CLIENT_ID
-    client_secret_env: CONNECTORS_ATLASSIAN_CLIENT_SECRET
-    sub_services:
-      jira:
-        id: jira
-        display_name: Jira
-        scopes: [offline_access, read:issue:jira, write:issue:jira]
-        mcp_server: {type: http, url: https://mcp.atlassian.com/v1/mcp/authv2}
-    extra_authorize_params: {audience: api.atlassian.com, prompt: consent}
-```
-
-The manifest block above is trimmed to one sub-service and a short scope set for
-brevity; the plugin's `tai-plugin.yml` carries the full set.
 
 ## Create the Atlassian app
 
@@ -54,8 +22,7 @@ Create an **OAuth 2.0 (3LO)** app in the Atlassian developer console, enable the
 products you intend to offer (Jira, Confluence, Compass), and grant the app the
 granular scopes listed below.
 
-Add this exact callback URL, where `{origin}` is your deployment's public origin (or
-`CONNECTORS_OAUTH_BRIDGE_URL` when you run a shared bridge):
+Add this exact callback URL, where `{origin}` is your deployment's public origin:
 
 ```
 {origin}/oauth-bridge.html
@@ -65,17 +32,16 @@ The path is the deployment's declared OAuth callback page, `HOSTED_UI_OAUTH_CALL
 (default `/oauth-bridge.html`); a deployment that declares another path registers
 `{origin}` plus that path instead.
 
-Then set the client credentials on the API process:
-
-```bash
-CONNECTORS_ATLASSIAN_CLIENT_ID=...
-CONNECTORS_ATLASSIAN_CLIENT_SECRET=...
-```
+Then give the platform this app as the connector's **vendor app**: once the plugin is installed, an
+administrator sets its client id and secret in the marketplace on the installed item
+(`tai marketplace connector vendor-app set atlassian atlassian --client-id <id> --client-secret-file <path|->`). The
+secret is stored sealed and never shown again; the platform's own callback above is the one
+redirect URI every connection uses. Each user then connects their own account under Connections
+(`tai connections connect atlassian`).
 
 The engine-wide `CONNECTORS_*` settings — the key-encryption key
 (`CONNECTORS_KEK`), the state HMAC key (`CONNECTORS_STATE_HMAC_KEY`), and the
-redirect-URI allowlist (or `CONNECTORS_OAUTH_BRIDGE_URL` when you run a shared
-bridge) — are shared by every connector and are described in
+redirect-URI allowlist — are shared by every connector and are described in
 [Connectors](/concepts/connectors). The origin you registered with Atlassian must
 appear in the redirect-URI allowlist, and it must be https for anything but a local
 host.
@@ -110,4 +76,4 @@ connection's own token.
 ## See also
 
 - [Connectors](/concepts/connectors) — the model, the token lifecycle, and the shared engine settings.
-- [Connect an OAuth provider](/guides/connect-an-oauth-provider) — the end-to-end walkthrough.
+- [Connect an account](/guides/connect-an-oauth-provider) — the end-to-end walkthrough.

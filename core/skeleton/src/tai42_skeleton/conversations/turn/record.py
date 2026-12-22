@@ -17,6 +17,7 @@ from tai42_contract.conversations import (
     ConversationDoor,
     ConversationRoute,
     ReplyTo,
+    conversation_door_kind,
     joined_answer_text,
 )
 from tai42_contract.interactions import LocationElement, MediaItem
@@ -31,6 +32,8 @@ from tai42_skeleton.conversations.turn.outcome import (
     _ToolOutcome,
     failure_line,
 )
+from tai42_skeleton.conversations.turn_sender import answers_participant_turn
+from tai42_skeleton.runs.recorded_values import failure_text
 
 
 def _new_record(
@@ -49,7 +52,9 @@ def _new_record(
     error: str | None = None,
     origin: Literal["client", "operator"] = "client",
     operator_send: bool = False,
+    engine_originated: bool = False,
     turn_message_id: str | None = None,
+    inbound_params: dict[str, str] | None = None,
     inbound_form: dict[str, Any] | None = None,
     inbound_form_tag: str | None = None,
     inbound_attachments: list[MediaItem] | None = None,
@@ -71,13 +76,13 @@ def _new_record(
     That state is ``accepted``, ``pending_delivery`` or ``shed``; a parked turn's completion record
     is minted straight into its outcome (:func:`_outcome_fields`), terminal ``silent`` included.
     ``inbound_text`` is the message verbatim, durable from here so the record reads as a turn of a conversation and not
-    only as its answer; ``inbound_form`` is the structured submission that rode WITH it
-    (an ask-less form's answers), ``inbound_form_tag`` the caller-set opaque per-send tag that
-    rode back with that submission, ``inbound_attachments``/``inbound_location`` are the media
+    only as its answer; ``inbound_params`` the caller's params it was posted with; ``inbound_form`` is the structured
+    submission that rode WITH it (an ask-less form's answers), ``inbound_form_tag`` the caller-set opaque per-send
+    tag that rode back with that submission, ``inbound_attachments``/``inbound_location`` are the media
     and location the participant sent with it, ``inbound_reply_to`` the message it quotes as the
     door resolved it, and ``inbound_message_id`` the id the medium gave it — all stored beside
     the text, ``None`` for an ordinary text-only inbound. A ``client`` api-door record MUST name
-    the authenticated caller its thread and rate bucket are keyed by, and a ``client``
+    the acting principal its thread and rate bucket are keyed by, and a ``client``
     channel-door record names none; an ``operator`` record names the operator
     that sent it on EITHER door — it rides no rate bucket and carries no inbound to dedupe.
     ``turn_message_id`` names the turn a completion record answers.
@@ -88,7 +93,7 @@ def _new_record(
                 f"conversations: an operator record on route {route.route_name!r} requires the sending "
                 "operator principal in caller_principal"
             )
-    elif (route.door == "api") != bool(caller_principal and caller_principal.strip()):
+    elif (conversation_door_kind(route.door) == "api") != bool(caller_principal and caller_principal.strip()):
         raise RuntimeError(
             f"conversations: a {route.door} record cannot carry caller_principal={caller_principal!r}; "
             "the api door requires one and the channel door has none"
@@ -100,12 +105,12 @@ def _new_record(
         door=route.door,
         thread_id=thread_id,
         client_address=client_address,
-        channel=route.channel,
         our_identity=route.our_identity,
         callback_url=route.callback_url,
         caller_principal=caller_principal,
         origin=origin,
         operator_send=operator_send,
+        engine_originated=engine_originated,
         turn_message_id=turn_message_id,
         target_action=target_action,
         target_kind=target_kind,
@@ -114,6 +119,7 @@ def _new_record(
         reply_pending=reply_pending,
         provider_message_id=provider_message_id,
         inbound_text=inbound_text,
+        inbound_params=inbound_params,
         inbound_form=inbound_form,
         inbound_form_tag=inbound_form_tag,
         inbound_attachments=inbound_attachments,
@@ -185,7 +191,7 @@ def _nothing_sent_fields(
     detail kept in the record's ``error`` field, never sent. ``reply_pending`` marks a turn whose
     reply is a later record's (:attr:`~tai42_skeleton.conversations.models.ConversationRecord.reply_pending`).
     """
-    if door == "channel":
+    if conversation_door_kind(door) == "channel":
         answer_status, delivery_status = channel_answer_status, DeliveryStatus.SILENT
     else:
         answer_status, delivery_status = api_answer_status, DeliveryStatus.PENDING_DELIVERY
@@ -204,7 +210,7 @@ def _outcome_fields(
     outcome: _ResolvedOutcome | _SilentOutcome | _FailedOutcome,
     route: ConversationRoute | None,
     *,
-    inbound_kind: Literal["message", "event"],
+    participant_sent: bool,
     target_action: TargetAction | None,
     target: TurnTarget | None,
     unseen_pending: list[str] | None,
@@ -215,13 +221,13 @@ def _outcome_fields(
     turn's late completion alike. An answer goes to ``pending_delivery``. A silent outcome (a
     designed no-reply, or a parked target's reply still pending) sends nothing. A failed outcome is
     ``error`` with its detail kept on the record; the line it delivers is :func:`failure_line` on
-    ``route`` and who sent the turn (``inbound_kind``) — a line goes to ``pending_delivery`` behind
-    any leading parts, and no line sends nothing exactly as a silent outcome does (an ``error``
-    marker with no answer on the api door). ``target_action`` states what the turn's visit did with
-    the route's target (``None`` where that is not known or the record is not a turn); the turn's
-    facts follow (:func:`_turn_fields`).
+    ``route`` and whether the participant sent the turn (``participant_sent``) — a line goes to
+    ``pending_delivery`` behind any leading parts, and no line sends nothing exactly as a silent
+    outcome does (an ``error`` marker with no answer on the api door). ``target_action`` states
+    what the turn's visit did with the route's target (``None`` where that is not known or the record
+    is not a turn); the turn's facts follow (:func:`_turn_fields`).
     """
-    return _outcome_text_fields(door, outcome, route, inbound_kind=inbound_kind) | _turn_fields(
+    return _outcome_text_fields(door, outcome, route, participant_sent=participant_sent) | _turn_fields(
         target_action, target, unseen_pending
     )
 
@@ -248,7 +254,7 @@ def _outcome_text_fields(
     outcome: _ResolvedOutcome | _SilentOutcome | _FailedOutcome,
     route: ConversationRoute | None,
     *,
-    inbound_kind: Literal["message", "event"],
+    participant_sent: bool,
 ) -> dict[str, Any]:
     """The answer and delivery fields of :func:`_outcome_fields`, per outcome kind."""
     if isinstance(outcome, _SilentOutcome):
@@ -256,11 +262,12 @@ def _outcome_text_fields(
             door,
             channel_answer_status=None,
             api_answer_status="silent",
-            detail=None,
+            detail=outcome.note,
             reply_pending=outcome.reply_pending,
         )
     if isinstance(outcome, _FailedOutcome):
-        line = failure_line(route, outcome, inbound_kind=inbound_kind)
+        error = failure_text(outcome.error)
+        line = failure_line(route, outcome, participant_sent=participant_sent)
         if line is None:
             if outcome.leading_parts:
                 raise RuntimeError("conversations: a failure that owes no line carries parts to deliver ahead of it")
@@ -268,10 +275,10 @@ def _outcome_text_fields(
                 door,
                 channel_answer_status="error",
                 api_answer_status="error",
-                detail=outcome.error,
+                detail=error,
                 reply_pending=False,
             )
-        return _line_fields([*outcome.leading_parts, _text_part(line)], outcome.error)
+        return _line_fields([*outcome.leading_parts, _text_part(line)], error)
     return _line_fields(outcome.parts, None)
 
 
@@ -290,7 +297,7 @@ def _overlap_record(
     marker exactly as a ``silent`` outcome is (the ``silent`` split). Either way the record names
     its successor turn and carries no answer.
     """
-    if intake.door == "channel":
+    if conversation_door_kind(intake.door) == "channel":
         overlay = {"answer_status": None, "delivery_status": channel_status}
     else:
         overlay = {"answer_status": api_answer_status, "delivery_status": DeliveryStatus.PENDING_DELIVERY}
@@ -342,7 +349,7 @@ def _outcome_record(
         intake.door,
         outcome,
         route,
-        inbound_kind=intake.inbound_kind,
+        participant_sent=answers_participant_turn(intake),
         target_action=target_action,
         target=target,
         unseen_pending=unseen_pending,

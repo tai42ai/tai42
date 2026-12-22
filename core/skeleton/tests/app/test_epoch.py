@@ -13,7 +13,7 @@ import contextvars
 import gc
 import os
 import sys
-from collections.abc import Awaitable, Callable, Iterator
+from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -30,8 +30,17 @@ from tai42_kit.settings.cache_registry import (
     settings_cache,
     sweep_stale_settings,
 )
+from tai42_kit.time_testing import (
+    WAIT_TIMEOUT_S,
+    in_virtual_time,
+    park_until,
+    poll_until,
+    poll_until_blocking,
+    run_on_virtual_clock,
+    wait_reached,
+)
 from tests._fakes.rebuild import no_rebuild
-from tests._fakes.virtual_clock import run_on_virtual_clock
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import applied_env
@@ -47,42 +56,18 @@ from tai42_skeleton.app.epoch import (
     current_epoch_or_none,
 )
 from tai42_skeleton.app.importer import import_or_reload_package
-from tai42_skeleton.app.instance import build_app
 from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
 from tai42_skeleton.app.reload_gate import hold_recorded, recorded_wait, reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from ._deferred_retire_tail import DEFERRED_TAIL_BOUND_S
-from ._served_app import RELOAD_SWAP_BOUND_S
+from ._admitted_request import served_request
+from ._boot_generation import ClosingSupervisor, SentinelServingApp, epoch_state_reset, install_boot, serve_sentinel
+from ._deferred_retire_tail import deferred_tails_finished
+from ._drain_report import DRAIN_ERROR
 
-# The process app, bound so the retire path's ``tool_runs`` import (which registers an
-# ``on_shutdown`` handler on the bound handle) resolves; ``_install_boot`` builds each
-# boot generation's serving core from it.
-_APP = build_app()
-tai42_app.bind(_APP)
-
-
-class _Serving:
-    """A distinct ASGI-callable stand-in for a built serving app — identity + name
-    let a test assert which generation the dispatch slot points at. ``core`` is the
-    generation core it serves, as a real serving surface reaches its FastMCP."""
-
-    def __init__(self, name: str, core: object | None = None) -> None:
-        self.name = name
-        self.core = core
-
-    async def __call__(self, scope, receive, send) -> None:  # pragma: no cover
-        raise AssertionError("sentinel serving app is never dispatched in these tests")
-
-
-def _serve(name: str):
-    """An async ``build_serving_app`` seam returning a named sentinel serving app."""
-
-    async def _build(_epoch: Epoch) -> _Serving:
-        return _Serving(name)
-
-    return _build
+pytestmark = pytest.mark.usefixtures(epoch_state_reset.__name__)
 
 
 def _time_drains(monkeypatch: pytest.MonkeyPatch, epoch: Epoch) -> list[float]:
@@ -107,41 +92,11 @@ def _time_drains(monkeypatch: pytest.MonkeyPatch, epoch: Epoch) -> list[float]:
     return durations
 
 
-@pytest.fixture(autouse=True)
-def _reset_epoch_state() -> Iterator[None]:
-    """Reset the process serving generation between tests. The client epoch is a
-    monotonic process counter (never reset), so assertions compare relative flips.
-
-    These tests drive ``build_and_swap_epoch`` with INJECTED no-op ``rebuild`` seams, so
-    a successful build promotes EMPTY generations over the per-generation registries;
-    the suite-wide ``_preserve_generation_globals`` fixture restores them after each test."""
-    for name in ("_current", "_serving_slot"):
-        setattr(epoch_mod, name, None)
-    applied_env._loaded_env_keys = set()
-    try:
-        yield
-    finally:
-        for name in ("_current", "_serving_slot"):
-            setattr(epoch_mod, name, None)
-        applied_env._loaded_env_keys = set()
-        retired_mod.detach_retired_generations()
-
-
-def _install_boot(name: str = "boot-app") -> dict:
-    """Install a boot epoch with a fresh serving core over a fake dispatch slot and return that slot."""
-    app_state: dict = {}
-    serving = _Serving(name)
-    epoch_mod._current = Epoch(number=current_client_epoch(), serving_app=serving, core=_APP._build_serving_core())
-    epoch_mod._serving_slot = app_state
-    app_state["app"] = serving
-    return app_state
-
-
 # -- side-effect-free build ---------------------------------------------------
 
 
 async def test_failed_build_keeps_old_surface_and_restores_env_and_raises_loudly() -> None:
-    app_state = _install_boot("boot-app")
+    app_state = install_boot("boot-app")
     boot_epoch = current_epoch()
     os.environ["TAI_EPOCH_TEST_EXISTING"] = "old"
     env_before = dict(os.environ)
@@ -156,7 +111,7 @@ async def test_failed_build_keeps_old_surface_and_restores_env_and_raises_loudly
         await build_and_swap_epoch(
             {"TAI_EPOCH_TEST_KEY": "proposed"},
             rebuild=_rebuild,
-            build_serving_app=_serve("should-not-build"),
+            build_serving_app=serve_sentinel("should-not-build"),
             ownership=DeploymentOwnership(),
         )
 
@@ -171,14 +126,14 @@ async def test_failed_build_keeps_old_surface_and_restores_env_and_raises_loudly
 
 
 async def test_failed_build_does_not_advance_the_live_epoch_pointer() -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot_number = current_epoch().number
 
     with pytest.raises(ValueError, match="boom"):
         await build_and_swap_epoch(
             {"K": "v"},
             rebuild=lambda _epoch: (_ for _ in ()).throw(ValueError("boom")),
-            build_serving_app=_serve("x"),
+            build_serving_app=serve_sentinel("x"),
             ownership=DeploymentOwnership(),
         )
 
@@ -186,13 +141,13 @@ async def test_failed_build_does_not_advance_the_live_epoch_pointer() -> None:
 
 
 async def test_a_failed_build_raises_a_failure_marked_as_a_discarded_build() -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
 
     with pytest.raises(RuntimeError, match="deliberate build failure") as raised:
         await build_and_swap_epoch(
             {"K": "v"},
             rebuild=lambda _epoch: (_ for _ in ()).throw(RuntimeError("deliberate build failure")),
-            build_serving_app=_serve("x"),
+            build_serving_app=serve_sentinel("x"),
             ownership=DeploymentOwnership(),
         )
 
@@ -228,65 +183,64 @@ async def test_a_group_a_discarded_build_registered_is_bound_at_the_next_swap_an
 ) -> None:
     _write_plugin_package(tmp_path)
     monkeypatch.syspath_prepend(str(tmp_path))
-    monkeypatch.setattr(settings_registry, "_REGISTRY", dict(settings_registry._REGISTRY))
-    monkeypatch.setattr(settings_registry, "_BOUND_ENV", None)
     # Set through monkeypatch before any build writes it, so the key is put back as it was found.
     monkeypatch.setenv(_PLUG_KEY, "1")
-    _install_boot("boot-app")
-    bind_respawn_class_env()
+    with settings_registry.registrations_kept():
+        install_boot("boot-app")
+        bind_respawn_class_env()
 
-    def _import_plugin() -> None:
-        import_or_reload_package("epochplug.provider")
+        def _import_plugin() -> None:
+            import_or_reload_package("epochplug.provider")
 
-    async def _failing_rebuild(_epoch: Epoch) -> None:
-        _import_plugin()
-        raise RuntimeError("deliberate build failure")
+        async def _failing_rebuild(_epoch: Epoch) -> None:
+            _import_plugin()
+            raise RuntimeError("deliberate build failure")
 
-    async def _rebuild(_epoch: Epoch) -> None:
-        _import_plugin()
+        async def _rebuild(_epoch: Epoch) -> None:
+            _import_plugin()
 
-    try:
-        with pytest.raises(RuntimeError, match="deliberate build failure"):
+        try:
+            with pytest.raises(RuntimeError, match="deliberate build failure"):
+                await build_and_swap_epoch(
+                    {_PLUG_KEY: "4"},
+                    rebuild=_failing_rebuild,
+                    build_serving_app=serve_sentinel("should-not-build"),
+                    ownership=DeploymentOwnership(),
+                )
+            # The discarded build's binding is dropped: nothing reports a key it never served under.
+            assert awaiting_respawn() == []
+            assert _PLUG_KEY not in (settings_registry._BOUND_ENV or {})
+
             await build_and_swap_epoch(
                 {_PLUG_KEY: "4"},
-                rebuild=_failing_rebuild,
-                build_serving_app=_serve("should-not-build"),
+                rebuild=_rebuild,
+                build_serving_app=serve_sentinel("new-app"),
                 ownership=DeploymentOwnership(),
             )
-        # The discarded build's binding is dropped: nothing reports a key it never served under.
-        assert awaiting_respawn() == []
-        assert _PLUG_KEY not in (settings_registry._BOUND_ENV or {})
+            # The cached settings sibling never registers again; the swap binds it under the
+            # env the live generation was built under.
+            assert awaiting_respawn() == []
+            assert _PLUG_KEY in (settings_registry._BOUND_ENV or {})
 
-        await build_and_swap_epoch(
-            {_PLUG_KEY: "4"},
-            rebuild=_rebuild,
-            build_serving_app=_serve("new-app"),
-            ownership=DeploymentOwnership(),
-        )
-        # The cached settings sibling never registers again; the swap binds it under the
-        # env the live generation was built under.
-        assert awaiting_respawn() == []
-        assert _PLUG_KEY in (settings_registry._BOUND_ENV or {})
-
-        monkeypatch.setenv(_PLUG_KEY, "9")
-        assert awaiting_respawn() == [_PLUG_KEY]
-    finally:
-        for name in [name for name in sys.modules if name == "epochplug" or name.startswith("epochplug.")]:
-            del sys.modules[name]
+            monkeypatch.setenv(_PLUG_KEY, "9")
+            assert awaiting_respawn() == [_PLUG_KEY]
+        finally:
+            for name in [name for name in sys.modules if name == "epochplug" or name.startswith("epochplug.")]:
+                del sys.modules[name]
 
 
 async def test_a_failure_after_the_swap_is_not_a_discarded_build() -> None:
-    app_state = _install_boot("boot-app")
+    app_state = install_boot("boot-app")
 
-    async def _loops() -> None:
-        raise RuntimeError("deliberate loop failure")
+    async def _failing_handlers() -> None:
+        raise RuntimeError("deliberate handler failure")
 
-    with pytest.raises(RuntimeError, match="deliberate loop failure") as raised:
+    with pytest.raises(RuntimeError, match="deliberate handler failure") as raised:
         await build_and_swap_epoch(
             {"K": "v"},
             rebuild=no_rebuild,
-            build_serving_app=_serve("new-app"),
-            establish_background_loops=_loops,
+            build_serving_app=serve_sentinel("new-app"),
+            run_post_swap_handlers=_failing_handlers,
             ownership=DeploymentOwnership(),
         )
 
@@ -325,22 +279,23 @@ async def test_route_audit_failure_in_rebuild_keeps_old_epoch_serving(monkeypatc
         no_body_reason="test fixture: response body not under test",
         owner=owner,
         public=True,
+        door=TEST_ROUTES_DOOR.name,
     )
 
-    app_state = _install_boot("boot-app")
+    app_state = install_boot("boot-app")
     boot_epoch = current_epoch()
 
     async def _rebuild(_epoch: Epoch) -> None:
         # The re-import left the plugin's route module cached, so the staged generation
         # dropped its route while the manifest still declares it — the audit raises.
-        registry.reset_shape_index()
+        registry.reset_generation()
         registry.audit_plugin_routes_preserved({owner})
 
     with pytest.raises(EpochRouteAuditError, match="acme/one:web"):
         await build_and_swap_epoch(
             {"K": "v"},
             rebuild=_rebuild,
-            build_serving_app=_serve("should-not-build"),
+            build_serving_app=serve_sentinel("should-not-build"),
             ownership=DeploymentOwnership(),
         )
 
@@ -353,13 +308,13 @@ async def test_route_audit_failure_in_rebuild_keeps_old_epoch_serving(monkeypatc
 
 
 async def test_successful_build_flips_slot_and_epoch_pointer() -> None:
-    app_state = _install_boot("boot-app")
+    app_state = install_boot("boot-app")
     boot_epoch = current_epoch()
 
     new = await build_and_swap_epoch(
         {"TAI_EPOCH_LIVE": "yes"},
         rebuild=no_rebuild,
-        build_serving_app=_serve("new-app"),
+        build_serving_app=serve_sentinel("new-app"),
         ownership=DeploymentOwnership(),
     )
 
@@ -371,13 +326,13 @@ async def test_successful_build_flips_slot_and_epoch_pointer() -> None:
 
 
 async def test_env_applied_on_build_stays_live_on_success() -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
     os.environ.pop("TAI_EPOCH_STAYS", None)
 
     await build_and_swap_epoch(
         {"TAI_EPOCH_STAYS": "live-value"},
         rebuild=no_rebuild,
-        build_serving_app=_serve("new-app"),
+        build_serving_app=serve_sentinel("new-app"),
         ownership=DeploymentOwnership(),
     )
 
@@ -386,13 +341,13 @@ async def test_env_applied_on_build_stays_live_on_success() -> None:
 
 
 async def test_removed_key_reconciled_across_builds() -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
     os.environ.pop("TAI_EPOCH_DROPPED", None)
 
     await build_and_swap_epoch(
         {"TAI_EPOCH_DROPPED": "first"},
         rebuild=no_rebuild,
-        build_serving_app=_serve("a"),
+        build_serving_app=serve_sentinel("a"),
         ownership=DeploymentOwnership(),
     )
     assert os.environ["TAI_EPOCH_DROPPED"] == "first"
@@ -401,7 +356,7 @@ async def test_removed_key_reconciled_across_builds() -> None:
     await build_and_swap_epoch(
         {"TAI_EPOCH_OTHER": "second"},
         rebuild=no_rebuild,
-        build_serving_app=_serve("b"),
+        build_serving_app=serve_sentinel("b"),
         ownership=DeploymentOwnership(),
     )
     assert "TAI_EPOCH_DROPPED" not in os.environ
@@ -413,7 +368,7 @@ async def test_removed_key_reconciled_across_builds() -> None:
 
 
 async def test_retire_cancels_periodic_loops_and_calls_drain_epoch(monkeypatch: pytest.MonkeyPatch) -> None:
-    app_state = _install_boot("boot-app")
+    app_state = install_boot("boot-app")
     boot_epoch = current_epoch()
 
     cancelled: list[str] = []
@@ -446,7 +401,7 @@ async def test_retire_cancels_periodic_loops_and_calls_drain_epoch(monkeypatch: 
     await build_and_swap_epoch(
         {"K": "v"},
         rebuild=no_rebuild,
-        build_serving_app=_serve("new-app"),
+        build_serving_app=serve_sentinel("new-app"),
         drain_deadline=0.01,
         ownership=DeploymentOwnership(),
     )
@@ -457,6 +412,7 @@ async def test_retire_cancels_periodic_loops_and_calls_drain_epoch(monkeypatch: 
     assert drained_supervisors == [0.01]
 
 
+@pytest.mark.usefixtures("process_app_bound")
 def test_a_retire_whose_three_drains_each_use_most_of_the_budget_fits_the_drain_floor(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -481,7 +437,7 @@ def test_a_retire_whose_three_drains_each_use_most_of_the_budget_fits_the_drain_
 
     async def _scenario() -> None:
         loop = asyncio.get_running_loop()
-        _install_boot("boot-app")
+        install_boot("boot-app")
         boot = current_epoch()
         boot.admit()  # an ordinary in-flight request of the retiring generation
 
@@ -532,7 +488,7 @@ def test_a_retire_whose_three_drains_each_use_most_of_the_budget_fits_the_drain_
             await build_and_swap_epoch(
                 {"K": "v"},
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=budget,
                 ownership=DeploymentOwnership(),
             )
@@ -588,15 +544,11 @@ async def test_a_drain_exempt_stream_does_not_block_the_retire_drain(monkeypatch
     retire — it pins that the exemption RELEASED the slot; it does NOT by itself distinguish a
     synchronous drain from a deferred one. That ordering — a NON-exempt request is WAITED for
     before ``aclose`` — is pinned by ``test_a_non_exempt_in_flight_request_is_drained_before_aclose``.)"""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     closed: list[str] = []
 
-    class _FakeSupervisor:
-        async def aclose(self) -> None:
-            closed.append("closed")
-
-    boot.supervisor = _FakeSupervisor()  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
     boot.admit()  # the SSE request, admitted on this generation
     token = admission_mod._admission.set(admission_mod.Admission(epoch=boot, kind="served_request"))
     try:
@@ -613,7 +565,7 @@ async def test_a_drain_exempt_stream_does_not_block_the_retire_drain(monkeypatch
     await build_and_swap_epoch(
         {"K": "v"},
         rebuild=no_rebuild,
-        build_serving_app=_serve("new-app"),
+        build_serving_app=serve_sentinel("new-app"),
         drain_deadline=5.0,
         ownership=DeploymentOwnership(),
     )
@@ -625,6 +577,7 @@ async def test_a_drain_exempt_stream_does_not_block_the_retire_drain(monkeypatch
     assert closed == ["closed"], "the retire did not close the old lifespan synchronously"
 
 
+@in_virtual_time
 async def test_a_non_exempt_in_flight_request_is_drained_before_aclose() -> None:
     """A NORMAL in-flight request (an MCP tool call / a sync REST tool run) is NOT exempt: the
     bus-driven retire DRAINS it — waits for it to finish — BEFORE ``aclose``ing the lifespan, so
@@ -632,15 +585,11 @@ async def test_a_non_exempt_in_flight_request_is_drained_before_aclose() -> None
     releases (the "in-flight sync tool run completes on the old epoch" contract)."""
     import asyncio
 
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     order: list[str] = []
 
-    class _FakeSupervisor:
-        async def aclose(self) -> None:
-            order.append("aclose")
-
-    boot.supervisor = _FakeSupervisor()  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(order, "aclose")  # type: ignore[assignment]
     boot.admit()  # a normal request, in flight and NOT exempt
 
     async def _finish_shortly() -> None:
@@ -652,7 +601,7 @@ async def test_a_non_exempt_in_flight_request_is_drained_before_aclose() -> None
     await build_and_swap_epoch(
         {"K": "v"},
         rebuild=no_rebuild,
-        build_serving_app=_serve("new-app"),
+        build_serving_app=serve_sentinel("new-app"),
         drain_deadline=5.0,
         ownership=DeploymentOwnership(),
     )
@@ -664,7 +613,7 @@ async def test_admission_wrapper_releases_an_exempt_stream_exactly_once() -> Non
     """The admission wrapper must NOT release an exempt stream's slot a second time at request
     end (the exemption already released it): a double release would drop the count below the
     real in-flight work and let a retire force-close under it."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     boot.admit()  # request A: a normal request still in flight
 
@@ -677,6 +626,7 @@ async def test_admission_wrapper_releases_an_exempt_stream_exactly_once() -> Non
     boot.release()  # cleanup A
 
 
+@in_virtual_time
 async def test_exemption_takes_effect_through_a_real_streaming_response() -> None:
     """PIN the fix against the REAL production path. The other exemption tests hand-set the
     ``_admission`` ContextVar or call the exempt in the wrapper's own frame — but in production
@@ -689,7 +639,6 @@ async def test_exemption_takes_effect_through_a_real_streaming_response() -> Non
     ``StreamingResponse`` through ``EpochAdmissionApp`` and asserts the generation reads IDLE
     (drain returns at once) while the stream is STILL open."""
     import asyncio
-    import contextlib
 
     from starlette.responses import StreamingResponse
 
@@ -719,7 +668,7 @@ async def test_exemption_takes_effect_through_a_real_streaming_response() -> Non
     scope = {"type": "http", "method": "GET", "path": "/api/interactions/stream", "http_version": "1.1", "headers": []}
     served = asyncio.create_task(EpochAdmissionApp(_app, ep)(scope, _receive, _send))  # type: ignore[arg-type]
     try:
-        await asyncio.wait_for(exempted.wait(), timeout=3.0)
+        await asyncio.wait_for(exempted.wait(), timeout=WAIT_TIMEOUT_S)
         # The stream is STILL open (blocked on ``unblock``) yet the generation reads IDLE — the
         # exempt reached the epoch THROUGH THE REAL CHILD-TASK PATH. A no-op exempt (ContextVar
         # not propagating) would leave ``in_flight == 1`` and this would fail.
@@ -727,12 +676,10 @@ async def test_exemption_takes_effect_through_a_real_streaming_response() -> Non
         loop = asyncio.get_running_loop()
         t0 = loop.time()
         await ep._drain_in_flight(5.0)  # returns at once (idle), not after the 5s budget
-        assert loop.time() - t0 < 1.0, "the retire drain waited on the exempt stream"
+        assert loop.time() - t0 == 0, "the retire drain waited on the exempt stream"
     finally:
         unblock.set()
-        served.cancel()
-        with contextlib.suppress(asyncio.CancelledError, Exception):
-            await served
+        await cancel_and_wait(served)
 
 
 def test_cancel_periodic_loops_bounded_by_budget() -> None:
@@ -765,36 +712,6 @@ def test_cancel_periodic_loops_bounded_by_budget() -> None:
     assert spent == [pytest.approx(budget)], "a wedged periodic-loop cancel was not bounded by the budget"
 
 
-def _served_request(
-    epoch: Epoch,
-    body: Callable[[], Awaitable[None]],
-    *,
-    context: contextvars.Context | None = None,
-    surface: object | None = None,
-) -> asyncio.Task[None]:
-    """Serve ``body`` as one HTTP request admitted on ``epoch`` by the real admission wrapper.
-
-    ``surface`` is the serving surface the request's scope points at (``scope["app"]``).
-    """
-
-    async def _app(scope, receive, send) -> None:
-        await body()
-
-    scope = {"type": "http"} if surface is None else {"type": "http", "app": surface}
-    served = EpochAdmissionApp(_app, epoch)(scope, None, None)  # type: ignore[arg-type]
-    return asyncio.get_running_loop().create_task(served, context=context)
-
-
-class _ClosingSupervisor:
-    """A stand-in serving lifespan recording its close into ``log``."""
-
-    def __init__(self, log: list[str]) -> None:
-        self.log = log
-
-    async def aclose(self) -> None:
-        self.log.append("closed")
-
-
 # The drain budget of the reload that defers its retire to a background tail.
 _DEFERRED_DRAIN_BUDGET_S = 5.0
 
@@ -807,10 +724,10 @@ async def test_reload_over_session_manager_defers_supervisor_close(monkeypatch: 
     promptly (the drain + close are DEFERRED, not awaited), the old session manager must
     stay live while the driver is in flight, and the deferred task closes it only once the
     driver's request has finished (its response flushed)."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     closed: list[str] = []
-    boot.supervisor = _ClosingSupervisor(closed)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
     swapped = asyncio.Event()
     answer = asyncio.Event()
     drains = _time_drains(monkeypatch, boot)
@@ -820,18 +737,16 @@ async def test_reload_over_session_manager_defers_supervisor_close(monkeypatch: 
             await build_and_swap_epoch(
                 {"TAI_EPOCH_DRIVER": "v"},
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=_DEFERRED_DRAIN_BUDGET_S,
                 ownership=DeploymentOwnership(),
             )
         swapped.set()
-        await answer.wait()
+        await park_until(answer)
 
-    request = _served_request(boot, _driver)
+    request = served_request(boot, _driver)
     try:
-        swap = asyncio.ensure_future(swapped.wait())
-        await asyncio.wait({swap, request}, timeout=RELOAD_SWAP_BOUND_S, return_when=asyncio.FIRST_COMPLETED)
-        swap.cancel()
+        await poll_until(lambda: swapped.is_set() or request.done())
         assert swapped.is_set(), f"the driven reload did not swap: {request}"
         # Returned with the drain + close deferred to a task still running, not awaited on the
         # driving request...
@@ -841,12 +756,12 @@ async def test_reload_over_session_manager_defers_supervisor_close(monkeypatch: 
         assert closed == [], "reload aclose()d the session manager serving its own driving request"
         answer.set()  # the driver finishes (its response flushed) -> the deferred task closes
         try:
-            async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 await request
                 await deferred
         except TimeoutError:
             pytest.fail(
-                f"the deferred retire did not finish within {DEFERRED_TAIL_BOUND_S} s of the driver answering: "
+                f"the deferred retire did not finish within {WAIT_TIMEOUT_S} s of the driver answering: "
                 f"in flight {boot.in_flight}, engaged {boot.engaged}, gate waiters {boot.gate_waiters}"
             )
         assert closed == ["closed"]
@@ -863,10 +778,10 @@ async def test_a_driver_answering_past_the_drain_budget_keeps_its_transport(capl
     answered, and the drain never reports it as a straggler."""
     import logging
 
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = _ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
     budget = 0.05
 
     async def _driver() -> None:
@@ -874,7 +789,7 @@ async def test_a_driver_answering_past_the_drain_budget_keeps_its_transport(capl
             await build_and_swap_epoch(
                 {"TAI_EPOCH_DRIVER": "v"},
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=budget,
                 ownership=DeploymentOwnership(),
             )
@@ -883,13 +798,12 @@ async def test_a_driver_answering_past_the_drain_budget_keeps_its_transport(capl
 
     try:
         with caplog.at_level(logging.ERROR):
-            await _served_request(boot, _driver)
-            async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
-                await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
+            await served_request(boot, _driver)
+            await deferred_tails_finished()
     finally:
         os.environ.pop("TAI_EPOCH_DRIVER", None)
     assert log == ["answered", "closed"], f"the retire closed the transport under its driver: {log}"
-    assert "still in flight after the drain budget" not in caplog.text
+    assert DRAIN_ERROR not in caplog.text
 
 
 async def test_a_request_waiting_on_the_gate_is_never_severed() -> None:
@@ -897,10 +811,10 @@ async def test_a_request_waiting_on_the_gate_is_never_severed() -> None:
     reload holds it (it passed the gate's entry check just before) is not severed by that
     reload's retire: the retire defers its close, lets the gate turn over, and the waiter
     runs its own gated body and answers before the transports close."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = _ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
 
     async def _waiter() -> None:
         async with reload_gate.driving():
@@ -909,20 +823,20 @@ async def test_a_request_waiting_on_the_gate_is_never_severed() -> None:
         log.append("waiter answered")
 
     async with reload_gate.synchronized():  # the bus-delivered reload, no request of its own
-        request = _served_request(boot, _waiter)
-        while not boot.waiting:
-            await asyncio.sleep(0)
+        request = served_request(boot, _waiter)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not boot.waiting:
+                await asyncio.sleep(0)
         await build_and_swap_epoch(
             {},
             rebuild=no_rebuild,
-            build_serving_app=_serve("new-app"),
+            build_serving_app=serve_sentinel("new-app"),
             drain_deadline=0.05,
             ownership=DeploymentOwnership(),
         )
         assert log == [], "the retire closed (or let run) before the gate turned over"
     await request
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
-        await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
+    await deferred_tails_finished()
     assert log == ["waiter ran its gated body", "waiter answered", "closed"]
 
 
@@ -931,50 +845,51 @@ async def test_a_request_waiting_on_a_recorded_lock_held_outside_the_generation_
     of that generation, so nothing of the generation is in flight or driving once the gate turns
     over: the deferred tail waits for that wait to end, without holding the loop, and closes only
     after the waiter answered."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = _ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
     lock = ProcessLock()
     let_go = asyncio.Event()
 
     async def _waiter() -> None:
-        async with hold_recorded(lock):
+        async with hold_recorded(lock.held()):
             log.append("waiter held the lock")
         log.append("waiter answered")
 
     async def _held_outside_the_generation() -> None:
         async with lock.held():
-            await let_go.wait()
+            await park_until(let_go)
 
     # Held by work that is no request of the boot generation.
     holder = asyncio.create_task(_held_outside_the_generation())
-    while not lock.locked:
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not lock.locked:
+            await asyncio.sleep(0)
     try:
         async with reload_gate.synchronized():  # the bus-delivered reload, no request of its own
-            request = _served_request(boot, _waiter)
-            while not boot.waiting:
-                await asyncio.sleep(0)
+            request = served_request(boot, _waiter)
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
+                while not boot.waiting:
+                    await asyncio.sleep(0)
             await build_and_swap_epoch(
                 {},
                 ownership=DeploymentOwnership(),
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.05,
             )
-        for _ in range(20):
-            await asyncio.sleep(0)
         assert log == [], "the retire closed (or let run) before the lock was released"
     finally:
         let_go.set()
         await holder
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await request
         await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
     assert log == ["waiter held the lock", "waiter answered", "closed"]
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_a_request_in_a_recorded_wait_past_the_drain_budget_is_never_severed(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -984,39 +899,40 @@ async def test_a_request_in_a_recorded_wait_past_the_drain_budget_is_never_sever
     transport once the wait ends, however long past the budget that is."""
     import logging
 
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = _ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
     budget = 0.05
     job_done = asyncio.Event()
 
     async def _waiter() -> None:
         async with tai42_app.lifecycle.waiting_on_fleet_work():
             assert boot.in_flight == 0, "a recorded wait still counts against the drain budget"
-            await job_done.wait()
+            await park_until(job_done)
         log.append("waiter answered")
 
     with caplog.at_level(logging.ERROR):
-        request = _served_request(boot, _waiter)
-        while not boot.waiting:
-            await asyncio.sleep(0)
+        request = served_request(boot, _waiter)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not boot.waiting:
+                await asyncio.sleep(0)
         async with reload_gate.synchronized():  # the bus-delivered reload, no request of its own
             await build_and_swap_epoch(
                 {},
                 ownership=DeploymentOwnership(),
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=budget,
             )
         await asyncio.sleep(budget * 4)
         assert log == [], "the retire closed the transport under a request in a recorded wait"
         job_done.set()
-        async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await request
             await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
     assert log == ["waiter answered", "closed"]
-    assert "still in flight after the drain budget" not in caplog.text
+    assert DRAIN_ERROR not in caplog.text
 
 
 async def test_an_engaged_retire_drains_its_client_pools_only_after_the_recorded_wait_and_the_close(
@@ -1026,11 +942,11 @@ async def test_an_engaged_retire_drains_its_client_pools_only_after_the_recorded
     for the whole wait (a backend's result wait on its queue connection): the retire neither
     waits on that lease nor closes those pools while the wait lasts. The deferred tail closes
     the transports, then drains the retired client pools, then arms the certification."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     retired_number = boot.number
     log: list[str] = []
-    boot.supervisor = _ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
     job_done = asyncio.Event()
 
     async def _record_pool_drain(number: int, deadline: float) -> None:
@@ -1047,26 +963,25 @@ async def test_an_engaged_retire_drains_its_client_pools_only_after_the_recorded
 
     async def _waiter() -> None:
         async with recorded_wait():
-            await job_done.wait()
+            await park_until(job_done)
         log.append("waiter answered")
 
-    request = _served_request(boot, _waiter)
-    while not boot.waiting:
-        await asyncio.sleep(0)
+    request = served_request(boot, _waiter)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not boot.waiting:
+            await asyncio.sleep(0)
     async with reload_gate.synchronized():  # the bus-delivered reload, no request of its own
         await build_and_swap_epoch(
             {},
             ownership=DeploymentOwnership(),
             rebuild=no_rebuild,
-            build_serving_app=_serve("new-app"),
+            build_serving_app=serve_sentinel("new-app"),
             drain_deadline=0.05,
         )
     [tail] = epoch_retire_mod.deferred_retires()
-    for _ in range(20):
-        await asyncio.sleep(0)
     assert log == [], "the retire drained or closed the client pools under a request in a recorded wait"
     job_done.set()
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await request
         await tail
     assert log == [
@@ -1080,7 +995,7 @@ async def test_an_engaged_retire_drains_its_client_pools_only_after_the_recorded
 async def test_a_recorded_wait_off_a_request_records_nothing() -> None:
     """Off a served request and a supervised run (a backend job's nested call) the recorded wait
     is a plain span: nothing of the generation is engaged while it runs."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     async with recorded_wait() as party:
         assert party.admission is None
@@ -1091,7 +1006,7 @@ async def test_a_recorded_wait_off_a_request_records_nothing() -> None:
 
 async def test_a_recorded_wait_ends_when_its_body_raises() -> None:
     """A wait whose body fails stops waiting: the request is ordinary in-flight work again."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
 
     seen_waiting: list[bool] = []
@@ -1108,7 +1023,7 @@ async def test_a_recorded_wait_ends_when_its_body_raises() -> None:
         assert not boot.waiting
         assert boot.in_flight == 1
 
-    await _served_request(boot, _waiter)
+    await served_request(boot, _waiter)
     assert not boot.engaged
 
 
@@ -1120,46 +1035,45 @@ async def test_a_pass_through_waiter_is_ordinary_work_once_the_gate_turns_over(
     waits; once it holds the gate it is ordinary in-flight work, which the drain budget bounds."""
     import logging
 
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     log: list[str] = []
-    boot.supervisor = _ClosingSupervisor(log)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(log)  # type: ignore[assignment]
     budget = 0.1
     release = asyncio.Event()
 
     async def _lookup() -> None:
         async with reload_gate.synchronized():
             log.append("waited the reload out")
-        await release.wait()
+        await park_until(release)
         log.append("answered")
 
     with caplog.at_level(logging.ERROR):
         async with reload_gate.synchronized():
-            request = _served_request(boot, _lookup)
-            while not boot.waiting:
-                await asyncio.sleep(0)
+            request = served_request(boot, _lookup)
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
+                while not boot.waiting:
+                    await asyncio.sleep(0)
             await build_and_swap_epoch(
                 {},
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=budget,
                 ownership=DeploymentOwnership(),
             )
         if held_past_budget:
-            async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
-                await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
+            await deferred_tails_finished()
             release.set()
             await request
             assert log == ["waited the reload out", "closed", "answered"]
-            assert "1 unit(s) of work still in flight after the drain budget" in caplog.text
+            assert f"1 unit(s) of work {DRAIN_ERROR}" in caplog.text
         else:
             await asyncio.sleep(0)
             release.set()
             await request
-            async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
-                await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
+            await deferred_tails_finished()
             assert log == ["waited the reload out", "answered", "closed"]
-            assert "still in flight after the drain budget" not in caplog.text
+            assert DRAIN_ERROR not in caplog.text
 
 
 async def test_the_supervised_run_driving_a_reload_survives_its_own_retire() -> None:
@@ -1167,7 +1081,7 @@ async def test_the_supervised_run_driving_a_reload_survives_its_own_retire() -> 
     the supervisor drain of the retire it drives: it completes and records its real outcome."""
     from tai42_skeleton.operations.tool_runs import supervisor as supervisor_mod
 
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     outcome: list[str] = []
 
@@ -1180,7 +1094,7 @@ async def test_the_supervised_run_driving_a_reload_survives_its_own_retire() -> 
             await build_and_swap_epoch(
                 {},
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.5,
                 ownership=DeploymentOwnership(),
             )
@@ -1197,7 +1111,7 @@ async def test_the_supervised_run_driving_a_reload_survives_its_own_retire() -> 
     assert current_epoch() is not boot
     assert outcome == ["completed"]
     [tail] = epoch_retire_mod.deferred_retires()
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await tail
     assert not boot.driving_tasks
 
@@ -1206,14 +1120,14 @@ async def test_a_task_holding_a_finished_requests_context_drives_nothing() -> No
     """A task that copied a request's context and outlived it (an MCP session's server task, a
     run spawned from a request) acts for no request: entering the gate releases no slot a
     second time and records nothing as driving, so the in-flight count stays exact."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     copied: list[contextvars.Context] = []
 
     async def _request_body() -> None:
         copied.append(contextvars.copy_context())
 
-    await _served_request(boot, _request_body)
+    await served_request(boot, _request_body)
     boot.admit()  # another request, still in flight
     entered: list[bool] = []
 
@@ -1234,21 +1148,17 @@ async def test_a_task_holding_a_finished_requests_context_drives_nothing() -> No
 async def test_retire_closes_the_previous_generations_serving_lifespan() -> None:
     """The swap retires the old generation by ``aclose()``-ing its FastMCP lifespan
     supervisor, which terminates every live transport — no handoff."""
-    app_state = _install_boot("boot-app")
+    app_state = install_boot("boot-app")
     boot_epoch = current_epoch()
 
     closed: list[str] = []
 
-    class _FakeSupervisor:
-        async def aclose(self) -> None:
-            closed.append("closed")
-
-    boot_epoch.supervisor = _FakeSupervisor()  # type: ignore[assignment]
+    boot_epoch.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
 
     await build_and_swap_epoch(
         {"K": "v"},
         rebuild=no_rebuild,
-        build_serving_app=_serve("new-app"),
+        build_serving_app=serve_sentinel("new-app"),
         drain_deadline=0.01,
         ownership=DeploymentOwnership(),
     )
@@ -1267,7 +1177,7 @@ async def test_a_reload_cancelled_after_the_build_finished_closes_the_new_genera
 
     from tai42_skeleton.app.sub_mcp_app import SubAppLifespan
 
-    app_state = _install_boot("boot-app")
+    app_state = install_boot("boot-app")
     boot_epoch = current_epoch()
     built = asyncio.Event()
     lifespan_exited = asyncio.Event()
@@ -1280,14 +1190,14 @@ async def test_a_reload_cancelled_after_the_build_finished_closes_the_new_genera
             finally:
                 lifespan_exited.set()
 
-    async def _build(epoch: Epoch) -> _Serving:
+    async def _build(epoch: Epoch) -> SentinelServingApp:
         supervisor = SubAppLifespan(_LifespanApp())  # type: ignore[arg-type]
         await supervisor.start()
         epoch.supervisor = supervisor
         # The waiter below wakes before the reload does: the build sets the event and
         # then finishes, so the reload's wake-up is queued behind the test's.
         built.set()
-        return _Serving("new-app")
+        return SentinelServingApp("new-app")
 
     reload = asyncio.create_task(
         build_and_swap_epoch(
@@ -1297,7 +1207,7 @@ async def test_a_reload_cancelled_after_the_build_finished_closes_the_new_genera
             ownership=DeploymentOwnership(),
         )
     )
-    await built.wait()
+    await wait_reached(built, "the new generation's build")
     reload.cancel()
     with pytest.raises(asyncio.CancelledError):
         await reload
@@ -1310,15 +1220,11 @@ async def test_a_reload_cancelled_after_the_build_finished_closes_the_new_genera
 
 async def test_a_build_failing_after_its_lifespan_entered_closes_that_lifespan() -> None:
     """A build that entered its generation's lifespan and then failed: the discard closes it."""
-    app_state = _install_boot("boot-app")
+    app_state = install_boot("boot-app")
     closed: list[str] = []
 
-    class _FakeSupervisor:
-        async def aclose(self) -> None:
-            closed.append("closed")
-
-    async def _build(epoch: Epoch) -> _Serving:
-        epoch.supervisor = _FakeSupervisor()  # type: ignore[assignment]
+    async def _build(epoch: Epoch) -> SentinelServingApp:
+        epoch.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
         raise RuntimeError("deliberate failure after the lifespan entered")
 
     with pytest.raises(RuntimeError, match="after the lifespan entered"):
@@ -1336,7 +1242,7 @@ async def test_a_build_failing_after_its_lifespan_entered_closes_that_lifespan()
 async def test_a_proven_build_is_discarded_with_the_live_epoch_untouched(caplog: pytest.LogCaptureFixture) -> None:
     from tai42_skeleton.app.epoch import build_and_discard_epoch
 
-    app_state = _install_boot("boot-app")
+    app_state = install_boot("boot-app")
     boot_epoch = current_epoch()
     client_epoch = current_client_epoch()
     os.environ["TAI_EPOCH_TEST_EXISTING"] = "old"
@@ -1345,16 +1251,12 @@ async def test_a_proven_build_is_discarded_with_the_live_epoch_untouched(caplog:
     seen: list[str] = []
     closed: list[str] = []
 
-    class _FakeSupervisor:
-        async def aclose(self) -> None:
-            closed.append("closed")
-
     async def _rebuild(_epoch: Epoch) -> None:
         seen.append(os.environ["TAI_EPOCH_TEST_KEY"])
 
-    async def _build(epoch: Epoch) -> _Serving:
-        epoch.supervisor = _FakeSupervisor()  # type: ignore[assignment]
-        return _Serving("proven")
+    async def _build(epoch: Epoch) -> SentinelServingApp:
+        epoch.supervisor = ClosingSupervisor(closed)  # type: ignore[assignment]
+        return SentinelServingApp("proven")
 
     with caplog.at_level("ERROR"):
         await build_and_discard_epoch(
@@ -1382,7 +1284,7 @@ async def test_a_proof_build_that_fails_raises_and_discards_like_the_swap_form(
 ) -> None:
     from tai42_skeleton.app.epoch import build_and_discard_epoch
 
-    app_state = _install_boot("boot-app")
+    app_state = install_boot("boot-app")
     boot_epoch = current_epoch()
     env_before = dict(os.environ)
 
@@ -1393,7 +1295,7 @@ async def test_a_proof_build_that_fails_raises_and_discards_like_the_swap_form(
         await build_and_discard_epoch(
             {"TAI_EPOCH_TEST_KEY": "proposed"},
             rebuild=_rebuild,
-            build_serving_app=_serve("x"),
+            build_serving_app=serve_sentinel("x"),
             ownership=DeploymentOwnership(),
         )
 
@@ -1407,7 +1309,7 @@ async def test_a_proof_build_that_fails_raises_and_discards_like_the_swap_form(
 
 
 async def test_a_clean_build_and_swap_cycle_leaves_no_stale_settings() -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
 
     # The retire resets the settings and then sweeps the retired generation; a clean
     # cycle (no holder pins a retired-epoch settings instance) reports zero.
@@ -1415,7 +1317,7 @@ async def test_a_clean_build_and_swap_cycle_leaves_no_stale_settings() -> None:
     await build_and_swap_epoch(
         {"K": "v"},
         rebuild=no_rebuild,
-        build_serving_app=_serve("new-app"),
+        build_serving_app=serve_sentinel("new-app"),
         ownership=DeploymentOwnership(),
     )
     assert sweep_stale_settings(retired_number) == []
@@ -1423,7 +1325,7 @@ async def test_a_clean_build_and_swap_cycle_leaves_no_stale_settings() -> None:
 
 async def _install_boot_generation(rebuild: Callable[[Epoch], Awaitable[None]]) -> None:
     """Install a boot epoch whose core the given ``rebuild`` seam builds, holding no local reference to it."""
-    boot = Epoch(number=current_client_epoch(), serving_app=_Serving("boot"))
+    boot = Epoch(number=current_client_epoch(), serving_app=SentinelServingApp("boot"))
     await rebuild(boot)
     epoch_mod._current = boot
 
@@ -1445,12 +1347,12 @@ async def _serving_core_rebuild(epoch: Epoch) -> None:
     epoch.core = core
 
 
-async def _record_built_core(epoch: Epoch) -> _Serving:
+async def _record_built_core(epoch: Epoch) -> SentinelServingApp:
     """The default build's serving step: a serving surface that reaches the epoch's core.
 
     The returned serving surface reaches the core, as a real one reaches its FastMCP.
     """
-    return _Serving("new-app", core=epoch.core)
+    return SentinelServingApp("new-app", core=epoch.core)
 
 
 _KEPT_GENERATIONS: list[object] = []
@@ -1462,7 +1364,7 @@ def _access_control_on(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "true")
     monkeypatch.setenv("TAI_IDENTITY_REDIS_URL", "redis://127.0.0.1:1/0")
     reset_all_settings()
-    # The app bound at import holds its own scaffold core's settings for the process life;
+    # The process app holds its own scaffold core's settings for the process life;
     # move past the epoch it was read under so only this test's generations are swept.
     advance_client_epoch()
 
@@ -1614,25 +1516,23 @@ async def test_a_surface_collected_on_another_thread_is_certified_on_the_serving
     import asyncio
     import threading
 
-    _install_boot("boot-app")
+    install_boot("boot-app")
     held: list[object] = []
-
-    async def _build(_epoch: Epoch) -> _Serving:
-        return _Serving("new-app")
+    build_new_app = serve_sentinel("new-app")
 
     await build_and_swap_epoch(
-        {}, rebuild=no_rebuild, build_serving_app=_build, drain_deadline=0.1, ownership=DeploymentOwnership()
+        {}, rebuild=no_rebuild, build_serving_app=build_new_app, drain_deadline=0.1, ownership=DeploymentOwnership()
     )
     retired = current_epoch().number
     held.append(current_epoch().serving_app)
     await build_and_swap_epoch(
-        {}, rebuild=no_rebuild, build_serving_app=_build, drain_deadline=0.1, ownership=DeploymentOwnership()
+        {}, rebuild=no_rebuild, build_serving_app=build_new_app, drain_deadline=0.1, ownership=DeploymentOwnership()
     )
     assert [generation.surface_alive for generation in _pending(retired)] == [True]
 
     collector = threading.Thread(target=held.clear)
     collector.start()
-    collector.join()
+    poll_until_blocking(lambda: not collector.is_alive())
     assert [generation.surface_alive for generation in _pending(retired)] == [False]
     await asyncio.sleep(0)
     assert _pending(retired) == []
@@ -1647,11 +1547,11 @@ def test_no_certification_is_scheduled_on_a_closed_loop() -> None:
 
 
 async def test_clear_epoch_disarms_the_pending_certifications() -> None:
-    _install_boot("boot-app")
+    install_boot("boot-app")
     await build_and_swap_epoch(
         {},
         rebuild=no_rebuild,
-        build_serving_app=_serve("served-app"),
+        build_serving_app=serve_sentinel("served-app"),
         drain_deadline=0.1,
         ownership=DeploymentOwnership(),
     )
@@ -1660,7 +1560,7 @@ async def test_clear_epoch_disarms_the_pending_certifications() -> None:
     await build_and_swap_epoch(
         {},
         rebuild=no_rebuild,
-        build_serving_app=_serve("new-app"),
+        build_serving_app=serve_sentinel("new-app"),
         drain_deadline=0.1,
         ownership=DeploymentOwnership(),
     )
@@ -1680,7 +1580,9 @@ def _request_scoped_settings() -> _RequestScopedSettings:
     return _RequestScopedSettings()
 
 
-async def _door_reload_with_a_concurrent_request(release_within_budget: bool) -> list[str]:
+async def _door_reload_with_a_concurrent_request(
+    release_within_budget: bool, caplog: pytest.LogCaptureFixture
+) -> list[str]:
     """A door-driven reload while a concurrent request holds a settings instance across an await.
 
     The driving request and the concurrent one are both admitted on the retiring
@@ -1689,17 +1591,17 @@ async def _door_reload_with_a_concurrent_request(release_within_budget: bool) ->
     after the concurrent request's drain is decided. Returns the order of the driver's
     answer and the transport close.
     """
-    _install_boot("boot-app")
+    install_boot("boot-app")
     await build_and_swap_epoch(
         {},
         rebuild=no_rebuild,
-        build_serving_app=_serve("served-app"),
+        build_serving_app=serve_sentinel("served-app"),
         drain_deadline=0.1,
         ownership=DeploymentOwnership(),
     )
     boot = current_epoch()
     order: list[str] = []
-    boot.supervisor = _ClosingSupervisor(order)  # type: ignore[assignment]
+    boot.supervisor = ClosingSupervisor(order)  # type: ignore[assignment]
     boot.admit()  # the concurrent request
     answered = asyncio.get_running_loop().create_future()
     swapped = asyncio.Event()
@@ -1719,19 +1621,19 @@ async def _door_reload_with_a_concurrent_request(release_within_budget: bool) ->
             await build_and_swap_epoch(
                 {"TAI_EPOCH_DOOR_RELOAD": "v"},
                 rebuild=no_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.5,
                 ownership=DeploymentOwnership(),
             )
         swapped.set()
-        await driver_answers.wait()
+        await park_until(driver_answers)
         order.append("driver answered")
 
     request = asyncio.create_task(_concurrent_request())
     await asyncio.sleep(0)
-    driver = _served_request(boot, _driver)
+    driver = served_request(boot, _driver)
     try:
-        await swapped.wait()
+        await wait_reached(swapped, "the driven swap")
     finally:
         os.environ.pop("TAI_EPOCH_DOOR_RELOAD", None)
     if release_within_budget:
@@ -1739,11 +1641,10 @@ async def _door_reload_with_a_concurrent_request(release_within_budget: bool) ->
         await request
     else:
         # The concurrent request outlives the budget: wait until the tail has reported it.
-        await asyncio.sleep(0.7)
+        await poll_until(lambda: DRAIN_ERROR in caplog.text)
     driver_answers.set()
     await driver
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
-        await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
+    await deferred_tails_finished()
     if not release_within_budget:
         answered.set_result(None)
         await request
@@ -1758,10 +1659,10 @@ async def test_a_door_driven_reload_sweeps_after_the_in_flight_requests_finish(
     import logging
 
     with caplog.at_level(logging.ERROR):
-        order = await _door_reload_with_a_concurrent_request(release_within_budget=True)
+        order = await _door_reload_with_a_concurrent_request(release_within_budget=True, caplog=caplog)
     # The request finished on the old generation inside the drain budget, before the sweep.
     assert "Stale settings instance" not in caplog.text
-    assert "still in flight after the drain budget" not in caplog.text
+    assert DRAIN_ERROR not in caplog.text
     assert order == ["driver answered", "closed"]
 
 
@@ -1771,12 +1672,12 @@ async def test_a_door_driven_reload_reports_a_request_past_the_drain_budget_and_
     import logging
 
     with caplog.at_level(logging.ERROR):
-        order = await _door_reload_with_a_concurrent_request(release_within_budget=False)
+        order = await _door_reload_with_a_concurrent_request(release_within_budget=False, caplog=caplog)
     # The drain reports the concurrent request it could not wait for — never the driver, which
     # it does not count — and the close waits for the driver's answer. The request releases its
     # settings when it ends, so nothing is reported while it runs on the retired generation or
     # once that generation is certified.
-    assert "1 unit(s) of work still in flight after the drain budget" in caplog.text
+    assert f"1 unit(s) of work {DRAIN_ERROR}" in caplog.text
     assert order == ["driver answered", "closed"]
     assert "Stale settings instance" not in caplog.text
 
@@ -1791,21 +1692,21 @@ async def test_a_door_driven_reload_starts_the_new_generations_tasks_outside_the
     import asyncio
     import logging
 
-    _install_boot("boot-app")
+    install_boot("boot-app")
     boot = current_epoch()
     retired_number = boot.number
     # The surface every request of the generation points at: it stays reachable while the
     # driving request (its task and context) lives, so the generation is judged after it.
-    surface = _Serving("boot-surface")
+    surface = SentinelServingApp("boot-surface")
     boot.record_serving_surface(surface)
     generation_tasks: list[asyncio.Task[bool]] = []
 
     def _spawn_generation_task() -> None:
         generation_tasks.append(asyncio.get_running_loop().create_task(asyncio.Event().wait()))
 
-    async def _build(_epoch: Epoch) -> _Serving:
+    async def _build(_epoch: Epoch) -> SentinelServingApp:
         _spawn_generation_task()  # the generation's lifespan supervisor
-        return _Serving("new-app")
+        return SentinelServingApp("new-app")
 
     async def _establish() -> None:
         _spawn_generation_task()  # a periodic loop of the generation
@@ -1819,7 +1720,7 @@ async def test_a_door_driven_reload_starts_the_new_generations_tasks_outside_the
                     {"TAI_EPOCH_DOOR_RELOAD": "v"},
                     rebuild=no_rebuild,
                     build_serving_app=_build,
-                    establish_background_loops=_establish,
+                    run_post_swap_handlers=_establish,
                     drain_deadline=1.0,
                     ownership=DeploymentOwnership(),
                 )
@@ -1828,13 +1729,12 @@ async def test_a_door_driven_reload_starts_the_new_generations_tasks_outside_the
 
     try:
         with caplog.at_level(logging.ERROR, logger="tai42_kit.settings.cache_registry"):
-            driver = _served_request(boot, _driving_request, context=contextvars.Context(), surface=surface)
+            driver = served_request(boot, _driving_request, context=contextvars.Context(), surface=surface)
             await driver
-            async with asyncio.timeout(5.0):
-                await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
+            await deferred_tails_finished()
             del driver, surface
             gc.collect()
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while any(generation.number == retired_number for generation in retired_mod.retired_generations()):
                     await asyncio.sleep(0)
         assert len(generation_tasks) == 2
@@ -1852,7 +1752,7 @@ _rebuild_driver: ContextVar[str | None] = ContextVar("test_rebuild_driver", defa
 async def test_the_rebuild_runs_on_the_serving_loop_as_the_reimports_own_work_outside_the_driving_request() -> None:
     """The rebuild is a coroutine the build awaits on the loop that drives it, in a task that
     starts from no request's context and belongs to the re-import holding the fork gate."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     seen: dict[str, object] = {}
 
     async def _rebuild(_epoch: Epoch) -> None:
@@ -1863,11 +1763,11 @@ async def test_the_rebuild_runs_on_the_serving_loop_as_the_reimports_own_work_ou
 
     token = _rebuild_driver.set("driving-request")
     try:
-        async with fork_gate.exclusive_async(timeout=5.0):
+        async with fork_gate.exclusive_async(timeout=WAIT_TIMEOUT_S):
             await build_and_swap_epoch(
                 {"TAI_EPOCH_REBUILD_LOOP": "v"},
                 rebuild=_rebuild,
-                build_serving_app=_serve("new-app"),
+                build_serving_app=serve_sentinel("new-app"),
                 drain_deadline=0.1,
                 ownership=DeploymentOwnership(),
             )
@@ -1940,7 +1840,7 @@ async def test_is_epoch_rebuild_in_progress_true_only_during_a_build() -> None:
     """The MCP viability probe reads this to pick the SHORT reload budget during a rebuild and
     the generous cold-boot one otherwise: it is True only while ``build_and_swap_epoch`` is
     populating the new generation, and False at steady serve (and after the swap)."""
-    _install_boot("boot-app")
+    install_boot("boot-app")
     assert epoch_mod.is_epoch_rebuild_in_progress() is False  # steady serve, no build
 
     seen: list[bool] = []
@@ -1949,7 +1849,7 @@ async def test_is_epoch_rebuild_in_progress_true_only_during_a_build() -> None:
         seen.append(epoch_mod.is_epoch_rebuild_in_progress())
 
     await build_and_swap_epoch(
-        {"K": "v"}, rebuild=_rebuild, build_serving_app=_serve("new-app"), ownership=DeploymentOwnership()
+        {"K": "v"}, rebuild=_rebuild, build_serving_app=serve_sentinel("new-app"), ownership=DeploymentOwnership()
     )
     assert seen == [True]  # True while the build populated the new generation
     assert epoch_mod.is_epoch_rebuild_in_progress() is False  # cleared once the swap completed

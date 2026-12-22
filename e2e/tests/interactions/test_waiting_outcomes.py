@@ -9,16 +9,17 @@ the exact result. The stack runs no backend seam, so the module is ``backendless
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_result, await_status, await_terminal, submit
 
-from ._caller_support import await_result, await_status, await_terminal, caller_ask_id, subject, submit
+from ._caller_support import caller_ask_id, person_subject
 
 pytestmark = [
     pytest.mark.backendless,
@@ -42,7 +43,7 @@ async def test_a_receiverless_resume_waits_and_a_later_run_takes_it(
 ) -> None:
     api_a = caller_stack.api(port=caller_stack.port_a)
     api_b = caller_stack.api(port=caller_stack.port_b)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     run_id = await submit(api_a, "held_run", {"marker": uniq("q")}, subj)
     await await_status(api_a, run_id, "parked")
@@ -65,7 +66,7 @@ async def test_taking_a_failed_waiting_outcome_fails_the_taker(
 ) -> None:
     api_a = caller_stack.api(port=caller_stack.port_a)
     api_b = caller_stack.api(port=caller_stack.port_b)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     run_id = await submit(api_a, "held_run", {"marker": uniq("q")}, subj)
     await await_status(api_a, run_id, "parked")
@@ -93,7 +94,7 @@ async def test_a_resumer_killed_mid_resume_is_redelivered_and_the_outcome_is_tak
 ) -> None:
     api_a = caller_stack.api(port=caller_stack.port_a)
     api_b = caller_stack.api(port=caller_stack.port_b)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     run_id = await submit(api_a, "held_run", {"marker": uniq("q")}, subj)
     await await_status(api_a, run_id, "parked")
@@ -121,7 +122,7 @@ async def test_a_redelivered_resume_that_re_parks_records_the_restored_chain(
 ) -> None:
     api_a = caller_stack.api(port=caller_stack.port_a)
     api_b = caller_stack.api(port=caller_stack.port_b)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     # A held_run that re-parks on resume; its first ask's chain names held_run.
     run_id = await submit(api_a, "held_run", {"marker": uniq("q"), "reask": True}, subj)
@@ -157,7 +158,7 @@ async def test_an_untaken_waiting_outcome_is_swept_and_fires_its_event(
 ) -> None:
     api_a = caller_sweep_stack.api(port=caller_sweep_stack.port_a)
     api_b = caller_sweep_stack.api(port=caller_sweep_stack.port_b)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     # A hook on the retention-sweep's platform event records the dropped outcome's completion id.
     sweep_key = uniq("sweep")
@@ -166,9 +167,9 @@ async def test_an_untaken_waiting_outcome_is_swept_and_fires_its_event(
         json={
             "name": uniq("sweep-hook").replace("_", "-"),
             "topic": "interactions_outcome_dropped_untaken",
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "start_expr": {"content": f'{{key: "{sweep_key}", value: .completion_id}}'},
-            "execution_key": uniq("sweep-exec"),
         },
     )
 
@@ -182,10 +183,8 @@ async def test_an_untaken_waiting_outcome_is_swept_and_fires_its_event(
 
     # Past the short retention horizon the reaper's sweep drops the untaken outcome and fires its
     # loud event, which the hook records.
-    async def _swept() -> list | None:
-        records = caller_sweep_stack.records(sweep_key)
-        return records or None
-
-    dropped = await wait_for_async(_swept, deadline=25.0, message="the untaken outcome was never swept")
+    dropped = await wait_decoded_records(
+        caller_sweep_stack, sweep_key, deadline=25.0, message="the untaken outcome was never swept"
+    )
     assert len(dropped) == 1, f"the sweep must fire its event exactly once, saw {dropped!r}"
-    assert json.loads(dropped[0])["value"], "the dropped-outcome event carried no completion id"
+    assert dropped[0]["value"], "the dropped-outcome event carried no completion id"

@@ -1,7 +1,7 @@
-"""The two mid-form reaction doors — the unauthenticated channel-callback sibling (under the
+"""The two mid-form reaction routes — the unauthenticated channel-callback sibling (under the
 ticket) and the authenticated in-app sibling (under the answer door's correlation) — both route
-every reaction through the ONE ``react`` chokepoint with the caps/correlation of the door they
-sibling, adding nothing."""
+every reaction through the ONE ``react`` chokepoint with the caps/correlation of the answer
+route each is a sibling of, adding nothing."""
 
 from __future__ import annotations
 
@@ -10,14 +10,21 @@ import sys
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from tai42_contract.interactions import AnswerFormat, FormReactionHandlerError, InteractionRequest
+from tai42_contract.interactions import (
+    AnswerFormat,
+    FormReactionHandlerError,
+    InteractionRequest,
+    InteractionResponse,
+)
 
 from tai42_skeleton.interactions import reaction as reaction_module
+from tai42_skeleton.interactions.withdrawal import ask_withdrawn_text
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError, ForbiddenError, UpstreamError
 from tai42_skeleton.routers import interactions as router
 
-from ._harness import _identity, _json, _seed_reacting_form, make_request
+from ..._http_responses import response_data, response_error, response_json
+from ._harness import _identity, _seed_reacting_form, make_request
 
 # The callback door reads ``fire_continuation_after_claim`` as its OWN module global; resolve the
 # submodule through ``sys.modules`` (the package attribute ``callback`` is the route function, not
@@ -51,6 +58,7 @@ def _reacting_req(
         created_at=now,
         timeout_at=future,
         audience=audience,
+        audience_kind=None if audience is None else "human",
         **overrides,
     )
 
@@ -71,7 +79,7 @@ def _body(event, values) -> bytes:
     return json.dumps({"event": event, "values": values}).encode()
 
 
-# === the unauthenticated channel-callback reaction door =====================
+# === the unauthenticated channel-callback reaction route ====================
 
 
 async def test_callback_react_runs_the_chokepoint(wired, fake_client_ctx):
@@ -80,7 +88,7 @@ async def test_callback_react_runs_the_chokepoint(wired, fake_client_ctx):
     body = _body({"kind": "field_changed", "field": "name"}, {"name": "x"})
     resp = await router.callback_react(make_request("POST", path_params={"ticket": "TKT"}, body=body))
     assert resp.status_code == 200
-    assert _json(resp)["data"]["update"] == {"values": {"name": "Al"}}
+    assert response_data(resp)["update"] == {"values": {"name": "Al"}}
 
 
 async def test_callback_react_unknown_ticket_is_404(wired, fake_client_ctx):
@@ -115,7 +123,7 @@ async def test_callback_react_handler_error_is_502(wired, fake_client_ctx):
     body = _body({"kind": "field_changed", "field": "name"}, {"name": "x"})
     resp = await router.callback_react(make_request("POST", path_params={"ticket": "TKT"}, body=body))
     assert resp.status_code == 502
-    assert _json(resp)["error"] == "boom"
+    assert response_error(resp) == "boom"
 
 
 async def test_callback_react_an_event_outside_the_contract_vocabulary_is_400(wired, fake_client_ctx):
@@ -126,7 +134,20 @@ async def test_callback_react_an_event_outside_the_contract_vocabulary_is_400(wi
             make_request("POST", path_params={"ticket": "TKT"}, body=_body(event, {"name": "x"}))
         )
         assert resp.status_code == 400
-        assert "invalid reaction event" in _json(resp)["error"]
+        assert "invalid reaction event" in response_error(resp)
+
+
+async def test_callback_react_names_every_refused_field_of_the_event(wired, fake_client_ctx):
+    _wire_reaction(wired, fake_client_ctx)
+    await wired.store.add(wired.fake, _reacting_req(wired.store), idle_ttl=86400, ticket="TKT", ticket_ttl=60)
+    event = {"kind": "field_changed", "field": 5, "x": 1}
+    resp = await router.callback_react(
+        make_request("POST", path_params={"ticket": "TKT"}, body=_body(event, {"name": "x"}))
+    )
+    assert resp.status_code == 400
+    assert response_error(resp) == (
+        "invalid reaction event: field: Input should be a valid string; Extra inputs are not permitted"
+    )
 
 
 # === the authenticated in-app reaction operation ============================
@@ -193,7 +214,7 @@ async def test_callback_answer_submitted_rejection_refuses_and_keeps_pending(wir
     body = json.dumps({"answer": {"slot": "9am"}}).encode()
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
     assert resp.status_code == 400
-    payload = _json(resp)
+    payload = response_json(resp)
     assert payload["errors"] == {"slot": "taken"}  # the handler's per-field errors ride the refusal
     assert payload["retry_in_place"] is True
     assert captured["event"] == {"kind": "submitted"}  # the server RAN the submit check with the answer
@@ -219,10 +240,68 @@ async def test_callback_answer_submitted_clean_records_the_answer(wired, fake_cl
     body = json.dumps({"answer": {"slot": "9am"}}).encode()
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
     assert resp.status_code == 200
-    assert _json(resp)["data"]["status"] == "answered"
+    assert response_data(resp)["status"] == "answered"
     assert captured["event"] == {"kind": "submitted"}  # the server RAN the submit check here too
     state = await wired.store.get_state(wired.fake, "i1")
     assert state is not None
     assert state.status == "answered"
     assert state.response is not None
     assert state.response.answer == {"slot": "9am"}
+
+
+async def _end_before_the_submit_check(wired, fake_client_ctx, end) -> None:
+    """Run the door's submit check only after ``end`` resolved the form: the race between its read and its check."""
+    _wire_submitted(wired, fake_client_ctx, returns={}, captured={})
+    real_check = callback_module.enforce_submitted_check
+
+    async def _check(interaction_id, *args):
+        await end(interaction_id)
+        await real_check(interaction_id, *args)
+
+    wired.monkeypatch.setattr(callback_module, "enforce_submitted_check", _check)
+
+
+async def test_callback_answer_whose_form_was_answered_before_its_submit_check_is_already_answered(
+    wired, fake_client_ctx
+):
+    async def _answered(interaction_id: str) -> None:
+        response = InteractionResponse(
+            interaction_id=interaction_id, answer={"slot": "10am"}, answered_by="t", answered_at=datetime.now(UTC)
+        )
+        assert await wired.store.record_answer(
+            wired.fake,
+            response,
+            "g1",
+            reply_ttl=60,
+            continuation_horizon=60,
+            continuation_first_attempt_at_ms=int(datetime.now(UTC).timestamp() * 1000) + 3_600_000,
+        )
+
+    await _end_before_the_submit_check(wired, fake_client_ctx, _answered)
+    await _seed_reacting_form(wired, schema=_SUBMITTED_SCHEMA, reactions=_SUBMITTED_REACTIONS)
+    body = json.dumps({"answer": {"slot": "9am"}}).encode()
+
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
+
+    # The reply a channel's answer door settles its card from: someone else's answer won.
+    assert resp.status_code == 200
+    assert response_json(resp) == {"data": {"status": "already_answered"}}
+
+
+async def test_callback_answer_whose_form_was_withdrawn_before_its_submit_check_is_the_withdrawn_refusal(
+    wired, fake_client_ctx
+):
+    async def _withdrawn(interaction_id: str) -> None:
+        response = InteractionResponse(
+            interaction_id=interaction_id, answer=None, answered_by="t", answered_at=datetime.now(UTC)
+        )
+        assert await wired.store.record_withdrawal(wired.fake, response, "g1", cause="cancelled")
+
+    await _end_before_the_submit_check(wired, fake_client_ctx, _withdrawn)
+    await _seed_reacting_form(wired, schema=_SUBMITTED_SCHEMA, reactions=_SUBMITTED_REACTIONS)
+    body = json.dumps({"answer": {"slot": "9am"}}).encode()
+
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
+
+    assert resp.status_code == 409
+    assert response_json(resp) == {"error": ask_withdrawn_text("i1", "cancelled")}

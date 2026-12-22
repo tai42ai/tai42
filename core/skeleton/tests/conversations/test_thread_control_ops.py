@@ -9,12 +9,14 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import ValidationError
+from tai42_contract.access_control import UNIVERSAL_SCOPE
+from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.channels import ChannelTemplate, OptionSection, ReplyOption
 from tai42_contract.conversations import ChannelConversationRoute, Person, PersonAddress
 from tai42_contract.interactions import LocationElement, MediaItem, MediaKind
-from tai42_contract.template import TemplatedText
-from tests.agent._memoryless import MemorylessTestAgent
+from tai42_contract.ownership import RecordOutOfReachError
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import mode as mode_module
 from tai42_skeleton.conversations import persons as persons_module
@@ -24,13 +26,14 @@ from tai42_skeleton.conversations.mode import ConversationModeStore
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.operations import conversations as ops
+from tai42_skeleton.operations._authority import Caller
 from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError
 from tai42_skeleton.utils import redis_lease as redis_lease_module
 
+from .._fakes.access_control_gate import set_access_control
 from .conftest import FakeManager, create_record, serve_stores
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .fake_record_redis import FakeRecordRedis
 
 _ROUTE_THREAD = "bridge:chat:+15550002222"
 _PERSON_THREAD = "bridge:@person:p1"
@@ -38,65 +41,42 @@ _PERSON_THREAD = "bridge:@person:p1"
 
 def _channel_route(route_name: str = "chat", initial_mode: str = "agent", our_identity: str = "+15550001111"):
     return ChannelConversationRoute(
+        owner="svc",
         route_name=route_name,
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
-        channel="twilio",
+        runs_as="svc",
         our_identity=our_identity,
         initial_mode=initial_mode,  # pyright: ignore[reportArgumentType]
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
-
-
-class _AgentInput(BaseModel):
-    user_message: TemplatedText | None = None
-
-
-class _MemoryAgent(MemorylessTestAgent):
-    """A memory-holding agent — implements ``append_thread_messages``, so its route serves
-    manual mode."""
-
-    tool_name = "relay"
-    ToolInput = _AgentInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, **kwargs):
-        return ""
-
-    async def append_thread_messages(self, *, thread_id, messages, **kwargs) -> None:
-        return None
-
-
-class _MemorylessAgent(MemorylessTestAgent):
-    """An agent that leaves ``append_thread_messages`` the ABC default, so its route cannot
-    serve manual mode."""
-
-    tool_name = "relay"
-    ToolInput = _AgentInput
-
-    async def run(self, *, user_message: TemplatedText | None = None, **kwargs):
-        return ""
 
 
 @pytest.fixture
 def wired(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
-    monkeypatch.setattr(records_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(mode_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(redis_lease_module, "client_ctx", make_record_client_ctx(fake))
-    monkeypatch.setattr(persons_module, "client_ctx", make_record_client_ctx(fake))
+    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(mode_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(redis_lease_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(fake))
     manager = FakeManager(_channel_route())
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
-    # The route's ``relay`` agent holds thread memory by default, so manual mode is permitted.
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"relay": _MemoryAgent()})
 
     async def _caller():
-        return SimpleNamespace(caller_id="op-1", is_admin=True)
+        return _operator("op-1")
 
     monkeypatch.setattr(ops, "resolve_caller", _caller)
+    # The deployment's own principal reads every route these tests serve: access control off for the ownership rule.
+    set_access_control(monkeypatch, enable=False)
     return SimpleNamespace(redis=fake, manager=manager)
+
+
+def _operator(caller_id: str | None, owner_claim: str | None = None) -> Caller:
+    return Caller(
+        caller_id=caller_id, policy=AccessPolicy(scopes=[UNIVERSAL_SCOPE]), is_admin=True, owner_claim=owner_claim
+    )
 
 
 def _mode_store() -> ConversationModeStore:
@@ -112,10 +92,9 @@ async def _seed_record(
         ConversationRecord(
             message_id=message_id,
             route_name=route_name,
-            door="channel",
+            door=f"channel:{channel}",
             thread_id=thread_id,
             client_address=address,
-            channel=channel,
             our_identity="+15550001111",
             origin="client",
             inbound_text="ask",
@@ -373,6 +352,18 @@ async def test_send_thread_off_route_is_a_400(wired, monkeypatch):
         await ops.send_conversation_thread_message("chat", "bridge:other:+15550002222", "on it")
 
 
+async def test_send_by_a_minted_key_is_attributed_to_its_principal(wired, monkeypatch):
+    calls = _capture_operator_send(monkeypatch)
+
+    async def _key():
+        return _operator("op-key", owner_claim="op-1")
+
+    monkeypatch.setattr(ops, "resolve_caller", _key)
+    await ops.send_conversation_thread_message("chat", _ROUTE_THREAD, "on it")
+
+    assert [call["operator_principal"] for call in calls] == ["op-1"]
+
+
 async def test_send_unknown_route_is_a_404(wired, monkeypatch):
     _capture_operator_send(monkeypatch)
     with pytest.raises(NotFoundError):
@@ -383,7 +374,7 @@ async def test_send_unauthenticated_caller_is_a_501(wired, monkeypatch):
     _capture_operator_send(monkeypatch)
 
     async def _anon():
-        return SimpleNamespace(caller_id=None, is_admin=True)
+        return _operator(None)
 
     monkeypatch.setattr(ops, "resolve_caller", _anon)
     with pytest.raises(NotSupportedError, match="authenticated caller principal"):
@@ -401,17 +392,15 @@ def _person() -> Person:
         created_at=datetime.now(UTC),
         addresses=[
             PersonAddress(
-                door="channel",
+                door="channel:twilio",
                 routes=["chat"],
-                channel="twilio",
                 our_identity="+15550001111",
                 address="+1000",
                 linked_at=datetime.now(UTC),
             ),
             PersonAddress(
-                door="channel",
+                door="channel:whatsapp",
                 routes=["chat-b"],
-                channel="whatsapp",
                 our_identity="+15550003333",
                 address="+2000",
                 linked_at=datetime.now(UTC),
@@ -509,20 +498,15 @@ async def test_set_mode_rejects_an_unknown_mode(wired):
         await ops.set_conversation_thread_mode("chat", _ROUTE_THREAD, "auto")
 
 
-async def test_set_manual_on_a_memoryless_agent_is_allowed(wired, monkeypatch):
-    # Manual is valid for EVERY target: the set-mode door writes the override without inspecting
-    # the target's thread memory. A memoryless agent (leaves append_thread_messages the ABC
-    # default) is accepted for manual just the same — its manual inbound records silently later.
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"relay": _MemorylessAgent()})
+async def test_set_manual_is_allowed_whatever_the_target(wired):
+    # Manual is valid for EVERY target: the set-mode door writes the override without inspecting the target.
     result = await ops.set_conversation_thread_mode("chat", _ROUTE_THREAD, "manual")
     assert result["mode"] == "manual"
     assert await _mode_store().get_mode(_ROUTE_THREAD) == "manual"
 
 
-async def test_set_agent_mode_needs_no_memory_check(wired, monkeypatch):
-    # Setting a thread's mode never checks the target's thread memory — agent mode has nothing
-    # to check, and manual is valid for every target too.
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"relay": _MemorylessAgent()})
+async def test_set_agent_mode_checks_nothing_of_the_target(wired):
+    # Setting a thread's mode never checks the target.
     result = await ops.set_conversation_thread_mode("chat", _ROUTE_THREAD, "agent")
     assert result["mode"] == "agent"
 
@@ -539,8 +523,8 @@ async def test_mode_doors_reject_a_blank_thread_id(wired):
         await ops.get_conversation_thread_mode("chat", "   ")
 
 
-async def test_mode_get_unknown_route_is_a_404(wired):
-    with pytest.raises(NotFoundError):
+async def test_mode_get_unknown_route_is_the_one_checks_404(wired):
+    with pytest.raises(RecordOutOfReachError, match=r"^route nope is not yours or does not exist$"):
         await ops.get_conversation_thread_mode("nope", _ROUTE_THREAD)
 
 

@@ -188,18 +188,26 @@ concept: https://docs.tai42.ai/concepts/worker-bus
 ## Schedules
 
 Recurring runs live in per-schedule Redis hashes (`arq:schedule:{name}`)
-driven by a self-rescheduling `task_scheduler` job; a startup watchdog
-restarts schedules whose pending job was lost. The schedule tools
+driven by a self-rescheduling `task_scheduler` job. The job waits for the run it
+started: an interval's runs that come meanwhile start one after another when it ends;
+once the next of them is more than a minute late they are passed over, as a crontab's
+are. A startup watchdog restarts schedules whose pending job was lost, at their next
+run or at once where that has passed; a resume restarts such a schedule too, making
+up no run. The schedule tools
 (`backend_list_schedules` — the contract's `ScheduleListRow`: `name` / `tool` /
-`cadence` / `enabled` / `next_run_at_ts` / `next_run_at_iso` / `error`, never the
+`cadence` / `paused` / `next_run_at_ts` / `next_run_at_iso` / `error`, the schedule's
+ownership fields `enabled` / `owner` / `visibility` / `shared_with` /
+`runs_as` / `runs_as_fingerprint` / `transferred_by` / `transferred_at`, never the
 stored arguments —, `backend_get_schedule` — the contract's `ScheduleDetail`: the
 row plus `args` and `kwargs` —, `backend_delete_schedule`,
-`backend_enable_schedule`, `backend_disable_schedule`,
+`backend_pause_schedule`, `backend_resume_schedule`,
 `backend_run_schedule_now`, `backend_schedule_exists`,
 `backend_update_schedule`) operate on those hashes, and
 `backend_export_schedules` / `backend_import_schedules` round-trip the
 contract's `ScheduleRecord` rows for backup (per-row import errors surfaced as
-`{"index", "name", "error"}`, never swallowed). A status reply is
+`{"index", "name", "error"}`, never swallowed). The export is entered by the
+platform's own export and the import by its backup restore, which decides each
+row first; a direct call to either is refused. A status reply is
 `{"status", "name"}`; an update given no change replies `skipped` with `No
 changes provided; nothing updated.` A schedule's cadence is the
 contract's typed `ScheduleCadence` (`tai42_contract.backend.scheduling`); the hash
@@ -275,8 +283,9 @@ from running, and a running job is refused with `UnsupportedBackendTool`,
 because arq cannot cancel a running job without stopping it), `backend_active_tasks` (a flat
 job-id-keyed map — arq has no per-worker attribution), `backend_reserved_tasks`
 (due job ids keyed by queue: `ARQ_QUEUE_NAME` and every labelled queue a task
-was sent to, an empty queue as `[]`), `backend_scheduled_tasks` (job id → due
-time in epoch milliseconds, across every queue), `backend_list_failed_tasks` (failed/aborted results
+was sent to, an empty queue as `[]`), `backend_scheduled_tasks` (each job deferred by an `eta` or `countdown`, keyed by job id,
+across every queue, each carrying its due time as `next_run_at_ts` and `next_run_at_iso`;
+a schedule's next run is `backend_list_schedules`'s), `backend_list_failed_tasks` (failed/aborted results
 within the keep-result window, as `{"task_id", "error"}` rows carrying the
 stored failure detail). arq keeps no per-worker record, so no tool narrows to a
 worker: a `worker_name` is refused, and the capabilities arq has no reliable

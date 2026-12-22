@@ -11,8 +11,7 @@ Each case patches a fresh subprocess first, as the pool's process prelude does, 
 gevent-pool worker (``_build_worker``) there against a real Redis, runs one job, and prints what
 happened; the test process itself is never patched.
 
-Skipped when no Redis is reachable — set ``TAI_TEST_RQ_REDIS``
-(default ``redis://localhost:6379/15``) to run it.
+An ``integration`` test: ``TAI_TEST_RQ_REDIS`` names the live Redis; selected without it, it fails.
 """
 
 from __future__ import annotations
@@ -27,20 +26,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from redis import Redis
 
-_REDIS_URL = os.environ.get("TAI_TEST_RQ_REDIS", "redis://localhost:6379/15")
-
-
-def _redis_reachable(url: str) -> bool:
-    try:
-        Redis.from_url(url).ping()
-    except Exception:
-        return False
-    return True
-
-
-pytestmark = pytest.mark.skipif(not _redis_reachable(_REDIS_URL), reason=f"no Redis reachable at {_REDIS_URL}")
+pytestmark = pytest.mark.integration
 
 # The worker process: patch first and name the prelude, as the gevent pool's process prelude does, and bind asyncio's
 # future chaining after it, as the host's entry does; bind the suite's stub app (``conftest``);
@@ -156,9 +143,9 @@ _WORKER_SCRIPT = textwrap.dedent(
 _TESTS_DIR = Path(__file__).parent
 
 
-def _run_case(case: str) -> dict[str, Any]:
+def _run_case(redis_url: str, case: str) -> dict[str, Any]:
     completed = subprocess.run(
-        [sys.executable, "-c", _WORKER_SCRIPT, _REDIS_URL, str(_TESTS_DIR), case],
+        [sys.executable, "-c", _WORKER_SCRIPT, redis_url, str(_TESTS_DIR), case],
         capture_output=True,
         text=True,
         timeout=60,
@@ -169,8 +156,8 @@ def _run_case(case: str) -> dict[str, Any]:
     return json.loads(completed.stdout.strip().splitlines()[-1])
 
 
-def test_a_re_import_a_job_drives_waits_for_another_span_but_not_its_own() -> None:
-    outcome = _run_case("own_reload")
+def test_a_re_import_a_job_drives_waits_for_another_span_but_not_its_own(live_redis: str) -> None:
+    outcome = _run_case(live_redis, "own_reload")
 
     assert outcome["status"] == "finished", outcome
     stamps = outcome["stamps"]
@@ -182,8 +169,8 @@ def test_a_re_import_a_job_drives_waits_for_another_span_but_not_its_own() -> No
     assert outcome["spans_after"] == 0
 
 
-def test_a_re_import_on_a_greenlet_of_its_own_waits_for_the_running_job() -> None:
-    outcome = _run_case("reload_during_the_job")
+def test_a_re_import_on_a_greenlet_of_its_own_waits_for_the_running_job(live_redis: str) -> None:
+    outcome = _run_case(live_redis, "reload_during_the_job")
 
     assert outcome["status"] == "finished", outcome
     stamps = outcome["stamps"]

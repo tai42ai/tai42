@@ -1,6 +1,6 @@
 ---
 title: "Stripe payment tools"
-description: "The eight Stripe checkout, reconciliation and webhook-endpoint tools and the STRIPE settings that configure them."
+description: "The eight Stripe checkout, reconciliation and webhook-endpoint tools, the Stripe connection they act as, and their settings."
 ---
 
 Eight tools: four that take a payment through Stripe Checkout and reconcile the result
@@ -12,11 +12,18 @@ rules that make it safe to hand an agent — is a guide that stays central; see
 [Use interactions](/guides/use-interactions). This page is the
 per-tool index and the settings.
 
+## The Stripe connection
+
+The tools act as a Stripe account: the plugin ships the connector `stripe`, one way to connect
+— paste a Stripe secret or restricted key — and each tool call receives the caller's own
+connection of it, else the deployment's shared one
+(`tai connections connect stripe --field secret_key=...`). A call with no connection to act as
+is refused before any request is made.
+
 ## Configuration
 
 | Variable | Default | Effect |
 | --- | --- | --- |
-| `STRIPE_SECRET_KEY` | unset | Stripe secret or restricted key. Missing or empty raises on every tool call. |
 | `STRIPE_API_BASE` | `https://api.stripe.com` | Stripe API origin. |
 | `STRIPE_REQUEST_TIMEOUT_SECONDS` | `20` | Per-request HTTP timeout in seconds. |
 | `STRIPE_RECONCILE_ANSWER_INTERVAL_SECONDS` | `1.2` | Serial pacing between answers in a reconciliation run, so a batch does not burst the callback door. |
@@ -27,9 +34,8 @@ back) and `TAI_PUBLIC_BASE_URL` (read by the platform, which mints the callback
 URL every answer POST is pinned to). Both must be present on every process — app and worker —
 that runs these tools.
 
-The tools reject a session whose `livemode` disagrees with the configured key's mode,
-so a worker's key must be the same mode (`sk_live_`/`rk_live_` vs `sk_test_`/`rk_test_`)
-as the app's.
+The tools reject a session whose `livemode` disagrees with the mode of the connection's key
+(`sk_live_`/`rk_live_` vs `sk_test_`/`rk_test_`).
 
 ## confirm_stripe_payment
 

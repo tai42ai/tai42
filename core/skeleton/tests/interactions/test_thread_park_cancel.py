@@ -16,6 +16,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from tai42_contract.conversations import channel_door
 from tai42_contract.interactions import (
     AnswerFormat,
     InteractionRequest,
@@ -26,23 +27,31 @@ from tai42_contract.interactions import (
     set_park_completion,
     set_resume_continuation_tool,
 )
+from tai42_contract.states import StateContext
 from tai42_contract.tools import tool_call_frame
 
 from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
 from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.conversations.turn_context import BridgeTurnContext, bridge_turn_context
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
+from tai42_skeleton.states.context import state_context
+
+from .._interactions_store import configure_interactions_store
 
 _THREAD = "bridge:chat:+15550001111"
 _OTHER_THREAD = "bridge:chat:+15559990000"
 
 
+def _turn_context(thread: str) -> StateContext:
+    """A conversation turn's door context: the route's channel door, no subject, the turn's thread."""
+    return StateContext(door=channel_door("twilio"), candidates=None, thread=thread)
+
+
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
     # Set BEFORE any InteractionsSettings() is built, so the ask OFF-gate passes.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 def _park_request(
@@ -104,7 +113,7 @@ async def test_reverse_index_cleared_on_answer(fake_redis):
         InteractionResponse(interaction_id="i1", answer="yes", answered_by="op", answered_at=datetime.now(UTC)),
         group_id="g1",
         reply_ttl=60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=0,
     )
     assert claimed is True
@@ -174,14 +183,15 @@ def _wire(monkeypatch, fake_client_ctx) -> InteractionsSettings:
     return settings
 
 
-async def test_ask_captures_thread_from_a_tool_route_delivery_address(monkeypatch, fake_redis, fake_client_ctx):
+async def test_ask_captures_thread_from_a_tool_route_turns_door_context(monkeypatch, fake_redis, fake_client_ctx):
     _wire(monkeypatch, fake_client_ctx)
     tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
-    # A TOOL route target binds the turn's thread on its delivery address.
-    completion_token = set_park_completion("deliver_tool_completion", {"route_name": "chat"}, thread_id=_THREAD)
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
+    # A TOOL route target's turn deposits its thread on the door context; the delivery address
+    # carries only the delivery tool and its routing context.
+    completion_token = set_park_completion("deliver_tool_completion", {"route_name": "chat"})
     try:
-        with tool_call_frame():
+        with tool_call_frame(), state_context(_turn_context(_THREAD)):
             result = await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
     finally:
         reset_park_completion(completion_token)
@@ -193,35 +203,10 @@ async def test_ask_captures_thread_from_a_tool_route_delivery_address(monkeypatc
     assert await fake_redis.smembers(store.thread_parks_key(_THREAD)) == {result.interaction_id}
 
 
-async def test_ask_captures_thread_from_an_agent_route_delivery_address(monkeypatch, fake_redis, fake_client_ctx):
-    _wire(monkeypatch, fake_client_ctx)
-    tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
-    # An AGENT route target binds its thread on the delivery address too, and runs inside a bridge
-    # turn context. The bridge names a DIFFERENT thread on purpose: only a discriminating value
-    # shows the park reads the address, never the bridge.
-    park_token = set_park_completion("agent_completion", {"message_id": "m-1"}, thread_id=_THREAD)
-    bridge = BridgeTurnContext(
-        thread_id=_OTHER_THREAD, route_name="chat", channel="twilio", our_identity="+1", client_address="+15550001111"
-    )
-    try:
-        with tool_call_frame(), bridge_turn_context(bridge):
-            result = await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
-    finally:
-        reset_park_completion(park_token)
-        reset_execution_identity(id_token)
-        reset_resume_continuation_tool(tool_token)
-
-    assert isinstance(result, SuspendedInteraction)
-    store = InteractionStore("interactions:")
-    assert await fake_redis.smembers(store.thread_parks_key(_THREAD)) == {result.interaction_id}
-    assert await fake_redis.smembers(store.thread_parks_key(_OTHER_THREAD)) == set()
-
-
 async def test_ask_with_no_bound_thread_indexes_nothing(monkeypatch, fake_redis, fake_client_ctx):
     _wire(monkeypatch, fake_client_ctx)
     tool_token = set_resume_continuation_tool("resume_tool")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     try:
         with tool_call_frame():
             result = await ask("proceed?", mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))

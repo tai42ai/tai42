@@ -1,7 +1,8 @@
 """``tai conversations`` — manage the conversation routing table.
 
-Thin wrappers over the authed ``/api/conversations*`` management routes. The channel
-door and the authed message door are not operator routes and are not exposed here.
+The group its thread, answer-record, person and config commands join. Thin wrappers over the
+authed ``/api/conversations*`` management routes. The channel door and the authed message door
+are not operator routes and are not exposed here.
 """
 
 from __future__ import annotations
@@ -10,7 +11,12 @@ from typing import Annotated
 
 import typer
 
-from tai42_cli.commands import conversation_configs
+from tai42_cli.commands import (
+    conversations_configs,
+    conversations_messages,
+    conversations_persons,
+    conversations_threads,
+)
 from tai42_cli.commands._common import (
     app_context,
     compact,
@@ -19,6 +25,7 @@ from tai42_cli.commands._common import (
     emit_result,
     seg,
 )
+from tai42_cli.commands._sharing import register_sharing_commands
 
 app = typer.Typer(
     name="conversations",
@@ -58,22 +65,36 @@ def get_route(ctx: typer.Context, route_name: Annotated[str, typer.Argument(help
 def create_route(
     ctx: typer.Context,
     route_name: Annotated[str, typer.Argument(help="Route name — a slug [a-z0-9-]+ (the thread-key handle).")],
-    door: Annotated[str, typer.Option("--door", help="Inbound door: 'api' or 'channel'.")],
-    target_name: Annotated[str, typer.Option("--target-name", help="The agent or tool the turn runs (must exist).")],
-    execution_key: Annotated[
+    door: Annotated[
         str,
         typer.Option(
-            "--execution-key",
-            help=(
-                "The api key the turn runs AS: your own key identity or a key you own (an admin: any key), "
-                "never an account; tokenless-evaluable."
-            ),
+            "--door",
+            help="Inbound door, by its registry name: 'api:conversations-messages' or a channel's "
+            "'channel:<name>' (see `tai channels list`).",
         ),
     ],
-    target_kind: Annotated[str, typer.Option("--target-kind", help="What the turn runs: 'agent' or 'tool'.")] = "agent",
+    target_name: Annotated[str, typer.Option("--target-name", help="The agent, tool or session (must exist).")],
+    runs_as: Annotated[
+        str | None,
+        typer.Option(
+            "--runs-as",
+            help=(
+                "The api key the turn runs AS, a key of the route's owner: your own key identity or a key you "
+                "own, never an account; tokenless-evaluable. Required with access control on, refused with it off."
+            ),
+            metavar="KEY",
+        ),
+    ] = None,
+    target_kind: Annotated[str, typer.Option("--target-kind", help="Target: 'agent', 'tool' or 'session'.")] = "agent",
     start_expr: Annotated[
         str | None,
-        typer.Option("--start-expr", help="jq mapping the inbound turn payload to the started run's kwargs."),
+        typer.Option(
+            "--start-expr",
+            help=(
+                "jq mapping the inbound turn payload to the started run's kwargs on a tool target, or to the "
+                "session's input {text, attachments, unseen} on an agent or a session target."
+            ),
+        ),
     ] = None,
     cancel_expr: Annotated[
         str | None,
@@ -89,21 +110,23 @@ def create_route(
     ] = None,
     reply_expr: Annotated[
         str | None,
-        typer.Option("--reply-expr", help="jq mapping the run's result to the reply ($turn/$asks/$parked bound)."),
+        typer.Option(
+            "--reply-expr",
+            help=(
+                "jq mapping the run's result ($turn/$asks/$parked bound) on a tool target, or each final message "
+                "{text, structured?} on an agent or a session target, to the reply."
+            ),
+        ),
     ] = None,
     initial_mode: Annotated[
         str,
         typer.Option("--initial-mode", help="Default control mode when a thread has no override: 'agent' or 'manual'."),
     ] = "agent",
-    channel: Annotated[
-        str | None,
-        typer.Option("--channel", help="door=channel: an installed channel's name (see `tai channels list`)."),
-    ] = None,
     our_identity: Annotated[
         str | None,
         typer.Option(
             "--identity",
-            help="door=channel: the address on that channel clients message; `tai channels list` shows each "
+            help="A channel door: the address on that channel clients message; `tai channels list` shows each "
             "channel's hint.",
         ),
     ] = None,
@@ -111,7 +134,7 @@ def create_route(
         str | None,
         typer.Option(
             "--callback-url",
-            help="door=api: optional https answer-delivery URL; without one the caller polls the message.",
+            help="The api door: optional https answer-delivery URL; without one the caller polls the message.",
         ),
     ] = None,
     turns_per_hour_override: Annotated[
@@ -128,6 +151,16 @@ def create_route(
             help=(
                 "Reply sent when a turn the participant sent fails and the target gave no reply of its own. "
                 "Unset sends the built-in English text."
+            ),
+        ),
+    ] = None,
+    reply_unavailable: Annotated[
+        str | None,
+        typer.Option(
+            "--reply-unavailable",
+            help=(
+                "Reply sent when a message is refused for the state of its session, its route or its route's key, "
+                "or when a session took it and later dropped it. Unset sends the built-in English text."
             ),
         ),
     ] = None,
@@ -274,25 +307,28 @@ def create_route(
 ) -> None:
     r"""Create or replace a conversation route.
 
-    An UPSERT — a name that already exists is REPLACED, rebinding its ``execution_key``
-    along with everything else (``created`` is ``false`` for a replace). A ``door=api``
+    An UPSERT — a name that already exists is REPLACED, rebinding its ``runs_as``
+    along with everything else (``created`` is ``false`` for a replace). An api-door
     route's ``callback_secret`` is minted server-side and shown ONCE in the result; it
     signs the delivery callback and is never re-readable. There is no check that you can
-    run the target — the execution key's live grants bound the turn. Either target kind may map the
+    run the target — the ``runs_as`` key's live grants bound the turn. A ``tool`` target may map the
     message to the run's kwargs (``--start-expr``), build the extras mapping handed to the started
     target (``--extras-expr``), cancel or resume its parked interactions
     (``--cancel-expr``/``--resume-expr``) and map the result to the reply (``--reply-expr``); a reply
-    of null/blank sends nothing.
+    of null/blank sends nothing. An ``agent`` or ``session`` target's message is an input of a
+    session: ``--start-expr`` may shape that input ``{text, attachments, unseen}`` and
+    ``--reply-expr`` map each final message ``{text, structured?}`` to the reply; it takes none of
+    ``--extras-expr``, ``--cancel-expr`` or ``--resume-expr``.
 
-    Example: ``tai conversations create chat-line --door channel --target-name relay \\
-    --execution-key svc --channel twilio --identity +15550001111``
+    Example: ``tai conversations create chat-line --door channel:twilio --target-name relay \\
+    --runs-as svc --identity +15550001111``
     """
     ctx_obj = app_context(ctx)
     body: dict = {
         "door": door,
         "target_kind": target_kind,
         "target_name": target_name,
-        "execution_key": execution_key,
+        "runs_as": runs_as,
         "initial_mode": initial_mode,
     }
     for name, value in (
@@ -304,8 +340,6 @@ def create_route(
     ):
         if value is not None:
             body[name] = {"content": value}
-    if channel is not None:
-        body["channel"] = channel
     if our_identity is not None:
         body["our_identity"] = our_identity
     if callback_url is not None:
@@ -326,6 +360,7 @@ def create_route(
     reply_texts = compact(
         {
             "error": reply_error,
+            "unavailable": reply_unavailable,
             "slow_down": reply_slow_down,
             "pairing_linked": reply_pairing_linked,
             "pairing_unlinked": reply_pairing_unlinked,
@@ -361,322 +396,14 @@ def delete_route(ctx: typer.Context, route_name: Annotated[str, typer.Argument(h
     emit_result(ctx_obj, data)
 
 
-@app.command("delete-thread")
-@covers(("DELETE", "/api/conversations/{route_name}/thread"))
-def delete_thread(
-    ctx: typer.Context,
-    route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
-    thread_id: Annotated[str, typer.Argument(help="Thread id (e.g. bridge:chat:+15550001111).")],
-) -> None:
-    """Forget one conversation thread so a later message on the same address starts a fresh memory.
+register_sharing_commands(
+    app,
+    group="conversations",
+    noun_with_article="a conversation route",
+    path="/api/conversations/{route_name}",
+    argument_help="Route name (slug).",
+)
 
-    Forgetting clears the thread's agent checkpoint, its answer records and its thread indexes.
-    Forgetting is absolute: a valid id on its own route always succeeds, reporting
-    ``removed: 0`` when nothing was left to clear (an aged-out or never-seen thread), never a
-    404 — the agent memory is forgotten regardless. A route-keyed id must carry the route's
-    ``bridge:<route_name>:`` prefix, else it is refused (400); a person thread not on the named
-    route is a 404. A turn in flight on the thread is refused (409, retry once it drains). The
-    same write grant that creates a route lets you delete routes and forget threads.
-
-    The thread id rides the query string, so an api-door id — which carries a percent-encoded
-    principal — reaches the door spelled exactly as the listing showed it.
-
-    Example: ``tai conversations delete-thread chat-line bridge:chat-line:+15550001111``
-    """
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        data = client.delete(f"/api/conversations/{seg(route_name)}/thread", params={"thread_id": thread_id})
-    emit_result(ctx_obj, data)
-
-
-@app.command("delete-person")
-@covers(("DELETE", "/api/conversations/persons/{person_id}"))
-def delete_person(
-    ctx: typer.Context,
-    person_id: Annotated[str, typer.Argument(help="Person id (uuid4).")],
-) -> None:
-    """Erase a linked person ENTIRELY — its aggregated thread, its person row and every address index.
-
-    The aggregated ``bridge:@person:<id>`` thread carries the agent checkpoint, answer records,
-    thread indexes and mode override across every route it spans; the person row and every
-    address→person index mapping are dropped too. Every person it absorbed by a link is cleared
-    with it: that person's aggregated thread, and every thread on any route that only this person
-    and the persons it absorbed wrote in. A thread another person also wrote in is left to them.
-    The answer's ``absorbed_person_ids`` lists the absorbed ids it cleared, so their run traces
-    can be deleted.
-    Idempotent: erasing an already-gone person is not an error (``erased: false``), and its
-    aggregated checkpoint is forgotten regardless. An id a link absorbed into another person is
-    refused (409, naming that person in ``absorbed_into_person_id``: erase that one). A turn in
-    flight on a thread the erase clears is refused (409, retry once it drains), and so is a write
-    by the person that lands in a thread the erase had not reached, in its last moment (409: the
-    erase stays marked, and a retry finishes it and clears that thread too). The same write grant
-    that forgets a thread erases a person.
-
-    Example: ``tai conversations delete-person 4f1c0e2a-...``
-    """
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        data = client.delete(f"/api/conversations/persons/{seg(person_id)}")
-    emit_result(ctx_obj, data)
-
-
-@app.command("get-person")
-@covers(("GET", "/api/conversations/persons/{person_id}"))
-def get_person(
-    ctx: typer.Context,
-    person_id: Annotated[str, typer.Argument(help="Person id (uuid4).")],
-) -> None:
-    """Read a person — its identity, folded addresses and stored ``locale``.
-
-    ``locale`` is the BCP 47 tag the rendering layer resolves text against, or ``null`` when
-    none is known.
-
-    Example: ``tai conversations get-person 4f1c0e2a-...``
-    """
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        data = client.get(f"/api/conversations/persons/{seg(person_id)}")
-    emit_result(ctx_obj, data)
-
-
-@app.command("set-person-locale")
-@covers(("PUT", "/api/conversations/persons/{person_id}/locale"))
-def set_person_locale(
-    ctx: typer.Context,
-    person_id: Annotated[str, typer.Argument(help="Person id (uuid4).")],
-    locale: Annotated[
-        str | None,
-        typer.Argument(help="BCP 47 tag (e.g. he-IL); omit to CLEAR the stored locale."),
-    ] = None,
-) -> None:
-    """Set (or clear) a person's stored ``locale``.
-
-    ``locale`` is the operator override the rendering layer resolves text against, winning over
-    the channel-seeded value on every later turn. Omit ``locale`` to clear it back to
-    no-locale-known. The same write grant that forgets a thread sets a person's locale.
-
-    Example: ``tai conversations set-person-locale 4f1c0e2a-... he-IL``
-    """
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        data = client.put(f"/api/conversations/persons/{seg(person_id)}/locale", json={"locale": locale})
-    emit_result(ctx_obj, data)
-
-
-@app.command("send")
-@covers(("POST", "/api/conversations/{route_name}/thread/messages"))
-def send_message(
-    ctx: typer.Context,
-    route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
-    thread_id: Annotated[str, typer.Argument(help="Thread id (e.g. bridge:chat-line:+15550001111).")],
-    text: Annotated[str, typer.Option("--text", help="The message to send into the thread.")],
-    address: Annotated[
-        str | None,
-        typer.Option("--address", help="Send target on a linked person's thread (one of the person's addresses)."),
-    ] = None,
-) -> None:
-    """Send a message BY HAND into one thread, delivered as the route identity — no turn runs.
-
-    Allowed in either mode and it never flips the mode. A route-keyed id must carry the
-    route's ``bridge:<route_name>:`` prefix (else 400); a person thread not on the named route
-    is a 404. ``--address`` picks the send target on a linked person's aggregated thread and
-    must be one of the person's addresses; without it the target is the thread's newest
-    record, and an empty person thread with no ``--address`` is a 400. The route's target reads
-    the message at its next turn, in that turn's ``turn.unseen``.
-
-    The thread id rides the body, so an api-door id — which carries a percent-encoded
-    principal — reaches the door spelled exactly as the listing showed it.
-
-    Example: ``tai conversations send chat-line bridge:chat-line:+15550001111 --text 'On it.'``
-    """
-    ctx_obj = app_context(ctx)
-    body: dict = {"thread_id": thread_id, "text": text}
-    if address is not None:
-        body["address"] = address
-    with ctx_obj.client() as client:
-        data = client.post(f"/api/conversations/{seg(route_name)}/thread/messages", json=body)
-    emit_result(ctx_obj, data)
-
-
-@app.command("mode-get")
-@covers(("GET", "/api/conversations/{route_name}/thread/mode"))
-def get_mode(
-    ctx: typer.Context,
-    route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
-    thread_id: Annotated[str, typer.Argument(help="Thread id (e.g. bridge:chat-line:+15550001111).")],
-) -> None:
-    """Show a thread's control mode and where it comes from.
-
-    The mode is a per-thread override when one is set, otherwise the route's default.
-
-    Example: ``tai conversations mode-get chat-line bridge:chat-line:+15550001111``
-    """
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        data = client.get(f"/api/conversations/{seg(route_name)}/thread/mode", params={"thread_id": thread_id})
-    emit_result(ctx_obj, data)
-
-
-@app.command("mode-set")
-@covers(("PUT", "/api/conversations/{route_name}/thread/mode"))
-def set_mode(
-    ctx: typer.Context,
-    route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
-    thread_id: Annotated[str, typer.Argument(help="Thread id (e.g. bridge:chat-line:+15550001111).")],
-    mode: Annotated[str, typer.Argument(help="Control mode: 'agent' or 'manual'.")],
-) -> None:
-    """Set a thread's control mode override.
-
-    ``agent`` runs the target turn on the next inbound message; ``manual`` suppresses it so an
-    operator answers by hand, while platform control turns (pairing, greeting) still run. The
-    same write grant that forgets threads sets a thread's mode.
-
-    Example: ``tai conversations mode-set chat-line bridge:chat-line:+15550001111 manual``
-    """
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        data = client.put(
-            f"/api/conversations/{seg(route_name)}/thread/mode", json={"thread_id": thread_id, "mode": mode}
-        )
-    emit_result(ctx_obj, data)
-
-
-@app.command("get-message")
-@covers(("GET", "/api/conversations/{route_name}/messages/{message_id}"))
-def get_message(
-    ctx: typer.Context,
-    route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
-    message_id: Annotated[str, typer.Argument(help="Answer record message id (uuid4).")],
-) -> None:
-    """Read one conversation answer record.
-
-    Any holder of the conversations read grant reads any record on the route, whichever door it
-    arrived through; a non-admin caller gets the caller-safe projection, with the internal error
-    detail withheld.
-
-    Example: ``tai conversations get-message chat-line 4f1c...``
-    """
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        data = client.get(f"/api/conversations/{seg(route_name)}/messages/{seg(message_id)}")
-    emit_result(ctx_obj, data)
-
-
-@app.command("threads")
-@covers(("GET", "/api/conversations/{route_name}/threads"))
-def list_threads(
-    ctx: typer.Context,
-    route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
-    page: Annotated[int, typer.Option("--page", help="Page number, from 1.")] = 1,
-    page_size: Annotated[int, typer.Option("--page-size", help="Threads per page (capped server-side).")] = 50,
-    status: Annotated[
-        str | None,
-        typer.Option("--status", help="Keep only threads whose newest record's delivery_status is this one."),
-    ] = None,
-    address: Annotated[
-        str | None,
-        typer.Option("--address", help="Keep only threads whose id client-address suffix contains this substring."),
-    ] = None,
-) -> None:
-    """List a route's conversation threads, newest activity first (admin only).
-
-    ``--status`` and ``--address`` filter the listing with a bounded server-side scan; a page
-    that spent its scan budget reports ``truncated: true`` (matches may lie beyond it). An
-    unknown ``--status`` is refused (400).
-
-    Example: ``tai conversations threads chat-line --page 1 --status failed``
-    """
-    ctx_obj = app_context(ctx)
-    params: dict = {"page": page, "pageSize": page_size}
-    if status is not None:
-        params["status"] = status
-    if address is not None:
-        params["address"] = address
-    with ctx_obj.client() as client:
-        data = client.get(f"/api/conversations/{seg(route_name)}/threads", params=params)
-    emit_records(ctx_obj, data, route=("GET", "/api/conversations/{route_name}/threads"))
-
-
-@app.command("search")
-@covers(("GET", "/api/conversations/{route_name}/messages/search"))
-def search_messages(
-    ctx: typer.Context,
-    route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
-    q: Annotated[str, typer.Option("--q", help="The text to search the route's records for.")],
-    page: Annotated[int, typer.Option("--page", help="Page number, from 1.")] = 1,
-    page_size: Annotated[int, typer.Option("--page-size", help="Records per page (capped server-side).")] = 50,
-) -> None:
-    """Search a route's answer records by text, across all its threads (admin only).
-
-    Matches an inbound message or an answer containing ``q``. A bounded server-side scan, so a
-    page that spent its budget reports ``truncated: true`` (matches may lie beyond it).
-
-    Example: ``tai conversations search chat-line --q widget``
-    """
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        data = client.get(
-            f"/api/conversations/{seg(route_name)}/messages/search",
-            params={"q": q, "page": page, "pageSize": page_size},
-        )
-    emit_records(ctx_obj, data, route=("GET", "/api/conversations/{route_name}/messages/search"))
-
-
-@app.command("transcript")
-@covers(("GET", "/api/conversations/{route_name}/transcript"))
-def get_transcript(
-    ctx: typer.Context,
-    route_name: Annotated[str, typer.Argument(help="Route name (slug).")],
-    thread_id: Annotated[str, typer.Argument(help="Thread id (e.g. bridge:chat-line:+15550001111).")],
-    page: Annotated[int, typer.Option("--page", help="Page number, from 1.")] = 1,
-    page_size: Annotated[int, typer.Option("--page-size", help="Records per page (capped server-side).")] = 50,
-    order: Annotated[str, typer.Option("--order", help="Record order: 'asc' (oldest first) or 'desc'.")] = "asc",
-    q: Annotated[
-        str | None,
-        typer.Option("--q", help="Keep only records whose inbound text or answer contains this substring."),
-    ] = None,
-) -> None:
-    """Read one thread's transcript.
-
-    Any holder of the conversations read grant reads any thread's transcript on the route; an
-    unknown thread or route is a plain 404.
-
-    ``--order asc`` (the default) reads oldest first; ``--order desc`` reads newest first,
-    so page 1 always holds the latest messages — the order a live tail wants. The window
-    pages that order from its own end. ``--q`` filters to matching records with a bounded
-    server-side scan; a page that spent its budget reports ``truncated: true``, and under
-    ``--q`` a thread with no match reads as an empty page rather than a 404.
-
-    The thread id rides the query string, so an api-door id — which carries a
-    percent-encoded principal — reaches the door spelled exactly as the listing showed it.
-
-    Example: ``tai conversations transcript chat-line bridge:chat-line:+15550001111``
-    """
-    ctx_obj = app_context(ctx)
-    params: dict = {"thread_id": thread_id, "page": page, "pageSize": page_size, "order": order}
-    if q is not None:
-        params["q"] = q
-    with ctx_obj.client() as client:
-        data = client.get(f"/api/conversations/{seg(route_name)}/transcript", params=params)
-    emit_records(ctx_obj, data, route=("GET", "/api/conversations/{route_name}/transcript"))
-
-
-@app.command("failed")
-@covers(("GET", "/api/conversations/messages/failed"))
-def list_failed(ctx: typer.Context) -> None:
-    """List answer records whose delivery ended failed (admin only).
-
-    Example: ``tai conversations failed``
-    """
-    ctx_obj = app_context(ctx)
-    with ctx_obj.client() as client:
-        data = client.get("/api/conversations/messages/failed")
-    emit_records(ctx_obj, data, route=("GET", "/api/conversations/messages/failed"))
-
-
-# The per-target conversation configs are their own concern (conversation_configs.py); they
-# sit in this group as its ``config-*`` commands.
-app.command("config-list")(conversation_configs.list_configs)
-app.command("config-get")(conversation_configs.get_config)
-app.command("config-set")(conversation_configs.set_config)
-app.command("config-delete")(conversation_configs.delete_config)
+# A nameless sub-app's commands join this group under their own names.
+for _concern in (conversations_threads, conversations_messages, conversations_persons, conversations_configs):
+    app.add_typer(_concern.app)

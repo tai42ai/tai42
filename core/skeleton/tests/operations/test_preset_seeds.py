@@ -4,7 +4,7 @@ A plugin declares a default preset as a :class:`PresetSeed` at import time; the
 startup/reload handler :func:`apply_preset_seeds` creates it when absent (seeding its
 tool_meta), leaves a preset already present untouched, is idempotent across re-runs, and
 raises loudly on a real failure. These drive the applier over the REAL preset + tool_meta
-ops against the stateful in-memory fakes (the ``pg`` versioning fake + the autouse
+ops against the stateful in-memory fakes (the ``versioning_pg`` fake + the autouse
 tool_meta fake), so a seeded preset is created, registered LIVE, and its display metadata
 lands end-to-end, not mocked.
 
@@ -20,16 +20,14 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
 
 import pytest
 from tai42_contract.presets import PresetSeed, PresetSeedToolMeta
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.tool_meta import FolderNameConflictError
-from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.time_testing import poll_until, wait_reached
 
 import tai42_skeleton.db.locks as locks_module
-import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import BadRequestError
@@ -38,10 +36,16 @@ from tai42_skeleton.operations.presets.create import PresetSeedRefusedError
 from tai42_skeleton.presets.seeds import PresetSeedRegistry
 from tai42_skeleton.presets.store import PresetStoreView
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.advisory_locks import FakeAdvisoryLocks
-from ..versioning.conftest import FakeVersioningPg
+from .._fakes.mcp_surface import presets_and_tools_removed_after
+
+pytestmark = [
+    pytest.mark.usefixtures("door_context", "as_the_platform"),
+    pytest.mark.usefixtures(presets_and_tools_removed_after.__name__),
+    pytest.mark.usefixtures("ownership_gate_off"),
+]
+
 
 _SEED_LOGGER = "tai42_skeleton.operations.presets.create"
 
@@ -64,21 +68,6 @@ def _manifest() -> Manifest:
 # -- fixtures ----------------------------------------------------------------
 
 
-@pytest.fixture
-def pg(monkeypatch) -> FakeVersioningPg:
-    fake = FakeVersioningPg()
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield fake
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    return fake
-
-
 @pytest.fixture(autouse=True)
 def seed_locks(monkeypatch) -> FakeAdvisoryLocks:
     """This suite's OWN in-process stand-in for the create path's advisory lock, so the
@@ -92,31 +81,7 @@ def seed_locks(monkeypatch) -> FakeAdvisoryLocks:
 
 async def _first_of(*events: asyncio.Event) -> None:
     """Return as soon as ANY of *events* is set."""
-    waiters = [asyncio.ensure_future(event.wait()) for event in events]
-    try:
-        await asyncio.wait(waiters, return_when=asyncio.FIRST_COMPLETED)
-    finally:
-        for waiter in waiters:
-            waiter.cancel()
-
-
-@pytest.fixture(autouse=True)
-def _reset_preset_registry():
-    """Tear down every runtime-registered / quarantined preset after each test — the
-    singleton ``PresetManager`` outlives one ``app_context``."""
-    yield
-    mgr = instance.app.preset_manager
-
-    async def _clear() -> None:
-        for name in list(mgr.registered_names()):
-            await mgr.remove(name)
-        provider = instance.app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    for name in list(mgr.quarantined_names()):
-        mgr.drop_quarantine(name)
+    await poll_until(lambda: any(event.is_set() for event in events))
 
 
 # -- registry: duplicate-name guard ------------------------------------------
@@ -143,7 +108,7 @@ def test_seed_registry_all_preserves_order_and_reset_clears() -> None:
 # -- fresh boot: create + LIVE + tool_meta -----------------------------------
 
 
-def test_fresh_boot_creates_seed_live_and_applies_tool_meta(pg) -> None:
+def test_fresh_boot_creates_seed_live_and_applies_tool_meta(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             seed = PresetSeed(
@@ -183,7 +148,7 @@ def test_fresh_boot_creates_seed_live_and_applies_tool_meta(pg) -> None:
 # -- idempotence: re-run leaves a present preset untouched --------------------
 
 
-def test_rerun_is_a_noop(pg) -> None:
+def test_rerun_is_a_noop(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             seed = PresetSeed(
@@ -206,10 +171,35 @@ def test_rerun_is_a_noop(pg) -> None:
     asyncio.run(run())
 
 
+def test_a_seed_is_the_deployment_s_and_shared_with_everyone_with_no_acting_principal(
+    versioning_pg, monkeypatch
+) -> None:
+    # The applier runs at boot with nobody acting; with access control on, its create is the
+    # platform's own write, owned by the deployment and shared with every principal.
+    from tai42_skeleton.access_control.settings import AccessControlSettings
+    from tai42_skeleton.ownership import standing as standing_module
+
+    monkeypatch.setattr(standing_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
+
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            instance.app.presets.register_seed(PresetSeed(name="echo_default", description="d", base_tool="echo"))
+            await preset_ops.apply_preset_seeds()
+            ownership = await instance.app.presets.store.preset_ownership("echo_default")
+            assert (ownership.owner, ownership.visibility, ownership.shared_with, ownership.enabled) == (
+                "deployment",
+                "shared",
+                "*",
+                True,
+            )
+
+    asyncio.run(run())
+
+
 # -- blank seed display_name is refused loudly, never a blank label -----------
 
 
-def test_blank_display_name_seed_refused_loudly(pg) -> None:
+def test_blank_display_name_seed_refused_loudly(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # A whitespace-only display_name must be refused at the SAME door guard the overlay
@@ -235,7 +225,7 @@ def test_blank_display_name_seed_refused_loudly(pg) -> None:
 # -- concurrent-boot dedup: a sibling create loads locally (callable first boot) --
 
 
-def test_sibling_create_dedup_loads_seed_into_local_registry(pg, monkeypatch) -> None:
+def test_sibling_create_dedup_loads_seed_into_local_registry(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             seed = PresetSeed(
@@ -286,7 +276,7 @@ def test_sibling_create_dedup_loads_seed_into_local_registry(pg, monkeypatch) ->
 # -- concurrent-boot success window: present-in-store but locally absent → guard loads --
 
 
-def test_present_but_unregistered_seed_loaded_by_guard(pg) -> None:
+def test_present_but_unregistered_seed_loaded_by_guard(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             seed = PresetSeed(
@@ -321,7 +311,7 @@ def test_present_but_unregistered_seed_loaded_by_guard(pg) -> None:
 # -- concurrent appliers: the version AND the overlay land exactly once -------
 
 
-def test_concurrent_appliers_keep_version_and_overlay(pg, seed_locks, monkeypatch) -> None:
+def test_concurrent_appliers_keep_version_and_overlay(versioning_pg, seed_locks, monkeypatch) -> None:
     """Two workers boot against ONE database and apply the same seed.
 
     The interleaving driven here is the one that LOSES the overlay when the creates are
@@ -364,7 +354,7 @@ def test_concurrent_appliers_keep_version_and_overlay(pg, seed_locks, monkeypatc
             monkeypatch.setattr(PostgresToolMetaStore, "delete_meta", parking_delete_meta)
 
             second = asyncio.create_task(preset_ops._apply_one_seed(seed), name="applier-second")
-            await parked.wait()
+            await wait_reached(parked, "the second applier's park")
             first = asyncio.create_task(preset_ops._apply_one_seed(seed), name="applier-first")
             await first
             first_done.set()
@@ -396,7 +386,7 @@ def test_concurrent_appliers_keep_version_and_overlay(pg, seed_locks, monkeypatc
 # -- an operator's overlay edit survives every later boot --------------------
 
 
-def test_operator_overlay_edit_survives_reapply(pg) -> None:
+def test_operator_overlay_edit_survives_reapply(versioning_pg) -> None:
     """A seed fills its display metadata only where the overlay leaves it absent, so an
     operator's later rename is still there after the next boot's applier runs — and the
     preset is still on its first version."""
@@ -428,7 +418,7 @@ def test_operator_overlay_edit_survives_reapply(pg) -> None:
 # -- resolve_folder_path: a blank / all-blank path raises loudly --------------
 
 
-def test_folder_path_blank_segment_raises_loudly(pg) -> None:
+def test_folder_path_blank_segment_raises_loudly(versioning_pg) -> None:
     from tai42_skeleton.operations.tool_meta import resolve_folder_path
 
     async def run() -> None:
@@ -448,7 +438,7 @@ def test_folder_path_blank_segment_raises_loudly(pg) -> None:
 # -- resolve_folder_path: a lost folder-create race reuses the sibling's folder ---
 
 
-def test_folder_path_reuses_sibling_folder_on_conflict(pg, monkeypatch) -> None:
+def test_folder_path_reuses_sibling_folder_on_conflict(versioning_pg, monkeypatch) -> None:
     """A multi-worker boot runs many resolvers against ONE Postgres concurrently. With
     ``tool_folders`` carrying ``UNIQUE NULLS NOT DISTINCT (parent_id, name)``, a losing
     worker's create raises :class:`FolderNameConflictError`. The resolver must not raise —
@@ -524,7 +514,7 @@ def test_store_off_visible_skip_no_raise(monkeypatch, caplog) -> None:
 # -- rejected validation raises loudly at the lifecycle hook -----------------
 
 
-def test_invalid_seed_raises_loudly(pg) -> None:
+def test_invalid_seed_raises_loudly(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # A seed whose base_tool is not a registered tool cannot bind — the shared
@@ -549,7 +539,7 @@ def test_invalid_seed_raises_loudly(pg) -> None:
     asyncio.run(run())
 
 
-def test_a_seed_with_an_output_map_creates_the_mapped_preset(pg) -> None:
+def test_a_seed_with_an_output_map_creates_the_mapped_preset(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             seed = PresetSeed(
@@ -569,7 +559,7 @@ def test_a_seed_with_an_output_map_creates_the_mapped_preset(pg) -> None:
     asyncio.run(run())
 
 
-def test_a_seed_whose_map_the_create_path_refuses_raises_loudly(pg) -> None:
+def test_a_seed_whose_map_the_create_path_refuses_raises_loudly(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             seed = PresetSeed(name="echo_unpaired", description="d", base_tool="echo", input_map="{text: .}")

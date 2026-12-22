@@ -3,6 +3,8 @@ enumeration snapshot."""
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 from pydantic import BaseModel
 from tai42_contract.access_control.identity import AuthIdentity
@@ -11,6 +13,7 @@ from tai42_contract.accounts.models import (
     FormMethod,
     LoginMethod,
     MemberAction,
+    MemberEntry,
     MemberListing,
     SessionRevocation,
 )
@@ -30,21 +33,21 @@ from tai42_kit.accounts.registry import (
     iter_accounts_provider_factories,
     iter_accounts_provider_factories_staged,
     register_accounts_provider,
+    registrations_fresh,
     reset_registry,
 )
-from tai42_kit.registry.staged import StagedGeneration
 
 
 @pytest.fixture(autouse=True)
-def _clean_registries(monkeypatch: pytest.MonkeyPatch):  # pyright: ignore[reportUnusedFunction]
+def _clean_registries() -> Iterator[None]:  # pyright: ignore[reportUnusedFunction]
     """Run each test against empty accounts and identity registries.
 
     Both registries are module-global state, and register_accounts_provider dual-writes into the
-    identity registry. Each test gets fresh generations; the process's own generations, holding
-    what plugin modules registered at import, are put back when it ends.
+    identity registry. Each test runs both fresh; the process's own registrations, what plugin
+    modules registered at import, are back when it ends.
     """
-    monkeypatch.setattr(accounts_registry._PROVIDERS, "_generation", StagedGeneration(dict))
-    monkeypatch.setattr(identity_registry._PROVIDERS, "_generation", StagedGeneration(dict))
+    with accounts_registry.registrations_fresh(), identity_registry.registrations_fresh():
+        yield
 
 
 class _FakeAccounts(AccountsProvider):
@@ -66,6 +69,9 @@ class _FakeAccounts(AccountsProvider):
 
     async def list_members(self) -> MemberListing:
         return MemberListing(members=[], invites=[])
+
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
 
     def display_name(self) -> str:
         return "Alpha"
@@ -199,3 +205,18 @@ def test_abort_drops_the_staged_generation():
     register_accounts_provider("dropped", _other_factory)
     abort_staging()
     assert iter_accounts_provider_factories_staged() == [("live", _fake_factory)]
+
+
+def test_registrations_fresh_runs_the_block_on_no_provider_and_no_staging_and_gives_entry_back():
+    register_accounts_provider("live", _fake_factory)
+    begin_staging()
+    register_accounts_provider("next", _other_factory)
+
+    with registrations_fresh():
+        assert iter_accounts_provider_factories_staged() == []
+        register_accounts_provider("inside", _other_factory)
+        assert iter_accounts_provider_factories() == [("inside", _other_factory)]
+
+    assert iter_accounts_provider_factories_staged() == [("next", _other_factory)]
+    abort_staging()
+    assert iter_accounts_provider_factories() == [("live", _fake_factory)]

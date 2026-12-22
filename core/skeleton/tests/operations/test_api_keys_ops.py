@@ -22,6 +22,8 @@ from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import api_keys as ops
 from tai42_skeleton.operations.errors import BadRequestError, ForbiddenError, NotFoundError, NotSupportedError
 
+from .._fakes.access_control_gate import set_access_control
+
 
 def _caller(*, caller_id="c", scopes=None, is_admin=False, owner_claim=None) -> authority.Caller:
     return authority.Caller(
@@ -77,7 +79,6 @@ async def test_edit_api_key_non_admin_scope_superset_is_bad_request(monkeypatch)
 
 
 async def test_add_scope_url_value_error_maps_to_bad_request(monkeypatch):
-    monkeypatch.setattr(ops, "access_control_settings", lambda: AccessControlSettings(enable=True))
 
     async def _boom(_scope_id, _url, _pattern):
         raise ValueError("bad scope mapping")
@@ -281,7 +282,6 @@ async def test_edit_and_revoke_disabled_refuse(monkeypatch):
 async def test_route_writers_refuse_a_malformed_url_with_bad_request(monkeypatch, url):
     # The route-table writers store the canonical url; a url with no canonical form names
     # no row, so every route door answers 400 before the store is touched.
-    monkeypatch.setattr(ops, "access_control_settings", lambda: AccessControlSettings(enable=True))
     monkeypatch.setattr(ops, "resolve_caller", lambda: _make(_caller(is_admin=True)))
 
     with pytest.raises(BadRequestError, match="path"):
@@ -342,6 +342,12 @@ async def test_role_and_version_reads_disabled_answer_empty(monkeypatch):
 
 async def _make(caller: authority.Caller) -> authority.Caller:
     return caller
+
+
+@pytest.fixture(autouse=True)
+def _access_control_on(monkeypatch):
+    """Access control on: key management refuses with it off, which a test asserts by turning it off itself."""
+    set_access_control(monkeypatch, enable=True)
 
 
 @pytest.fixture(autouse=True)

@@ -13,14 +13,9 @@ module loads it, and forks there while a second thread holds that module's impor
 
 from __future__ import annotations
 
-import os
 import subprocess
 import sys
 import textwrap
-
-import pytest
-
-pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 
 _CHILD_SETTLES_WITHIN = 10.0
 

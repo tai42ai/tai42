@@ -1,7 +1,7 @@
 """The MCP ``tools/call`` edge carries a caller-named ``subject`` in the request ``_meta``.
 
-The edge reads ``_meta["tai42/subject"]`` and deposits the same ``door="api"`` state context the
-direct run-tool doors deposit, so a tool whose ``ask(mode="async")`` parks over MCP indexes under
+The edge reads ``_meta["tai42/subject"]`` and deposits the ``mcp`` door's state context with that
+subject, as the direct run-tool doors deposit theirs, so a tool whose ``ask(mode="async")`` parks over MCP indexes under
 the named subject. A malformed subject is refused loudly at the edge, never silently dropped.
 
 Over ``replicas_stack`` (the app ``/mcp`` edge, the async-park probe tools, access control off):
@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 
 pytestmark = pytest.mark.needs("kind:interactions", "probe-tools")
 
@@ -31,13 +32,7 @@ def _subject(key: str) -> dict[str, str]:
 async def _parked_ids(api: Any, subject: dict[str, str]) -> list[str]:
     """The ids ``list_parked`` reports for ``subject``, read through the run-tool HTTP door which
     deposits that subject's context — the same interaction store the MCP edge parked into."""
-    answer = await api.post(
-        "/api/run-tool",
-        json={"tool_name": "list_parked", "arguments": {}, "subject": subject},
-        expect=200,
-    )
-    assert answer["kind"] == "result", answer
-    return [entry["id"] for entry in answer["result"]]
+    return [entry["id"] for entry in await run_result(api, "list_parked", {}, subject)]
 
 
 async def test_mcp_call_edge_carries_subject(replicas_stack: TaiStack, uniq: Callable[[str], str]) -> None:

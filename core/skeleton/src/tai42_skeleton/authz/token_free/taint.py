@@ -33,7 +33,7 @@ from .nodes import (
 )
 
 # The one context field whose content a fire cannot reproduce, and the one claim inside
-# it that IS readable at a fire (from the execution key's stored policy data).
+# it that IS readable at a fire (from the key's stored policy data).
 _IDENTITY_FIELD = "identity"
 _OWNER_REFERENCE = f".{_IDENTITY_FIELD}.{OWNER_USER_ID_CLAIM}"
 

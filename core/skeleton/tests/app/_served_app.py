@@ -33,20 +33,23 @@ from sse_starlette.sse import AppStatus
 from starlette.applications import Starlette
 from starlette.routing import Mount
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_identity_redis import redis_api_key_provider as provider_module
 from tai42_identity_redis.settings import redis_identity_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_skeleton import asgi
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
-from tai42_skeleton.access_control.roles import viewer_jq
+from tai42_skeleton.access_control.role_surface import viewer_jq
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.plugins import registry as studio_registry
 
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .._fakes.access_control_gate import set_access_control
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    install_access_control_stores,
+)
 
 ADMIN_KEY = "admin-raw-key"
 VIEWER_KEY = "viewer-raw-key"
@@ -71,7 +74,7 @@ MCP_CALL_TIMEOUT_S = RELOAD_SWAP_BOUND_S + REQUEST_TIMEOUT_S
 
 
 def _identity(raw_key: str, key_id: str, owner_id: str) -> tuple[str, dict[str, str]]:
-    identity_key = f"{redis_identity_settings().key_prefix}{hash_api_key(raw_key)}"
+    identity_key = redis_identity_settings().record_key(hash_api_key(raw_key))
     return identity_key, {"user_id": key_id, "description": "d", "owner_user_id": owner_id}
 
 
@@ -87,22 +90,33 @@ def install_access_control(monkeypatch: pytest.MonkeyPatch) -> AccessControl:
     """Provision an administrator key and a viewer key over in-memory identity and policy stores.
 
     The admin's key and owner carry the universal scope with no condition; the viewer's owner
-    carries the seeded viewer condition. No route row is stored.
+    carries the seeded viewer condition. No route row is stored. Access control is on.
     """
+    set_access_control(monkeypatch, enable=True)
     fake = FakeRedis(
         hashes=dict([_identity(ADMIN_KEY, "ad-key", "ad-owner"), _identity(VIEWER_KEY, "vw-key", "vw-owner")])
     )
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
     pg = FakeAccessControlPg()
     pg.add_policy("ad-key", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "ad-owner"})
     pg.add_policy("ad-owner", scopes=["*"])
     pg.add_policy("vw-key", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "vw-owner"})
     pg.add_policy("vw-owner", scopes=["*"], condition={"content": viewer_jq()})
-    ctx = make_client_ctx(fake)
-    monkeypatch.setattr(policy_module, "client_ctx", ctx)
-    monkeypatch.setattr(provider_module, "client_ctx", ctx)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_stores(monkeypatch, pg, fake)
     return AccessControl(redis=fake, pg=pg)
+
+
+# The SDK answers a streamable-HTTP POST, and opens a session's GET stream, with an SSE response
+# whose reader stream the response iterates to its end and never closes; anyio reports that
+# reader as unclosed when it is freed. A third-party resource report, matched narrowly.
+IGNORE_UNCLOSED_SSE_READER = pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning")
+
+
+@pytest.fixture
+def served_process(monkeypatch: pytest.MonkeyPatch, process_env_restored: None, route_registry_restored: None) -> None:
+    """The process a served app boots in: the access-control gate ON over in-memory stores and no
+    stored env; the env and the route records the boot leaves are restored after the test."""
+    install_access_control(monkeypatch)
+    monkeypatch.setattr(app.config.config_manager, "read_env", dict)
 
 
 def studio_bundle(root: Path) -> Path:
@@ -181,11 +195,12 @@ async def served(
     server = uvicorn.Server(config)
     task = asyncio.create_task(server.serve())
     try:
-        while not server.started:
-            if task.done():
-                task.result()
-                raise RuntimeError("the served app stopped before it started")
-            await asyncio.sleep(0.01)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not server.started:
+                if task.done():
+                    task.result()
+                    raise RuntimeError("the served app stopped before it started")
+                await asyncio.sleep(0.01)
         port = server.servers[0].sockets[0].getsockname()[1]
         origin = f"http://127.0.0.1:{port}"
         yield Served(base_url=f"{origin}{prefix}", origin=origin, server=server, serving=task)

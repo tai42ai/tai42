@@ -10,8 +10,7 @@
  * built-in sentences.
  *
  * Tokens are filled with {@link fillToken}: `{subject}` (the thing a door refused) in
- * `too_long` and `not_sent`, `{reason}` (the answer door's own reason) in `answer_refused`
- * and `answer_retries_spent`.
+ * `too_long` and `not_sent`, `{reason}` (the answer door's own reason) in `answer_refused`.
  */
 
 /** The built-in refusal sentences, one per `transport` member. */
@@ -20,17 +19,19 @@ export const BUILT_IN_TRANSPORT_WORDS = {
   wrong_site: 'This chat only works on the site it belongs to.',
   not_listening: "This chat isn't available — there's no one listening on the other end.",
   already_answered: 'That question was already answered.',
+  question_closed: 'That question was closed.',
+  question_expired: 'That question expired.',
+  question_gone: 'That question is no longer open.',
   busy: "I'm getting a lot of messages right now — give me a minute and send that again.",
   not_switched_on: 'Chat is not switched on for this deployment.',
   too_long: '{subject} is too long to send — try again with a shorter one.',
   not_sent: "{subject} couldn't be sent.",
   failed: "Something went wrong — that didn't get through. Try again.",
   attachment_gone: 'That attachment is no longer available — attach it again to send it.',
-  attachment_already_sent: 'That attachment was already sent with another message.',
   entry_refused: 'This chat is private. Open it from the link you were given.',
   answer_refused: 'That answer was not accepted. {reason}',
   answer_retries_spent:
-    'That answer was not accepted, and that question can no longer be answered. {reason}',
+    'That answer was not accepted, and that question can no longer be answered.',
   subject_message: 'That message',
   subject_answer: 'That answer',
   subject_form: 'That form',

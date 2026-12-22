@@ -1,4 +1,9 @@
-"""The Starlette authentication backend that verifies a request's credential and authorizes its policy."""
+"""The access-control backend: a request's credential verified to a caller with its standing, and its policy decided.
+
+The two are separate steps because the policy decision renders stored conditions as the
+caller: :class:`~tai42_skeleton.access_control.decision.AccessDecisionMiddleware` binds the
+caller's execution identity between them and keeps it bound over the route.
+"""
 
 import logging
 import time
@@ -6,7 +11,9 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from starlette.authentication import AuthCredentials, AuthenticationBackend, AuthenticationError, UnauthenticatedUser
+from fastmcp.server.auth import AccessToken
+from starlette.authentication import AuthCredentials, AuthenticationError
+from starlette.requests import HTTPConnection
 from tai42_contract.access_control import API_KEY_HEADER
 from tai42_contract.access_control.context import reset_request_resource, set_request_resource
 
@@ -43,6 +50,20 @@ class _AuthorizedPolicy:
     standing: Standing
     dynamic_context: dict[str, Any]
     version: int
+
+
+@dataclass(frozen=True)
+class AuthenticatedCaller:
+    """A request's verified caller with its standing, before its policy is decided.
+
+    ``credentials`` and ``user`` carry the effective (owner-attenuated) scopes and the admin
+    verdict the request is finalized with; ``canonical_path`` is the path the decision reasons on.
+    """
+
+    credentials: AuthCredentials
+    user: TaiUser
+    canonical_path: str
+    authorized: _AuthorizedPolicy
 
 
 # The server-side log line each standing refusal writes, formatted with the principal and the
@@ -99,9 +120,9 @@ class AuthorizationError(AuthenticationError):
 
     Either the policy condition rejected them or the policy decision could not be completed.
 
-    It subclasses ``AuthenticationError`` so Starlette's ``AuthenticationMiddleware``
-    still routes it through ``on_error``, but the distinct type lets the error
-    handler render it as 403 (authenticated but forbidden) rather than 401.
+    It subclasses ``AuthenticationError`` so the decision middleware routes it through
+    ``on_error`` like any refusal, but the distinct type lets the error handler render it as
+    403 (authenticated but forbidden) rather than 401.
 
     ``cause`` is the INTERNAL denial cause (a ``DenialCause``) for debugging/logging —
     it never reaches the client body (the external response stays a generic 403 that
@@ -127,8 +148,8 @@ class ReloadInProgressError(AuthenticationError):
     """Authentication could not resolve its providers because a reload holds the gate.
 
     The reload cleared the identity registry (its reset->reimport window).
-    Subclasses ``AuthenticationError`` so ``AuthenticationMiddleware`` still routes it
-    through ``on_error``, where the handler renders the shared retriable ``reloading``
+    Subclasses ``AuthenticationError`` so the decision middleware routes it through
+    ``on_error``, where the handler renders the shared retriable ``reloading``
     envelope (HTTP 503) instead of a spurious 401 — the run surface's contract, now
     honored on the auth path that runs before it.
     """
@@ -165,8 +186,8 @@ def _request_resource(scope: Mapping[str, Any], canonical_path: str | None) -> s
     return mcp_resource_url(endpoint)
 
 
-class AccessControlAuthBackend(AuthenticationBackend):
-    """Starlette auth backend: verifies a request's credential and resolves its authorized policy."""
+class AccessControlAuthBackend:
+    """Verifies a request's credential to an :class:`AuthenticatedCaller`, and decides that caller's policy."""
 
     def __init__(self, verifier: AccessControlVerifier, settings: AccessControlSettings):
         """Bind the credential ``verifier`` and access-control ``settings``."""
@@ -230,8 +251,13 @@ class AccessControlAuthBackend(AuthenticationBackend):
             return False
         return is_always_public_prefix(canonical, self.settings) or _declared_pre_auth(canonical, method)
 
-    async def authenticate(self, conn):
-        """Resolve the connection's credential to ``(AuthCredentials, user)``, or deny with a typed error."""
+    async def authenticate(self, conn: HTTPConnection) -> AuthenticatedCaller | None:
+        """Resolve the connection's credential to its caller and standing, ``None`` for an unauthenticated request.
+
+        A bad credential raises ``AuthenticationError``, a caller with no standing
+        :class:`AuthorizationError`. The caller's policy is not decided here: :meth:`decide_policy`
+        does, under the caller's bound identity.
+        """
         # The canonical request path, from the RAW target so a record ``{key}``'s encoded
         # slash stays ONE segment — the SAME form the router and the resource guard reason
         # on. A malformed target has no canonical form (``None``): not the login surface,
@@ -251,7 +277,7 @@ class AccessControlAuthBackend(AuthenticationBackend):
         # login/recovery door that replaces it. No verification, no provider I/O. Any other
         # public route still verifies a presented credential: it keeps the caller's identity.
         if self._is_pre_auth_surface(canonical_path, conn.scope.get("method")):
-            return AuthCredentials(["unauthenticated"]), UnauthenticatedUser()
+            return None
 
         # 1. Resolve Identity
         # This will either return a token, return None (participant), or raise AuthenticationError (bad token).
@@ -263,7 +289,7 @@ class AccessControlAuthBackend(AuthenticationBackend):
             reset_request_resource(resource_token)
 
         if not access_token:
-            return AuthCredentials(["unauthenticated"]), UnauthenticatedUser()
+            return None
 
         user_id = access_token.client_id
 
@@ -276,13 +302,8 @@ class AccessControlAuthBackend(AuthenticationBackend):
 
         authorized = await self._resolve_authorized_policy(access_token, user_id)
         standing = authorized.standing
-        method = conn.scope.get("method")
 
-        await self._enforce_conditions(canonical_path, method, user_id, access_token, authorized)
-
-        await self._enforce_tag_level(standing, canonical_path, method, user_id, authorized.version)
-
-        # 6. Finalize with the effective scopes, stamping the admin discriminator so the
+        # Finalize with the effective scopes, stamping the admin discriminator so the
         # resource guard can admit a super-admin to a path the app does not serve and no row
         # maps (a registered authed route resolves to the universal scope, not that carve-out).
         # Admin is computed on the EFFECTIVE (owner-attenuated) policy — the key's scopes capped
@@ -291,15 +312,33 @@ class AccessControlAuthBackend(AuthenticationBackend):
         # and an owned condition-free ``["*"]`` key fails CLOSED (it inherits its owner's jq
         # base through the owner's condition).
         access_token.scopes = standing.effective_scopes
-        return AuthCredentials(scopes=standing.effective_scopes), TaiUser(access_token, is_admin=standing.is_admin)
+        return AuthenticatedCaller(
+            credentials=AuthCredentials(scopes=standing.effective_scopes),
+            user=TaiUser(access_token, is_admin=standing.is_admin),
+            canonical_path=canonical_path,
+            authorized=authorized,
+        )
 
-    async def _resolve_authorized_policy(self, access_token, user_id: str) -> _AuthorizedPolicy:
+    async def decide_policy(self, conn: HTTPConnection, caller: AuthenticatedCaller) -> None:
+        """Enforce ``caller``'s policy conditions, then its per-tag level; a deny raises :class:`AuthorizationError`.
+
+        Run under the caller's bound execution identity: a stored condition renders as the
+        caller's use of it.
+        """
+        token = caller.user.token
+        method = conn.scope.get("method")
+        await self._enforce_conditions(caller.canonical_path, method, token.client_id, token, caller.authorized)
+        await self._enforce_tag_level(
+            caller.authorized.standing, caller.canonical_path, method, token.client_id, caller.authorized.version
+        )
+
+    async def _resolve_authorized_policy(self, access_token: AccessToken, user_id: str) -> _AuthorizedPolicy:
         # 2 & 3. The policy version (read ONCE for the whole decision), the principal's standing
         # at it, and the live context (fresh). A credential that verifies against a principal the
         # policy store no longer knows (the residue mid-revoke), a disabled principal, an owned
         # key whose owner is gone or disabled, or a credential whose owner claim is not the
         # stored owner is denied here — "authenticated" never means "has no standing". A backend
-        # error fails closed as a clean deny, never a raw 500: the AuthenticationMiddleware's
+        # error fails closed as a clean deny, never a raw 500: the decision middleware's
         # on_error handler renders it.
         enforcer = self.enforcer
         try:

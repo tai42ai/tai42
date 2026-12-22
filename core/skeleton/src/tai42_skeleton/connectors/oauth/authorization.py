@@ -1,22 +1,22 @@
 """The one resolved-authorization seam every OAuth door of the connectors engine uses.
 
-The four doors — the authorize URL, the code exchange, the refresh and the revoke — never read
-``descriptor.oauth`` or the env client names themselves: they ask :func:`resolve_authorization` for
-the endpoints (from the descriptor for a declared provider, from :func:`discover` for a discovered
-one) and :func:`resolve_client` for the client. A caller already bound to an issuer (a login's, a
-grant's) asks for that issuer; a descriptor's ``issuer`` pin wins over it.
+The four doors — the authorize URL, the code exchange, the refresh and the revoke — never read the
+connector's sign-in themselves: they ask :func:`resolve_authorization` for the endpoints (from the
+sign-in for a declared one, from :func:`discover` for a discovered one) and :func:`resolve_client`
+for the client — the connector's vendor app, a client this deployment registered, or its
+client-identity document; the recipe names no client. A caller already bound to an issuer (a
+login's, a grant's) asks for that issuer.
 """
 
 from __future__ import annotations
 
-import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from typing import Literal
 
-from tai42_contract.connectors.errors import ConnectorClientRequiredError, OperatorMisconfiguredError
+from tai42_contract.connectors.errors import ConnectorClientRequiredError
 from tai42_contract.connectors.models import ConnectionGrant, ConnectionRecord
-from tai42_contract.connectors.providers import OAuthEndpoints, ProviderDescriptor
+from tai42_contract.connectors.providers import ConnectorDescriptor, OAuthSignIn
 from tai42_contract.errors import ErrorKind
 
 from tai42_skeleton.connectors.oauth import client_document, registration
@@ -24,25 +24,25 @@ from tai42_skeleton.connectors.oauth.client import ClientAuthMethod, OAuthError
 from tai42_skeleton.connectors.oauth.discovery import OAuthDiscoveryError, discover, same_issuer
 from tai42_skeleton.connectors.store import client_store
 
-ClientSource = Literal["env", "manual", "document", "dynamic"]
+ClientSource = Literal["manual", "document", "dynamic"]
 
 OFFLINE_ACCESS = "offline_access"
 
 
 @dataclass(frozen=True)
 class ResolvedAuthorization:
-    """The endpoints and facts one OAuth door needs, for a declared or a discovered provider.
+    """The endpoints and facts one OAuth door needs, for a declared or a discovered sign-in.
 
-    ``guarded`` marks a discovered provider: every request to these endpoints goes through the URL
-    guard. A declared provider carries no issuer, no resource, no scopes from discovery and both
-    capability flags ``False``.
+    ``guarded`` marks a discovered sign-in: every request to these endpoints goes through the URL
+    guard. A declared sign-in carries its declared issuer, no resource, no scopes from discovery
+    and both capability flags ``False``.
     """
 
     authorization_endpoint: str
     token_endpoint: str
     revocation_endpoint: str | None
     registration_endpoint: str | None
-    issuer: str | None
+    issuer: str
     resource: str | None
     challenge_scopes: tuple[str, ...] | None
     scopes_supported: tuple[str, ...]
@@ -64,7 +64,7 @@ class ResolvedClient:
     client_secret: str | None = field(repr=False)
     auth_method: ClientAuthMethod
     source: ClientSource
-    # The client-store row of a manual or dynamic client; ``None`` for an env or document client.
+    # The client-store row of a manual or dynamic client; ``None`` for a document client.
     client_row_id: str | None = None
 
 
@@ -81,10 +81,10 @@ class OAuthAuthorizationCancelledError(OAuthError):
 
 
 class GrantUnservableError(Exception):
-    """A stored grant can no longer be refreshed or revoked under its provider's current descriptor.
+    """A stored grant can no longer be refreshed or revoked under its connector's current sign-in.
 
-    The grant belongs to another authorization server or another client than the descriptor names;
-    nothing carrying a secret or a token was sent. A refresh takes the terminal transition.
+    The grant belongs to another authorization server than the sign-in names; nothing carrying a
+    secret or a token was sent. A refresh takes the terminal transition.
     """
 
 
@@ -93,7 +93,7 @@ class GrantAuthorization:
     """How a stored grant is refreshed or revoked: the resolved endpoints, its client and its ``resource``."""
 
     resolved: ResolvedAuthorization
-    # The stored client the grant was issued to; ``None``: the env client.
+    # The client the grant was issued to.
     client_id: str | None
     resource: str | None
 
@@ -101,20 +101,24 @@ class GrantAuthorization:
 # -- endpoints -----------------------------------------------------------------------------------
 
 
-def _declared_endpoints(descriptor: ProviderDescriptor) -> OAuthEndpoints:
-    if descriptor.oauth is None:
-        raise RuntimeError(f"provider {descriptor.id!r} has no oauth endpoints (not a declared oauth provider)")
-    return descriptor.oauth
+def _sign_in(descriptor: ConnectorDescriptor) -> OAuthSignIn:
+    sign_in = descriptor.sign_in
+    if sign_in is None:
+        raise RuntimeError(f"connector {descriptor.id!r} has no oauth way: it has no authorization")
+    return sign_in
 
 
-def _declared(descriptor: ProviderDescriptor) -> ResolvedAuthorization:
-    endpoints = _declared_endpoints(descriptor)
+def _declared(descriptor: ConnectorDescriptor) -> ResolvedAuthorization:
+    sign_in = _sign_in(descriptor)
+    endpoints, issuer = sign_in.endpoints, sign_in.issuer
+    if endpoints is None or issuer is None:
+        raise RuntimeError(f"connector {descriptor.id!r} has a discovered sign-in, not a declared one")
     return ResolvedAuthorization(
         authorization_endpoint=endpoints.authorize,
         token_endpoint=endpoints.token,
         revocation_endpoint=endpoints.revoke,
         registration_endpoint=None,
-        issuer=None,
+        issuer=issuer,
         resource=None,
         challenge_scopes=None,
         scopes_supported=(),
@@ -127,20 +131,18 @@ def _declared(descriptor: ProviderDescriptor) -> ResolvedAuthorization:
 
 
 async def resolve_authorization(
-    descriptor: ProviderDescriptor, *, bound_issuer: str | None = None, fresh: bool = False
+    descriptor: ConnectorDescriptor, *, bound_issuer: str | None = None, fresh: bool = False
 ) -> ResolvedAuthorization:
-    """Resolve the endpoints and facts of ``descriptor`` for one door.
+    """Resolve the endpoints and facts of ``descriptor``'s sign-in for one door.
 
-    Declared: from ``descriptor.oauth``. Discovered: from :func:`discover` of the provider's MCP URL,
-    bound to the descriptor's ``issuer`` pin, else to the caller's ``bound_issuer``; a bound issuer
-    the server does not list raises ``OAuthDiscoveryError(step="issuer-mismatch")``. A no-auth
-    descriptor raises ``RuntimeError`` (a caller bug).
+    Declared: from the sign-in's endpoints and issuer. Discovered: from :func:`discover` of the
+    connector's MCP URL, bound to the caller's ``bound_issuer``; a bound issuer the server does not
+    list raises ``OAuthDiscoveryError(step="issuer-mismatch")``. A connector with no oauth way
+    raises ``RuntimeError`` (a caller bug).
     """
-    if descriptor.kind != "oauth":
-        raise RuntimeError(f"provider {descriptor.id!r} is a no-auth provider: it has no authorization")
-    if not descriptor.is_discovered:
+    if not _sign_in(descriptor).is_discovered:
         return _declared(descriptor)
-    found = await discover(descriptor.discovery_url, fresh=fresh, bound_issuer=descriptor.issuer or bound_issuer)
+    found = await discover(descriptor.discovery_url, fresh=fresh, bound_issuer=bound_issuer)
     return ResolvedAuthorization(
         authorization_endpoint=found.authorization_endpoint,
         token_endpoint=found.token_endpoint,
@@ -161,27 +163,8 @@ async def resolve_authorization(
 # -- clients -------------------------------------------------------------------------------------
 
 
-def _required_env(env_var: str, *, provider_id: str) -> str:
-    """Read a required operator-supplied env var; an unset or empty value raises :class:`OperatorMisconfiguredError`."""
-    value = os.environ.get(env_var, "")
-    if not value:
-        raise OperatorMisconfiguredError(env_var=env_var, provider_id=provider_id)
-    return value
-
-
-def _env_client(descriptor: ProviderDescriptor) -> ResolvedClient:
-    if not descriptor.client_id_env or not descriptor.client_secret_env:
-        raise RuntimeError(f"provider {descriptor.id!r} declares no env client")
-    return ResolvedClient(
-        client_id=_required_env(descriptor.client_id_env, provider_id=descriptor.id),
-        client_secret=_required_env(descriptor.client_secret_env, provider_id=descriptor.id),
-        auth_method="client_secret_post",
-        source="env",
-    )
-
-
 async def resolve_client(
-    descriptor: ProviderDescriptor,
+    descriptor: ConnectorDescriptor,
     resolved: ResolvedAuthorization,
     *,
     redirect_uri: str | None = None,
@@ -190,27 +173,16 @@ async def resolve_client(
 ) -> ResolvedClient:
     """Resolve the client a door authenticates as.
 
-    A descriptor that names env client variables resolves the env client (``client_secret_post``;
-    an unset variable raises :class:`OperatorMisconfiguredError`). Otherwise:
-
     * ``client_id`` given (a grant's client, or the client a login started with): this
       deployment's client-identity document when ``client_id`` is its URL, else the stored client
       of that id at ``resolved.issuer``; a missing or dead row raises.
     * ``redirect_uri`` given (a new flow from deployment ``origin``), the first that applies: the
-      provider's manual client for the issuer; the client-identity document, when the server
+      connector's vendor app for the issuer; the client-identity document, when the server
       supports it and ``origin`` is a document origin; a usable dynamic client registered for
       ``redirect_uri``; a client registered now at the server's registration endpoint.
     * neither, or none of these: :class:`ConnectorClientRequiredError`.
     """
-    if descriptor.client_id_env or descriptor.client_secret_env:
-        if client_id is not None:
-            raise ConnectorClientRequiredError(
-                descriptor.id, "the grant was issued to a stored client; the descriptor names an env client"
-            )
-        return _env_client(descriptor)
     issuer = resolved.issuer
-    if issuer is None:
-        raise ConnectorClientRequiredError(descriptor.id, "a provider with no issuer needs an env client")
     if client_id is not None:
         return await _client_of_grant(descriptor, issuer, client_id)
     if redirect_uri is not None:
@@ -232,7 +204,7 @@ def _stored(found: client_store.StoredClient) -> ResolvedClient:
     )
 
 
-async def _client_of_grant(descriptor: ProviderDescriptor, issuer: str, client_id: str) -> ResolvedClient:
+async def _client_of_grant(descriptor: ConnectorDescriptor, issuer: str, client_id: str) -> ResolvedClient:
     if client_document.is_own_client_document(client_id):
         return _document_client(client_id)
     found = await client_store.active_client_store().get(descriptor.id, issuer, client_id)
@@ -246,7 +218,7 @@ async def _client_of_grant(descriptor: ProviderDescriptor, issuer: str, client_i
 
 
 async def _client_for_flow(
-    descriptor: ProviderDescriptor,
+    descriptor: ConnectorDescriptor,
     resolved: ResolvedAuthorization,
     issuer: str,
     redirect_uri: str,
@@ -272,52 +244,40 @@ async def _client_for_flow(
 # -- grants --------------------------------------------------------------------------------------
 
 
-async def resolve_for_grant(descriptor: ProviderDescriptor, grant: ConnectionGrant | None) -> GrantAuthorization:
-    """Resolve how a stored grant is refreshed or revoked under ``descriptor`` as it is now.
+async def resolve_for_grant(descriptor: ConnectorDescriptor, grant: ConnectionGrant | None) -> GrantAuthorization:
+    """Resolve how a stored grant is refreshed or revoked under ``descriptor``'s sign-in as it is now.
 
-    Raises :class:`GrantUnservableError` when the grant belongs to another client or authorization
-    server than the descriptor names (a stored-client grant under an env-client descriptor; a pin that
-    names another issuer; an unpinned server that no longer lists the grant's issuer).
-    ``OAuthDiscoveryError`` otherwise propagates (a pinned issuer the server does not list, or any
-    other discovery failure): the grant may still recover. A grant made with the env client under a
-    descriptor that is declared again is served the declared way, with no ``resource``.
+    Raises :class:`GrantUnservableError` when the grant belongs to another authorization server than
+    the sign-in names (a declared issuer the grant was not issued by; a server that no longer lists
+    the grant's issuer). ``OAuthDiscoveryError`` otherwise propagates: the grant may still recover.
     """
-    if grant is not None and grant.client_id is not None and descriptor.client_id_env:
-        raise GrantUnservableError(
-            f"the grant was issued to the stored client {grant.client_id!r}; "
-            f"provider {descriptor.id!r} names an env client"
+    if not _sign_in(descriptor).is_discovered:
+        declared = _declared(descriptor)
+        if grant is not None and not same_issuer(grant.issuer, declared.issuer):
+            raise GrantUnservableError(
+                f"connector {descriptor.id!r} declares the issuer {declared.issuer!r}; the grant was issued by "
+                f"{grant.issuer!r}"
+            )
+        return GrantAuthorization(
+            resolved=declared, client_id=None if grant is None else grant.client_id, resource=None
         )
-    if not descriptor.is_discovered:
-        return GrantAuthorization(resolved=_declared(descriptor), client_id=None, resource=None)
     bound = grant.issuer if grant is not None else None
     try:
         resolved = await resolve_authorization(descriptor, bound_issuer=bound)
     except OAuthDiscoveryError as exc:
-        if exc.step == "issuer-mismatch" and descriptor.issuer is None and grant is not None:
+        if exc.step == "issuer-mismatch" and grant is not None:
             raise GrantUnservableError(
-                f"the server of provider {descriptor.id!r} no longer lists the grant's issuer {grant.issuer!r}"
+                f"the server of connector {descriptor.id!r} no longer lists the grant's issuer {grant.issuer!r}"
             ) from exc
         raise
     if grant is None:
         return GrantAuthorization(resolved=resolved, client_id=None, resource=None)
-    if not same_issuer(grant.issuer, resolved.issuer):
-        raise GrantUnservableError(
-            f"provider {descriptor.id!r} pins the issuer {resolved.issuer!r}; the grant was issued by {grant.issuer!r}"
-        )
     return GrantAuthorization(resolved=resolved, client_id=grant.client_id, resource=grant.resource)
 
 
-def grant_for(
-    descriptor: ProviderDescriptor, resolved: ResolvedAuthorization, client: ResolvedClient
-) -> ConnectionGrant | None:
-    """The grant a new login records: ``None`` for a declared provider, else where and with which client it was made."""
-    if not descriptor.is_discovered or resolved.issuer is None:
-        return None
-    return ConnectionGrant(
-        issuer=resolved.issuer,
-        resource=resolved.resource,
-        client_id=None if client.source == "env" else client.client_id,
-    )
+def grant_for(resolved: ResolvedAuthorization, client: ResolvedClient) -> ConnectionGrant:
+    """The grant a new login records: the issuer and the resource it was made at, and its client."""
+    return ConnectionGrant(issuer=resolved.issuer, resource=resolved.resource, client_id=client.client_id)
 
 
 # -- scopes --------------------------------------------------------------------------------------
@@ -334,7 +294,7 @@ def _unique(items: Iterable[str]) -> list[str]:
 
 
 def requested_scopes(
-    descriptor: ProviderDescriptor,
+    descriptor: ConnectorDescriptor,
     sub_services: Iterable[str],
     resolved: ResolvedAuthorization,
     *,
@@ -364,15 +324,12 @@ def requested_scopes(
 # -- the issuer check on the login redirect -------------------------------------------------------
 
 
-def check_redirect_issuer(*, recorded_issuer: str | None, iss_required: bool, iss: str | None) -> None:
+def check_redirect_issuer(*, recorded_issuer: str, iss_required: bool, iss: str | None) -> None:
     """Apply the authorization-response issuer check (RFC 9207) before the redirect is acted on.
 
-    A login with no recorded issuer (a declared provider) is not checked. Otherwise a present ``iss``
-    must equal the recorded issuer exactly, and an absent one is refused when the metadata said the
-    server sends it. Raises :class:`OAuthIssuerMismatchError`.
+    A present ``iss`` must equal the recorded issuer exactly, and an absent one is refused when the
+    metadata said the server sends it. Raises :class:`OAuthIssuerMismatchError`.
     """
-    if recorded_issuer is None:
-        return
     if iss is None:
         if iss_required:
             raise OAuthIssuerMismatchError("the authorization response carries no iss although the server sends one")

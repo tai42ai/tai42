@@ -29,7 +29,7 @@ def test_a_server_build_without_its_package_raises_naming_the_build_and_the_reme
         PluginsDirError,
         match=(
             rf"^server build {re.escape(str(build))} holds no distribution tai42-srv; "
-            r"run 'tai plugins rebuild' against this deployment$"
+            r"run 'tai marketplace rebuild' against this deployment$"
         ),
     ):
         server_build_distribution(build, "tai42-srv")

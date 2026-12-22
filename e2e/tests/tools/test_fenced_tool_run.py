@@ -33,7 +33,7 @@ async def test_fenced_tool_is_admin_only_over_mcp(
 ) -> None:
     stack, root_token, limited_token = projection_authz_stack
 
-    # Non-admin over MCP: AuthzMiddleware passes a RAW tool through (it gates projected
+    # Non-admin over MCP: the tool decision passes a RAW tool through (it gates projected
     # operations, not raw tools), so the tier fence is what refuses the fenced tool — a
     # ToolError naming the tool and the tier. The SAME principal runs a NON-fenced probe
     # over the same edge, proving the refusal is the tier, not a blanket MCP denial.

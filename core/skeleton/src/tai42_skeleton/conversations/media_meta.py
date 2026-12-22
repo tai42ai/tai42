@@ -1,25 +1,24 @@
 """The inbound-media metadata store on the conversations Redis (keyspace: ``media-meta``).
 
-One hash per ingested media keyed by ``media_id`` carries the served blob's metadata plus the
-two-phase pending/bound state; a sibling durable sorted-set index scores every ``media_id`` at
-its retention horizon in EPOCH SECONDS. The hash holds NO Redis TTL — the durable index is the
-enumerator the reaper walks, so a horizon never expires the hash out from under the reaper and
-orphans its blob.
+One hash per ingested media keyed by ``media_id`` carries the served blob's metadata plus its
+ownership state; a sibling durable sorted-set index scores every ``media_id`` at its retention
+horizon in EPOCH SECONDS. The hash holds NO Redis TTL — the durable index is the enumerator the
+reaper walks, so a horizon never expires the hash out from under the reaper and orphans its blob.
 
-The two mutations (``put``, ``bind``) are SINGLE Lua scripts, so the hash write and the
-expiry-index ZADD are ATOMIC: never a hash without its member (a permanent orphan), never a member
-without its hash (a premature reap). ``bind`` does the ownership, expiry and bound-state checks and
-the pending→bound flip + re-score in ONE script, returning a code the wrapper maps to the typed
-errors.
+A media is pending, or owned by the record ``bound_record_id`` names. A pending media holds one
+``claim:<kind>:<record id>`` field per record claiming it, valued by its claim's order. Every
+mutation is a SINGLE Lua script, so its checks, the hash write and the expiry-index write are
+ATOMIC: never a hash without its member (a permanent orphan), never a member without its hash (a
+premature reap). A media the reaper is removing is ``retiring``: no script claims, settles or binds it.
 """
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Sequence
+from dataclasses import dataclass
 from typing import cast
 
 from pydantic import BaseModel
-from tai42_contract.app import tai42_app
 from tai42_contract.interactions.models import MediaKind
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
@@ -34,26 +33,45 @@ _NO_BACKEND = "inbound media metadata requires the redis conversations backend"
 # ingest seam that writes the blob and the reaper that deletes it derive the SAME path from the id alone.
 INBOUND_MEDIA_BLOB_PREFIX = "inbound-media/"
 
+_CLAIM_PREFIX = "claim:"
+
 
 def inbound_media_blob_path(media_id: str) -> str:
     """The blob key for ``media_id`` — the one path both the ingest seam and the reaper address."""
     return f"{INBOUND_MEDIA_BLOB_PREFIX}{media_id}"
 
 
-def declare_media_prefix_marks() -> None:
-    """Mark the inbound-media prefix not backed up and unlisted for this serving epoch.
+def _claim_field(kind: str, record_id: str) -> str:
+    return f"{_CLAIM_PREFIX}{kind}:{record_id}"
 
-    Inbound media is left out of backups and out of the storage and template listings;
-    deleting the ``mark_unlisted`` call lists it again.
-    """
-    tai42_app.storage.mark_not_backed_up(INBOUND_MEDIA_BLOB_PREFIX)
-    tai42_app.storage.mark_unlisted(INBOUND_MEDIA_BLOB_PREFIX)
 
+def _claims_of(hashed: dict[str, str]) -> tuple[MediaClaim, ...]:
+    ordered = sorted((int(order), field) for field, order in hashed.items() if field.startswith(_CLAIM_PREFIX))
+    claims = []
+    for _, field in ordered:
+        kind, _, record_id = field.removeprefix(_CLAIM_PREFIX).partition(":")
+        claims.append(MediaClaim(kind=kind, record_id=record_id))
+    return tuple(claims)
+
+
+# The claim fields of the hash ``key``.
+_CLAIM_FIELDS_LUA = (
+    f"local CLAIM_PREFIX = '{_CLAIM_PREFIX}'\n"
+    + """
+local function claim_fields(key)
+  local fields = {}
+  for _, field in ipairs(redis.call('HKEYS', key)) do
+    if string.sub(field, 1, #CLAIM_PREFIX) == CLAIM_PREFIX then table.insert(fields, field) end
+  end
+  return fields
+end
+"""
+)
 
 # Atomic write of the metadata hash AND its expiry-index member. The expiry score is validated
 # numeric at the TOP, before any write, so a malformed score aborts the whole script leaving
 # NEITHER the hash nor the member. ARGV = mime, size, sha256, filename, kind, storage_path,
-# pending, owner_channel_id, owner_participant_identity, message_id, expiry_at, media_id.
+# pending, owner_channel_id, owner_participant_identity, bound_record_id, expiry_at, media_id, owner_principal.
 _MEDIA_PUT_LUA = """
 -- conversations:media-meta:put
 local score = tonumber(ARGV[11])
@@ -61,47 +79,149 @@ if score == nil then return redis.error_reply('media-meta put: expiry score is n
 redis.call('HSET', KEYS[1],
   'mime', ARGV[1], 'size', ARGV[2], 'sha256', ARGV[3], 'filename', ARGV[4], 'kind', ARGV[5],
   'storage_path', ARGV[6], 'pending', ARGV[7], 'owner_channel_id', ARGV[8],
-  'owner_participant_identity', ARGV[9], 'message_id', ARGV[10])
+  'owner_participant_identity', ARGV[9], 'bound_record_id', ARGV[10], 'owner_principal', ARGV[13],
+  'bound_record_kind', '', 'retiring', '0')
 redis.call('ZADD', KEYS[2], score, ARGV[12])
 return 1
 """
 
-# Atomic ownership + expiry + bound-state check and the pending->bound flip + re-score. Codes:
-#  -1 unknown / expired / not-owned (one uniform code, no ownership oracle);
-#  -2 already bound to a DIFFERENT message; 0 already bound to the SAME message (re-scored,
-#  idempotent); 1 a pending record just bound. ARGV = message_id, channel_id,
-#  participant_identity, now, expiry_at, media_id.
-_MEDIA_BIND_LUA = """
+# Atomic claim of a principal's pending media for one record. Codes: -1 unknown, retiring, expired (an
+# owned one too, once due: its record released it) or not the principal's (one uniform code); -3 claimed
+# by other records and not yet resolved (the caller asks their readers, then runs it again resolved);
+# 0 already claimed by this record (nothing added); 1 claimed, the horizon moved to ARGV[4]; 2 owned by a
+# record and not due (the writing record holds its id).
+# ARGV = claim field, principal, now, horizon, media_id, resolved ('1' or '0').
+_MEDIA_CLAIM_LUA = (
+    _CLAIM_FIELDS_LUA
+    + """
+-- conversations:media-meta:claim
+local now = tonumber(ARGV[3])
+if now == nil then return redis.error_reply('media-meta claim: now is not a number') end
+local horizon = tonumber(ARGV[4])
+if horizon == nil then return redis.error_reply('media-meta claim: horizon is not a number') end
+if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
+if redis.call('HGET', KEYS[1], 'retiring') == '1' then return -1 end
+local exp = redis.call('ZSCORE', KEYS[2], ARGV[5])
+if redis.call('HGET', KEYS[1], 'pending') == '0' then
+  if exp and tonumber(exp) <= now then return -1 end
+  return 2
+end
+if redis.call('HEXISTS', KEYS[1], ARGV[1]) == 1 then return 0 end
+if ARGV[6] == '0' and #claim_fields(KEYS[1]) > 0 then return -3 end
+if redis.call('HGET', KEYS[1], 'owner_principal') ~= ARGV[2] then return -1 end
+if (not exp) or tonumber(exp) < now then return -1 end
+redis.call('HSET', KEYS[1], ARGV[1], redis.call('HINCRBY', KEYS[1], 'claim_seq', 1))
+redis.call('ZADD', KEYS[2], horizon, ARGV[5])
+return 1
+"""
+)
+
+# Atomic settle of a pending media to one written record, its claims cleared. Codes: -1 removed or
+# retiring (nothing changes); 0 already owned (the record holds its id); 1 now owned by this record.
+# ARGV = record kind, record id, horizon ('' for none: the record's own life), media_id.
+_MEDIA_SETTLE_LUA = (
+    _CLAIM_FIELDS_LUA
+    + """
+-- conversations:media-meta:settle
+if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
+if redis.call('HGET', KEYS[1], 'retiring') == '1' then return -1 end
+if redis.call('HGET', KEYS[1], 'pending') == '0' then return 0 end
+local horizon = nil
+if ARGV[3] ~= '' then
+  horizon = tonumber(ARGV[3])
+  if horizon == nil then return redis.error_reply('media-meta settle: horizon is not a number') end
+end
+for _, field in ipairs(claim_fields(KEYS[1])) do redis.call('HDEL', KEYS[1], field) end
+redis.call('HSET', KEYS[1], 'pending', '0', 'bound_record_kind', ARGV[1], 'bound_record_id', ARGV[2])
+if horizon == nil then
+  redis.call('ZREM', KEYS[2], ARGV[4])
+else
+  redis.call('ZADD', KEYS[2], horizon, ARGV[4])
+end
+return 1
+"""
+)
+
+# Atomic drop of one record's claim on a pending media; its horizon stays. ARGV = claim field.
+_MEDIA_DROP_LUA = """
+-- conversations:media-meta:drop
+if redis.call('HGET', KEYS[1], 'pending') ~= '1' then return 0 end
+return redis.call('HDEL', KEYS[1], ARGV[1])
+"""
+
+# Atomic mark of a pending media for removal where its horizon is still the score the reaper read.
+# Codes: 1 marked retiring, or its hash already gone; 0 kept (owned meanwhile, or its horizon moved).
+# ARGV = media_id, the score read.
+_MEDIA_RETIRE_LUA = """
+-- conversations:media-meta:retire
+local read = tonumber(ARGV[2])
+if read == nil then return redis.error_reply('media-meta retire: read score is not a number') end
+if redis.call('EXISTS', KEYS[1]) == 0 then return 1 end
+if redis.call('HGET', KEYS[1], 'pending') ~= '1' then return 0 end
+local exp = redis.call('ZSCORE', KEYS[2], ARGV[1])
+if (not exp) or tonumber(exp) ~= read then return 0 end
+redis.call('HSET', KEYS[1], 'retiring', '1')
+return 1
+"""
+
+# Atomic bind of a media to the record its owner names. Codes: -1 unknown / retiring / expired / not-owned (one
+# uniform code, no ownership oracle); -3 pending and claimed by records, not yet resolved (the caller asks
+# their readers, then runs it again resolved); 0 already bound to the SAME record (re-scored, idempotent);
+# 1 a pending media just bound; 2 owned by another record, whatever its pending owner or horizon (the
+# record named holds its id, nothing written). The owner is a channel's visitor (the pair, principal '') or a
+# principal (the pair ''), matched whole. ARGV = record_id, channel_id, participant_identity, now,
+# expiry_at, media_id, resolved ('1' or '0'), principal.
+_MEDIA_BIND_LUA = (
+    _CLAIM_FIELDS_LUA
+    + """
 -- conversations:media-meta:bind
 local now = tonumber(ARGV[4])
 if now == nil then return redis.error_reply('media-meta bind: now is not a number') end
 local score = tonumber(ARGV[5])
 if score == nil then return redis.error_reply('media-meta bind: expiry score is not a number') end
 if redis.call('EXISTS', KEYS[1]) == 0 then return -1 end
+if redis.call('HGET', KEYS[1], 'retiring') == '1' then return -1 end
 local exp = redis.call('ZSCORE', KEYS[2], ARGV[6])
-if (not exp) or tonumber(exp) < now then return -1 end
-if redis.call('HGET', KEYS[1], 'owner_channel_id') ~= ARGV[2]
-   or redis.call('HGET', KEYS[1], 'owner_participant_identity') ~= ARGV[3] then
-  return -1
-end
+local lapsed = (not exp) or tonumber(exp) < now
 if redis.call('HGET', KEYS[1], 'pending') == '0' then
-  if redis.call('HGET', KEYS[1], 'message_id') == ARGV[1] then
+  if redis.call('HGET', KEYS[1], 'bound_record_kind') == ''
+     and redis.call('HGET', KEYS[1], 'bound_record_id') == ARGV[1] then
+    if lapsed then return -1 end
     redis.call('ZADD', KEYS[2], score, ARGV[6])
     return 0
   end
-  return -2
+  return 2
 end
-redis.call('HSET', KEYS[1], 'pending', '0', 'message_id', ARGV[1])
+if ARGV[7] == '0' and #claim_fields(KEYS[1]) > 0 then return -3 end
+if lapsed then return -1 end
+if redis.call('HGET', KEYS[1], 'owner_channel_id') ~= ARGV[2]
+   or redis.call('HGET', KEYS[1], 'owner_participant_identity') ~= ARGV[3]
+   or redis.call('HGET', KEYS[1], 'owner_principal') ~= ARGV[8] then
+  return -1
+end
+redis.call('HSET', KEYS[1], 'pending', '0', 'bound_record_id', ARGV[1])
 redis.call('ZADD', KEYS[2], score, ARGV[6])
 return 1
 """
+)
+
+
+@dataclass(frozen=True, slots=True)
+class MediaClaim:
+    """One record's claim on a pending media: the record's kind and its id."""
+
+    kind: str
+    record_id: str
 
 
 class InboundMediaMeta(BaseModel):
-    """One ingested media's stored metadata plus its two-phase state — a skeleton-internal shape.
+    """One ingested media's stored metadata plus its ownership state — a skeleton-internal shape.
 
-    ``bind_media`` and the retention reaper read this ONE shape. ``pending`` is ``True`` until a
-    message binds it; ``message_id`` is empty while pending. NOT a contract model.
+    ``pending`` is ``True`` until a record owns it: the record it was bound to (``bound_record_kind``
+    ``None``), or the record of a settled claim (``bound_record_kind`` its kind); ``bound_record_id`` is that
+    record's id, ``None`` while pending. ``claims`` are the records claiming a pending media, first claim
+    first. The pending owner is a channel's visitor (``owner_channel_id``, ``owner_participant_identity``),
+    or a principal (``owner_principal``, the two channel fields empty). NOT a contract model.
     """
 
     media_id: str
@@ -114,7 +234,11 @@ class InboundMediaMeta(BaseModel):
     pending: bool
     owner_channel_id: str
     owner_participant_identity: str
-    message_id: str | None = None
+    owner_principal: str | None = None
+    bound_record_kind: str | None = None
+    bound_record_id: str | None = None
+    claims: tuple[MediaClaim, ...] = ()
+    retiring: bool = False
 
 
 class InboundMediaMetaStore:
@@ -153,8 +277,9 @@ class InboundMediaMetaStore:
         pending: bool,
         owner_channel_id: str,
         owner_participant_identity: str,
-        message_id: str | None,
+        bound_record_id: str | None,
         expiry_at: float,
+        owner_principal: str | None = None,
     ) -> None:
         """Write the metadata hash AND the expiry-index member in ONE atomic script."""
         async with client_ctx(RedisClient, self.settings.redis) as r:
@@ -173,38 +298,78 @@ class InboundMediaMetaStore:
                 "1" if pending else "0",
                 owner_channel_id,
                 owner_participant_identity,
-                message_id or "",
+                bound_record_id or "",
                 str(expiry_at),
                 media_id,
+                owner_principal or "",
             )
+
+    async def _run(self, script: str, media_id: str, *args: str) -> int:
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            return int(await eval_script(r, script, 2, self.meta_key(media_id), self.expiry_key, *args))
+
+    async def claim(
+        self, media_id: str, *, kind: str, record_id: str, principal: str, now: float, horizon: float, resolved: bool
+    ) -> int:
+        """Claim ``principal``'s pending media for the record, moving its horizon to ``horizon``; the script's code."""
+        return await self._run(
+            _MEDIA_CLAIM_LUA,
+            media_id,
+            _claim_field(kind, record_id),
+            principal,
+            str(now),
+            str(horizon),
+            media_id,
+            "1" if resolved else "0",
+        )
+
+    async def settle(self, media_id: str, *, kind: str, record_id: str, horizon: float | None) -> int:
+        """Make the record owner of the pending media, its horizon ``horizon`` (``None``: none); the script's code."""
+        return await self._run(
+            _MEDIA_SETTLE_LUA, media_id, kind, record_id, "" if horizon is None else str(horizon), media_id
+        )
+
+    async def drop(self, media_id: str, *, kind: str, record_id: str) -> None:
+        """Remove the record's claim on the pending media; its horizon stays."""
+        await self._run(_MEDIA_DROP_LUA, media_id, _claim_field(kind, record_id))
+
+    async def retire(self, media_id: str, *, read_score: float) -> bool:
+        """Mark the pending media retiring where its horizon is still ``read_score``; whether the reaper removes it."""
+        return await self._run(_MEDIA_RETIRE_LUA, media_id, media_id, str(read_score)) == 1
+
+    async def make_due(self, media_id: str, *, now: float) -> None:
+        """Score ``media_id`` due at ``now``, so the retention reaper — its one deleter — removes it next."""
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            await awaited(r.zadd(self.expiry_key, {media_id: now}))
 
     async def bind(
         self,
         media_id: str,
         *,
-        message_id: str,
+        record_id: str,
         channel_id: str,
         participant_identity: str,
         now: float,
         expiry_at: float,
+        resolved: bool,
+        principal: str | None = None,
     ) -> int:
-        """Run the atomic bind check + flip; return the code the wrapper maps to a typed result."""
-        async with client_ctx(RedisClient, self.settings.redis) as r:
-            return int(
-                await eval_script(
-                    r,
-                    _MEDIA_BIND_LUA,
-                    2,
-                    self.meta_key(media_id),
-                    self.expiry_key,
-                    message_id,
-                    channel_id,
-                    participant_identity,
-                    str(now),
-                    str(expiry_at),
-                    media_id,
-                )
-            )
+        """Run the atomic bind check + flip; return the code the wrapper maps to a typed result.
+
+        The owner is the channel pair, or ``principal`` with the two channel fields empty.
+        """
+        return await self._run(
+            _MEDIA_BIND_LUA,
+            media_id,
+            record_id,
+            channel_id,
+            participant_identity,
+            str(now),
+            str(expiry_at),
+            media_id,
+            "1" if resolved else "0",
+            principal or "",
+        )
 
     async def get(self, media_id: str) -> InboundMediaMeta | None:
         """The stored metadata for ``media_id``, or ``None`` when absent."""
@@ -223,8 +388,21 @@ class InboundMediaMetaStore:
             pending=hashed["pending"] == "1",
             owner_channel_id=hashed["owner_channel_id"],
             owner_participant_identity=hashed["owner_participant_identity"],
-            message_id=hashed["message_id"] or None,
+            owner_principal=hashed["owner_principal"] or None,
+            bound_record_kind=hashed["bound_record_kind"] or None,
+            bound_record_id=hashed["bound_record_id"] or None,
+            claims=_claims_of(hashed),
+            retiring=hashed["retiring"] == "1",
         )
+
+    async def pending_states(self, media_ids: Sequence[str]) -> dict[str, bool]:
+        """Each stored id among ``media_ids`` to whether it is pending, read in one round trip."""
+        async with client_ctx(RedisClient, self.settings.redis) as r:
+            pipe = r.pipeline()
+            for media_id in media_ids:
+                pipe.hget(self.meta_key(media_id), "pending")
+            found = await pipe.execute()
+        return {media_id: flag == "1" for media_id, flag in zip(media_ids, found, strict=True) if flag is not None}
 
     async def score(self, media_id: str) -> float | None:
         """The expiry-index score (the remaining-horizon source for the served route), or ``None``."""

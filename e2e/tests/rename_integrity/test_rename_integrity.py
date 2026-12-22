@@ -7,7 +7,7 @@ Drives every reachable holder: a live SCHEDULE and a HOOK (the platform-internal
 referees), the FIXTURE-registered plugin referee (holder + raising arms), and the
 referees door's UNION of them. The conversation-route + parked-interaction platform
 referees are not reachable on this stack (no conversations backend, no live park) and are
-covered skeleton-side; the tool-extensions referee likewise has no create door here."""
+covered skeleton-side; the tool-extensions leg likewise has no create door here."""
 
 from __future__ import annotations
 

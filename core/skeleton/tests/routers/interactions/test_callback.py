@@ -11,25 +11,28 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionResponse
+from tai42_contract.channels import ChannelSettlement
+from tai42_contract.conversations import channel_door
+from tai42_contract.interactions import AnswerFormat, AskAnswer, InteractionRequest, InteractionResponse
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus
 from tai42_skeleton.interactions import InteractionStore, ask
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED
-from tai42_skeleton.operations.interactions import _add_data, _reply_ttl
+from tai42_skeleton.operations.interactions import _reply_ttl, pending_frame
 from tai42_skeleton.routers import interactions as router
 from tai42_skeleton.routers.interactions.callback import _POST_ONLY_EMPTY_BODY_DENY
 from tai42_skeleton.routers.interactions.callback_envelope import callback_post_size_guard
 from tai42_skeleton.routers.interactions.pages import _render_awaiting_page, _render_confirm_page
 
-from ..._helpers import await_add_event
+from ..._fakes.webhook_verifier import RecordingVerifier
+from ..._http_responses import response_data, response_error, response_json
+from ..._interactions_store import await_add_event
 from ._harness import (
     _BINDING,
     _answer_bound,
     _caller_ask_request,
     _external_request,
-    _FakeVerifier,
-    _json,
     _off,
     _plain_request,
     _seed,
@@ -46,7 +49,7 @@ callback_module = sys.modules["tai42_skeleton.routers.interactions.callback"]
 
 
 async def test_post_caller_ask_typed_refused_409(wired):
-    # A caller ask reaching the public answer door through a ticket (defence-in-depth:
+    # A caller ask reaching the public answer route through a ticket (defence-in-depth:
     # a caller ask carries no ticket) is refused loudly before the typed claim branch —
     # it is answerable only by its calling run.
     await wired.store.add(
@@ -54,7 +57,7 @@ async def test_post_caller_ask_typed_refused_409(wired):
     )
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": "x"}'))
     assert resp.status_code == 409
-    assert _json(resp)["error"] == CALLER_ASK_RESOLUTION_REFUSED
+    assert response_error(resp) == CALLER_ASK_RESOLUTION_REFUSED
 
 
 async def test_post_caller_ask_external_refused_409(wired):
@@ -69,23 +72,38 @@ async def test_post_caller_ask_external_refused_409(wired):
     )
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"approved": true}'))
     assert resp.status_code == 409
-    assert _json(resp)["error"] == CALLER_ASK_RESOLUTION_REFUSED
+    assert response_error(resp) == CALLER_ASK_RESOLUTION_REFUSED
 
 
 async def test_post_valid_body_wakes_caller(wired):
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     iid, _gid = await await_add_event(wired.fake, wired.store)
 
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))
     assert resp.status_code == 200
-    assert _json(resp)["data"]["status"] == "answered"
+    assert response_data(resp)["status"] == "answered"
 
     result = await task
     assert result == AskAnswer(answer={"signed": True}, reply_to=None, params=None)
     state = await wired.store.get_state(wired.fake, iid)
     assert state is not None
     assert state.response is not None
-    assert state.response.answered_by == "external-callback"
+    assert state.response.answered_by == "system:external-callback"
+
+
+async def test_post_settles_the_channel_delivery_answered_where_its_claim_won(wired):
+    request = _external_request(wired.store).model_copy(update={"channel": "neutral", "recipient": "r1"})
+    await wired.store.add(wired.fake, request, idle_ttl=86400, ticket="TKT", ticket_ttl=60)
+    # The delivery already reported its exit, so the door's own completion settles at once.
+    await wired.store.mark_delivery_over(wired.fake, "i1", int(request.timeout_at.timestamp() * 1000))
+
+    first = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))
+    second = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))
+
+    assert response_data(first)["status"] == "answered"
+    assert response_data(second)["status"] == "already_answered"
+    settlement = ChannelSettlement(interaction_id="i1", recipient="r1", timeout_at=request.timeout_at, end="answered")
+    assert wired.settles == [("neutral", settlement)]
 
 
 async def test_post_form_answer_schema_mismatch_400_carries_field(wired):
@@ -98,7 +116,7 @@ async def test_post_form_answer_schema_mismatch_400_carries_field(wired):
         make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": {"count": "abc"}}')
     )
     assert resp.status_code == 400
-    body = _json(resp)
+    body = response_json(resp)
     assert body["error"] == "Enter a whole number"
     assert body["field"] == "count"
     # The door signals a correlated channel that this rejection is re-answerable in
@@ -111,7 +129,7 @@ async def test_post_form_answer_missing_required_field_400_names_the_field(wired
     await _seed_form(wired, schema=schema)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": {}}'))
     assert resp.status_code == 400
-    body = _json(resp)
+    body = response_json(resp)
     assert body["error"] == "This field is required"
     assert body["field"] == "count"
     assert body["retry_in_place"] is True
@@ -126,7 +144,7 @@ async def test_post_form_answer_root_mismatch_400_omits_field(wired):
         make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": {"count": 1, "extra": 2}}')
     )
     assert resp.status_code == 400
-    body = _json(resp)
+    body = response_json(resp)
     assert (
         body["error"] == "answer does not match schema: Additional properties are not allowed ('extra' was unexpected)"
     )
@@ -139,7 +157,7 @@ async def test_post_form_answer_root_mismatch_400_omits_field(wired):
 async def test_post_unknown_ticket_404(wired):
     resp = await router.callback(make_request("POST", path_params={"ticket": "NOPE"}, body=b"{}"))
     assert resp.status_code == 404
-    assert _json(resp) == {"error": "not found"}
+    assert response_json(resp) == {"error": "not found"}
     assert resp.headers["cache-control"] == "no-store"
     assert resp.headers["x-content-type-options"] == "nosniff"
 
@@ -149,7 +167,7 @@ async def test_post_expired_ticket_404_identical(wired):
     wired.fake.advance(61)  # ticket TTL elapsed
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b"{}"))
     assert resp.status_code == 404
-    assert _json(resp) == {"error": "not found"}
+    assert response_json(resp) == {"error": "not found"}
 
 
 async def test_post_state_missing_after_resolve_404(wired):
@@ -158,19 +176,19 @@ async def test_post_state_missing_after_resolve_404(wired):
     await wired.store.prune_pending(wired.fake, "i1", "g1")
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b"{}"))
     assert resp.status_code == 404
-    assert _json(resp) == {"error": "not found"}
+    assert response_json(resp) == {"error": "not found"}
 
 
 async def test_post_answered_idempotent_200_and_ticket_survives(wired):
     await _seed(wired)
     prior = InteractionResponse(
-        interaction_id="i1", answer={"x": 1}, answered_by="external-callback", answered_at=datetime.now(UTC)
+        interaction_id="i1", answer={"x": 1}, answered_by="system:external-callback", answered_at=datetime.now(UTC)
     )
     await wired.store.record_answer(wired.fake, prior, "g1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
 
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"y":2}'))
     assert resp.status_code == 200
-    assert _json(resp)["data"]["status"] == "already_answered"
+    assert response_data(resp)["status"] == "already_answered"
     # The ticket still resolves (never deleted).
     assert await wired.store.resolve_ticket(wired.fake, "TKT") == "i1"
 
@@ -202,7 +220,9 @@ async def test_post_non_object_body_400(wired, body):
 
 async def test_post_schema_invalid_then_valid(wired):
     schema = {"type": "object", "required": ["x"], "properties": {"x": {"type": "integer"}}}
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", schema=schema, timeout=5))
+    task = asyncio.create_task(
+        ask("Sign?", answer_format="external", link="{callback_url}", schema=schema, timeout=WAIT_TIMEOUT_S)
+    )
     await await_add_event(wired.fake, wired.store)
 
     bad = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"nope":1}'))
@@ -236,7 +256,7 @@ async def test_post_large_body_small_content_length_413(wired):
 
 
 async def test_post_empty_body_uses_query_params(wired):
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, query="a=1&tag=x&tag=y"))
     assert resp.status_code == 200
@@ -244,7 +264,7 @@ async def test_post_empty_body_uses_query_params(wired):
 
 
 async def test_post_body_wins_over_query(wired):
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, query="a=1", body=b'{"b":2}'))
     assert resp.status_code == 200
@@ -259,6 +279,17 @@ async def test_post_deeply_nested_body_400_not_500(wired):
     body = (b'{"a":' * 6000) + b"1" + (b"}" * 6000)  # under the 64KiB cap
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=body))
     assert resp.status_code == 400
+
+
+async def test_post_body_holding_a_non_finite_number_400_naming_why_and_nothing_is_recorded(wired):
+    # JSON cannot carry the number: the callback answer is refused rather than recorded as null.
+    await _seed(wired)
+    resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"x":NaN}'))
+    assert resp.status_code == 400
+    assert response_error(resp) == "the answer of interaction 'i1' holds a number JSON cannot carry (nan)"
+    state = await wired.store.get_state(wired.fake, "i1")
+    assert state is not None
+    assert (state.status, state.response) == ("pending", None)
 
 
 async def test_post_recursive_schema_400_not_500(wired):
@@ -288,7 +319,7 @@ async def test_post_json_headers_nosniff_nostore(wired):
 
 
 async def test_get_pending_confirm_page_no_state_change(wired):
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
 
     for _ in range(2):
@@ -305,7 +336,7 @@ async def test_get_pending_confirm_page_no_state_change(wired):
 async def test_get_answered_done_page(wired):
     await _seed(wired)
     prior = InteractionResponse(
-        interaction_id="i1", answer={}, answered_by="external-callback", answered_at=datetime.now(UTC)
+        interaction_id="i1", answer={}, answered_by="system:external-callback", answered_at=datetime.now(UTC)
     )
     await wired.store.record_answer(wired.fake, prior, "g1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
@@ -323,7 +354,7 @@ async def test_post_form_answer_honors_per_send_options(wired):
         make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": {"color": "green"}}')
     )
     assert ok.status_code == 200
-    assert _json(ok)["data"]["status"] == "answered"
+    assert response_data(ok)["status"] == "answered"
 
 
 async def test_post_form_answer_rejects_value_outside_per_send_options(wired):
@@ -335,15 +366,15 @@ async def test_post_form_answer_rejects_value_outside_per_send_options(wired):
         make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": {"color": "red"}}')
     )
     assert resp.status_code == 400
-    assert _json(resp)["error"] == "Choose one of the offered options"
-    assert _json(resp)["field"] == "color"
+    assert response_error(resp) == "Choose one of the offered options"
+    assert response_json(resp)["field"] == "color"
 
 
 async def test_get_answered_form_ticket_returns_done_page(wired):
     schema = {"type": "object", "properties": {"x": {"type": "integer"}}}
     await _seed_form(wired, schema=schema)
     prior = InteractionResponse(
-        interaction_id="i1", answer={"x": 1}, answered_by="external-callback", answered_at=datetime.now(UTC)
+        interaction_id="i1", answer={"x": 1}, answered_by="system:external-callback", answered_at=datetime.now(UTC)
     )
     await wired.store.record_answer(wired.fake, prior, "g1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
@@ -403,7 +434,7 @@ async def test_get_html_is_byte_constant_and_headers(wired):
 
 
 async def test_get_single_and_multi_query_values(wired):
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     # The confirm form POSTs back to the same URL with the query string.
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, query="a=1&tag=a&tag=b"))
@@ -420,11 +451,11 @@ async def test_post_lost_race_is_already_answered(wired, monkeypatch):
     monkeypatch.setattr(InteractionStore, "record_answer", _lose)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"ok":1}'))
     assert resp.status_code == 200
-    assert _json(resp)["data"]["status"] == "already_answered"
+    assert response_data(resp)["status"] == "already_answered"
 
 
 async def test_post_three_repeated_query_values(wired):
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, query="tag=a&tag=b&tag=c"))
     assert resp.status_code == 200
@@ -440,17 +471,19 @@ def test_reply_ttl_clamps_past_deadline(wired):
 
 async def test_callback_answers_addressed_external_regardless_of_audience(wired):
     # The unauth ticket callback is NOT audience-gated: the ticket is the capability.
-    req = _external_request(wired.store, iid="ext", gid="gext").model_copy(update={"audience": "alice"})
+    req = _external_request(wired.store, iid="ext", gid="gext").model_copy(
+        update={"audience": "alice", "audience_kind": "human"}
+    )
     await wired.store.add(wired.fake, req, idle_ttl=86400, ticket="TKT", ticket_ttl=60)
     # No caller identity bound — an external answerer holds only the ticket.
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"approved":true}'))
     assert resp.status_code == 200
-    assert _json(resp)["data"]["status"] == "answered"
+    assert response_data(resp)["status"] == "answered"
 
 
 async def test_callback_bound_verifies_before_record(wired, verifier_registry):
     order: list[str] = []
-    verifier_registry.register("prov", _FakeVerifier(order=order))
+    verifier_registry.register("prov", RecordingVerifier(post_only=True, order=order))
     await _seed(wired, verifier=_BINDING)
 
     # The route builds its own store instance, so spy on the class method: the
@@ -472,12 +505,12 @@ async def test_callback_bound_verifies_before_record(wired, verifier_registry):
 async def test_callback_bound_verify_failure_401_ticket_unconsumed(wired, verifier_registry):
     from tai42_contract.webhooks import WebhookVerificationError
 
-    verifier_registry.register("prov", _FakeVerifier(raise_exc=WebhookVerificationError("bad sig")))
+    verifier_registry.register("prov", RecordingVerifier(post_only=True, raise_exc=WebhookVerificationError("bad sig")))
     iid = await _seed(wired, verifier=_BINDING)
 
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b"x"))
     assert resp.status_code == 401
-    assert _json(resp)["error"] == "webhook verification failed"
+    assert response_error(resp) == "webhook verification failed"
     # Nothing recorded — the question stays pending.
     state = await wired.store.get_state(wired.fake, iid)
     assert state is not None
@@ -507,7 +540,7 @@ async def test_callback_a_stored_binding_of_another_shape_fails_closed(wired, ve
     # A present ``verifier`` value that is not a ``{"verifier", "config"}`` binding is NEVER read
     # as an unbound ticket-only question: 500 with the constant body, nothing recorded, the
     # ticket unconsumed — even with a passing verifier registered under the ``name`` key's value.
-    verifier_registry.register("prov", _FakeVerifier())
+    verifier_registry.register("prov", RecordingVerifier(post_only=True))
     request = _external_request(wired.store).model_copy(
         update={"format_payload": {"url": "https://ext.example/resource", "verifier": stored}}
     )
@@ -515,7 +548,7 @@ async def test_callback_a_stored_binding_of_another_shape_fails_closed(wired, ve
     iid = request.interaction_id
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"approved":true}'))
     assert resp.status_code == 500
-    assert _json(resp)["error"] == "webhook verification error"
+    assert response_error(resp) == "webhook verification error"
     state = await wired.store.get_state(wired.fake, iid)
     assert state is not None
     assert state.status == "pending"
@@ -523,7 +556,7 @@ async def test_callback_a_stored_binding_of_another_shape_fails_closed(wired, ve
 
 
 async def test_callback_get_bound_question_no_confirm_page(wired, verifier_registry):
-    verifier_registry.register("prov", _FakeVerifier())
+    verifier_registry.register("prov", RecordingVerifier(post_only=True))
     await _seed(wired, verifier=_BINDING)
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
     # A verifier-bound question is server-to-server only: no confirm page, and the
@@ -536,7 +569,7 @@ async def test_callback_get_bound_question_no_confirm_page(wired, verifier_regis
 async def test_callback_get_bound_answered_is_404_not_done_page(wired, verifier_registry):
     # A bound question that has been ANSWERED must still 404 with the constant
     # body — never the 200 done page, which would reveal the answered state.
-    verifier_registry.register("prov", _FakeVerifier())
+    verifier_registry.register("prov", RecordingVerifier(post_only=True))
     await _seed(wired, verifier=_BINDING)
     await _answer_bound(wired)
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
@@ -549,7 +582,7 @@ async def test_callback_get_bound_states_indistinguishable(wired, verifier_regis
     # The property: for a verifier-bound question a GET on an unknown ticket, a
     # LIVE ticket, and an ANSWERED ticket are byte-identical — status, body, and
     # the two _BASE_HEADERS. A ticket holder learns nothing about the state.
-    verifier_registry.register("prov", _FakeVerifier())
+    verifier_registry.register("prov", RecordingVerifier(post_only=True))
 
     unknown = await router.callback(make_request("GET", path_params={"ticket": "NOPE"}))
 
@@ -571,18 +604,18 @@ async def test_callback_post_bound_answered_wrong_secret_is_401(wired, verifier_
     # verifier, identical to a live one — the answered state is not revealed.
     from tai42_contract.webhooks import WebhookVerificationError
 
-    verifier_registry.register("prov", _FakeVerifier(raise_exc=WebhookVerificationError("bad sig")))
+    verifier_registry.register("prov", RecordingVerifier(post_only=True, raise_exc=WebhookVerificationError("bad sig")))
     await _seed(wired, verifier=_BINDING)
     await _answer_bound(wired)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b"x"))
     assert resp.status_code == 401
-    assert _json(resp)["error"] == "webhook verification failed"
+    assert response_error(resp) == "webhook verification failed"
 
 
 async def test_callback_post_bound_answered_correct_secret_is_idempotent_200(wired, verifier_registry):
     # The genuine provider-retry case: a bound + answered POST that PASSES
     # verification still gets the idempotent 200, and nothing is re-recorded.
-    verifier_registry.register("prov", _FakeVerifier())  # accepts
+    verifier_registry.register("prov", RecordingVerifier(post_only=True))  # accepts
     await _seed(wired, verifier=_BINDING)
     await _answer_bound(wired, answer={"x": 1})
 
@@ -597,7 +630,7 @@ async def test_callback_post_bound_answered_correct_secret_is_idempotent_200(wir
 
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))
     assert resp.status_code == 200
-    assert _json(resp)["data"]["status"] == "already_answered"
+    assert response_data(resp)["status"] == "already_answered"
     # The recorded answer is untouched: the answered branch returns without
     # re-recording.
     assert recorded == []
@@ -608,7 +641,7 @@ async def test_callback_post_bound_live_and_answered_indistinguishable(wired, ve
     # and at an answered one yields byte-identical responses (status + body).
     from tai42_contract.webhooks import WebhookVerificationError
 
-    verifier_registry.register("prov", _FakeVerifier(raise_exc=WebhookVerificationError("bad sig")))
+    verifier_registry.register("prov", RecordingVerifier(post_only=True, raise_exc=WebhookVerificationError("bad sig")))
 
     await _seed(wired, verifier=_BINDING)
     live = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b"x"))
@@ -628,7 +661,7 @@ async def test_callback_post_bound_answered_missing_verifier_500(wired, verifier
     await _answer_bound(wired)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b"x"))
     assert resp.status_code == 500
-    assert _json(resp)["error"] == "webhook verification error"
+    assert response_error(resp) == "webhook verification error"
 
 
 async def test_unbound_external_callback_unchanged(wired):
@@ -643,11 +676,11 @@ async def test_callback_post_only_empty_body_query_answer_denied(wired, verifier
     # A body-signature (post_only) verifier signs only the body. An empty-body POST
     # with a query-string answer must be DENIED — a replayed signature over an empty
     # body must never let ``?approved=true`` inject an answer.
-    verifier_registry.register("prov", _FakeVerifier())  # post_only=True
+    verifier_registry.register("prov", RecordingVerifier(post_only=True))
     iid = await _seed(wired, verifier=_BINDING)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, query="approved=true"))
     assert resp.status_code == 400
-    assert _json(resp)["error"] == _POST_ONLY_EMPTY_BODY_DENY
+    assert response_error(resp) == _POST_ONLY_EMPTY_BODY_DENY
     # Nothing recorded: the question stays pending, the ticket is unconsumed.
     state = await wired.store.get_state(wired.fake, iid)
     assert state is not None
@@ -658,7 +691,7 @@ async def test_callback_post_only_empty_body_query_answer_denied(wired, verifier
 async def test_callback_non_post_only_empty_body_query_answer_accepted(wired, verifier_registry):
     # A header-signature (post_only=False) verifier keeps the empty-body/query path:
     # the verifier passes over the empty body and the query answer is accepted.
-    header_verifier = _FakeVerifier()
+    header_verifier = RecordingVerifier(post_only=True)
     header_verifier.post_only = False
     verifier_registry.register("prov", header_verifier)
     iid = await _seed(wired, verifier=_BINDING)
@@ -674,7 +707,7 @@ async def test_callback_non_post_only_empty_body_query_answer_accepted(wired, ve
 async def test_callback_post_only_signed_body_accepted(wired, verifier_registry):
     # A passing post_only verifier over a NON-empty (signed) body is accepted — the
     # answer rides the signed body, so post_only only blocks the empty-body path.
-    verifier_registry.register("prov", _FakeVerifier())  # post_only=True
+    verifier_registry.register("prov", RecordingVerifier(post_only=True))
     iid = await _seed(wired, verifier=_BINDING)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))
     assert resp.status_code == 200
@@ -687,13 +720,13 @@ async def test_callback_post_only_signed_body_accepted(wired, verifier_registry)
 
 def test_add_frame_strips_verifier_and_flags_server_verified(wired):
     req = _external_request(wired.store, "iv", "gv", verifier=_BINDING)
-    data = _add_data(req)
+    data = pending_frame(req)
     # The verifier config is stripped from the client frame...
     assert "verifier" not in (data["format_payload"] or {})
     # ...and replaced with a server_verified flag.
     assert data["server_verified"] is True
     # A non-verified external question carries no server_verified key.
-    plain = _add_data(_external_request(wired.store, "ip", "gp"))
+    plain = pending_frame(_external_request(wired.store, "ip", "gp"))
     assert "server_verified" not in plain
 
 
@@ -701,7 +734,7 @@ async def test_callback_text_records_typed_str(wired):
     iid = await _seed_typed(wired, AnswerFormat.TEXT)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"answer": "yes"}'))
     assert resp.status_code == 200
-    assert _json(resp)["data"]["status"] == "answered"
+    assert response_data(resp)["status"] == "answered"
     state = await wired.store.get_state(wired.fake, iid)
     assert state is not None
     assert state.response is not None
@@ -734,10 +767,9 @@ def _ask_send(message_id: str = "s-1") -> ConversationRecord:
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door="channel",
+        door=channel_door("chat-line"),
         thread_id="th-1",
         client_address="+15550002222",
-        channel="chat-line",
         our_identity="+15550001111",
         origin="send",
         sent_by="ask",
@@ -776,7 +808,7 @@ async def test_a_replys_medium_id_is_the_conversations_newest_inbound_before_its
     )
 
     assert resp.status_code == 200
-    assert _json(resp)["data"]["status"] == "answered"
+    assert response_data(resp)["status"] == "answered"
     assert steps == ["pointer m-2", "claim", "reply m-2"]
 
 
@@ -794,7 +826,7 @@ async def test_a_reply_that_loses_its_claim_is_the_newest_inbound_but_not_the_as
     )
 
     assert resp.status_code == 200
-    assert _json(resp)["data"]["status"] == "already_answered"
+    assert response_data(resp)["status"] == "already_answered"
     assert steps == ["pointer m-3", "claim"]
 
 
@@ -838,7 +870,7 @@ async def test_a_reply_whose_send_record_is_gone_writes_no_newest_inbound(wired,
         )
 
     assert resp.status_code == 200
-    assert _json(resp)["data"]["status"] == "answered"
+    assert response_data(resp)["status"] == "answered"
     assert steps == ["claim", "reply m-2"]
     gone = [message for message in caplog.messages if "t1" in message and "s-1" in message and "gone" in message]
     assert len(gone) == 1
@@ -888,7 +920,7 @@ async def test_callback_rejects_invalid_params(wired):
     )
     assert resp.status_code == 400
     # The door REFUSES (never drops): the bound refusal text names the key, never a value.
-    assert _json(resp)["error"].startswith("invalid params: params key 'bad key' must match")
+    assert response_error(resp).startswith("invalid params: params key 'bad key' must match")
     state = await wired.store.get_state(wired.fake, "t1")
     assert state is not None
     assert state.status == "pending"
@@ -940,14 +972,14 @@ async def test_callback_typed_wrong_type_400(wired):
     assert resp.status_code == 400
     # A format-validation rejection is re-answerable in place: the door signals it
     # with ``retry_in_place`` so a correlated channel keeps the ask live.
-    assert _json(resp) == {"error": "answer must be a string", "retry_in_place": True}
+    assert response_json(resp) == {"error": "answer must be a string", "retry_in_place": True}
 
 
 async def test_callback_typed_missing_answer_key_400(wired):
     await _seed_typed(wired, AnswerFormat.TEXT)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"text": "yes"}'))
     assert resp.status_code == 400
-    assert _json(resp) == {"error": "body must contain 'answer'"}
+    assert response_json(resp) == {"error": "body must contain 'answer'"}
 
 
 async def test_callback_confirm_empty_body_records_true(wired):
@@ -966,7 +998,7 @@ async def test_callback_non_confirm_empty_body_400(wired, fmt, options):
     await _seed_typed(wired, fmt, options=options)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b""))
     assert resp.status_code == 400
-    assert _json(resp) == {"error": "body must contain 'answer'"}
+    assert response_json(resp) == {"error": "body must contain 'answer'"}
 
 
 @pytest.mark.parametrize(("fmt", "options"), [(AnswerFormat.TEXT, None), (AnswerFormat.SELECT, ["red", "blue"])])
@@ -1031,7 +1063,7 @@ async def test_get_answered_done_page_draws_the_caller_copy(wired):
     )
     await wired.store.add(wired.fake, request, idle_ttl=86400, ticket="TKT", ticket_ttl=60)
     prior = InteractionResponse(
-        interaction_id="t1", answer=True, answered_by="external-callback", answered_at=datetime.now(UTC)
+        interaction_id="t1", answer=True, answered_by="system:external-callback", answered_at=datetime.now(UTC)
     )
     await wired.store.record_answer(wired.fake, prior, "tg1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
@@ -1059,37 +1091,41 @@ async def test_get_awaiting_page_draws_the_caller_copy(wired):
     assert "<p>Responde en el canal</p>" in body
 
 
-async def test_add_data_channel_is_conditional(wired):
+async def test_pending_frame_channel_is_conditional(wired):
     # The add frame carries ``channel`` when the request has one and omits the
     # key otherwise — the exact ``server_verified`` conditional-key shape.
     with_channel = _typed_request(wired.store, AnswerFormat.TEXT)
-    assert _add_data(with_channel)["channel"] == "chan"
+    assert pending_frame(with_channel)["channel"] == "chan"
     without_channel = _external_request(wired.store)
-    assert "channel" not in _add_data(without_channel)
+    assert "channel" not in pending_frame(without_channel)
 
 
-def test_add_data_attribution_is_conditional(wired):
+def test_pending_frame_attribution_is_conditional(wired):
     # recipient/origin/audience each ride the add frame when set and are ABSENT
     # (no key, not null) when None — the additive channel/media idiom.
     base = _plain_request(wired.store, AnswerFormat.TEXT)
-    bare = _add_data(base)
+    bare = pending_frame(base)
     assert "recipient" not in bare
     assert "origin" not in bare
     assert "audience" not in bare
 
-    attributed = base.model_copy(update={"recipient": "+15550001111", "origin": "run-xyz", "audience": "alice"})
-    data = _add_data(attributed)
+    attributed = base.model_copy(
+        update={"recipient": "+15550001111", "origin": "run-xyz", "audience": "alice", "audience_kind": "human"}
+    )
+    data = pending_frame(attributed)
     # A delivery address rides as-is, unmasked, on this authed operator feed.
     assert data["recipient"] == "+15550001111"
     assert data["origin"] == "run-xyz"
     assert data["audience"] == "alice"
 
 
-def test_add_data_attribution_leaves_verifier_strip_intact(wired):
+def test_pending_frame_attribution_leaves_verifier_strip_intact(wired):
     # Attribution keys are additive: a verifier-bound external question still
     # strips its verifier and flags server_verified alongside the audience key.
-    req = _external_request(wired.store, "iva", "gva", verifier=_BINDING).model_copy(update={"audience": "alice"})
-    data = _add_data(req)
+    req = _external_request(wired.store, "iva", "gva", verifier=_BINDING).model_copy(
+        update={"audience": "alice", "audience_kind": "human"}
+    )
+    data = pending_frame(req)
     assert "verifier" not in (data["format_payload"] or {})
     assert data["server_verified"] is True
     assert data["audience"] == "alice"
@@ -1102,7 +1138,7 @@ def test_add_data_attribution_leaves_verifier_strip_intact(wired):
 
 
 async def test_callback_get_off_when_store_unconfigured_plain_404(wired):
-    # The unauthenticated callback door answers its OWN uniform 404 when the store is
+    # The unauthenticated callback route answers its OWN uniform 404 when the store is
     # OFF — byte-identical to an unknown ticket, never a discriminable 501 oracle.
     wired.monkeypatch.delenv("INTERACTIONS_REDIS_URL", raising=False)
     wired.monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
@@ -1118,7 +1154,7 @@ async def test_callback_post_off_when_store_unconfigured_json_404(wired):
     wired.monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b"{}"))
     assert resp.status_code == 404
-    assert _json(resp) == {"error": "not found"}
+    assert response_json(resp) == {"error": "not found"}
 
 
 async def test_callback_post_size_cap_identical_off_and_configured(wired):
@@ -1166,7 +1202,7 @@ async def test_post_reads_the_body_once(wired, monkeypatch):
         return await real_read(request, cap)
 
     monkeypatch.setitem(guard_globals, "read_bounded_body", _counting_read)
-    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=5))
+    task = asyncio.create_task(ask("Sign?", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S))
     await await_add_event(wired.fake, wired.store)
     resp = await router.callback(make_request("POST", path_params={"ticket": "TKT"}, body=b'{"signed":true}'))
     assert resp.status_code == 200
@@ -1200,7 +1236,7 @@ async def test_every_gone_answer_carries_the_deployments_gone_text(wired, verifi
     resp = await router.callback(make_request("GET", path_params={"ticket": "TKT"}))
     assert (resp.status_code, bytes(resp.body)) == (404, gone)
     # A verifier-bound question.
-    verifier_registry.register("prov", _FakeVerifier())
+    verifier_registry.register("prov", RecordingVerifier(post_only=True))
     await _seed(wired, ticket="BOUND", iid="i2", gid="g2", verifier=_BINDING)
     resp = await router.callback(make_request("GET", path_params={"ticket": "BOUND"}))
     assert (resp.status_code, bytes(resp.body)) == (404, gone)
@@ -1253,7 +1289,7 @@ async def _seed_broken_wording(wired, fmt: AnswerFormat, *, answered: bool) -> N
     await wired.fake.hset(wired.store.state_key("t1"), "request", json.dumps(stored))
     if answered:
         prior = InteractionResponse(
-            interaction_id="t1", answer=True, answered_by="external-callback", answered_at=datetime.now(UTC)
+            interaction_id="t1", answer=True, answered_by="system:external-callback", answered_at=datetime.now(UTC)
         )
         await wired.store.record_answer(wired.fake, prior, "tg1", reply_ttl=60, ticket="TKT", ticket_ttl=86400)
 
@@ -1274,3 +1310,67 @@ async def test_a_stored_wording_that_fails_the_model_answers_the_fault_text(wire
     assert resp.media_type == "text/plain"
     assert bytes(resp.body) == "Algo salió mal.".encode()
     assert any("t1" in record.getMessage() for record in caplog.records if record.levelname == "ERROR")
+
+
+async def _seed_free_session_ask(wired, *, schema=None) -> None:
+    request = _typed_request(wired.store, AnswerFormat.TEXT).model_copy(
+        update={
+            "answer_format": AnswerFormat.FREE,
+            "format_payload": {"schema": schema} if schema is not None else None,
+            "session": "s1",
+            "payload": {"tool": "execute"},
+        }
+    )
+    await wired.store.add(
+        wired.fake, InteractionRequest.model_validate(request.model_dump()), idle_ttl=86400, ticket="TKT", ticket_ttl=60
+    )
+
+
+@pytest.mark.parametrize(
+    ("schema", "text", "value"),
+    [
+        (None, "42", 42),
+        (None, '{"approve": true}', {"approve": True}),
+        (None, "done for now", "done for now"),
+        ({"type": "string"}, "42", "42"),
+        ({"type": "string"}, '"yes"', '"yes"'),
+        ({"type": "number"}, "42", 42),
+    ],
+    ids=["no-schema-value", "no-schema-object", "no-schema-text", "string-42", "string-quoted", "number-42"],
+)
+async def test_post_a_free_ask_s_reply_text_is_recorded_as_the_reply_reader_reads_it(wired, schema, text, value):
+    await _seed_free_session_ask(wired, schema=schema)
+    resp = await router.callback(
+        make_request("POST", path_params={"ticket": "TKT"}, body=json.dumps({"answer": text}).encode())
+    )
+    assert resp.status_code == 200
+    state = await wired.store.get_state(wired.fake, "t1")
+    assert state is not None
+    assert state.response is not None
+    assert state.response.answer == value
+
+
+@pytest.mark.parametrize(
+    ("schema", "answer", "error"),
+    [
+        ({"type": "number"}, "soon", "answer does not match schema: as text, the reply is not of type 'number'"),
+        (
+            {"type": "object", "required": ["approve"]},
+            "{}",
+            "answer does not match schema: as text, the reply is not of type 'object'; "
+            "as a value, 'approve' is a required property",
+        ),
+        ({"type": "number"}, 42, "answer must be a string"),
+    ],
+    ids=["unparsed-text", "a-value-missing-the-schema", "a-value-that-is-no-text"],
+)
+async def test_post_a_free_ask_s_reply_the_reader_refuses_is_refused_and_the_ask_stands(wired, schema, answer, error):
+    await _seed_free_session_ask(wired, schema=schema)
+    resp = await router.callback(
+        make_request("POST", path_params={"ticket": "TKT"}, body=json.dumps({"answer": answer}).encode())
+    )
+    assert resp.status_code == 400
+    assert response_json(resp) == {"error": error, "retry_in_place": True}
+    state = await wired.store.get_state(wired.fake, "t1")
+    assert state is not None
+    assert state.status == "pending"

@@ -7,7 +7,8 @@ import pytest
 from pydantic import ValidationError
 
 from tai42_kit.compute import ComputeSettings, compute_settings
-from tai42_kit.settings import registered_settings
+
+from ..registered_groups import registered_group  # noqa: TID252 shared across the suite's packages
 
 
 def test_default_is_two_workers() -> None:
@@ -47,7 +48,7 @@ def test_fewer_than_one_job_per_worker_is_refused(monkeypatch: pytest.MonkeyPatc
 
 
 def test_registered_with_every_field_converging_through_a_recycle() -> None:
-    group = next(info for info in registered_settings() if info.name == "ComputeSettings")
+    group = registered_group("ComputeSettings")
 
     assert group.env_prefix == "COMPUTE_"
     assert {field.name: field.reload_class for field in group.fields} == {

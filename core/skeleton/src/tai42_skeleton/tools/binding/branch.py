@@ -11,13 +11,21 @@ from fastmcp.tools.function_tool import FunctionTool
 from fastmcp.tools.tool_transform import TransformedTool
 from mcp.types import ToolAnnotations
 from tai42_contract.manifest import ExtensionElement
-from tai42_contract.tools import TOOL_META_PAUSES
+from tai42_contract.tools import TOOL_META_PAUSES, ToolRunKind, declared_run_kind
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.extensions.registry import ExtensionRegistry, extension_config, extension_name
+from tai42_skeleton.runs.recorded_values import error_text
+from tai42_skeleton.tools.binding.call_connection import declare_connection_argument
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.extension_schema import _enforce_extension_schema
-from tai42_skeleton.tools.binding.schema import _declares_own_output_schema, _derive_output_schema
+from tai42_skeleton.tools.binding.handed_callable import handed_callable
+from tai42_skeleton.tools.binding.preset_tool import PresetTool
+from tai42_skeleton.tools.binding.schema import (
+    _declares_own_output_schema,
+    _declaring_function,
+    _derive_output_schema,
+)
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
 from tai42_skeleton.tools.binding.state import _ToolBindingBase
 from tai42_skeleton.tools.binding.surface import add_surface_tool
@@ -29,13 +37,15 @@ class _Branch:
     """One branch tool an expansion binds: its callable (or prebuilt tool), description and stack facts.
 
     ``preserves_output`` — every extension in its stack preserves the base's output shape;
-    ``stack_pauses`` — an extension in its stack is registered ``pauses=True``.
+    ``stack_pauses`` — an extension in its stack is registered ``pauses=True``;
+    ``relocates_execution`` — an extension in its stack relocates the body's execution.
     """
 
     func: Callable[..., Any] | Tool
     description: str | None
     preserves_output: bool
     stack_pauses: bool
+    relocates_execution: bool
 
 
 def _identity(value: Callable[..., Any]) -> Callable[..., Any]:
@@ -132,14 +142,15 @@ def combo_layers(
         # not the original tool, so a transformer->wrapper stack is
         # judged against the transformer's composed schema.
         prev_func = curr_func
+        handed = handed_callable(prev_func)
         # Author config is threaded (by keyword) only to a factory that
         # declares a settings schema (registration ties the schema to the
         # ``config`` parameter); a config-agnostic factory keeps its
         # three-argument signature.
         if extension_registry.config_schema(extension) is not None:
-            curr_func = extension_func(curr_func, curr_name, curr_desc, config=ext_config)
+            curr_func = extension_func(handed, curr_name, curr_desc, config=ext_config)
         else:
-            curr_func = extension_func(curr_func, curr_name, curr_desc)
+            curr_func = extension_func(handed, curr_name, curr_desc)
 
         if curr_func.__name__ == prepared.orig_name:
             raise ValueError(
@@ -147,7 +158,9 @@ def combo_layers(
                 "Extensions must return a new name to create a branch."
             )
 
-        _enforce_extension_schema(ext_name, kind, extension_func, prev_func, curr_func, prepared.orig_name)
+        # The extension may have written to the callable it was handed: the check reads one it never held.
+        received = handed_callable(prev_func)
+        _enforce_extension_schema(ext_name, kind, extension_func, received, curr_func, prepared.orig_name)
 
         stack_preserves_output = stack_preserves_output and kind.preserves_output_shape
         stack_pauses = stack_pauses or extension_registry.pauses(extension)
@@ -161,17 +174,15 @@ def combo_layers(
         # than dropping it.
         if curr_func.__doc__ is not None and curr_func.__doc__ != prepared.base_doc:
             curr_desc = curr_func.__doc__
-        yield curr_name, _Branch(curr_func, curr_desc, stack_preserves_output, stack_pauses)
-
-
-def _reason(exc: BaseException) -> str:
-    """An exception's own message, or its type name when the message is empty."""
-    return str(exc) or type(exc).__name__
+        yield (
+            curr_name,
+            _Branch(curr_func, curr_desc, stack_preserves_output, stack_pauses, relocating_name is not None),
+        )
 
 
 def _layer_refusal(element: ExtensionElement, tool: str, exc: BaseException) -> str:
     """The dry-run refusal naming the extension whose settings or layer refused."""
-    return f"extension '{extension_name(element)}' on tool '{tool}' cannot bind: {_reason(exc)}"
+    return f"extension '{extension_name(element)}' on tool '{tool}' cannot bind: {error_text(exc)}"
 
 
 class _BranchBindingMixin(_ToolBindingBase):
@@ -202,14 +213,16 @@ class _BranchBindingMixin(_ToolBindingBase):
         """
         is_obj = isinstance(func, Tool)
         orig_name = kwargs.pop("name", None) or (func.name if is_obj else func.__name__)
-        orig_desc = kwargs.pop("description", None) or (func.description if is_obj else inspect.getdoc(func))
+        orig_desc = kwargs.pop("description", None) or (
+            func.description if is_obj else inspect.getdoc(func) or inspect.getdoc(_declaring_function(func))
+        )
 
         # The base tool's declared OUTPUT schema, which a shape-preserving branch that declares
-        # none of its own inherits. A transformed tool advertises its own; any other base's is
+        # none of its own inherits. A preset advertises its own; any other base's is
         # derived from its callable (the base is bound AFTER its branches, so it is not yet a
         # registered Tool to read from).
         resolve_branch_base: Callable[[], Callable[..., Any]]
-        if isinstance(func, TransformedTool):
+        if isinstance(func, PresetTool):
             resolve_branch_base = partial(self._branch_base_callable, func)
             base_output_schema = func.output_schema
         else:
@@ -247,7 +260,7 @@ class _BranchBindingMixin(_ToolBindingBase):
         if prepared.orig_name not in extend_tools:
             # The base tool auto-derives its own output schema on
             # registration, so it never needs propagation (preserves=False).
-            extend_tools[prepared.orig_name] = _Branch(prepared.func, prepared.orig_desc, False, False)
+            extend_tools[prepared.orig_name] = _Branch(prepared.func, prepared.orig_desc, False, False, False)
         return extend_tools
 
     def _apply_combo(self, prepared: _BranchBase, extensions: Any) -> list[tuple[str, _Branch]]:
@@ -288,7 +301,7 @@ class _BranchBindingMixin(_ToolBindingBase):
                 return None
             prepared = self._prepared_branch(base, {})
         except Exception as exc:
-            return f"extensions on tool '{tool}' cannot bind: {_reason(exc)}"
+            return f"extensions on tool '{tool}' cannot bind: {error_text(exc)}"
         finished = 0
         try:
             for _ in combo_layers(registry, prepared, combo):
@@ -311,18 +324,26 @@ class _BranchBindingMixin(_ToolBindingBase):
         name under ``owner`` when given, and records every bound name that can pause:
         the base declares ``TOOL_META_PAUSES`` (a decorated tool through its ``meta``, a prebuilt
         tool through its own or its parent chain's), or the branch's stack holds a ``pauses=True``
-        extension. A prebuilt tool's ``meta`` never rides onto its branches, so the registry, not a
-        branch's own meta, is the answer.
+        extension; and records the run kind an outermost dispatch of every bound name starts — the
+        base's declared ``TOOL_META_RUN_KIND`` (any other value refused before anything binds), or
+        ``tool`` for a branch whose stack relocates execution, whose body's kind is read where it runs. A prebuilt
+        tool's ``meta`` never rides onto its branches, so the registries, not a branch's own meta,
+        are the answer.
         """
-        base_pauses = (
-            self._prebuilt_pauses(prepared.func)
-            if isinstance(prepared.func, Tool)
-            else _declares_pauses(kwargs.get("meta"))
-        )
+        if isinstance(prepared.func, Tool):
+            base_pauses = self._prebuilt_pauses(prepared.func)
+            base_run_kind = self._prebuilt_run_kind(prepared.func)
+        else:
+            base_pauses = _declares_pauses(kwargs.get("meta"))
+            base_run_kind = declared_run_kind(prepared.orig_name, kwargs.get("meta"))
         for curr_name, branch in extend_tools.items():
             tool_func, tool_desc, preserves_output = branch.func, branch.description, branch.preserves_output
             if base_pauses or branch.stack_pauses:
                 self._tool_pause_registry.register(curr_name)
+            if branch.relocates_execution:
+                self._tool_run_kind_registry.register(curr_name, "tool")
+            elif base_run_kind is not None:
+                self._tool_run_kind_registry.register(curr_name, base_run_kind)
             bind_kwargs = dict(kwargs)
             # Shape-aware output-schema propagation: carry the base's
             # output schema onto a branch ONLY when the branch preserves the
@@ -359,6 +380,21 @@ class _BranchBindingMixin(_ToolBindingBase):
             current = current.parent_tool if isinstance(current, TransformedTool) else None
         return False
 
+    def _prebuilt_run_kind(self, tool_obj: Tool) -> ToolRunKind | None:
+        """The run kind a prebuilt tool starts: the first record along its ``parent_tool`` chain, else its root's.
+
+        A transformed tool's ``meta`` is its parent's copy, so only the record speaks for it: a branch
+        that relocates execution is recorded ``tool`` while it carries its base's ``meta``.
+        """
+        current: Tool = tool_obj
+        while True:
+            recorded = self._tool_run_kind_registry.get(current.name)
+            if recorded is not None:
+                return recorded
+            if not isinstance(current, TransformedTool):
+                return declared_run_kind(current.name, current.meta)
+            current = current.parent_tool
+
     def bind_tool(self, func, curr_name, orig_name, *args, description: str | None = None, **kwargs):
         self._tool_registry.register_extend_tool(orig_name, curr_name)
 
@@ -386,22 +422,25 @@ class _BranchBindingMixin(_ToolBindingBase):
             description=description if description is not None else inspect.getdoc(func),
             **kwargs,
         )
+        manifest = self._manifest
+        if manifest is not None:
+            # With no manifest started, no ``tools`` row names a connector.
+            declare_connection_argument(manifest, tool_obj)
         return add_surface_tool(self._fast_mcp, tool_obj)
 
     def _branch_base_callable(self, tool_obj: Tool) -> Callable[..., Any]:
         """The callable an extension branch wraps when the bound base is a prebuilt Tool object.
 
-        A ``FunctionTool`` exposes its real ``fn`` directly. A ``TransformedTool`` has no plain
+        A ``FunctionTool`` exposes its real ``fn`` directly. A ``PresetTool`` has no plain
         callable (its ``fn`` takes one opaque ``**kwargs`` and returns a ``ToolResult``), so a
         branch wraps its typed runner (:func:`transformed_tool_runner`): it presents the
-        transformed tool's arguments and runs the transformed tool itself, so a branch call gets
-        what a call of the tool gets. Anything else has no branchable body and raises loudly.
+        preset's arguments, runs the preset itself and returns the preset's return, so a branch wraps
+        it as it wraps a base's function. Anything else has no branchable body and raises loudly.
         """
         if isinstance(tool_obj, FunctionTool):
             return tool_obj.fn
-        if isinstance(tool_obj, TransformedTool):
+        if isinstance(tool_obj, PresetTool):
             return transformed_tool_runner(tool_obj, lambda: self._fast_mcp)
         raise TypeError(
-            f"cannot branch-bind {type(tool_obj).__name__} {tool_obj.name!r}: "
-            "expected a FunctionTool or TransformedTool"
+            f"cannot branch-bind {type(tool_obj).__name__} {tool_obj.name!r}: expected a FunctionTool or PresetTool"
         )

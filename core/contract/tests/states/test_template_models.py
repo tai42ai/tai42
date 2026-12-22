@@ -24,6 +24,7 @@ from tai42_contract.states import (
     StateTemplateParameter,
     StateTemplateTrace,
     StateUnitClosedError,
+    StateUnitSaveFailedError,
     TemplateJqCall,
     TemplateJqReference,
     path_overlaps,
@@ -315,3 +316,7 @@ def test_path_overlaps(a: list[Any], b: list[Any], expected: bool) -> None:
 
 def test_unit_closed_error_is_a_runtime_error() -> None:
     assert issubclass(StateUnitClosedError, RuntimeError)
+
+
+def test_a_unit_ended_by_a_failed_save_is_a_closed_unit() -> None:
+    assert issubclass(StateUnitSaveFailedError, StateUnitClosedError)

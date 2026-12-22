@@ -30,15 +30,17 @@ def protocol_members(proto: type) -> set[str]:
     return {m for m in members if m not in _PROTOCOL_SCAFFOLDING and not m.startswith("__")}
 
 
-# The frozen facade surface: the 185 (sub-protocol, member) pairs over 181
+# The frozen facade surface: the 212 (sub-protocol, member) pairs over 205
 # distinct flat names. This is the
-# contract's own source of truth — no external lookup needed. Two leaf names
-# are shared: ``store`` (versioning + presets + tool_meta) and ``register``/``get``
-# (webhook_verifiers + channels), so the distinct-name union is four
+# contract's own source of truth — no external lookup needed. Three leaf names
+# are shared: ``store`` (versioning + presets + tool_meta), ``register``
+# (webhook_verifiers + channels + ownership + agent_kinds) and ``get``
+# (webhook_verifiers + channels + agent_kinds), so the distinct-name union is seven
 # fewer than the pair count.
 EXPECTED_FACADE = {
-    # tools (28)
+    # tools (31)
     "tool",
+    "base_of",
     "surface_generation",
     "toolkit",
     "get_tool",
@@ -46,6 +48,7 @@ EXPECTED_FACADE = {
     "get_tools",
     "get_client_tools",
     "run_tool",
+    "checked_return",
     "tool_title",
     "remove_tool",
     "register_tool_info",
@@ -66,10 +69,7 @@ EXPECTED_FACADE = {
     "extras",
     "declared_extras",
     "pauses",
-    # agents (3)
-    "agent",
-    "get_agent",
-    "all_agents",
+    "run_kind",
     # backends (2)
     "register_backend",
     "backend",
@@ -84,27 +84,28 @@ EXPECTED_FACADE = {
     "resolve_image",
     "on_template_evicted",
     "template_reads",
-    "mark_not_backed_up",
-    "not_backed_up_prefixes",
-    "mark_unlisted",
-    "unlisted_prefixes",
     "register_template_delete_referee",
     "register_jq_library_referee",
-    # connectors (3)
+    # connectors (6)
     "register_connector",
+    "register_connect_ask_step",
     "token_store",
-    "resolve_connection_auth",
+    "resolve_connection",
+    "resolve_shared_connection",
+    "resolve_named_connection",
     # accounts (2)
     "active_provider",
     "authenticated_credential",
     # webhook_verifiers (2)
     "register",
     "get",
-    # channels (5) — ``register`` and ``get`` share their leaf names with
-    # webhook_verifiers above; ``names``, ``handle_inbound_answer`` (the shared
+    # channels (6) — ``register`` and ``get`` share their leaf names with
+    # webhook_verifiers above; ``names``, ``declare_door`` (a channel route module's door
+    # declaration), ``handle_inbound_answer`` (the shared
     # inbound-answer ladder) and ``record_send_receipt`` (the tier-2 send
     # delivery-receipt seam) channel plugins reach through the contract are distinct
     "names",
+    "declare_door",
     "handle_inbound_answer",
     "record_send_receipt",
     # conversations (7)
@@ -125,13 +126,16 @@ EXPECTED_FACADE = {
     # sandboxes and interactions expose the facade seams a plugin reads without
     # importing the skeleton; ``ask`` and ``check_answer`` are the interactions facet's members,
     # ``visit`` and the generic ``list_parked``/``resume_parked``/``cancel_parked`` drive parked
-    # runs, and the platform's resume/delivery authorization + redelivery-horizon facets a driver reaches.
+    # runs, ``hand_over_record_input`` and ``hand_over_to_tool`` hand a record's fire to a session or a
+    # tool, and the platform's resume/delivery authorization + redelivery-horizon facets a driver reaches.
     "ask",
     "check_answer",
     "form_shape_errors",
     "question_format",
     "react",
     "visit",
+    "hand_over_record_input",
+    "hand_over_to_tool",
     "run_answer",
     "settle_visit_claim",
     "normalise_started",
@@ -141,11 +145,26 @@ EXPECTED_FACADE = {
     "cancel_parked",
     "current_fire_identity",
     "bound_execution_identity_for_fire",
+    "continuation_job_frame",
     "assert_resume_authorized",
     "assert_delivery_authorized",
     "redelivery_horizon_seconds",
     "callback_url_prefix",
+    "chain_keys_admitted",
     "settle_chained_terminal",
+    "capture_run_end_record",
+    "run_end_record_bound",
+    "settle_run_end",
+    "record_waiter",
+    "keep_waiter",
+    "forget_waiter",
+    "owe_delivery",
+    "waiter_frame",
+    "deliver_run_end",
+    "caller_questions",
+    "kill_park",
+    "kill_run_if_pending",
+    "abort_parked_step",
     # extensions (2)
     "extension",
     "available_extensions",
@@ -167,14 +186,15 @@ EXPECTED_FACADE = {
     "wait_until_ready",
     "waiting_on_fleet_work",
     "admitted_job",
-    # admin (11)
+    # admin (12)
     "reload_mcp",
     "deregister_mcp",
     "reload_config",
     "tool_reloader",
     "run_tool_reload",
     "reload_failed_mcps",
-    "reprobe_failed_mcps",
+    "bind_listed_mcps",
+    "list_entries_with_connection",
     "advertised_mcp_tools",
     "list_failed_mcps",
     "live_mcp_status",
@@ -204,7 +224,7 @@ EXPECTED_FACADE = {
     "used_by",
     # tool_meta (2) — `store` shared with versioning and presets above
     "patch",
-    # states (43)
+    # states (44)
     "list_declarations",
     "get_declaration",
     "put_declaration",
@@ -231,6 +251,7 @@ EXPECTED_FACADE = {
     "apply",
     "apply_batch",
     "open_unit",
+    "save_staged",
     "eval_template_jq",
     "eval_template_jq_batch",
     "apply_template_jq",
@@ -250,6 +271,12 @@ EXPECTED_FACADE = {
     "register_attach_reconciler",
     # compute (1)
     "run",
+    # ownership (6) — ``register`` shares its leaf name with webhook_verifiers above
+    "check",
+    "in_reach",
+    "owned_create",
+    "owners_upsert",
+    "owners_write",
 }
 
 
@@ -268,6 +295,8 @@ def test_declared_route_metadata_body_and_family_default_none():
 
     meta = DeclaredRouteMetadata(reload_gated=False, reads_body=False, error_statuses=(), success_status=200)
     assert meta.max_body_bytes is None
+    assert meta.max_body_refusal is None
+    assert meta.request_media_types is None
     assert meta.rate_limit_family is None
     assert meta.rate_limit_budget is None
 
@@ -281,10 +310,14 @@ def test_declared_route_metadata_carries_body_and_family_overrides():
         error_statuses=(),
         success_status=200,
         max_body_bytes=26214400,
+        max_body_refusal="the upload exceeds 26214400 bytes",
+        request_media_types=("multipart/form-data",),
         rate_limit_family="synthetic_uploads",
         rate_limit_budget=RateLimitBudget(limit=20, burst=5),
     )
     assert meta.max_body_bytes == 26214400
+    assert meta.max_body_refusal == "the upload exceeds 26214400 bytes"
+    assert meta.request_media_types == ("multipart/form-data",)
     assert meta.rate_limit_family == "synthetic_uploads"
     assert meta.rate_limit_budget == RateLimitBudget(limit=20, burst=5)
 
@@ -316,7 +349,7 @@ def test_facade_partition_against_frozen_surface():
     from tai42_contract.app import (
         AppAccounts,
         AppAdmin,
-        AppAgents,
+        AppAgentKinds,
         AppBackends,
         AppBackup,
         AppChannels,
@@ -331,6 +364,7 @@ def test_facade_partition_against_frozen_surface():
         AppLifecycle,
         AppMedia,
         AppMonitoring,
+        AppOwnership,
         AppPresets,
         AppSandboxes,
         AppStates,
@@ -344,7 +378,7 @@ def test_facade_partition_against_frozen_surface():
 
     subs = [
         AppTools,
-        AppAgents,
+        AppAgentKinds,
         AppBackends,
         AppSandboxes,
         AppStorage,
@@ -369,6 +403,7 @@ def test_facade_partition_against_frozen_surface():
         AppToolMeta,
         AppStates,
         AppCompute,
+        AppOwnership,
     ]
     union: set[str] = set()
     total = 0
@@ -379,19 +414,20 @@ def test_facade_partition_against_frozen_surface():
     assert union == EXPECTED_FACADE, (
         f"only-facade={sorted(union - EXPECTED_FACADE)} only-frozen={sorted(EXPECTED_FACADE - union)}"
     )
-    # 185 (sub-protocol, member) pairs over 181 distinct names — ``store`` is exposed
-    # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), and
-    # ``register``/``get`` by both AppWebhookVerifiers and AppChannels (one each).
-    assert len(union) == 181, f"union={len(union)}"
-    assert total == 185 == len(union) + 4, f"partition broken: sum={total} union={len(union)}"
+    # 212 (sub-protocol, member) pairs over 205 distinct names — ``store`` is exposed
+    # by AppVersioning, AppPresets and AppToolMeta (two duplicate pairs), ``register``
+    # by AppWebhookVerifiers, AppChannels, AppOwnership and AppAgentKinds (three), and
+    # ``get`` by AppWebhookVerifiers, AppChannels and AppAgentKinds (two).
+    assert len(union) == 205, f"union={len(union)}"
+    assert total == 212 == len(union) + 7, f"partition broken: sum={total} union={len(union)}"
 
 
-def test_taiapp_exposes_twenty_six_namespaces():
+def test_taiapp_exposes_twenty_seven_namespaces():
     from tai42_contract.app import TaiApp
 
     assert protocol_members(TaiApp) == {
         "tools",
-        "agents",
+        "agent_kinds",
         "backends",
         "sandboxes",
         "storage",
@@ -416,6 +452,7 @@ def test_taiapp_exposes_twenty_six_namespaces():
         "tool_meta",
         "states",
         "compute",
+        "ownership",
     }
 
 
@@ -757,7 +794,7 @@ def test_app_conversations_is_runtime_checkable_and_shaped():
         async def send_recorded(self, **kwargs: object) -> object:
             return None
 
-        async def pending_messages(self, thread_id: str, *, after: str) -> list[object]:
+        async def pending_messages(self, *, after: str) -> list[object]:
             return []
 
         def register_target_validator(self, target_kind: object, target_name: object, validator: object) -> None:
@@ -838,7 +875,7 @@ def test_facet_methods_are_coroutines_with_the_expected_parameters():
     )
     assert inspect.iscoroutinefunction(AppConversations.pending_messages)
     pending_sig = inspect.signature(AppConversations.pending_messages)
-    assert list(pending_sig.parameters) == ["self", "thread_id", "after"]
+    assert list(pending_sig.parameters) == ["self", "after"]
     assert pending_sig.parameters["after"].kind is inspect.Parameter.KEYWORD_ONLY
     assert inspect.iscoroutinefunction(AppConversations.notify_inbound_rejected)
     rejected_sig = inspect.signature(AppConversations.notify_inbound_rejected)
@@ -927,16 +964,11 @@ def test_tool_decorator_takes_a_template_refs_extractor_beside_tool_refs():
     ) in source
 
 
-def test_storage_prefix_marks_and_referee_signatures():
+def test_storage_referee_signatures():
     from tai42_contract.app import AppStorage
 
-    for name in ("mark_not_backed_up", "mark_unlisted"):
-        assert list(inspect.signature(getattr(AppStorage, name)).parameters) == ["self", "prefix"]
-    for name in ("not_backed_up_prefixes", "unlisted_prefixes"):
-        assert list(inspect.signature(getattr(AppStorage, name)).parameters) == ["self"]
     assert list(inspect.signature(AppStorage.register_template_delete_referee).parameters) == ["self", "referee"]
     assert list(inspect.signature(AppStorage.register_jq_library_referee).parameters) == ["self", "referee"]
-    assert "``ValueError``" in (inspect.getdoc(AppStorage.mark_not_backed_up) or "")
 
 
 def test_a_template_delete_referee_is_asked_nothing_and_answers_holders_by_held_id():
@@ -971,53 +1003,6 @@ def test_template_reference_types_are_exported():
     for name in ("TemplateRef", "TemplateRefsExtractor", "TemplateDeleteReferee", "JqLibraryReferee"):
         assert name in tools.__all__
         assert hasattr(tools, name)
-
-
-def test_binding_template_refs_answers_each_stored_id_at_its_site_in_field_order():
-    from tai42_contract.states import StateBinding, binding_template_refs
-
-    binding = StateBinding.model_validate(
-        {
-            "states": [
-                {
-                    "state": "counter",
-                    "subject_expr": {"id": "jq/subject.jq"},
-                    "scope_expr": {"content": "true"},
-                    "input_injections": [
-                        {"template_jq": "seed", "into": "a"},
-                        {"jq": {"id": "jq/inject.jq"}, "into": "b"},
-                    ],
-                    "updates": [
-                        {"template_jq": "bump", "adapter": {"id": "jq/adapter.jq"}, "op_id": {"id": "jq/op.jq"}},
-                        {"jq": {"id": "jq/custom.jq"}},
-                    ],
-                },
-                {
-                    "state": "other",
-                    "subject_expr": {"content": ".key"},
-                    "scope_expr": {"id": "jq/scope.jq"},
-                },
-            ]
-        }
-    )
-    refs = binding_template_refs(binding)
-    assert [(r.id, r.site) for r in refs] == [
-        ("jq/subject.jq", "states[0].subject_expr"),
-        ("jq/inject.jq", "states[0].input_injections[1].jq"),
-        ("jq/adapter.jq", "states[0].updates[0].adapter"),
-        ("jq/op.jq", "states[0].updates[0].op_id"),
-        ("jq/custom.jq", "states[0].updates[1].jq"),
-        ("jq/scope.jq", "states[1].scope_expr"),
-    ]
-
-
-def test_binding_template_refs_answers_nothing_for_inline_content():
-    from tai42_contract.states import StateBinding, binding_template_refs
-
-    binding = StateBinding.model_validate(
-        {"states": [{"state": "counter", "subject_expr": {"content": ".key"}, "updates": [{"jq": {"content": "[]"}}]}]}
-    )
-    assert binding_template_refs(binding) == []
 
 
 def test_app_states_eval_template_jq_batch_takes_calls_and_returns_results_in_order():

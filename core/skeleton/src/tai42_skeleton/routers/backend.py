@@ -24,6 +24,8 @@ from typing import Any
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object
@@ -31,9 +33,21 @@ from tai42_skeleton.operations.backend import backend_info as _backend_info_op
 from tai42_skeleton.operations.backend import fleet_reload_config as _fleet_reload_config_op
 from tai42_skeleton.operations.backend import list_workers as _list_workers_op
 
+#: The backend family's door.
+API_BACKEND_DOOR = DoorDeclaration(
+    name="api:backend",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_BACKEND_DOOR)
+
 backend_info = register_operation_route(
     tai42_app,
     operation_metadata_of(_backend_info_op),
+    door=API_BACKEND_DOOR.name,
     path="/api/backend",
     method="GET",
     action="read",
@@ -42,6 +56,7 @@ backend_info = register_operation_route(
 list_workers = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_workers_op),
+    door=API_BACKEND_DOOR.name,
     path="/api/fleet/workers",
     method="GET",
     action="read",
@@ -64,6 +79,7 @@ async def _reload_targets(request: Request) -> dict[str, Any]:
 reload_config = register_operation_route(
     tai42_app,
     operation_metadata_of(_fleet_reload_config_op),
+    door=API_BACKEND_DOOR.name,
     path="/api/fleet/reload-config",
     method="POST",
     context_extractor=_reload_targets,

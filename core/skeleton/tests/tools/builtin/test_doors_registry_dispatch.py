@@ -14,11 +14,13 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from pydantic import ValidationError
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.conversations.turn.errors import UnauthenticatedApiCallerError
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
+
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 _DOORS_MANIFEST = {
     "tools": [
@@ -55,7 +57,7 @@ def test_message_door_validates_a_well_shaped_call_and_refuses_a_mis_shaped_one(
 
             # A mis-shaped ``attachments`` (a string where a list of ``MediaItem`` is required) is
             # refused by the validator itself, before the body.
-            with pytest.raises(ValidationError):
+            with pytest.raises(ToolArgumentsRefusedError):
                 await app.tools.run_tool(
                     "send_conversation_message",
                     {"route_name": "chat", "external_user_id": "u-7", "text": "hi", "attachments": "not-a-list"},
@@ -77,7 +79,7 @@ def test_message_door_admits_a_uuid4_reply_to_message_id_and_refuses_any_other()
                 )
             # A malformed id and a UUID of another version are refused by the validator itself.
             for refused in ("not-a-uuid", "3f2b8c1e-5a4d-1e6f-9b7a-1c2d3e4f5a6b"):
-                with pytest.raises(ValidationError):
+                with pytest.raises(ToolArgumentsRefusedError):
                     await app.tools.run_tool("send_conversation_message", {**base, "reply_to_message_id": refused})
 
     _run(run())
@@ -95,7 +97,7 @@ def test_event_door_validates_a_well_shaped_call_and_refuses_a_mis_shaped_one() 
                 )
 
             # A mis-shaped event (missing the required ``event_id``) is refused by the validator.
-            with pytest.raises(ValidationError):
+            with pytest.raises(ToolArgumentsRefusedError):
                 await app.tools.run_tool(
                     "send_conversation_event",
                     {"route_name": "room", "event": {"kind": "provider.update"}, "thread_id": "t-1"},

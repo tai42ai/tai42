@@ -8,7 +8,7 @@ filtering, manifest refresh and the Celery turnover, end to end), and asserts
 through a pool child (``probe_registry`` returns the child pid + the registry it
 was forked with).
 
-Point ``TAI_TEST_CELERY_BROKER`` at a Redis broker to run it (see the live worker harness module).
+An ``integration`` test on the live Redis broker ``TAI_TEST_CELERY_BROKER`` names; selected without it, it fails.
 """
 
 from __future__ import annotations
@@ -25,7 +25,7 @@ import pytest
 from tai42_contract.backend import FleetOpApplied, FleetOpEffect
 
 from . import _live_probe as probe  # registers the probe task on celery_app
-from ._live_redis_worker import _BROKER, _live_marks
+from ._live_redis_worker import _live_marks
 
 _REGISTRY = frozenset({FleetOpEffect.registry})
 _NONE: frozenset[FleetOpEffect] = frozenset()
@@ -45,9 +45,9 @@ def _bus_op_applied(stub_app: Any, runtime: Any) -> Any:
     seam a bus op reaches, so the live path exercised here is the shipped one."""
     from tai42_backend_celery.core.backend import CeleryBackend
 
-    stub_app.lifecycle.fleet_op_applied.clear()
+    stub_app.lifecycle.fleet_op_applied_hooks.clear()
     CeleryBackend()._install_turnover(runtime)
-    return stub_app.lifecycle.fleet_op_applied[-1]
+    return stub_app.lifecycle.fleet_op_applied_hooks[-1]
 
 
 @contextlib.contextmanager
@@ -78,14 +78,14 @@ def _wait_worker_ready(turnover: Any, celery_app: Any, timeout: float = 40.0) ->
 
 
 @pytest.fixture
-def live_worker() -> Iterator[Any]:
+def live_worker(live_broker: str) -> Iterator[Any]:
     """Boot a real prefork worker (concurrency 1) in a background thread, wired to
     the Redis broker, with the turnover's signals of a worker runtime connected; yields
     that runtime. Torn down by requesting worker shutdown and reaping any surviving pool child."""
     from tai42_backend_celery.core.app import celery_app
     from tai42_backend_celery.core.backend import CeleryWorkerRuntime
 
-    celery_app.conf.update(broker_url=_BROKER, result_backend=_BROKER)
+    celery_app.conf.update(broker_url=live_broker, result_backend=live_broker)
 
     # Wire the turnover's Celery signals (node-name capture + readiness), exactly
     # as the worker runtime's ``build`` does.

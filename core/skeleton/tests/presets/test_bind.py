@@ -18,10 +18,15 @@ from fastmcp.tools import Tool
 from mcp.types import Icon, ToolAnnotations
 from tai42_contract.app import TaiApp, tai42_app
 from tai42_contract.secrets import SecretValue, mask_secrets
-from tai42_contract.template import TemplatedText, TemplateNotFoundError
+from tai42_contract.template import TemplatedText
 from tai42_kit.utils.render import SchemaBodyError
 
 from tai42_skeleton.presets.bind import deep_merge, preset_bind
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
+
+from .._fakes.edge_run import edge_run
+from .._fakes.template_renderer import FakeTemplateRenderer
+from ._bind_app_fakes import OneToolTools
 
 # The stored resources a by-id preset ``output_schema`` / ``input_schema`` names, id → rendered
 # text (parsed as JSON at the point of bind).
@@ -31,24 +36,14 @@ _SCHEMA_RESOURCES = {
 }
 
 
-class _ByIdResourceManager:
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        if text.id is not None:
-            if text.id not in _SCHEMA_RESOURCES:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return _SCHEMA_RESOURCES[text.id]
-        assert text.content is not None
-        return text.content
-
-
 class _ByIdStorage:
-    resource_manager = _ByIdResourceManager()
+    def __init__(self) -> None:
+        self.resource_manager = FakeTemplateRenderer(_SCHEMA_RESOURCES)
 
 
 class _ByIdApp:
-    storage = _ByIdStorage()
+    def __init__(self) -> None:
+        self.storage = _ByIdStorage()
 
 
 def _base_tool() -> Tool:
@@ -67,32 +62,6 @@ def _dict_base_tool() -> Tool:
     return Tool.from_function(report, name="report")
 
 
-def _agent_base_tool() -> Tool:
-    def agent_run(city: str, response_format: dict[str, Any] | None = None) -> dict:
-        """A stand-in agent run tool that echoes the response_format it was baked with."""
-        return {"city": city, "response_format": response_format}
-
-    return Tool.from_function(agent_run, name="agent_run")
-
-
-class _FakeTools:
-    def __init__(self, tool: Tool) -> None:
-        self._tool = tool
-
-    async def get_tool(self, key: str) -> Tool:
-        assert key == self._tool.name
-        return self._tool
-
-
-class _FakeAgents:
-    def __init__(self, names: tuple[str, ...]) -> None:
-        self._names = names
-
-    def all_agents(self) -> dict[str, Any]:
-        # Only the KEYS are read by the bind kernel (agent-base detection).
-        return {name: object() for name in self._names}
-
-
 class _FakePresets:
     """Exposes the input-schema support lookup the bind kernel reads."""
 
@@ -104,14 +73,13 @@ class _FakePresets:
 
 
 class _FakeApp:
-    def __init__(self, tool: Tool, agent_names: tuple[str, ...] = (), support: object | None = None) -> None:
-        self.tools = _FakeTools(tool)
-        self.agents = _FakeAgents(agent_names)
+    def __init__(self, tool: Tool, support: object | None = None) -> None:
+        self.tools = OneToolTools(tool)
         self.presets = _FakePresets(support)
 
 
-def _app(tool: Tool, agent_names: tuple[str, ...] = (), support: object | None = None) -> TaiApp:
-    return cast("TaiApp", _FakeApp(tool, agent_names, support))
+def _app(tool: Tool, support: object | None = None) -> TaiApp:
+    return cast("TaiApp", _FakeApp(tool, support))
 
 
 def _payload_base_tool() -> Tool:
@@ -205,11 +173,11 @@ async def test_bind_sets_description():
 async def test_baked_kwarg_is_fixed_and_rejected_when_passed():
     tool = await preset_bind(_app(_base_tool()), "weather", {"units": "imperial"}, name="p")
     # The baked value is used as a fixed constant...
-    ok = await tool.run({"city": "paris"})
+    ok = await edge_run(tool, {"city": "paris"})
     assert ok.structured_content == {"result": "paris:imperial"}
     # ...and a caller that passes the baked key is REJECTED, never overriding it.
-    with pytest.raises(TypeError):
-        await tool.run({"city": "paris", "units": "metric"})
+    with pytest.raises(ToolArgumentsRefusedError, match="unknown field units"):
+        await edge_run(tool, {"city": "paris", "units": "metric"})
 
 
 async def test_the_branch_runner_binds_positional_through_its_presented_signature():
@@ -218,7 +186,6 @@ async def test_the_branch_runner_binds_positional_through_its_presented_signatur
     # signature (1->a, 3->c), never onto the hidden baked slot; the runner awaits the
     # preset's own run, which applies the baked constant.
     from fastmcp import FastMCP
-    from fastmcp.tools.tool_transform import TransformedTool
 
     from tai42_skeleton.tools.binding.transformed_run import transformed_tool_runner
 
@@ -228,8 +195,7 @@ async def test_the_branch_runner_binds_positional_through_its_presented_signatur
 
     tool = await preset_bind(_app(Tool.from_function(base, name="base")), "base", {"b": 99}, name="baked")
     server = FastMCP("runner")
-    # ``preset_bind`` returns a ``TransformedTool`` at runtime (typed as ``Tool``).
-    runner = transformed_tool_runner(cast(TransformedTool, tool), lambda: server)
+    runner = transformed_tool_runner(tool, lambda: server)
 
     assert list(inspect.signature(runner).parameters) == ["a", "c"]
     assert await runner(1, 3) == {"a": 1, "b": 99, "c": 3}
@@ -252,7 +218,7 @@ async def test_plain_tool_output_schema_is_advertised_and_conforming_passes():
     # The authored schema is advertised as the bound tool's output schema.
     assert tool.output_schema == schema
     # A conforming result passes through unchanged.
-    ok = await tool.run({"city": "paris"})
+    ok = await edge_run(tool, {"city": "paris"})
     assert ok.structured_content is not None
     assert ok.structured_content["temp"] == 20
 
@@ -267,68 +233,7 @@ async def test_plain_tool_output_schema_violation_raises_on_constraint_keyword()
     }
     tool = await preset_bind(_app(_dict_base_tool()), "report", {}, name="r", output_schema=schema)
     with pytest.raises(ToolError, match=r"^preset 'r' output does not match its output_schema: .*minimum of 100"):
-        await tool.run({"city": "paris"})
-
-
-# -- output_schema front-door: agent-base FORCE (bake response_format) --------
-
-
-async def test_agent_base_bakes_response_format_and_injects_preset_name_as_title():
-    schema = {"type": "object", "properties": {"answer": {"type": "string"}}}  # no title
-    tool = await preset_bind(
-        _app(_agent_base_tool(), agent_names=("agent_run",)),
-        "agent_run",
-        {},
-        name="my_preset",
-        output_schema=schema,
-    )
-    # Advertised output schema stays the authored, title-free value.
-    assert tool.output_schema == schema
-    assert "title" not in (tool.output_schema or {})
-    # response_format is baked (hidden) — removed from the exposed input schema.
-    assert "response_format" not in tool.to_mcp_tool().inputSchema.get("properties", {})
-    # The baked response_format carries the preset name injected as its title.
-    out = await tool.run({"city": "paris"})
-    assert out.structured_content is not None
-    baked = out.structured_content["response_format"]
-    assert baked["title"] == "my_preset"
-    assert baked["properties"] == schema["properties"]
-
-
-async def test_agent_base_preserves_an_authored_title():
-    schema = {"type": "object", "title": "MyAnswer", "properties": {"answer": {"type": "string"}}}
-    tool = await preset_bind(
-        _app(_agent_base_tool(), agent_names=("agent_run",)),
-        "agent_run",
-        {},
-        name="my_preset",
-        output_schema=schema,
-    )
-    out = await tool.run({"city": "paris"})
-    # An authored title is preserved, never overwritten by the preset name.
-    assert out.structured_content is not None
-    assert out.structured_content["response_format"]["title"] == "MyAnswer"
-
-
-async def test_agent_base_does_not_double_validate():
-    # The agent path attaches NO validation wrapper (the agent's own drain is the
-    # only validator). The echo result lacks the required ``answer`` field, so a
-    # validation wrapper WOULD raise — the agent path must return it unchanged.
-    schema = {
-        "type": "object",
-        "properties": {"answer": {"type": "string"}},
-        "required": ["answer"],
-    }
-    tool = await preset_bind(
-        _app(_agent_base_tool(), agent_names=("agent_run",)),
-        "agent_run",
-        {},
-        name="p",
-        output_schema=schema,
-    )
-    out = await tool.run({"city": "paris"})
-    assert out.structured_content is not None
-    assert out.structured_content["city"] == "paris"
+        await edge_run(tool, {"city": "paris"})
 
 
 # -- input_schema mechanism ----------------------------------------------------
@@ -358,7 +263,7 @@ async def test_input_schema_routes_validated_object_into_payload_arg():
     assert tool.parameters == authored
     # The caller's validated object is delivered under ``payload`` on the base call,
     # alongside the baked ``image``.
-    out = await tool.run({"a": 1, "b": "hi"})
+    out = await edge_run(tool, {"a": 1, "b": "hi"})
     assert out.structured_content == {"payload": {"a": 1, "b": "hi"}, "image": "pinned"}
 
 
@@ -387,16 +292,16 @@ async def test_input_schema_rejects_invalid_caller_object_loudly_before_routing(
 
     # Missing the required "a".
     with pytest.raises(FastMCPValidationError):
-        await tool.run({})
+        await edge_run(tool, {})
     # Wrong type for "a".
     with pytest.raises(FastMCPValidationError):
-        await tool.run({"a": "notint"})
+        await edge_run(tool, {"a": "notint"})
     # An extra field the schema forbids (additionalProperties: false).
     with pytest.raises(FastMCPValidationError):
-        await tool.run({"a": 1, "zzz": 9})
+        await edge_run(tool, {"a": 1, "zzz": 9})
 
     # A valid object IS routed into payload_arg, alongside the baked image.
-    out = await tool.run({"a": 1})
+    out = await edge_run(tool, {"a": 1})
     assert out.structured_content == {"payload": {"a": 1}, "image": "pinned"}
 
 
@@ -466,7 +371,7 @@ async def test_baked_payload_defaults_fill_gaps_and_caller_wins_per_key():
         name="p",
         input_schema=authored,
     )
-    out = await tool.run({"b": {"d": 3}, "e": 4})
+    out = await edge_run(tool, {"b": {"d": 3}, "e": 4})
     assert out.structured_content == {
         "payload": {"a": 1, "b": {"c": 2, "d": 3}, "e": 4},
         "image": "pinned",
@@ -483,7 +388,7 @@ async def test_baked_payload_caller_wins_and_lists_replace():
         input_schema=authored,
     )
     # Caller wins per-key (top-level and nested); lists REPLACE, not concatenate.
-    out = await tool.run({"a": 9, "b": {"c": 8}, "xs": [3]})
+    out = await edge_run(tool, {"a": 9, "b": {"c": 8}, "xs": [3]})
     assert out.structured_content is not None
     assert out.structured_content["payload"] == {"a": 9, "b": {"c": 8}, "xs": [3]}
 
@@ -499,7 +404,7 @@ async def test_baked_payload_only_call_equals_baked_defaults():
         name="p",
         input_schema=authored,
     )
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content is not None
     assert out.structured_content["payload"] == baked
 
@@ -526,12 +431,12 @@ async def test_baked_payload_defaults_survive_a_mutating_consumer():
         name="p",
         input_schema=authored,
     )
-    first = await tool.run({"e": 1})
+    first = await edge_run(tool, {"e": 1})
     assert first.structured_content is not None
     assert first.structured_content["payload"]["nested"]["log"] == ["call"]
     # The consumer mutated the FIRST call's forwarded payload; a SECOND call still starts from
     # pristine baked defaults — the log does not accumulate, and the baked ``c`` is intact.
-    second = await tool.run({"e": 2})
+    second = await edge_run(tool, {"e": 2})
     assert second.structured_content is not None
     assert second.structured_content["payload"]["nested"] == {"c": 2, "log": ["call"]}
 
@@ -551,7 +456,7 @@ async def test_no_baked_payload_behavior_is_unchanged():
         name="p",
         input_schema=authored,
     )
-    out = await tool.run({"a": 1, "b": "hi"})
+    out = await edge_run(tool, {"a": 1, "b": "hi"})
     assert out.structured_content == {"payload": {"a": 1, "b": "hi"}, "image": "pinned"}
 
 
@@ -586,7 +491,7 @@ async def test_merged_object_violation_is_loud_with_preset_attribution():
         input_schema=authored,
     )
     with pytest.raises(FastMCPValidationError, match="strict_preset"):
-        await tool.run({"m": 5})
+        await edge_run(tool, {"m": 5})
 
 
 async def test_caller_object_violation_is_verbatim_even_with_baked_payload():
@@ -607,7 +512,7 @@ async def test_caller_object_violation_is_verbatim_even_with_baked_payload():
         input_schema=authored,
     )
     with pytest.raises(FastMCPValidationError, match="caller input does not match"):
-        await tool.run({"zzz": 9})
+        await edge_run(tool, {"zzz": 9})
 
 
 # -- by-id (TemplatedText) authored schema bodies ----------------------------
@@ -682,7 +587,7 @@ async def test_secret_reference_bakes_a_masked_secret_value(monkeypatch: pytest.
         name="p",
     )
     assert "token" not in tool.to_mcp_tool().inputSchema.get("properties", {})
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content == {"masked": {"token": "[secret]"}, "is_secret": True}
 
 
@@ -711,7 +616,7 @@ async def test_secret_reference_reveals_for_a_typed_str_param(monkeypatch: pytes
         name="p",
     )
     assert "token" not in tool.to_mcp_tool().inputSchema.get("properties", {})
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content == {"token": "s3cr3t", "type": "str"}
 
 
@@ -725,7 +630,7 @@ async def test_secret_reference_reveals_for_an_optional_str_param(monkeypatch: p
         {"token": "!ENV ${PRESET_OPTIONAL_TOKEN}"},
         name="p",
     )
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content == {"token": "s3cr3t", "type": "str"}
 
 
@@ -740,7 +645,7 @@ async def test_secret_reference_stays_wrapped_for_a_typed_or_permissive_union_pa
         {"token": "!ENV ${PRESET_UNION_TOKEN}"},
         name="p",
     )
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content == {"masked": {"token": "[secret]"}, "is_secret": True}
 
 
@@ -755,7 +660,7 @@ async def test_secret_reference_stays_wrapped_nested_in_a_permissive_dict_param(
         {"payload": {"token": "!ENV ${PRESET_NESTED_TOKEN}"}},
         name="p",
     )
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content == {"masked": {"token": "[secret]"}, "is_secret": True}
 
 
@@ -770,7 +675,7 @@ async def test_secret_reference_reveals_nested_in_a_typed_dict_param(monkeypatch
         {"payload": {"token": "!ENV ${PRESET_TYPED_NESTED_TOKEN}"}},
         name="p",
     )
-    out = await tool.run({})
+    out = await edge_run(tool, {})
     assert out.structured_content == {"token": "s3cr3t", "type": "str"}
 
 
@@ -786,7 +691,7 @@ async def test_input_schema_absolute_constant_kwarg_carries_a_secret(monkeypatch
         name="p",
         input_schema={"type": "object"},
     )
-    out = await tool.run({"a": 1})
+    out = await edge_run(tool, {"a": 1})
     assert out.structured_content == {"payload": {"a": 1}, "image": "[secret]"}
 
 
@@ -802,7 +707,7 @@ async def test_input_schema_baked_payload_default_carries_a_secret_leaf(monkeypa
         name="p",
         input_schema={"type": "object"},
     )
-    out = await tool.run({"body": "x"})
+    out = await edge_run(tool, {"body": "x"})
     assert out.structured_content == {
         "payload": {"headers": {"auth": "[secret]"}, "body": "x"},
         "image": None,
@@ -845,20 +750,10 @@ def _displayed(tool: Tool, annotations: ToolAnnotations | None = _BASE_ANNOTATIO
 
 
 _PATHS = [
-    pytest.param(_base_tool, (), None, {}, id="plain"),
-    pytest.param(
-        _dict_base_tool, (), None, {"output_schema": {"type": "object", "properties": {}}}, id="output-schema"
-    ),
-    pytest.param(
-        _agent_base_tool,
-        ("agent_run",),
-        None,
-        {"output_schema": {"type": "object", "properties": {"city": {"type": "string"}}}},
-        id="agent",
-    ),
+    pytest.param(_base_tool, None, {}, id="plain"),
+    pytest.param(_dict_base_tool, None, {"output_schema": {"type": "object", "properties": {}}}, id="output-schema"),
     pytest.param(
         _payload_base_tool,
-        (),
         _Support("payload"),
         {"input_schema": {"type": "object", "properties": {"a": {"type": "integer"}}}},
         id="input-schema",
@@ -866,13 +761,13 @@ _PATHS = [
 ]
 
 
-@pytest.mark.parametrize(("make_base", "agent_names", "support", "bind_kwargs"), _PATHS)
+@pytest.mark.parametrize(("make_base", "support", "bind_kwargs"), _PATHS)
 async def test_preset_serves_its_own_identity_and_its_base_behaviour_hints(
-    make_base: Any, agent_names: tuple[str, ...], support: object | None, bind_kwargs: dict[str, Any]
+    make_base: Any, support: object | None, bind_kwargs: dict[str, Any]
 ) -> None:
     base = make_base()
     tool = await preset_bind(
-        _app(_displayed(base), agent_names=agent_names, support=support),
+        _app(_displayed(base), support=support),
         base.name,
         {},
         name="my_other_preset",
@@ -885,13 +780,13 @@ async def test_preset_serves_its_own_identity_and_its_base_behaviour_hints(
     assert served.annotations == _BASE_HINTS, served
 
 
-@pytest.mark.parametrize(("make_base", "agent_names", "support", "bind_kwargs"), _PATHS)
+@pytest.mark.parametrize(("make_base", "support", "bind_kwargs"), _PATHS)
 async def test_preset_over_a_base_without_annotations_serves_none(
-    make_base: Any, agent_names: tuple[str, ...], support: object | None, bind_kwargs: dict[str, Any]
+    make_base: Any, support: object | None, bind_kwargs: dict[str, Any]
 ) -> None:
     base = make_base()
     tool = await preset_bind(
-        _app(_displayed(base, annotations=None), agent_names=agent_names, support=support),
+        _app(_displayed(base, annotations=None), support=support),
         base.name,
         {},
         name="p",

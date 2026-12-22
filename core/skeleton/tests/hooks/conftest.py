@@ -12,7 +12,7 @@ manager + tool runner the firing path reaches.
 ``lua_redis`` is a Lua-executing fake Redis for the scripts ``FakeRedis`` does not emulate
 (the hook-run store's).
 
-``execution_gate_off`` short-circuits the execution-key machinery, so these oracles
+``execution_gate_off`` short-circuits the runs_as machinery, so these oracles
 read hook/link behavior rather than a policy store.
 """
 
@@ -21,41 +21,34 @@ from __future__ import annotations
 import fnmatch
 import json
 from collections.abc import AsyncIterator
-from contextlib import ExitStack, asynccontextmanager
+from contextlib import ExitStack
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 from fakeredis import aioredis
 from tai42_contract.app import tai42_app
-from tai42_contract.template import TemplateNotFoundError
+from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.authz import execution as execution_module
+from tai42_skeleton.app import instance
+from tai42_skeleton.hooks.runs.models import ReplayClaim
 
+from .._fakes.stored_file_ownership import install_held_stored_files
+from .._fakes.template_renderer import FakeTemplateRenderer
+from .._fakes.tool_hand_over import visit_handed_over
 
-def _bind_app_and_load_tool_runs() -> None:
-    """Bind the process app singleton and import the tool-run operation module at
-    collection, mirroring the operations/routers conftests.
-
-    The hook firing path lazily imports ``operations.tool_runs`` (for ``run_recorded``),
-    and that module registers an app-lifecycle shutdown handler at import — so its ONE-time
-    import must land under a real app, never mid-fire under a test's fake ``tai42_app``."""
-    from tai42_skeleton.app import instance
-
-    tai42_app.bind(instance.build_app())
+# The hook firing path imports ``operations.tool_runs`` lazily, and that import registers an
+# app-lifecycle shutdown handler on the bound handle: imported here under the process app,
+# never mid-fire under a test's fake ``tai42_app``.
+with tai42_app.bound(instance.build_app()):
     import tai42_skeleton.operations.tool_runs  # noqa: F401
 
 
-_bind_app_and_load_tool_runs()
-
-
 @pytest.fixture(autouse=True)
-def execution_gate_off(monkeypatch: pytest.MonkeyPatch) -> None:
+def _every_test_with_execution_gate_off(execution_gate_off: None) -> None:
     """Access control OFF, so the fire's identity bind and the restore's evaluability
     assertion short-circuit and these oracles stay on hook/link behavior. A test needing
     the gate ON re-patches the same seam."""
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
 
 
 class _FakePipeline:
@@ -270,14 +263,6 @@ class FakeRedis:
         return _FakePipeline(self)
 
 
-def make_client_ctx(fake: FakeRedis):
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake
-
-    return _ctx
-
-
 @pytest.fixture
 def fake_redis() -> FakeRedis:
     return FakeRedis()
@@ -294,40 +279,11 @@ async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.F
 
     client = aioredis.FakeRedis(decode_responses=True)
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield client
-
-    monkeypatch.setattr(redis_module, "client_ctx", _ctx)
+    monkeypatch.setattr(redis_module, "client_ctx", client_ctx_yielding(client))
     try:
         yield client
     finally:
         await client.aclose()
-
-
-@pytest.fixture
-def make_ctx():
-    return make_client_ctx
-
-
-class _FakeResourceManager:
-    """Renders by returning inline ``content`` (or a per-id mapping), recording
-    every call so a test can assert the firing path rendered condition + expr. An
-    unmapped id is the loud not-found the real manager raises."""
-
-    def __init__(self, by_id: dict | None = None) -> None:
-        self._by_id = by_id or {}
-        self.calls: list = []
-
-    async def render_templated_text(self, text, locale=None):
-        self.calls.append((text.content, text.id, text.kwargs))
-        if text.id is not None:
-            if text.id not in self._by_id:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return self._by_id[text.id]
-        return text.content
 
 
 class _FakeTools:
@@ -347,9 +303,15 @@ class _FakeTools:
 class _FakeInteractions:
     """The interactions facade the hook door drives through: a fake ``visit`` that deposits the door
     binding around ``start`` alone, notifies ``on_act`` before a start as the real visit does, and
-    an empty ``$parked`` source. ``settle_visit_claim`` answers the ids a test lists in ``gone``."""
+    an empty ``$parked`` source. ``settle_visit_claim`` answers the ids a test lists in ``gone``. A fire at a
+    tool is recorded in ``tool_hand_overs`` and drives ``visit``. A fire at a session or an agent is recorded in
+    ``handed_over`` with the state context it ran under, its input queued (``hand_over_failure`` set: raised
+    instead)."""
 
     def __init__(self) -> None:
+        self.tool_hand_overs: list = []
+        self.handed_over: list = []
+        self.hand_over_failure: Exception | None = None
         self.visit_calls: list = []
         self.parked: list = []
         self.gone: set[str] = set()
@@ -361,6 +323,19 @@ class _FakeInteractions:
 
     async def list_parked_for(self, context):
         return list(self.parked)
+
+    async def hand_over_to_tool(self, fire):
+        self.tool_hand_overs.append(fire)
+        return await visit_handed_over(self.visit, fire)
+
+    async def hand_over_record_input(self, fire):
+        from tai42_contract.sessions import HandedInput
+        from tai42_kit.utils.state_context import current_state_context
+
+        if self.hand_over_failure is not None:
+            raise self.hand_over_failure
+        self.handed_over.append((fire, current_state_context()))
+        return HandedInput(session_id=f"session-of-{fire.target_name}", input_id=fire.input_id, turn=None)
 
     async def visit(
         self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True, on_act=None
@@ -405,13 +380,13 @@ class _FakeInteractions:
 
 
 class _FakeStorage:
-    def __init__(self, resource_manager: _FakeResourceManager) -> None:
+    def __init__(self, resource_manager: FakeTemplateRenderer) -> None:
         self.resource_manager = resource_manager
 
 
 class _FakeApp:
     def __init__(self, *, by_id: dict | None = None, raise_tools: set[str] | None = None) -> None:
-        self.resource_manager = _FakeResourceManager(by_id)
+        self.resource_manager = FakeTemplateRenderer(by_id or {})
         self.storage = _FakeStorage(self.resource_manager)
         self.tools = _FakeTools(raise_tools)
         self.interactions = _FakeInteractions()
@@ -424,17 +399,20 @@ def make_app(monkeypatch: pytest.MonkeyPatch):
 
     The ``by_id`` resources are also what the storage provider holds, so the register
     door's stored-id check finds them."""
-    from tai42_contract.app import tai42_app
-    from tests._fakes.recording_storage import MappedStorage
-
-    from tai42_skeleton.app import instance
+    from tests._fakes.memory_storage import InMemoryTextStorage
 
     with ExitStack() as stack:
 
         def _make(*, by_id: dict | None = None, raise_tools: set[str] | None = None) -> _FakeApp:
             app = _FakeApp(by_id=by_id, raise_tools=raise_tools)
-            monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage(dict(by_id or {})))
+            install_held_stored_files(monkeypatch, InMemoryTextStorage(dict(by_id or {})))
             stack.enter_context(tai42_app.bound(app))
             return app
 
         yield _make
+
+
+async def replay_claim_status(manager: Any, topic: str, key: str, ttl: int) -> str:
+    """The status ``manager`` answers an event on ``topic`` carrying the replay claim ``key`` with."""
+    result = await manager.on_event(topic, {}, replay_claim=ReplayClaim(key, ttl))
+    return result.status

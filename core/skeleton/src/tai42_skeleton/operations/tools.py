@@ -9,6 +9,9 @@ Reads:
 * ``tool_schema`` — one tool's input/output/description (unknown name → 404).
 * ``tools_schema`` — the same schema view for every tool, keyed by name.
 
+Each read answers the tools in the caller's reach at the tool gate; a tool out of it is answered
+as one not registered.
+
 Mutations:
 
 * ``run_tool`` — execute an arbitrary registered tool with REAL side effects, on THIS
@@ -30,17 +33,18 @@ one asked for (a dispatch failure inside the running tool's own body), a
 whose opaque outcome this admin-fenced door delivers WHOLE to its caller as DATA under the
 ``outcome`` field of the 500 — never reading a key inside it — while RECORDING a capped
 detail via :func:`~tai42_skeleton.interactions.terminal_failure.failed_outcome_detail`; an
-outcome a JSON encoder cannot render instead becomes a 502 naming the tool and the offending
-JSON path, the same named refusal as an un-encodable result), and any other raise during
-execution — emit ``logger.exception`` (ERROR,
+outcome holding a lone surrogate or nested past the deepest answer instead becomes a 502 naming
+the tool and the offending JSON path, the same named refusal as an un-encodable result), and any
+other raise during execution — emit ``logger.exception`` (ERROR,
 with the caught exception's traceback); the last falls back to the exception's CLASS name
 when the message is empty, so the envelope always names something. The 404 for a tool that
 resolved at lookup and then did not resolve at dispatch emits a ``logger.warning``, so an
-anomaly answered as a plain 404 still leaves a server record. Three branches are silent: the 404
-for a name that never resolved at all (a caller's own typo, which the response answers),
+anomaly answered as a plain 404 still leaves a server record. Four branches are silent: the 404
+for a name that never resolved at all (a caller's own typo, which the response answers), the 400
+for arguments the tool asked for refuses before it runs (the caller's input too),
 the typed-``OperationError`` passthrough (the tool's own answer, delivered to the caller
 intact — a projected operation's ``ToolError`` raised from one answers that typed error, so a
-refusal such as the leaving ``503`` keeps its status and body), and a RESOLVE that fails for
+leaving ``503`` or a landed change's owed completion keeps its status and body), and a RESOLVE that fails for
 anything OTHER than an unknown tool — that raise leaves the door untouched, neither enveloped
 nor logged, so a registry that cannot answer surfaces as itself.
 """
@@ -54,14 +58,14 @@ from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, Field
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import SCHEDULE_BRANCH_SUFFIX
-from tai42_contract.errors import OperationError, UnavailableError
+from tai42_contract.doors import DoorDeclaration
+from tai42_contract.errors import CompletionOwedError, OperationError, UnavailableError
 from tai42_contract.interactions import RunAnswer, RunResultAnswer, RunTerminalFailed
 from tai42_contract.secrets import unwrap_secrets
 from tai42_contract.states import StateSubject
 from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
 from tai42_contract.tools import TOOL_META_BADGES, TOOL_META_HIDDEN, UndeclaredPauseError
 
-from tai42_skeleton.access_control import user as access_control_user
 from tai42_skeleton.app.bus import FleetResult
 from tai42_skeleton.app.bus.ops import ReloadTool, RemoveTool
 from tai42_skeleton.app.writer_exit import WorkerLeavingError
@@ -77,6 +81,7 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations._broadcast import broadcast
+from tai42_skeleton.operations.ownership_acts import USE_ERRORS
 from tai42_skeleton.operations.response_models.shared import StringListResponse
 from tai42_skeleton.operations.response_models.tools import (
     RunAnswerResponse,
@@ -84,13 +89,25 @@ from tai42_skeleton.operations.response_models.tools import (
     ToolsSchemaMap,
     ToolTagListResponse,
 )
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states import api_context
 from tai42_skeleton.tools.binding import UnknownToolError
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 if TYPE_CHECKING:
     from fastmcp.tools import Tool
     from tai42_contract.interactions import VisitOutcome
+
+#: The tools family's door: the tool run and tool submit routes.
+API_TOOLS_DOOR = DoorDeclaration(
+    name="api:tools",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run", "tool-submit", "model-call"),
+    studio_page="tools",
+    owner=__name__,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -131,11 +148,22 @@ def _tool_schema(tool: Tool) -> dict[str, object]:
     }
 
 
-@operation(summary="List the registered tool names", tags=["tools"], response_model=StringListResponse)
-async def list_tools() -> list[str]:
-    """The sorted registered tool names."""
+async def _tools_in_reach() -> dict[str, Tool]:
+    """The registered tools the caller's reach admits at the tool gate, by name."""
+    from tai42_skeleton.app import instance
+    from tai42_skeleton.tools.dispatch_gate import tools_in_reach
+
     tools = await tai42_app.tools.get_tools()
-    return sorted(tools.keys())
+    reached = await tools_in_reach(instance.app, tools)
+    return {name: tool for name, tool in tools.items() if name in reached}
+
+
+@operation(
+    summary="List the names of the tools the caller can reach", tags=["tools"], response_model=StringListResponse
+)
+async def list_tools() -> list[str]:
+    """The sorted registered tool names the caller's reach admits at the tool gate."""
+    return sorted(await _tools_in_reach())
 
 
 @operation(
@@ -146,7 +174,7 @@ async def list_tools() -> list[str]:
 async def tool_tags() -> list[dict]:
     """The per-tool description and native ``tags`` plus the plugin-declared visibility and capability badges.
 
-    One ``{name, description, tags, hidden, badges, schedulable}`` entry per registered tool, ``tags`` and
+    One ``{name, description, tags, hidden, badges, schedulable}`` entry per tool in the caller's reach, ``tags`` and
     ``badges`` each sorted for a stable wire order. ``description`` is the tool's own declared description
     (null when it declares none). ``hidden`` is the tool's OWN declaration, read from the
     FastMCP ``meta`` under ``TOOL_META_HIDDEN`` (a tool that never declared it is
@@ -154,10 +182,10 @@ async def tool_tags() -> list[dict]:
     read from ``meta`` under ``TOOL_META_BADGES`` (a tool that declared none carries an empty list).
     The tool_meta overlay's tri-state override and its own badge set are merged on top
     client-side; this read exposes only the declaration. ``schedulable`` is whether the tool's
-    ``<name>_schedule_task`` vehicle is registered, so a client never spells the suffix. Additive to
+    ``<name>_schedule_task`` vehicle is in the caller's reach, so a client never spells the suffix. Additive to
     the flat names contract; a tool with no tags carries an empty list.
     """
-    tools = await tai42_app.tools.get_tools()
+    tools = await _tools_in_reach()
     return [
         {
             "name": name,
@@ -178,23 +206,25 @@ async def tool_tags() -> list[dict]:
     response_model=ToolSchemaView,
 )
 async def tool_schema(tool_name: str) -> dict:
-    """One tool's input/output/description view (unknown name → 404)."""
-    tools = await tai42_app.tools.get_tools()
-    tool = tools.get(tool_name)
-    if tool is None:
+    """One tool's input/output/description view; a name not registered, or out of the caller's reach, is a 404."""
+    from tai42_skeleton.app import instance
+    from tai42_skeleton.tools.dispatch_gate import tools_in_reach
+
+    tool = (await tai42_app.tools.get_tools()).get(tool_name)
+    if tool is None or tool_name not in await tools_in_reach(instance.app, [tool_name]):
         raise NotFoundError(f"Tool {tool_name!r} not registered")
     return _tool_schema(tool)
 
 
 @operation(summary="Get the input/output schema of every tool", tags=["tools"], response_model=ToolsSchemaMap)
 async def tools_schema() -> dict:
-    """The input/output/description view of every registered tool, keyed by name."""
-    tools = await tai42_app.tools.get_tools()
-    # A schema view needs no callable body, so every registered tool's schema is served
-    # here — identical to the per-tool route, which 404s only an unknown name and serves
-    # any registered tool's schema. A tool whose ``fn`` is ``None`` is a registry-health
-    # signal (a registered name with no backing implementation), so it is logged once
-    # per response, never silently dropped.
+    """The input/output/description view of every tool in the caller's reach, keyed by name."""
+    tools = await _tools_in_reach()
+    # A schema view needs no callable body, so every tool in the caller's reach has its schema
+    # served here — identical to the per-tool route, which 404s a name not registered or out of
+    # the caller's reach. A tool whose ``fn`` is ``None`` is a registry-health signal (a
+    # registered name with no backing implementation), so it is logged once per response,
+    # never silently dropped.
     missing_impl = [name for name, tool in tools.items() if getattr(tool, "fn", None) is None]
     if missing_impl:
         logger.warning(
@@ -229,8 +259,10 @@ def _run_tool_return(outcome: VisitOutcome) -> RunAnswer:
         UpstreamError,
         UnavailableError,
         WorkerLeavingError,
+        CompletionOwedError,
         NotSupportedError,
         OperationFailedError,
+        *USE_ERRORS,
     ],
     request_model=RunToolRequest,
     response_model=RunAnswerResponse,
@@ -241,17 +273,21 @@ async def run_tool(tool_name: str, arguments: dict[str, object], subject: StateS
     Reaching this route is full-execution privilege — the Studio key runs any
     registered tool. Per-tool scoped keys are not supported.
 
-    With the caller's own execution identity bound below, the dispatch ALSO takes
-    the per-call execution decision the fire seam runs (an AND-gate over this
+    Under the execution identity the HTTP guard bound for the request, the dispatch ALSO
+    takes the per-call execution decision the fire seam runs (an AND-gate over this
     route's own authz — it can only deny more, never less), and a connector-backed
     tool resolves its managed credential exactly as a fire would. Both are
-    fire-parity, not new privilege; when the bind degrades to unbound the dispatch
-    runs with no subject context.
+    fire-parity, not new privilege.
 
     The tool starts through the shared :func:`~tai42_skeleton.interactions.visit.visit`, under
-    the ``door="api"`` :class:`StateContext` the caller's named ``subject`` deposits: a tool
+    the :class:`StateContext` the caller's named ``subject`` deposits under the door the request
+    entered through: a tool
     whose async ask parks then indexes under that subject and answers ``asks``/``parked`` rather
     than raising. A tool that never parks answers ``result`` carrying its value.
+
+    A dispatch naming a preset is a use of the preset, which the dispatch seam asks of the one
+    ownership check before anything runs: a disabled preset answers
+    ``409 preset <name> is disabled``, one out of the caller's reach a ``404``.
     """
     # Resolve the name first: an unknown tool is a loud 404 (matching the schema route),
     # told apart from a tool that raises DURING execution. Only the unknown-tool error is
@@ -266,18 +302,7 @@ async def run_tool(tool_name: str, arguments: dict[str, object], subject: StateS
         # A lookup raises for exactly the name it was asked, so no name check is needed.
         raise NotFoundError(f"unknown tool: {tool_name}") from exc
 
-    # A synchronous door call carries no execution identity, so an async-parking tool
-    # (a composed tool or agent whose ask parks) could never rebind its continuation and
-    # 500'd instead of parking. Bind the caller's OWN key for the dispatch — the same
-    # live-grants rebuild the crash-resume re-drive and the background submit use; a
-    # caller whose key carries no authority binds nothing and behaves exactly as
-    # before. An already-bound identity (an inline fire reaching this op) is never
-    # clobbered.
-    # The caller's own principal, resolved once: it both attributes the run (so a runs-index
-    # row the dispatch registers is born with a ``user_id``) and, when no execution identity
-    # is bound yet, is the key the dispatch's identity is rebuilt from.
-    caller_key, _restricted = access_control_user.request_identity()
-    async with api_context.live_door_scope(subject, caller_key, attribute=True):
+    with api_context.live_door_scope(api_context.entered_door(), subject, attribute=True):
         try:
             # This envelope serves ONLY the live synchronous caller (a background submit
             # runs through ``submit_run``/``_supervise``, never this line), so a wrapped
@@ -315,10 +340,11 @@ def _dispatch_failure(tool_name: str, exc: Exception) -> OperationError:
     caught traceback. Every branch returns the error the door raises ``from exc``.
     """
     if isinstance(exc, ToolResultEncodingError):
-        # The tool ran but produced output no JSON encoder can render (a lone UTF-16
-        # surrogate). That is the tool's OUTPUT at fault, not the caller's request (never a
-        # 4xx) and not an unexpected server bug (never the 500 the wire encode would otherwise
-        # trigger): a 502 naming the tool and the offending JSON path.
+        # The tool ran but produced output a door cannot write as JSON (a lone UTF-16 surrogate,
+        # an object with no JSON form, a nesting past the deepest answer). That is the tool's
+        # OUTPUT at fault, not the caller's request (never a 4xx) and not an unexpected server bug
+        # (never the 500 the wire encode would otherwise trigger): a 502 naming the tool and the
+        # offending JSON path.
         logger.warning("run-tool: %r produced a result that cannot be JSON-encoded at %s", tool_name, exc.json_path)
         return _unencodable_output(exc)
     if isinstance(exc, UnknownToolError):
@@ -330,21 +356,22 @@ def _dispatch_failure(tool_name: str, exc: Exception) -> OperationError:
             logger.warning("run-tool: %r resolved at lookup but did not resolve at dispatch; answering 404", tool_name)
             return NotFoundError(f"unknown tool: {tool_name}")
         logger.exception("run-tool %r raised unknown-tool %r during execution", tool_name, exc.tool_name)
-        return OperationFailedError(str(exc))
+        return OperationFailedError(error_text(exc))
+    if isinstance(exc, ToolArgumentsRefusedError) and exc.tool_name == tool_name:
+        # The caller's own input; the arguments another tool refuses inside the run are the run's failure.
+        return BadRequestError(error_text(exc))
     if isinstance(exc, RunTerminalFailed):
         return _terminal_failure(tool_name, exc)
     if isinstance(exc, UndeclaredPauseError):
         # The tool ran and parked without declaring that it can pause: the deployment's
         # registration lacks the capability declaration this call needs, not an execution
         # failure. The dispatch scope already recorded the run's ``error``.
-        return NotSupportedError(str(exc), extra={"tool": exc.tool})
+        return NotSupportedError(error_text(exc), extra={"tool": exc.tool})
     if isinstance(exc, (StatePendingSaveFailedError, StatePendingSaveTimeoutError)):
         # A subject of the run has a pending save (at the run entry, or a read inside the run).
         return _pending_save_refusal(exc)
     logger.exception("run-tool %r raised during execution", tool_name)
-    # A bare raise stringifies to ""; the class-name fallback keeps the envelope
-    # from emitting {"error": ""}.
-    return OperationFailedError(str(exc) or type(exc).__name__)
+    return OperationFailedError(error_text(exc))
 
 
 def _terminal_failure(tool_name: str, exc: RunTerminalFailed) -> OperationError:
@@ -362,12 +389,13 @@ def _terminal_failure(tool_name: str, exc: RunTerminalFailed) -> OperationError:
     """
     detail = failed_outcome_detail(exc.outcome)
     logger.exception("run-tool %r failed on a terminal: %s", tool_name, detail)
-    # The contract guarantees the outcome is a plain JSON-serializable mapping; the one
-    # residual an encoder still rejects is a lone UTF-16 surrogate (json.dumps passes it, the
-    # utf-8 wire encode does not). A driver that broke the contract this way is a bad tool
-    # output: refuse it LOUDLY through the SAME named path as an un-encodable result — a 502
-    # naming the tool and the offending JSON path — never stringified past the encoder into
-    # the delivered body (which would re-introduce the transport 500 the guard exists to stop).
+    # The contract guarantees the outcome is a plain JSON-serializable mapping; two things a door
+    # still cannot write are a lone UTF-16 surrogate (json.dumps passes it, the utf-8 wire encode
+    # does not) and a nesting past the deepest answer, an outcome that holds itself included. Such
+    # an outcome is a bad tool output: refuse it LOUDLY through the SAME named path as an
+    # un-encodable result — a 502 naming the tool and the offending JSON path — never stringified
+    # past the encoder into the delivered body (which would re-introduce the transport 500 the
+    # guard exists to stop).
     refusal = api_context.unencodable_outcome(tool_name, exc.outcome)
     if refusal is not None:
         return _unencodable_output(refusal)
@@ -375,8 +403,8 @@ def _terminal_failure(tool_name: str, exc: RunTerminalFailed) -> OperationError:
 
 
 def _unencodable_output(exc: ToolResultEncodingError) -> UpstreamError:
-    """The 502 for tool output no JSON encoder can render, naming the tool and the offending JSON path."""
-    return UpstreamError(str(exc), extra={"tool": exc.tool_name, "path": exc.json_path})
+    """The 502 for tool output a door cannot write as JSON, naming the tool and the offending JSON path."""
+    return UpstreamError(error_text(exc), extra={"tool": exc.tool_name, "path": exc.json_path})
 
 
 def _pending_save_refusal(exc: StatePendingSaveFailedError | StatePendingSaveTimeoutError) -> OperationError:
@@ -386,8 +414,8 @@ def _pending_save_refusal(exc: StatePendingSaveFailedError | StatePendingSaveTim
     that did not finish within the drain timeout is unavailable (retry later).
     """
     if isinstance(exc, StatePendingSaveFailedError):
-        return ConflictError(str(exc), extra=exc.extra)
-    return UnavailableError(str(exc), extra=exc.extra)
+        return ConflictError(error_text(exc), extra=exc.extra)
+    return UnavailableError(error_text(exc), extra=exc.extra)
 
 
 @operation(

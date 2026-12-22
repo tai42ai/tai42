@@ -127,6 +127,27 @@ def lay_server_requirement(
     )
 
 
+def lay_layer_requirements(args: Sequence[str], files: Mapping[str, Mapping[str, Mapping[str, str]]]) -> None:
+    """Lay each pin of a layer build's pip call that ``files`` names into its ``--prefix``, as pip installs it.
+
+    ``files`` maps a distribution's name to its versions, each to the site-relative files it
+    installs and its ``RECORD`` lists, with their text. A no-op for a call that is not a layer
+    build's (no ``--prefix``); a pin ``files`` does not name lays nothing.
+    """
+    if "--prefix" not in args:
+        return
+    site = layer_site_dirs(Path(args[args.index("--prefix") + 1]))[0]
+    for requirement in args:
+        name, _, version = requirement.partition("==")
+        laid = files.get(name, {}).get(version) if version else None
+        if laid is None:
+            continue
+        for relative, body in laid.items():
+            (site / relative).parent.mkdir(parents=True, exist_ok=True)
+            (site / relative).write_text(body, encoding="utf-8")
+        write_dist_info(site, name, version, recorded=list(laid))
+
+
 def current_layer_build(plugins_dir: Path, build_id: str = "20260101T000000Z-000000") -> Path:
     """Create the plugin layer build ``build_id`` under ``plugins_dir``, point ``current`` at it, return it.
 

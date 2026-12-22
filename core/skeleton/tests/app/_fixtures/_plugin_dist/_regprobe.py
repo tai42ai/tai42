@@ -15,6 +15,8 @@ from collections.abc import Awaitable, Callable
 
 from starlette.requests import Request
 from starlette.responses import Response
+from tai42_kit.doors import register_door
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app import route_registry as _route_registry
 from tai42_skeleton.app.mount_map import current_mount_binding, note_registered
@@ -29,7 +31,7 @@ exec_count: Counter[str] = Counter()
 def register_route(
     relative_path: str, method: str, owner: RouteOwner, handler: Callable[[Request], Awaitable[Response]]
 ) -> None:
-    """Record one plugin route under the mount binding bound for this import.
+    """Declare the suite's route door and record one plugin route under it, at the mount binding bound for this import.
 
     ``handler`` is defined in the CALLING fixture module, so the registry attributes
     the route to that module (the module a reload must re-fire), and the served path
@@ -41,6 +43,7 @@ def register_route(
         raise RuntimeError(f"{handler.__module__} imported with no mount binding bound")
     exec_count[handler.__module__] += 1
     note_registered(relative_path, frozenset({method}))
+    register_door(TEST_ROUTES_DOOR)
     _route_registry.route_registry.record(
         path=binding.resolved_path(relative_path),
         methods=[method],
@@ -54,4 +57,5 @@ def register_route(
         no_body_reason="test fixture: response body not under test",
         owner=owner,
         public=True,
+        door=TEST_ROUTES_DOOR.name,
     )

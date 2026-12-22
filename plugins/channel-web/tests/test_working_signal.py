@@ -9,12 +9,9 @@ from tai42_contract.channels import ChannelAddressError
 
 from tai42_channel_web import WebChannel
 
-from .conftest import IDENTITY, VISITOR_ID, FakeRedis
+from .conftest import IDENTITY, TRANSCRIPT_KEY, VISITOR_ID, WORKING_KEY, FakeRedis
 
 pytestmark = pytest.mark.usefixtures("web_env")
-
-_WORKING_KEY = f"channel:web:working:{IDENTITY}:{VISITOR_ID}"
-_TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
 
 
 def test_web_declares_its_frame_lifetime():
@@ -24,8 +21,8 @@ def test_web_declares_its_frame_lifetime():
 async def test_an_assert_writes_one_active_frame_that_expires(fake_redis: FakeRedis):
     await WebChannel().signal_working(recipient=VISITOR_ID, sender_identity=IDENTITY, active=True)
 
-    assert fake_redis.streams[_WORKING_KEY] == [("1-0", {"active": "1", "ttl": "10.0"})]
-    assert fake_redis.ttls[_WORKING_KEY] == 10
+    assert fake_redis.streams[WORKING_KEY] == [("1-0", {"active": "1", "ttl": "10.0"})]
+    assert fake_redis.ttls[WORKING_KEY] == 10
 
 
 async def test_a_clear_replaces_the_retained_frame(fake_redis: FakeRedis):
@@ -34,14 +31,14 @@ async def test_a_clear_replaces_the_retained_frame(fake_redis: FakeRedis):
     await channel.signal_working(recipient=VISITOR_ID, sender_identity=IDENTITY, active=False)
 
     # Exactly one retained frame: the latest, so a reconnecting page reads the current state.
-    assert fake_redis.streams[_WORKING_KEY] == [("2-0", {"active": "0", "ttl": "10.0"})]
-    assert fake_redis.ttls[_WORKING_KEY] == 10
+    assert fake_redis.streams[WORKING_KEY] == [("2-0", {"active": "0", "ttl": "10.0"})]
+    assert fake_redis.ttls[WORKING_KEY] == 10
 
 
 async def test_the_composite_recipient_names_the_same_pair(fake_redis: FakeRedis):
     await WebChannel().signal_working(recipient=f"{IDENTITY}:{VISITOR_ID}", active=True)
 
-    assert [fields for _id, fields in fake_redis.streams[_WORKING_KEY]] == [{"active": "1", "ttl": "10.0"}]
+    assert [fields for _id, fields in fake_redis.streams[WORKING_KEY]] == [{"active": "1", "ttl": "10.0"}]
 
 
 async def test_a_frame_never_enters_the_transcript(fake_redis: FakeRedis):
@@ -49,7 +46,7 @@ async def test_a_frame_never_enters_the_transcript(fake_redis: FakeRedis):
         recipient=VISITOR_ID, sender_identity=IDENTITY, medium_message_id="msg-1", active=True
     )
 
-    assert _TRANSCRIPT_KEY not in fake_redis.streams
+    assert TRANSCRIPT_KEY not in fake_redis.streams
 
 
 async def test_a_recipient_that_names_no_conversation_is_refused(fake_redis: FakeRedis):

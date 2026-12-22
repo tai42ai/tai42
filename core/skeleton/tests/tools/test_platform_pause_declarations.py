@@ -5,13 +5,11 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from tai42_contract.app import tai42_app
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-tai42_app.bind(app)
+from .._fakes.mcp_surface import clean_server
 
 _MANIFEST = {
     "tools": [
@@ -23,17 +21,7 @@ _MANIFEST = {
     ]
 }
 
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
+pytestmark = pytest.mark.usefixtures("process_app_bound", clean_server.__name__)
 
 
 def test_ask_declares_it_can_pause_and_the_park_doors_do_not():

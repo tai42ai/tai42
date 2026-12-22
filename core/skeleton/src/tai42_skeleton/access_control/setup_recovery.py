@@ -111,12 +111,12 @@ async def _owner_principal() -> dict[str, Any]:
     """The unique owner principal (the one with ``created_by IS NULL``), or a loud refusal.
 
     The setup door is the only writer of a NULL-creator principal, so the owner is that one
-    row. No NULL-creator row while principals exist, or more than one, is an invariant breach
-    named rather than guessed; no principals at all means the deployment is not initialized.
+    row. No NULL-creator row while added principals exist, or more than one, is an invariant breach
+    named rather than guessed; no added principal means the deployment is not initialized.
     """
     owners = [p for p in await management.list_principals() if p.get("created_by") is None]
     if not owners:
-        if not await management.any_principal_exists():
+        if not await management.any_added_principal_exists():
             raise SetupRecoveryError("this deployment is not initialized; run `tai setup`")
         raise SetupRecoveryError(
             "no owner principal (created_by NULL) while principals exist: the owner marker is missing; "

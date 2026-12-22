@@ -16,6 +16,7 @@ admin-only fence, and the enforcement site intersects the two (fail-closed).
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from enum import Enum
 from typing import Literal
 
@@ -23,8 +24,9 @@ from tai42_kit.settings import register_settings_reset
 
 from tai42_skeleton.access_control.path_canon import ENCODED_SLASH, MalformedPathError, canonicalize_path
 from tai42_skeleton.app.route_registry import (
+    GenerationView,
     RouteMetadata,
-    load_all_routes,
+    RouteRegistry,
     method_to_action,
     route_registry,
 )
@@ -109,25 +111,6 @@ def role_reach(meta: RouteMetadata) -> RoleReach:
 
 # -- concrete (path, method) → registered route resolution -------------------
 
-# The route registry is import-populated, so the concrete/templated index is built lazily
-# and reused while it is current: it stores the registry version it was built at, and a
-# lookup rebuilds it once the registry's version has moved past that. Every record bumps the
-# version, so a route recorded after the build — the transports and the sub-MCP mount a
-# serving app records as it is assembled, after the startup audits built the index, or a
-# route a reload re-attaches — is resolved the moment it exists.
-_index_version: int | None = None
-_concrete_index: dict[tuple[str, str], RouteMetadata] | None = None
-_templated_matchers: list[tuple[re.Pattern[str], frozenset[str], RouteMetadata]] | None = None
-# The MOUNTED surfaces (MCP transports, the sub-MCP mount), indexed SEPARATELY from the
-# handler routes above so :func:`resolve_route_meta` — which feeds the per-tag LEVEL gate —
-# never sees a mount (a mount carries no feature tag; level-gating it would deny all protocol
-# traffic). :func:`resolve_served_surface` consults these alongside the handler index so the
-# scope layer can recognise a mounted transport as the authenticated surface the registry
-# declares it to be. Built from the same `load_all_routes()` pass, so the configured transport
-# paths are covered with no hard-coded `/mcp` / `/sse` / `/app` literal.
-_mounted_concrete: dict[tuple[str, str], RouteMetadata] | None = None
-_mounted_matchers: list[tuple[re.Pattern[str], frozenset[str], RouteMetadata]] | None = None
-
 # A path-template segment (``{name}`` or ``{name:path}``) → its matching sub-pattern: a
 # plain segment matches one path segment; a ``:path`` segment matches the rest greedily.
 _TEMPLATE_SEGMENT = re.compile(r"\{([^}:]+)(:path)?\}")
@@ -179,64 +162,109 @@ def _index_entry(
             concrete[canonical, method] = meta
 
 
-def _index_is_current() -> bool:
-    return _concrete_index is not None and _index_version == route_registry.version
+class RouteIndex:
+    """The concrete and templated index of a route set, answering which route a concrete request resolves to.
+
+    The MOUNTED surfaces (MCP transports, the sub-MCP mount) are indexed SEPARATELY from the
+    handler routes, so :meth:`resolve_handler` — which feeds the per-tag LEVEL gate — never sees
+    a mount (a mount carries no feature tag; level-gating it would deny all protocol traffic).
+    :meth:`resolve_served` consults them alongside the handler index so the scope layer can
+    recognise a mounted transport as the authenticated surface the registry declares it to be,
+    the configured transport paths covered with no hard-coded literal.
+
+    A route ``registry`` holds out of a path (:meth:`RouteRegistry.holds_out`) never resolves there.
+    """
+
+    def __init__(self, routes: Iterable[RouteMetadata], registry: RouteRegistry) -> None:
+        """Index ``routes``, each held out where ``registry`` holds it out."""
+        self._registry = registry
+        self._concrete: dict[tuple[str, str], RouteMetadata] = {}
+        self._templated: list[tuple[re.Pattern[str], frozenset[str], RouteMetadata]] = []
+        self._mounted_concrete: dict[tuple[str, str], RouteMetadata] = {}
+        self._mounted_templated: list[tuple[re.Pattern[str], frozenset[str], RouteMetadata]] = []
+        for meta in routes:
+            if meta.mounted:
+                _index_entry(meta, self._mounted_concrete, self._mounted_templated)
+            else:
+                _index_entry(meta, self._concrete, self._templated)
+
+    def resolve_handler(self, path: str, method: str | None) -> RouteMetadata | None:
+        """The handler route a concrete request ``(path, method)`` resolves to, or ``None``.
+
+        The path is canonicalized first so the match decides on the same form the verifier uses;
+        a malformed path resolves to ``None``.
+        """
+        if method is None:
+            return None
+        try:
+            canonical = canonicalize_path(path)
+        except MalformedPathError:
+            return None
+        carries_encoded_slash = ENCODED_SLASH in canonical
+        exact = self._concrete.get((canonical, method))
+        if exact is not None and self._serves(exact, canonical):
+            return _fail_closed_on_encoded_slash(exact, canonical, carries_encoded_slash)
+        for pattern, methods, meta in self._templated:
+            if method in methods and pattern.fullmatch(canonical) and self._serves(meta, canonical):
+                return _fail_closed_on_encoded_slash(meta, canonical, carries_encoded_slash)
+        return None
+
+    def resolve_served(self, path: str, method: str | None) -> RouteMetadata | None:
+        """The served surface a request ``(path, method)`` reaches — handler OR mount — or ``None``."""
+        handler = self.resolve_handler(path, method)
+        # A SPECIFIC authenticated handler route is authoritative and wins outright. But the
+        # Studio SPA catch-all (``/{spa_path:path}``, ``authed=False`` → ``public``) is a handler
+        # route that matches EVERY GET path as the dataless fallback shell, so a bare
+        # "handler-wins" would let it SHADOW a mounted transport (``/sse``, the sub-MCP
+        # ``/app/{path}``) and keep that transport public at the scope layer. So when the handler
+        # match is public (the shell, or any declared-public route), consult the mounted index
+        # first: a mount is a specific authenticated surface and must win over the catch-all. The
+        # public handler is returned only when no mount claims the path.
+        if handler is not None and not handler.public:
+            return handler
+        if method is None:
+            return None
+        try:
+            canonical = canonicalize_path(path)
+        except MalformedPathError:
+            return None
+        exact = self._mounted_concrete.get((canonical, method))
+        if exact is not None and self._serves(exact, canonical):
+            return exact
+        for pattern, methods, meta in self._mounted_templated:
+            if method in methods and pattern.fullmatch(canonical) and self._serves(meta, canonical):
+                return meta
+        return handler
+
+    def _serves(self, meta: RouteMetadata, canonical: str) -> bool:
+        """Whether route ``meta`` serves the canonical path, the registry holding it out of none of it."""
+        return not self._registry.holds_out(canonical, control_plane_excluded=meta.control_plane_excluded)
 
 
-def _build_index() -> None:
-    global _index_version, _concrete_index, _templated_matchers, _mounted_concrete, _mounted_matchers
-    concrete: dict[tuple[str, str], RouteMetadata] = {}
-    templated: list[tuple[re.Pattern[str], frozenset[str], RouteMetadata]] = []
-    mounted_concrete: dict[tuple[str, str], RouteMetadata] = {}
-    mounted_templated: list[tuple[re.Pattern[str], frozenset[str], RouteMetadata]] = []
-    # Read the version BEFORE the enumeration, so the index can only ever UNDER-claim: a
-    # route recorded while it builds (``load_all_routes`` may import router modules, and a
-    # module records its routes as it imports) leaves the stored version behind the registry's and
-    # the next lookup rebuilds. Reading it after would stamp the index with a version whose
-    # routes it does not hold.
-    version = route_registry.version
-    # ``load_all_routes`` ensures the enumeration universe is imported so the registry is
-    # populated before the index builds — in a started process that is the deployment's
-    # served router surface (so the index matches what is served); in a CLI/test process it
-    # triggers the offline whole-package import.
-    for meta in load_all_routes():
-        # A MOUNTED surface (an MCP transport, the sub-MCP mount) is not a gated handler
-        # route: it carries no feature tags and its credential gate is the mount's own, so
-        # the HANDLER index excludes it (indexing it would level-gate protocol traffic
-        # against a tag no role can hold). It is filed into the MOUNTED index instead, which
-        # only :func:`resolve_served_surface` reads, so the scope layer can recognise the
-        # transport as the authenticated surface the registry declares.
-        if meta.mounted:
-            _index_entry(meta, mounted_concrete, mounted_templated)
-        else:
-            _index_entry(meta, concrete, templated)
-    _concrete_index = concrete
-    _templated_matchers = templated
-    _mounted_concrete = mounted_concrete
-    _mounted_matchers = mounted_templated
-    _index_version = version
+# The index of the committed generation — the routes the epoch serves — rebuilt when the
+# registry version moves, so a route a reload attaches resolves the moment its generation
+# commits and a route it drops stops resolving then. A mount the serving app records at boot
+# lands in the committed generation, so it resolves though the boot audits ran before it.
+_served_index: GenerationView[RouteIndex] = GenerationView(
+    route_registry, lambda routes: RouteIndex(routes, route_registry)
+)
 
 
 @register_settings_reset
 def reset_route_index() -> None:
-    """Drop the cached concrete/templated route index so the next lookup rebuilds it against the current registry.
+    """Drop the served route index so the next lookup rebuilds it.
 
-    A record never needs this call to become resolvable: every lookup already rebuilds an
-    index whose stored version the registry has moved past. The drop serves what the version
-    does not count — the settings reset (``@register_settings_reset``) and a registry whose
-    records were replaced wholesale instead of recorded.
+    A commit never needs this call: the index follows the registry version. The drop serves what
+    the version does not count — the settings reset (``@register_settings_reset``) and a registry
+    whose records were replaced wholesale instead of recorded.
     """
-    global _concrete_index, _templated_matchers, _mounted_concrete, _mounted_matchers
-    _concrete_index = None
-    _templated_matchers = None
-    _mounted_concrete = None
-    _mounted_matchers = None
+    _served_index.reset()
 
 
 def resolve_route_meta(path: str, method: str | None) -> RouteMetadata | None:
-    """The registered :class:`RouteMetadata` a concrete request ``(path, method)`` resolves to, or ``None``.
+    """The served :class:`RouteMetadata` a concrete request ``(path, method)`` resolves to, or ``None``.
 
-    ``None`` is returned when the path is not a registered route.
+    ``None`` is returned when the path is not a served handler route.
     ``None`` is NOT an allow: a path with no registered route is not a grantable gated
     route (it is the public SPA shell, an operational probe, or an unmapped path), and
     those are governed by the scope layer + the jq base — the per-tag pass simply does
@@ -248,30 +276,11 @@ def resolve_route_meta(path: str, method: str | None) -> RouteMetadata | None:
     decides on the same form the verifier uses; a malformed path resolves to ``None``
     (denied fail-closed by the verifier/middleware, never opened here).
     """
-    if method is None:
-        return None
-    if not _index_is_current():
-        _build_index()
-    if _concrete_index is None:
-        raise AssertionError
-    if _templated_matchers is None:
-        raise AssertionError
-    try:
-        canonical = canonicalize_path(path)
-    except MalformedPathError:
-        return None
-    carries_encoded_slash = ENCODED_SLASH in canonical
-    exact = _concrete_index.get((canonical, method))
-    if exact is not None:
-        return _fail_closed_on_encoded_slash(exact, canonical, carries_encoded_slash)
-    for pattern, methods, meta in _templated_matchers:
-        if method in methods and pattern.fullmatch(canonical):
-            return _fail_closed_on_encoded_slash(meta, canonical, carries_encoded_slash)
-    return None
+    return _served_index.current().resolve_handler(path, method)
 
 
 def resolve_served_surface(path: str, method: str | None) -> RouteMetadata | None:
-    """The registered served surface a request ``(path, method)`` reaches — handler OR mount.
+    """The served surface a request ``(path, method)`` reaches — handler OR mount.
 
     :func:`resolve_route_meta` answers handler routes only (and the per-tag LEVEL gate must keep
     reading only those — a mount carries no tag). The scope layer, by contrast, needs to know
@@ -279,37 +288,9 @@ def resolve_served_surface(path: str, method: str | None) -> RouteMetadata | Non
     the sub-MCP mount, so that an unmapped-but-registered authed surface resolves to the universal
     scope rather than failing closed. So this falls back to the mounted index when no handler route
     matches. Returns ``None`` for a path the application does not serve (handler or mount), or when
-    ``method`` is absent. The mounted index is built from the same registry pass as the handler
-    index, so a deployment's CONFIGURED transport paths are covered with no hard-coded literal.
+    ``method`` is absent.
     """
-    handler = resolve_route_meta(path, method)
-    # A SPECIFIC authenticated handler route is authoritative and wins outright. But the
-    # Studio SPA catch-all (``/{spa_path:path}``, ``authed=False`` → ``public``) is a handler
-    # route that matches EVERY GET path as the dataless fallback shell, so a bare
-    # "handler-wins" would let it SHADOW a mounted transport (``/sse``, the sub-MCP
-    # ``/app/{path}``) and keep that transport public at the scope layer. So when the handler
-    # match is public (the shell, or any declared-public route), consult the mounted index
-    # first: a mount is a specific authenticated surface and must win over the catch-all. The
-    # public handler is returned only when no mount claims the path.
-    if handler is not None and not handler.public:
-        return handler
-    if method is None:
-        return None
-    if not _index_is_current():
-        _build_index()
-    if _mounted_concrete is None or _mounted_matchers is None:
-        raise AssertionError
-    try:
-        canonical = canonicalize_path(path)
-    except MalformedPathError:
-        return None
-    exact = _mounted_concrete.get((canonical, method))
-    if exact is not None:
-        return exact
-    for pattern, methods, meta in _mounted_matchers:
-        if method in methods and pattern.fullmatch(canonical):
-            return meta
-    return handler
+    return _served_index.current().resolve_served(path, method)
 
 
 def _fail_closed_on_encoded_slash(meta: RouteMetadata, canonical: str, carries_encoded_slash: bool) -> RouteMetadata:

@@ -40,7 +40,10 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.tools.binding_save import validate_binding
 
+from .._fakes.template_renderer import FakeTemplateRenderer
 from .conftest import FakeStatesPg
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
 
@@ -84,22 +87,10 @@ _GAMMA = _template(
 )
 
 
-class _Manager:
-    """The resource-manager surface the states service renders inline bodies through."""
-
-    epoch = 1
-    generation = 0
-    cache_enabled = True
-
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        assert text.content is not None
-        return text.content
-
-
 @pytest.fixture
-async def facet(pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch):
+async def facet(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    with tai42_app.bound(SimpleNamespace(storage=SimpleNamespace(resource_manager=_Manager()))):  # type: ignore[arg-type]
+    with tai42_app.bound(SimpleNamespace(storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))):  # type: ignore[arg-type]
         svc = StatesService(store=PostgresStatesStore())
         await svc.put_declaration(
             StateDeclaration(
@@ -248,23 +239,27 @@ async def test_the_batch_answers_each_reference_with_the_single_methods_verdict(
     )
 
 
-async def test_the_batch_reads_every_states_version_in_one_statement(facet: StatesFacet, pg: FakeStatesPg) -> None:
+async def test_the_batch_reads_every_states_version_in_one_statement(
+    facet: StatesFacet, states_pg: FakeStatesPg
+) -> None:
     await facet.resolve_template_jq_batch(_BATCH)  # warm the catalog snapshot
-    pg.executed.clear()
+    states_pg.executed.clear()
     await facet.resolve_template_jq_batch(_BATCH)
-    version_reads = [sql for sql, _params in pg.executed if "FROM state_declarations" in sql]
+    version_reads = [sql for sql, _params in states_pg.executed if "FROM state_declarations" in sql]
     assert version_reads == ["SELECT name, version FROM state_declarations WHERE name = ANY(%s)"]
-    assert [params for sql, params in pg.executed if "FROM state_declarations" in sql] == [(["ghost", "probe-state"],)]
+    assert [params for sql, params in states_pg.executed if "FROM state_declarations" in sql] == [
+        (["ghost", "probe-state"],)
+    ]
 
 
-async def test_an_empty_batch_runs_no_statement(facet: StatesFacet, pg: FakeStatesPg) -> None:
-    pg.executed.clear()
+async def test_an_empty_batch_runs_no_statement(facet: StatesFacet, states_pg: FakeStatesPg) -> None:
+    states_pg.executed.clear()
     assert await facet.resolve_template_jq_batch([]) == []
-    assert pg.executed == []
+    assert states_pg.executed == []
 
 
 async def test_the_binding_validation_resolves_an_attached_states_named_references_in_one_statement(
-    facet: StatesFacet, pg: FakeStatesPg
+    facet: StatesFacet, states_pg: FakeStatesPg
 ) -> None:
     # Templates already attached, two named injections, a named update with an adapter, and a custom
     # injection and update (compiled, no statement): the validation reads each template's attachment, reads
@@ -288,11 +283,11 @@ async def test_the_binding_validation_resolves_an_attached_states_named_referenc
             )
         ]
     )
-    app = SimpleNamespace(states=facet, storage=SimpleNamespace(resource_manager=_Manager(), provider=None))
+    app = SimpleNamespace(states=facet, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer(), provider=None))
     await validate_binding(app, binding, holder=None)  # type: ignore[arg-type]  # warm the catalog snapshot
-    pg.executed.clear()
+    states_pg.executed.clear()
     await validate_binding(app, binding, holder=None)  # type: ignore[arg-type]
-    assert [sql.split(" WHERE ")[0] for sql, _params in pg.executed] == [
+    assert [sql.split(" WHERE ")[0] for sql, _params in states_pg.executed] == [
         "SELECT state, template, path, parameters, declarations, updated_at FROM state_attachments",
         "SELECT state, template, path, parameters, declarations, updated_at FROM state_attachments",
         "SELECT version FROM state_declarations",

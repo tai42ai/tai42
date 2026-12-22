@@ -1,15 +1,16 @@
-"""The acting caller's READ reach over feature tags.
+"""The READ reach over feature tags of the acting caller, or of a named account.
 
-A tag is readable when the gate would answer the caller's read on a route under it: the same
+A tag is readable when the gate would answer the principal's read on a route under it: the same
 governing-role grant map (:func:`~tai42_skeleton.access_control.role_grants.governing_grants`)
 and level rule (:func:`~tai42_skeleton.access_control.role_gate.level_satisfies`) the
 per-route decision applies, over the tags a role's level can open
-(:func:`~tai42_skeleton.access_control.roles.grantable_feature_tags`).
+(:func:`~tai42_skeleton.access_control.role_surface.grantable_feature_tags`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
+from typing import Any
 
 from tai42_contract.versioning.errors import DocumentNotFoundError
 
@@ -17,13 +18,13 @@ from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.role_gate import level_satisfies
 from tai42_skeleton.access_control.role_grants import governing_grants
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.access_control.standing import STANDING_REFUSALS, StandingDenied, resolve_standing
-from tai42_skeleton.access_control.user import acting_principal
+from tai42_skeleton.access_control.standing import STANDING_REFUSALS, Standing, StandingDenied, resolve_standing
+from tai42_skeleton.access_control.user import bound_identity
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
 
 async def readable_feature_tags(tags: Collection[str]) -> frozenset[str]:
-    """The tags among ``tags`` the acting caller may READ.
+    """The tags among ``tags`` the bound identity's key (or account) may READ.
 
     - Access control off: every tag (the HTTP edge runs no gate either).
     - An admin caller: every tag.
@@ -36,23 +37,47 @@ async def readable_feature_tags(tags: Collection[str]) -> frozenset[str]:
       routes all admin-only, or none served by this deployment) is an admin's alone.
     """
     asked = frozenset(tags)
-    settings = access_control_settings()
-    if not asked or not settings.enable:
+    if not asked or not access_control_settings().enable:
         return asked
-    user_id, claims, is_admin = acting_principal()
-    if is_admin:
+    identity = bound_identity()
+    if identity is not None and identity.is_admin:
         return asked
-    if user_id is None:
+    if identity is None or identity.user_id is None:
         return frozenset()
+    standing, version = await _resolved_standing(identity.user_id, verified_claims=identity.claims)
+    return await _granted_reads(standing, version, asked)
 
-    from tai42_skeleton.access_control.roles import grantable_feature_tags
 
-    enforcer = policy_enforcer(settings)
+async def principal_readable_feature_tags(principal: str, tags: Collection[str]) -> frozenset[str]:
+    """The tags among ``tags`` the account ``principal`` may READ, as :func:`readable_feature_tags` reads a caller's.
+
+    Its standing is its stored policy's alone: an admin reads every tag, and a principal that cannot carry authority
+    raises ``PermissionDeniedError``.
+    """
+    asked = frozenset(tags)
+    if not asked or not access_control_settings().enable:
+        return asked
+    standing, version = await _resolved_standing(principal, verified_claims=None)
+    if standing.is_admin:
+        return asked
+    return await _granted_reads(standing, version, asked)
+
+
+async def _resolved_standing(user_id: str, *, verified_claims: Mapping[str, Any] | None) -> tuple[Standing, int]:
+    """``user_id``'s standing at the current policy version, and that version."""
+    enforcer = policy_enforcer(access_control_settings())
     version = await enforcer.current_policy_version()
     try:
-        standing = await resolve_standing(enforcer, user_id, version=version, verified_claims=claims)
+        standing = await resolve_standing(enforcer, user_id, version=version, verified_claims=verified_claims)
     except StandingDenied as denied:
         raise PermissionDeniedError(STANDING_REFUSALS[denied.reason]) from denied
+    return standing, version
+
+
+async def _granted_reads(standing: Standing, version: int, asked: frozenset[str]) -> frozenset[str]:
+    """The tags of ``asked`` the role governing ``standing`` reads at ``version``."""
+    from tai42_skeleton.access_control.role_surface import grantable_feature_tags
+
     try:
         grants = await governing_grants(standing.policy, standing.owner_policy, version)
     except DocumentNotFoundError:

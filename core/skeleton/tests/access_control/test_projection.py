@@ -1,5 +1,5 @@
 """The derived capability projection: the coverage matrix, the jq-exactness, the
-sub-MCP / tools / agents / pattern derivation, the version-keyed cache, and the core
+sub-MCP / tools / pattern derivation, the version-keyed cache, and the core
 ``projection ⊆ gate`` property pin.
 
 Every scenario runs the REAL enforcer + verifier over the ``FakeAccessControlPg`` store
@@ -17,21 +17,24 @@ import pytest
 from starlette.authentication import AuthenticationError
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.models import PATH_COVERAGE_VECTORS, PATTERN_OPEN_PREFIX_VECTORS, JqAuthContext
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import reset_all_settings
+from tests._route_generations import ProbeRoute, commit_generation
 
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version, projection
 from tai42_skeleton.access_control import policy as policy_module
+from tai42_skeleton.access_control import policy_version, projection
 from tai42_skeleton.access_control.path_canon import under_prefix
 from tai42_skeleton.access_control.policy import PolicyEnforcer, RenderedCondition
 from tai42_skeleton.access_control.projection import RouteEntry, build_projection, synthetic_full_projection
 from tai42_skeleton.access_control.projection_pattern_sampling import pattern_open_prefix
-from tai42_skeleton.access_control.roles import editor_jq, viewer_jq
+from tai42_skeleton.access_control.role_surface import editor_jq
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount_url
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
+from .._fakes.caller_identity import bound_caller_identity
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_redis
 
 
 def _areturn(value):
@@ -60,22 +63,17 @@ class _Env:
     def tools(self, names: list[str]) -> None:
         self.mp.setattr(projection, "_all_registry_tools", _areturn(list(names)))
 
-    def agents(self, names: list[str]) -> None:
-        self.mp.setattr(projection, "_all_agent_names", lambda: list(names))
-
 
 @pytest.fixture
 def env(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, bound_app) -> Iterator[_Env]:
     redis = FakeRedis(strings={}, hashes={})
-    rctx = make_client_ctx(redis)
+    rctx = client_ctx_yielding(redis)
     monkeypatch.setattr(policy_module, "client_ctx", rctx)
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", rctx)
-    monkeypatch.setattr(policy_version, "client_ctx", rctx)
+    install_access_control_redis(monkeypatch, redis)
     # Default-empty live seams; each test overrides what it exercises.
     monkeypatch.setattr(projection, "_registry_routes", list)
     monkeypatch.setattr(projection, "_sub_mcp_routes", _areturn({}))
     monkeypatch.setattr(projection, "_all_registry_tools", _areturn([]))
-    monkeypatch.setattr(projection, "_all_agent_names", list)
     projection.reset_projection_cache()
     try:
         yield _Env(pg, redis, monkeypatch)
@@ -131,7 +129,8 @@ async def test_admin_projection_is_total_without_jq(env: _Env):
     env.pg.add_route("/api/run-tool", "tools-run")
     env.routes(("/api/tools", ["GET"]), ("/api/run-tool", ["POST"]), ("/api/auth/me", ["GET"]))
     env.tools(["alpha", "beta"])
-    result = await build_projection("admin1", ["*"], {})
+    with bound_caller_identity("admin1", is_admin=True):
+        result = await build_projection("admin1", ["*"], {})
     assert result.admin is True
     assert result.owner_user_id is None
     assert {r.path for r in result.routes} == {"/api/tools", "/api/run-tool", "/api/auth/me"}
@@ -231,7 +230,7 @@ async def test_projection_key_with_no_principal_row_is_an_invariant_error(env: _
         await build_projection("key1", ["*"], {OWNER_USER_ID_CLAIM: "ghost-owner"})
 
 
-# -- sub-MCP / tools / agents ------------------------------------------------
+# -- sub-MCP / tools --------------------------------------------------------
 
 
 async def test_sub_mcp_filtered_by_mount_coverage(env: _Env):
@@ -244,7 +243,8 @@ async def test_sub_mcp_filtered_by_mount_coverage(env: _Env):
             "secret": SimpleNamespace(tools=["t2"], transport="http"),
         }
     )
-    result = await build_projection("u1", ["mcp-app"], {})
+    with bound_caller_identity("u1"):
+        result = await build_projection("u1", ["mcp-app"], {})
     assert {e.slug for e in result.sub_mcp} == {"relay"}  # secret mount uncovered
     # No global tool door → tools is the union of the ALLOWED sub-MCP mounts' tools.
     assert result.tools == ["t1"]
@@ -293,7 +293,8 @@ async def test_global_tool_door_projects_every_registry_tool(env: _Env):
     env.pg.add_route("/api/tool-runs", "tools-run")
     env.routes(("/api/tool-runs", ["POST"]))
     env.tools(["a", "b", "c"])
-    result = await build_projection("admin1", ["*"], {})
+    with bound_caller_identity("admin1", is_admin=True):
+        result = await build_projection("admin1", ["*"], {})
     assert result.tools == ["a", "b", "c"]
 
 
@@ -313,25 +314,6 @@ async def test_non_admin_projection_omits_a_fenced_route(env: _Env):
     assert ("GET", "/api/x") in projected  # not a fenced route → reachable (control)
 
 
-async def test_agents_projected_per_run_path_for_editor(env: _Env):
-    env.pg.add_policy("editor1", scopes=["*"], condition={"content": editor_jq()})
-    env.pg.add_route("/api/agents/alpha/runs", "agents")
-    env.pg.add_route("/api/agents/beta/runs", "agents")
-    env.agents(["alpha", "beta"])
-    result = await build_projection("editor1", ["*"], {})
-    assert result.agents == ["alpha", "beta"]
-
-
-async def test_agents_excluded_when_run_door_jq_denies(env: _Env):
-    # A viewer cannot POST an agent run (only the read-only leg admits its methods), so no
-    # agent projects even though the run door resolves and its scope is covered.
-    env.pg.add_policy("viewer1", scopes=["*"], condition={"content": viewer_jq()})
-    env.pg.add_route("/api/agents/alpha/runs", "agents")
-    env.agents(["alpha"])
-    result = await build_projection("viewer1", ["*"], {})
-    assert result.agents == []
-
-
 # -- route patterns ----------------------------------------------------------
 
 
@@ -343,6 +325,16 @@ async def test_route_patterns_scope_and_jq_filtered_no_topology_leak(env: _Env):
     # The covered pattern projects; the uncovered one is NOT leaked (topology-leak pin).
     assert {p.pattern for p in result.route_patterns} == {r"^/api/dyn/\d+$"}
     assert result.route_patterns[0].scope_id == "pub-dyn"
+
+
+async def test_route_patterns_project_every_row_of_one_pattern_to_a_holder_of_every_scope(env: _Env):
+    env.pg.add_policy("one", scopes=["dyn-b"])
+    env.pg.add_policy("both", scopes=["dyn-a", "dyn-b"])
+    env.pg.add_route("/api/dyn/{id}", "dyn-a", pattern=r"^/api/dyn/[a-z]+$")
+    env.pg.add_route("/api/dyn/{name}", "dyn-b", pattern=r"^/api/dyn/[a-z]+$")
+    assert (await build_projection("one", ["dyn-b"], {})).route_patterns == []
+    both = (await build_projection("both", ["dyn-a", "dyn-b"], {})).route_patterns
+    assert [(p.pattern, p.scope_id) for p in both] == [(r"^/api/dyn/[a-z]+$", "dyn-a"), (r"^/api/dyn/[a-z]+$", "dyn-b")]
 
 
 async def test_route_patterns_serve_the_open_prefix_parsed_from_the_stored_regex(env: _Env):
@@ -384,30 +376,9 @@ async def test_templated_route_projects_with_its_methods_beside_its_pattern(env:
     assert {p.pattern for p in result.route_patterns} == {r"^/api/agents/[^/]+/runs$"}
 
 
-@pytest.fixture
-async def seeded_roles(env: _Env, bound_app) -> _Env:
-    """The seeded ``editor`` / ``viewer`` roles, with one policy holding each."""
-    import tai42_skeleton.versioning as versioning_module
-    from tai42_skeleton.access_control import role_grants as role_grants_module
-    from tai42_skeleton.access_control.role_gate import reset_route_index
-    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, seed_default_roles
-
-    from .test_policy_store import _MemStore
-
-    bound_app.http = object()
-    mem = _MemStore()
-    env.mp.setattr(versioning_module, "versioned_store", lambda: mem)
-    env.mp.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    role_grants_module.reset_role_grants_cache()
-    reset_route_index()
-    await seed_default_roles()
-    env.pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()}, policy_data={ROLE_POINTER_KEY: "editor"})
-    env.pg.add_policy("vw", scopes=["*"], condition={"content": viewer_jq()}, policy_data={ROLE_POINTER_KEY: "viewer"})
-    return env
-
-
-async def test_a_role_holder_sees_the_templated_write_routes_its_grant_admits(seeded_roles: _Env):
-    seeded_roles.routes(("/api/presets/{name}/versions", ["POST"]), ("/api/presets/{name}", ["DELETE"]))
+@pytest.mark.usefixtures("role_holders")
+async def test_a_role_holder_sees_the_templated_write_routes_its_grant_admits(env: _Env):
+    env.routes(("/api/presets/{name}/versions", ["POST"]), ("/api/presets/{name}", ["DELETE"]))
     editor = await build_projection("ed", ["*"], {})
     assert editor.routes == [
         RouteEntry(path="/api/presets/{name}", methods=["DELETE"]),
@@ -417,8 +388,35 @@ async def test_a_role_holder_sees_the_templated_write_routes_its_grant_admits(se
     assert viewer.routes == []
 
 
-async def test_the_editor_sees_both_mcp_tool_pick_routes_and_the_viewer_only_the_read(seeded_roles: _Env):
-    seeded_roles.routes(
+@pytest.mark.usefixtures("role_holders")
+async def test_the_agents_entries_routes_project_for_an_administrator_alone(env: _Env):
+    import tai42_skeleton.routers.manifest  # noqa: F401
+    from tai42_skeleton.access_control.role_gate import reset_route_index
+
+    reset_route_index()
+    doors = {
+        ("POST", "/api/agents-config/entries"),
+        ("DELETE", "/api/agents-config/entries/{title}"),
+        ("POST", "/api/tools-config/entries"),
+    }
+    metas = [meta for meta in route_registry.routes() if any((m, meta.path) in doors for m in meta.methods)]
+    assert {(m, meta.path) for meta in metas for m in meta.methods} == doors
+    env.mp.setattr(projection, "_registry_routes", lambda: metas)
+    editor = await build_projection("ed", ["*"], {})
+    assert editor.routes == [RouteEntry(path="/api/tools-config/entries", methods=["POST"])]
+    env.pg.add_policy("admin1", scopes=["*"])
+    with bound_caller_identity("admin1", is_admin=True):
+        admin = await build_projection("admin1", ["*"], {})
+    assert admin.routes == [
+        RouteEntry(path="/api/agents-config/entries", methods=["POST"]),
+        RouteEntry(path="/api/agents-config/entries/{title}", methods=["DELETE"]),
+        RouteEntry(path="/api/tools-config/entries", methods=["POST"]),
+    ]
+
+
+@pytest.mark.usefixtures("role_holders")
+async def test_the_editor_sees_both_mcp_tool_pick_routes_and_the_viewer_only_the_read(env: _Env):
+    env.routes(
         ("/api/mcp-status/{title}/advertised-tools", ["GET"]),
         ("/api/mcp-config/entries/{title}/tool-filter", ["PUT"]),
     )
@@ -513,12 +511,11 @@ async def test_store_error_raises_never_a_partial_projection(env: _Env):
 
 def test_synthetic_full_projection_is_total_with_derived_mintable(env: _Env):
     result = projection.synthetic_full_projection()
-    assert result.user_id == projection.NO_AUTH_USER_ID
+    assert result.user_id == "deployment"
     assert result.admin is True
     assert result.scopes == ["*"]
     assert result.routes == []
     assert result.tools == []
-    assert result.agents == []
     assert result.mintable is True  # derived from the (mint-capable) redis provider
 
 
@@ -761,3 +758,37 @@ async def test_a_storage_or_templates_grant_reaches_its_row_of_doors(env: _Env, 
     env.pg.add_policy("u1", scopes=["*"], condition={"content": "true"}, policy_data={ROLE_POINTER_KEY: "custom"})
     result = await build_projection("u1", ["*"], {})
     assert {entry.path for entry in result.routes} == _REACH[(tag, level)]
+
+
+async def test_a_role_granting_hooks_and_not_doors_projects_the_door_registry(env: _Env):
+    import tai42_skeleton.routers.doors
+    import tai42_skeleton.routers.hooks  # noqa: F401
+    from tai42_skeleton.access_control import role_grants as role_grants_module
+    from tai42_skeleton.access_control.role_gate import reset_route_index
+    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
+
+    async def _grants(role_name: str, version: int) -> dict[str, str]:
+        return {"hooks": "read"}
+
+    env.mp.setattr(role_grants_module, "resolve_role_grants", _grants)
+    reset_route_index()
+    reads = {"/api/doors", "/api/hooks"}
+    metas = [meta for meta in route_registry.routes() if meta.path in reads and "GET" in meta.methods]
+    assert {meta.path for meta in metas} == reads
+    env.mp.setattr(projection, "_registry_routes", lambda: metas)
+    env.pg.add_policy("u1", scopes=["*"], condition={"content": "true"}, policy_data={ROLE_POINTER_KEY: "custom"})
+    result = await build_projection("u1", ["*"], {})
+    assert {entry.path for entry in result.routes} == reads
+
+
+@pytest.mark.usefixtures("route_registry_restored")
+def test_the_projection_walks_the_api_routes_the_committed_generation_serves() -> None:
+    # A reload dropped a route: the map keeps it, the projection's walk leaves it out.
+    from tai42_skeleton.access_control import projection
+    from tai42_skeleton.app.route_registry import route_registry
+
+    commit_generation(route_registry, ProbeRoute("/api/probe-kept"), ProbeRoute("/api/probe-dropped"))
+    commit_generation(route_registry, ProbeRoute("/api/probe-kept"), ProbeRoute("/probe-outside-api"))
+
+    assert any(meta.path == "/api/probe-dropped" for meta in route_registry.routes())
+    assert [meta.path for meta in projection._registry_routes()] == ["/api/probe-kept"]

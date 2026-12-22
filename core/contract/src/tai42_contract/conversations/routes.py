@@ -5,24 +5,93 @@ from __future__ import annotations
 import re
 import string
 from collections.abc import Awaitable, Callable, Sequence
-from typing import TYPE_CHECKING, Annotated, Final, Literal
+from typing import TYPE_CHECKING, Annotated, ClassVar, Final, Literal, Self, cast
 from urllib.parse import urlsplit
 
-from pydantic import AfterValidator, BaseModel, ConfigDict, Field, RootModel, field_validator, model_validator
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Discriminator,
+    Field,
+    RootModel,
+    Tag,
+    field_validator,
+    model_validator,
+)
 
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations.overlap import OverlapPolicy
 from tai42_contract.interactions.door_contract import PARKED_VARIABLE_ANNOTATION, ParkableDoorMixin
 from tai42_contract.interactions.reply_text import NON_BLANK_PATTERN, ReplyText
 from tai42_contract.locale import normalize_optional_locale
+from tai42_contract.ownership import KindNoun, OwnedKind, OwnedRecord, OwnershipLevel
+from tai42_contract.record_target import refuse_another_targets_members
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
 
 if TYPE_CHECKING:
     from tai42_contract.presets import PresetBody
 
-#: Which door a route is reached through: ``api`` delivers by signed callback,
-#: ``channel`` delivers back through the medium adapter's ``notify``.
-ConversationDoor = Literal["api", "channel"]
+#: The registry name of the door a message posted to an ``api`` route enters through.
+#: The conversation route's owned kind: a team thing.
+ROUTE_KIND: Final = OwnedKind(level=OwnershipLevel.TEAM, key="routes", noun=KindNoun(one="route", many="routes"))
+
+API_CONVERSATIONS_MESSAGES_DOOR_NAME: Final = "api:conversations-messages"
+
+#: The prefix of a channel's door name, ``channel:<name>``; ``<name>`` is the name the
+#: channel registers under.
+CHANNEL_DOOR_PREFIX: Final = "channel:"
+
+#: A route's door kind: ``api`` delivers by signed callback, ``channel`` delivers back
+#: through the medium adapter's ``notify``.
+ConversationDoorKind = Literal["api", "channel"]
+
+#: A channel name: non-blank and ``:``-free. It prefixes the inbound-dedupe and outbound-index
+#: keys, so a ``:`` in it would shift the separator and let one channel read another's entry.
+CHANNEL_NAME_PATTERN: Final = r"^[^:]*[^:\s][^:]*$"
+
+#: A channel door name: the prefix and a channel name.
+CHANNEL_DOOR_PATTERN: Final = f"^{CHANNEL_DOOR_PREFIX}{CHANNEL_NAME_PATTERN.removeprefix('^')}"
+
+_CHANNEL_DOOR_RE: Final = re.compile(CHANNEL_DOOR_PATTERN)
+
+
+def channel_door(channel: str) -> str:
+    """The door name of the channel registered as ``channel``."""
+    return f"{CHANNEL_DOOR_PREFIX}{channel}"
+
+
+def conversation_door_kind(door: str) -> ConversationDoorKind | None:
+    """The door kind of a route's door name, or ``None`` for a door no route is reached through."""
+    if door == API_CONVERSATIONS_MESSAGES_DOOR_NAME:
+        return "api"
+    if _CHANNEL_DOOR_RE.fullmatch(door):
+        return "channel"
+    return None
+
+
+def door_channel(door: str) -> str | None:
+    """The channel name a ``channel:<name>`` door carries, or ``None`` for any other door."""
+    if conversation_door_kind(door) != "channel":
+        return None
+    return door.removeprefix(CHANNEL_DOOR_PREFIX)
+
+
+#: The rule a route's door breaks when it is of neither kind; a channel name is non-blank and ``:``-free.
+CONVERSATION_DOOR_RULE: Final = (
+    f"door is neither {API_CONVERSATIONS_MESSAGES_DOOR_NAME!r} nor a {CHANNEL_DOOR_PREFIX}<name> door "
+    "with a non-blank, ':'-free channel name"
+)
+
+
+def _require_conversation_door(door: str) -> str:
+    if conversation_door_kind(door) is None:
+        raise ValueError(f"{CONVERSATION_DOOR_RULE}: {door!r}")
+    return door
+
+
+#: A route's door: a registry name of either kind, ``api:conversations-messages`` or ``channel:<name>``.
+ConversationDoor = Annotated[str, AfterValidator(_require_conversation_door)]
 
 #: A bind validator a plugin registers for the one tool or agent it OWNS, consulted when a
 #: conversation route's target RESOLVES to that owner (an agent is its own name; a tool walks
@@ -40,8 +109,8 @@ TargetBindValidator = Callable[
     ["ApiConversationRouteCreate | ChannelConversationRouteCreate", "PresetBody | None"], Awaitable[Sequence[str]]
 ]
 
-#: A thread's conversation control mode: ``agent`` runs the target turn (an agent run or a
-#: tool dispatch); ``manual`` suppresses the target turn so an operator answers by hand,
+#: A thread's conversation control mode: ``agent`` runs the target turn (a tool dispatch or a
+#: session's input); ``manual`` suppresses the target turn so an operator answers by hand,
 #: while platform control turns (pairing, first-contact greeting) still run.
 ConversationMode = Literal["agent", "manual"]
 
@@ -57,10 +126,6 @@ ROUTE_NAME_RE = re.compile(r"^[a-z0-9-]+$")
 #: authority for what the pattern cannot express (an empty hostname, a malformed bracket host, a
 #: whitespace or control character anywhere).
 HTTPS_CALLBACK_PATTERN: Final = r"^[hH][tT][tT][pP][sS]://[^/?#@]+(?:[/?#]|$)"
-
-#: A channel name: non-blank and ``:``-free. It prefixes the inbound-dedupe and outbound-index
-#: keys, so a ``:`` in it would shift the separator and let one channel read another's entry.
-CHANNEL_NAME_PATTERN: Final = r"^[^:]*[^:\s][^:]*$"
 
 
 def _require_https_url(value: str) -> str:
@@ -110,6 +175,8 @@ class ReplyTexts(BaseModel):
     """The caller's words for the platform's fixed participant replies on one route. Frozen, strict keys.
 
     ``error`` is sent when a turn the participant sent fails and the target gave no reply;
+    ``unavailable`` when a message is refused for the state of its session, of its route or of its
+    route's key, or when a session took it and later dropped it;
     ``slow_down`` when an address is over the turn cap; ``pairing_linked`` when a pair code was
     redeemed and the two persons merged; ``pairing_unlinked`` when ``/unlink`` detached the
     address; ``pairing_not_linked`` when ``/unlink`` came from an address linked to nothing;
@@ -132,6 +199,7 @@ class ReplyTexts(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
     error: ReplyText | None = None
+    unavailable: ReplyText | None = None
     slow_down: ReplyText | None = None
     pairing_linked: ReplyText | None = None
     pairing_unlinked: ReplyText | None = None
@@ -164,13 +232,16 @@ RouteStartExpr = Annotated[
         json_schema_extra={
             EXPRESSION_ANNOTATION_KEY: expression_annotation(
                 label="start expression",
-                blurb="the inbound turn payload the route maps to the started run's kwargs",
+                blurb=(
+                    "the inbound turn payload the route maps to the started run's kwargs on a tool target, "
+                    "or to the session's input on an agent or a session target"
+                ),
                 variables=[PARKED_VARIABLE_ANNOTATION],
                 keys=[
                     ("message", "the inbound message text"),
                     ("sender", "the sending address"),
-                    ("our_identity", "door=channel: the medium address we are texted at"),
-                    ("channel", "door=channel: the registry channel name"),
+                    ("our_identity", "a channel door: the medium address we are texted at"),
+                    ("channel", "a channel door: the channel name the door carries"),
                     ("route", "the name of the conversation route the turn entered through"),
                     ("thread_id", "the turn's canonical thread id (the thread doors' id)"),
                     ("person_id", "multichannel only: the linked person's id"),
@@ -208,16 +279,21 @@ RouteStartExpr = Annotated[
                     (
                         "turn",
                         "the turn: {id, inbound: {id, kind, source}, subject: {target_kind, target_name, person, "
-                        "thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}}; "
+                        "thread, locale}, reply_window: {state, closes_at}, unseen: {truncated, entries}, lines}; "
                         "reply_window.state is open (a free-form reply is allowed until closes_at), closed, or none "
                         "(no window on this channel or address); unseen.entries are the thread's exchanges the "
                         "target has not seen since its own last completed turn, with those that turn left pending "
                         "as they stand now, oldest first, each {id, origin, target_action, target_kind, "
-                        "target_name, inbound, outcome: {status, answer, parts}}",
+                        "target_name, inbound, outcome: {status, answer, parts}}; lines are the lines of those "
+                        "exchanges the target neither said nor was handed, oldest first, each {role, content, "
+                        "attachments}, its files by media id",
                     ),
                     ("event", "an event turn's structured payload {id, kind, payload}; absent on a message turn"),
                 ],
-                returns="the JSON object dispatched as the started run's kwargs; null starts nothing",
+                returns=(
+                    "a tool target: the JSON object dispatched as the started run's kwargs, null starting nothing; "
+                    "an agent or a session target: the whole input {text, attachments, unseen}, null building none"
+                ),
             )
         }
     ),
@@ -225,8 +301,9 @@ RouteStartExpr = Annotated[
 """A conversation route's ``start_expr`` field type, carrying the route's expression annotation.
 
 A templated text carrying (inline or by stored id) a jq program mapping the inbound turn payload to
-the started run's kwargs; rendered then compiled at create. It reads the run's currently parked
-interactions as ``$parked``. Every surface that creates or reads back a route declares its
+the started run's kwargs on a tool target, or to the session's input on an agent or a session
+target; rendered then compiled at create. It reads the run's currently parked interactions as
+``$parked``. Every surface that creates or reads back a route declares its
 ``start_expr`` with this type, so each generated schema glosses the same input keys."""
 
 RouteReplyExpr = Annotated[
@@ -236,26 +313,28 @@ RouteReplyExpr = Annotated[
             EXPRESSION_ANNOTATION_KEY: expression_annotation(
                 label="reply expression",
                 blurb=(
-                    "the started run's result (the SUCCESS shape) the route maps to the participant reply; "
-                    "null when the run asked its caller instead of finishing"
+                    "a tool target: the started run's result (the SUCCESS shape) the route maps to the "
+                    "participant reply, null when the run asked its caller instead of finishing; an agent or a "
+                    "session target: each message.final sent to the address, {text, structured?}"
                 ),
                 variables=[
                     (
                         "turn",
-                        "the turn this reply answers ({id, inbound, subject, reply_window, unseen}); reply_window "
-                        "{state, closes_at} is read when the turn starts, or at delivery for a late reply: open "
-                        "until closes_at, closed, or none; unseen {truncated, entries} is the thread's exchanges "
-                        "the target has not seen since its own last completed turn, with those that turn left "
-                        "pending as they stand now (a failed turn's line, a manual-mode message, an operator's "
+                        "the turn this reply answers ({id, inbound, subject, reply_window, unseen, lines}); "
+                        "reply_window {state, closes_at} is read when the turn starts, or at delivery for a late "
+                        "reply: open until closes_at, closed, or none; unseen {truncated, entries} is the thread's "
+                        "exchanges the target has not seen since its own last completed turn, with those that turn "
+                        "left pending as they stand now (a failed turn's line, a manual-mode message, an operator's "
                         "message, a send, another target's turn), oldest first, each entry "
-                        "{id, origin, target_action, target_kind, target_name, inbound, outcome}; null when an "
-                        "out-of-band delivery's originating record has aged out",
+                        "{id, origin, target_action, target_kind, target_name, inbound, outcome}; lines are the "
+                        "lines of those exchanges the target neither said nor was handed, each {role, content, "
+                        "attachments}; null when an out-of-band delivery's originating record has aged out",
                         {
                             "id": "m-1",
                             "inbound": {"id": "i-1", "kind": "message", "source": "chat-line"},
                             "subject": {
-                                "target_kind": "agent",
-                                "target_name": "assistant",
+                                "target_kind": "tool",
+                                "target_name": "echo",
                                 "person": None,
                                 "thread": "t-1",
                                 "locale": None,
@@ -267,7 +346,7 @@ RouteReplyExpr = Annotated[
                                     {
                                         "id": "m-0",
                                         "origin": "client",
-                                        "target_action": "started",
+                                        "target_action": "none",
                                         "target_kind": "agent",
                                         "target_name": "assistant",
                                         "inbound": {
@@ -278,14 +357,20 @@ RouteReplyExpr = Annotated[
                                         },
                                         "outcome": {
                                             "status": "error",
-                                            "answer": (
-                                                "Sorry, something went wrong handling your message. Please try again."
-                                            ),
+                                            "answer": "This line is not available right now.",
                                             "parts": None,
                                         },
                                     }
                                 ],
                             },
+                            "lines": [
+                                {"role": "user", "content": "show the status", "attachments": list[str]()},
+                                {
+                                    "role": "assistant",
+                                    "content": "This line is not available right now.",
+                                    "attachments": list[str](),
+                                },
+                            ],
                         },
                     ),
                     (
@@ -303,31 +388,36 @@ RouteReplyExpr = Annotated[
 ]
 """A conversation route's ``reply_expr`` field type, carrying the route's expression annotation.
 
-A jq program mapping the started run's returned value to the participant reply; a failed run raises
-and takes the error outcome before mapping. Every surface that creates or reads back a route
-declares its ``reply_expr`` with this type, so each generated schema glosses the same input."""
+A jq program mapping the started run's returned value (a tool target) or each final message sent to the
+address (an agent or a session target) to the participant reply; a failed run raises and takes the
+error outcome before mapping. Every surface that creates or reads back a route declares its
+``reply_expr`` with this type, so each generated schema glosses the same input."""
 
 
 class _ConversationRouteFields(ParkableDoorMixin):
     """The client-facing create/edit body for a conversation route: the fields a caller supplies.
 
-    Binds a ``(target_kind, target_name)`` — an ``agent`` run or a ``tool`` dispatch — to
-    an ``execution_key`` the turn runs AS (bound with pass-role at create). Both target kinds
+    Binds a ``(target_kind, target_name)`` — an ``agent``, a ``tool`` or a ``session`` — to
+    the ``runs_as`` key the turn runs AS (bound with pass-role at create). A ``tool`` target
     may carry the parkable-door jq (:class:`ParkableDoorMixin`: ``cancel_expr`` / ``resume_expr`` /
-    ``start_expr`` / ``extras_expr``) plus a ``reply_expr`` (jq mapping the started run's result to
-    the reply): ``start_expr`` builds the run's kwargs (a tool dispatch's kwargs or an agent run's
-    ``astream`` kwargs), the cancel/resume jqs act on the run's parked interactions, and
-    ``reply_expr`` maps the terminal to the participant reply. The door variants refine the
-    door-exclusive fields: :class:`ApiConversationRouteCreate` MAY carry an https ``callback_url``
+    ``start_expr`` / ``extras_expr``) plus a ``reply_expr``: ``start_expr`` builds the dispatch's
+    kwargs, the cancel/resume jqs act on the run's parked interactions, ``extras_expr`` builds the
+    run's extras, and ``reply_expr`` maps the result to the participant reply. An ``agent`` or
+    ``session`` target carries ``start_expr``, building the session's input, and ``reply_expr``,
+    shaping each final message sent to the address; a session's questions are answered and
+    cancelled through its own doors and no kind reads extras, so ``cancel_expr``, ``resume_expr``
+    and ``extras_expr`` set on such a route are refused at the write. The door
+    variants refine the door-exclusive fields: :class:`ApiConversationRouteCreate` MAY carry an https ``callback_url``
     (the answer sink; when absent the caller reads its answer back from the poll door);
-    :class:`ChannelConversationRouteCreate` carries the registry ``channel`` plus the
+    :class:`ChannelConversationRouteCreate` carries its channel's ``channel:<name>`` door plus the
     ``our_identity`` the medium is texted at (N rows may share a channel, each its own identity).
     Each variant keeps every field, a field exclusive to the other door typed ``None``. The
-    server-derived ``callback_secret`` and ``execution_key_fingerprint`` are deliberately absent;
-    the stored variants are these shapes plus those. Frozen.
+    server-derived ``callback_secret`` and ``runs_as_fingerprint`` are deliberately absent;
+    the stored variants are these shapes plus those. Frozen; a key it does not declare — an
+    ownership field the platform writes among them — is refused.
     """
 
-    model_config = ConfigDict(frozen=True)
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     # A ``:``-free slug: it keys the ``bridge:{route_name}:{client_address}`` thread
     # namespace, where a ``:`` would let one route's threads collide with another's.
@@ -343,11 +433,13 @@ class _ConversationRouteFields(ParkableDoorMixin):
     # The thread's control mode when no per-thread override is set: ``agent`` runs the
     # target turn, ``manual`` suppresses it for an operator to answer.
     initial_mode: ConversationMode = "agent"
-    execution_key: str = Field(
+    runs_as: str | None = Field(
+        default=None,
         min_length=1,
         description=(
-            "The api-key ``user_id`` the turn runs AS; its live stored grants authorize "
-            "the agent run or tool dispatch and every tool call the turn makes."
+            "The api key the turn runs AS; its live stored grants authorize the tool dispatch or "
+            "the session's input and every tool call the turn makes. Required with access control on, "
+            "refused with it off, where the turn runs as the deployment."
         ),
     )
     # A per-route override of the global ``per_address_turns_per_hour`` cap: the positive
@@ -374,12 +466,19 @@ class _ConversationRouteFields(ParkableDoorMixin):
     def _canonical_locale(cls, value: str | None) -> str | None:
         return normalize_optional_locale(value)
 
+    @model_validator(mode="after")
+    def _tool_target_only_programs(self) -> Self:
+        if self.target_kind != "tool":
+            refuse_another_targets_members(
+                f"conversation route {self.route_name}", self, self.target_kind, shaped="turn"
+            )
+        return self
+
 
 class ApiConversationRouteCreate(_ConversationRouteFields):
     """An ``api`` route: answers by signed callback to ``callback_url`` when set, else by the poll door."""
 
-    door: Literal["api"]
-    channel: None = None
+    door: Literal["api:conversations-messages"]
     our_identity: None = None
     callback_url: Annotated[str, Field(pattern=HTTPS_CALLBACK_PATTERN), AfterValidator(_require_https_url)] | None = (
         None
@@ -387,18 +486,24 @@ class ApiConversationRouteCreate(_ConversationRouteFields):
 
 
 class ChannelConversationRouteCreate(_ConversationRouteFields):
-    """A ``channel`` route: answers through the registry ``channel`` at the ``our_identity`` address."""
+    """A ``channel`` route: answers through its ``channel:<name>`` door at the ``our_identity`` address."""
 
-    door: Literal["channel"]
-    # The registry channel name, and the medium address we are texted at.
-    channel: Annotated[str, Field(pattern=CHANNEL_NAME_PATTERN)]
+    # The channel's door name, and the medium address we are texted at.
+    door: Annotated[str, Field(pattern=CHANNEL_DOOR_PATTERN)]
     our_identity: Annotated[str, Field(pattern=NON_BLANK_PATTERN)]
     callback_url: None = None
 
 
-#: The create/edit body of a conversation route, discriminated on ``door``.
+def route_door_tag(value: object) -> ConversationDoorKind | None:
+    """The discriminator tag of a route body or row: its door's kind (a dict's ``door`` key or a model's field)."""
+    door = cast("dict[str, object]", value).get("door") if isinstance(value, dict) else getattr(value, "door", None)
+    return conversation_door_kind(door) if isinstance(door, str) else None
+
+
+#: The create/edit body of a conversation route, discriminated on its door's kind.
 ConversationRouteCreate = Annotated[
-    ApiConversationRouteCreate | ChannelConversationRouteCreate, Field(discriminator="door")
+    Annotated[ApiConversationRouteCreate, Tag("api")] | Annotated[ChannelConversationRouteCreate, Tag("channel")],
+    Discriminator(route_door_tag, custom_error_type="conversation_door", custom_error_message=CONVERSATION_DOOR_RULE),
 ]
 
 
@@ -406,41 +511,50 @@ class ConversationRouteCreateBody(RootModel[ConversationRouteCreate]):
     """The published, validating form of a route create: ``.root`` is the door's variant."""
 
 
-class ApiConversationRoute(ApiConversationRouteCreate):
-    """The stored ``api`` routing row: the create shape plus the two server-derived fields.
+class ApiConversationRoute(ApiConversationRouteCreate, OwnedRecord):
+    """The stored ``api`` routing row: the create shape plus its ownership fields and the server-derived ones.
 
     ``callback_secret`` (present only when the row declares a ``callback_url``) signs the
     delivery callback; it is excluded from export and re-minted per row on import, so
     callbacks signed with the pre-import secret no longer verify.
-    ``execution_key_fingerprint`` is the bound key's per-mint identity: a turn matches it
-    against the live key, so a revoke+remint of the same ``user_id`` fails closed.
+    ``runs_as_fingerprint`` is the bound key's per-mint identity, present where ``runs_as`` is:
+    a turn matches it against the live key, so a revoke+remint of the same key fails closed.
     """
 
+    ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
+
     callback_secret: str | None = None
-    execution_key_fingerprint: str = Field(
+    runs_as_fingerprint: str | None = Field(
+        default=None,
         min_length=1,
         description=(
             "The bound key's per-mint identity the turn resolves against, derived "
-            "server-side at create and never client-supplied."
+            "server-side at create and never client-supplied, present where ``runs_as`` is."
         ),
     )
 
 
-class ChannelConversationRoute(ChannelConversationRouteCreate):
-    """The stored ``channel`` routing row: the create shape plus the bound key's fingerprint (no callback secret)."""
+class ChannelConversationRoute(ChannelConversationRouteCreate, OwnedRecord):
+    """The stored ``channel`` routing row: the create shape plus its ownership fields and its key's fingerprint."""
+
+    ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
 
     callback_secret: None = None
-    execution_key_fingerprint: str = Field(
+    runs_as_fingerprint: str | None = Field(
+        default=None,
         min_length=1,
         description=(
             "The bound key's per-mint identity the turn resolves against, derived "
-            "server-side at create and never client-supplied."
+            "server-side at create and never client-supplied, present where ``runs_as`` is."
         ),
     )
 
 
-#: The stored routing row the manager persists and backup restore validates, discriminated on ``door``.
-ConversationRoute = Annotated[ApiConversationRoute | ChannelConversationRoute, Field(discriminator="door")]
+#: The stored routing row the manager persists and backup restore validates, discriminated on its door's kind.
+ConversationRoute = Annotated[
+    Annotated[ApiConversationRoute, Tag("api")] | Annotated[ChannelConversationRoute, Tag("channel")],
+    Discriminator(route_door_tag, custom_error_type="conversation_door", custom_error_message=CONVERSATION_DOOR_RULE),
+]
 
 
 class ConversationRouteBody(RootModel[ConversationRoute]):

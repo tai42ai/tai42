@@ -59,14 +59,35 @@ def test_an_identifier_below_the_root_is_refused_at_each_place(cls, place):
         _check(schema)
 
 
-@pytest.mark.parametrize(("cls", "place"), _CASES, ids=_CASE_IDS)
+def _cases_of(*classes: type) -> list[Any]:
+    # The shared cases of ``classes``, each under its shared id.
+    return [
+        pytest.param(cls, place, id=case_id)
+        for (cls, place), case_id in zip(_CASES, _CASE_IDS, strict=True)
+        if cls in classes
+    ]
+
+
+# Before draft 2019-09 a ``$ref`` hides its siblings and an identifier holding only a fragment is an
+# anchor; from draft 2019-09 on a ``$ref``'s siblings are read and an anchor is ``$anchor``.
+_BEFORE_2019_09 = _cases_of(_D3, _D4, _D6, _D7)
+_FROM_2019_09 = _cases_of(_D2019, _D2020)
+
+
+@pytest.mark.parametrize(("cls", "place"), _BEFORE_2019_09)
 def test_an_identifier_the_class_ignores_beside_a_ref_is_accepted_at_each_place(cls, place):
-    if cls in (_D2019, _D2020):
-        pytest.skip("from draft 2019-09 on a $id beside $ref is read")
     schema, instance = _at(cls, place, {_ID_KEY[cls]: _FAR, "$ref": "#/definitions/q"})
     schema["definitions"] = {"q": {"type": "object"}}
     _check(schema)
     _evaluates_cleanly(schema, [instance])
+
+
+@pytest.mark.parametrize(("cls", "place"), _FROM_2019_09)
+def test_an_identifier_the_class_reads_beside_a_ref_is_refused_at_each_place(cls, place):
+    schema, _ = _at(cls, place, {"$id": _FAR, "$ref": "#/definitions/q"})
+    schema["definitions"] = {"q": {"type": "object"}}
+    with pytest.raises(ValueError, match=re.escape(f"$id {_FAR!r} {_below('$id')}")):
+        _check(schema)
 
 
 # The draft-03 places where the resolver's registry finds no anchor: it does not look
@@ -74,12 +95,16 @@ def test_an_identifier_the_class_ignores_beside_a_ref_is_accepted_at_each_place(
 _D3_UNSEARCHED = {"extends", "type/0", "disallow/0"}
 
 
-@pytest.mark.parametrize(("cls", "place"), _CASES, ids=_CASE_IDS)
-def test_a_legacy_anchor_resolves_where_the_registry_finds_it(cls, place):
-    if cls in (_D2019, _D2020):
-        pytest.skip("from draft 2019-09 on an anchor is $anchor")
+def _legacy_anchored(cls: type, place: str) -> tuple[dict[str, Any], Any]:
+    # A legacy anchor ``#inner`` at ``place`` and a reference to it under the property ``z``.
     schema, instance = _at(cls, place, {_ID_KEY[cls]: "#inner", "type": "object"})
     schema["properties"] = {**schema.get("properties", {}), "z": {"$ref": "#inner"}}
+    return schema, instance
+
+
+@pytest.mark.parametrize(("cls", "place"), _BEFORE_2019_09)
+def test_a_legacy_anchor_resolves_where_the_registry_finds_it(cls, place):
+    schema, instance = _legacy_anchored(cls, place)
     if cls is _D3 and place in _D3_UNSEARCHED:
         with pytest.raises(ValueError, match=re.escape("$ref '#inner' does not resolve")):
             _check(schema)
@@ -88,6 +113,15 @@ def test_a_legacy_anchor_resolves_where_the_registry_finds_it(cls, place):
         return
     _check(schema)
     _evaluates_cleanly(schema, [instance, {"z": 1}, {"z": {}}])
+
+
+@pytest.mark.parametrize(("cls", "place"), _FROM_2019_09)
+def test_a_legacy_anchor_is_refused_by_the_meta_schema_at_each_place(cls, place):
+    # The class's meta-schema allows no non-empty fragment in a ``$id``.
+    schema, _ = _legacy_anchored(cls, place)
+    refused = "(" + re.escape("'#inner' does not match '^[^#]*#?$'") + "|is not valid under any of the given schemas)"
+    with pytest.raises(ValueError, match=r"breaks the JSON Schema rules.*" + refused):
+        _check(schema)
 
 
 def test_an_identifier_read_by_a_nested_dialect_is_refused():
@@ -225,10 +259,10 @@ def _resources(count: int, mode: str) -> dict[str, Any]:
 
 @pytest.mark.parametrize(("count", "mode"), [(5, "recursive"), (12, "dynamic")])
 def test_many_resources_reading_the_dynamic_scope_are_refused_at_once(count, mode):
-    started = time.perf_counter()
+    started = time.process_time()
     with pytest.raises(ValueError, match=re.escape(_below("$id"))):
         _check(_resources(count, mode))
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0
 
 
 def test_a_long_chain_of_dynamic_anchors_in_one_resource_is_accepted_at_once():
@@ -242,9 +276,9 @@ def test_a_long_chain_of_dynamic_anchors_in_one_resource_is_accepted_at_once():
         for i in range(depth)
     }
     schema = {"$defs": defs, "properties": {"x": {"$ref": "#/$defs/n0"}}}
-    started = time.perf_counter()
+    started = time.process_time()
     _check(schema)
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0
     _evaluates_cleanly(schema, [{"x": {"d3": {"d7": {}}}}, {"x": {"d1": 5}}])
 
 

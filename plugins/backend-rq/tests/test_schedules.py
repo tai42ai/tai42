@@ -2,17 +2,22 @@
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
+from croniter import CroniterBadDateError
 from tai42_contract.backend import CrontabCadence, IntervalCadence
 
+from tai42_backend_rq import schedules
 from tai42_backend_rq.queue import TaskBudgetQueue
 from tai42_backend_rq.schedules import (
     apply_normalized_schedule,
     interval_seconds,
     scheduler_for,
 )
+
+from .conftest import FakeSyncRedis
 
 
 def test_interval_seconds_returns_whole_seconds():
@@ -37,22 +42,28 @@ def test_the_scheduler_moves_jobs_onto_the_task_budget_queue():
 class RecordingScheduler:
     def __init__(self) -> None:
         self.schedule_calls: list[dict[str, Any]] = []
-        self.cron_calls: list[tuple[str, dict[str, Any]]] = []
+
+    def cancel(self, name: str) -> None:
+        """The writer removes the name before it writes it."""
 
     def schedule(self, **kwargs: Any) -> None:
         self.schedule_calls.append(kwargs)
 
-    def cron(self, cron_string: str, **kwargs: Any) -> None:
-        self.cron_calls.append((cron_string, kwargs))
+
+@pytest.fixture
+def scheduler(monkeypatch: pytest.MonkeyPatch) -> RecordingScheduler:
+    """The scheduler the writer builds, recording what it is asked to schedule."""
+    recording = RecordingScheduler()
+    monkeypatch.setattr(schedules, "scheduler_for", lambda connection: recording)
+    return recording
 
 
 def _func() -> None:
     pass
 
 
-async def test_apply_interval_mirrors_meta():
-    scheduler = RecordingScheduler()
-    await apply_normalized_schedule(scheduler, IntervalCadence(every=60.0), _func, [1], {"a": 2}, "s1")
+async def test_apply_interval_mirrors_meta(scheduler: RecordingScheduler):
+    await apply_normalized_schedule(FakeSyncRedis(), IntervalCadence(every=60.0), _func, [1], {"a": 2}, "s1")
 
     [call] = scheduler.schedule_calls
     # Whole seconds as an int — the exact value the RQ scheduler itself keeps
@@ -65,22 +76,62 @@ async def test_apply_interval_mirrors_meta():
     assert call["kwargs"] == {"a": 2}
 
 
-async def test_apply_interval_rejects_fractional_seconds():
-    scheduler = RecordingScheduler()
+async def test_apply_interval_rejects_fractional_seconds(scheduler: RecordingScheduler):
     with pytest.raises(ValueError, match="whole seconds"):
-        await apply_normalized_schedule(scheduler, IntervalCadence(every=0.5), _func, [], {}, "s1")
+        await apply_normalized_schedule(FakeSyncRedis(), IntervalCadence(every=0.5), _func, [], {}, "s1")
     # Nothing was written for the rejected schedule.
     assert scheduler.schedule_calls == []
 
 
-async def test_apply_crontab_mirrors_meta():
-    scheduler = RecordingScheduler()
-    await apply_normalized_schedule(scheduler, CrontabCadence(minute="30", hour="6"), _func, [], {}, "s2")
+async def test_apply_crontab_mirrors_meta(scheduler: RecordingScheduler):
+    await apply_normalized_schedule(FakeSyncRedis(), CrontabCadence(minute="30", hour="6"), _func, [], {}, "s2")
 
-    [(cron, call)] = scheduler.cron_calls
-    assert cron == "30 6 * * *"
+    [call] = scheduler.schedule_calls
     assert call["meta"] == {"cron_string": "30 6 * * *"}
+    assert call["interval"] is None
     assert call["id"] == "s2"
+    # No first run given: the crontab runs first at its next matching time in UTC, 06:30.
+    first_run = call["scheduled_time"].astimezone(UTC)
+    assert (first_run.hour, first_run.minute) == (6, 30)
+    assert datetime.now(UTC) < first_run <= datetime.now(UTC) + timedelta(days=1)
+
+
+_FIRST_RUN = datetime(2031, 5, 1, tzinfo=UTC)
+
+
+async def test_apply_interval_runs_first_at_the_given_time_beside_the_extra_meta(scheduler: RecordingScheduler):
+    await apply_normalized_schedule(
+        FakeSyncRedis(), IntervalCadence(every=60), _func, [], {}, "s1", extra_meta={"keep": 1}, first_run_at=_FIRST_RUN
+    )
+
+    [call] = scheduler.schedule_calls
+    assert call["scheduled_time"] == _FIRST_RUN
+    assert call["meta"] == {"keep": 1, "interval": 60}
+
+
+async def test_apply_crontab_runs_first_at_the_given_time(scheduler: RecordingScheduler):
+    await apply_normalized_schedule(
+        FakeSyncRedis(),
+        CrontabCadence(minute="30", hour="6"),
+        _func,
+        [],
+        {},
+        "s2",
+        extra_meta={"keep": 1},
+        first_run_at=_FIRST_RUN,
+    )
+
+    [call] = scheduler.schedule_calls
+    assert call["scheduled_time"] == _FIRST_RUN
+    assert call["meta"] == {"keep": 1, "cron_string": "30 6 * * *"}
+
+
+async def test_apply_crontab_refuses_a_cron_string_that_matches_no_time(scheduler: RecordingScheduler):
+    february_31 = CrontabCadence(day_of_month="31", month_of_year="2")
+    with pytest.raises(CroniterBadDateError):
+        await apply_normalized_schedule(FakeSyncRedis(), february_31, _func, [], {}, "s2", first_run_at=_FIRST_RUN)
+    # Nothing was written for the refused schedule.
+    assert scheduler.schedule_calls == []
 
 
 def test_a_task_budget_queue_defaults_its_job_timeout_to_task_timeout(monkeypatch: pytest.MonkeyPatch):

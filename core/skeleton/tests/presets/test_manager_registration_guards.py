@@ -7,16 +7,19 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from tai42_contract.agent.base import PresetSpec
+from tai42_contract.presets import PresetSpec
 from tai42_contract.presets.errors import PresetNameConflictError
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _manifest
 
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
-def test_name_conflict_raises_before_store_write(pg: FakeVersioningPg):
+
+def test_name_conflict_raises_before_store_write(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             # "weather" is a live non-preset base tool.
@@ -25,14 +28,15 @@ def test_name_conflict_raises_before_store_write(pg: FakeVersioningPg):
                 await app.presets.store.create_preset(
                     PresetSpec(name="weather", description="d", base_tool="echo", fixed_kwargs={}),
                     extensions=[],
+                    ownership=DEPLOYMENT_PRESET,
                 )
             # No preset row persisted (boot-seeded role documents are a different kind).
-            assert [d for d in pg.documents if d["kind"] == "preset"] == []
+            assert [d for d in versioning_pg.documents if d["kind"] == "preset"] == []
 
     asyncio.run(run())
 
 
-def test_register_rejects_invalid_name(pg: FakeVersioningPg):
+def test_register_rejects_invalid_name(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             # A preset name is a live tool name + a route segment, so the manager
@@ -45,7 +49,7 @@ def test_register_rejects_invalid_name(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_register_failure_leaves_no_partial_registration(pg: FakeVersioningPg):
+def test_register_failure_leaves_no_partial_registration(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -61,7 +65,7 @@ def test_register_failure_leaves_no_partial_registration(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_edit_path_reload_failure_restores_old_registration(pg: FakeVersioningPg):
+def test_edit_path_reload_failure_restores_old_registration(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             store = app.presets.store

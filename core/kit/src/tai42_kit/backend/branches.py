@@ -12,7 +12,7 @@ makefun, so a tool caller sees real parameters). A task branch queues, and a sch
 stores, the tool's arguments as the JSON data of :func:`~tai42_kit.backend.job_arguments.job_arguments`.
 A backend supplies only its seams: the :class:`~tai42_contract.backend.dispatch.TaskDoor` its
 task branches queue through, and the
-:class:`~tai42_contract.backend.schedule_store.ScheduleWriter` its schedule branch writes through.
+:class:`~tai42_contract.backend.schedule_store.ScheduleStore` its schedule branch writes through.
 """
 
 from __future__ import annotations
@@ -24,7 +24,7 @@ from typing import Any, Final
 from makefun import create_function
 from tai42_contract.app import tai42_app
 from tai42_contract.backend.dispatch import TaskDoor, TaskWaitTimeoutError
-from tai42_contract.backend.schedule_store import ScheduleWriter
+from tai42_contract.backend.schedule_store import ScheduleStore
 from tai42_contract.backend.scheduling import (
     SCHEDULE_BRANCH_SUFFIX,
     SCHEDULE_CADENCE_ADAPTER,
@@ -38,7 +38,7 @@ from tai42_contract.extensions import ExtensionKind
 from tai42_kit.backend.callback import prepare_backend_kwargs
 from tai42_kit.backend.job_arguments import job_arguments
 from tai42_kit.backend.job_context import assert_not_in_job
-from tai42_kit.backend.schedule_writes import check_cadence_supported
+from tai42_kit.backend.schedule_writes import check_cadence_supported, check_name_supported, written_ownership
 from tai42_kit.backend.settings import BackendDispatchSettings
 from tai42_kit.backend.task_options import (
     BACKEND_TASK_OPTS,
@@ -59,7 +59,7 @@ ASYNC_TASK_EXTENSION: Final = "async_task"
 
 def register_task_branches(
     door: TaskDoor[Any],
-    schedules: ScheduleWriter,
+    schedules: ScheduleStore,
     settings: Callable[[], BackendDispatchSettings],
     label: str,
 ) -> None:
@@ -67,6 +67,8 @@ def register_task_branches(
 
     ``settings`` is the backend's settings accessor, read at each dispatch (the tool-name
     argument, the sync wait's timeout). ``label`` is the backend's name, as a refusal names it.
+    ``schedules`` is the backend's schedule store: the schedule branch writes through it, and reads
+    a name already stored to make the write its owner's edit.
     """
     task_opts = {**BACKEND_TASK_OPTS, **door.task_opts}
 
@@ -116,6 +118,16 @@ def register_task_branches(
         sig = add_signature_params(func, task_opts, exclude_fastmcp_ctx=True)
         return _branch(func, raw_name, sig.replace(return_annotation=dict[str, Any]), func_impl, doc)
 
+    tai42_app.extensions.extension(sync_task, kind=ExtensionKind.BACKEND, name=SYNC_TASK_EXTENSION)
+    tai42_app.extensions.extension(async_task, kind=ExtensionKind.BACKEND, name=ASYNC_TASK_EXTENSION)
+    _register_schedule_branch(schedules, settings, label)
+
+
+def _register_schedule_branch(
+    schedules: ScheduleStore, settings: Callable[[], BackendDispatchSettings], label: str
+) -> None:
+    """Register the schedule branch extension, which writes through ``schedules`` and queues nothing."""
+
     def schedule_task(func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
         """Branch ``func`` into ``<name>_schedule_task``: write a recurring schedule firing it."""
         raw_name = f"{name}{SCHEDULE_BRANCH_SUFFIX}"
@@ -128,23 +140,30 @@ def register_task_branches(
             schedule_name = kwargs.pop(SCHEDULE_NAME_KEY, None)
             if not schedule_name:
                 raise ValueError(f"{SCHEDULE_NAME_KEY} is required")
+            check_name_supported(schedules, schedule_name, label)
             cadence = SCHEDULE_CADENCE_ADAPTER.validate_python(kwargs.pop(SCHEDULE_CADENCE_KEY))
             check_cadence_supported(schedules, cadence, label)
             # The record names the fired tool on its own; the writer stores it under the tool-name argument.
             del kwargs[tool_name_arg]
             job_args, job_kwargs = job_arguments(args, kwargs)
-            record = ScheduleRecord(
-                name=schedule_name, tool=name, args=job_args, kwargs=job_kwargs, cadence=cadence, enabled=True
-            )
-            await schedules.write(record)
+            async with written_ownership(schedules, schedule_name) as ownership:
+                record = ScheduleRecord(
+                    name=schedule_name,
+                    target_kind="tool",
+                    target_name=name,
+                    args=job_args,
+                    kwargs=job_kwargs,
+                    cadence=cadence,
+                    paused=False,
+                    ownership=ownership,
+                )
+                await schedules.write(record)
 
         # The branch accepts its own options PLUS the reserved keys the create door stamps (identity
         # and contract), or the tool binding refuses the stamped dispatch as unexpected kwargs.
         sig = add_signature_params(func, {**SCHEDULE_OPTS, **SCHEDULE_STAMPED_DOOR_OPTS}, exclude_fastmcp_ctx=True)
         return _branch(func, raw_name, sig.replace(return_annotation=inspect.Signature.empty), func_impl, doc)
 
-    tai42_app.extensions.extension(sync_task, kind=ExtensionKind.BACKEND, name=SYNC_TASK_EXTENSION)
-    tai42_app.extensions.extension(async_task, kind=ExtensionKind.BACKEND, name=ASYNC_TASK_EXTENSION)
     tai42_app.extensions.extension(schedule_task, kind=ExtensionKind.BACKEND, name=SCHEDULE_EXTENSION)
 
 

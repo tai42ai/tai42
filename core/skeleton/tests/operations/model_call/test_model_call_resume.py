@@ -1,0 +1,343 @@
+"""The resume of a paused model call: its step driven once, at the last of its answers, by the one worker that holds
+it, and a redelivered answer given the end the run already had."""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import threading
+from collections.abc import Iterator, Sequence
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+from langchain_core.messages import AIMessage, BaseMessage, ToolMessage
+from tai42_contract.conversations import TurnSupersededError
+from tai42_contract.interactions import ParkRunTakenDownError, ResumeBuffered, RunFailed, SuspendedInteraction
+from tai42_kit.interactions.park_index import DriveInProgressError, LeaseLostError, ParkIndex
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking, wait_reached
+
+from tai42_skeleton.operations.model_call import run
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
+from tai42_skeleton.operations.model_call.pause.index import pause_index
+from tai42_skeleton.operations.model_call.pause.resume import resume_model_call
+
+from ..._fakes.scripted_chat import answer, call
+from ..._textless_errors import textless_errors
+from ._rig import DURABLE, Rig, RigTool, asking_tool, drive_key, rig_bound
+
+_STORED_NAME = stored_thread_name("alice", "t")
+_THREAD_KEY = thread_key(DURABLE, _STORED_NAME)
+
+
+@pytest.fixture
+def rig(monkeypatch: pytest.MonkeyPatch) -> Iterator[Rig]:
+    with rig_bound(monkeypatch) as bound:
+        yield bound
+
+
+async def _paused(rig: Rig, *tools: RigTool, **fields: Any) -> str:
+    """A call on thread ``t`` paused on each of ``tools`` that asks; the id of its step."""
+    for tool in tools:
+        rig.tools.add(tool)
+    asks = [tool.name for tool in tools if tool.pauses]
+    rig.script(answer(tool_calls=[{"id": f"c{i}", "name": name, "args": {}} for i, name in enumerate(asks)]))
+    paused = await rig.call(
+        input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=[tool.name for tool in tools], **fields
+    )
+    assert isinstance(paused, SuspendedInteraction)
+    [step] = await pause_index().live_steps(_THREAD_KEY)
+    return step
+
+
+async def _lapsed(rig: Rig, step: str) -> None:
+    """Let the lost worker's leases of the step and of its thread lapse."""
+    await rig.redis.delete(pause_index().lease_key(_THREAD_KEY, step), drive_key("t"))
+
+
+async def test_a_redelivered_answer_is_given_the_runs_end_and_drives_nothing(rig: Rig) -> None:
+    await _paused(rig, asking_tool("q1"))
+    model = rig.script(answer("blue it is"))
+    assert await resume_model_call("q1", "blue") == "blue it is"
+
+    assert await resume_model_call("q1", "green") == "blue it is"
+
+    assert len(model.sent) == 1
+    latest = rig.savers[DURABLE].get_tuple({"configurable": {"thread_id": _STORED_NAME}})
+    assert latest is not None
+    messages = latest.checkpoint["channel_values"]["messages"]
+    assert [m.content for m in messages if isinstance(m, ToolMessage)] == ["blue"]
+
+
+async def test_a_redelivered_answer_drives_on_a_resume_whose_worker_was_lost_in_its_model_request(rig: Rig) -> None:
+    requested, released = threading.Event(), threading.Event()
+
+    def hanging(_messages: Sequence[BaseMessage]) -> AIMessage:
+        requested.set()
+        park_until_blocking(released)
+        return answer("too late")
+
+    step = await _paused(rig, asking_tool("q1"))
+    rig.script(hanging)
+    lost = asyncio.create_task(resume_model_call("q1", "blue"))
+    try:
+        assert await asyncio.to_thread(requested.wait, WAIT_TIMEOUT_S)
+        await _lapsed(rig, step)
+        model = rig.script(answer("blue it is"))
+
+        assert await resume_model_call("q1", "blue") == "blue it is"
+
+        [request] = model.sent
+        assert [m.content for m in request if isinstance(m, ToolMessage)] == ["blue"]
+        record = await pause_index().read_resolution(_THREAD_KEY, step)
+        assert record is not None
+        assert (record.resolution, record.value) == ("terminal", "blue it is")
+        assert await resume_model_call("q1", "blue") == "blue it is"
+        assert len(model.sent) == 1
+    finally:
+        released.set()
+    with pytest.raises(LeaseLostError):
+        await lost
+
+
+async def test_a_redelivered_answer_drives_on_a_resume_whose_worker_was_lost_before_its_model_turns_checkpoint(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step = await _paused(rig, asking_tool("q1"), RigTool(name="look", run=lambda: "seen"))
+    saver = rig.savers[DURABLE]
+    stored, reached = saver.aput, asyncio.Event()
+
+    async def stuck_at_the_model_turn(config: Any, checkpoint: Any, metadata: Any, versions: Any) -> Any:
+        if isinstance(checkpoint["channel_values"]["messages"][-1], AIMessage):
+            reached.set()
+            await asyncio.Event().wait()
+        return await stored(config, checkpoint, metadata, versions)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(saver, "aput", stuck_at_the_model_turn)
+        rig.script(call("look", "c9"), answer("too late"))
+        lost = asyncio.create_task(resume_model_call("q1", "blue"))
+        await wait_reached(reached, "the resumed model turn's checkpoint")
+    await _lapsed(rig, step)
+    model = rig.script(answer("blue it is"))
+
+    assert await resume_model_call("q1", "blue") == "blue it is"
+
+    [request] = model.sent
+    assert [m.content for m in request if isinstance(m, ToolMessage)] == ["blue", "seen"]
+    lost.cancel()
+    await asyncio.gather(lost, return_exceptions=True)
+
+
+async def test_an_answer_that_is_a_list_typed_as_message_blocks_reaches_the_model_as_its_json_text(rig: Rig) -> None:
+    await _paused(rig, asking_tool("q1"))
+    model = rig.script(answer("seen"))
+
+    assert await resume_model_call("q1", [{"type": "file", "id": 7}]) == "seen"
+
+    assert [m.content for m in model.sent[0] if isinstance(m, ToolMessage)] == ['[{"type": "file", "id": 7}]']
+
+
+async def test_two_answers_of_one_step_drive_it_once_at_the_last(rig: Rig) -> None:
+    second = RigTool(name="ask_again", run=asking_tool("q2").run, pauses=True)
+    await _paused(rig, asking_tool("q1"), second)
+    model = rig.script(answer("blue and round"))
+
+    waiting = await resume_model_call("q2", "round")
+    assert isinstance(waiting, ResumeBuffered)
+    assert waiting.remaining_ids == ["q1"]
+    assert model.sent == []
+    assert await resume_model_call("q1", "blue") == "blue and round"
+
+    assert len(model.sent) == 1
+    assert [m.content for m in model.sent[0] if isinstance(m, ToolMessage)] == ["blue", "round"]
+
+
+async def test_an_answer_that_meets_a_drive_of_its_step_raises_and_the_drive_ends_the_run(rig: Rig) -> None:
+    started, released = asyncio.Event(), asyncio.Event()
+
+    async def slow() -> str:
+        started.set()
+        await park_until(released)
+        return "done"
+
+    await _paused(rig, asking_tool("q1"), RigTool(name="slow", run=slow))
+    rig.script(call("slow", "c9"), answer("ended"))
+    driving = asyncio.create_task(resume_model_call("q1", "blue"))
+    await wait_reached(started, "the resumed run's tool call")
+
+    with pytest.raises(DriveInProgressError):
+        await resume_model_call("q1", "blue")
+
+    released.set()
+    assert await driving == "ended"
+
+
+async def test_a_drive_that_lost_its_lease_records_no_end(rig: Rig) -> None:
+    async def taken_over() -> str:
+        await rig.redis.set(pause_index().lease_key(_THREAD_KEY, step), "another worker")
+        return "done"
+
+    step = await _paused(rig, asking_tool("q1"), RigTool(name="slow", run=taken_over))
+    rig.script(call("slow", "c9"), answer("ended"))
+
+    with pytest.raises(LeaseLostError):
+        await resume_model_call("q1", "blue")
+
+    assert await pause_index().read_resolution(_THREAD_KEY, step) is None
+    assert await pause_index().live_steps(_THREAD_KEY) == [step]
+    assert await rig.redis.get(pause_index().lease_key(_THREAD_KEY, step)) == "another worker"
+
+
+def _places(rig: Rig) -> list[Any]:
+    """What stands in the tool calls' places of thread ``t``."""
+    latest = rig.savers[DURABLE].get_tuple({"configurable": {"thread_id": _STORED_NAME}})
+    assert latest is not None
+    return [m.content for m in latest.checkpoint["channel_values"]["messages"] if isinstance(m, ToolMessage)]
+
+
+async def test_a_failed_resume_that_lost_its_lease_writes_nothing_to_the_thread(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    step = await _paused(rig, asking_tool("q1"))
+    paused = _places(rig)
+    del rig.tools.tools["ask"]
+    lease_key, get_tools = pause_index().lease_key(_THREAD_KEY, step), rig.tools.get_tools
+
+    async def taken_over() -> dict[str, Any]:
+        await rig.redis.set(lease_key, "another worker")
+        return await get_tools()
+
+    monkeypatch.setattr(rig.tools, "get_tools", taken_over)
+    rig.script()
+    with pytest.raises(LeaseLostError):
+        await resume_model_call("q1", "blue")
+
+    assert _places(rig) == paused
+    assert await pause_index().live_steps(_THREAD_KEY) == [step]
+
+
+async def _resumed_into(rig: Rig, raised: BaseException) -> str:
+    """A paused call whose resumed run's tool raises ``raised``, ready to be resumed; the id of its step."""
+
+    def fails() -> None:
+        raise raised
+
+    step = await _paused(rig, asking_tool("q1"), RigTool(name="fails", run=fails))
+    rig.script(call("fails", "c9"), answer("never asked for"))
+    return step
+
+
+async def test_a_resume_of_a_run_taken_down_records_no_end_and_leaves_the_step_to_the_kill(rig: Rig) -> None:
+    step = await _resumed_into(rig, ParkRunTakenDownError("the run was taken down"))
+
+    with pytest.raises(ParkRunTakenDownError, match="the run was taken down"):
+        await resume_model_call("q1", "blue")
+
+    assert await pause_index().read_resolution(_THREAD_KEY, step) is None
+    assert await pause_index().live_steps(_THREAD_KEY) == [step]
+
+
+async def test_a_resumed_run_whose_turn_was_superseded_ends_aborted(rig: Rig) -> None:
+    step = await _resumed_into(rig, TurnSupersededError("m2"))
+    aborted = RunFailed(outcome={"status": "aborted", "reason": "TurnSupersededError"})
+
+    assert await resume_model_call("q1", "blue") == aborted
+
+    record = await pause_index().read_resolution(_THREAD_KEY, step)
+    assert record is not None
+    assert (record.resolution, record.value) == ("aborted", aborted)
+    assert await pause_index().live_steps(_THREAD_KEY) == []
+
+
+@textless_errors
+async def test_a_resumed_run_that_raises_an_error_that_gives_no_text_ends_failed(rig: Rig, error: Exception) -> None:
+    def fails() -> None:
+        raise error
+
+    step = await _paused(rig, asking_tool("q1"), RigTool(name="fails", run=fails))
+    rig.script(call("fails", "c9"))
+    name = type(error).__name__
+    outcome = {"status": "error", "error_type": name, "error": name}
+
+    assert await resume_model_call("q1", "blue") == RunFailed(outcome=outcome)
+    record = await pause_index().read_resolution(_THREAD_KEY, step)
+    assert record is not None
+    assert (record.resolution, record.value) == ("terminal", RunFailed(outcome=outcome))
+
+
+_COLOUR = {"title": "Colour", "type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}
+
+
+@pytest.fixture
+def traced(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """The output each drive recorded on its run's trace, in order."""
+    outputs: list[Any] = []
+    opened = run.open_run_trace
+
+    @contextlib.contextmanager
+    def _opened(**arguments: Any) -> Iterator[Any]:
+        with opened(**arguments) as root:
+
+            def _record(output: Any) -> None:
+                outputs.append(output)
+                root.record_output(output)
+
+            yield SimpleNamespace(context=root.context, record_output=_record)
+
+    monkeypatch.setattr(run, "open_run_trace", _opened)
+    return outputs
+
+
+@pytest.mark.parametrize(
+    ("fields", "reply", "end"),
+    [
+        ({}, answer("blue it is"), "blue it is"),
+        (
+            {"response_format": _COLOUR},
+            answer(tool_calls=[{"id": "r1", "name": "Colour", "args": {"name": "blue"}}]),
+            {"name": "blue"},
+        ),
+    ],
+    ids=["text", "structured"],
+)
+async def test_a_redelivery_after_the_graphs_end_answers_with_the_stored_answer_and_records_its_output(
+    rig: Rig, monkeypatch: pytest.MonkeyPatch, traced: list[Any], fields: dict[str, Any], reply: AIMessage, end: Any
+) -> None:
+    await _paused(rig, asking_tool("q1"), **fields)
+    rig.script(reply)
+
+    async def _lost(*_arguments: Any, **_named: Any) -> None:
+        raise ConnectionError("the pause index is out of reach")
+
+    with monkeypatch.context() as patched:
+        patched.setattr(ParkIndex, "finalize", _lost)
+        with pytest.raises(ConnectionError):
+            await resume_model_call("q1", "blue")
+    thread: Any = {"configurable": {"thread_id": _STORED_NAME}}
+    before = [point.checkpoint["id"] for point in rig.savers[DURABLE].list(thread)]
+    model = rig.script(answer("asked again"))
+    traced.clear()
+
+    assert await resume_model_call("q1", "blue") == end
+
+    assert model.sent == []
+    assert [point.checkpoint["id"] for point in rig.savers[DURABLE].list(thread)] == before
+    assert traced == [end]
+
+
+async def test_a_resume_of_a_thread_that_holds_no_checkpoint_fails_naming_the_thread(rig: Rig) -> None:
+    await _paused(rig, asking_tool("q1"))
+    await rig.savers[DURABLE].adelete_thread(_STORED_NAME)
+    model = rig.script(answer("an answer of no run"))
+
+    failed = await resume_model_call("q1", "blue")
+
+    assert failed == RunFailed(
+        outcome={
+            "status": "error",
+            "error_type": "PausedCheckpointMissingError",
+            "error": f"model call thread {_STORED_NAME!r} holds no stored checkpoint to resume",
+        }
+    )
+    assert model.sent == []

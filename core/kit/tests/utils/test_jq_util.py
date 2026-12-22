@@ -4,9 +4,6 @@ import pickle
 
 import pytest
 from pydantic import ValidationError
-
-pytest.importorskip("jq")
-
 from tai42_contract.errors import ErrorKind, error_kind, is_transport_error
 
 from tai42_kit.compute import ComputePool

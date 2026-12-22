@@ -10,17 +10,34 @@ provider registered, and ``sandbox_info()["policy"]`` reflects the same values (
 
 from __future__ import annotations
 
+import socket
+from collections.abc import Sequence
+
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
+    PreparedEnvironmentRef,
+    ProviderCapabilities,
     SandboxPolicy,
     SandboxSessionSpec,
     SandboxUnavailableError,
 )
-from tai42_kit.sandbox import ManagedSandbox, ManagedSandboxSession, SandboxDispatchSettings
+from tai42_kit.net.name_lookup_testing import lookup_answering
+from tai42_kit.sandbox import (
+    ClaimRenewal,
+    ManagedSandbox,
+    ManagedSandboxSession,
+    ProviderObject,
+    ProviderRef,
+    ReadyEnvironment,
+    SandboxDispatchSettings,
+    apply_reach,
+    reach_in_force,
+)
+from tai42_kit.sandbox.ledger import SessionRow
+from tai42_kit.sandbox.network import ReachPolicy
+from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.app.instance import build_app
-from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.operations.sandbox import sandbox_info
 from tai42_skeleton.sandbox.policy import resolve_sandbox_policy
 from tai42_skeleton.sandbox.registry import SandboxHolder
@@ -28,16 +45,29 @@ from tai42_skeleton.sandbox.registry import SandboxHolder
 
 class _FakeSandbox(ManagedSandbox):
     """A minimal provider over the shipped kit base: the holder/door tests never
-    create a session, so the three runtime primitives are stubs (an empty ledger drives
-    ``list_sessions`` / ``reap``)."""
+    create a session, so the runtime primitives are stubs (an empty ledger on an
+    in-process Redis drives ``list_sessions`` / ``reap``)."""
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
+    async def _create_compute(
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
+    ) -> ProviderRef:
         raise NotImplementedError
 
-    async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
+    async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
         raise NotImplementedError
 
-    async def _list_orphan_resources(self) -> list[str]:
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        raise NotImplementedError
+
+    async def _list_objects(self) -> list[ProviderObject]:
+        return []
+
+    async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
         return []
 
     def dispatch_settings(self) -> SandboxDispatchSettings:
@@ -141,10 +171,8 @@ def test_resolved_policy_defaults_are_the_open_platform_posture(monkeypatch: pyt
 
 
 @pytest.fixture
-def bound_app(monkeypatch: pytest.MonkeyPatch):
-    app = build_app()
-    tai42_app.bind(app)
-    monkeypatch.setattr(app, "_manifest", Manifest.model_validate({}), raising=False)
+def bound_app(monkeypatch: pytest.MonkeyPatch, ledger_redis: object, process_app_with_empty_manifest: TaiMCP):
+    app = process_app_with_empty_manifest
     monkeypatch.setattr(app._sandbox_holder, "_sandbox", None)
     return app
 
@@ -163,6 +191,7 @@ async def test_sandbox_info_present_false_shape_and_policy_present(bound_app) ->
     assert info["module"] is None
     assert info["sessions"] == 0
     assert set(info["policy"]) == {"egress", "isolation", "scrub_transcript", "durable"}
+    assert (info["tiers_enforced"], info["egress_allow_list"], info["prepared_environments"]) == ([], False, 0)
 
 
 async def test_sandbox_info_policy_equals_the_accessor(bound_app) -> None:
@@ -177,10 +206,52 @@ async def test_sandbox_info_policy_equals_the_accessor(bound_app) -> None:
     }
 
 
-async def test_sandbox_info_present_true_when_registered(bound_app, monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_sandbox_info_present_true_when_registered(
+    bound_app, open_reach: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr(bound_app._sandbox_holder, "_sandbox", _FakeSandbox())
     info = await sandbox_info()
     assert info["present"] is True
     assert info["provider"] == "_FakeSandbox"
     assert info["module"] == _FakeSandbox.__module__
     assert info["sessions"] == 0
+    assert info["tiers_enforced"] == []
+    assert info["egress_allow_list"] is False
+    assert info["prepared_environments"] == 0
+
+
+class _Declaring(_FakeSandbox):
+    async def capabilities(self) -> ProviderCapabilities:
+        return ProviderCapabilities(tiers=frozenset({"egress", "none"}), egress_allow_list=True)
+
+    async def list_prepared_environments(self) -> list[PreparedEnvironmentRef]:
+        return [
+            PreparedEnvironmentRef(cache_key="sha256:ab"),
+            PreparedEnvironmentRef(cache_key="sha256:cd"),
+        ]
+
+
+async def test_sandbox_info_reports_the_tiers_in_order_and_counts_the_ready_environments(
+    bound_app, open_reach: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(bound_app._sandbox_holder, "_sandbox", _Declaring())
+    info = await sandbox_info()
+    assert info["tiers_enforced"] == ["none", "egress"]
+    assert info["prepared_environments"] == 2
+
+
+async def test_sandbox_info_reports_the_allow_list_fact_in_force_not_the_setting(
+    bound_app, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering({}))
+    sandbox = _Declaring()
+    monkeypatch.setattr(bound_app._sandbox_holder, "_sandbox", sandbox)
+    await apply_reach(sandbox, dict, tick=False)
+    monkeypatch.setenv("TAI_SANDBOX_EGRESS_ALLOW", '["gone.example.com"]')
+    reset_all_settings()
+    assert (await sandbox_info())["egress_allow_list"] is False
+
+    await apply_reach(sandbox, dict, tick=False)
+
+    assert reach_in_force().unbuilt
+    assert (await sandbox_info())["egress_allow_list"] is True

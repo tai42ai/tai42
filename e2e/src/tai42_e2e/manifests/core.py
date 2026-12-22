@@ -5,13 +5,17 @@ from __future__ import annotations
 from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, _base_env, _llm_env, _memory_agent_state_env
+from tai42_e2e.manifests.feature_env import (
+    PUBLIC_BASE_URL,
+    STUB_CHANNEL_MODULE,
+    _base_env,
+    _memory_checkpoint_env,
+)
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
     _PROJECTED_API_TOOLS,
     _TOOLBOX_EXTRA_TOOL_ENTRIES,
-    _TOOLS_AGENT_ENTRY,
     _builtin_entries,
     _probe_tools_entry,
     _toolbox_tools_entry,
@@ -84,9 +88,6 @@ def build_core_stack(res: StackResources, variants: Variants) -> StackConfig:
     """MULTIWORKER(2) + backend + metrics — the metrics round-trip / import-order
     home. Auth off."""
     probe_tools = _probe_tools_entry(with_backend_branches=True)
-    # The fields agent's run tool runs on the backend worker; an agents entry carries no
-    # extensions, so its branch is attached through the probe tools entry's map.
-    probe_tools["extensions"]["e2e_fields_agent"] = [["sync_task"]]
     manifest = {
         "default_routers": "none",
         "routers_modules": _CORE_ROUTERS,
@@ -103,10 +104,13 @@ def build_core_stack(res: StackResources, variants: Variants) -> StackConfig:
             # each via the tool's per-call ``base_url``.
             *_TOOLBOX_EXTRA_TOOL_ENTRIES,
             {"title": "builtin-file-loader", "module": "tai42_skeleton.tools.builtin.file_loader"},
+            # The fields probe runs on the backend worker through its ``sync_task`` branch.
+            {
+                "title": "e2e-fields",
+                "module": "tai42_e2e_fixtures.fields_tool",
+                "extensions": {"e2e_fields": [["sync_task"]]},
+            },
             *_builtin_entries(),
-        ],
-        "agents": [
-            {"title": "e2e-fields-agent", "module": "tai42_e2e_fixtures.fields_agent", "include": ["e2e_fields_agent"]}
         ],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
@@ -193,7 +197,8 @@ def build_replicas_stack(res: StackResources, variants: Variants) -> StackConfig
     Carries no ``schedule_task`` probe branch and no scheduler process — held apart from
     the scheduling stack because on celery a ``schedule_task`` tool riding this profile's
     reload churn can leave the prefork pool unable to dispatch. Scheduling coverage lives
-    on ``build_schedule_stack``."""
+    on ``build_schedule_stack``. The backup router is mounted so a suite on this stack reads
+    the jq library whole through the ``jq_library`` export."""
     manifest = {
         "default_routers": "none",
         "lifecycle_modules": ["tai42_webhook_verifier_github", "tai42_skeleton.webhooks.builtin.shared_secret"],
@@ -205,8 +210,8 @@ def build_replicas_stack(res: StackResources, variants: Variants) -> StackConfig
         # advertises form delivery, so the interactions suite can drive a channel-delivered
         # ``form`` ask (per-send data/pages) and reach its callback form page without a real
         # medium plugin.
-        "channel_modules": ["tai42_e2e_fixtures.stub_channel"],
-        "routers_modules": _CORE_ROUTERS,
+        "channel_modules": [STUB_CHANNEL_MODULE],
+        "routers_modules": [*_CORE_ROUTERS, "tai42_skeleton.routers.backup"],
         "extensions_modules": _EXTENSION_MODULES,
         "backend_module": variants.backend.module,
         "storage_module": variants.storage.module,
@@ -301,7 +306,7 @@ def build_caller_stack(res: StackResources, variants: Variants) -> StackConfig:
     subject. The expiry reaper interval and the redelivery delay are pinned to 1s so a
     kill-on-expiry or a redelivery leg resolves in seconds rather than on the 30s defaults.
     ``run_backend=False`` keeps the module honestly ``backendless``. Auth off, so the
-    caller-ask drivers bind their own synthetic execution identity."""
+    caller-ask drivers ask as the ``deployment`` principal their door binds."""
     manifest = {
         "default_routers": "none",
         "routers_modules": _CORE_ROUTERS,
@@ -372,8 +377,7 @@ def build_recycle_stack(res: StackResources, variants: Variants) -> StackConfig:
 
     The tool doors of an env write beyond MCP ride here too: ``run_tool_async_task`` queues the
     projected ``write_env`` or ``apply_profile`` as a backend job and ``run_tool_sync_task`` runs
-    ``write_env`` as one, and ``tools_agent`` on the scripted LLM stub (``res.llm_base_url``) calls
-    ``write_env`` from an agent run. A backend job runs under its job budget, so its change hands
+    ``write_env`` as one. A backend job runs under its job budget, so its change hands
     the roll to the backend worker that ran it, which rolls the serve worker and the queue
     worker ``b`` — a backend sibling whose drain the job could not wait out — and then restarts
     itself."""
@@ -387,15 +391,13 @@ def build_recycle_stack(res: StackResources, variants: Variants) -> StackConfig:
             _probe_tools_entry(with_backend_branches=True, with_async_branch=True),
             *_builtin_entries(),
         ],
-        "agents": [_TOOLS_AGENT_ENTRY],
         # ``apply_profile`` is authority-changing (off the default projected surface): named so a
         # backend job can apply a profile.
         "api_tools": {**_PROJECTED_API_TOOLS, "include": ["apply_profile"]},
         "user_tools": ["ask", "reload_config"],
     }
     env = _base_env(res, variants)
-    env.update(_memory_agent_state_env())
-    env.update(_llm_env(res))
+    env.update(_memory_checkpoint_env())
     # A recycled worker's replacement must boot + rejoin the census within the recycle
     # orchestrator's per-step budget (``shutdown_drain_seconds``); a fresh process boot is far
     # slower than the 10s default, so widen it for this leg. The step stays the replacement's

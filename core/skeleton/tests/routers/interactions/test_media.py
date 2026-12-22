@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import time
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 from fakeredis import aioredis
 from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, InteractionResponse, MediaKind
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations import media_meta as meta_module
@@ -21,7 +22,8 @@ from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.media import read_media
 from tai42_skeleton.routers import interactions as router
 
-from ..._helpers import await_add_event
+from ..._fakes.memory_storage import InMemoryBytesStorage
+from ..._interactions_store import await_add_event
 from ._harness import _DATA_PNG, _PNG_BYTES, _store_media, make_request
 
 
@@ -51,22 +53,10 @@ async def test_media_route_miss_is_404(wired):
 
 async def test_media_route_off_store_is_uniform_404(wired, monkeypatch):
     # An unconfigured store answers the SAME 404 as a miss — never a 501 that would
-    # oracle the store's absence on this unauthenticated door.
+    # oracle the store's absence on this unauthenticated route.
     monkeypatch.setattr(served_media, "interactions_store_configured", lambda: False)
     resp = await router.media(make_request("GET", path_params={"media_id": "a" * 43}))
     assert resp.status_code == 404
-
-
-class _FakeStorage:
-    """A blob provider standing in for the stored-media reader's ``load_bytes``."""
-
-    def __init__(self) -> None:
-        self.blobs: dict[str, bytes] = {}
-
-    async def load_bytes(self, path: str) -> bytes:
-        if path not in self.blobs:
-            raise FileNotFoundError(path)
-        return self.blobs[path]
 
 
 @pytest.fixture
@@ -78,12 +68,8 @@ async def inbound(wired):
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     r = aioredis.FakeRedis(decode_responses=True)
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield r
-
-    monkeypatch.setattr(meta_module, "client_ctx", fake_client_ctx)
-    provider = _FakeStorage()
+    monkeypatch.setattr(meta_module, "client_ctx", client_ctx_yielding(r))
+    provider = InMemoryBytesStorage()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", provider)
     store = InboundMediaMetaStore(ConversationsSettings())
     try:
@@ -105,10 +91,10 @@ async def _seed_inbound(inbound, media_id, *, kind, mime, filename, pending=Fals
         pending=pending,
         owner_channel_id="web",
         owner_participant_identity="sess-1",
-        message_id=None if pending else "msg-1",
+        bound_record_id=None if pending else "msg-1",
         expiry_at=now + 1000,
     )
-    inbound.provider.blobs[f"inbound-media/{media_id}"] = blob
+    inbound.provider.items[f"inbound-media/{media_id}"] = blob
 
 
 async def test_serves_inbound_blob_by_capability_id(inbound):
@@ -167,7 +153,7 @@ async def test_inbound_missing_blob_is_404(inbound):
     # The record is present but the blob never landed (or was reaped) — a uniform 404.
     media_id = "b" * 43
     await _seed_inbound(inbound, media_id, kind=MediaKind.IMAGE, mime="image/png", filename="pic.png")
-    inbound.provider.blobs.clear()
+    inbound.provider.items.clear()
     resp = await router.media(make_request("GET", path_params={"media_id": media_id}))
     assert resp.status_code == 404
 
@@ -217,7 +203,7 @@ async def test_ask_data_image_stored_by_reference(wired):
         )
 
     answerer = asyncio.create_task(answer_when_asked())
-    await ask("Pick", answer_format="text", media=[{"kind": "image", "url": _DATA_PNG}], timeout=5)
+    await ask("Pick", answer_format="text", media=[{"kind": "image", "url": _DATA_PNG}], timeout=WAIT_TIMEOUT_S)
     await answerer
 
     req = captured["req"]

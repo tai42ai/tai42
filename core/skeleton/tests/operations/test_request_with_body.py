@@ -1,4 +1,5 @@
-"""The shared HTTP-edge body helpers: a JSON-object parser, a value-free validator, a request over bounded bytes."""
+"""The shared HTTP-edge body helpers: a JSON-object parser, a validator naming each refusal's field path, a request
+over bounded bytes."""
 
 from __future__ import annotations
 
@@ -10,7 +11,7 @@ from pydantic import BaseModel, Field, RootModel
 from starlette.requests import Request
 
 from tai42_skeleton.operations.adapter import read_json_object, request_with_body, validate_body
-from tai42_skeleton.operations.errors import BadRequestError
+from tai42_skeleton.operations.errors import BadRequestError, ValidationRejectedError
 
 
 def _request(body: bytes, content_type: str = "application/json") -> Request:
@@ -102,6 +103,52 @@ def test_validate_body_names_the_field_of_the_tagged_variant() -> None:
     message = excinfo.value.message
     assert message.startswith("invalid probe params: count: ")
     assert "secret-count" not in message
+
+
+class _Listed(BaseModel):
+    items: list[_Probe] = []
+    tagged: list[Annotated[_ProbeLeft | _ProbeRight, Field(discriminator="kind")]] = []
+    tags: list[str] | None = None
+
+
+def test_validate_body_names_a_list_item_by_its_index() -> None:
+    with pytest.raises(BadRequestError) as excinfo:
+        validate_body(_Listed, {"items": [{"name": "abc", "count": "secret-count"}], "tags": ["a", 5]}, "listed")
+    message = excinfo.value.message
+    assert message == (
+        "invalid listed: items.0.count: Input should be a valid integer, unable to parse string as an integer; "
+        "tags.1: Input should be a valid string"
+    )
+
+
+def test_validate_body_steps_through_the_tag_of_a_list_item_union() -> None:
+    with pytest.raises(BadRequestError) as excinfo:
+        validate_body(_Listed, {"tagged": [{"kind": "right"}, {"kind": "left", "count": "secret-count"}]}, "listed")
+    assert excinfo.value.message == (
+        "invalid listed: tagged.1.count: Input should be a valid integer, unable to parse string as an integer"
+    )
+
+
+def test_validate_body_names_an_unknown_list_item_tag_without_echoing_it() -> None:
+    with pytest.raises(BadRequestError) as excinfo:
+        validate_body(_Listed, {"tagged": [{"kind": "secret-tag-value"}]}, "listed")
+    assert excinfo.value.message == "invalid listed: tagged.0: 'kind' must be one of the expected tags: 'left', 'right'"
+
+
+def test_validate_body_refuses_as_the_error_class_the_door_names() -> None:
+    with pytest.raises(ValidationRejectedError) as excinfo:
+        validate_body(_Probe, {"name": "abc", "count": "secret-value"}, "probe params", error=ValidationRejectedError)
+    assert excinfo.value.status == 422
+    assert excinfo.value.message == (
+        "invalid probe params: count: Input should be a valid integer, unable to parse string as an integer"
+    )
+
+
+def test_validate_body_carries_the_extra_the_door_names_on_its_refusal() -> None:
+    with pytest.raises(BadRequestError) as excinfo:
+        validate_body(_Probe, {"name": "abc", "count": "x"}, "probe params", extra={"field": "probe"})
+    assert excinfo.value.extra == {"field": "probe"}
+    assert excinfo.value.message.startswith("invalid probe params: count:")
 
 
 # -- request_with_body -------------------------------------------------------------

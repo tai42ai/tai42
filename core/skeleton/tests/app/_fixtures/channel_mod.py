@@ -20,8 +20,12 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDelivery, SendOutcome
+from tai42_kit.doors import register_door
+from tests._route_door import TEST_ROUTES_DOOR
 
-from ..._helpers import DeliverOnlyChannel
+from ..._fakes.addressing_channels import DeliverOnlyChannel
+
+register_door(TEST_ROUTES_DOOR)
 
 
 class _FixtureChannel(DeliverOnlyChannel):
@@ -41,6 +45,7 @@ class _FixtureChannel(DeliverOnlyChannel):
     no_body_reason="fixture channel webhook returns a raw provider ack, not a JSON body",
     authed=True,
     action="write",
+    door=TEST_ROUTES_DOOR.name,
 )
 async def fixture_inbound(request: Request) -> Response:
     return JSONResponse({"data": {"ok": True}})

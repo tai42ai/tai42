@@ -1,0 +1,110 @@
+spec_version: 1
+namespace: tai42
+name: e2e-agent-kinds
+package: tai42-e2e
+version: 0.0.0
+description: "The e2e suite's fake agent kinds, a scripted engine over the session runtime."
+license: Apache-2.0
+contract: ">=39.0,<40"
+categories: [dev]
+provides:
+  - kind: agent-kind
+    name: e2e-fake-kind
+    module: tai42_e2e_kinds.fake_kind
+    description: "A scripted engine that answers each turn from its script."
+    settings:
+      - key: E2E_FAKE_KIND_KEY
+        secret: true
+        stands_for: deployment
+      - key: E2E_FAKE_KIND_CONNECTIONS
+  - kind: agent-kind
+    name: e2e-signin-kind
+    module: tai42_e2e_kinds.signin_kind
+    description: "A scripted engine that signs in with its owner's own connection."
+    settings:
+      - key: E2E_FAKE_SIGNIN_FALLBACK
+        secret: true
+        stands_for: deployment
+    signin_fallback_setting: E2E_FAKE_SIGNIN_FALLBACK
+    connector:
+      id: e2e_kind_signin
+      ways:
+        - id: form
+          label: "Sign in with a key"
+          credential:
+            kind: form
+            fields:
+              - key: token
+                label: "Key"
+                target: header
+                secret: true
+              - key: region
+                label: "Region"
+                target: header
+                required: false
+              - key: base_url
+                label: "Gateway URL"
+                target: header
+                required: false
+              - key: tier
+                label: "Tier"
+                target: header
+                required: false
+          hosts:
+            - "api.{region}.signin.e2e.test"
+            - "{base_url}"
+            - field: tier
+              hosts:
+                team: "team.signin.e2e.test"
+              otherwise: "solo.signin.e2e.test"
+        - id: pair
+          label: "Sign in with a key pair"
+          credential:
+            kind: form
+            fields:
+              - key: pair_key
+                label: "Pair key"
+                target: header
+                secret: true
+        - id: signin
+          label: "Sign in"
+          credential:
+            kind: oauth
+            oauth:
+              endpoints:
+                authorize: "http://127.0.0.1:0/authorize"
+                token: "http://127.0.0.1:0/token"
+                revoke: "http://127.0.0.1:0/revoke"
+              issuer: "http://127.0.0.1:0"
+  - kind: agent-kind
+    name: e2e-hostless-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine whose engine hosts' declaration raises."
+  - kind: agent-kind
+    name: e2e-late-hosts-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine whose engine hosts' declaration raises at every second read."
+  - kind: agent-kind
+    name: e2e-short-state-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine whose state of a session ends before the session's lifetime."
+  - kind: agent-kind
+    name: e2e-long-state-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine whose state of a session outlives the session's lifetime."
+  - kind: agent-kind
+    name: e2e-zero-state-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine declaring a state lifetime of zero."
+  - kind: agent-kind
+    name: e2e-removing-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine whose removal of a session raises at its first call."
+  - kind: agent-kind
+    name: e2e-once-removing-kind
+    module: tai42_e2e_kinds.declaring_kinds
+    description: "A scripted engine whose removal of a session raises at every call after its first."
+  - kind: agent-kind
+    name: e2e-transient-kind
+    module: tai42_e2e_kinds.transient_kind
+    description: "A scripted engine the deployment loads only while its setting is on."

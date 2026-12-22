@@ -11,9 +11,6 @@ celery takes only by import path, which keep no state of their own.
 from __future__ import annotations
 
 import asyncio
-import importlib
-import os
-import pkgutil
 import sys
 import threading
 from collections.abc import Callable, Iterator
@@ -28,16 +25,16 @@ from celery import signals
 from celery.bin.celery import celery as celery_command
 from celery.concurrency import solo
 from celery.utils.dispatch import Signal
+from tai42_kit.backend.fork_safety_testing import fork_exiting_child
 from tai42_kit.clients.impl.redis_connections import KitSyncConnectionPool
 from tai42_kit.fork_gate import fork_gate
+from tai42_kit.plugins.testing import package_reimport, registrations_kept
 
 import tai42_backend_celery
 from tai42_backend_celery.core import embedded_beat, liveness_step
 from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.backend import CeleryBeatRuntime, CeleryFlowerRuntime, CeleryWorkerRuntime
 from tai42_backend_celery.core.redis_seam import KitRedisBackend
-
-_PACKAGE = tai42_backend_celery.__name__
 
 
 class _Reports:
@@ -91,10 +88,6 @@ def _green_pool() -> Any:
     return type("TaskPool", (), {"__module__": "celery.concurrency.gevent", "is_green": True})()
 
 
-def _package_module_names() -> list[str]:
-    return [_PACKAGE, *(info.name for info in pkgutil.walk_packages(tai42_backend_celery.__path__, f"{_PACKAGE}."))]
-
-
 def _celery_signals() -> list[Signal]:
     return [value for value in vars(signals).values() if isinstance(value, Signal)]
 
@@ -104,49 +97,20 @@ def reimport_package(stub_app: Any) -> Iterator[Callable[[], ModuleType]]:
     """Re-import the plugin's package as the host's reload does; the test process gets its own copies back after.
 
     The re-import registers into the stub app and connects to celery's process-global signals, as
-    it does in a host; what it registered and the receivers it connected are undone with
-    ``sys.modules``, and the app it made current by the suite's per-test restore.
+    it does in a host; after it the stub app's facets hold the registrations they held before,
+    celery's signals the receivers they held before and ``sys.modules`` the modules it held before;
+    the app it made current is undone by the suite's per-test restore.
     """
-    names = _package_module_names()
-    kept_modules = {name: module for name, module in sys.modules.items() if name.split(".")[0] == _PACKAGE}
     kept_receivers = {signal: list(signal.receivers or []) for signal in _celery_signals()}
     kept_finalizers = set(celery_state._on_app_finalizers)
-    kept_registrations = (
-        dict(stub_app.tools.registered),
-        dict(stub_app.tools.tags),
-        dict(stub_app.extensions.registered),
-        stub_app.backends.registered_cls,
-        stub_app.backends.instance,
-        list(stub_app.lifecycle.fleet_op_applied),
-    )
 
-    def _reimport() -> ModuleType:
-        for name in [name for name in sys.modules if name.split(".")[0] == _PACKAGE]:
-            del sys.modules[name]
-        for name in names:
-            importlib.import_module(name)
-        fresh = sys.modules[_PACKAGE]
-        assert fresh is not tai42_backend_celery
-        return fresh
-
-    yield _reimport
-
-    for name in [name for name in sys.modules if name.split(".")[0] == _PACKAGE]:
-        del sys.modules[name]
-    sys.modules.update(kept_modules)
+    with registrations_kept(stub_app), package_reimport(tai42_backend_celery) as reimport:
+        yield reimport
     for signal, receivers in kept_receivers.items():
         signal.receivers = receivers
         signal.sender_receivers_cache.clear()
     celery_state._on_app_finalizers.clear()
     celery_state._on_app_finalizers.update(kept_finalizers)
-    (
-        stub_app.tools.registered,
-        stub_app.tools.tags,
-        stub_app.extensions.registered,
-        stub_app.backends.registered_cls,
-        stub_app.backends.instance,
-        stub_app.lifecycle.fleet_op_applied,
-    ) = kept_registrations
 
 
 def _run_command(
@@ -258,14 +222,6 @@ async def test_the_worker_s_shutdown_after_a_reload_closes_the_loops_its_jobs_ra
     stub_app.monitoring.active.writer.flush.assert_called_once_with()
 
 
-def _fork_an_exiting_child() -> None:
-    pid = os.fork()
-    if pid == 0:  # pragma: no cover - runs in the child
-        os._exit(0)
-    os.waitpid(pid, 0)
-
-
-@pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 async def test_a_fork_waiting_on_the_hub_after_a_reload_reports_through_the_built_reporter(
     monkeypatch: pytest.MonkeyPatch, reimport_package: Callable[[], ModuleType]
 ) -> None:
@@ -284,7 +240,7 @@ async def test_a_fork_waiting_on_the_hub_after_a_reload_reports_through_the_buil
         rebuilder.start()
         assert held.wait(5.0)
         threading.Timer(1.5, release.set).start()
-        _fork_an_exiting_child()
+        fork_exiting_child()
         rebuilder.join(10.0)
 
     await asyncio.to_thread(_run_command, monkeypatch, "worker", _fork_during_a_rebuild, runtime.run_blocking)

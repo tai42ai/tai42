@@ -14,39 +14,18 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.states import StateAttach, StateContext, StateSubject, SubjectCandidates
+from tai42_contract.states import StateAttach, StateSubject
 from tai42_contract.states.errors import StateNotFoundError, SubjectRefusedError
-from tai42_contract.states.models import StateDeclaration
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app.facets.states import StatesFacet
-from tai42_skeleton.states import service as service_mod
-from tai42_skeleton.states.service import StatesService, state_context
-from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.service import state_context
 from tai42_skeleton.tools.builtin import states as builtin_states
 from tai42_skeleton.tools.state_binding import _resolve_subject as binding_subject
 
-from ...states.conftest import FakeStatesPg, pg  # noqa: F401  (the in-memory Postgres fixture)
-
-_CTX = StateContext(
-    door="hook",
-    candidates=SubjectCandidates(target_kind="agent", target_name="relay", by_kind={"thread": "t-1"}),
-)
-
-
-@pytest.fixture
-async def facet(pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> StatesFacet:  # noqa: F811
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    svc = StatesService(store=PostgresStatesStore())
-    await svc.put_declaration(
-        StateDeclaration(
-            name="probe-state",
-            schema={"type": "object", "properties": {"n": {}}},
-            subject_kinds=["thread", "session"],
-            default_subject_kind="thread",
-        )
-    )
-    return StatesFacet(SimpleNamespace(_states_service=svc))  # type: ignore[arg-type]
+from ..._fakes.template_renderer import FakeTemplateRenderer
+from ..._probe_state import HOOK_CONTEXT
+from ...states.conftest import FakeStatesPg
 
 
 class _RecordingStates:
@@ -62,12 +41,6 @@ class _RecordingStates:
     async def read(self, state: str, subject: StateSubject) -> Any:
         self.read_subjects.append(subject)
         return await self._facet.read(state, subject)
-
-
-class _InlineManager:
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        assert text.content is not None
-        return text.content
 
 
 async def _verdict(call: Any) -> Any:
@@ -90,10 +63,10 @@ async def _verdict(call: Any) -> Any:
     ],
 )
 async def test_a_binding_and_a_state_tool_give_the_same_verdict_per_reference(
-    facet: StatesFacet, bind_app: Any, ref: dict[str, Any], with_context: bool
+    probe_state_facet: StatesFacet, bind_app: Any, ref: dict[str, Any], with_context: bool
 ) -> None:
-    states = _RecordingStates(facet)
-    app = SimpleNamespace(states=states, storage=SimpleNamespace(resource_manager=_InlineManager()))
+    states = _RecordingStates(probe_state_facet)
+    app = SimpleNamespace(states=states, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))
     bind_app(app)
     attach = StateAttach(state="probe-state", subject_expr=TemplatedText(content=json.dumps(ref)))
 
@@ -104,7 +77,7 @@ async def test_a_binding_and_a_state_tool_give_the_same_verdict_per_reference(
         await builtin_states.state_read("probe-state", subject=ref)
         return states.read_subjects[-1]
 
-    with state_context(_CTX) if with_context else nullcontext():
+    with state_context(HOOK_CONTEXT) if with_context else nullcontext():
         on_binding = await _verdict(through_binding)
         on_tool = await _verdict(through_tool)
     assert on_binding == on_tool
@@ -115,34 +88,34 @@ _FULL = {"target_kind": "tool", "target_name": "probe", "kind": "session", "key"
 
 @pytest.mark.parametrize("ref", [_FULL, {"kind": "session", "key": "s-7"}])
 async def test_a_binding_resolves_a_mapping_subject_with_no_store_statement(
-    facet: StatesFacet,
-    pg: FakeStatesPg,  # noqa: F811
+    probe_state_facet: StatesFacet,
+    states_pg: FakeStatesPg,
     bind_app: Any,
     ref: dict[str, Any],
 ) -> None:
-    app = SimpleNamespace(states=facet, storage=SimpleNamespace(resource_manager=_InlineManager()))
+    app = SimpleNamespace(states=probe_state_facet, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))
     bind_app(app)
     attach = StateAttach(state="probe-state", subject_expr=TemplatedText(content=json.dumps(ref)))
-    pg.executed.clear()
-    with state_context(_CTX):
+    states_pg.executed.clear()
+    with state_context(HOOK_CONTEXT):
         await binding_subject(app, attach, {})  # type: ignore[arg-type]
-    assert pg.executed == []
+    assert states_pg.executed == []
 
 
 @pytest.mark.parametrize("ref", [_FULL, {"kind": "session", "key": "s-7"}])
 async def test_a_state_tool_addressing_a_mapping_subject_costs_only_its_record_door(
-    facet: StatesFacet,
-    pg: FakeStatesPg,  # noqa: F811
+    probe_state_facet: StatesFacet,
+    states_pg: FakeStatesPg,
     bind_app: Any,
     ref: dict[str, Any],
 ) -> None:
-    bind_app(SimpleNamespace(states=facet))
-    with state_context(_CTX):
-        subject = await facet.resolve_subject("probe-state", ref)
-        await facet.read("probe-state", subject)
-        pg.executed.clear()
-        await facet.read("probe-state", subject)
-        record_door = [sql for sql, _ in pg.executed]
-        pg.executed.clear()
+    bind_app(SimpleNamespace(states=probe_state_facet))
+    with state_context(HOOK_CONTEXT):
+        subject = await probe_state_facet.resolve_subject("probe-state", ref)
+        await probe_state_facet.read("probe-state", subject)
+        states_pg.executed.clear()
+        await probe_state_facet.read("probe-state", subject)
+        record_door = [sql for sql, _ in states_pg.executed]
+        states_pg.executed.clear()
         await builtin_states.state_read("probe-state", subject=ref)
-    assert [sql for sql, _ in pg.executed] == record_door
+    assert [sql for sql, _ in states_pg.executed] == record_door

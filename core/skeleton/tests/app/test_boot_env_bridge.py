@@ -13,11 +13,13 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+from collections.abc import Iterator
 
 import pytest
 from pyaml_env import parse_config
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import load_manifest
+from tests._deployment_env import recapture_deployment_env
 from tests._fakes.rebuild import no_rebuild
 
 from tai42_skeleton.app.bus import WorkerKind
@@ -39,20 +41,7 @@ mcp:
 """
 
 
-@pytest.fixture(autouse=True)
-def _restore_process_env():
-    """Snapshot ``os.environ`` + the epoch env-key tracker around each test: the boot
-    bridge writes real process env, so restore it and reset the settings caches so no
-    applied value leaks into another suite."""
-    from tai42_skeleton.app import applied_env
-
-    snapshot = dict(os.environ)
-    loaded_before = set(applied_env._loaded_env_keys)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = loaded_before
-    reset_all_settings()
+pytestmark = pytest.mark.usefixtures("process_env_restored")
 
 
 @pytest.fixture(autouse=True)
@@ -240,17 +229,21 @@ def test_absent_store_is_an_empty_store_not_a_boot_fault(monkeypatch):
 _LATE_SETTINGS_MODULE = "tests.app._fixtures.late_settings"
 
 
-@pytest.fixture
-def _late_settings_unregistered(monkeypatch):
-    """Keep the late fixture group out of the registry and out of ``sys.modules`` past the test."""
+def _settings_module_unregistered(monkeypatch: pytest.MonkeyPatch, module: str) -> Iterator[None]:
+    """Keep the settings fixture group ``module`` out of the registry and out of ``sys.modules`` past the test."""
     import sys
 
     from tai42_kit.settings import registry as settings_registry
 
-    monkeypatch.setattr(settings_registry, "_REGISTRY", dict(settings_registry._REGISTRY))
-    monkeypatch.delitem(sys.modules, _LATE_SETTINGS_MODULE, raising=False)
-    yield
-    sys.modules.pop(_LATE_SETTINGS_MODULE, None)
+    monkeypatch.delitem(sys.modules, module, raising=False)
+    with settings_registry.registrations_kept():
+        yield
+    sys.modules.pop(module, None)
+
+
+@pytest.fixture
+def _late_settings_unregistered(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    yield from _settings_module_unregistered(monkeypatch, _LATE_SETTINGS_MODULE)
 
 
 @pytest.mark.usefixtures("_late_settings_unregistered")
@@ -387,16 +380,8 @@ _LATE_EXCLUDED_MODULE = "tests.app._fixtures.late_excluded_settings"
 
 
 @pytest.fixture
-def _late_excluded_unregistered(monkeypatch):
-    """Keep the late excluded fixture group out of the registry and out of ``sys.modules`` past the test."""
-    import sys
-
-    from tai42_kit.settings import registry as settings_registry
-
-    monkeypatch.setattr(settings_registry, "_REGISTRY", dict(settings_registry._REGISTRY))
-    monkeypatch.delitem(sys.modules, _LATE_EXCLUDED_MODULE, raising=False)
-    yield
-    sys.modules.pop(_LATE_EXCLUDED_MODULE, None)
+def _late_excluded_unregistered(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    yield from _settings_module_unregistered(monkeypatch, _LATE_EXCLUDED_MODULE)
 
 
 @pytest.mark.usefixtures("_late_excluded_unregistered")
@@ -708,6 +693,7 @@ def test_a_stored_access_control_disable_skips_the_identity_provider_probe(monke
     monkeypatch.setattr(instance, "probe_identity_provider", probe_identity_provider)
     monkeypatch.setattr(instance, "_app", None)
     monkeypatch.delenv("ACCESS_CONTROL_ENABLE", raising=False)
+    recapture_deployment_env()
     reset_all_settings()
     built = instance.build_app()
     monkeypatch.setattr(built, "_bus", None)

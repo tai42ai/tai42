@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib.metadata
 from datetime import UTC, datetime
+from typing import Any, cast
 
 import pytest
 
@@ -11,15 +12,17 @@ from tai42_skeleton.marketplace.errors import (
     InstallStateError,
     LocalStateError,
 )
+from tai42_skeleton.marketplace.installer import Installer
 from tai42_skeleton.marketplace.manifest_apply import converge_at_next_start
+from tai42_skeleton.marketplace.skill_files import installed_skill_item_folder
 from tai42_skeleton.marketplace.store import InstallRecord
 from tai42_skeleton.marketplace.unwind import ENVIRONMENT_RESTORED
+from tai42_skeleton.operations import ConflictError
 
+from .._fakes.caller_reach import bound_caller
+from ._installer_fakes import Harness, layer_inputs
+from ._skill_files_world import NOTES_FILES, SkillWorld, skill_spec, skill_world, version_folder
 from ._specs import make_resolved, make_spec
-from .test_installer import (
-    Harness,
-    layer_inputs,
-)
 
 # -- uninstall ---------------------------------------------------------------
 
@@ -182,3 +185,84 @@ async def test_uninstall_corrupt_local_row_is_local_state_error() -> None:
     )
     with pytest.raises(LocalStateError):
         await h.installer().uninstall("tai42/toolbox")
+
+
+# -- uninstall: a skill item's folders ----------------------------------------
+
+_SKILL_ENTRY = {"name": "notes", "version": "2.0.0", "description": "Take notes"}
+
+
+def _installed_skill(world: SkillWorld) -> None:
+    """Stage ``notes`` installed at 2.0.0 after 1.0.0: both versions' folders, its entry and its row."""
+    world.stage_installed("1.0.0")
+    world.stage_installed("2.0.0")
+    world.h.cm._manifest = {"skills": [_SKILL_ENTRY]}
+    world.h.store.preload(skill_spec(version="2.0.0"), version="2.0.0")
+
+
+def _stored_at_the_environment_build(world: SkillWorld, installer: Installer) -> list[dict[str, bytes]]:
+    """Record, at the environment build, the objects the provider holds under ``notes``'s folders then."""
+    seen: list[dict[str, bytes]] = []
+    prepare = installer._prepare_environment
+
+    async def recording(*args: Any, **kwargs: Any) -> Any:
+        seen.append(world.stored(installed_skill_item_folder("notes")))
+        return await prepare(*args, **kwargs)
+
+    installer._prepare_environment = recording  # type: ignore[method-assign]
+    return seen
+
+
+async def test_an_uninstall_deletes_every_version_s_folder_as_its_first_removing_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with skill_world(monkeypatch) as world:
+        _installed_skill(world)
+        installer = world.h.installer()
+        seen = _stored_at_the_environment_build(world, installer)
+
+        await installer.uninstall("tai42/toolbox")
+
+    assert seen == [{}]
+    assert world.provider.items == {}
+    assert world.records.records == {}
+    assert world.h.cm._manifest["skills"] == []
+    assert "tai42/toolbox" not in world.h.store.rows
+
+
+async def test_an_uninstall_a_holder_refuses_removes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    with skill_world(monkeypatch) as world:
+        _installed_skill(world)
+        held = f"{version_folder('1.0.0')}/SKILL.md"
+        head = world.hold(monkeypatch, held)
+        stored_before = world.provider.stored_objects()
+
+        with bound_caller(monkeypatch, admin=True), pytest.raises(ConflictError) as refused:
+            await world.h.installer().uninstall("tai42/toolbox")
+
+    assert refused.value.message == f"{head} — held by:\n- hook 'h' names {held!r}\nremove those references first"
+    assert [holder["name"] for holder in cast("list[dict[str, Any]]", refused.value.extra["holders"])] == ["h"]
+    assert world.provider.stored_objects() == stored_before
+    assert len(world.records.records) == 2 * len(NOTES_FILES)
+    assert world.h.svc.writes == []
+    assert "tai42/toolbox" in world.h.store.rows
+    assert layer_inputs(world.h) is None
+
+
+async def test_an_uninstall_failing_after_the_delete_lands_when_run_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    with skill_world(monkeypatch) as world:
+        _installed_skill(world)
+        world.h.store.delete_error = RuntimeError("row delete failed")
+
+        with pytest.raises(RuntimeError, match="row delete failed"):
+            await world.h.installer().uninstall("tai42/toolbox")
+        assert world.provider.items == {}
+        assert "tai42/toolbox" in world.h.store.rows
+
+        world.h.store.delete_error = None
+        result = await world.h.installer().uninstall("tai42/toolbox")
+
+    assert result["uninstalled"] is True
+    assert world.records.records == {}
+    assert world.h.cm._manifest["skills"] == []
+    assert "tai42/toolbox" not in world.h.store.rows

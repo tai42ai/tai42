@@ -2,32 +2,32 @@
 
 ``POST /api/conversations/{route_name}/messages`` decides WHO may send from the
 PRESENTING CALLER's policy, before the handler runs and independent of the route's
-``execution_key``. The turn engine is stubbed; an admitted call must carry the CALLER's
-own principal into the turn.
+``runs_as``. The turn engine is stubbed; an admitted call must carry the principal the
+caller's key acts as into the turn — the principal the door tools key a thread on too.
 """
 
 from __future__ import annotations
 
 import pytest
 from starlette.applications import Starlette
+from starlette.middleware import Middleware
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_identity_redis import redis_api_key_provider as provider_module
 from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
 import tai42_skeleton.conversations as conversations_package
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_grants as role_grants_module
-from tai42_skeleton.access_control import settings as ac_settings_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
-from tai42_skeleton.access_control.projection import NO_AUTH_USER_ID
+from tai42_skeleton.access_control.middleware import DeploymentPrincipalMiddleware
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.conversations.turn import ApiSubmitResult
 
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, _FakeApp, make_client_ctx, make_pg_ctx
+from .._fakes.access_control_gate import set_access_control
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
+
+pytestmark = pytest.mark.usefixtures("bound_app")
 
 _MESSAGES_PATTERN = r"/api/conversations/.+/messages"
 _TEMPLATE = "/conversations-messages"
@@ -88,29 +88,19 @@ def turns(monkeypatch) -> _Recorder:
 
 
 @pytest.fixture
-def bound_app():
-    """A fake ``tai42_app`` so the enforcer can render an admitted key's (empty) policy
-    condition."""
-    from tai42_contract.app import tai42_app
-
-    app = _FakeApp()
-    with tai42_app.bound(app):
-        yield app
-
-
-@pytest.fixture
 def client(monkeypatch, bound_app) -> TestClient:
     """The door behind the real auth stack: the identity store resolves each credential to
-    its principal, and the policy store carries that principal's grants."""
+    its principal, and the policy store carries that principal's grants. Access control is on."""
+    set_access_control(monkeypatch, enable=True)
     ac_settings = AccessControlSettings(path_patterns={_MESSAGES_PATTERN: _TEMPLATE})
     redis = FakeRedis(
         hashes={
-            f"{redis_identity_settings().key_prefix}{hash_api_key(_SENDER_KEY)}": {
+            redis_identity_settings().record_key(hash_api_key(_SENDER_KEY)): {
                 "user_id": "sender",
                 "description": "d",
                 "owner_user_id": "owner1",
             },
-            f"{redis_identity_settings().key_prefix}{hash_api_key(_STRANGER_KEY)}": {
+            redis_identity_settings().record_key(hash_api_key(_STRANGER_KEY)): {
                 "user_id": "stranger",
                 "description": "d",
                 "owner_user_id": "owner1",
@@ -126,12 +116,7 @@ def client(monkeypatch, bound_app) -> TestClient:
     # The owner principal every key belongs to (["*"] caps nothing).
     pg.add_policy("owner1", scopes=["*"])
 
-    ctx = make_client_ctx(redis)
-    monkeypatch.setattr(policy_module, "client_ctx", ctx)
-    monkeypatch.setattr(provider_module, "client_ctx", ctx)
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_stores(monkeypatch, pg, redis)
     role_grants_module.reset_role_grants_cache()
 
     routes = [Route("/api/conversations/{route_name}/messages", _door(), methods=["POST"])]
@@ -158,30 +143,28 @@ def test_a_caller_without_the_doors_scope_is_denied(client, turns):
     assert turns.calls == []
 
 
-def test_an_authorized_caller_is_admitted_and_invokes_the_turn_as_itself(client, turns):
+def test_an_authorized_key_is_admitted_and_invokes_the_turn_as_its_principal(client, turns):
     response = _send(client, _SENDER_KEY)
     assert response.status_code == 202
     assert response.json()["data"]["message_id"] == "m-1"
-    # The turn carries the authorized CALLER — the principal the caller-scoped read door
-    # later matches on — not the route's execution key.
-    assert turns.calls == [("chat", "u-7", "sender")]
+    # The turn carries the principal the caller's key acts as — its minting owner, the one
+    # every reader sees — not the key's own id and not the route's runs_as key.
+    assert turns.calls == [("chat", "u-7", "owner1")]
 
 
 @pytest.fixture
 def acoff_client(monkeypatch, bound_app) -> TestClient:
-    """The message door with access control OFF: no auth middleware binds a caller id, so the
-    door must supply the platform's synthetic no-auth principal, not refuse the turn."""
-    monkeypatch.setattr(ac_settings_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    """The message door with access control OFF, behind the entry the server installs then: it
+    binds the ``deployment`` principal as the caller id for every request."""
+    set_access_control(monkeypatch, enable=False)
     routes = [Route("/api/conversations/{route_name}/messages", _door(), methods=["POST"])]
-    return TestClient(Starlette(routes=routes))
+    return TestClient(Starlette(routes=routes, middleware=[Middleware(DeploymentPrincipalMiddleware)]))
 
 
-def test_ac_off_send_reaches_the_turn_as_the_synthetic_no_auth_principal(acoff_client, turns):
+def test_ac_off_send_reaches_the_turn_as_the_deployment_principal(acoff_client, turns):
     response = _send(acoff_client)
     assert response.status_code == 202
-    # No caller id is bound with the gate off, so the door acts AS the synthetic no-auth
-    # identity — a non-blank principal, so the turn seam admits it instead of raising 501.
-    assert turns.calls == [("chat", "u-7", NO_AUTH_USER_ID)]
+    assert turns.calls == [("chat", "u-7", "deployment")]
 
 
 # -- the event door: same write action, same caller-principal wiring -----------
@@ -204,7 +187,7 @@ def _event_door():
 
 class _EventRecorder:
     """Stands in for the event engine: every call reaching it is recorded, so a denied
-    caller must produce none and an admitted one must carry the caller principal."""
+    caller must produce none and an admitted one must carry the key's principal."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str, str | None]] = []
@@ -224,16 +207,18 @@ def event_turns(monkeypatch) -> _EventRecorder:
 @pytest.fixture
 def event_client(monkeypatch, bound_app) -> TestClient:
     """The event door behind the same real auth stack the message door uses — the event
-    route matches the same write-action template, so the two share one authorization model."""
+    route matches the same write-action template, so the two share one authorization model.
+    Access control is on."""
+    set_access_control(monkeypatch, enable=True)
     ac_settings = AccessControlSettings(path_patterns={_EVENTS_PATTERN: _TEMPLATE})
     redis = FakeRedis(
         hashes={
-            f"{redis_identity_settings().key_prefix}{hash_api_key(_SENDER_KEY)}": {
+            redis_identity_settings().record_key(hash_api_key(_SENDER_KEY)): {
                 "user_id": "sender",
                 "description": "d",
                 "owner_user_id": "owner1",
             },
-            f"{redis_identity_settings().key_prefix}{hash_api_key(_STRANGER_KEY)}": {
+            redis_identity_settings().record_key(hash_api_key(_STRANGER_KEY)): {
                 "user_id": "stranger",
                 "description": "d",
                 "owner_user_id": "owner1",
@@ -247,11 +232,7 @@ def event_client(monkeypatch, bound_app) -> TestClient:
     # The owner principal every key belongs to (["*"] caps nothing).
     pg.add_policy("owner1", scopes=["*"])
 
-    ctx = make_client_ctx(redis)
-    monkeypatch.setattr(policy_module, "client_ctx", ctx)
-    monkeypatch.setattr(provider_module, "client_ctx", ctx)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_stores(monkeypatch, pg, redis)
     role_grants_module.reset_role_grants_cache()
 
     routes = [Route("/api/conversations/{route_name}/events", _event_door(), methods=["POST"])]
@@ -277,24 +258,24 @@ def test_a_caller_without_the_event_doors_scope_is_denied(event_client, event_tu
     assert event_turns.calls == []
 
 
-def test_an_authorized_caller_reaches_the_event_engine_as_itself(event_client, event_turns):
+def test_an_authorized_key_reaches_the_event_engine_as_its_principal(event_client, event_turns):
     response = _send_event(event_client, _SENDER_KEY)
     assert response.status_code == 202
-    # The event engine carries the authorized CALLER — the accountable principal recorded as
-    # the event's authorizer — never the route's execution key.
-    assert event_turns.calls == [("chat", "evt-1", "sender")]
+    # The event engine carries the principal the caller's key acts as — its minting owner,
+    # recorded as the event's authorizer — never the key's own id or the route's runs_as key.
+    assert event_turns.calls == [("chat", "evt-1", "owner1")]
 
 
 @pytest.fixture
 def acoff_event_client(monkeypatch, bound_app) -> TestClient:
-    """The event door with access control OFF: no auth middleware binds a caller id, so the
-    door must supply the platform's synthetic no-auth principal, not refuse the event."""
-    monkeypatch.setattr(ac_settings_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    """The event door with access control OFF, behind the entry the server installs then: it
+    binds the ``deployment`` principal as the caller id for every request."""
+    set_access_control(monkeypatch, enable=False)
     routes = [Route("/api/conversations/{route_name}/events", _event_door(), methods=["POST"])]
-    return TestClient(Starlette(routes=routes))
+    return TestClient(Starlette(routes=routes, middleware=[Middleware(DeploymentPrincipalMiddleware)]))
 
 
-def test_ac_off_event_reaches_the_engine_as_the_synthetic_no_auth_principal(acoff_event_client, event_turns):
+def test_ac_off_event_reaches_the_engine_as_the_deployment_principal(acoff_event_client, event_turns):
     response = _send_event(acoff_event_client)
     assert response.status_code == 202
-    assert event_turns.calls == [("chat", "evt-1", NO_AUTH_USER_ID)]
+    assert event_turns.calls == [("chat", "evt-1", "deployment")]

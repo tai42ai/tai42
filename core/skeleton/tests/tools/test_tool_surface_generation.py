@@ -119,7 +119,7 @@ def test_an_mcp_reload_rebinding_a_server_moves_the_generation() -> None:
     mixin._mcp_bound_tools["svc"] = {"svc_t"}
 
     async def names() -> list[str]:
-        return [tool.name for tool in await mixin._fast_mcp.list_tools()]
+        return [tool.name for tool in await mixin._fast_mcp.list_tools(run_middleware=False)]
 
     cache = _ListingCache(names, tool_surface_generation)
     assert asyncio.run(cache.listing()) == ["svc_t"]

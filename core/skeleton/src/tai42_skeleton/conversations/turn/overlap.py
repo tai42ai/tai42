@@ -1,12 +1,15 @@
 """The overlap chokepoint: the per-thread policy decision every message turn passes.
 
 Every message turn reaches :func:`resolve_batch` after the FIFO lock is held and before its
-target runs (``schedule.py`` ``_run``, under ``run_reserved``) — the ONE place the route's
+target runs (``schedule.py`` ``_run_turn``, under ``run_reserved``) — the ONE place the route's
 :class:`~tai42_contract.conversations.OverlapPolicy` is applied. It re-reads the lead, waits
 out the settle window, gathers the followers accepted since the lead, merges them under
 ``deliver="all"``, and carries the superseded records whose successor rides this batch. A
-``running="cancel"`` route additionally arms :func:`cancel_watch`, a task polling the shared
-per-thread cancel marker that cancels the running turn in favour of a newer message.
+``running="cancel"`` tool turn additionally arms :func:`cancel_watch`, a task polling the shared
+per-thread cancel marker that cancels the running turn in favour of a newer message. A session's message
+is superseded only before its delivery (:func:`newer_message`); once delivered, a newer message
+(:func:`until_newer_message`) stops its input on the session, so no session holds a superseded record's
+message.
 
 The policy governs participant MESSAGE turns only (``origin="client"``,
 ``inbound_kind="message"``); an event turn is excluded by kind at the gather and carries no
@@ -24,7 +27,8 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 
-from tai42_contract.conversations import ConversationRoute, TurnSupersededError
+from tai42_contract.conversations import ConversationRoute, TurnSupersededError, conversation_door_kind
+from tai42_contract.interactions import MediaItem
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
@@ -32,6 +36,7 @@ from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import record as record_module
+from tai42_skeleton.conversations.turn.unseen import _status
 from tai42_skeleton.utils.redis_typing import awaited
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
@@ -110,12 +115,26 @@ async def resolve_batch(route: ConversationRoute, intake: ConversationRecord) ->
     return Batch(lead=lead, members=members, superseded=superseded)
 
 
+async def delivered_batch(route: ConversationRoute, lead: ConversationRecord) -> Batch:
+    """The batch ``lead``'s delivered turn carries, read back from the thread where the turn runs past its delivery.
+
+    Under ``deliver="all"`` a message turn's members are ``lead`` and the followers merged into it, and its superseded
+    records those whose successor is a member, as :func:`resolve_batch` resolved them; otherwise the lead alone.
+    """
+    if route.overlap.deliver != "all" or not is_message_turn(lead):
+        return Batch(lead=lead, members=[lead])
+    store = cache.get_conversations_manager().records
+    members = [lead, *await store.merged_into(lead)]
+    superseded = await _gather_superseded(store, lead, {member.message_id for member in members})
+    return Batch(lead=lead, members=members, superseded=superseded)
+
+
 async def _settle(policy, lead: ConversationRecord) -> None:
     """Hold the turn until ``settle_seconds`` have passed since the lead was accepted.
 
     A fixed window from the lead's ``created_at`` (never sliding, so the wait is bounded and a
     stream cannot starve it); ``settle_seconds == 0`` waits not at all. The intake lease keeps
-    refreshing during the wait (``schedule.py`` ``_intake_lease_held`` wraps this call).
+    refreshing during the wait (``schedule.py`` ``_IntakeLease`` is held across this call).
     """
     if policy.settle_seconds == 0:
         return
@@ -129,7 +148,8 @@ async def _gather_superseded(store, lead: ConversationRecord, member_ids: set[st
 
     A record dropped by the cancel watcher names its successor; when that successor is a member
     of this batch (the turn that took its place), it rides the payload's ``superseded`` so its
-    text is not lost. Read from the thread's own index, newest first, bounded by the FIFO depth.
+    text is not lost; one whose message stands handed to its target is not carried, the target holding it already.
+    Read from the thread's own index, newest first, bounded by the FIFO depth.
     The bound counts only records that are not send records (an unreadable member counts): the
     index is read in batches of that depth until that many were read or the index ends, so the
     sends the thread holds never use up the bound.
@@ -137,10 +157,10 @@ async def _gather_superseded(store, lead: ConversationRecord, member_ids: set[st
     depth = store.settings.thread_queue_depth
     read: list[ConversationRecord] = []
     counted = 0
-    offset = 0
+    after = None
     while counted < depth:
         page, unreadable = await store.list_thread_records(
-            lead.route_name, lead.thread_id, offset=offset, limit=depth, newest_first=True
+            lead.route_name, lead.thread_id, limit=depth, after=after, newest_first=True
         )
         counted += unreadable
         for record in page.records:
@@ -149,19 +169,21 @@ async def _gather_superseded(store, lead: ConversationRecord, member_ids: set[st
             if record.origin != "send":
                 read.append(record)
                 counted += 1
-        offset += depth
-        if offset >= page.total:
+        if page.next is None:
             break
-    carried = [r for r in read if _is_superseded(r) and r.successor_id in member_ids]
+        after = page.next
+    carried = [
+        r
+        for r in read
+        if _is_superseded(r) and r.successor_id in member_ids and not await store.turn_handed(r.message_id)
+    ]
     carried.sort(key=lambda r: (r.created_at, r.message_id))
     return carried
 
 
 def _is_superseded(record: ConversationRecord) -> bool:
-    """Whether ``record`` sits at a superseded overlap outcome on either door."""
-    if record.delivery_status is DeliveryStatus.SUPERSEDED:
-        return True
-    return record.delivery_status is DeliveryStatus.PENDING_DELIVERY and record.answer_status == "superseded"
+    """Whether ``record``'s overlap outcome is ``superseded`` on either door, at any delivery state of its marker."""
+    return _status(record) == "superseded"
 
 
 async def _persist_overlap(store, record: ConversationRecord) -> int:
@@ -172,7 +194,7 @@ async def _persist_overlap(store, record: ConversationRecord) -> int:
     ``answer_status`` and successor, delivered as a marker exactly as a ``silent`` outcome is.
     Returns 1 transitioned, 0 no longer at intake, -1 gone.
     """
-    if record.door == "channel":
+    if conversation_door_kind(record.door) == "channel":
         if record.delivery_status is DeliveryStatus.MERGED:
             return await store.merge_record(record)
         return await store.supersede_record(record)
@@ -211,6 +233,20 @@ def turn_text(route: ConversationRoute, batch: Batch, lead_text: str) -> str:
         return lead_text
     texts = [r.inbound_text for r in batch.superseded] + [r.inbound_text for r in batch.members]
     return "\n\n".join(text for text in texts if text.strip())
+
+
+def turn_attachments(
+    route: ConversationRoute, batch: Batch, lead_attachments: list[MediaItem] | None
+) -> list[MediaItem] | None:
+    """The files this turn runs on, as :func:`turn_text` gathers its text.
+
+    Under ``deliver="one"`` they are the lead's own. Under ``deliver="all"`` they are the superseded records' files then
+    the batch's, in acceptance order; ``None`` where none carried a file.
+    """
+    if route.overlap.deliver != "all":
+        return lead_attachments
+    files = [item for r in [*batch.superseded, *batch.members] for item in r.inbound_attachments or []]
+    return files or None
 
 
 # -- the cancel marker + watcher ---------------------------------------------
@@ -281,7 +317,7 @@ async def cancel_watch(route: ConversationRoute, batch: Batch) -> AsyncIterator[
     signal = _CancelSignal()
     watcher: asyncio.Task[None] | None = None
     try:
-        watcher = asyncio.create_task(_watch_cancel(settings, batch, owner, signal))
+        watcher = asyncio.create_task(_cancel_on_newer_message(settings, batch, owner, signal))
         try:
             yield
         except asyncio.CancelledError:
@@ -311,18 +347,44 @@ async def cancel_watch(route: ConversationRoute, batch: Batch) -> AsyncIterator[
             raise asyncio.CancelledError
 
 
-async def _watch_cancel(
+async def _cancel_on_newer_message(
     settings: ConversationsSettings, batch: Batch, owner: asyncio.Task[object], signal: _CancelSignal
 ) -> None:
-    """Poll the thread's cancel marker and cancel ``owner`` when it names a newer message.
+    """Cancel ``owner`` once the thread's cancel marker names a message newer than ``batch``, the signal set first."""
+    signal.superseded_by = await _until_newer(settings, batch)
+    owner.cancel()
 
-    Checks immediately, then every ``overlap_cancel_poll_seconds``. ``newer`` is thread-index
-    order — ``(created_at, message_id)`` strictly greater than the batch's newest member, so a
-    marker naming a member of the batch (or an older message) never cancels it. A transient read
-    error is logged and retried; a silent death would let a superseding message go unheeded.
+
+def _newer(marker: _CancelMarker | None, batch: Batch) -> str | None:
+    """The marker's message where it is newer than every member of ``batch`` in thread-index order, else ``None``.
+
+    A marker naming a member of the batch (or an older message) is never newer.
+    """
+    if marker is not None and (marker.created_at, marker.message_id) > batch.newest:
+        return marker.message_id
+    return None
+
+
+async def newer_message(batch: Batch) -> str | None:
+    """The message newer than ``batch`` the thread's cancel marker names now, else ``None``: one read."""
+    settings = cache.get_conversations_manager().records.settings
+    return _newer(
+        await _read_cancel_marker(settings, settings.keyspace.overlap_cancel_key(batch.lead.thread_id)), batch
+    )
+
+
+async def until_newer_message(batch: Batch) -> str:
+    """The first message newer than ``batch`` the thread's cancel marker names, polled for until one does."""
+    return await _until_newer(cache.get_conversations_manager().records.settings, batch)
+
+
+async def _until_newer(settings: ConversationsSettings, batch: Batch) -> str:
+    """Poll the thread's cancel marker until it names a message newer than ``batch``; that message's id.
+
+    Checks immediately, then every ``overlap_cancel_poll_seconds``. A transient read error is logged and retried; a
+    silent death would let a superseding message go unheeded.
     """
     key = settings.keyspace.overlap_cancel_key(batch.lead.thread_id)
-    newest = batch.newest
     while True:
         try:
             marker = await _read_cancel_marker(settings, key)
@@ -334,10 +396,9 @@ async def _watch_cancel(
                 exc_info=True,
             )
         else:
-            if marker is not None and (marker.created_at, marker.message_id) > newest:
-                signal.superseded_by = marker.message_id
-                owner.cancel()
-                return
+            newer = _newer(marker, batch)
+            if newer is not None:
+                return newer
         await asyncio.sleep(settings.overlap_cancel_poll_seconds)
 
 
@@ -345,8 +406,10 @@ __all__ = [
     "Batch",
     "cancel_watch",
     "is_message_turn",
+    "newer_message",
     "resolve_batch",
     "set_cancel_marker",
     "supersede_lead",
     "turn_text",
+    "until_newer_message",
 ]

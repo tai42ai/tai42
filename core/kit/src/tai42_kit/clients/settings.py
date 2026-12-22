@@ -9,10 +9,10 @@ A feature subclasses one of the concrete settings with its own ``env_prefix``
 
 import math
 from collections.abc import Mapping
-from typing import Any, ClassVar
+from typing import Any, ClassVar, Self
 from urllib.parse import quote
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, model_validator
 from pydantic_settings import SettingsConfigDict
 
 from tai42_kit.settings import DefaultNamespaceMixin, TaiBaseSettings, require, settings_cache
@@ -204,8 +204,12 @@ class PostgresConnectionSettings(ClientSettings, PostgresConnectionOptions):
         default=None,
         description="Password of the Postgres user; required once the host is set.",
     )
-    pg_min_connections: int = Field(default=2, description="Connections the Postgres pool keeps open at least.")
-    pg_max_connections: int = Field(default=10, description="Most connections the Postgres pool opens.")
+    pg_min_connections: int = Field(
+        default=2,
+        ge=0,
+        description="Connections the Postgres pool keeps open at least; never above PG_MAX_CONNECTIONS.",
+    )
+    pg_max_connections: int = Field(default=10, ge=1, description="Most connections the Postgres pool opens.")
     pg_connect_timeout: int = Field(
         default=10,
         gt=0,
@@ -216,6 +220,16 @@ class PostgresConnectionSettings(ClientSettings, PostgresConnectionOptions):
         gt=0,
         description="Seconds one SQL statement may run on the server before Postgres cancels it.",
     )
+
+    @model_validator(mode="after")
+    def _min_connections_within_max(self) -> Self:
+        if self.pg_min_connections > self.pg_max_connections:
+            prefix = self.model_config.get("env_prefix") or ""
+            raise ValueError(
+                f"{prefix}PG_MIN_CONNECTIONS ({self.pg_min_connections}) must not exceed "
+                f"{prefix}PG_MAX_CONNECTIONS ({self.pg_max_connections})"
+            )
+        return self
 
     @property
     def pg_dsn(self) -> str:

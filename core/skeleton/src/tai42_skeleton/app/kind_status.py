@@ -35,7 +35,7 @@ from tai42_kit.db import component_binding, component_store_configured, database
 
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.config.config_mode import config_mode
-from tai42_skeleton.connectors.providers.registry import list_providers_staged
+from tai42_skeleton.connectors.providers.registry import list_connectors_staged
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.interactions.settings import interactions_store_configured
 from tai42_skeleton.monitoring.noop import NoOpMonitoring
@@ -287,9 +287,7 @@ _GATED_FEATURES: list[GatedFeature] = [
         label="Rate limiting",
         configured=lambda: bool(RateLimitSettings().redis.redis_url),
         enabling_var=lambda: "TAI_RATE_LIMIT_REDIS_URL",
-        off_behavior=(
-            "Pass-through — every public door (any route registered authed=False) is unthrottled; one boot WARNING."
-        ),
+        off_behavior="Pass-through — every public route (registered authed=False) is unthrottled; one boot WARNING.",
     ),
     GatedFeature(
         kind="marketplace_store",
@@ -357,7 +355,7 @@ def _connectors_row(feature: GatedFeature) -> KindStatus:
     connectors surface — is off.
     """
     row = _gated_feature_row(feature)
-    return row.model_copy(update={"detail": f"{row.detail}, {len(list_providers_staged())} provider(s)"})
+    return row.model_copy(update={"detail": f"{row.detail}, {len(list_connectors_staged())} connector(s)"})
 
 
 def collect_kind_status() -> list[KindStatus]:

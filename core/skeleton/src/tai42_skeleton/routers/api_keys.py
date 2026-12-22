@@ -52,15 +52,16 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from pydantic import ValidationError
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.template import TemplatedText
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object
+from tai42_skeleton.operations.adapter import read_body_int, read_json_object, require_body_int, validate_body
 from tai42_skeleton.operations.api_keys import add_scope_url as _add_scope_url_op
 from tai42_skeleton.operations.api_keys import create_api_key as _create_api_key_op
 from tai42_skeleton.operations.api_keys import create_claim_link as _create_claim_link_op
@@ -88,6 +89,17 @@ from tai42_skeleton.operations.roles import modify_role_grants as _modify_role_g
 from tai42_skeleton.operations.roles import rollback_role as _rollback_role_op
 from tai42_skeleton.operations.roles import update_role as _update_role_op
 from tai42_skeleton.routers.paths import AUTH_API_PREFIX
+
+#: The keys family's door.
+API_KEYS_DOOR = DoorDeclaration(
+    name="api:keys",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_KEYS_DOOR)
 
 # -- HTTP-edge body parsing --------------------------------------------------
 
@@ -130,21 +142,7 @@ def _opt_templated_text(body: dict, key: str) -> TemplatedText | None:
         return None
     if not isinstance(value, dict):
         raise BadRequestError(f"{key} must be a JSON object")
-    try:
-        return TemplatedText.model_validate(value)
-    except ValidationError as exc:
-        raise BadRequestError(f"{key} is not a valid templated text: {exc}") from exc
-
-
-def _opt_int(body: dict, key: str) -> int | None:
-    value = body.get(key)
-    if value is None:
-        return None
-    # A bool is an ``int`` subclass in Python; reject it explicitly so ``true`` is a
-    # loud 400, not a silent 1.
-    if not isinstance(value, int) or isinstance(value, bool):
-        raise BadRequestError(f"{key} must be an integer")
-    return value
+    return validate_body(TemplatedText, value, key)
 
 
 # -- Extractors: raw request -> the operation's flat kwargs -------------------
@@ -196,11 +194,11 @@ async def _extract_create_api_key(request: Request) -> dict:
 async def _extract_edit_api_key(request: Request) -> dict:
     # A PATCH-style partial edit: only the fields actually PRESENT in the body are
     # collected, so an absent field is preserved by the operation at its stored value
-    # (distinct from an explicit ``null``/``{}``/``""`` that clears an optional gate).
+    # (distinct from an explicit ``null`` that clears an optional gate).
     body = await read_json_object(request)
     updates: dict[str, Any] = {}
     if "description" in body:
-        updates["description"] = _require_str(body, "description")
+        updates["description"] = body["description"]
     if "scopes" in body:
         updates["scopes"] = _require_str_list(body, "scopes")
     if "policy_data" in body:
@@ -222,7 +220,7 @@ async def _extract_key_scopes(request: Request) -> dict:
 
 async def _extract_create_claim_link(request: Request) -> dict:
     body = await read_json_object(request)
-    return {"api_key": _require_str(body, "api_key"), "ttl_seconds": _opt_int(body, "ttl_seconds")}
+    return {"api_key": _require_str(body, "api_key"), "ttl_seconds": read_body_int(body, "ttl_seconds")}
 
 
 async def _extract_validate_condition(request: Request) -> dict:
@@ -235,12 +233,7 @@ async def _extract_validate_condition(request: Request) -> dict:
 
 async def _extract_rollback_policy(request: Request) -> dict:
     body = await read_json_object(request)
-    version = body.get("version")
-    # A bool is an ``int`` subclass in Python; reject it explicitly so ``true`` is a
-    # loud 400, not a silent version 1.
-    if not isinstance(version, int) or isinstance(version, bool):
-        raise BadRequestError("version must be an integer")
-    return {"version": version}
+    return {"version": require_body_int(body, "version")}
 
 
 async def _extract_me(request: Request) -> dict:
@@ -265,6 +258,7 @@ async def _extract_me(request: Request) -> dict:
 list_scopes = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_scopes_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/scopes",
     method="GET",
     action="read",
@@ -274,6 +268,7 @@ list_scopes = register_operation_route(
 add_scope_url = register_operation_route(
     tai42_app,
     operation_metadata_of(_add_scope_url_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/scopes",
     method="POST",
     context_extractor=_extract_add_scope_url,
@@ -285,6 +280,7 @@ add_scope_url = register_operation_route(
 remove_scope_url = register_operation_route(
     tai42_app,
     operation_metadata_of(_remove_scope_url_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/scopes/urls",
     method="DELETE",
     context_extractor=_extract_remove_scope_url,
@@ -294,6 +290,7 @@ remove_scope_url = register_operation_route(
 delete_scope = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_scope_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/scopes/{{scope_id}}",
     method="DELETE",
     action="write",
@@ -306,6 +303,7 @@ delete_scope = register_operation_route(
 list_routes = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_routes_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/routes",
     method="GET",
     context_extractor=_extract_list_routes,
@@ -319,6 +317,7 @@ list_routes = register_operation_route(
 list_public_routes = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_public_routes_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/public-routes",
     method="GET",
     action="read",
@@ -327,6 +326,7 @@ list_public_routes = register_operation_route(
 pin_public_route = register_operation_route(
     tai42_app,
     operation_metadata_of(_pin_public_route_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/public-routes",
     method="POST",
     context_extractor=_extract_pin_public_route,
@@ -336,6 +336,7 @@ pin_public_route = register_operation_route(
 unpin_public_route = register_operation_route(
     tai42_app,
     operation_metadata_of(_unpin_public_route_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/public-routes",
     method="DELETE",
     context_extractor=_extract_unpin_public_route,
@@ -349,6 +350,7 @@ unpin_public_route = register_operation_route(
 list_tokens_payload = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_tokens_payload_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/tokens-payload",
     method="GET",
     action="read",
@@ -358,6 +360,7 @@ list_tokens_payload = register_operation_route(
 create_api_key = register_operation_route(
     tai42_app,
     operation_metadata_of(_create_api_key_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/api-keys",
     method="POST",
     context_extractor=_extract_create_api_key,
@@ -368,6 +371,7 @@ create_api_key = register_operation_route(
 edit_api_key = register_operation_route(
     tai42_app,
     operation_metadata_of(_edit_api_key_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/api-keys/{{user_id}}",
     method="PUT",
     context_extractor=_extract_edit_api_key,
@@ -378,6 +382,7 @@ edit_api_key = register_operation_route(
 revoke_api_key = register_operation_route(
     tai42_app,
     operation_metadata_of(_revoke_api_key_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/api-keys/{{user_id}}",
     method="DELETE",
     action="write",
@@ -387,6 +392,7 @@ revoke_api_key = register_operation_route(
 create_claim_link = register_operation_route(
     tai42_app,
     operation_metadata_of(_create_claim_link_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/claim-links",
     method="POST",
     context_extractor=_extract_create_claim_link,
@@ -401,6 +407,7 @@ create_claim_link = register_operation_route(
 get_capabilities = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_capabilities_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/capabilities",
     method="GET",
     action="read",
@@ -410,6 +417,7 @@ get_capabilities = register_operation_route(
 get_me = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_me_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/me",
     method="GET",
     context_extractor=_extract_me,
@@ -421,7 +429,12 @@ get_me = register_operation_route(
 # The roles listing exposes every role's raw base-tier jq condition, so it is an admin-only
 # ``secret`` read — no per-tag level opens it.
 list_roles = register_operation_route(
-    tai42_app, operation_metadata_of(_list_roles_op), path=f"{AUTH_API_PREFIX}/roles", method="GET", action="secret"
+    tai42_app,
+    operation_metadata_of(_list_roles_op),
+    door=API_KEYS_DOOR.name,
+    path=f"{AUTH_API_PREFIX}/roles",
+    method="GET",
+    action="secret",
 )
 
 # Role management is the access-control admin surface: each mutation is an admin-only
@@ -430,12 +443,18 @@ list_roles = register_operation_route(
 # ``require_admin`` is defense in depth behind it (with access control off there is no
 # principal to classify, so it allows exactly as the fence does).
 create_role = register_operation_route(
-    tai42_app, operation_metadata_of(_create_role_op), path=f"{AUTH_API_PREFIX}/roles", method="POST", action="fenced"
+    tai42_app,
+    operation_metadata_of(_create_role_op),
+    door=API_KEYS_DOOR.name,
+    path=f"{AUTH_API_PREFIX}/roles",
+    method="POST",
+    action="fenced",
 )
 
 update_role = register_operation_route(
     tai42_app,
     operation_metadata_of(_update_role_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/roles/{{name}}",
     method="PUT",
     action="fenced",
@@ -444,6 +463,7 @@ update_role = register_operation_route(
 delete_role = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_role_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/roles/{{name}}",
     method="DELETE",
     action="fenced",
@@ -452,6 +472,7 @@ delete_role = register_operation_route(
 list_role_versions = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_role_versions_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/roles/{{name}}/versions",
     method="GET",
     action="secret",
@@ -460,6 +481,7 @@ list_role_versions = register_operation_route(
 rollback_role = register_operation_route(
     tai42_app,
     operation_metadata_of(_rollback_role_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/roles/{{name}}/rollback",
     method="POST",
     action="fenced",
@@ -468,6 +490,7 @@ rollback_role = register_operation_route(
 modify_role_grants = register_operation_route(
     tai42_app,
     operation_metadata_of(_modify_role_grants_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/roles/{{name}}/grants",
     method="POST",
     action="fenced",
@@ -480,6 +503,7 @@ modify_role_grants = register_operation_route(
 validate_condition = register_operation_route(
     tai42_app,
     operation_metadata_of(_validate_condition_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/validate-condition",
     method="POST",
     context_extractor=_extract_validate_condition,
@@ -496,6 +520,7 @@ validate_condition = register_operation_route(
 list_policy_versions = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_policy_versions_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/api-keys/{{user_id}}/policy/versions",
     method="GET",
     action="secret",
@@ -505,6 +530,7 @@ list_policy_versions = register_operation_route(
 rollback_policy = register_operation_route(
     tai42_app,
     operation_metadata_of(_rollback_policy_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/api-keys/{{user_id}}/policy/rollback",
     method="POST",
     context_extractor=_extract_rollback_policy,
@@ -515,6 +541,7 @@ rollback_policy = register_operation_route(
 modify_api_key_scopes = register_operation_route(
     tai42_app,
     operation_metadata_of(_modify_api_key_scopes_op),
+    door=API_KEYS_DOOR.name,
     path=f"{AUTH_API_PREFIX}/api-keys/{{user_id}}/scopes",
     method="POST",
     context_extractor=_extract_key_scopes,

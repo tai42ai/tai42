@@ -285,9 +285,9 @@ async def test_a_websocket_scope_passes_through_untouched() -> None:
 
 def test_the_challenge_is_the_outermost_member_of_the_stack() -> None:
     from mcp.server.auth.middleware.auth_context import AuthContextMiddleware
-    from starlette.middleware.authentication import AuthenticationMiddleware
 
     from tai42_skeleton.access_control.adapter import AuthAdapter
+    from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
     from tai42_skeleton.access_control.middleware import PolicyVersionScopeMiddleware, ResourceGuardMiddleware
     from tai42_skeleton.access_control.settings import AccessControlSettings
 
@@ -295,7 +295,7 @@ def test_the_challenge_is_the_outermost_member_of_the_stack() -> None:
     assert stack == [
         McpChallengeMiddleware,
         PolicyVersionScopeMiddleware,
-        AuthenticationMiddleware,
+        AccessDecisionMiddleware,
         AuthContextMiddleware,
         ResourceGuardMiddleware,
     ]

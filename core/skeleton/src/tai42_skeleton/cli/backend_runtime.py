@@ -159,12 +159,9 @@ def launch_backend(manifest_path: str | None, args: list[str]) -> None:
         bind_future_chaining()
         loop = asyncio
     else:
-        try:
-            import uvloop
+        import uvloop
 
-            loop = uvloop
-        except ImportError:
-            loop = asyncio
+        loop = uvloop
 
     try:
         loop.run(run_backend(args))

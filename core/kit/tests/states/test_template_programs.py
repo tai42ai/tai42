@@ -14,7 +14,11 @@ from tai42_contract.template import TemplatedText
 
 from tai42_kit.states.template_jq import TemplateJqCompileError
 from tai42_kit.states.templates import StateTemplate, validate_template
-from tai42_kit.states.templates.programs import compile_programs, template_jq_refusal
+from tai42_kit.states.templates.programs import (
+    compile_programs,
+    compile_programs_reading_no_stored_text,
+    template_jq_refusal,
+)
 from tai42_kit.utils.data.jq_errors import JqProgramError
 
 from ._template_documents import program_template_doc, template_doc
@@ -147,6 +151,56 @@ async def test_reconcile_non_compiling_jq_is_refused() -> None:
                 }
             )
         )
+
+
+_REFUSED_BODY = {"content": "this is (not jq"}
+_STORED_BODY = {"id": "programs/body"}
+_EMPTY_LIST = {"content": "[]"}
+
+
+async def test_the_bodies_reading_no_stored_text_compile_and_the_others_are_never_rendered() -> None:
+    # A body by id and an inline one that includes a stored text are left to their use; the
+    # ``template_jq`` section compiles whole, so one such program leaves its siblings too.
+    template = validate_template(
+        program_template_doc(
+            declarations={"schema": {"type": "object"}, "check": _STORED_BODY},
+            template_jq={
+                "stored": {"purpose": "input", "jq": {"content": "{% include 'programs/body' %}"}},
+                "sibling": {"purpose": "input", "jq": _REFUSED_BODY},
+            },
+            reconcile={
+                "orphans": _STORED_BODY,
+                "close": _EMPTY_LIST,
+                "input": {"schema": {"type": "object"}, "check": _EMPTY_LIST},
+            },
+        )
+    )
+    rendered: list[TemplatedText] = []
+
+    async def _recorded(text: TemplatedText) -> str:
+        rendered.append(text)
+        return await _inline_content(text)
+
+    await compile_programs_reading_no_stored_text(template, _recorded)
+    assert rendered == [TemplatedText(content="[]"), TemplatedText(content="[]")]
+
+
+@pytest.mark.parametrize(
+    ("section", "refusal"),
+    [
+        ({"declarations": {"schema": {"type": "object"}, "check": _REFUSED_BODY}}, "declarations check is refused"),
+        ({"template_jq": {"bad": {"purpose": "input", "jq": _REFUSED_BODY}}}, "template_jq 'bad' is refused"),
+        (
+            {"reconcile": {"orphans": _STORED_BODY, "close": _REFUSED_BODY}},
+            "reconcile close is refused",
+        ),
+    ],
+    ids=["check", "template_jq", "reconcile"],
+)
+async def test_a_body_reading_no_stored_text_is_refused_where_it_does_not_compile(section: dict, refusal: str) -> None:
+    template = validate_template(program_template_doc(**section))
+    with pytest.raises(TemplateValidationError, match=refusal):
+        await compile_programs_reading_no_stored_text(template, _inline_content)
 
 
 async def test_reconcile_programs_compile_with_the_variables_they_run_with() -> None:

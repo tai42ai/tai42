@@ -5,23 +5,24 @@ other writer loses its compare-and-set."""
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.connectors.models import AuthHealthState, ConnectionRecord
+from tai42_contract.connectors.models import ConnectionRecord
 from tai42_kit.settings import reset_all_settings
 
-import tai42_skeleton.connectors.runtime.resolver as resolver_mod
+import tai42_skeleton.connectors.runtime.refresh as refresh_mod
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.oauth.client import TokenResponse
-from tai42_skeleton.connectors.runtime import refresh_owner
-from tai42_skeleton.connectors.runtime.resolver import resolve_managed_auth
+from tai42_skeleton.connectors.runtime.refresh import serve_record
 
-from .conftest import CID, make_noauth_stdio_descriptor, make_oauth_descriptor, make_oauth_record
+from .conftest import CID, install, make_form_stdio_descriptor, make_oauth_descriptor, make_oauth_record
+
+pytestmark = pytest.mark.usefixtures("fresh_keep_alive_state")
 
 
 class _Store:
@@ -50,21 +51,13 @@ class _Store:
 class _Wiring:
     def __init__(self) -> None:
         self.store: _Store | None = None
-        self.descriptor = make_oauth_descriptor()
         self.markers: set[str] = set()
 
 
-@pytest.fixture(autouse=True)
-def _reset() -> Iterator[None]:
-    refresh_owner.reset()
-    resolver_mod.reset_keep_alive_stamps()
-    yield
-    resolver_mod.reset_keep_alive_stamps()
-
-
 @pytest.fixture
-def wiring(monkeypatch: pytest.MonkeyPatch, oauth_client_env) -> _Wiring:
+def wiring(monkeypatch: pytest.MonkeyPatch, vendor_app) -> _Wiring:
     w = _Wiring()
+    install(make_oauth_descriptor(), make_form_stdio_descriptor())
 
     async def _load(connection_id):
         assert w.store is not None
@@ -86,14 +79,13 @@ def wiring(monkeypatch: pytest.MonkeyPatch, oauth_client_env) -> _Wiring:
     async def _false(cid):
         return False
 
-    monkeypatch.setattr(resolver_mod, "load_record_with_blob", _load)
-    monkeypatch.setattr(resolver_mod, "connection_lock", _lock)
-    monkeypatch.setattr(resolver_mod, "token_store", lambda: w.store)
-    monkeypatch.setattr(resolver_mod, "get_provider", lambda pid: w.descriptor)
-    monkeypatch.setattr(resolver_mod, "claim_keep_alive", _claim)
-    monkeypatch.setattr(resolver_mod, "refresh_cooldown_active", _false)
-    monkeypatch.setattr(resolver_mod, "open_refresh_cooldown", _none)
-    monkeypatch.setattr(resolver_mod, "clear_refresh_cooldown", _none)
+    monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+    monkeypatch.setattr(refresh_mod, "connection_lock", _lock)
+    monkeypatch.setattr(refresh_mod, "token_store", lambda: w.store)
+    monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim)
+    monkeypatch.setattr(refresh_mod, "refresh_cooldown_active", _false)
+    monkeypatch.setattr(refresh_mod, "open_refresh_cooldown", _none)
+    monkeypatch.setattr(refresh_mod, "clear_refresh_cooldown", _none)
     return w
 
 
@@ -108,12 +100,13 @@ def _oauth(*, refresh: bool = True, expires_in: int | None = 3600) -> Connection
 def _noauth() -> ConnectionRecord:
     return ConnectionRecord(
         connection_id=CID,
-        provider_id="widgets",
-        kind="none",
-        alias="main",
+        connector_id="widgets",
+        kind="form",
+        way="key",
+        owner=DEPLOYMENT_PRINCIPAL,
         enabled_sub_services=["search"],
         config_values={"api_key": SecretStr("k")},
-        auth_health_state=AuthHealthState.HEALTHY,
+        state="connected",
         created_at=datetime.now(UTC),
     )
 
@@ -123,17 +116,16 @@ async def test_a_record_served_twice_within_the_interval_is_written_once_with_a_
     wiring: _Wiring, kind: str
 ):
     if kind == "no-auth":
-        wiring.descriptor = make_noauth_stdio_descriptor()
-        record, provider, sub = _noauth(), "widgets", "search"
+        record = _noauth()
     elif kind == "no-refresh-token":
-        record, provider, sub = _oauth(refresh=False, expires_in=None), "acme", "mail"
+        record = _oauth(refresh=False, expires_in=None)
     else:
-        record, provider, sub = _oauth(expires_in=30 * 24 * 3600), "acme", "mail"
+        record = _oauth(expires_in=30 * 24 * 3600)
     store = wiring.store = _Store(record)
     original = store.blob
     before = datetime.now(UTC)
-    await resolve_managed_auth(CID, provider, sub)
-    await resolve_managed_auth(CID, provider, sub)
+    await serve_record(CID)
+    await serve_record(CID)
     assert len(store.puts) == 1
     blob, expected, expires = store.puts[0]
     # The same sealed blob, byte for byte, as both the value and the compare-and-set handle.
@@ -146,10 +138,9 @@ async def test_a_record_served_twice_within_the_interval_is_written_once_with_a_
 
 async def test_the_read_only_mode_never_writes(wiring: _Wiring):
     store = wiring.store = _Store(_oauth())
-    assert await resolve_managed_auth(CID, "acme", "mail", allow_refresh=False) is not None
-    wiring.descriptor = make_noauth_stdio_descriptor()
+    assert await serve_record(CID, allow_refresh=False) is not None
     store_noauth = wiring.store = _Store(_noauth())
-    await resolve_managed_auth(CID, "widgets", "search", allow_refresh=False)
+    await serve_record(CID, allow_refresh=False)
     assert store.puts == []
     assert store_noauth.puts == []
 
@@ -169,8 +160,8 @@ async def test_a_record_this_process_refreshed_within_the_interval_is_not_writte
         )
 
     monkeypatch.setattr(oauth_client, "refresh", _refresh)
-    await resolve_managed_auth(CID, "acme", "mail")  # refreshes: one write
-    await resolve_managed_auth(CID, "acme", "mail")  # fresh now: no keep-alive write
+    await serve_record(CID)  # refreshes: one write
+    await serve_record(CID)  # fresh now: no keep-alive write
     assert store.committed == 1
     assert len(store.puts) == 1
 
@@ -178,28 +169,28 @@ async def test_a_record_this_process_refreshed_within_the_interval_is_not_writte
 async def test_the_interval_is_half_the_session_cap_up_to_a_day(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setenv("CONNECTORS_MAX_SESSION_TTL", str(8 * 3600))
     reset_all_settings()
-    assert resolver_mod._keep_alive_interval() == timedelta(hours=4)
+    assert refresh_mod._keep_alive_interval() == timedelta(hours=4)
     monkeypatch.setenv("CONNECTORS_MAX_SESSION_TTL", str(30 * 24 * 3600))
     reset_all_settings()
-    assert resolver_mod._keep_alive_interval() == timedelta(hours=24)
+    assert refresh_mod._keep_alive_interval() == timedelta(hours=24)
 
 
 async def test_two_processes_serving_the_same_record_cause_one_put(wiring: _Wiring):
     store = wiring.store = _Store(_oauth())
-    await resolve_managed_auth(CID, "acme", "mail")
-    resolver_mod.reset_keep_alive_stamps()  # a second process: its own map, the same marker
-    await resolve_managed_auth(CID, "acme", "mail")
+    await serve_record(CID)
+    refresh_mod.reset_keep_alive_stamps()  # a second process: its own map, the same marker
+    await serve_record(CID)
     assert len(store.puts) == 1
 
 
 async def test_after_the_interval_the_record_is_written_again(wiring: _Wiring, monkeypatch: pytest.MonkeyPatch):
     store = wiring.store = _Store(_oauth())
     clock = [1000.0]
-    monkeypatch.setattr(resolver_mod, "_monotonic", lambda: clock[0])
-    await resolve_managed_auth(CID, "acme", "mail")
-    clock[0] += resolver_mod._keep_alive_interval().total_seconds() + 1
+    monkeypatch.setattr(refresh_mod, "_monotonic", lambda: clock[0])
+    await serve_record(CID)
+    clock[0] += refresh_mod._keep_alive_interval().total_seconds() + 1
     wiring.markers.clear()  # the marker lives exactly the interval
-    await resolve_managed_auth(CID, "acme", "mail")
+    await serve_record(CID)
     assert len(store.puts) == 2
 
 
@@ -212,8 +203,8 @@ async def test_a_put_that_finds_the_blob_changed_raises_nothing(wiring: _Wiring,
         store.blob = b"changed-meanwhile"
         return record, loaded
 
-    monkeypatch.setattr(resolver_mod, "load_record_with_blob", _load)
-    auth = await resolve_managed_auth(CID, "acme", "mail")
+    monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+    auth = await serve_record(CID)
     assert auth is not None
     assert store.committed == 0
 
@@ -221,10 +212,11 @@ async def test_a_put_that_finds_the_blob_changed_raises_nothing(wiring: _Wiring,
 async def test_a_store_error_on_the_put_is_logged_and_the_credential_is_served(wiring: _Wiring, caplog):
     store = wiring.store = _Store(_oauth())
     store.error = RuntimeError("store down")
-    with caplog.at_level(logging.WARNING, logger=resolver_mod.__name__):
-        auth = await resolve_managed_auth(CID, "acme", "mail")
+    with caplog.at_level(logging.WARNING, logger=refresh_mod.__name__):
+        auth = await serve_record(CID)
     assert auth is not None
-    assert auth.access_token == "access-tok"
+    assert auth.access_token is not None
+    assert auth.access_token.get_secret_value() == "access-tok"
     assert any("keep-alive write" in record.message for record in caplog.records)
 
 
@@ -234,8 +226,8 @@ async def test_a_redis_error_on_the_marker_still_writes(wiring: _Wiring, monkeyp
     async def _claim_after_error(cid, seconds):
         return True  # the marker's Redis error path claims the write (logged in the lock module)
 
-    monkeypatch.setattr(resolver_mod, "claim_keep_alive", _claim_after_error)
-    await resolve_managed_auth(CID, "acme", "mail")
+    monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim_after_error)
+    await serve_record(CID)
     assert len(store.puts) == 1
 
 
@@ -246,9 +238,9 @@ async def test_a_refresh_that_loaded_before_a_keep_alive_still_commits_after_it(
 
     async def _refresh_while_a_peer_keeps_alive(**kwargs):
         # Another caller serves the record (a keep-alive) while this refresh is in flight.
-        resolver_mod.reset_keep_alive_stamps()
+        refresh_mod.reset_keep_alive_stamps()
         record, blob = store.record(), store.blob
-        await resolver_mod._keep_alive(CID, record, blob)
+        await refresh_mod._keep_alive(CID, record, blob)
         return TokenResponse(
             access_token="rotated-at",
             refresh_token="rotated-rt",
@@ -258,9 +250,10 @@ async def test_a_refresh_that_loaded_before_a_keep_alive_still_commits_after_it(
         )
 
     monkeypatch.setattr(oauth_client, "refresh", _refresh_while_a_peer_keeps_alive)
-    auth = await resolve_managed_auth(CID, "acme", "mail")
+    auth = await serve_record(CID)
     assert auth is not None
-    assert auth.access_token == "rotated-at"
+    assert auth.access_token is not None
+    assert auth.access_token.get_secret_value() == "rotated-at"
     stored = store.record()
     assert stored.refresh_token is not None
     assert stored.refresh_token.get_secret_value() == "rotated-rt"

@@ -1,4 +1,5 @@
-"""A stateful in-memory fake Postgres for the subject-keyed state store tests.
+"""A stateful in-memory fake Postgres for the subject-keyed state store tests, and the store and
+service fixtures the states tests share, with the neutral deferred-call kind ``probe``.
 
 ``FakeStatesPg`` models the nine tables :class:`~tai42_skeleton.states.store.
 PostgresStatesStore` touches — ``state_declarations``, ``state_templates``, ``state_attachments``,
@@ -22,8 +23,8 @@ store leans on:
 * the record upsert-lock (``ON CONFLICT DO UPDATE SET state = EXCLUDED.state RETURNING …
   (xmax = 0) AS inserted``) reports ``inserted`` true only on a fresh row and leaves an
   existing row's ``updated_at`` untouched, exactly as the no-op update does;
-* ``data @> %s::jsonb`` containment, keyset tuple comparison over the four subject columns,
-  ``jsonb_object_keys`` field counts, ``ON CONFLICT DO NOTHING`` on the op ledger and on the
+* ``data::jsonb @> %s::jsonb`` containment, keyset tuple comparison over the four subject columns,
+  ``json_object_keys`` field counts, ``ON CONFLICT DO NOTHING`` on the op ledger and on the
   record and alias restores, and the ``make_interval`` retention predicates are all modeled.
 
 The primary keys are enforced (a re-insert without ``ON CONFLICT`` raises a real
@@ -33,20 +34,33 @@ The primary keys are enforced (a re-insert without ``ON CONFLICT`` raises a real
 from __future__ import annotations
 
 import copy
+import json
 import re
+from collections.abc import Iterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from psycopg.errors import InFailedSqlTransaction, UniqueViolation
-from psycopg.types.json import Jsonb
-from tai42_kit.clients.impl.postgres import PostgresClient
+from psycopg.types.json import Json, Jsonb
+from tai42_contract.app import tai42_app
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import park_until
 
 import tai42_skeleton.states.store as store_module
-from tai42_skeleton.states.outbox.predicates import HELD, UNAPPLIED, outstanding_for, status_in, unapplied_for
+from tai42_skeleton.states import service as service_mod
+from tai42_skeleton.states.outbox import calls as calls_mod
+from tai42_skeleton.states.outbox.predicates import DUE, HELD, UNAPPLIED, outstanding_for, status_in, unapplied_for
+from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.catalog import CatalogSnapshot
 from tai42_skeleton.states.store import PostgresStatesStore
+
+from .._deployment_settings import turn_default_database_on
+from .._fakes.client_ctx import serve_fake_postgres
+from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.stored_file_ownership import install_held_stored_files
+from .fake_service_store import _CHECK_RESOURCES, FakeStatesStore, _FakeApp
 
 _BASE_TIME = datetime(2024, 1, 1, tzinfo=UTC)
 
@@ -64,9 +78,9 @@ _DECL_COLS = (
 
 
 def _unwrap(value: Any) -> Any:
-    """The stored Python value behind a psycopg ``Jsonb`` wrapper (the store wraps every
-    jsonb parameter); a plain value passes through."""
-    return value.obj if isinstance(value, Jsonb) else value
+    """The stored Python value behind a psycopg ``Json`` or ``Jsonb`` wrapper (the store wraps
+    every json and jsonb parameter); a plain value passes through."""
+    return value.obj if isinstance(value, (Json, Jsonb)) else value
 
 
 def _contains(data: Any, needle: Any) -> bool:
@@ -432,17 +446,30 @@ def _insert_decl(cur, pg, norm, params):
 @_on(r"SELECT effective_schema, subject_kinds, version FROM state_declarations WHERE name = %s FOR UPDATE$")
 def _lock_decl_for_guard(cur, pg, norm, params):
     (name,) = params
-    cur._one = pg.declarations.get(name)
+    row = pg.declarations.get(name)
+    cur._one = (
+        None
+        if row is None
+        else {
+            "effective_schema": row["effective_schema"],
+            "subject_kinds": list(row["subject_kinds"]),
+            "version": row["version"],
+        }
+    )
 
 
-@_on(r"SELECT subject_kind, count\(\*\) AS n FROM state_records WHERE state = %s GROUP BY subject_kind$")
+@_on(
+    r"SELECT subject_kind, count\(\*\) AS n FROM state_records WHERE state = %s "
+    r"GROUP BY subject_kind( ORDER BY subject_kind)?$"
+)
 def _per_kind_counts(cur, pg, norm, params):
     (state,) = params
     counts: dict[str, int] = {}
     for rec in pg.records.values():
         if rec["state"] == state:
             counts[rec["subject_kind"]] = counts.get(rec["subject_kind"], 0) + 1
-    cur._all = [{"subject_kind": k, "n": n} for k, n in counts.items()]
+    rows = sorted(counts.items()) if "ORDER BY subject_kind" in norm else counts.items()
+    cur._all = [{"subject_kind": k, "n": n} for k, n in rows]
 
 
 @_on(r"SELECT name FROM state_declarations WHERE name = %s FOR (UPDATE|SHARE)$")
@@ -602,7 +629,7 @@ def _count_for_targets(cur, pg, norm, params):
 
 
 @_on(
-    r"SELECT key, count\(\*\) AS n FROM state_records, jsonb_object_keys\(data\) AS key WHERE state = %s "
+    r"SELECT key, count\(\*\) AS n FROM state_records, json_object_keys\(data\) AS key WHERE state = %s "
     r"GROUP BY key$"
 )
 def _field_stats_keys(cur, pg, norm, params):
@@ -917,7 +944,7 @@ def _upsert_record_data(cur, pg, norm, params):
 
 @_on(
     r"INSERT INTO state_records \(state, target_kind, target_name, subject_kind, subject_key, data, updated_at\) "
-    r"VALUES \(%s, %s, %s, %s, %s, '\{\}'::jsonb, clock_timestamp\(\)\) ON CONFLICT"
+    r"VALUES \(%s, %s, %s, %s, %s, '\{\}', clock_timestamp\(\)\) ON CONFLICT"
 )
 def _upsert_record_lock(cur, pg, norm, params):
     # apply_ops upsert-lock: fresh row gets '{}' + new stamp (inserted=True); an existing
@@ -1209,7 +1236,7 @@ def _list_subjects_kind(cur, pg, norm, params):
     r"SELECT target_kind, target_name, subject_kind, subject_key, extract\(epoch FROM updated_at\)::float8 "
     r"AS updated_at FROM state_records WHERE state = %s "
     r"AND \(target_kind, target_name, subject_kind, subject_key\) > \(%s, %s, %s, %s\) "
-    r"AND data @> %s::jsonb ORDER BY target_kind, target_name, subject_kind, subject_key LIMIT %s$"
+    r"AND data::jsonb @> %s::jsonb ORDER BY target_kind, target_name, subject_kind, subject_key LIMIT %s$"
 )
 def _search_records(cur, pg, norm, params):
     state, t0, t1, t2, t3, containment, limit = params
@@ -1308,22 +1335,22 @@ def _writes_cursor(cur, pg, norm, params):
 
 # -- retention sweep ---------------------------------------------------------
 @_on(
-    r"DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "
+    r"DELETE FROM state_records r USING state_declarations d WHERE r.state = d.name "  # noqa: S608 a fake-store match pattern, never executed
     r"AND COALESCE\(d.retention_days, %\(default\)s\) IS NOT NULL "
     r"AND r.updated_at < now\(\) - make_interval\(days => COALESCE\(d.retention_days, %\(default\)s\)\) "
-    r"AND NOT EXISTS \(SELECT 1 FROM unnest\(%\(s\)s::text\[\], %\(tk\)s::text\[\], %\(tn\)s::text\[\], "
-    r"%\(k\)s::text\[\], %\(key\)s::text\[\]\) AS h\(s, tk, tn, k, key\) WHERE h.s = r.state "
-    r"AND h.tk = r.target_kind AND h.tn = r.target_name AND h.k = r.subject_kind AND h.key = r.subject_key\) "
+    r"AND NOT EXISTS \(SELECT 1 FROM state_outbox CROSS JOIN LATERAL unnest\(record_keys\) AS written "
+    rf"WHERE {re.escape(UNAPPLIED)} "
+    r"AND written::jsonb = jsonb_build_array\(r.state, r.target_kind, r.target_name, r.subject_kind, r.subject_key\)\) "
     r"RETURNING r.state$"
 )
 def _prune_expired(cur, pg, norm, params):
     default = params["default"]
-    held = set(zip(params["s"], params["tk"], params["tn"], params["k"], params["key"], strict=True))
+    kept = {tuple(json.loads(key)) for row in pg.outbox.values() if _unapplied(row) for key in row["record_keys"]}
     now = pg.now()
     victims = []
     for rkey, rec in pg.records.items():
         decl = pg.declarations.get(rec["state"])
-        if decl is None or rkey in held:
+        if decl is None or rkey in kept:
             continue
         eff = decl["retention_days"] if decl["retention_days"] is not None else default
         if eff is None:
@@ -1607,7 +1634,19 @@ def _outbox_older_unapplied(cur, pg, norm, params):
     cur._one = None if not older else {"id": older[0]["id"], "status": older[0]["status"]}
 
 
-@_on(r"^SELECT id, status, record_keys, .* FROM state_outbox WHERE id = %s( FOR UPDATE)?$")
+def _retry_in(pg, row: dict[str, Any]) -> float | None:
+    """The seconds until ``row``'s next attempt, as the store reads them on the database's clock."""
+    due = row["next_attempt_at"]
+    return None if due is None else (due - pg.now()).total_seconds()
+
+
+@_on(r"^SELECT id, status, record_keys, .* AS retry_in FROM state_outbox WHERE id = %s( FOR UPDATE)?$")
+def _outbox_row_and_due(cur, pg, norm, params):
+    row = pg.outbox.get(params[0])
+    cur._one = None if row is None else {**row, "due": (_retry_in(pg, row) or 0) <= 0, "retry_in": _retry_in(pg, row)}
+
+
+@_on(r"^SELECT id, status, record_keys, .* FROM state_outbox WHERE id = %s$")
 def _outbox_row_by_id(cur, pg, norm, params):
     row = pg.outbox.get(params[0])
     cur._one = None if row is None else dict(row)
@@ -1615,11 +1654,11 @@ def _outbox_row_by_id(cur, pg, norm, params):
 
 @_exact(
     "UPDATE state_outbox SET status = 'calls', records_applied_at = clock_timestamp(), attempts = 0, "
-    "next_attempt_at = NULL WHERE id = %s"
+    "next_attempt_at = NULL, last_error = NULL WHERE id = %s"
 )
 def _outbox_to_calls(cur, pg, norm, params):
     row = pg.outbox[params[0]]
-    row.update(status="calls", records_applied_at=pg.now(), attempts=0, next_attempt_at=None)
+    row.update(status="calls", records_applied_at=pg.now(), attempts=0, next_attempt_at=None, last_error=None)
     cur.rowcount = 1
 
 
@@ -1629,15 +1668,17 @@ def _outbox_delete(cur, pg, norm, params):
 
 
 @_on(
-    r"^UPDATE state_outbox SET attempts = attempts \+ %\(inc\)s, last_error = %\(error\)s, "
-    r".* RETURNING status, attempts$"
+    r"^UPDATE state_outbox SET attempts = attempts \+ %\(inc\)s, last_error = %\(error\)s, "  # noqa: S608 a fake-store match pattern, never executed
+    rf".* WHERE id = %\(id\)s AND (status = 'pending' AND {re.escape(DUE)}"
+    r"|status = 'running' AND claimed_by = %\(claim\)s) "
+    r"RETURNING status, attempts, extract\(epoch FROM next_attempt_at - clock_timestamp\(\)\)::float8 AS retry_in$"
 )
 def _outbox_record_failure(cur, pg, norm, params):
     row = pg.outbox.get(params["id"])
     if row is None:
         return
     if params["phase"] == "records":
-        if row["status"] != "pending":
+        if row["status"] != "pending" or (_retry_in(pg, row) or 0) > 0:
             return
     elif row["status"] != "running" or row["claimed_by"] != params["claim"]:
         return
@@ -1653,7 +1694,7 @@ def _outbox_record_failure(cur, pg, norm, params):
         claimed_by=None,
         lease_until=None,
     )
-    cur._one = {"status": row["status"], "attempts": attempts}
+    cur._one = {"status": row["status"], "attempts": attempts, "retry_in": _retry_in(pg, row)}
 
 
 @_exact(
@@ -1785,21 +1826,18 @@ def _outbox_unapplied_states(cur, pg, norm, params):
     ]
 
 
-@pytest.fixture
-def pg(monkeypatch: pytest.MonkeyPatch) -> FakeStatesPg:
-    # The store resolves its bound database through the registry; a fake transport models a
-    # configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+def serve_fake_states_pg(monkeypatch: pytest.MonkeyPatch) -> FakeStatesPg:
+    """Serve the states store from a fresh in-memory Postgres through its pooled ``client_ctx``."""
     fake = FakeStatesPg()
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield _FakePool(fake)
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
+    serve_fake_postgres(monkeypatch, store_module, _FakePool(fake))
     return fake
+
+
+def serve_states_store_to_any_client(monkeypatch: pytest.MonkeyPatch, fake: FakeStatesPg) -> None:
+    """Serve the states store from ``fake`` through its ``client_ctx`` for whatever client class it opens. The store
+    resolves its bound database through the registry, so the default database is turned on."""
+    turn_default_database_on(monkeypatch)
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(_FakePool(fake)))
 
 
 @pytest.fixture
@@ -1811,3 +1849,78 @@ def catalog(store: PostgresStatesStore) -> CatalogSnapshot:
 @pytest.fixture
 def store() -> PostgresStatesStore:
     return PostgresStatesStore()
+
+
+@pytest.fixture
+def svc(monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
+    """A states service over the in-memory fake store, the store configured and a fake app bound for
+    the service's lifetime: the attach-check evaluation and the by-id save compile render through
+    the bound resource manager."""
+    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    with tai42_app.bound(_FakeApp()):
+        yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+
+
+@pytest.fixture
+def check_resources_held(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The fake store's check resources served by the app's storage provider as held stored files, so a
+    by-id body naming one renders."""
+    install_held_stored_files(monkeypatch, InMemoryTextStorage.sharing(_CHECK_RESOURCES))
+
+
+@pytest.fixture
+def pg_svc(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
+    """A states service over the real store on the fake Postgres, a fake app bound for its lifetime."""
+    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    with tai42_app.bound(_FakeApp()):
+        yield StatesService(store=PostgresStatesStore())
+
+
+@pytest.fixture
+def states_fake_app_bound() -> Iterator[None]:
+    """The fake app bound for the test, so a program body renders through
+    ``tai42_app.storage.resource_manager`` (inline ``content`` verbatim) without the full app."""
+    with tai42_app.bound(_FakeApp()):
+        yield
+
+
+# A real-Postgres states test's fixtures.
+REAL_POSTGRES_FIXTURES = pytest.mark.usefixtures("states_fake_app_bound", "door_context")
+
+
+@pytest.fixture
+def unbound_svc(monkeypatch: pytest.MonkeyPatch) -> StatesService:
+    """A states service over the in-memory fake store, the store configured and no app bound."""
+    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
+    return StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+
+
+class ProbeKind:
+    """A neutral deferred-call kind: captures its arguments; every apply is recorded, optionally gated."""
+
+    def __init__(self) -> None:
+        self.applied: list[tuple[dict[str, Any], str]] = []
+        self.gate: Any = None
+        self.raises: BaseException | None = None
+        self.resume = False
+
+    async def capture(self, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        return {"target": target, "arguments": arguments}
+
+    async def apply(self, payload: dict[str, Any], *, idempotency_key: str) -> None:
+        self.applied.append((payload, idempotency_key))
+        if self.gate is not None:
+            await park_until(self.gate)
+        if self.raises is not None:
+            raise self.raises
+
+    async def resumable(self, payload: dict[str, Any]) -> bool:
+        return self.resume
+
+
+@pytest.fixture
+def probe(monkeypatch: pytest.MonkeyPatch) -> ProbeKind:
+    kind = ProbeKind()
+    monkeypatch.setattr(calls_mod, "_kinds", {})
+    calls_mod.register_deferred_call_kind("tool", kind)
+    return kind

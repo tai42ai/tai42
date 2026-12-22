@@ -21,9 +21,6 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-
-pytest.importorskip("redis")
-
 from redis.asyncio import Redis as AsyncRedis
 from redis.asyncio.connection import (
     AbstractConnection,
@@ -37,6 +34,7 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl import redis as redis_impl
 from tai42_kit.clients.impl.redis import RedisClient, async_redis_from_url, redis_from_url_kwargs
 from tai42_kit.clients.impl.redis_connections import EmptyContextConnectionPool
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from ._redis_pool_kwargs import comparable_connection_kwargs
 
@@ -98,12 +96,12 @@ async def _tcp_stub(*, close_after_ping: bool = False) -> AsyncIterator[_Stub]:
 
 
 @asynccontextmanager
-async def _unix_stub(tmp_path: Path) -> AsyncIterator[_Stub]:
+async def _unix_stub(uds_dir: Path) -> AsyncIterator[_Stub]:
     stub = _Stub()
-    path = tmp_path / "redis.sock"
+    path = uds_dir / "redis.sock"
     server = await asyncio.start_unix_server(_command_answerer(stub), path=str(path))
     async with server:
-        stub.url = f"unix://{path}"
+        stub.url = f"unix:{path}"
         yield stub
 
 
@@ -141,8 +139,8 @@ async def test_a_pooled_client_connection_keeps_no_context_of_the_caller_that_op
             await client.close(url=url)
 
 
-async def test_a_unix_socket_connection_keeps_no_context_of_its_caller(tmp_path: Path) -> None:
-    async with _unix_stub(tmp_path) as stub:
+async def test_a_unix_socket_connection_keeps_no_context_of_its_caller(uds_dir: Path) -> None:
+    async with _unix_stub(uds_dir) as stub:
         redis = async_redis_from_url(stub.url)
         try:
             marker = await _caller_marker_after(redis.ping)
@@ -221,8 +219,10 @@ async def test_a_commands_reconnect_under_the_retry_keeps_no_context_of_its_call
         redis = async_redis_from_url(**redis_from_url_kwargs({"url": stub.url, "retry_attempts": 1}))
         try:
             await redis.ping()
-            await asyncio.wait_for(stub.closed.wait(), 5)
-            await asyncio.sleep(0.05)
+            await asyncio.wait_for(stub.closed.wait(), WAIT_TIMEOUT_S)
+            # The client's idle connection has read the stub's close.
+            [idle] = redis.connection_pool._available_connections
+            await poll_until(lambda: idle._reader is not None and idle._reader.at_eof())
             # The retry's WARNING record holds the failed read's error, whose traceback holds
             # the caller's frames; a record kept by the test's log capture would keep the
             # caller's context alive, so the kit logger's records stay with it here.
@@ -255,7 +255,7 @@ async def test_a_caller_cancelled_while_connecting_leaves_no_kit_task_running() 
 
             before = asyncio.all_tasks()
             caller = asyncio.create_task(ping())
-            await asyncio.wait_for(accepted.wait(), 5)
+            await asyncio.wait_for(accepted.wait(), WAIT_TIMEOUT_S)
             caller.cancel()
             with pytest.raises(asyncio.CancelledError):
                 await caller

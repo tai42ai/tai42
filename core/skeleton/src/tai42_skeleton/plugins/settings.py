@@ -49,11 +49,19 @@ def is_same_origin_path(value: str) -> bool:
     return SAME_ORIGIN_PATH_RE.fullmatch(value) is not None and not value.startswith("//")
 
 
+# What a composed link appends to each path that must carry no query of its own.
+_APPENDED_TO_PATH = {
+    "login_path": "an invite link appends its own query",
+    "sessions_path": "a session's page appends its id",
+}
+
+
 class HostedUiSettings(TaiBaseSettings):
     """``HOSTED_UI_*``: the page addresses of the hosted UI this deployment serves.
 
-    Claim links, invite links, the OAuth redirect URI and the connectors landing page are
-    composed from these, so a hosted UI that serves its pages elsewhere declares it here.
+    Claim links, invite links, the OAuth redirect URI, the connectors landing page and a session's
+    page (``<sessions_path>/<session id>``, where a session's ask is answered) are composed from these,
+    so a hosted UI that serves its pages elsewhere declares it here.
     ``oauth_callback_path`` is registered with external OAuth providers: changing it registers
     a new dynamic client per origin, and every hand-registered app must allow the new address.
     """
@@ -80,8 +88,11 @@ class HostedUiSettings(TaiBaseSettings):
     connectors_path: str = Field(
         default="/connectors", description="Path of the hosted UI's connectors page, where a Connect flow lands."
     )
+    sessions_path: str = Field(
+        default="/sessions", description="Path of the hosted UI's sessions page; a link to a session opens it."
+    )
 
-    @field_validator("login_path", "oauth_callback_path", "connectors_path")
+    @field_validator("login_path", "oauth_callback_path", "connectors_path", "sessions_path")
     @classmethod
     def _same_origin_path(cls, value: str, info: ValidationInfo) -> str:
         name = f"HOSTED_UI_{str(info.field_name).upper()}"
@@ -91,14 +102,12 @@ class HostedUiSettings(TaiBaseSettings):
             )
         return value
 
-    @field_validator("login_path")
+    @field_validator("login_path", "sessions_path")
     @classmethod
-    def _login_path_carries_no_query(cls, value: str) -> str:
-        # An invite link appends its own ``?<key>=<token>`` to the login path.
+    def _path_carries_no_query(cls, value: str, info: ValidationInfo) -> str:
         if "?" in value:
-            raise ValueError(
-                f"HOSTED_UI_LOGIN_PATH must carry no '?' (an invite link appends its own query): {value!r}"
-            )
+            name = f"HOSTED_UI_{str(info.field_name).upper()}"
+            raise ValueError(f"{name} must carry no '?' ({_APPENDED_TO_PATH[str(info.field_name)]}): {value!r}")
         return value
 
     @field_validator("claim_fragment_key", "invite_query_key")

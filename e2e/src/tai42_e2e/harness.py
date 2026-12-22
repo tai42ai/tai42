@@ -15,7 +15,7 @@ from tai42_e2e.pg import PostgresAdmin
 from tai42_e2e.redisx import RedisAdmin
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.target import Target
-from tai42_e2e.topology import Infra, InfraUnavailableError, StackResources
+from tai42_e2e.topology import Infra, InfraUnavailableError, StackResources, release_stack_resources
 from tai42_e2e.variants import resolve_variants
 
 
@@ -58,7 +58,8 @@ def connect_infra(settings: HarnessSettings, target: Target | None = None) -> In
             checkpoint_redis.check_reachable()
         except Exception as exc:
             raise InfraUnavailableError(
-                f"Checkpoint Redis not reachable ({exc}). Start it with `docker compose --profile agents-redis up -d`."
+                f"Checkpoint Redis not reachable ({exc}). "
+                "Start it with `docker compose --profile checkpoint-redis up -d`."
             ) from exc
         try:
             # The checkpoint Redis exists only for its modules; a module-free image
@@ -67,7 +68,7 @@ def connect_infra(settings: HarnessSettings, target: Target | None = None) -> In
         except Exception as exc:
             raise InfraUnavailableError(
                 f"Checkpoint Redis lacks the RediSearch/RedisJSON modules the langgraph redis provider needs "
-                f"({exc}). Use a module-capable image (redis:8); `docker compose --profile agents-redis up -d`."
+                f"({exc}). Use a module-capable image (redis:8); `docker compose --profile checkpoint-redis up -d`."
             ) from exc
     pg_admin.ensure_template()
     return Infra(
@@ -80,6 +81,7 @@ def allocate_resources(
     root: Path,
     *,
     allocate_checkpoint_db: bool = False,
+    allocate_service_pg_db: bool = False,
     redis_host: str | None = None,
     redis_port: int | None = None,
     bus_redis_host: str | None = None,
@@ -93,10 +95,14 @@ def allocate_resources(
     a manifest/env builder needs.
 
     ``allocate_checkpoint_db`` additionally reserves a logical DB on the
-    module-capable checkpoint Redis (the langgraph redis checkpoint/store leg);
+    module-capable checkpoint Redis (the langgraph redis checkpoint leg);
     it requires the checkpoint Redis to be configured (``connect_infra`` built
     it), raising loudly otherwise so a mis-gated fixture never silently runs the
     memory provider.
+
+    ``allocate_service_pg_db`` additionally creates an empty database on the same
+    Postgres server, ``service_pg_db``, for a service the stack runs that owns or
+    introspects its whole schema; it is dropped with the stack's clone.
 
     ``redis_host``/``redis_port`` and ``pg_host``/``pg_port`` point the SUT at
     DIFFERENT connection ENDPOINTS for the stores the harness still allocates and
@@ -123,12 +129,13 @@ def allocate_resources(
     if allocate_checkpoint_db and infra.checkpoint_redis is None:
         raise RuntimeError(
             "allocate_checkpoint_db=True but the checkpoint Redis is not configured "
-            "(set TAI_E2E_CHECKPOINT_REDIS_URL and start `docker compose --profile agents-redis up -d`)"
+            "(set TAI_E2E_CHECKPOINT_REDIS_URL and start `docker compose --profile checkpoint-redis up -d`)"
         )
     idx = infra.redis.allocate_db()
     checkpoint_idx: int | None = None
     lease = None
     dbname: str | None = None
+    service_dbname: str | None = None
     try:
         if allocate_checkpoint_db:
             assert infra.checkpoint_redis is not None
@@ -136,6 +143,9 @@ def allocate_resources(
         stack_id = uuid.uuid4().hex[:6]
         dbname = f"tai42_e2e_{stack_id}"
         infra.pg.create_stack_db(dbname)
+        if allocate_service_pg_db:
+            service_dbname = f"{dbname}_service"
+            infra.pg.create_empty_db(service_dbname)
         storage_root = root / "storage"
         storage_root.mkdir(parents=True, exist_ok=True)
         lease = infra.variants.backend.allocate_broker(infra, stack_id)
@@ -170,6 +180,7 @@ def allocate_resources(
             broker_lease=lease,
             checkpoint_redis_idx=checkpoint_idx,
             checkpoint_redis_url=checkpoint_url,
+            service_pg_db=service_dbname,
             **extra,  # type: ignore[arg-type]
         )
     except BaseException:
@@ -177,6 +188,8 @@ def allocate_resources(
             lease.release()
         if dbname is not None:
             infra.pg.drop_stack_db(dbname)
+        if service_dbname is not None:
+            infra.pg.drop_stack_db(service_dbname)
         if checkpoint_idx is not None and infra.checkpoint_redis is not None:
             infra.checkpoint_redis.release_db(checkpoint_idx)
         infra.redis.release_db(idx)
@@ -184,27 +197,9 @@ def allocate_resources(
 
 
 def release_resources(infra: Infra, resources: StackResources) -> None:
-    """Reap an allocation that no :class:`TaiStack` owns yet — the mirror of
-    ``TaiStack.teardown``'s resource release, for a failure between
-    ``allocate_resources`` and the stack that would otherwise reap it. Every resource
-    is released even if one release raises (a flaky vhost delete must not strand the
-    Postgres clone and the Redis index); failures are collected and raised together so
-    they surface without displacing the error that led here (they chain under it)."""
-    errors: list[str] = []
-    if resources.broker_lease is not None:
-        try:
-            resources.broker_lease.release()
-        except Exception as exc:
-            errors.append(f"release broker lease: {exc!r}")
-    try:
-        infra.pg.drop_stack_db(resources.pg_db)
-    except Exception as exc:
-        errors.append(f"drop stack db {resources.pg_db}: {exc!r}")
-    if resources.checkpoint_redis_idx is not None:
-        if infra.checkpoint_redis is None:
-            errors.append("resources hold a checkpoint Redis DB but infra.checkpoint_redis is None (leak)")
-        else:
-            infra.checkpoint_redis.release_db(resources.checkpoint_redis_idx)
-    infra.redis.release_db(resources.redis_idx)
+    """Reap an allocation that no :class:`TaiStack` owns yet, for a failure between
+    ``allocate_resources`` and the stack that would otherwise reap it. The release
+    failures are raised together, chained under the error that led here."""
+    errors = release_stack_resources(infra, resources)
     if errors:
         raise RuntimeError("releasing an unowned allocation found leaks:\n  " + "\n  ".join(errors))

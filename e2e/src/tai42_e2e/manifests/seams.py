@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from tai42_e2e.manifests.feature_env import _base_env, _memory_agent_state_env, _pg_env
+from tai42_e2e.manifests.feature_env import _base_env, _memory_checkpoint_env, _pg_env
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
@@ -26,15 +26,17 @@ def build_seams_stack(res: StackResources, variants: Variants) -> StackConfig:
     Backend + the ``schedule_task`` probe branch give the rename-integrity legs a live
     SCHEDULE and the schedule/hook platform referees to block a rename on; the full core
     routers mount the presets / referees / rename / schedules / hooks doors. Single worker
-    keeps the in-process referee + invocation-seam reads coherent. Auth off."""
+    keeps the in-process referee + invocation-seam reads coherent. Auth off. The ``chain``
+    branch of the undeclared parking probe (``e2e_undeclared_park_chain``) lets a spec call the
+    undeclared park through the client-tool probe, beside the run-tool door and the MCP edge."""
     manifest = {
         "default_routers": "none",
         "routers_modules": _CORE_ROUTERS,
-        "extensions_modules": _EXTENSION_MODULES,
+        "extensions_modules": [*_EXTENSION_MODULES, "tai42_toolbox.extensions.chain"],
         "backend_module": variants.backend.module,
         "storage_module": variants.storage.module,
         "tools": [
-            _probe_tools_entry(with_backend_branches=True, with_schedule_branch=True),
+            _probe_tools_entry(with_backend_branches=True, with_schedule_branch=True, with_undeclared_park_chain=True),
             _SEAMS_TOOLS_ENTRY,
             *_builtin_entries(),
         ],
@@ -42,7 +44,7 @@ def build_seams_stack(res: StackResources, variants: Variants) -> StackConfig:
         "user_tools": ["ask", "reload_config"],
     }
     env = _base_env(res, variants)
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_env())
     return StackConfig(
         name="seams",
         topology=Topology.MULTIWORKER,

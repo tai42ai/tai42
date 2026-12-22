@@ -4,17 +4,16 @@ structural pin, and a resolve-side erroring verifier."""
 
 from __future__ import annotations
 
-import json
-
 import pytest
+from pydantic import ValidationError
 from tai42_kit.utils.data.string_util import hash_api_key
 
-from tai42_skeleton.authz.execution import ExecutionKeyScan
+from tai42_skeleton.authz.execution import RunsAsScan
+from tai42_skeleton.hooks.trigger_link_backup import restore_trigger_link
 from tai42_skeleton.hooks.trigger_links import (
     TriggerLinkError,
     create_trigger_link,
     resolve_trigger_token,
-    restore_trigger_link,
     revoke_trigger_link,
 )
 
@@ -25,10 +24,10 @@ async def test_resolve_on_late_bound_verifier_404_and_logs(store, caplog) -> Non
         name="l",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     await store.manager.set_topic_verifier("late", {"verifier": "hmac", "config": {}})
     with caplog.at_level("INFO"), pytest.raises(TriggerLinkError) as ei:
@@ -43,10 +42,10 @@ async def test_resolve_after_revoke_404(store) -> None:
         name="r",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     await revoke_trigger_link("r")
     with pytest.raises(TriggerLinkError) as ei:
@@ -60,10 +59,10 @@ async def test_resolve_after_ttl_expiry_404_and_same_name_recreatable(store) -> 
         name="timed",
         ttl_seconds=100,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     store.redis.advance(101)
     with pytest.raises(TriggerLinkError) as ei:
@@ -75,10 +74,10 @@ async def test_resolve_after_ttl_expiry_404_and_same_name_recreatable(store) -> 
         name="timed",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     assert (await resolve_trigger_token(again["token"])).topic == "t"
 
@@ -97,10 +96,10 @@ async def test_five_miss_causes_are_byte_equal(store, monkeypatch, in_memory_sto
         name="m-exp",
         ttl_seconds=50,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     store.redis.advance(51)
     with pytest.raises(TriggerLinkError) as ei:
@@ -113,10 +112,10 @@ async def test_five_miss_causes_are_byte_equal(store, monkeypatch, in_memory_sto
         name="m-rev",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     await revoke_trigger_link("m-rev")
     with pytest.raises(TriggerLinkError) as ei:
@@ -129,10 +128,10 @@ async def test_five_miss_causes_are_byte_equal(store, monkeypatch, in_memory_sto
         name="m-vb",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     await store.manager.set_topic_verifier("vb", {"verifier": "h", "config": {}})
     with pytest.raises(TriggerLinkError) as ei:
@@ -154,10 +153,10 @@ async def test_erroring_verifier_at_resolve_propagates(store, monkeypatch) -> No
         name="x",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
 
     async def _boom(topic):
@@ -172,7 +171,7 @@ async def test_corrupt_stored_record_at_resolve_raises(store) -> None:
     token = "trg-corrupt-token"
     token_hash = hash_api_key(token)
     store.redis._set_str(store.settings.trigger_record_key(token_hash), "{not json")
-    with pytest.raises(json.JSONDecodeError):
+    with pytest.raises(ValidationError, match="Invalid JSON"):
         await resolve_trigger_token(token)
 
 
@@ -190,10 +189,10 @@ async def test_create_revoke_restore_are_each_one_eval(store, monkeypatch) -> No
         name="one",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     assert sum("trigger:create:atomic" in c for c in calls) == 1
     await revoke_trigger_link("one")
@@ -204,14 +203,17 @@ async def test_create_revoke_restore_are_each_one_eval(store, monkeypatch) -> No
         record={
             "name": "two",
             "topic": "t",
-            "execution_key": "k-fire",
-            "execution_key_fingerprint": "fp-fire",
+            "runs_as": None,
+            "runs_as_fingerprint": None,
             "require_api_key": False,
             "tool_kwargs": None,
-            "created_by": None,
+            "owner": "deployment",
+            "visibility": "private",
+            "shared_with": None,
+            "enabled": True,
             "created_at": "2030-01-01T00:00:00",
             "expires_at": None,
         },
-        scan=ExecutionKeyScan(),
+        scan=RunsAsScan(),
     )
     assert sum("trigger:restore:atomic" in c for c in calls) == 1

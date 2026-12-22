@@ -7,7 +7,7 @@ cap, and prune an abandoned or timed-out question.
 from __future__ import annotations
 
 import json
-from collections.abc import Awaitable
+from collections.abc import Awaitable, Callable
 from typing import Any, Literal, cast
 
 from redis.asyncio import Redis
@@ -18,14 +18,43 @@ from tai42_contract.interactions import (
     InteractionState,
     ParkRunTakenDownError,
 )
+from tai42_contract.states import SubjectCandidates
+
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 from . import events, records, scripts, serde, ttl
+from .address import AskAddress
 from .writes_base import AskTo, _StoreWritesBase
 
 # The three end states ``prune_pending`` distinguishes: ``"pruned"`` deleted a
 # still-pending question; ``"answered"`` found an answered status (no writes);
 # ``"gone"`` found no state key at all (missing/expired, no writes).
-PruneResult = Literal["pruned", "answered", "gone"]
+PruneResult = Literal["pruned", "answered", "withdrawn", "gone"]
+
+
+def _settle_fields(request: InteractionRequest) -> dict[str, str]:
+    """The question's deadline, its channel, and the address and sending identity its delivery carries.
+
+    Denormalized so an end before the deadline writes the settle it owes from the claim's own read;
+    a value the request names none of is absent.
+    """
+    fields = {"timeout_at": request.timeout_at.isoformat()}
+    delivery = {
+        "channel": request.channel,
+        "recipient": request.recipient,
+        "sender_identity": request.sender_identity,
+    }
+    return fields | {name: value for name, value in delivery.items() if value is not None}
+
+
+class AskWithdrawnError(Exception):
+    """A session's ask was withdrawn before it was persisted: the store refuses its persist and writes nothing of it."""
+
+
+def park_subject_candidates(request: InteractionRequest) -> SubjectCandidates | None:
+    """The subjects a park is indexed under: those its captured context addresses, ``None`` when it resolved none."""
+    context = request.continuation_state_context
+    return context.addressed_subjects() if context is not None else None
 
 
 def _continuation_denorm_fields(request: InteractionRequest) -> dict[str, str]:
@@ -112,9 +141,21 @@ class _StoreWrites(_StoreWritesBase):
         index (``run_parks_key``), so a kill reaches every park of the run.
 
         A park for a run that was taken down (its ``run_killed_key`` mark stands) is refused
-        with :class:`~tai42_contract.interactions.ParkRunTakenDownError` and nothing is written.
+        with :class:`~tai42_contract.interactions.ParkRunTakenDownError`, a session's ask whose
+        withdrawn mark stands (``withdrawn_key``) with :class:`AskWithdrawnError`, a request
+        whose JSON the store cannot hold and read back (a non-finite float in it, or a value nested
+        too deep) with :class:`~tai42_skeleton.utils.finite_json.UnstorableJsonError`: nothing of it
+        is written then, and the open slot it reserved is released.
         """
+        try:
+            state_mapping = self._build_state_mapping(
+                request, continuation_fingerprint, thread_id, to, delivery, run_delivery_id
+            )
+        except UnstorableJsonError:
+            await self._release_reserved_slot(r, request, to, open_member_reserved)
+            raise
         if run_delivery_id is not None and await r.exists(self.run_killed_key(run_delivery_id)):
+            await self._release_reserved_slot(r, request, to, open_member_reserved)
             raise ParkRunTakenDownError(
                 f"interaction {request.interaction_id!r}: its run was taken down; nothing of it parks again"
             )
@@ -129,20 +170,56 @@ class _StoreWrites(_StoreWritesBase):
                 2,
                 self.pending_deadline_key,
                 self.pending_key,
-                str(ttl._now_ms()),
+                str(ttl.now_ms()),
                 request.group_id,
             ),
         )
-        state_mapping = self._build_state_mapping(
-            request, continuation_fingerprint, thread_id, to, delivery, run_delivery_id
-        )
         new_media_ids = ttl._media_ids_of(request)
-        pipe = r.pipeline()
-        index_keys = self._queue_record_writes(
-            pipe, request, state_mapping, ticket, ticket_ttl, open_member_reserved, to
-        )
-        self._queue_ttls(pipe, request, idle_ttl, index_keys, new_media_ids)
-        await pipe.execute()
+
+        def queue(pipe: Any) -> None:
+            index_keys = self._queue_record_writes(
+                pipe, request, state_mapping, ticket, ticket_ttl, open_member_reserved, to
+            )
+            self._queue_ttls(pipe, request, idle_ttl, index_keys, new_media_ids)
+
+        if request.session is None:
+            pipe = r.pipeline()
+            queue(pipe)
+            await pipe.execute()
+            return
+        cause = await self._add_unless_withdrawn(r, request.interaction_id, queue)
+        if cause is not None:
+            await self._release_reserved_slot(r, request, to, open_member_reserved)
+            raise AskWithdrawnError(f"ask {request.interaction_id!r} was withdrawn ({cause}) before it was persisted")
+
+    async def _add_unless_withdrawn(self, r: Redis, interaction_id: str, queue: Callable[[Any], None]) -> str | None:
+        """Run the session ask's writes ``queue`` queues in one MULTI WATCHing its withdrawn mark.
+
+        The mark's cause, nothing written, where the mark stands; ``None`` once the writes ran.
+        """
+        withdrawn_key = self.withdrawn_key(interaction_id)
+        async with r.pipeline() as pipe:
+            while True:
+                try:
+                    await pipe.watch(withdrawn_key)
+                    cause = await pipe.get(withdrawn_key)
+                    if cause is not None:
+                        await pipe.reset()
+                        return serde.as_str(cause)
+                    pipe.multi()
+                    queue(pipe)
+                    await pipe.execute()
+                except WatchError:
+                    continue
+                else:
+                    return None
+
+    async def _release_reserved_slot(
+        self, r: Redis, request: InteractionRequest, to: AskTo, open_member_reserved: bool
+    ) -> None:
+        """Release the open slot ``reserve_open_slot`` reserved for a refused ``request``."""
+        if open_member_reserved:
+            await r.zrem(self._open_key_for(to), request.interaction_id)
 
     def _build_state_mapping(
         self,
@@ -155,26 +232,25 @@ class _StoreWrites(_StoreWritesBase):
     ) -> dict[str, str]:
         """Shape the durable state hash.
 
-        Folds in the ``sensitive``/``audience``/``continuation_*``/``thread_id``/``media_ids``
-        denormalizations a terminal claim reads from single ``hget``s without deserializing the
-        request.
+        Folds in the ``sensitive``/``audience``/``timeout_at``/``channel``/``recipient``/
+        ``sender_identity``/``continuation_*``/``thread_id``/``media_ids`` denormalizations a terminal claim reads from
+        one read without deserializing the request.
         """
         state = InteractionState(status="pending", group_id=request.group_id, request=request)
         state_mapping: dict[str, str] = {
             "status": state.status,
             "group_id": state.group_id,
-            "request": request.model_dump_json(),
+            "request": serde.request_json(request),
         }
         # The sensitive flag rides the state hash as a denormalized ``"1"`` (absent
         # when false), so ``record_answer`` can gate the response-body write on a
         # single ``hget`` inside its WATCH loop without deserializing the request.
         if request.sensitive:
             state_mapping["sensitive"] = "1"
-        if request.audience is not None:
-            # Denormalized like ``sensitive`` so the answered/removed events can carry
-            # the question's audience from a single ``hget`` inside the claim's WATCH
-            # loop. Absent means an unaddressed question (audience None).
-            state_mapping["audience"] = request.audience
+        # The ask's address, denormalized like ``sensitive`` so the answered/removed events carry
+        # it from one read inside the claim's WATCH loop. An absent field is a None one.
+        state_mapping.update(AskAddress.of_request(request).as_fields())
+        state_mapping.update(_settle_fields(request))
         if request.mode == "async":
             # An async request always carries a continuation tool + identity
             # (model-validated); the fingerprint is the captured fire key (``""`` for
@@ -227,17 +303,17 @@ class _StoreWrites(_StoreWritesBase):
         without re-reading the request; a kill copies ``chain_keys`` onto its kill-due record.
         ``run_delivery_id`` also indexes the park under its run (``run_parks_key``), so a kill
         of any park of the run reaches every other.
-        ``deferred_binding`` (the door's merged binding, JSON), ``run_input`` (the input it saw,
-        JSON) and ``door_id`` are copied the same way, so the reaper's redelivery applies the
-        deferred UPDATES at the run's real terminal, and ``deferred_output_stages`` (JSON) so it
-        applies the captured preset output stages.
+        ``deferred_binding`` (the door's state binding with what its updates read, JSON) is copied the
+        same way, so the reaper's redelivery applies the deferred UPDATES at the run's real terminal, and
+        ``deferred_output_stages`` (JSON) so it applies the captured preset output stages. ``session``
+        (a session's ask) is copied the same way, so every drive of its continuation knows the park
+        names a session, not a run.
         """
         if to != "user":
             state_mapping["to"] = to
-        if request.continuation_state_context is not None:
-            state_mapping["subjects"] = json.dumps(
-                records.subjects_descriptor(request.continuation_state_context.candidates)
-            )
+        park_candidates = park_subject_candidates(request)
+        if park_candidates is not None:
+            state_mapping["subjects"] = json.dumps(records.subjects_descriptor(park_candidates))
         if request.asked_by:
             state_mapping["asked_by"] = json.dumps(request.asked_by)
         if request.chain_keys:
@@ -246,10 +322,11 @@ class _StoreWrites(_StoreWritesBase):
             "delivery": delivery.model_dump_json() if delivery is not None else None,
             "run_delivery_id": run_delivery_id,
             "deferred_binding": (
-                request.deferred_binding.model_dump_json() if request.deferred_binding is not None else None
+                # ``json.dumps`` refuses a date or a set in the run input; the model's own dump would store it
+                # as text or a list, and the updates would read that.
+                json.dumps(request.deferred_binding.model_dump()) if request.deferred_binding is not None else None
             ),
-            "run_input": json.dumps(request.run_input) if request.run_input is not None else None,
-            "door_id": request.door_id,
+            "session": request.session,
             "deferred_output_stages": (
                 request.deferred_output_stages.model_dump_json() if request.deferred_output_stages is not None else None
             ),
@@ -280,17 +357,18 @@ class _StoreWrites(_StoreWritesBase):
         # purging open-index members whose deadline has passed — a SIGKILLed waiter's
         # member would otherwise linger forever (the ZSET has no TTL). The purge targets
         # the same index (user or caller) this ask reserves from.
-        pipe.zremrangebyscore(open_key, 0, ttl._now_ms())
+        pipe.zremrangebyscore(open_key, 0, ttl.now_ms())
         pipe.xadd(
             group_key,
             {
                 "interaction_id": request.interaction_id,
-                "request": request.model_dump_json(),
+                "request": state_mapping["request"],
             },
         )
         pipe.hset(state_key, mapping=state_mapping)
         pipe.incr(count_key)
-        pipe.zadd(self.pending_key, {request.group_id: ttl._created_ms(request)})
+        # Set-once so a group keeps its place in the pending order, which the list door's cursor pages after.
+        pipe.zadd(self.pending_key, {request.group_id: ttl._created_ms(request)}, nx=True)
         # Extend-only so a later question with a SHORTER deadline never shortens it.
         pipe.zadd(self.pending_deadline_key, {request.group_id: ttl._timeout_ms(request)}, gt=True)
         if request.mode == "async" and request.expiry_at is not None:
@@ -361,7 +439,7 @@ class _StoreWrites(_StoreWritesBase):
         group_key = self.group_key(request.group_id)
         state_key = self.state_key(request.interaction_id)
         count_key = self.count_key(request.group_id)
-        now_ms = ttl._now_ms()
+        now_ms = ttl.now_ms()
         new_ttl = ttl._key_ttl(request, idle_ttl, now_ms)
         pipe.expire(state_key, new_ttl)
         # ``NX`` sets this horizon when the key has none yet (a group's first park — a
@@ -379,13 +457,14 @@ class _StoreWrites(_StoreWritesBase):
             # the group stream, so each outlives the longest-lived park it indexes.
             pipe.expire(index_key, new_ttl, nx=True)
             pipe.expire(index_key, new_ttl, gt=True)
-        if request.continuation_state_context is not None:
+        park_candidates = park_subject_candidates(request)
+        if park_candidates is not None:
             # The subject index sets take the SAME set-or-extend-to-greater TTL, so they
             # outlive the longest-lived entry they index; drained empty they simply
             # expire. A waiting outcome re-extends them when it joins, past the park's
             # own horizon.
             for target_kind, target_name, kind, key in records.iter_subject_keys(
-                records.subjects_descriptor(request.continuation_state_context.candidates)
+                records.subjects_descriptor(park_candidates)
             ):
                 parks_key = self.subject_parks_key(target_kind, target_name, kind, key)
                 scopes_key = self.subject_scopes_key(kind, key)
@@ -432,7 +511,7 @@ class _StoreWrites(_StoreWritesBase):
                 scripts._OPEN_RESERVE_LUA,
                 1,
                 self._open_key_for(to),
-                str(ttl._now_ms()),
+                str(ttl.now_ms()),
                 str(limit),
                 str(ttl._timeout_ms(request)),
                 request.interaction_id,
@@ -461,13 +540,13 @@ class _StoreWrites(_StoreWritesBase):
         would delete the count key and drop the group from the pending index while
         a just-added sibling is still open.
 
-        Returns the end state, distinguishing the two no-op cases the caller must
-        tell apart: ``"answered"`` when ``status`` is ``"answered"`` and ``"gone"``
-        when the state key is missing/expired — both no-ops with NO writes. When
-        still ``pending``, in one MULTI: delete the state key, ``ZREM open_key``,
-        ``DECR`` the group count, and at zero delete the count key + ``ZREM`` the
-        group from BOTH the pending index and the parallel pending-deadline index;
-        then append an ``interaction.removed`` event and return ``"pruned"``.
+        Returns the end state, distinguishing the no-op cases the caller must tell apart:
+        ``"answered"`` or ``"withdrawn"`` when the question was resolved so, and ``"gone"`` when
+        the state key is missing/expired — each a no-op with NO writes. When
+        still ``pending``, in one MULTI: the shared prune (the state, every pending index,
+        the group count and, at zero, the group's index members, the ``interaction.removed``
+        event, and the ``withdrawn`` settle a channel-delivered question owes before its
+        deadline) and the leave of its run's index; then return ``"pruned"``.
         """
         state_key = self.state_key(interaction_id)
         count_key = self.count_key(group_id)
@@ -484,76 +563,13 @@ class _StoreWrites(_StoreWritesBase):
                     if status is None:
                         await pipe.reset()
                         return "gone"
-                    if status == "answered":
+                    if status in ("answered", "withdrawn"):
                         await pipe.reset()
-                        return "answered"
-                    if current is None:
-                        # count_key is set-or-extended to cover the group's
-                        # longest-lived state, so a live (pending) state ALWAYS has a
-                        # live count. A missing count here is a torn index, not a zero.
-                        raise RuntimeError(
-                            f"pending count missing for group {group_id!r} with a live state {interaction_id!r}"
-                        )
-                    # The question's audience rides the removed event so the tail-only
-                    # SSE filters the frame directly (absent = an unaddressed question).
-                    audience = serde.as_str(await cast("Awaitable[str | None]", pipe.hget(state_key, "audience")))
-                    # The question's own media ids drop from the group's media index as
-                    # it leaves pending; the media keys expire on their group TTL.
-                    media_ids_field = serde.as_str(
-                        await cast("Awaitable[str | None]", pipe.hget(state_key, "media_ids"))
-                    )
-                    media_ids = media_ids_field.split(",") if media_ids_field else []
-                    # The bound conversation thread, so the thread→interaction reverse
-                    # index drops this member as the park is pruned.
-                    park_thread_id = serde.as_str(
-                        await cast("Awaitable[str | None]", pipe.hget(state_key, "thread_id"))
-                    )
-                    # The ask's addressing + subject descriptor, so the prune frees the
-                    # RIGHT open-slot index and drops the entry from every subject-parks
-                    # set it joined.
-                    to = self._addressed_to(
-                        serde.as_str(await cast("Awaitable[str | None]", pipe.hget(state_key, "to")))
-                    )
-                    subjects = serde.as_str(await cast("Awaitable[str | None]", pipe.hget(state_key, "subjects")))
-                    # The park's run, so the prune leaves the run index.
-                    run_delivery_id = serde.as_str(
-                        await cast("Awaitable[str | None]", pipe.hget(state_key, "run_delivery_id"))
-                    )
-                    remaining = int(current) - 1
+                        return status
+                    prune = await self._read_prune_fields(pipe, state_key, group_id, current)
                     pipe.multi()
-                    pipe.delete(state_key)
-                    pipe.zrem(self._open_key_for(to), interaction_id)
-                    # Drop any async-expiry member alongside the state (a no-op for a
-                    # sync question, never a member).
-                    pipe.zrem(self.pending_expiry_key, interaction_id)
-                    if park_thread_id is not None:
-                        # Drop this park from its thread's reverse index in the SAME
-                        # MULTI — the cascade a thread delete drives runs through here,
-                        # so the index self-heals as each park is pruned.
-                        pipe.srem(self.thread_parks_key(park_thread_id), interaction_id)
-                    # Drop this entry from every subject-parks set it joined, in the
-                    # SAME MULTI as the state delete — so the subject index leaves
-                    # exactly where the state key is deleted.
-                    self._queue_subject_leave(pipe, subjects, interaction_id)
-                    self._queue_run_leave(pipe, run_delivery_id, interaction_id)
-                    if media_ids:
-                        pipe.srem(self.media_index_key(group_id), *media_ids)
-                    pipe.decr(count_key)
-                    if remaining <= 0:  # this was the group's last open question
-                        pipe.zrem(self.pending_key, group_id)
-                        pipe.zrem(self.pending_deadline_key, group_id)
-                        pipe.delete(count_key)
-                    pipe.xadd(
-                        self.events_key,
-                        cast(
-                            "dict[Any, Any]",
-                            events._event_fields(
-                                events.REMOVED_EVENT, interaction_id, group_id, audience, reason=reason
-                            ),
-                        ),
-                        maxlen=events._EVENTS_MAXLEN,
-                        approximate=True,
-                    )
+                    self._queue_prune(pipe, interaction_id, group_id, prune, reason=reason)
+                    self._queue_run_leave(pipe, prune.run_delivery_id, interaction_id)
                     await pipe.execute()
                 except WatchError:
                     continue

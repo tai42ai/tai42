@@ -7,6 +7,7 @@ import asyncio
 import contextlib
 import json
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import fakeredis
@@ -14,7 +15,8 @@ import pytest
 from fakeredis import aioredis
 from pydantic import ValidationError
 from redis.exceptions import ConnectionError as RedisConnectionError
-from tai42_kit.clients.impl.redis import KitAsyncRedis, RedisClient
+from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, poll_until
 
 import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.bus import (
@@ -27,12 +29,14 @@ from tai42_skeleton.app.bus import (
     WorkerKind,
     WorkerState,
 )
+from tai42_skeleton.app.bus.models import heartbeat_interval
 from tai42_skeleton.app.bus.ops import DeploymentKeysChanged, ReloadConfig
 from tai42_skeleton.app.bus.replies import _ReplyLink
 from tai42_skeleton.config.deployment_env import published_deployment_keys, published_env_readers
 
+from ..._deployment_env import recapture_deployment_env
 from ..._fakes.kit_redis import KitFakeRedis
-from ..._helpers import another_skeleton_major, recapture_deployment_env
+from ..._worker_bus import another_skeleton_major
 from .conftest import (
     _drop_presence,
     _end_life,
@@ -43,8 +47,8 @@ from .conftest import (
     _register_bare_presence,
     _spawn_subscriber,
     _stop,
-    _until,
     make_bus,
+    record_pubsubs,
 )
 
 _RELOAD = ReloadConfig(op="reload_config")
@@ -223,8 +227,7 @@ async def test_census_reads_the_index_never_a_keyspace_scan(recording_bus_client
 
 
 # -- two-phase ack then apply -------------------------------------------------
-
-
+@in_virtual_time
 async def test_two_phase_ack_then_slow_apply_reports_applied(wire_bus_client: None) -> None:
     publisher = make_bus()
     worker = make_bus()
@@ -278,6 +281,7 @@ async def test_the_reply_collection_holds_a_dedicated_connection_outside_the_epo
     assert collecting == [True]
 
 
+@in_virtual_time
 async def test_all_terminal_early_exit_returns_before_apply_deadline(wire_bus_client: None) -> None:
     publisher = make_bus(apply_timeout=5.0)
     worker = make_bus(apply_timeout=5.0)
@@ -293,7 +297,7 @@ async def test_all_terminal_early_exit_returns_before_apply_deadline(wire_bus_cl
         result = await publisher.publish(_RELOAD, targets=None, local=local)
         elapsed = loop.time() - start
         assert result.ok
-        assert elapsed < 2.0
+        assert elapsed == 0
     finally:
         await _stop(task)
 
@@ -358,6 +362,7 @@ async def test_collect_transport_error_is_reported_on_the_affected_worker(
         await client.aclose()
 
 
+@in_virtual_time
 async def test_a_reply_lost_to_a_reconnect_the_retry_hides_names_the_reconnect(
     wire_bus_client: None, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -365,15 +370,7 @@ async def test_a_reply_lost_to_a_reconnect_the_retry_hides_names_the_reconnect(
     # terminal reply is published while it is down. The next read reconnects and
     # re-subscribes inside the call, so no error reaches the collector; the verdict
     # names that reconnect as the cause of the lost reply.
-    pubsubs: list[Any] = []
-    kit_pubsub = KitAsyncRedis.pubsub
-
-    def recording_pubsub(self: KitAsyncRedis, **kwargs: Any) -> Any:
-        pubsub = kit_pubsub(self, **kwargs)
-        pubsubs.append(pubsub)
-        return pubsub
-
-    monkeypatch.setattr(KitFakeRedis, "pubsub", recording_pubsub)
+    pubsubs = record_pubsubs(monkeypatch)
     publisher = make_bus(apply_timeout=0.5)
 
     async def apply(op: dict, *, deadline: float) -> None:
@@ -424,7 +421,13 @@ async def test_silent_but_present_worker_is_missing(wire_bus_client: None, serve
     publisher = make_bus()
     # Ready + fresh at the census (a comfortably-above-bound TTL that stays live through
     # the whole short apply window), so it is an EXPECTED worker — yet nobody replies.
-    await _register_bare_presence(server, publisher._settings, "backend-1", WorkerKind.backend, ttl_ms=5000)
+    await _register_bare_presence(
+        server,
+        publisher._settings,
+        "backend-1",
+        WorkerKind.backend,
+        ttl_ms=int(publisher._settings.heartbeat_ttl * 1000),
+    )
 
     result = await publisher.publish(_RELOAD, targets=["backend-1"], local=None)
     by_name = {r.name: r for r in result.results}
@@ -478,7 +481,10 @@ async def test_a_worker_whose_claim_lapsed_is_departed(
 # interval while it collects. A life whose claim is gone, or whose slot a newer life holds, can
 # never reply, so it is reported ``departed`` then instead of being waited on to the apply deadline.
 
-_LONG_APPLY = 10.0
+# An apply deadline a correct collection never reaches.
+_LONG_APPLY = 1.5 * WAIT_TIMEOUT_S
+# The publisher's life reads a slow worker's apply outlasts.
+_MANY_LIFE_READS = 10
 
 
 def _presence_value(generation: int) -> str:
@@ -507,6 +513,23 @@ async def _take_the_slot(server: fakeredis.FakeServer, settings: Any, name: str)
     await client.aclose()
 
 
+def _census_then(monkeypatch: pytest.MonkeyPatch, publisher: WorkerBus, step: Callable[[], Awaitable[None]]) -> None:
+    """The publisher's census runs ``step`` right after it classifies the workers."""
+    classify = publisher._classify_workers
+
+    async def census_then_step(*args: Any, **kwargs: Any) -> Any:
+        censused = await classify(*args, **kwargs)
+        await step()
+        return censused
+
+    monkeypatch.setattr(publisher, "_classify_workers", census_then_step)
+
+
+def _first_life_read(publisher: WorkerBus) -> float:
+    """When the collection first reads the lives it still waits on: one heartbeat interval in."""
+    return heartbeat_interval(publisher._settings.heartbeat_ttl)
+
+
 async def _publish_timed(publisher: WorkerBus, targets: list[str] | None) -> tuple[FleetResult, float]:
     loop = asyncio.get_running_loop()
     start = loop.time()
@@ -514,6 +537,7 @@ async def _publish_timed(publisher: WorkerBus, targets: list[str] | None) -> tup
     return result, loop.time() - start
 
 
+@in_virtual_time
 async def test_a_life_that_ends_mid_collection_is_departed_at_once(
     wire_bus_client: None, server: fakeredis.FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -533,9 +557,12 @@ async def test_a_life_that_ends_mid_collection_is_departed_at_once(
     row = {r.name: r for r in result.results}["backend-1"]
     assert row.outcome == OpOutcome.departed, row
     assert "holds no claim" in (row.detail or "")
-    assert elapsed < 3.0, f"waited {elapsed:.1f}s on a life that ended"
+    assert elapsed == pytest.approx(_first_life_read(publisher)), (
+        "waited past the first read of its life on a life that ended"
+    )
 
 
+@in_virtual_time
 async def test_a_life_that_acked_and_then_ended_is_departed_mid_apply_at_once(
     wire_bus_client: None, server: fakeredis.FakeServer
 ) -> None:
@@ -576,9 +603,12 @@ async def test_a_life_that_acked_and_then_ended_is_departed_mid_apply_at_once(
     row = results["backend-1"]
     assert row.outcome == OpOutcome.departed, row
     assert "acked, then its slot claim ended before it applied" in (row.detail or "")
-    assert elapsed < 3.0, f"waited {elapsed:.1f}s on an acked life that ended"
+    assert elapsed == pytest.approx(_first_life_read(publisher)), (
+        "waited past the first read of its life on an acked life that ended"
+    )
 
 
+@in_virtual_time
 async def test_a_life_whose_slot_a_newer_life_holds_is_departed_at_once(
     wire_bus_client: None, server: fakeredis.FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -587,19 +617,14 @@ async def test_a_life_whose_slot_a_newer_life_holds_is_departed_at_once(
     publisher = make_bus(heartbeat_ttl=0.3, apply_timeout=_LONG_APPLY)
     settings = publisher._settings
     await _register_bare_presence(server, settings, "backend-1", WorkerKind.backend, ttl_ms=5000)
-    classify = publisher._classify_workers
-
-    async def census_then_a_newer_life_takes_the_slot(*args: Any, **kwargs: Any) -> Any:
-        censused = await classify(*args, **kwargs)
-        await _take_the_slot(server, settings, "backend-1")
-        return censused
-
-    monkeypatch.setattr(publisher, "_classify_workers", census_then_a_newer_life_takes_the_slot)
+    _census_then(monkeypatch, publisher, lambda: _take_the_slot(server, settings, "backend-1"))
     result, elapsed = await _publish_timed(publisher, ["backend-1"])
     row = {r.name: r for r in result.results}["backend-1"]
     assert row.outcome == OpOutcome.departed, row
     assert "generation 2" in (row.detail or "")
-    assert elapsed < 3.0, f"waited {elapsed:.1f}s on a life a newer life replaced"
+    assert elapsed == pytest.approx(_first_life_read(publisher)), (
+        "waited past the first read of its life on a life a newer life replaced"
+    )
 
 
 async def test_a_life_whose_row_lapsed_while_its_slot_claim_holds_is_awaited(
@@ -612,14 +637,7 @@ async def test_a_life_whose_row_lapsed_while_its_slot_claim_holds_is_awaited(
     settings = publisher._settings
     # The row's life holds its slot claim at generation 1 (see the helper).
     await _register_bare_presence(server, settings, "backend-1", WorkerKind.backend, ttl_ms=5000)
-    classify = publisher._classify_workers
-
-    async def census_then_the_row_lapses(*args: Any, **kwargs: Any) -> Any:
-        censused = await classify(*args, **kwargs)
-        await _drop_presence(server, settings, "backend-1")
-        return censused
-
-    monkeypatch.setattr(publisher, "_classify_workers", census_then_the_row_lapses)
+    _census_then(monkeypatch, publisher, lambda: _drop_presence(server, settings, "backend-1"))
     result = await publisher.publish(_RELOAD, targets=["backend-1"], local=None)
     row = {r.name: r for r in result.results}["backend-1"]
     assert row.outcome == OpOutcome.missing, row
@@ -678,6 +696,7 @@ async def test_a_silent_worker_that_begins_leaving_after_publish_is_recycling_at
     assert row.detail == ("began leaving before it replied — it converges by ending this life, not by applying this op")
 
 
+@in_virtual_time
 async def test_a_target_absent_at_publish_whose_slot_a_new_life_takes_is_departed_at_once(
     wire_bus_client: None, server: fakeredis.FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -705,7 +724,9 @@ async def test_a_target_absent_at_publish_whose_slot_a_new_life_takes_is_departe
     row = {r.name: r for r in result.results}["backend-1"]
     assert row.outcome == OpOutcome.departed, row
     assert "generation 2" in (row.detail or "")
-    assert elapsed < 3.0, f"waited {elapsed:.1f}s on a target a life that never got the op replaced"
+    assert elapsed == pytest.approx(_first_life_read(publisher)), (
+        "waited past the first read of its life on a target a life that never got the op replaced"
+    )
 
 
 async def test_a_target_absent_at_publish_is_expected_at_the_last_life_its_slot_minted(
@@ -724,15 +745,26 @@ async def test_a_target_absent_at_publish_is_expected_at_the_last_life_its_slot_
         )
 
 
-async def test_a_live_worker_slower_than_many_life_reads_is_waited_on(wire_bus_client: None) -> None:
-    # A live worker renews its slot claim on its own thread while it applies, so every life
-    # read during the collection sees its claim held: it is waited on and answers applied.
+async def test_a_live_worker_slower_than_many_life_reads_is_waited_on(
+    wire_bus_client: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # A live worker holds its slot claim while it applies, so every life read during the
+    # collection sees its claim held: it is waited on and answers applied. The worker's claim
+    # outlives the test, so no host stall lapses it; the publisher reads lives every 0.1 s.
     publisher = make_bus(heartbeat_ttl=0.3, apply_timeout=_LONG_APPLY)
-    worker = make_bus(heartbeat_ttl=0.3, apply_timeout=_LONG_APPLY)
+    worker = make_bus(heartbeat_ttl=1.5 * WAIT_TIMEOUT_S, apply_timeout=_LONG_APPLY)
+    life_reads = 0
+    read_gone_lives = publisher._read_gone_lives
+
+    async def counted_life_read(*args: Any, **kwargs: Any) -> None:
+        nonlocal life_reads
+        life_reads += 1
+        await read_gone_lives(*args, **kwargs)
+
+    monkeypatch.setattr(publisher, "_read_gone_lives", counted_life_read)
 
     async def slow(_op: dict, *, deadline: float) -> dict:
-        # Ten life-read intervals of the publisher (heartbeat_ttl / 3 = 0.1 s).
-        await asyncio.sleep(1.0)
+        await poll_until(lambda: life_reads >= _MANY_LIFE_READS)
         return {"reloaded": True}
 
     task, worker_id = await _spawn_subscriber(worker, slow)
@@ -783,6 +815,7 @@ async def test_a_reply_delivered_before_the_life_is_seen_gone_is_kept(
     assert results["backend-1"].outcome == OpOutcome.applied
 
 
+@in_virtual_time
 async def test_a_life_read_that_fails_mid_collection_keeps_waiting_and_logs(
     wire_bus_client: None, server: fakeredis.FakeServer, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -931,14 +964,7 @@ async def test_targeted_worker_replaced_mid_apply_is_departed(
     publisher = make_bus(heartbeat_ttl=5.0, apply_timeout=0.2)
     settings = publisher._settings
     await _register_bare_presence(server, settings, "backend-1", WorkerKind.backend, ttl_ms=5000)
-    classify = publisher._classify_workers
-
-    async def census_then_a_replacement_takes_the_slot(*args: Any, **kwargs: Any) -> Any:
-        censused = await classify(*args, **kwargs)
-        await _take_the_slot(server, settings, "backend-1")
-        return censused
-
-    monkeypatch.setattr(publisher, "_classify_workers", census_then_a_replacement_takes_the_slot)
+    _census_then(monkeypatch, publisher, lambda: _take_the_slot(server, settings, "backend-1"))
     result = await publisher.publish(_RELOAD, targets=["backend-1"], local=None)
     by_name = {r.name: r for r in result.results}
     assert by_name["backend-1"].outcome == OpOutcome.departed
@@ -1003,6 +1029,7 @@ async def test_expected_at_start_still_collects_a_faded_workers_confirmation(wir
         await _stop(task)
 
 
+@in_virtual_time
 async def test_expected_at_start_worker_that_never_returns_is_departed_at_the_cut(
     wire_bus_client: None, server: fakeredis.FakeServer
 ) -> None:
@@ -1026,9 +1053,10 @@ async def test_expected_at_start_worker_that_never_returns_is_departed_at_the_cu
     assert "holds no claim" in (by_name["backend-1"].detail or "")
     assert not result.ok
     # Bounded by the apply deadline, never an open-ended wait on a worker that is gone.
-    assert elapsed < 2.0
+    assert elapsed == pytest.approx(publisher._settings.apply_timeout)
 
 
+@in_virtual_time
 async def test_expected_at_start_never_overrides_a_live_gap_row(
     wire_bus_client: None, server: fakeredis.FakeServer
 ) -> None:
@@ -1049,7 +1077,7 @@ async def test_expected_at_start_never_overrides_a_live_gap_row(
 
     by_name = {r.name: r for r in result.results}
     assert by_name["backend-1"].outcome == OpOutcome.recycling
-    assert elapsed < 2.0
+    assert elapsed == 0
 
 
 async def test_expected_at_start_never_widens_targets_nor_re_admits_self(
@@ -1087,7 +1115,7 @@ async def test_nonmember_whole_fleet_publish_broadcasts_with_no_phantom_self(wir
         assert member_id.name in names  # the member applied the child's broadcast
         assert result.results[0].outcome == OpOutcome.applied
         assert child.identity.name not in names  # no phantom self entry for the non-member
-        await _until(lambda: applied == [_RELOAD_WIRE])
+        await poll_until(lambda: applied == [_RELOAD_WIRE])
     finally:
         await _stop(task)
 
@@ -1298,8 +1326,7 @@ async def test_local_variant(wire_bus_client: None) -> None:
 
 
 # -- timed_out: live worker, apply outlasts the report cut --------------------
-
-
+@in_virtual_time
 async def test_live_but_slow_apply_is_timed_out(wire_bus_client: None) -> None:
     publisher = make_bus(apply_timeout=0.5, heartbeat_ttl=0.5)
     worker = make_bus(apply_timeout=0.5, heartbeat_ttl=0.5)

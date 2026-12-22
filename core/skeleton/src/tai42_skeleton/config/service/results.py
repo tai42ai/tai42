@@ -1,6 +1,6 @@
 """The manifest-mutation pipeline's structural seams and result DTOs.
 
-The config-manager / reload / fleet-publish / combo-check Protocols the pipeline drives, and the
+The config-manager / reload / fleet-publish / live-surface-check Protocols the pipeline drives, and the
 structured outcomes it returns.
 """
 
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
     from fastmcp.tools.base import Tool
     from tai42_contract.app.responses import AwaitingWorker
-    from tai42_contract.manifest import ExtensionElement, TaiMCPConfig
+    from tai42_contract.manifest import ApiToolsConfig, ExtensionElement, TaiMCPConfig
     from tai42_kit.settings import EnvReader
 
     from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, WorkerRow
@@ -65,18 +65,22 @@ class _ReloadAdmin(Protocol):
     async def served_mcp_names(self, config: TaiMCPConfig) -> list[str]: ...
 
 
-class _ComboCheck(Protocol):
-    """The dry-run combo check the validation runs on every extension combo of a candidate manifest.
+class _LiveSurfaceChecks(Protocol):
+    """The live surface the validation checks a candidate manifest against.
 
     ``served_bases`` is the live serving generation's served tools by name, read once as a
-    validation input; ``check_combo`` dry-run binds one combo over the ``base`` taken from it
-    (``None`` for a tool the generation does not serve) and raises
-    :class:`~tai42_skeleton.tools.binding.errors.ExtensionComboRefusedError` on a refusal.
+    validation input; ``check_combo`` dry-run binds one extension combo over the ``base`` taken
+    from it (``None`` for a tool the generation does not serve) and raises
+    :class:`~tai42_skeleton.tools.binding.errors.ExtensionComboRefusedError` on a refusal;
+    ``check_curation`` checks the ``api_tools`` curation against the live operation faces and
+    raises ``ValueError`` on a name no face carries.
     """
 
     async def served_bases(self) -> Mapping[str, Tool]: ...
 
     def check_combo(self, tool: str, combo: Sequence[ExtensionElement], *, base: Tool | None) -> None: ...
+
+    def check_curation(self, config: ApiToolsConfig) -> None: ...
 
 
 class _FleetPublisher(Protocol):
@@ -107,8 +111,8 @@ class _FleetPublisher(Protocol):
 class PersistedChange:
     """A manifest mutation the pipeline validated, sealed and persisted; nothing has converged on it yet.
 
-    ``document`` is the persisted PRESERVED-view manifest; ``span_release_error`` the store's
-    error when its exclusive write span failed to release after the persist, ``None`` when it released.
+    ``document`` is the persisted PRESERVED-view manifest; ``span_release_error`` the write
+    exclusion's releases that failed after the persist, each named, ``None`` when every one released.
     """
 
     document: dict[str, Any]
@@ -135,9 +139,9 @@ class ApplyResult:
     or are the writer whose own restart cannot follow as its exit, so nothing rolled).
     ``awaiting_respawn`` is the operation's verdict after the roll: the workers still awaiting a
     respawn (``operations._broadcast.awaiting_respawn_after``).
-    ``span_release_error`` is the store's error when its exclusive write span failed to release
-    after the persist (``<ErrorType>: <message>``), ``None`` when it released — the change stands
-    and the reload, broadcast and roll above still ran.
+    ``span_release_error`` names the write exclusion's releases that failed after the persist
+    (``<name>: <ErrorType>: <message>``, joined by ``; ``), ``None`` when every one released — the
+    change stands and the reload, broadcast and roll above still ran.
 
     ``roll_deferred`` is set when the roll is not judged in this result: the run ran inside a
     :func:`~tai42_skeleton.config.service.deferred_roll.deferring_rolls` scope, its reload is
@@ -212,9 +216,9 @@ class ProfileApplyOutcome:
     ``self_exit_armed`` is whether the applier's own post-reply self-exit follows the roll, as the
     roll's outcome states it (:attr:`~tai42_skeleton.config.recycle_roll.RollOutcome.self_exit_armed`).
     ``awaiting_respawn`` is the operation's verdict after the roll: the workers still awaiting a
-    respawn. ``span_release_error`` is the store's error when its exclusive write span failed to
-    release after the env persisted (``<ErrorType>: <message>``), ``None`` when it released — the
-    change stands and the broadcast and roll above still ran.
+    respawn. ``span_release_error`` names the write exclusion's releases that failed after the env
+    persisted (``<name>: <ErrorType>: <message>``, joined by ``; ``), ``None`` when every one
+    released — the change stands and the broadcast and roll above still ran.
     """
 
     hot: list[str]

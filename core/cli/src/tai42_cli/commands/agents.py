@@ -1,14 +1,13 @@
-"""``tai agents`` — list and run agents.
+"""``tai agents`` — the agents, the installed agent kinds and the installed skills.
 
-Thin wrappers over the ``/api/agents*`` routes. The run doors are SSE streams, so
-``run`` and ``authored-run`` render each ``StreamEvent`` frame as it arrives.
-Creating an authored agent is a preset over a spec-runnable agent — ``tai presets
-create --base-tool <agent>`` writes it through the shared preset route.
+Thin wrappers over the ``/api/agents*``, ``/api/agent-defaults``, ``/api/agent-kinds`` and ``/api/skills`` routes.
+``create``, ``save-version`` and ``validate`` send a template document less the members the platform resolves.
 """
 
 from __future__ import annotations
 
-from typing import Annotated
+from collections.abc import Mapping
+from typing import Annotated, Any
 
 import typer
 
@@ -16,88 +15,297 @@ from tai42_cli.commands._common import (
     app_context,
     covers,
     emit_records,
+    emit_result,
     load_json_object_arg,
     seg,
-    stream_frames,
 )
+from tai42_cli.commands._sharing import register_sharing_commands
+from tai42_cli.render import print_json, print_records
 
 app = typer.Typer(
     name="agents",
-    help="List and run agents.",
+    help="Manage agents and list the installed agent kinds and skills.",
     no_args_is_help=True,
 )
 
-_INPUT_FILE_HELP = (
-    "Read the agent input JSON object from a file, or from stdin when the path is '-', instead of putting a secret "
-    "on the command line (a value on argv leaks via ps and shell history). Mutually exclusive with --input."
-)
+_AgentName = Annotated[str, typer.Argument(help="Agent name.")]
+_Body = Annotated[
+    str | None,
+    typer.Option(
+        "--body",
+        help="The template document as a JSON object: name, kind, instructions, and optionally environment, skills, "
+        "kind_folders, tools, network, keep_running and kind_settings. Every files member of skills and "
+        "kind_folders, and the version and source of a skills entry that names an item, are left out of what is "
+        "sent: the platform resolves them.",
+    ),
+]
+_BodyFile = Annotated[
+    str | None,
+    typer.Option("--body-file", help="Read the --body JSON object from a file, or from stdin when the path is '-'."),
+]
+
+
+def _less_platform_members(entry: Any, *, takes_item: bool) -> Any:
+    """A stored folder's entry without the members a save resolves; what is no object is returned as given."""
+    if not isinstance(entry, Mapping):
+        return entry
+    resolved = {"files"}
+    if takes_item and entry.get("item") is not None:
+        resolved |= {"version", "source"}
+    return {member: value for member, value in entry.items() if member not in resolved}
+
+
+def _template_document(body: str | None, body_file: str | None) -> dict[str, Any]:
+    """The template document given, less the platform's members; exactly one of the two sources is given."""
+    document = load_json_object_arg(body, body_file, param_hint="--body", file_param_hint="--body-file")
+    if document is None:
+        raise typer.BadParameter("give one of --body or --body-file", param_hint="--body/--body-file")
+    for member, takes_item in (("skills", True), ("kind_folders", False)):
+        entries = document.get(member)
+        if isinstance(entries, list):
+            document[member] = [_less_platform_members(entry, takes_item=takes_item) for entry in entries]
+    return document
 
 
 @app.command("list")
 @covers(("GET", "/api/agents"))
 def list_agents(ctx: typer.Context) -> None:
-    """List every registered agent.
+    """List the agents you may read.
 
     Example: ``tai agents list``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
         data = client.get("/api/agents")
-    emit_records(ctx_obj, data, route=("GET", "/api/agents"))
+    if ctx_obj.json_output:
+        print_json(data)
+        return
+    rows = [{**row, "active_version": row["version"]} for row in data["items"]]
+    print_records(rows, ["name", "kind", "active_version", "owner", "visibility", "enabled"], json_output=False)
 
 
-@app.command("spec-runnable")
-@covers(("GET", "/api/agents/spec-runnable"))
-def list_spec_runnable(ctx: typer.Context) -> None:
-    """List the spec-runnable (authorable) agents.
+@app.command("get")
+@covers(("GET", "/api/agents/{name}"))
+def get_agent(ctx: typer.Context, name: _AgentName) -> None:
+    """Show an agent's active version.
 
-    Example: ``tai agents spec-runnable``
+    Example: ``tai agents get assistant``
     """
     ctx_obj = app_context(ctx)
     with ctx_obj.client() as client:
-        data = client.get("/api/agents/spec-runnable")
-    emit_records(ctx_obj, data, route=("GET", "/api/agents/spec-runnable"))
+        data = client.get(f"/api/agents/{seg(name)}")
+    emit_result(ctx_obj, data)
 
 
-@app.command("run")
-@covers(("POST", "/api/agents/{name}/runs"))
-def run_agent(
+@app.command("get-version")
+@covers(("GET", "/api/agents/{name}/versions/{version}"))
+def get_version(
     ctx: typer.Context,
-    name: Annotated[str, typer.Argument(help="Agent registration name.")],
-    input_json: Annotated[str | None, typer.Option("--input", help="The agent input as a JSON object.")] = None,
-    input_file: Annotated[str | None, typer.Option("--input-file", help=_INPUT_FILE_HELP)] = None,
+    name: _AgentName,
+    version: Annotated[int, typer.Argument(help="Version number.")],
 ) -> None:
-    """Stream a run of an agent, one event frame at a time.
+    """Show one version of an agent.
 
-    Exactly one of ``--input`` or ``--input-file`` is required.
-
-    Example: ``tai agents run researcher --input '{"query":"weather"}'``
+    Example: ``tai agents get-version assistant 2``
     """
     ctx_obj = app_context(ctx)
-    body = load_json_object_arg(input_json, input_file, param_hint="--input", file_param_hint="--input-file")
-    if body is None:
-        raise typer.BadParameter("give one of --input or --input-file", param_hint="--input/--input-file")
-    stream_frames(ctx_obj, "POST", f"/api/agents/{seg(name)}/runs", json_body=body)
+    with ctx_obj.client() as client:
+        data = client.get(f"/api/agents/{seg(name)}/versions/{seg(version)}")
+    if not ctx_obj.json_output:
+        # The document's own fields are the table's rows, as ``get`` prints them.
+        document = data["body"]
+        facts = {field: value for field, value in data.items() if field != "body"}
+        data = {**facts, **document}
+    emit_result(ctx_obj, data)
 
 
-@app.command("authored-run")
-@covers(("POST", "/api/agents/authored/{name}/runs"))
-def run_authored_agent(
+@app.command("create")
+@covers(("POST", "/api/agents"))
+def create_agent(ctx: typer.Context, body: _Body = None, body_file: _BodyFile = None) -> None:
+    """Create an agent from a template document.
+
+    Exactly one of ``--body`` or ``--body-file`` is required.
+
+    Example: ``tai agents create --body '{"name":"assistant","kind":"my-kind","instructions":"Be brief."}'``
+    """
+    ctx_obj = app_context(ctx)
+    document = _template_document(body, body_file)
+    with ctx_obj.client() as client:
+        data = client.post("/api/agents", json=document)
+    emit_result(ctx_obj, data)
+
+
+@app.command("save-version")
+@covers(("POST", "/api/agents/{name}/versions"))
+def save_version(ctx: typer.Context, name: _AgentName, body: _Body = None, body_file: _BodyFile = None) -> None:
+    """Save a new version of an agent.
+
+    Start from the ``body`` that ``tai agents get-version <name> <version> --json`` prints.
+
+    Exactly one of ``--body`` or ``--body-file`` is required. The document's name may be left out; one that differs
+    from the agent named is refused.
+
+    Example: ``tai agents save-version assistant --body-file assistant.json``
+    """
+    ctx_obj = app_context(ctx)
+    document = _template_document(body, body_file)
+    given = document.pop("name", name)
+    if given != name:
+        raise typer.BadParameter(
+            f"the document's name is {given!r}, the agent named is {name!r}", param_hint="--body/--body-file"
+        )
+    with ctx_obj.client() as client:
+        data = client.post(f"/api/agents/{seg(name)}/versions", json=document)
+    emit_result(ctx_obj, data)
+
+
+@app.command("validate")
+@covers(("POST", "/api/agents/validate"))
+def validate_agent(ctx: typer.Context, body: _Body = None, body_file: _BodyFile = None) -> None:
+    """Validate a template document without saving it.
+
+    Exactly one of ``--body`` or ``--body-file`` is required. The document's name is not checked.
+
+    Example: ``tai agents validate --body-file assistant.json``
+    """
+    ctx_obj = app_context(ctx)
+    document = _template_document(body, body_file)
+    document.pop("name", None)
+    with ctx_obj.client() as client:
+        data = client.post("/api/agents/validate", json=document)
+    emit_result(ctx_obj, data)
+
+
+@app.command("versions")
+@covers(("GET", "/api/agents/{name}/versions"))
+def list_versions(ctx: typer.Context, name: _AgentName) -> None:
+    """List an agent's versions.
+
+    Example: ``tai agents versions assistant``
+    """
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.get(f"/api/agents/{seg(name)}/versions")
+    emit_records(ctx_obj, data, ["version", "tags", "created_at", "is_current"])
+
+
+@app.command("rollback")
+@covers(("POST", "/api/agents/{name}/rollback"))
+def rollback_agent(
     ctx: typer.Context,
-    name: Annotated[str, typer.Argument(help="Authored-agent (preset) name.")],
-    input_json: Annotated[
-        str | None, typer.Option("--input", help="The non-baked agent input as a JSON object.")
+    name: _AgentName,
+    version: Annotated[int, typer.Argument(help="The version to make active.")],
+) -> None:
+    """Make an older version of an agent the active one.
+
+    Example: ``tai agents rollback assistant 2``
+    """
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.post(f"/api/agents/{seg(name)}/rollback", json={"version": version})
+    emit_result(ctx_obj, data)
+
+
+@app.command("rename")
+@covers(("POST", "/api/agents/{name}/rename"))
+def rename_agent(
+    ctx: typer.Context,
+    name: _AgentName,
+    new_name: Annotated[str, typer.Argument(help="The agent's new name.")],
+) -> None:
+    """Rename an agent that has no open session.
+
+    Its versions, tags and sharing move with it.
+
+    Example: ``tai agents rename assistant helper``
+    """
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.post(f"/api/agents/{seg(name)}/rename", json={"new_name": new_name})
+    emit_result(ctx_obj, data)
+
+
+@app.command("delete")
+@covers(("DELETE", "/api/agents/{name}"))
+def delete_agent(ctx: typer.Context, name: _AgentName) -> None:
+    """Delete an agent that has no open session.
+
+    Example: ``tai agents delete assistant``
+    """
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.delete(f"/api/agents/{seg(name)}")
+    emit_result(ctx_obj, data)
+
+
+@app.command("set-version-tags")
+@covers(("PUT", "/api/agents/{name}/versions/{version}/tags"))
+def set_version_tags(
+    ctx: typer.Context,
+    name: _AgentName,
+    version: Annotated[int, typer.Argument(help="Version number.")],
+    tags: Annotated[
+        list[str] | None, typer.Option("--tag", help="A tag to set; repeat for more. None given clears the tags.")
     ] = None,
-    input_file: Annotated[str | None, typer.Option("--input-file", help=_INPUT_FILE_HELP)] = None,
 ) -> None:
-    """Stream a run of an authored agent (a preset baked over a spec-runnable agent).
+    """Set the tags of one version of an agent.
 
-    Exactly one of ``--input`` or ``--input-file`` is required.
-
-    Example: ``tai agents authored-run my_researcher --input '{"query":"weather"}'``
+    Example: ``tai agents set-version-tags assistant 2 --tag stable --tag reviewed``
     """
     ctx_obj = app_context(ctx)
-    body = load_json_object_arg(input_json, input_file, param_hint="--input", file_param_hint="--input-file")
-    if body is None:
-        raise typer.BadParameter("give one of --input or --input-file", param_hint="--input/--input-file")
-    stream_frames(ctx_obj, "POST", f"/api/agents/authored/{seg(name)}/runs", json_body=body)
+    with ctx_obj.client() as client:
+        data = client.put(f"/api/agents/{seg(name)}/versions/{seg(version)}/tags", json={"tags": list(tags or [])})
+    emit_result(ctx_obj, data)
+
+
+@app.command("defaults")
+@covers(("GET", "/api/agent-defaults"))
+def agent_defaults(ctx: typer.Context) -> None:
+    """Show the deployment's default tools for an agent.
+
+    Example: ``tai agents defaults``
+    """
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.get("/api/agent-defaults")
+    emit_result(ctx_obj, data)
+
+
+@app.command("kinds")
+@covers(("GET", "/api/agent-kinds"))
+def list_kinds(ctx: typer.Context) -> None:
+    """List the installed agent kinds.
+
+    Example: ``tai agents kinds``
+    """
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.get("/api/agent-kinds")
+    emit_records(
+        ctx_obj,
+        data,
+        ["name", "description", "capabilities", "skills_path", "signin_connector"],
+        items_key="items",
+    )
+
+
+@app.command("skills")
+@covers(("GET", "/api/skills"))
+def list_skills(ctx: typer.Context) -> None:
+    """List the installed skills an agent may name.
+
+    Example: ``tai agents skills``
+    """
+    ctx_obj = app_context(ctx)
+    with ctx_obj.client() as client:
+        data = client.get("/api/skills")
+    emit_records(ctx_obj, data, route=("GET", "/api/skills"))
+
+
+register_sharing_commands(
+    app,
+    group="agents",
+    noun_with_article="an agent",
+    path="/api/agents/{name}",
+    argument_help="Agent name.",
+)

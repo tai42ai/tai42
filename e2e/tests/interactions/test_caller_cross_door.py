@@ -16,8 +16,9 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_result, await_status, await_terminal, submit
 
-from ._caller_support import await_result, await_status, await_terminal, caller_ask_id, subject, submit
+from ._caller_support import caller_ask_id, person_subject
 
 pytestmark = [
     pytest.mark.backendless,
@@ -29,17 +30,17 @@ pytestmark = [
 _RESUME_EXPR = '[$parked[] | select(.status == "asking" and .to == "caller") | {id: .id, payload: "hook-answer"}]'
 
 
-async def _register_resume_hook(api: Any, *, topic: str, execution_key: str) -> None:
+async def _register_resume_hook(api: Any, *, topic: str) -> None:
     """Register a hook that, on a fire keyed to the caller subject, resumes its caller ask."""
     await api.post(
         "/api/hooks",
         json={
             "name": f"{topic}-resume",
             "topic": topic,
-            "tool": "e2e_echo",
+            "target_kind": "tool",
+            "target_name": "e2e_echo",
             "start_expr": {"content": "null"},
             "resume_expr": {"content": _RESUME_EXPR},
-            "execution_key": execution_key,
             "subject": {
                 "target_kind": "tool",
                 "target_name": "held_run",
@@ -67,7 +68,7 @@ async def test_a_caller_ask_parked_by_the_subject_door_is_resumed_by_a_hook(
 ) -> None:
     api_a = caller_stack.api(port=caller_stack.port_a)
     api_b = caller_stack.api(port=caller_stack.port_b)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     # Park the caller ask through the tool-runs subject door.
     run_id = await submit(api_a, "held_run", {"marker": uniq("q")}, subj)
@@ -77,7 +78,7 @@ async def test_a_caller_ask_parked_by_the_subject_door_is_resumed_by_a_hook(
     # A hook bound to the same subject resumes the ask when its webhook fires — a DIFFERENT door
     # than the one that parked it. The hook has no receiver, so the resumed outcome waits.
     topic = uniq("resume-topic").replace("_", "-")
-    await _register_resume_hook(api_a, topic=topic, execution_key=uniq("hook-exec"))
+    await _register_resume_hook(api_a, topic=topic)
     await api_b.request_raw("POST", f"/universal_webhook/{topic}", json={"key": subj["key"]})
 
     # A later run on the subject takes the outcome the hook left waiting, carrying the hook answer.
@@ -95,7 +96,7 @@ async def test_the_parked_record_carries_the_caller_ask_entries(
     # sees the question and its ``to == "caller"`` addressing and knows to answer it through the
     # resume door, not to wait on a user.
     api_a = caller_stack.api(port=caller_stack.port_a)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     run_id = await submit(api_a, "held_run", {"marker": uniq("q")}, subj)
     view = await await_status(api_a, run_id, "parked")
@@ -114,7 +115,7 @@ async def test_a_caller_ask_parked_by_the_subject_door_is_resumed_by_a_direct_ru
 ) -> None:
     api_a = caller_stack.api(port=caller_stack.port_a)
     api_b = caller_stack.api(port=caller_stack.port_b)
-    subj = subject(uniq("subject"))
+    subj = person_subject(uniq("subject"))
 
     run_id = await submit(api_a, "held_run", {"marker": uniq("q")}, subj)
     await await_status(api_a, run_id, "parked")

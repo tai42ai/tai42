@@ -18,6 +18,7 @@ from tai42_cli.client import (
     BadRequestError,
     ConflictError,
     NotFoundError,
+    iter_sse_data,
 )
 
 
@@ -151,6 +152,75 @@ def test_request_raw_raises_typed_error_on_failure() -> None:
         client.request_raw("GET", "/api/obs/export")
 
 
+class _BodyReadingTransport(httpx.BaseTransport):
+    """Pulls the request body chunk by chunk, as a network transport does, then answers."""
+
+    def __init__(self, response: httpx.Response, log: list[str]) -> None:
+        self._response = response
+        self._log = log
+        self.headers = httpx.Headers()
+
+    def handle_request(self, request: httpx.Request) -> httpx.Response:
+        self.headers = request.headers
+        assert isinstance(request.stream, httpx.SyncByteStream)
+        for chunk in request.stream:
+            self._log.append(f"sent {chunk.decode()}")
+        return self._response
+
+
+def test_request_raw_sends_an_iterated_body_chunk_by_chunk() -> None:
+    log: list[str] = []
+
+    def body() -> Iterator[bytes]:
+        for chunk in ("a", "b"):
+            log.append(f"read {chunk}")
+            yield chunk.encode()
+
+    transport = _BodyReadingTransport(httpx.Response(200, json={"data": {}}), log)
+    with ApiClient("http://tai.test", "secret-key", transport=transport) as client:
+        client.request_raw("PUT", "/api/files/x", content=body(), headers={"Content-Type": "application/x-tar"})
+
+    assert log == ["read a", "sent a", "read b", "sent b"]
+    assert transport.headers["transfer-encoding"] == "chunked"
+    assert transport.headers["content-type"] == "application/x-tar"
+    assert transport.headers["x-api-key"] == "secret-key"
+
+
+def test_request_raw_raises_the_typed_error_on_a_refused_iterated_body() -> None:
+    transport = _BodyReadingTransport(httpx.Response(413, json={"error": "over the bound"}), [])
+    with (
+        ApiClient("http://tai.test", "secret-key", transport=transport) as client,
+        pytest.raises(ApiError, match="over the bound") as excinfo,
+    ):
+        client.request_raw("PUT", "/api/files/x", content=iter([b"a"]))
+
+    assert excinfo.value.status_code == 413
+
+
+def test_request_raw_lets_the_iterated_body_s_own_error_out() -> None:
+    def body() -> Iterator[bytes]:
+        yield b"a"
+        raise PermissionError("cannot read b.md")
+
+    transport = _BodyReadingTransport(httpx.Response(200), [])
+    with (
+        ApiClient("http://tai.test", "secret-key", transport=transport) as client,
+        pytest.raises(PermissionError, match=r"cannot read b\.md"),
+    ):
+        client.request_raw("PUT", "/api/files/x", content=body())
+
+
+def test_error_with_failed_members_names_each_member_after_the_text() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        fields = [{"loc": ["location", "lable"], "type": "extra_forbidden"}, {"loc": ["message"], "type": "missing"}]
+        return httpx.Response(422, json={"error": "invalid request body", "fields": fields})
+
+    with _client(handler) as client, pytest.raises(ApiError) as excinfo:
+        client.post("/api/notify", json={})
+
+    assert excinfo.value.message == "invalid request body: location.lable (extra_forbidden); message (missing)"
+
+
 def test_error_without_envelope_falls_back_to_body_text() -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(404, text="plain not found")
@@ -185,10 +255,10 @@ def test_stream_yields_sse_frames_incrementally() -> None:
         return httpx.Response(200, stream=_RecordingStream(frames, log))
 
     with _client(handler) as client:
-        for event, data in client.stream("POST", "/api/agents/x/runs", json={}):
-            # A runs-style frame carries its type inside the JSON, so no ``event:``
-            # line arrives and the surfaced event is None.
+        for event, data, frame_id in client.stream("POST", "/api/agents/x/runs", json={}):
+            # Neither an ``event:`` nor an ``id:`` line arrives, so both surface as None.
             assert event is None
+            assert frame_id is None
             log.append(("frame", data))
 
     # Only the two data frames surface; the keepalive comment is dropped.
@@ -199,10 +269,10 @@ def test_stream_yields_sse_frames_incrementally() -> None:
     assert log.index(("frame", '{"type": "a"}')) < log.index(("emit", frames[-1].decode()))
 
 
-def test_stream_surfaces_out_of_band_event_type() -> None:
-    # The interactions stream frames its type on an out-of-band ``event:`` line while
-    # the payload rides on ``data:``; the parser must surface that event type.
-    body = b'event: interaction.answered\ndata: {"interaction_id": "i1"}\n\n'
+def test_stream_surfaces_the_frame_s_event_type_and_id() -> None:
+    # The type rides on an ``event:`` line and the cursor on an ``id:`` line, beside the
+    # payload's ``data:``; the parser must surface both.
+    body = b'id: 7-0\nevent: interaction.answered\ndata: {"interaction_id": "i1"}\n\n'
 
     def handler(request: httpx.Request) -> httpx.Response:
         return httpx.Response(200, content=body)
@@ -210,13 +280,12 @@ def test_stream_surfaces_out_of_band_event_type() -> None:
     with _client(handler) as client:
         frames = list(client.stream("GET", "/api/interactions/stream"))
 
-    assert frames == [("interaction.answered", '{"interaction_id": "i1"}')]
+    assert frames == [("interaction.answered", '{"interaction_id": "i1"}', "7-0")]
 
 
-def test_iter_sse_data_mixes_typed_and_untyped_frames() -> None:
-    from tai42_cli.client import iter_sse_data
-
+def test_iter_sse_data_reads_each_frame_s_own_event_and_id() -> None:
     lines = [
+        "id: 12",
         "event: interaction.removed",
         'data: {"interaction_id": "i2"}',
         "",
@@ -225,9 +294,15 @@ def test_iter_sse_data_mixes_typed_and_untyped_frames() -> None:
     ]
 
     assert list(iter_sse_data(iter(lines))) == [
-        ("interaction.removed", '{"interaction_id": "i2"}'),
-        (None, '{"type": "agent.step"}'),
+        ("interaction.removed", '{"interaction_id": "i2"}', "12"),
+        (None, '{"type": "agent.step"}', None),
     ]
+
+
+def test_iter_sse_data_yields_no_frame_the_stream_ends_inside() -> None:
+    lines = ["id: 1", "event: a", "data: {}", "", "id: 2", "event: b", 'data: {"cut']
+
+    assert list(iter_sse_data(iter(lines))) == [("a", "{}", "1")]
 
 
 def test_stream_raises_typed_error_before_any_frame() -> None:
@@ -236,3 +311,53 @@ def test_stream_raises_typed_error_before_any_frame() -> None:
 
     with _client(handler) as client, pytest.raises(AuthError):
         list(client.stream("POST", "/api/agents/x/runs", json={}))
+
+
+def test_open_raw_gives_the_headers_then_the_body_in_chunks_as_they_arrive() -> None:
+    log: list[tuple[str, str]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.headers["accept"] == "application/x-tar"
+        assert request.headers["x-api-key"] == "secret-key"
+        assert request.url.params["depth"] == "1"
+        return httpx.Response(
+            200, headers={"content-type": "application/x-tar"}, stream=_RecordingStream([b"one", b"two"], log)
+        )
+
+    with (
+        _client(handler) as client,
+        client.open_raw("GET", "/api/files/x", params={"depth": "1"}, headers={"Accept": "application/x-tar"}) as raw,
+    ):
+        assert raw.headers["content-type"] == "application/x-tar"
+        assert log == []
+        for chunk in raw.iter_bytes():
+            log.append(("read", chunk.decode()))
+
+    assert log == [("emit", "one"), ("read", "one"), ("emit", "two"), ("read", "two")]
+
+
+def test_open_raw_raises_the_typed_error_on_entry() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(404, stream=_RecordingStream([b'{"error": ', b'"no such file"}'], []))
+
+    with (
+        _client(handler) as client,
+        pytest.raises(NotFoundError, match="no such file"),
+        client.open_raw("GET", "/api/files/x"),
+    ):
+        pytest.fail("a failure status must not open")
+
+
+def test_open_raw_lets_a_drop_while_the_body_is_read_out() -> None:
+    def dropped() -> Iterator[bytes]:
+        yield b"one"
+        raise httpx.ReadError("connection dropped")
+
+    with (
+        _client(lambda request: httpx.Response(200, content=dropped())) as client,
+        client.open_raw("GET", "/api/files/x") as raw,
+    ):
+        chunks = raw.iter_bytes()
+        assert next(chunks) == b"one"
+        with pytest.raises(httpx.ReadError, match="connection dropped"):
+            next(chunks)

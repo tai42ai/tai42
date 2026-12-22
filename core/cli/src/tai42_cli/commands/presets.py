@@ -1,7 +1,6 @@
 """``tai presets`` — manage preset tools and their versions.
 
-Thin wrappers over the ``/api/presets*`` routes. A preset whose ``base_tool`` is a
-spec-runnable agent's run tool is an authored agent; ``create`` writes both.
+Thin wrappers over the ``/api/presets*`` routes.
 """
 
 from __future__ import annotations
@@ -23,6 +22,7 @@ from tai42_cli.commands._common import (
     refuse_value_with_its_clear,
     seg,
 )
+from tai42_cli.commands._sharing import register_sharing_commands
 from tai42_cli.commands._state_binding_options import StateBindingFileOption, StateBindingOption, load_state_binding
 
 app = typer.Typer(
@@ -167,7 +167,7 @@ def _cleared_fields(options: _BodyFieldOptions, clears: dict[str, bool]) -> dict
 @app.command("list")
 @covers(("GET", "/api/presets"))
 def list_presets(ctx: typer.Context) -> None:
-    """List the store-backed (versioned) presets.
+    """List the store-backed (versioned) presets in your reach, each with its owner, visibility and enabled flag.
 
     Example: ``tai presets list``
     """
@@ -215,7 +215,7 @@ def create_preset(
     output_map_file: _OutputMapFile = None,
     output_map_template: _OutputMapTemplate = None,
 ) -> None:
-    """Create a versioned preset (or an authored agent, when the base tool is an agent).
+    """Create a versioned preset.
 
     Example: ``tai presets create greet --base-tool echo --description 'Greet a user' --kwargs '{"prefix":"hi"}'``
 
@@ -544,3 +544,8 @@ def set_version_tags(
     with ctx_obj.client() as client:
         data = client.put(f"/api/presets/{seg(name)}/versions/{seg(version)}/tags", json={"tags": list(tags or [])})
     emit_result(ctx_obj, data)
+
+
+register_sharing_commands(
+    app, group="presets", noun_with_article="a preset", path="/api/presets/{name}", argument_help="Preset name."
+)

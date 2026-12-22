@@ -1,5 +1,6 @@
 """Frozen descriptions of a stack — its shape, rendered manifest, feature env,
-per-stack resources — plus the shared session-scoped infra and its admin clients.
+per-stack resources — plus the shared session-scoped infra, its admin clients and the
+release of a stack's resources through them.
 
 :class:`StackConfig` profiles live in :mod:`tai42_e2e.manifests`; a booted
 :class:`~tai42_e2e.stack.TaiStack` consumes a config + :class:`Infra` +
@@ -51,9 +52,8 @@ class Infra:
     pg: PostgresAdmin
     variants: Variants
     # The module-capable checkpoint Redis admin (RediSearch + RedisJSON), present
-    # only when ``TAI_E2E_CHECKPOINT_REDIS_URL`` is set. The langgraph redis
-    # checkpoint/store agents leg allocates its own logical DB here; ``None`` means
-    # that leg's stacks skip.
+    # only when ``TAI_E2E_CHECKPOINT_REDIS_URL`` is set; a stack that needs the
+    # langgraph redis checkpoint allocates its own logical DB here.
     checkpoint_redis: RedisAdmin | None = None
     # The running stack this process drives instead of building stacks, or ``None``.
     # With a target the admin clients above are never connected.
@@ -89,11 +89,18 @@ class StackResources:
     broker_url: str | None = None
     broker_lease: BrokerLease | None = None
     # The per-stack logical DB on the module-capable checkpoint Redis (the
-    # langgraph redis checkpoint/store provider's home). ``None`` on every stack
+    # langgraph redis checkpoint provider's home). ``None`` on every stack
     # that runs the in-process ``memory`` provider instead.
     checkpoint_redis_idx: int | None = None
     checkpoint_redis_url: str | None = None
+    # An empty database of its own on the stack's Postgres server, for a service the
+    # stack runs that owns or introspects its whole schema; ``None`` on every other stack.
+    service_pg_db: str | None = None
     llm_base_url: str | None = None
+    # The scripted model server's root on the Anthropic Messages wire, a stack's ``ANTHROPIC_BASE_URL``.
+    anthropic_base_url: str | None = None
+    # The harness's refusing proxy, which the fake sandbox gives each command of the headless ``claude_code`` set.
+    refusing_proxy_url: str | None = None
     gh_webhook_secret: str | None = None
     # The Stripe integration profile's three coordinates. ``stripe_webhook_secret`` is the
     # HMAC secret the topic's ``stripe`` verifier reads and the test signs deliveries with
@@ -136,6 +143,32 @@ class StackResources:
     # The classifier vendor's root URL (no ``/v1`` path) an agent stack points at;
     # ``None`` on every stack that does not run the classify tool against the stub.
     classifier_base_url: str | None = None
+
+
+def release_stack_resources(infra: Infra, resources: StackResources) -> list[str]:
+    """Release an allocation: reap the broker lease, drop the stack DB and its service DB,
+    and release the Redis index(es). Every release runs even where an earlier one fails; the
+    failures are returned (a leaked vhost or database is a leak, as a leaked port is)."""
+    errors: list[str] = []
+    if resources.broker_lease is not None:
+        try:
+            resources.broker_lease.release()
+        except Exception as exc:
+            errors.append(f"release broker vhost {resources.broker_lease.vhost}: {exc!r}")
+    for dbname in (resources.pg_db, resources.service_pg_db):
+        if dbname is None:
+            continue
+        try:
+            infra.pg.drop_stack_db(dbname)
+        except Exception as exc:
+            errors.append(f"drop database {dbname}: {exc!r}")
+    if resources.checkpoint_redis_idx is not None:
+        if infra.checkpoint_redis is None:
+            errors.append("resources hold a checkpoint Redis DB but infra.checkpoint_redis is None (leak)")
+        else:
+            infra.checkpoint_redis.release_db(resources.checkpoint_redis_idx)
+    infra.redis.release_db(resources.redis_idx)
+    return errors
 
 
 @dataclass(frozen=True)

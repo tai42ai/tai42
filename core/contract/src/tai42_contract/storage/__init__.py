@@ -2,22 +2,24 @@
 
 ``Storage`` is "where content is stored" — distinct from
 :mod:`tai42_contract.template` ("what we do with it", the render mixins). The store
-exposes the text surface ``load`` / ``list`` / ``upload`` / ``delete`` /
-``delete_dir``, the metadata read ``stat`` (content type and byte size), the bounded
+exposes the text surface ``load`` / ``list`` / ``upload`` / ``delete``, the set delete
+``delete_objects``, the metadata read ``stat`` (content type and byte size), the bounded
 read ``load_range``, the binary surface ``load_bytes`` / ``upload_bytes`` and the
-whole-object read ``load_object`` (the bytes with their content type), with the
-module-level ``assert_not_root`` guarding deletes against the store root. ``stat`` and
+whole-object read ``load_object`` (the bytes with their content type). The module-level
+``canonical_store_key`` is the one rule of what a store key is and ``is_name_segment`` of what
+its segments name; ``assert_not_root`` (guarding deletes against the store root) and
+``directory_prefix`` read them. ``stat`` and
 ``load_range`` are abstract: only the backend knows an object's size and how to read a
-slice of it without reading all of it. ``load_bytes`` / ``upload_bytes`` ship
-text-bridging defaults and ``load_object`` a default built on ``load_bytes`` and
-``stat``; binary-native backends override them.
+slice of it without reading all of it. ``delete_objects`` ships a default built on
+``delete``, ``load_bytes`` / ``upload_bytes`` text-bridging defaults and ``load_object`` a
+default built on ``load_bytes`` and ``stat``; a backend with a native form overrides them.
 """
 
 from __future__ import annotations
 
 import builtins
-import posixpath
 from abc import ABC, abstractmethod
+from collections.abc import Sequence
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -90,39 +92,89 @@ class StoredObject(BaseModel):
     content_type: str | None
 
 
-def assert_not_root(path: str) -> None:
-    """Reject a directory path that resolves to the storage root.
+def is_name_segment(segment: str) -> bool:
+    """Whether ``segment`` of a ``/``-separated store key or directory path is a name.
 
-    A blank path, one consisting only of slashes and dots (``""``, ``"."``,
-    ``"/"``, ``"  "``), or one whose normalized form escapes to or above the
-    root (``"a/.."``, ``"./x/../.."``) would target every stored item, so
-    deleting it is refused. Shared by all storage backends to keep the guard
-    identical.
+    Every segment is a name but the empty one, ``.`` and ``..``; spaces and dots inside a
+    segment are part of its name (``"...."`` and ``" "`` are names).
     """
-    if not path or path.strip().strip("/.") == "":
-        raise ValueError("Refusing to delete the storage root; a directory path is required.")
-    normalized = posixpath.normpath(path.strip())
-    if normalized in (".", "/", "//") or normalized == ".." or normalized.startswith(("../", "/../")):
-        raise ValueError("Refusing to delete the storage root; a directory path is required.")
+    return segment not in ("", ".", "..")
+
+
+def canonical_store_key(key: str) -> str:
+    """Return ``key`` when it is a canonical store key; raise ``ValueError`` naming what it breaks otherwise.
+
+    A store key is ``/``-separated names (:func:`is_name_segment`) with no backslash and no NUL.
+    """
+    if not all(is_name_segment(segment) for segment in key.split("/")):
+        raise ValueError(
+            f"non-canonical store key {key!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
+        )
+    if "\\" in key or "\x00" in key:
+        raise ValueError(f"non-canonical store key {key!r}: a key holds no backslash and no NUL")
+    return key
+
+
+def _at_or_above_storage_root(path: str) -> bool:
+    """Whether the directory ``path`` is the storage root or above it, rather than a directory under it.
+
+    Read segment by segment: a name (:func:`is_name_segment`) steps down, ``..`` steps back up
+    and an empty or ``.`` segment stays. ``path`` is the root when it ends where it started
+    (``""``, ``"/"``, ``"./"``, ``"a/.."``) and above it when it steps higher (``"../a"``).
+    """
+    depth = 0
+    for segment in path.split("/"):
+        if segment == "..":
+            if depth == 0:
+                return True
+            depth -= 1
+        elif is_name_segment(segment):
+            depth += 1
+    return depth == 0
+
+
+def assert_not_root(path: str) -> None:
+    """Reject a directory path that is the storage root or above it (see :func:`_at_or_above_storage_root`).
+
+    Such a path would target every stored item or none under the root, so deleting it is
+    refused. A path holding a name (:func:`is_name_segment`) that stays beneath the root,
+    ``"...."`` and ``" "`` included, is a directory.
+    """
+    if _at_or_above_storage_root(path):
+        raise ValueError("Refusing to delete the storage root or above it; a directory path is required.")
 
 
 def directory_prefix(directory: str) -> str:
     """The key prefix every object beneath ``directory`` starts with: the directory and one ``/``.
 
-    Surrounding slashes are dropped (``"a/b/"`` and ``"/a/b"`` are ``"a/b/"``). A blank
-    ``directory`` (``""``, ``"/"``) names no directory and raises ``ValueError``.
+    Surrounding slashes are dropped (``"a/b/"`` and ``"/a/b"`` are ``"a/b/"``). A ``directory``
+    that is the storage root or above it (as :func:`assert_not_root` reads it: ``""``, ``"/"``,
+    ``"."``, ``"a/.."``, ``"../a"``) raises ``ValueError`` naming the root; any other whose
+    stripped form is no store key (:func:`canonical_store_key`) raises ``ValueError`` naming the
+    key rule.
     """
-    name = directory.strip("/")
-    if not name.strip():
-        raise ValueError("A directory path is required; a blank path names no directory.")
-    return f"{name}/"
+    if _at_or_above_storage_root(directory):
+        raise ValueError(f"A directory path is required; {directory!r} is the storage root or above it.")
+    stripped = directory.strip("/")
+    try:
+        canonical_store_key(stripped)
+    except ValueError as exc:
+        raise ValueError(f"{directory!r} is no directory: {exc}") from exc
+    return f"{stripped}/"
 
 
 class Storage(ABC):
     """The abstract object-store contract: load, list, upload and delete objects by path.
 
     Files and directories share one id space; a backend maps missing objects to
-    ``FileNotFoundError`` and colliding paths to :class:`StoragePathConflictError`.
+    ``FileNotFoundError``, colliding paths to :class:`StoragePathConflictError`, and a
+    path or content it refuses to hold to ``ValueError`` naming why.
+
+    An upload is seen whole: a reader of ``path`` while an upload runs gets the object as it
+    stood (or ``FileNotFoundError`` where none stood) or the new one entire, never part of
+    either. An upload that fails or is cut short leaves one of those two as well; the error the
+    caller gets does not say which, and the backend may still commit the new object after the
+    caller has it.
     """
 
     @abstractmethod
@@ -146,8 +198,8 @@ class Storage(ABC):
         With no ``directory``, every object in the store. With a ``directory``, only the
         objects beneath it (the paths starting with :func:`directory_prefix` of it), read
         from the backend by that prefix rather than by listing the whole store; a
-        directory holding no objects answers ``[]``. A blank ``directory`` raises
-        ``ValueError``.
+        directory holding no objects answers ``[]``. A ``directory`` :func:`directory_prefix`
+        refuses raises its ``ValueError``.
         """
         raise NotImplementedError
 
@@ -171,15 +223,20 @@ class Storage(ABC):
         """
         raise NotImplementedError
 
-    @abstractmethod
-    async def delete_dir(self, path: str) -> None:
-        """Delete every object under ``path``.
+    async def delete_objects(self, paths: Sequence[str]) -> None:
+        """Delete every object of ``paths``; an object already absent is deleted already.
 
-        Path and existence validation (``ValueError`` / ``FileNotFoundError``) must complete
-        before any deletion begins — once destruction starts, failures surface as other
-        exception types, so callers can treat those two as pre-mutation.
+        An empty ``paths`` deletes nothing. A failure once deletion began propagates as the
+        backend raises it, with the objects before it possibly deleted.
+
+        Default: :meth:`delete` per path, its ``FileNotFoundError`` taken as deleted. A backend
+        with a bulk delete (e.g. S3) overrides, so a set costs it one request per batch.
         """
-        raise NotImplementedError
+        for path in paths:
+            try:
+                await self.delete(path)
+            except FileNotFoundError:
+                continue
 
     async def load_bytes(self, path: str) -> bytes:
         """Return the raw bytes at ``path``, with the same ``FileNotFoundError`` contract as :meth:`load`.
@@ -234,4 +291,13 @@ class Storage(ABC):
         raise NotImplementedError
 
 
-__all__ = ["ObjectStat", "Storage", "StoragePathConflictError", "StoredObject", "assert_not_root", "directory_prefix"]
+__all__ = [
+    "ObjectStat",
+    "Storage",
+    "StoragePathConflictError",
+    "StoredObject",
+    "assert_not_root",
+    "canonical_store_key",
+    "directory_prefix",
+    "is_name_segment",
+]

@@ -4,9 +4,10 @@
 
 A GitHub-backed `Storage` provider for the TAI ecosystem. It stores content as
 files in a GitHub repository and serves the full `tai42_contract.storage.Storage`
-surface — the text methods (`load` / `list` / `upload` / `delete` / `delete_dir`)
-plus the metadata read `stat`, the bounded read `load_range` and the binary
-methods (`load_bytes` / `upload_bytes` / `load_object`).
+surface — the text methods (`load` / `list` / `upload` / `delete`) and the set
+delete `delete_objects` (the contract's per-path default), plus the metadata read
+`stat`, the bounded read `load_range` and the binary methods (`load_bytes` /
+`upload_bytes` / `load_object`).
 
 ## The TAI ecosystem
 
@@ -96,8 +97,7 @@ a log line, repr, or error message.
   a `truncated` response rather than acting on a partial listing. `list(directory)`
   reads the tree of that directory alone (`<branch>:<directory>`), so it grows with
   the directory, not the repository; a directory that does not exist answers `[]`
-  once the branch is confirmed to exist. `delete_dir` lists the directory the same
-  way.
+  once the branch is confirmed to exist.
 - **`stat`** is one Contents API call asking for the object form
   (`Accept: application/vnd.github.object+json`): it answers the file's `size`,
   and infers `content_type` from the path suffix — GitHub stores no per-object

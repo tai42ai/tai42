@@ -187,8 +187,8 @@ than a minute.
 A change made under a bound fixed before it started cannot wait out such a roll: a change
 run as a backend job (a queued or synchronous tool task, a schedule or hook forwarded to
 the backend, a callback's tool) runs under the job's budget, and a call from a live caller (an
-MCP tool call, a `POST /api/run-tool` call such as `tai tools run`, an agent run, a
-conversation turn; a preset run through any of these) runs under the turn budget when
+MCP tool call, a `POST /api/run-tool` call such as `tai tools run`, a conversation
+turn; a preset run through any of these) runs under the turn budget when
 `TAI_TURN_TIMEOUT_SECONDS` is set. Such a change hands its roll to the worker it runs for —
 the `tai backend` worker that ran the job, or the worker serving the call — and answers at
 once with `roll_deferred: true`, `roll_deferred_to` naming that worker, and no roll rows.
@@ -231,7 +231,8 @@ process manager's own stop timeout room above the cap plus the app's shutdown bo
 ## Conversations and person linking
 
 The conversation bridge turns one inbound message — from an authed API caller
-(`door=api`) or a registered channel adapter (`door=channel`) — into an agent or
+(`door=api:conversations-messages`) or a registered channel adapter
+(`door=channel:<name>`) — into an agent or
 tool turn whose answer is durably stored and delivered back. A **route** binds a
 door to a target: an `agent` run (threaded conversation memory) or a `tool`
 dispatch (stateless, one call per message). Routes are managed over
@@ -253,7 +254,7 @@ Each `(target_kind, target_name)` may carry a `TargetConversationConfig`:
 |---|---|
 | `multichannel` | `bool`, default `false`. Opts the target into person linking. With it off, `/link`, `/unlink` and any pair code reach the target as ordinary text — no behavior change. |
 | `greeting_template` | `str \| None`, default `None`. A first-contact greeting. `None` means no greeting; a blank string is refused — `null` is the spelling for "no greeting". |
-| `state_binding` | `StateBinding \| None`, default `None`. The state binding the route applies around each turn of its target, agent or tool: its injections land in the run input before the run, and its updates evaluate over the run's value after a successful run. A `subject_expr` may be omitted: the subject is then the turn's own conversation (the ambient door context's candidate of the state's declared subject kind). |
+| `state_binding` | `StateBinding \| None`, default `None`. The state binding the route applies around each turn of its target, whatever its kind: its injections land in the turn's input before the turn (a tool's run input; a session's input `{text, attachments}`, which must stay one), and its updates evaluate over the turn's value after a clean end (a tool run's value; a session turn's last answer, its structured value where it gave one). A `subject_expr` may be omitted: the subject is then the turn's own conversation (the ambient door context's candidate of the state's declared subject kind). |
 
 `greeting_template` may reference **only** the `{pairing_code}` placeholder; any
 other `{...}` field is refused at write time so a typo cannot render literally.
@@ -278,10 +279,10 @@ value option:
 # PUT /api/conversation-configs/{target_kind}/{target_name}
 tai conversations config-set agent assistant --multichannel \
   --greeting-template 'Hi! Pair another channel with {pairing_code}'
-tai conversations config-set agent assistant \
+tai conversations config-set tool lookup \
   --state-binding '{"states": [{"state": "status", "input_injections": [{"jq": {"content": ".note"}, "into": "context"}]}]}'
-tai conversations config-set agent assistant --state-binding-file binding.json
-tai conversations config-set agent assistant --clear-state-binding --clear-greeting-template
+tai conversations config-set tool lookup --state-binding-file binding.json
+tai conversations config-set tool lookup --clear-state-binding --clear-greeting-template
 tai conversations config-list                  # GET /api/conversation-configs
 tai conversations config-get agent assistant   # GET .../{target_kind}/{target_name}
 tai conversations config-delete agent assistant # DELETE .../{target_kind}/{target_name}
@@ -368,9 +369,9 @@ address — with the run's parked interactions bound as `$parked`. Map those ont
 tool's own parameter names and pull `.code` out of the result:
 
 ```bash
-tai conversations create pair-mint --door channel --target-kind tool \
-  --target-name get_pairing_code --execution-key svc \
-  --channel telegram --identity <bot-id> \
+tai conversations create pair-mint --door channel:telegram --target-kind tool \
+  --target-name get_pairing_code --runs-as svc \
+  --identity <bot-id> \
   --start-expr '{channel: .channel, our_identity: .our_identity, sender: .sender}' \
   --reply-expr '.code'
 ```

@@ -9,15 +9,13 @@ projects normally.
 
 from __future__ import annotations
 
-import mimetypes
 from types import SimpleNamespace
-from typing import ClassVar
 
 import pytest
 from fastmcp.utilities.types import Image
 from tai42_contract.manifest import ApiToolsConfig
-from tai42_contract.storage import ObjectStat, Storage
-from tai42_contract.template import TemplateBodyError, TemplatedText
+from tai42_contract.template import TemplateBodyError
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 import tai42_skeleton.operations.resources as resources_ops
 from tai42_skeleton.operations import (
@@ -29,7 +27,6 @@ from tai42_skeleton.operations import (
 )
 from tai42_skeleton.operations.projection import project_operations
 from tai42_skeleton.operations.resources import get_resource_by_id
-from tai42_skeleton.template.media import MediaBlock
 
 from .._fakes.content_fixtures import (
     FILES_INSTALL_LINE,
@@ -38,43 +35,20 @@ from .._fakes.content_fixtures import (
     RAGGED_CSV_MESSAGE,
     locked_pdf,
 )
-from .._fakes.listing import keys_under
-from .._fakes.recording_storage import RecordingStorage
-from .._fakes.template_holders import app_held_templates, app_write_refused_by
+from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._fakes.resource_loader import ScriptedResourceLoader
+from .._fakes.stored_use import EveryStoredIdUsable
+from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 
 
-class _ResourceManager:
-    def __init__(
-        self,
-        *,
-        loaded: str | MediaBlock = "",
-        rendered: str = "",
-        raise_exc: Exception | None = None,
-    ) -> None:
-        self.load_calls: list[str] = []
-        self.render_calls: list[tuple[str | None, dict | None]] = []
-        self._loaded = loaded
-        self._rendered = rendered
-        self._raise = raise_exc
-
-    async def load_file(self, source: str) -> str | MediaBlock:
-        self.load_calls.append(source)
-        if self._raise is not None:
-            raise self._raise
-        return self._loaded
-
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        self.render_calls.append((text.content, text.kwargs))
-        return self._rendered
-
-
-def _bind(monkeypatch: pytest.MonkeyPatch, manager: _ResourceManager) -> None:
+def _bind(monkeypatch: pytest.MonkeyPatch, manager: ScriptedResourceLoader) -> None:
     fake_app = SimpleNamespace(storage=SimpleNamespace(resource_manager=manager))
     monkeypatch.setattr(resources_ops, "tai42_app", fake_app)
 
 
 async def test_returns_loaded_text_unrendered(monkeypatch: pytest.MonkeyPatch) -> None:
-    manager = _ResourceManager(loaded="raw {{ body }}")
+    manager = ScriptedResourceLoader(loaded="raw {{ body }}")
     _bind(monkeypatch, manager)
 
     result = await get_resource_by_id("doc.txt")
@@ -86,14 +60,14 @@ async def test_returns_loaded_text_unrendered(monkeypatch: pytest.MonkeyPatch) -
 
 async def test_returns_media_block(monkeypatch: pytest.MonkeyPatch) -> None:
     block = Image(data=b"\x89PNG\r\n", format="png")
-    manager = _ResourceManager(loaded=block)
+    manager = ScriptedResourceLoader(loaded=block)
     _bind(monkeypatch, manager)
 
     assert await get_resource_by_id("logo.png") is block
 
 
 async def test_renders_text_with_kwargs(monkeypatch: pytest.MonkeyPatch) -> None:
-    manager = _ResourceManager(loaded="Hello {{ name }}", rendered="Hello Ada")
+    manager = ScriptedResourceLoader(loaded="Hello {{ name }}", rendered="Hello Ada")
     _bind(monkeypatch, manager)
 
     result = await get_resource_by_id("greeting.j2", {"name": "Ada"})
@@ -104,7 +78,7 @@ async def test_renders_text_with_kwargs(monkeypatch: pytest.MonkeyPatch) -> None
 
 async def test_render_of_media_is_bad_request(monkeypatch: pytest.MonkeyPatch) -> None:
     # The op raises the typed 400 for a render ``ValueError``.
-    manager = _ResourceManager(loaded=Image(data=b"\x89PNG", format="png"))
+    manager = ScriptedResourceLoader(loaded=Image(data=b"\x89PNG", format="png"))
     _bind(monkeypatch, manager)
 
     with pytest.raises(BadRequestError, match="Cannot render media"):
@@ -113,7 +87,7 @@ async def test_render_of_media_is_bad_request(monkeypatch: pytest.MonkeyPatch) -
 
 async def test_missing_is_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
     # The op maps a ``FileNotFoundError`` to the route 404.
-    manager = _ResourceManager(raise_exc=FileNotFoundError("greeting.j2"))
+    manager = ScriptedResourceLoader(raise_exc=FileNotFoundError("greeting.j2"))
     _bind(monkeypatch, manager)
 
     with pytest.raises(NotFoundError, match="not found"):
@@ -127,15 +101,17 @@ async def test_rejects_traversal_id(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_skeleton.storage import StorageRegistry
     from tai42_skeleton.template import ResourceManager
 
-    from ..template.test_resource_manager import _InMemoryStorage
+    from .._fakes.memory_storage import InMemoryTextStorage
 
     registry = StorageRegistry()
-    registry.register_storage(_InMemoryStorage)
+    registry.register_storage(InMemoryTextStorage)
     real_manager = ResourceManager(
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
+        stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(
         resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=real_manager))
@@ -146,7 +122,7 @@ async def test_rejects_traversal_id(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_broken_jinja_is_bad_request(monkeypatch: pytest.MonkeyPatch) -> None:
-    manager = _ResourceManager(loaded="{{ oops")
+    manager = ScriptedResourceLoader(loaded="{{ oops")
     _bind(monkeypatch, manager)
 
     async def _broken(text, locale=None) -> str:
@@ -158,46 +134,22 @@ async def test_broken_jinja_is_bad_request(monkeypatch: pytest.MonkeyPatch) -> N
     assert str(caught.value) == "resource 't.j2' is not a renderable template: unexpected end of template"
 
 
-class _BytesStorage(Storage):
-    """A binary-native store: ``load_bytes`` serves the raw stored bytes."""
+_NOT_UTF8: dict[str, bytes] = {
+    # Latin-1 text: detected as text, but its bytes are not UTF-8.
+    "notes.txt": "Caf\u00e9 cr\u00e8me, na\u00efve r\u00e9sum\u00e9 d\u00e9j\u00e0 vu.\nSecond line.\n".encode(
+        "latin-1"
+    ),
+    "doc.rtf": "{\\rtf1\\ansi caf\u00e9}".encode("latin-1"),
+    # Bytes no loader handles.
+    "blob.bin": bytes(range(256)) * 4,
+}
 
-    items: ClassVar[dict[str, bytes]] = {
-        # Latin-1 text: detected as text, but its bytes are not UTF-8.
-        "notes.txt": "Caf\u00e9 cr\u00e8me, na\u00efve r\u00e9sum\u00e9 d\u00e9j\u00e0 vu.\nSecond line.\n".encode(
-            "latin-1"
-        ),
-        "doc.rtf": "{\\rtf1\\ansi caf\u00e9}".encode("latin-1"),
-        # Bytes no loader handles.
-        "blob.bin": bytes(range(256)) * 4,
-    }
 
-    async def load_bytes(self, path: str) -> bytes:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
+class _BytesStorage(InMemoryBytesStorage):
+    """Stored bytes that are not UTF-8 text."""
 
-    async def load(self, path: str) -> str:
-        return (await self.load_bytes(path)).decode("utf-8")
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(sorted(self.items), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        raise NotImplementedError
-
-    async def delete(self, path: str) -> None:
-        raise NotImplementedError
-
-    async def delete_dir(self, path: str) -> None:
-        raise NotImplementedError
-
-    async def stat(self, path: str) -> ObjectStat:
-        content_type, _ = mimetypes.guess_type(path)
-        return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
+    def __init__(self) -> None:
+        super().__init__(_NOT_UTF8)
 
 
 def _bind_real(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -210,7 +162,9 @@ def _bind_real(monkeypatch: pytest.MonkeyPatch) -> None:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
+        stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
 
@@ -237,15 +191,17 @@ async def test_over_cap_is_bad_request(monkeypatch: pytest.MonkeyPatch) -> None:
         await get_resource_by_id("notes.txt")
 
 
-def _bind_recording(monkeypatch: pytest.MonkeyPatch, objects: dict[str, bytes]) -> RecordingStorage:
+def _bind_recording(monkeypatch: pytest.MonkeyPatch, objects: dict[str, bytes]) -> InMemoryBytesStorage:
     from tai42_skeleton.template import ResourceManager
 
-    provider = RecordingStorage({key: (data, None) for key, data in objects.items()})
+    provider = InMemoryBytesStorage(objects)
     manager = ResourceManager(
         provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
+        stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(resources_ops, "tai42_app", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
     return provider
@@ -275,16 +231,8 @@ def test_projects_as_a_read_tool() -> None:
     reg = OperationRegistry()
     reg.register(operation_metadata_of(get_resource_by_id))
 
-    class _Rec:
-        def __init__(self) -> None:
-            self.registered: dict[str, dict] = {}
-
-        def tool(self, *, force, name, tags, annotations):
-            self.registered[name] = {"annotations": annotations}
-            return lambda fn: fn
-
-    app = SimpleNamespace(tools=_Rec())
-    names = project_operations(app, ApiToolsConfig(), registry=reg)
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
+    names = project_operations(app, ApiToolsConfig(), registry=reg, routes=routes_serving_every_operation_of(reg))
 
     assert names == ["get_resource_by_id"]  # default-in read door
     assert app.tools.registered["get_resource_by_id"]["annotations"] is None  # not destructive

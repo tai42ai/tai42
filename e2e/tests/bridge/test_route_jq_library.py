@@ -38,14 +38,14 @@ def suite_jq_library(bridge_stack: tuple[TaiStack, str]) -> None:
 @pytest.mark.usefixtures("suite_jq_library")
 async def test_a_route_start_expr_calls_a_library_def(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     probe = uniq("lib-route")
-    exec_key = uniq("lib-route-exec")
-    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
+    runs_as = uniq("lib-route-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     caller = await bridge.mint_key(user_id=uniq("lib-route-caller"), scopes=["e2e-all"])
     route_name = uniq("lib-route").replace("_", "-")
     await bridge.create_tool_api_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=runs_as,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr=f"{{key: {json.dumps(probe)}, value: (.message | e2e_shout)}}",
         reply_expr="null",

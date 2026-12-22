@@ -23,7 +23,7 @@ from tai42_kit.conversations.inbound_media import build_inbound_media_params, in
 
 def test_build_media_params_full_descriptor():
     params = build_inbound_media_params(
-        door="probe",
+        door="channel:probe",
         kind=InboundMediaKind.IMAGE,
         media_id="abc",
         mime_type="image/png",
@@ -45,7 +45,7 @@ def test_build_media_params_full_descriptor():
 
 def test_build_media_params_omits_absent_values():
     params = build_inbound_media_params(
-        door="probe",
+        door="channel:probe",
         kind="document",
         media_id=None,
         mime_type="",
@@ -71,15 +71,15 @@ def test_build_media_params_omits_absent_values():
 def test_build_media_params_drops_over_cap_value_not_truncated():
     at_cap = "a" * ENTRY_PARAM_VALUE_MAX_CHARS
     over_cap = "b" * (ENTRY_PARAM_VALUE_MAX_CHARS + 1)
-    at = build_inbound_media_params(door="probe", kind="image", media_id=at_cap)
+    at = build_inbound_media_params(door="channel:probe", kind="image", media_id=at_cap)
     assert at[MEDIA_ID_PARAM] == at_cap
-    over = build_inbound_media_params(door="probe", kind="image", media_id=over_cap)
+    over = build_inbound_media_params(door="channel:probe", kind="image", media_id=over_cap)
     assert MEDIA_ID_PARAM not in over
 
 
 def test_build_media_params_unknown_kind_raises():
     with pytest.raises(ValueError, match="gif"):
-        build_inbound_media_params(door="probe", kind="gif")
+        build_inbound_media_params(door="channel:probe", kind="gif")
 
 
 def test_placeholder_per_kind():
@@ -111,7 +111,8 @@ def test_placeholder_unknown_kind_raises():
 def test_an_over_cap_value_is_logged_under_the_door_it_came_through(caplog: pytest.LogCaptureFixture):
     over_cap = "b" * (ENTRY_PARAM_VALUE_MAX_CHARS + 1)
     with caplog.at_level(logging.WARNING, logger="tai42_kit.conversations.entry_params"):
-        build_inbound_media_params(door="probe-door", kind="image", media_id=over_cap)
+        build_inbound_media_params(door="channel:probe-door", kind="image", media_id=over_cap)
     assert [r.getMessage() for r in caplog.records] == [
-        f"probe-door entry param 'media_id' dropped: value over the {ENTRY_PARAM_VALUE_MAX_CHARS}-character limit"
+        f"channel:probe-door entry param 'media_id' dropped: value over the "
+        f"{ENTRY_PARAM_VALUE_MAX_CHARS}-character limit"
     ]

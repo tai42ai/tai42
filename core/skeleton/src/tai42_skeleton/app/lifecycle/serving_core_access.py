@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     import mcp
     from tai42_contract.conversations import TargetBindValidator
 
-    from tai42_skeleton.agent.binding import AgentBinding
     from tai42_skeleton.app.http import HttpSurface
     from tai42_skeleton.app.server import ServingCore
     from tai42_skeleton.app.sessions import SessionRegistry
@@ -30,6 +29,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.conversations.target_validators import TargetBindValidatorRegistry
     from tai42_skeleton.jq_library.referees import JqLibraryRefereeRegistry
     from tai42_skeleton.manifest import Manifest
+    from tai42_skeleton.ownership.registry import OwnershipRegistry
     from tai42_skeleton.presets.base_tool_config import PresetInputSchemaSupportRegistry
     from tai42_skeleton.presets.manager import PresetManager
     from tai42_skeleton.presets.seeds import PresetSeedRegistry
@@ -42,7 +42,6 @@ if TYPE_CHECKING:
         StatesConsumerListerRegistry,
         StatesService,
     )
-    from tai42_skeleton.storage.prefix_marks import PrefixMarkRegistry
     from tai42_skeleton.template import ResourceManager
     from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
     from tai42_skeleton.tools import (
@@ -51,6 +50,7 @@ if TYPE_CHECKING:
         ToolPauseRegistry,
         ToolRefsRegistry,
         ToolRetryRegistry,
+        ToolRunKindRegistry,
         ToolTierRegistry,
     )
     from tai42_skeleton.tools.binding import ToolBinding
@@ -190,14 +190,6 @@ class ServingCoreAccessMixin(LifecycleState):
         self._serving_core._mcp_preset_conflicts = value
 
     @property
-    def _mcp_credential_demanded(self) -> set[str]:
-        return self._serving_core._mcp_credential_demanded
-
-    @_mcp_credential_demanded.setter
-    def _mcp_credential_demanded(self, value: set[str]) -> None:
-        self._serving_core._mcp_credential_demanded = value
-
-    @property
     def _mcp_listed_tools(self) -> dict[str, list["mcp.types.Tool"]]:
         return self._serving_core._mcp_listed_tools
 
@@ -234,10 +226,6 @@ class ServingCoreAccessMixin(LifecycleState):
         return self._serving_core._tool_binding
 
     @property
-    def _agent_binding(self) -> "AgentBinding":
-        return self._serving_core._agent_binding
-
-    @property
     def _backend_holder(self) -> "BackendHolder":
         return self._serving_core._backend_holder
 
@@ -258,8 +246,8 @@ class ServingCoreAccessMixin(LifecycleState):
         return self._serving_core._channel_registry
 
     @property
-    def _prefix_mark_registry(self) -> "PrefixMarkRegistry":
-        return self._serving_core._prefix_mark_registry
+    def _ownership_registry(self) -> "OwnershipRegistry":
+        return self._serving_core._ownership_registry
 
     @property
     def _write_validator_registry(self) -> "PresetWriteValidatorRegistry":
@@ -300,6 +288,10 @@ class ServingCoreAccessMixin(LifecycleState):
     @property
     def _tool_pause_registry(self) -> "ToolPauseRegistry":
         return self._serving_core._tool_pause_registry
+
+    @property
+    def _tool_run_kind_registry(self) -> "ToolRunKindRegistry":
+        return self._serving_core._tool_run_kind_registry
 
     @property
     def _rename_referee_registry(self) -> "ToolRenameRefereeRegistry":

@@ -1,0 +1,30 @@
+spec_version: 1
+namespace: acme
+name: door-multi-router
+package: acme-door-multi-router
+version: 1.0.0
+description: A neutral plugin with two route modules under one door
+license: Apache-2.0
+contract: '>=0.1,<1000'
+categories: [dev]
+provides:
+  - kind: router
+    name: users
+    module: door_multi_router_plugin.routes_users
+    description: d
+    routes:
+      base: door-multi/users
+      paths:
+        - path: /me
+          methods: [GET]
+          public: false
+  - kind: router
+    name: login
+    module: door_multi_router_plugin.routes_login
+    description: d
+    routes:
+      base: door-multi/login
+      paths:
+        - path: /session
+          methods: [POST]
+          public: false

@@ -2,7 +2,8 @@
 
 Every write door hands its references here; a miss is one 400 naming every unresolved
 reference, one line each, in the order the door gave them. A ``template`` reference is a
-stored template id, resolved by the storage provider.
+stored template id, resolved by the storage provider; an ``agent`` reference is an agent
+template's name, resolved by the template store.
 """
 
 from __future__ import annotations
@@ -13,11 +14,11 @@ from dataclasses import dataclass
 from typing import Literal
 
 from tai42_contract.tools import TemplateRef
-from tai42_kit.template.references import template_fault_lines
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.operations.storage_provider import storage_provider
+from tai42_skeleton.sessions.template_store import agent_template_store
+from tai42_skeleton.storage.references import template_fault_lines
 
 
 @dataclass(frozen=True)
@@ -45,11 +46,16 @@ def reference_refusal(missing: Sequence[RegistryReference]) -> str:
     return "\n".join(_refusal_line(ref) for ref in missing)
 
 
-async def _unresolved_names(refs: list[RegistryReference]) -> set[RegistryReference]:
-    """The tool, agent and channel refs the live registries do not serve.
+async def _agent_template_names() -> set[str]:
+    """The names of the agent templates the store holds."""
+    return set(await agent_template_store().list_active())
 
-    A tool is looked up by its name, each distinct name once; the agent and channel registries
-    are read whole, at most once each.
+
+async def _unresolved_names(refs: list[RegistryReference]) -> set[RegistryReference]:
+    """The tool, agent and channel refs the live registries and the template store do not serve.
+
+    A tool is looked up by its name, each distinct name once; the agent templates' names and the
+    channel registry are read whole, at most once each.
     """
     tool_names = list(dict.fromkeys(ref.name for ref in refs if ref.registry == "tool"))
     served_tools = dict(
@@ -67,7 +73,7 @@ async def _unresolved_names(refs: list[RegistryReference]) -> set[RegistryRefere
             served = served_tools[ref.name]
         elif ref.registry == "agent":
             if agents is None:
-                agents = set(instance.app.agents.all_agents())
+                agents = await _agent_template_names()
             served = ref.name in agents
         elif ref.registry == "channel":
             if channels is None:
@@ -91,9 +97,7 @@ async def reference_fault_lines(refs: Iterable[RegistryReference]) -> list[str]:
     """One refusal line per unresolved ref, in input order, de-duplicated."""
     unique = list(dict.fromkeys(refs))
     missing = await _unresolved_names(unique)
-    template_lines = await template_fault_lines(
-        storage_provider(), (as_template_ref(ref) for ref in unique if ref.registry == "template")
-    )
+    template_lines = await template_fault_lines(as_template_ref(ref) for ref in unique if ref.registry == "template")
     lines: list[str] = []
     for ref in unique:
         if ref.registry == "template":

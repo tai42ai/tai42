@@ -9,6 +9,7 @@ named text itself is.
 from __future__ import annotations
 
 import pytest
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.tools import ReferenceHolder
 
 import tai42_skeleton.operations.storage as storage_ops
@@ -18,6 +19,7 @@ from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import state_templates as state_templates_ops
 from tai42_skeleton.tools import holder_kinds
 
+from .._fakes.owned_records import FixtureRecord, registered_records
 from .._fakes.stored_programs import InstalledPrograms, install_stored_programs
 
 pytestmark = pytest.mark.usefixtures("admin_caller")
@@ -55,7 +57,7 @@ async def test_a_text_a_held_text_includes_at_any_depth_is_held(installed: Insta
     with pytest.raises(ConflictError) as caught:
         await templates_ops.delete_template(path)
 
-    assert f"stored template '{path}' cannot be deleted — held by:" in str(caught.value)
+    assert f"file {path} cannot be deleted — held by:" in str(caught.value)
     assert f"state template 't' names '{_TOP}' at template_jq.top.jq" in str(caught.value)
     assert path in installed.store.items
 
@@ -73,8 +75,9 @@ async def test_a_text_no_held_text_reaches_is_deleted(installed: InstalledProgra
     assert _LOOSE not in installed.store.items
 
 
-def _hold_directly(template_id: str) -> ReferenceHolder:
-    """Register a referee whose hook ``h`` names ``template_id``; answer its holder."""
+def _hold_directly(monkeypatch: pytest.MonkeyPatch, template_id: str) -> ReferenceHolder:
+    """Register a referee whose hook ``h``, the caller's own, names ``template_id``; answer its holder."""
+    registered_records(monkeypatch, {"hooks": {"h": FixtureRecord(owner="admin")}})
     holder = holder_kinds.HOOK.holder(
         name="h",
         locator={"template": template_id, "site": "condition"},
@@ -89,7 +92,7 @@ def _hold_directly(template_id: str) -> ReferenceHolder:
 
 
 async def test_a_text_a_held_text_names_by_a_literal_is_held_and_one_it_names_by_an_expression_is_not(
-    installed: InstalledPrograms,
+    installed: InstalledPrograms, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     installed.store.items.update(
         {
@@ -98,7 +101,7 @@ async def test_a_text_a_held_text_names_by_a_literal_is_held_and_one_it_names_by
             "parts/computed.jq": b"true",
         }
     )
-    _hold_directly("programs/mixed.jq")
+    _hold_directly(monkeypatch, "programs/mixed.jq")
 
     with pytest.raises(ConflictError, match=r"hook 'h' names 'programs/mixed\.jq' at condition"):
         await templates_ops.delete_template("parts/literal.jq")
@@ -108,18 +111,22 @@ async def test_a_text_a_held_text_names_by_a_literal_is_held_and_one_it_names_by
     assert "parts/computed.jq" not in installed.store.items
 
 
-async def test_a_held_id_that_is_not_stored_is_refused_and_reaches_nothing(installed: InstalledPrograms) -> None:
-    _hold_directly("parts/gone.jq")
+async def test_a_held_id_that_is_not_stored_is_not_found_and_reaches_nothing(
+    installed: InstalledPrograms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold_directly(monkeypatch, "parts/gone.jq")
 
-    with pytest.raises(ConflictError, match=r"stored template 'parts/gone\.jq' cannot be deleted"):
+    with pytest.raises(RecordOutOfReachError, match=r"^file parts/gone\.jq is not yours or does not exist$"):
         await templates_ops.delete_template("parts/gone.jq")
     await storage_ops.delete_resource(_LOOSE)
 
     assert _LOOSE not in installed.store.items
 
 
-async def test_a_blob_held_directly_is_refused_and_reaches_nothing(installed: InstalledPrograms) -> None:
-    _hold_directly(_BLOB)
+async def test_a_blob_held_directly_is_refused_and_reaches_nothing(
+    installed: InstalledPrograms, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _hold_directly(monkeypatch, _BLOB)
 
     with pytest.raises(ConflictError, match=f"hook 'h' names '{_BLOB}' at condition"):
         await storage_ops.delete_resource(_BLOB)

@@ -10,11 +10,11 @@ from tai42_contract.states import StateAttach, StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 
-from tai42_skeleton.hooks.managers import base_hooks_manager
 from tai42_skeleton.hooks.runs.loud import HOOK_RUN_FAILED_EVENT_TOPIC
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 
-from .conftest import all_runs, fail_times, get_run, hook, operator, real_hook
+from ..._refused_characters import refused_characters
+from .conftest import all_runs, fail_times, get_run, hook, operator, real_hook, record_evaluated_contracts
 
 _BINDING = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".who"))])
 
@@ -81,14 +81,7 @@ async def test_a_started_tool_that_fails_is_held_and_replayed_by_retry(
     await manager.register(hook("a", start_expr=TemplatedText(content="{n: .n}")))
     await manager.register(hook("watch", topic=HOOK_RUN_FAILED_EVENT_TOPIC, tool="watcher"))
     world.tools.behave["probe"] = fail_times(1, lambda: ConnectionError("upstream down"))
-    evaluations: list = []
-    real_evaluate = base_hooks_manager.evaluate_door_contract
-
-    async def _evaluate(contract, payload, parked):
-        evaluations.append(contract.name)
-        return await real_evaluate(contract, payload, parked)
-
-    monkeypatch.setattr(base_hooks_manager, "evaluate_door_contract", _evaluate)
+    evaluations = record_evaluated_contracts(monkeypatch)
     caplog.set_level(logging.ERROR, logger="tai42_skeleton.hooks.runs.loud")
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
@@ -185,3 +178,21 @@ async def test_a_tool_retry_policy_retries_inside_the_one_attempt(
     if left:
         [run] = runs
         assert (run.id, run.status, run.attempts, run.acted) == (run_id, "failed", 1, "start")
+
+
+@refused_characters
+async def test_a_started_tool_s_failure_is_held_with_the_characters_a_store_refuses_replaced(
+    text, held, backend, world, hook_runs, clock, notices
+) -> None:
+    manager = hook_runs.use(backend.manager())
+    await manager.register(hook("a", start_expr=TemplatedText(content="{n: .n}")))
+    world.tools.behave["probe"] = fail_times(1, lambda: ConnectionError(text))
+
+    [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
+    await hook_runs.drain()
+
+    run = await get_run(manager, run_id)
+    assert run is not None
+    assert (run.status, run.acted, run.last_error) == ("failed", "start", f"ConnectionError: {held}")
+    assert run.last_error_kind == "unavailable"
+    assert [n for n in notices if run_id in n]

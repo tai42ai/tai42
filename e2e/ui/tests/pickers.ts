@@ -19,10 +19,10 @@ function escapeRegExp(text: string): string {
 
 /**
  * The accessible name of a tool option: the bare tool name, or `Display (name)` when an
- * overlay display name maps it; either way an agent run tool adds ` (agent)`.
+ * overlay display name maps it.
  */
 export function toolOptionName(tool: string): RegExp {
-  return new RegExp(`(^|\\()${escapeRegExp(tool)}\\)?( \\(agent\\))?$`);
+  return new RegExp(`(^|\\()${escapeRegExp(tool)}\\)?$`);
 }
 
 /**
@@ -51,17 +51,4 @@ export async function searchAndPick(
 /** Choose `tool` in the tool picker behind `trigger` by searching for its name. */
 export async function pickTool(page: Page, trigger: Locator, tool: string): Promise<void> {
   await searchAndPick(page, trigger, 'Search tools', tool, toolOptionName(tool));
-}
-
-/**
- * Choose `tool` in the tool picker behind `trigger` by searching for `words` of its
- * declared description.
- */
-export async function pickToolByDescription(
-  page: Page,
-  trigger: Locator,
-  tool: string,
-  words: string,
-): Promise<void> {
-  await searchAndPick(page, trigger, 'Search tools', words, toolOptionName(tool));
 }

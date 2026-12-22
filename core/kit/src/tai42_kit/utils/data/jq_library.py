@@ -14,16 +14,17 @@ import hashlib
 import heapq
 import importlib.metadata
 import re
+import threading
 from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
-from functools import cached_property
 from typing import Final, Protocol
 
 from cachetools import LRUCache
 
 from tai42_kit.compute import compute_pool
+from tai42_kit.settings import register_settings_reset
 from tai42_kit.utils.data.jq_errors import (
     JqCacheBoundError,
     JqCompileError,
@@ -48,6 +49,7 @@ __all__ = [
     "compose_prelude",
     "current_library",
     "library_proof_id",
+    "library_sources_digest",
     "pinned",
     "verify_library",
 ]
@@ -111,35 +113,35 @@ class JqLibrary:
     """The defs of each name, over every arity, in library order."""
     files: tuple[str, ...]
     """The ids of the files the library was built from, sorted."""
-
-    @cached_property
-    def _compositions(self) -> LRUCache[tuple[str, str], _Memoized]:
-        """This library's compositions, holding at most ``JQ_COMPILED_CACHE_SOURCE_BYTES`` of program text."""
-        return LRUCache(maxsize=jq_settings().compiled_cache_source_bytes, getsizeof=lambda entry: entry.weight)
+    sources_digest: str
+    """The digest of the files it was built from, ids and texts (:func:`library_sources_digest`)."""
 
     def compose(self, text: str, prelude: str) -> Composition:
         """The prelude of the program ``text``: the library defs it reaches, then ``prelude``.
 
         A def is reached by a name ``text`` or ``prelude`` holds and, transitively, by a call of a reached def. A name
         is any identifier in the text, a string's, a comment's and a field's included: a def reached that way and
-        never called is dropped by jq. Memoized per library, holding as many bytes of program text (``text`` and the
-        composed prelude) as a worker holds of compiled program source, the least recently used dropped first; a
-        program whose text alone is larger raises :class:`JqCacheBoundError`, as the worker would.
+        never called is dropped by jq. Memoized in one memo for the whole process, keyed by the library's
+        :attr:`sources_digest`, holding as many bytes of program text (``text`` and the composed prelude) as a worker
+        holds of compiled program source, the least recently used dropped first; a program whose text alone is larger
+        raises :class:`JqCacheBoundError`, as the worker would.
         """
         if not self.defs:
             return Composition(prelude, ())
-        key = (text, prelude)
-        memo = self._compositions
-        entry = memo.get(key)
+        key = (self.sources_digest, text, prelude)
+        with _compositions_lock:
+            entry = _composition_memo().get(key)
         if entry is not None:
             return entry.composition
         composition = self._composed(text, prelude)
         # surrogatepass weighs text that is not valid Unicode too; refusing it is the compile's to do.
         weight = len(text.encode("utf-8", "surrogatepass")) + len(composition.prelude.encode("utf-8", "surrogatepass"))
-        bound = int(memo.maxsize)
-        if weight > bound:
-            raise JqCacheBoundError.over_bound("composed program text", weight, bound)
-        memo[key] = _Memoized(composition, weight)
+        with _compositions_lock:
+            memo = _composition_memo()
+            bound = int(memo.maxsize)
+            if weight > bound:
+                raise JqCacheBoundError.over_bound("composed program text", weight, bound)
+            memo[key] = _Memoized(composition, weight)
         return composition
 
     def _composed(self, text: str, prelude: str) -> Composition:
@@ -151,12 +153,48 @@ class JqLibrary:
         return Composition(f"{library_text}\n{prelude}", _composed_defs(reached))
 
 
+# Every library's compositions, keyed by (sources digest, program text, prelude); it holds at most
+# ``JQ_COMPILED_CACHE_SOURCE_BYTES`` of program text, the least recently used dropped first. Made on first use and
+# dropped on a settings reset; read and written by every event loop's thread, under the lock.
+_compositions: LRUCache[tuple[str, str, str], _Memoized] | None = None
+_compositions_lock: Final = threading.Lock()
+
+
+@register_settings_reset
+def _drop_composition_memo() -> None:
+    global _compositions
+    with _compositions_lock:
+        _compositions = None
+
+
+def _composition_memo() -> LRUCache[tuple[str, str, str], _Memoized]:
+    """The composition memo, made on first use; called under ``_compositions_lock``."""
+    global _compositions
+    memo = _compositions
+    if memo is None:
+        bound = jq_settings().compiled_cache_source_bytes
+        memo = _compositions = LRUCache(maxsize=bound, getsizeof=lambda entry: entry.weight)
+    return memo
+
+
+def library_sources_digest(files: Mapping[str, str]) -> str:
+    """The digest of ``files``, file id to text: each id and text, in id order, so equal sources give equal digests."""
+    digest = hashlib.sha256()
+    for file_id, text in sorted(files.items()):
+        for part in (file_id, text):
+            encoded = part.encode("utf-8", "surrogatepass")
+            digest.update(len(encoded).to_bytes(8, "big"))
+            digest.update(encoded)
+    return digest.hexdigest()
+
+
 NO_LIBRARY: Final = JqLibrary(
     text="",
     digest=hashlib.sha256(b"").hexdigest(),
     defs=(),
     by_name={},
     files=(),
+    sources_digest=library_sources_digest({}),
 )
 """The empty library: every composition is the caller's own prelude."""
 
@@ -235,6 +273,7 @@ def build_library(files: Mapping[str, str], *, reserved_prefixes: Sequence[str] 
         defs=tuple(defs),
         by_name={name: tuple(rows) for name, rows in by_name.items()},
         files=tuple(sorted(files)),
+        sources_digest=library_sources_digest(files),
     )
 
 

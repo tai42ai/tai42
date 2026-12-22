@@ -11,11 +11,13 @@ from __future__ import annotations
 from typing import Any, NoReturn
 
 from tai42_skeleton.operations import (
+    BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
     ValidationRejectedError,
 )
+from tai42_skeleton.operations._paging import page_limit, read_cursor
 from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.response_models.states_outbox import (
     StatePendingSave,
@@ -27,8 +29,9 @@ from tai42_skeleton.operations.response_models.states_outbox import (
 )
 from tai42_skeleton.operations.states_door import states_door, states_facet
 from tai42_skeleton.states.outbox.models import PENDING_SAVES_FILTERS, OutboxRow, PendingSavesFilter
+from tai42_skeleton.states.store import make_row_cursor, split_row_cursor
 
-_MAX_LIMIT = 200
+_MAX_PAGE_SIZE = 200
 
 
 def _row_id(value: str) -> int:
@@ -41,17 +44,6 @@ def _row_id(value: str) -> int:
     return row_id
 
 
-def _written_subjects(row: OutboxRow) -> list[StatePendingSaveSubject]:
-    """The subjects a save writes: its staged subjects, else the subjects of the writes it holds."""
-    if row.subjects:
-        return [StatePendingSaveSubject(state=s.state, subject=s.canonical) for s in row.subjects]
-    return [
-        StatePendingSaveSubject(state=item.write.state, subject=item.write.subject)
-        for item in row.records
-        if item.write is not None
-    ]
-
-
 def pending_save_view(row: OutboxRow) -> dict[str, Any]:
     """A pending save as the doors serve it: no record data, no call arguments."""
     return StatePendingSave(
@@ -60,7 +52,7 @@ def pending_save_view(row: OutboxRow) -> dict[str, Any]:
         landed_status=row.landed_status,
         run_id=row.run_id,
         states=list(row.states),
-        subjects=_written_subjects(row),
+        subjects=[StatePendingSaveSubject(state=state, subject=subject) for state, subject in row.written_subjects()],
         calls=[StatePendingSaveCall(kind=c.kind, target=c.target) for c in row.calls],
         attempts=row.attempts,
         last_error=row.last_error,
@@ -86,13 +78,11 @@ async def _failed_or_raise(row_id: int) -> NoReturn:
 @operation(
     summary="List pending state saves",
     tags=["states"],
-    errors=[NotSupportedError, ValidationRejectedError],
+    errors=[BadRequestError, NotSupportedError, ValidationRejectedError],
     response_model=StatePendingSavesPage,
 )
 async def list_state_pending_saves(
-    status: PendingSavesFilter | None = None,
-    limit: int = 50,
-    cursor: str | None = None,
+    status: PendingSavesFilter | None = None, page_size: int = 50, cursor: str | None = None
 ) -> dict[str, Any]:
     """Outstanding pending state saves newest first, with the outstanding, failed, awaiting-outcome and parked totals.
 
@@ -100,19 +90,19 @@ async def list_state_pending_saves(
     conversation turns hold until their replies reach their first announced delivery status;
     ``parked`` the saves holding what turns that parked held, which wait for the resumed turn's reply
     and hold nothing up meanwhile; ``outstanding`` (or none) every save still outstanding. A page
-    holds at most ``limit`` rows; ``cursor`` continues from a page's ``next_cursor``.
+    holds at most ``page_size`` saves, capped at the door's largest page, never refused above it; a
+    ``page_size`` below 1 is a 400. ``cursor`` continues from a page's ``next_cursor``.
     """
     if status is not None and status not in PENDING_SAVES_FILTERS:
         *head, last = (repr(name) for name in PENDING_SAVES_FILTERS)
         raise ValidationRejectedError(f"status is {', '.join(head)} or {last}, got {status!r}")
-    if not 1 <= limit <= _MAX_LIMIT:
-        raise ValidationRejectedError(f"limit is between 1 and {_MAX_LIMIT}, got {limit}")
-    before = None if cursor is None else _row_id(cursor)
+    limit = page_limit(page_size, max_page_size=_MAX_PAGE_SIZE)
+    before = read_cursor(cursor, split_row_cursor)
     with states_door():
         rows, counts = await states_facet().list_pending_saves(status=status, limit=limit, before=before)
     return {
         "items": [pending_save_view(row) for row in rows],
-        "next_cursor": str(rows[-1].id) if len(rows) == limit else None,
+        "next_cursor": make_row_cursor(rows[-1].id) if len(rows) == limit else None,
         "outstanding": sum(counts.values()),
         "failed": counts.get("failed", 0),
         "awaiting_outcome": counts.get("awaiting_outcome", 0),
@@ -130,8 +120,10 @@ async def list_state_pending_saves(
 async def retry_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - the door's path parameter
     """Requeue a failed pending save and apply its records now; answer its status after that.
 
-    ``applied`` when the save landed whole and is gone; ``calls`` or ``running`` while its calls
-    are queued or running; ``failed`` (with ``last_error``) when it failed again.
+    ``applied`` when the save landed whole and is gone; ``pending`` while its records wait behind an
+    older save, for a subject another write holds, or for the next try after a failure that may pass;
+    ``calls`` or ``running`` while its calls are queued or running; ``failed`` when it failed again.
+    ``last_error`` is the last failure recorded since the retry, ``null`` when there is none.
     """
     row_id = _row_id(id)
     with states_door():
@@ -153,7 +145,7 @@ async def retry_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - t
 async def discard_state_pending_save(id: str) -> dict[str, Any]:  # noqa: A002 - the door's path parameter
     """Drop a failed pending save, or one held for its turn's reply (awaiting or parked), for good.
 
-    The dropped save is never applied.
+    What it has not applied is dropped; records already applied stay.
     """
     from tai42_skeleton.access_control.user import request_identity
 

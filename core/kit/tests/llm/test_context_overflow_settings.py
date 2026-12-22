@@ -1,7 +1,4 @@
 import pytest
-
-pytest.importorskip("langgraph")
-
 from pydantic import ValidationError
 
 from tai42_kit.llm.settings import ContextOverflowSettings

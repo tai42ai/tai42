@@ -1,8 +1,8 @@
 """Live integration tests against the real Twilio Messages API (outbound only).
 
 Run with ``pytest -m integration``. Reads the operator's ``CHANNEL_TWILIO_*``
-credentials from the environment and skips cleanly when any is unset. Only the
-outbound send is live; the correlation store stays the in-memory fake, so
+credentials from the environment; a selected test fails, naming each one that is
+unset. Only the outbound send is live; the correlation store stays the in-memory fake, so
 ``deliver()`` proves the real Twilio accept while writing no external state.
 """
 
@@ -31,14 +31,18 @@ _ENV_KEYS = (
 )
 
 
-def _missing_creds() -> bool:
-    return not all(os.environ.get(key) for key in _ENV_KEYS)
+pytestmark = pytest.mark.integration
 
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.skipif(_missing_creds(), reason="CHANNEL_TWILIO_* not set"),
-]
+def _require_creds() -> None:
+    """Fail the calling test, naming each credential variable that is unset."""
+    unset = [key for key in _ENV_KEYS if not os.environ.get(key)]
+    if unset:
+        pytest.fail(
+            f"{', '.join(unset)} not set: this integration test sends through the Twilio account they name; "
+            "deselect it with -m 'not integration'",
+            pytrace=False,
+        )
 
 
 class _LiveHttpx:
@@ -51,6 +55,7 @@ class _LiveHttpx:
 
 @pytest.fixture(autouse=True)
 def live_clients(stub_app):
+    _require_creds()
     # The operator's real env must win over any cached test settings, and the
     # send path must reach the real API (the correlation store stays in-memory).
     reset_all_settings()

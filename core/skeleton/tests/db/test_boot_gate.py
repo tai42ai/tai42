@@ -42,6 +42,8 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.installed_packages import InstalledPackages
 from tai42_skeleton.states.db import STATES_COMPONENT
 
+from .._http_requests import http_request
+from .._http_responses import response_json
 from . import _chain_plugin as probe
 
 _REMEDIATION = "Run 'tai db migrate' to apply the pending migrations, then restart."
@@ -187,6 +189,14 @@ async def test_skeleton_refusal_is_byte_exact(monkeypatch: pytest.MonkeyPatch) -
 # --- a loaded plugin's chain --------------------------------------------------
 
 
+async def _boot_refuses_the_pending_probe_chain() -> None:
+    """Booting a manifest that loads the probe plugin is refused on its pending chain."""
+    with pytest.raises(SchemaOutOfDateError) as excinfo:
+        async with app.app_context(_manifest_loading_probe()):
+            pass
+    assert str(excinfo.value) == f"{_REFUSAL}{_PROBE_PENDING}. {_REMEDIATION}"
+
+
 @pytest.mark.usefixtures("chainprobe")
 def test_boot_refuses_a_pending_plugin_chain_before_importing_the_plugin(monkeypatch: pytest.MonkeyPatch) -> None:
     import asyncio
@@ -194,13 +204,7 @@ def test_boot_refuses_a_pending_plugin_chain_before_importing_the_plugin(monkeyp
     _configure(monkeypatch, configured={probe.COMPONENT})
     _fake_status(monkeypatch, pending={probe.COMPONENT: None})
 
-    async def run() -> None:
-        with pytest.raises(SchemaOutOfDateError) as excinfo:
-            async with app.app_context(_manifest_loading_probe()):
-                pass
-        assert str(excinfo.value) == f"{_REFUSAL}{_PROBE_PENDING}. {_REMEDIATION}"
-
-    asyncio.run(run())
+    asyncio.run(_boot_refuses_the_pending_probe_chain())
     # The refusal comes before the component import: no module of the plugin ever ran.
     assert probe.TOOLS_MODULE not in sys.modules
     assert probe.TOP_LEVEL not in sys.modules
@@ -335,13 +339,7 @@ def test_layer_only_distribution_is_gated(
     _configure(monkeypatch, configured={probe.COMPONENT})
     _fake_status(monkeypatch, pending={probe.COMPONENT: None})
 
-    async def run() -> None:
-        with pytest.raises(SchemaOutOfDateError) as excinfo:
-            async with app.app_context(_manifest_loading_probe()):
-                pass
-        assert str(excinfo.value) == f"{_REFUSAL}{_PROBE_PENDING}. {_REMEDIATION}"
-
-    asyncio.run(run())
+    asyncio.run(_boot_refuses_the_pending_probe_chain())
     assert probe.TOOLS_MODULE not in sys.modules
     assert probe.TOP_LEVEL not in sys.modules
 
@@ -437,9 +435,6 @@ def _install_newer_contract_probe(site: Path) -> None:
 def _surfaced_reload_failure(exc: BaseException) -> dict[str, object]:
     """The body a fleet reload door answers when its local rebuild raised ``exc``."""
     import asyncio
-    import json
-
-    from starlette.requests import Request
 
     from tai42_skeleton.app import error_envelope
     from tai42_skeleton.app.bus.models import FleetResult
@@ -447,9 +442,10 @@ def _surfaced_reload_failure(exc: BaseException) -> dict[str, object]:
 
     wrapped = FleetBroadcastError("reload_config", FleetResult(op="reload_config", reachable=True), exc)
     wrapped.__cause__ = exc
-    scope = {"type": "http", "method": "POST", "path": "/api/manifest/replace", "query_string": b"", "headers": []}
-    response = asyncio.run(error_envelope.fleet_broadcast_error_handler(Request(scope), wrapped))
-    return json.loads(bytes(response.body))
+    response = asyncio.run(
+        error_envelope.fleet_broadcast_error_handler(http_request("POST", "/api/manifest/replace"), wrapped)
+    )
+    return response_json(response)
 
 
 def _reload_into_probe_manifest(monkeypatch: pytest.MonkeyPatch) -> BaseException:

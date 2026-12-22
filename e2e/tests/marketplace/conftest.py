@@ -19,19 +19,16 @@ area runs AND after it finishes, raising loudly (never auto-cleaning) on a find.
 from __future__ import annotations
 
 import asyncio
-import base64
 import contextlib
 import importlib.metadata
-import secrets
 import subprocess
 import sys
 from collections.abc import Iterator
-from pathlib import Path
 
 import pytest
 
 from tai42_e2e import Infra
-from tai42_e2e.booting import boot_stack
+from tai42_e2e.booting import boot_stack, connector_keys
 from tai42_e2e.catalog_seed import (
     assert_zeta_ranges_bracket_running_contract,
     forge_zeta_wheel,
@@ -52,7 +49,9 @@ from tai42_e2e.fixture_catalog import (
     MU_PACKAGE,
     NU_PACKAGE,
     OMICRON_PACKAGE,
+    RHO_PACKAGE,
     SHAREDLIB_PACKAGE,
+    SIGMA_PACKAGE,
     THETA_PACKAGE,
     ZETA_COMPAT_VERSION,
     ZETA_INCOMPAT_VERSION,
@@ -65,6 +64,8 @@ from tai42_e2e.fixture_catalog import (
 from tai42_e2e.manifests import (
     build_marketplace_authz_stack,
     build_marketplace_connectors_stack,
+    build_marketplace_no_store_stack,
+    build_marketplace_skills_stack,
     build_marketplace_stack,
     build_marketplace_supervised_stack,
     build_router_merge_stack,
@@ -72,39 +73,10 @@ from tai42_e2e.manifests import (
 from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.oauth_idp import OAuthIdp
 from tai42_e2e.pkgsource import BuiltWheel, FixturePackageIndex
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.started_servers import started
 
 from ._market_support import MarketInstaller
-
-_MARKETPLACE_DIR = Path(__file__).parent
-
-
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Step the ENTIRE marketplace suite aside under a real ``marketplace-pypi`` seam.
-
-    The module-scoped ``marketplace_service`` fixture unconditionally seeds the forged fixture
-    catalog (alpha/beta/gamma) through the real seed+ingest pipeline. Under
-    ``TAI_E2E_REAL=marketplace-pypi`` ``_service_env`` drops ``MP_PYPI_BASE_URL``, so the
-    registry resolves wheels from live pypi.org — where the forged packages do not exist — and
-    the shared fixture ERRORS at setup, false-failing every marketplace module (not just the
-    webhook-ingest one). So the whole suite steps aside while marketplace-pypi is real. Inert when
-    marketplace-pypi is not real: the suite still runs normally behind ``TAI_E2E_MARKETPLACE=1``
-    (and this conftest never loads at all when that opt-in is unset). ``marketplace-github``
-    keeps its fixture pypi override, so only its github-ingest leg steps aside — that stays
-    gated in ``test_webhook_ingest.py``."""
-    if not HarnessSettings().is_real("marketplace-pypi"):
-        return
-    skip = pytest.mark.skip(
-        reason="forged fixtures can't resolve from real pypi; real marketplace-pypi leg under TAI_E2E_REAL"
-    )
-    for item in items:
-        try:
-            item.path.relative_to(_MARKETPLACE_DIR)
-        except ValueError:
-            continue
-        item.add_marker(skip)
-
 
 # The fixture distributions a marketplace install builds into a plugin environment.
 # The image guard asserts none of them ever reaches the image.
@@ -123,6 +95,8 @@ _FIXTURE_DISTRIBUTIONS = (
     NU_PACKAGE,
     OMICRON_PACKAGE,
     SHAREDLIB_PACKAGE,
+    RHO_PACKAGE,
+    SIGMA_PACKAGE,
 )
 
 
@@ -241,12 +215,7 @@ def package_index() -> Iterator[FixturePackageIndex]:
     """A fresh, empty package index per module. Registration is staged by
     ``seed_fixture_catalog`` (and the webhook-ingest spec) against this module's
     own registry, so a per-module index keeps the staged publish order clean."""
-    index = FixturePackageIndex()
-    index.start()
-    try:
-        yield index
-    finally:
-        index.stop()
+    yield from started(FixturePackageIndex())
 
 
 @pytest.fixture(scope="module")
@@ -361,18 +330,15 @@ def marketplace_connectors_stack(
 
     Wired at the harness-run registry + fixture index like ``marketplace_stack`` so its
     install door resolves a descriptor listing, PLUS a live connector store (random
-    per-stack crypto keys) so the installed provider is listed and a no-auth connect
+    per-stack crypto keys) so the installed connector is listed and a ``form`` connect
     launches its managed stdio MCP server. The OAuth/MCP stub base
     (``idp_base_url``) is the value the seeded iota descriptor is rendered against, so the
-    installed manifest's connector endpoints match this stack's IdP. The connector crypto
-    reads the KEK/state-HMAC as STANDARD base64 (KEK to exactly 32 bytes), so mint padded
-    standard-base64 keys."""
+    installed manifest's connector endpoints match this stack's IdP."""
     resource_kwargs = {
         "marketplace_url": marketplace_service.base_url,
         "package_index_url": package_index.url,
         "idp_base_url": oauth_idp.base_url,
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
     }
     yield from boot_stack(
         infra,
@@ -404,4 +370,50 @@ def marketplace_authz_stack(
         build_marketplace_authz_stack,
         resource_kwargs=resource_kwargs,
         seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def marketplace_skills_stack(
+    infra: Infra,
+    tmp_path_factory: pytest.TempPathFactory,
+    marketplace_service: MarketplaceService,
+    package_index: FixturePackageIndex,
+    oauth_idp: OAuthIdp,
+) -> Iterator[TaiStack]:
+    """The sessions stack wired at the harness-run registry + fixture index — the home of the installed skill's
+    lifecycle, from its install to a session built with its files. Its kinds' connections ride random connector
+    keys and the stub sign-in service, as the sessions stack's do; seeded with a root key (``seed_auth=True``)."""
+    resource_kwargs = {
+        "marketplace_url": marketplace_service.base_url,
+        "package_index_url": package_index.url,
+        "idp_base_url": oauth_idp.base_url,
+        **connector_keys(),
+    }
+    yield from boot_stack(
+        infra,
+        tmp_path_factory.mktemp("marketplace-skills"),
+        build_marketplace_skills_stack,
+        resource_kwargs=resource_kwargs,
+        seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def marketplace_no_store_stack(
+    infra: Infra,
+    tmp_path_factory: pytest.TempPathFactory,
+    marketplace_service: MarketplaceService,
+    package_index: FixturePackageIndex,
+) -> Iterator[TaiStack]:
+    """The marketplace stack with no storage provider, wired at the harness-run registry + fixture index."""
+    resource_kwargs = {
+        "marketplace_url": marketplace_service.base_url,
+        "package_index_url": package_index.url,
+    }
+    yield from boot_stack(
+        infra,
+        tmp_path_factory.mktemp("marketplace-nostore"),
+        build_marketplace_no_store_stack,
+        resource_kwargs=resource_kwargs,
     )

@@ -24,12 +24,11 @@ if TYPE_CHECKING:
 POSTGRES_MCP_TITLE = "postgres"
 
 
-# The probe relation the ``postgres_mcp_stack`` fixture seeds into the stack's Postgres
-# clone BEFORE boot, so the child introspects it into a full CRUD tool set and the round
-# trip reads the seeded row back through the mounted select tool. The child ALSO introspects
-# the clone's skeleton/accounts tables (every one of their column types maps in the package's
-# codegen), so this table is one relation among several — its generated names are the ones
-# the test pins. ``schema`` + ``table`` flatten (``.`` → ``_``) into each generated tool name.
+# The probe relation the ``postgres_mcp_stack`` fixture seeds into the stack's service
+# database BEFORE boot, so the child introspects it into a full CRUD tool set and the round
+# trip reads the seeded row back through the mounted select tool. It is the one relation of
+# that database, so the child's schema is the probe's alone. ``schema`` + ``table`` flatten
+# (``.`` → ``_``) into each generated tool name.
 POSTGRES_MCP_PROBE_SCHEMA = "public"
 
 
@@ -58,18 +57,24 @@ def build_postgres_mcp_stack(res: StackResources, variants: Variants) -> StackCo
     (``<verb>_<schema>_<table>``), which the app's boot-time MCP loader binds onto this server's
     MCP surface under the ``postgres`` title prefix — so a test lists them over the server's own
     ``/mcp`` and drives one query round trip through the product. The ``postgres_mcp_stack``
-    fixture seeds a known probe table into the clone BEFORE boot so those tools exist to be
-    discovered.
+    fixture seeds a known probe table into the stack's service database BEFORE boot so those
+    tools exist to be discovered.
 
-    The connection targets this stack's own isolated per-run Postgres clone (the same database
-    the feature stores use), reached over TCP at the harness pg host/port. It is passed via the
+    The connection targets the stack's service database (``res.service_pg_db``), an empty
+    database of its own on the harness Postgres, never the clone the feature stores use: the
+    child introspects every relation of the database it connects to. It is passed via the
     package's ``PG_*`` settings env (``env_prefix`` ``PG_``), never ``args`` (credentials in
     argv would show in the child's process listing). ``TOOLS_DIR`` points the child's generated
     tool modules at a per-stack directory under the stack root, off the package's shared
     ``~/.cache`` default so concurrent stacks never race one codegen dir."""
+    if res.service_pg_db is None:
+        raise RuntimeError(
+            "build_postgres_mcp_stack requires resources.service_pg_db; allocate_resources must run "
+            "with allocate_service_pg_db=True"
+        )
     # PG_HOST/PG_PORT/PG_DB/PG_USER/PG_PASSWORD — the exact five keys the package's
     # PostgresSettings reads (bare ``PG_`` prefix); ``_pg_env("")`` renders them verbatim.
-    child_env = _pg_env("", res)
+    child_env = _pg_env("", res, dbname=res.service_pg_db)
     child_env["TOOLS_DIR"] = str(Path(res.storage_root).with_name("postgres_mcp_tools"))
     manifest = {
         "default_routers": "none",

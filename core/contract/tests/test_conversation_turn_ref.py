@@ -2,9 +2,9 @@
 
 Pin the ContextVar deposit's default (``None``), the set/reset round-trip, the nested token
 discipline (an inner deposit restores the OUTER value), the copy-on-task inheritance, the frozen
-:class:`ConversationTurnRef`, and the frozen :class:`PendingMessage` — the shared, logic-free
-channel a tool body or a plugin reads to learn which turn it serves and whether a newer
-message is waiting.
+:class:`ConversationTurnRef`, the hand-over receipt deposited beside it, and the frozen
+:class:`PendingMessage` — the shared, logic-free channel a tool body or a plugin reads to learn
+which turn it serves and whether a newer message is waiting.
 """
 
 from __future__ import annotations
@@ -17,14 +17,18 @@ from pydantic import ValidationError
 from tai42_contract.app.facets import PendingMessage
 from tai42_contract.conversations import (
     ConversationTurnRef,
+    HandOverReceipt,
     current_conversation_turn,
+    current_hand_over_receipt,
     reset_conversation_turn,
+    reset_hand_over_receipt,
     set_conversation_turn,
+    set_hand_over_receipt,
 )
 
 
 def _ref(message_id: str = "m-1") -> ConversationTurnRef:
-    return ConversationTurnRef(thread_id="t-1", message_id=message_id, route_name="chat-line")
+    return ConversationTurnRef(message_id=message_id, route_name="chat-line")
 
 
 def test_default_is_none_outside_any_turn():
@@ -36,7 +40,6 @@ def test_set_then_reset_round_trips():
     try:
         ref = current_conversation_turn()
         assert ref is not None
-        assert ref.thread_id == "t-1"
         assert ref.message_id == "m-1"
         assert ref.route_name == "chat-line"
     finally:
@@ -88,6 +91,38 @@ def test_turn_ref_is_frozen():
 def test_turn_ref_round_trips():
     ref = _ref()
     assert ConversationTurnRef.model_validate_json(ref.model_dump_json()) == ref
+
+
+def test_no_hand_over_receipt_outside_any_turn():
+    assert current_hand_over_receipt() is None
+
+
+def test_a_hand_over_receipt_starts_unmarked_and_stays_marked():
+    receipt = HandOverReceipt()
+    assert receipt.marked is False
+    receipt.mark()
+    receipt.mark()
+    assert receipt.marked is True
+
+
+def test_a_mark_made_in_a_task_on_a_copy_reaches_the_depositor():
+    async def run() -> bool:
+        receipt = HandOverReceipt()
+        token = set_hand_over_receipt(receipt)
+        try:
+            await asyncio.ensure_future(_mark_after_yield())
+        finally:
+            reset_hand_over_receipt(token)
+        assert current_hand_over_receipt() is None
+        return receipt.marked
+
+    async def _mark_after_yield() -> None:
+        await asyncio.sleep(0)
+        deposited = current_hand_over_receipt()
+        assert deposited is not None
+        deposited.mark()
+
+    assert asyncio.run(run()) is True
 
 
 def test_pending_message_carries_the_projection():

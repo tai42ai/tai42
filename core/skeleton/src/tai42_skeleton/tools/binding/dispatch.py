@@ -1,31 +1,30 @@
-"""The shared in-process ``run_tool`` seam — tier fence, dispatch scope, retry, and resolved-target call."""
+"""The one ``run_tool`` seam every tool call goes through — dispatch gate, dispatch scope, retry, and the call."""
 
-import inspect
 from collections.abc import Mapping, Sequence
+from contextlib import AbstractContextManager
 from typing import Any
 
-from fastmcp.server.dependencies import without_injected_parameters
-from fastmcp.tools.function_tool import FunctionTool
-from fastmcp.tools.tool_transform import TransformedTool
-from fastmcp.utilities.types import get_cached_typeadapter
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
+from fastmcp.tools.base import Tool
+from tai42_contract.connectors.call import bound_call_connection
+from tai42_contract.interactions import ParkSignal
 from tai42_contract.tools import UndeclaredPauseError
 from tai42_kit.utils.unset import without_unset
 
-from tai42_skeleton.tools.binding.arguments import _validation_wrapper
+from tai42_skeleton.runs.connections_used import note_connection_used
+from tai42_skeleton.tools.binding.call_connection import resolve_call_connection, tool_body
+from tai42_skeleton.tools.binding.door_call import DoorCall, InProcessCall
+from tai42_skeleton.tools.binding.in_process_run import offloading_plain_functions
 from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
-from tai42_skeleton.tools.binding.transformed_run import run_transformed_tool
-from tai42_skeleton.tools.context_bridge import bridge_context
-from tai42_skeleton.tools.dispatch_scope import dispatch_scope
+from tai42_skeleton.tools.dispatch_gate import enforce_dispatch_gate
+from tai42_skeleton.tools.dispatch_scope import DispatchScope, dispatch_scope
+from tai42_skeleton.tools.nested_call import recording_a_nested_call
 from tai42_skeleton.tools.retry import dispatch_with_retry
-from tai42_skeleton.tools.run_value import naming_unencodable_leaf, refuse_unencodable, tool_run_value
-from tai42_skeleton.tools.tier import enforce_run_tier
 
 
 class _DispatchMixin(_ResolutionMixin):
-    """Runs a tool through the single in-process execution seam.
+    """Runs a tool through the one execution seam every door's call goes through.
 
-    Fence, scope, identity authorization, resolution, retry, and result serialization.
+    Gate, scope, identity authorization, resolution, retry, and result serialization.
     """
 
     async def run_tool(
@@ -36,147 +35,126 @@ class _DispatchMixin(_ResolutionMixin):
         offload_sync: bool = False,
         continues_chain: Sequence[str] | None = None,
         extras: Mapping[str, Any] | None = None,
+        door_call: DoorCall | None = None,
     ) -> Any:
         """Validate ``arguments`` against ``key``'s signature and invoke it.
 
-        With ``offload_sync`` set AND the resolved tool function being a plain
-        (non-coroutine) callable, the sync call runs on a worker thread via
-        ``asyncio.to_thread`` instead of inline on the event loop — a blocking
-        sync tool then cannot starve the loop (or a co-running supervisor's
-        liveness refresh). ``asyncio.to_thread`` copies the current contextvars
-        into the thread, so ``without_injected_parameters``' ctx/``Depends``
-        resolution still sees the active context. Async tools and the default
-        (``offload_sync=False``) path run inline on the event loop.
+        The one seam every tool call goes through, whichever door makes it, in this order: the
+        dispatch gate (a caller door's call with no caller logged in, the preset's use, the tier
+        fence); the dispatch scope
+        (:func:`dispatch_scope`: the door admission and the runs-index row of an outermost
+        dispatch, attribution, the turn budget); the bound execution identity's authorization on
+        the arguments about to be fired; the resolution of the acting principal's connection of the
+        connector the tool's item ships or uses, bound to the call; the retry policy around the
+        invocation; the recording of the result, each attempt and the connection on the run's row. A
+        nested call is recorded whole, a refusal of the gate among it, as one entry of its run's row
+        (:func:`recording_a_nested_call`).
 
-        A dispatch under a bound execution identity is authorized against it first, on the
-        arguments actually about to be fired (:meth:`_authorize_execution_dispatch`).
+        Returns the run's value, whichever door calls. ``door_call`` is the door's own form of the call
+        (:class:`~tai42_skeleton.tools.binding.door_call.DoorCall`) — the MCP ``tools/call`` edge's,
+        the client-tool handle's; without one the call is the in-process one, which adds nothing to the
+        value. With ``offload_sync`` set AND the resolved tool function being a plain
+        (non-coroutine) callable, the in-process sync call runs on a worker thread via
+        ``asyncio.to_thread`` instead of inline on the event loop — a blocking sync tool then
+        cannot starve the loop. ``asyncio.to_thread`` copies the current contextvars into the
+        thread, so ``without_injected_parameters``' ctx/``Depends`` resolution still sees the
+        active context. A plain function a branch over a preset runs follows ``offload_sync`` too,
+        whichever door calls the branch.
 
-        The shared in-process execution seam every door flows through: it enters the
-        shared :func:`dispatch_scope`, which arms the run lifecycle (the ambient
-        invoked-tool deposit, the run-attribution stamp, the turn budget, and — for the
-        OUTERMOST registered-preset dispatch — the preset version stamp and the
-        runs-index record that opens the run's trace root). The MCP ``tools/call`` edge
-        enters the SAME scope via ``DispatchScopeMiddleware``. Retry and bound-identity
-        authorization live in :meth:`_dispatch_tool`, so a retried call is one logical
-        dispatch inside one scope.
-
-        ``continues_chain`` is an in-process seam keyword ONLY (no request model, MCP
-        argument, or tool argument sets it): when given it is forwarded to
-        :func:`dispatch_scope`, whose ``tool_call_frame`` SETS the call chain to it
-        rather than pushing ``key`` — the platform's continuation runners restore a
-        parked run's chain on the one dispatch that resumes it.
-
-        ``extras`` is likewise an in-process seam keyword ONLY: forwarded to
-        :func:`dispatch_scope`, which sets it on the ``tool_call_frame`` this dispatch
-        opens — ambient and read-only for THAT frame, so the started tool reads it
-        through ``app.tools.extras()`` and every nested dispatch reads an empty mapping.
-        A door carries author-configured values here; ``None`` binds an empty mapping.
+        ``continues_chain`` and ``extras`` are in-process seam keywords ONLY (no request model, MCP
+        argument, or tool argument sets them), forwarded to :func:`dispatch_scope`:
+        ``continues_chain`` SETS the call chain rather than pushing ``key`` (a continuation runner
+        restores a parked run's chain); ``extras`` is set on the ``tool_call_frame`` this dispatch
+        opens, ambient and read-only for that frame.
         """
-        # Run-time tier fence: a ``fenced``/``secret`` tool — or a preset/branch over one —
-        # runs only for an administrator. Enforced here at the shared in-process seam every
-        # door flows through, before argument work or the invoked-tool deposit, so a refused
-        # run has no visible effect; a detached fire resolves its bound execution identity,
-        # so its refusal is a recorded failed run. The MCP edge never reaches this seam and
-        # fences at its own middleware. A non-fenced tool resolves no caller (a dict read).
-        await enforce_run_tier(self._app, key)
-        # A synthesized signature (an agent run tool's, a branch runner's) defaults its
+        # A synthesized signature (a mounted MCP tool's, a branch runner's) defaults its
         # optionals to ``UNSET``, and a re-dispatch through it by name (e.g. a chain
         # TRANSFORMER) carries that marker for every optional the caller omitted. Dropped
-        # here so only supplied arguments reach the tool and its own defaults apply.
+        # first so only supplied arguments reach the authorization, the tool and its own defaults.
         arguments = without_unset(arguments)
-        async with dispatch_scope(self._app, key, arguments, continues_chain=continues_chain, extras=extras) as scope:
-            # The run's value is reduced and refused when no JSON encoder can render it (a lone
-            # UTF-16 surrogate, a leaf the reduction cannot render) inside :meth:`_dispatch_tool`,
-            # at the shared seam every ``run_tool`` door flows through, so the innermost tool that
-            # produced the bad leaf is named (a nested dispatch raises before its parent re-walks)
-            # and no door reaches its wire encode with an un-encodable value. A leaf a transformed
-            # tool's own reduction cannot render is named here. The raise unwinds the scope before
-            # ``observe``, so no state binding update applies and the run's row records the failure.
-            with naming_unencodable_leaf(key):
-                result = await self._dispatch_tool(key, arguments, offload_sync=offload_sync)
-            # Only a tool that declares it can pause may return a park signal: an undeclared
-            # one is refused here, inside the scope, so its row records ``error`` and no
-            # binding update applies — never a park a caller would resume into a second run.
-            if isinstance(result, (SuspendedInteraction, ResumeBuffered)) and not await self.pauses(key):
-                raise UndeclaredPauseError(key)
-            scope.observe(result)
-            return result
 
-    async def _dispatch_tool(self, key: str, arguments: dict[str, Any], *, offload_sync: bool) -> Any:
-        """Resolve ``key`` and invoke it under any bound execution identity.
+        async def dispatch() -> Any:
+            return await self._dispatch(
+                key,
+                arguments,
+                offload_sync=offload_sync,
+                continues_chain=continues_chain,
+                extras=extras,
+                door_call=InProcessCall(key, self._app.fastmcp) if door_call is None else door_call,
+            )
 
-        Arguments already stripped of the ``UNSET`` marker. The turn budget (:meth:`run_tool`) wraps
-        this dispatch.
+        return await recording_a_nested_call(key, arguments, dispatch)
 
-        A tool that DECLARED a retry policy has its invocation re-fired through
-        :func:`dispatch_with_retry` — inside the runs-index record and attribution
-        stamp (one row, one logical dispatch, whatever the attempt count) and after
-        the authorization + resolution below, which run ONCE per dispatch: the
-        decision was made for this call, and every attempt re-fires the same
-        resolved target. No policy = the loop degenerates to a single plain await.
+    async def _dispatch(
+        self,
+        key: str,
+        arguments: dict[str, Any],
+        *,
+        offload_sync: bool,
+        continues_chain: Sequence[str] | None,
+        extras: Mapping[str, Any] | None,
+        door_call: DoorCall,
+    ) -> Any:
+        """Gate, scope, authorize and run one dispatch of ``key`` on ``arguments`` (:meth:`run_tool`)."""
+        # The dispatch gate is enforced before the scope and the invoked-tool deposit, so a
+        # refused run has no visible effect — no run opens, no row; a detached fire resolves its
+        # bound execution identity inside the scope, so its refusal is a recorded failed run.
+        await enforce_dispatch_gate(self._app, key)
+        async with dispatch_scope(
+            self._app,
+            key,
+            arguments,
+            run_kind=self.run_kind,
+            continues_chain=continues_chain,
+            extras=extras,
+        ) as scope:
+            # Execution-identity seam: decided at INVOCATION, before the tool is resolved, on
+            # the exact arguments this call fires. With no identity bound it is a contextvar
+            # read and the path below is untouched.
+            execution_identity = self._bound_execution_identity()
+            if execution_identity is not None:
+                await self._authorize_execution_dispatch(execution_identity, key, arguments)
+            tool = await self.resolve_door_target(key)
+            with await self._call_connection(tool, arguments), offloading_plain_functions(offload_sync):
+                return await self._run_door_call(key, tool, arguments, door_call, scope)
 
-        Returns the run's value: a callable's return reduced and checked by :func:`tool_run_value`,
-        a transformed tool's value (reduced by its own run) checked by :func:`refuse_unencodable`.
+    async def _call_connection(self, tool: Tool | None, arguments: dict[str, Any]) -> AbstractContextManager[None]:
+        """Resolve the acting principal's connection of the connector ``tool``'s item names, noted on the run's row.
+
+        Resolved after the gate, on every door; the returned context binds it for the call alone, and binds
+        none where the item names no connector, so a nested call never reads its caller's connection.
         """
-        # Execution-identity seam: decided at INVOCATION, before the tool is resolved, on
-        # the exact arguments this call fires. With no identity bound it is a contextvar
-        # read and the path below is untouched.
-        execution_identity = self._bound_execution_identity()
-        if execution_identity is not None:
-            await self._authorize_execution_dispatch(execution_identity, key, arguments)
-        mcp_tool = await self._resolve_run_target(key)
-        retry_policy = self._retry_policy_for(key, mcp_tool)
-        if isinstance(mcp_tool, TransformedTool):
-            # A prebuilt transformed tool (e.g. a preset) has no plain callable to
-            # validate against: its typed contract lives on the object, so it runs
-            # through its own schema-validating ``run``.
-            fastmcp = self._app.fastmcp
+        fn = None if tool is None else tool_body(tool)
+        connection = None if fn is None else await resolve_call_connection(self._require_manifest(), fn, arguments)
+        if connection is not None:
+            note_connection_used(connection)
+        return bound_call_connection(connection)
 
-            async def run_transformed_attempt() -> Any:
-                return await run_transformed_tool(fastmcp, mcp_tool, arguments)
+    async def _run_door_call(
+        self, key: str, resolved: Tool | None, arguments: dict[str, Any], door_call: DoorCall, scope: DispatchScope
+    ) -> Any:
+        """Run the door's call under the tool's retry policy, make the run's value and settle it on ``scope``.
 
-            value = await dispatch_with_retry(key, retry_policy, run_transformed_attempt)
-            refuse_unencodable(key, value)
-            return value
-        if not isinstance(mcp_tool, FunctionTool):
-            raise RuntimeError(f"Tool {key!r} has no callable body and cannot be run directly.")  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
+        A declared retry policy re-fires the invocation inside the one row and attribution stamp, on the one
+        target the door decided. The value is made of the body's return once the attempts are over, so what it is
+        refused for fails no attempt; the raise unwinds the scope before anything is observed, so no state binding
+        update applies and the row records the failure.
+        """
+        tool = await door_call.target(resolved)
+        policy = None if resolved is None else self._retry_policy_for(key, resolved)
+        returned = await dispatch_with_retry(
+            key, policy, lambda: door_call.invoke(tool, arguments), on_attempt=scope.note_attempt
+        )
+        await self._refuse_an_undeclared_park(key, parked=isinstance(returned, ParkSignal))
+        value = await door_call.answer(tool, returned)
+        await door_call.settle(scope, tool, returned, value)
+        return value
 
-        # ``without_injected_parameters`` strips the fastmcp Context / ``Depends``
-        # params from the signature AND, when called, resolves and injects them
-        # before invoking ``fn``. Validation runs against that stripped signature,
-        # and invocation goes through this same wrapper — calling the raw ``fn``
-        # would bypass injection (a ctx tool raises TypeError; a Depends tool
-        # receives the unresolved sentinel object).
-        fn = mcp_tool.fn
-        resolved_fn = without_injected_parameters(fn)
-        # A coroutine tool runs on the loop and is never offloaded: its author keeps CPU
-        # work off the loop through ``tai42_app.compute``. Only a sync callable is
-        # offloaded, and only when the caller opted in. ``iscoroutinefunction`` tracks the
-        # wrapped async-ness through ``without_injected_parameters``.
-        offload = offload_sync and not inspect.iscoroutinefunction(resolved_fn)
+    async def _refuse_an_undeclared_park(self, key: str, *, parked: bool) -> None:
+        """Refuse a park signal from ``key`` when it does not declare it can pause.
 
-        # A stable per-(resolved_fn, offload) wrapper: fastmcp caches
-        # ``resolved_fn``, so this reuses one makefun wrapper across calls and
-        # ``get_cached_typeadapter`` below hits its process-global LRU instead of
-        # thrashing it with a per-call throwaway.
-        safe_wrapper = _validation_wrapper(resolved_fn, offload)
-
-        async def run_validated_adapter(args):
-            type_adapter = get_cached_typeadapter(safe_wrapper)
-            result = type_adapter.validate_python(args)
-            if inspect.isawaitable(result):
-                return await result
-            return result
-
-        async def run_function_attempt() -> Any:
-            # In-process Context bridge: this invocation has no connected client, so
-            # an injected ``ctx.elicit()`` routes to the interactions ``ask``
-            # waiter and ``ctx.sample()`` falls back to the platform LLM. The bridge
-            # no-ops when a live request context is already active, so a capable
-            # client still resolves in-client. ``asyncio.to_thread`` copies
-            # contextvars into the offload thread, so the pushed context reaches the
-            # sync path too.
-            with bridge_context(self._app.fastmcp):
-                return await run_validated_adapter(arguments)
-
-        return tool_run_value(key, await dispatch_with_retry(key, retry_policy, run_function_attempt))
+        Raised inside the scope, so the row records ``error`` and no binding update applies —
+        never a park a caller would resume into a second run.
+        """
+        if parked and not await self.pauses(key):
+            raise UndeclaredPauseError(key)

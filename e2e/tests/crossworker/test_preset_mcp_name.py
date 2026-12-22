@@ -20,6 +20,7 @@ from tai42_e2e import Infra, wait_for_async
 from tai42_e2e.managed_mcp import ManagedHttpMcpServer, replicas_mcp_stack
 from tai42_e2e.manifests import REPLICAS_MCP_TITLE, replicas_mcp_tool_name
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 
 pytestmark = pytest.mark.needs("process", "helper:managed-mcp-server", "topology:replicas", "mutable")
 
@@ -48,9 +49,7 @@ async def _row(stack: TaiStack, port: int) -> dict:
 
 
 async def _run(stack: TaiStack, port: int) -> str:
-    outcome = await stack.api(port=port).post("/api/run-tool", json={"tool_name": _NAME, "arguments": {}})
-    assert outcome["kind"] == "result", outcome
-    return json.dumps(outcome["result"])
+    return json.dumps(await run_result(stack.api(port=port), _NAME, {}))
 
 
 async def _wait_row(stack: TaiStack, *, bound: bool, reason: str | None) -> None:

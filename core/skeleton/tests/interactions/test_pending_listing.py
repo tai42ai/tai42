@@ -14,10 +14,16 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, Intera
 
 from tai42_skeleton.interactions import InteractionStore
 
+from .._interactions_store import configure_interactions_store
+
+
+def _every_park(_request: InteractionRequest) -> bool:
+    return True
+
 
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 def _park(
@@ -47,12 +53,13 @@ def _park(
         channel=channel,
         recipient=recipient,
         audience=audience,
+        audience_kind=None if audience is None else "human",
     )
 
 
 async def test_empty_index_returns_empty_list(fake_redis):
     store = InteractionStore("i:")
-    assert await store.list_pending(fake_redis, now=datetime.now(UTC), limit=500) == []
+    assert await store.list_pending(fake_redis, now=datetime.now(UTC), readable=_every_park, limit=500) == []
 
 
 async def test_parked_ask_appears_with_all_fields(fake_redis):
@@ -71,7 +78,7 @@ async def test_parked_ask_appears_with_all_fields(fake_redis):
     )
     await store.add(fake_redis, park, idle_ttl=86400, continuation_fingerprint="fp")
 
-    items = await store.list_pending(fake_redis, now=now, limit=500)
+    items = await store.list_pending(fake_redis, now=now, readable=_every_park, limit=500)
     assert len(items) == 1
     item = items[0]
     assert item == {
@@ -99,7 +106,10 @@ async def test_thread_id_surfaced_when_present(fake_redis):
     # Simulate the cascade feature stamping the denormalized field on one park's hash.
     await fake_redis.hset(store.state_key("withthread"), mapping={"thread_id": "T-9"})
 
-    items = {item["interaction_id"]: item for item in await store.list_pending(fake_redis, now=now, limit=500)}
+    items = {
+        item["interaction_id"]: item
+        for item in await store.list_pending(fake_redis, now=now, readable=_every_park, limit=500)
+    }
     assert items["withthread"]["thread_id"] == "T-9"
     assert items["nothread"]["thread_id"] is None
 
@@ -121,12 +131,15 @@ async def test_answered_and_pruned_asks_do_not_appear(fake_redis):
         ),
         "ga",
         reply_ttl=60,
-        continuation_due_ttl=60,
+        continuation_horizon=60,
         continuation_first_attempt_at_ms=int(datetime.now(UTC).timestamp() * 1000),
     )
     await store.prune_pending(fake_redis, "pruned", "gp")
 
-    listed = {item["interaction_id"] for item in await store.list_pending(fake_redis, now=now, limit=500)}
+    listed = {
+        item["interaction_id"]
+        for item in await store.list_pending(fake_redis, now=now, readable=_every_park, limit=500)
+    }
     assert listed == {"live"}
 
 
@@ -138,10 +151,10 @@ async def test_limit_caps_the_slice_soonest_first(fake_redis):
         park = _park(store, iid=iid, gid=gid, expiry_at=now + timedelta(minutes=mins))
         await store.add(fake_redis, park, idle_ttl=86400)
 
-    items = await store.list_pending(fake_redis, now=now, limit=2)
+    items = await store.list_pending(fake_redis, now=now, readable=_every_park, limit=2)
     assert [item["interaction_id"] for item in items] == ["soon", "mid"]
     # The audit did not mutate the index — a full read still sees all three.
-    assert len(await store.list_pending(fake_redis, now=now, limit=500)) == 3
+    assert len(await store.list_pending(fake_redis, now=now, readable=_every_park, limit=500)) == 3
 
 
 async def test_question_truncated_to_preview_length(fake_redis):
@@ -153,5 +166,5 @@ async def test_question_truncated_to_preview_length(fake_redis):
     await store.add(
         fake_redis, _park(store, iid="q1", expiry_at=now + timedelta(hours=1), question=long_q), idle_ttl=86400
     )
-    items = await store.list_pending(fake_redis, now=now, limit=500)
+    items = await store.list_pending(fake_redis, now=now, readable=_every_park, limit=500)
     assert len(items[0]["question"]) == _PENDING_QUESTION_PREVIEW_CHARS

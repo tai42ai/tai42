@@ -19,6 +19,7 @@ from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.backup import import_backup
 
 from .._fakes.bus import FakeBus
+from .._fakes.projected_tools import projected_operation_tools
 
 
 class _RecordingResourceManager:
@@ -433,7 +434,6 @@ async def test_a_projected_env_restore_whose_roll_owes_the_writers_exit_runs_it_
 
     from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON
     from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
-    from tai42_skeleton.operations.projection import project_operations
 
     roll = _roll("recycled", "self-deferred")
 
@@ -449,21 +449,7 @@ async def test_a_projected_env_restore_whose_roll_owes_the_writers_exit_runs_it_
     monkeypatch.setattr(instance.app, "_bus", bus)
     reg = OperationRegistry()
     reg.register(operation_metadata_of(import_backup))
-    registered: dict[str, object] = {}
-
-    class _Tools:
-        def tool(self, *, force, name, tags, annotations):  # type: ignore[no-untyped-def]
-            def decorator(func):  # type: ignore[no-untyped-def]
-                registered[name] = func
-                return func
-
-            return decorator
-
-    project_operations(
-        SimpleNamespace(tools=_Tools()),
-        ApiToolsConfig(include=["import_backup"], expose_destructive=True),
-        registry=reg,
-    )
+    registered = projected_operation_tools(reg, ApiToolsConfig(include=["import_backup"], expose_destructive=True))
     reply = await registered["import_backup"](  # type: ignore[operator]
         document={"version": 1, "sections": {"env": {"BACKEND_MANIFEST_KEY": "NEW"}}}, sections=["env"]
     )

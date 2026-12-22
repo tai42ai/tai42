@@ -1,4 +1,4 @@
-"""Every public web door declares its flood-control family, budget, error statuses and success media types.
+"""Every public web route declares its flood-control family, budget, error statuses and success media types.
 
 The family is a declaration, not the path stem, so a remapped mount base keeps the budget.
 """
@@ -18,12 +18,12 @@ _CHAT_DOORS = {
     ("GET", "/assets/{file}"): (False, (404, 500), {"GET": ("application/octet-stream",)}),
     ("GET", "/stream"): (False, (400, 401, 501, 503), {"GET": ("text/event-stream",)}),
     ("POST", "/session/rotate"): (True, (400, 403, 413, 422, 501), None),
-    ("POST", "/messages"): (True, (400, 401, 403, 404, 409, 413, 422, 501, 503), None),
+    ("POST", "/messages"): (True, (400, 401, 403, 404, 413, 422, 501, 503), None),
     ("POST", "/forms/{token}"): (True, (400, 401, 403, 404, 413, 422, 501, 503), None),
     ("POST", "/questions/{interaction_id}/answer"): (True, (400, 401, 403, 404, 409, 413, 422, 500, 501), None),
     ("POST", "/questions/{interaction_id}/react"): (
         True,
-        (400, 401, 403, 404, 409, 413, 422, 500, 501, 502),
+        (400, 401, 403, 404, 413, 422, 500, 501, 502),
         None,
     ),
 }
@@ -60,10 +60,10 @@ def test_the_upload_door_declares_its_own_family(stub_app: _StubApp) -> None:
     assert declared.rate_limit_budget == RateLimitBudget(limit=20, burst=5)
 
 
-def test_every_public_door_declares_a_family_and_a_budget(stub_app: _StubApp) -> None:
+def test_every_public_route_declares_a_family_and_a_budget(stub_app: _StubApp) -> None:
     # The stub records ``authed`` only when a route passes it; a declared plugin route takes
-    # its publicness from tai-plugin.yml, so the public set is every door that declares no
-    # action-class (the gate and words management doors each declare one).
+    # its publicness from tai-plugin.yml, so the public set is every route that declares no
+    # action-class (the gate and words management routes each declare one).
     public = [route for route in stub_app.http.routes if route.action is None]
     assert {route.path for route in public} >= {path for _method, path in _CHAT_DOORS} | {"/uploads"}
     for route in public:

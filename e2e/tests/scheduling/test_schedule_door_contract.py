@@ -1,32 +1,29 @@
-"""The schedule door of the parkable-door contract: a recurring fire carries an
-``execution_key`` and the four door jqs into the worker, so a fire's run can async-park (rebindable
-and resumable under that key) with ``$parked`` bound in the worker; the create door refuses a
-contract jq with no key and refuses a reserved schedule-door key.
+"""The schedule door of the parkable-door contract: a recurring fire binds its identity and
+carries the four door jqs into the worker, so a fire's run can async-park (rebindable and
+resumable under that identity) with ``$parked`` bound in the worker; the create door refuses a
+reserved schedule-door key.
 
 Over ``schedule_stack`` (the scheduling home — backend + scheduler process, access control off),
 on every backend leg:
 
-- ``test_schedule_door_contract_parks_from_the_worker`` — a schedule whose ``execution_key`` and
-  ``start_expr`` are bound in the worker fires ``run_tool_schedule_task``, whose dispatch async-asks
-  and parks. The parking probe records the execution identity it ran under; the recorded identity is
-  the schedule's ``execution_key`` — proof the key AND the ``start_expr`` jq bind in the worker and
-  the fire's run reaches an async park.
-- ``test_schedule_contract_jq_requires_execution_key`` — a contract jq with no ``execution_key`` is
-  refused at ``POST /api/schedules``: a park it raised could never be rebound.
+- ``test_schedule_door_contract_parks_from_the_worker`` — a schedule created with no ``runs_as``
+  whose ``start_expr`` is bound in the worker fires ``run_tool_schedule_task``, whose dispatch
+  async-asks and parks. The parking probe records the execution identity it ran under; with access
+  control off the recorded identity is the ``deployment`` principal — proof the fire's bind AND the
+  ``start_expr`` jq hold in the worker and the fire's run reaches an async park.
 - ``test_reserved_schedule_door_key_refused_at_create`` — a caller-supplied ``backend_schedule_*``
   job kwarg (a key the platform alone stamps) is refused at the create enqueue door.
 """
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
-from typing import Any
 
 import pytest
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 
+from tai42_e2e.probe_records import first_record
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
 
 pytestmark = pytest.mark.needs(
     "kind:backend",
@@ -48,7 +45,6 @@ async def test_schedule_door_contract_parks_from_the_worker(
 ) -> None:
     api = schedule_stack.api(port=schedule_stack.port_a)
     schedule_name = uniq("schedule")
-    execution_key = uniq("sched-exec")
     record_key = uniq("sched-park")
     question = uniq("sched-q")
 
@@ -62,49 +58,26 @@ async def test_schedule_door_contract_parks_from_the_worker(
     await api.post(
         "/api/schedules",
         json={
-            "tool_name": "run_tool",
+            "target_kind": "tool",
+            "target_name": "run_tool",
             "tool_kwargs": {"tool_name": "e2e_echo", "arguments": {"payload": "placeholder"}},
             "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},
             "schedule_name": schedule_name,
-            "execution_key": execution_key,
             "start_expr": {"content": dispatch},
         },
     )
     try:
-
-        async def _record() -> dict[str, Any] | None:
-            records = schedule_stack.records(record_key)
-            return json.loads(records[0]) if records else None
-
-        record = await wait_for_async(
-            _record, deadline=30.0, message=f"the scheduled fire never parked (no {record_key!r} record)"
+        record = await first_record(
+            schedule_stack,
+            record_key,
+            deadline=30.0,
+            message=f"the scheduled fire never parked (no {record_key!r} record)",
         )
-        # The recorded identity is the schedule's own execution key — the key bound in the worker.
-        assert record["identity"] == execution_key, record
+        # The recorded identity is the one the fire bound in the worker — never the unbound ``None``.
+        assert record["identity"] == DEPLOYMENT_PRINCIPAL, record
         assert record["interaction_id"], record
     finally:
         await api.delete(f"/api/schedules/{schedule_name}")
-
-
-async def test_schedule_contract_jq_requires_execution_key(
-    schedule_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
-    api = schedule_stack.api(port=schedule_stack.port_a)
-    # A door-contract jq with no execution_key is refused: a park the fire raised could never be
-    # rebound and resumed, so the job is never persisted.
-    resp = await api.request_raw(
-        "POST",
-        "/api/schedules",
-        json={
-            "tool_name": "run_tool",
-            "tool_kwargs": {},
-            "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},
-            "schedule_name": uniq("bad"),
-            "start_expr": {"content": '{tool_name: "e2e_echo", arguments: {payload: .}}'},
-        },
-    )
-    assert resp.status_code == 400, resp.text
-    assert "execution_key" in resp.text, resp.text
 
 
 async def test_reserved_schedule_door_key_refused_at_create(
@@ -117,7 +90,8 @@ async def test_reserved_schedule_door_key_refused_at_create(
         "POST",
         "/api/schedules",
         json={
-            "tool_name": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "tool_kwargs": {"backend_schedule_forged": "x"},
             "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},
             "schedule_name": uniq("bad"),

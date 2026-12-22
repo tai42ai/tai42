@@ -5,28 +5,35 @@ from __future__ import annotations
 import logging
 import secrets
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Mapping
-from contextlib import AbstractContextManager, nullcontext
-from typing import TYPE_CHECKING, Any, Literal
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import AbstractContextManager, asynccontextmanager, nullcontext
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
+
+from tai42_contract.doors import DoorDeclaration
+from tai42_contract.errors import ErrorKind, OperationError
 
 if TYPE_CHECKING:
     from tai42_kit.interactions import DoorContractOutcome
 
+    from tai42_skeleton.tools.binding_save import BindingRegion
+
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks.models import HookParams, HookSubject, TopicVerifierBinding
-from tai42_contract.interactions import VisitAct
+from tai42_contract.interactions import ToolHandOver, VisitAct
 from tai42_contract.interactions.door_contract import PARKED_VARIABLE
 from tai42_contract.monitoring import MonitoringLevel, SpanKind
+from tai42_contract.ownership import OwnershipAct, RecordDisabledError
 from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_contract.template import TemplatedText
+from tai42_contract.template import TemplatedText, TemplateRenderError
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY
 from tai42_kit.interactions import evaluate_door_contract, parked_entries_for_jq
-from tai42_kit.template.references import assert_templates_stored
+from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data import run_jq_first
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import compile_check
 
-from tai42_skeleton.authz.execution import bind_execution_identity
+from tai42_skeleton.access_control.user import acting_principal
+from tai42_skeleton.authz.execution import IdentityBindError, bind_execution_identity
 from tai42_skeleton.hooks.runs.models import (
     AcceptResult,
     ClaimIntent,
@@ -34,18 +41,63 @@ from tai42_skeleton.hooks.runs.models import (
     HookRun,
     HookRunActed,
     HookRunCounts,
+    HookRunsCursor,
     HookRunsPage,
+    HookRunsSection,
     ReplayClaim,
     RetryResult,
     StartSpec,
 )
+from tai42_skeleton.hooks.session_fire import fire_hook_input
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.monitoring import get_monitoring
-from tai42_skeleton.operations.errors import PermissionDeniedError
+from tai42_skeleton.ownership import check_act
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.states.context import state_context
+from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
 from tai42_skeleton.template.stored_refs import hook_template_refs
 
+#: The door every hook fire enters through.
+HOOK_DOOR = DoorDeclaration(
+    name="hook",
+    identity="record",
+    thread="session",
+    may_start=("tool-run", "model-call"),
+    studio_page="hooks",
+    owner=__name__,
+)
+
 logger = logging.getLogger(__name__)
+
+#: The role-gated feature the hooks' and the trigger links' doors sit under.
+HOOK_FEATURE = "hooks"
+
+
+@asynccontextmanager
+async def hook_fire_scope(hook: HookParams, door: str) -> AsyncIterator[None]:
+    """Run the ``async with`` body — one fire of ``hook`` under ``door`` — as the hook's ``runs_as`` key.
+
+    The key must be one of the hook's owner's, and the fire is a use of the hook: a disabled
+    hook is refused ``hook <name> is disabled`` before the body. The body is the whole fire,
+    its condition first: everything it renders renders as the hook's key.
+    """
+    async with bind_execution_identity(
+        hook.runs_as, bound_fingerprint=hook.runs_as_fingerprint, door=door, owner=hook.owner
+    ):
+        await check_act(hook, OwnershipAct.USE, name=hook.name, feature=HOOK_FEATURE)
+        yield
+
+
+class TopicFiresNoHookError(OperationError):
+    """No hook on a topic may fire now: each refused its bind or its use; ``refusals`` holds each by hook name."""
+
+    status: ClassVar[int] = 503
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UNAVAILABLE
+
+    def __init__(self, refusals: Mapping[str, IdentityBindError | RecordDisabledError]) -> None:
+        """Join every hook's refusal text, in hook-name order."""
+        super().__init__("; ".join(str(refusals[name]) for name in sorted(refusals)))
+        self.refusals = {name: refusals[name] for name in sorted(refusals)}
 
 
 class BaseHooksManager(ABC):
@@ -61,31 +113,36 @@ class BaseHooksManager(ABC):
 
     @staticmethod
     async def validate_jq_fields(params: HookParams) -> None:
-        """Reject inline jq the jq compile check refuses, at registration time.
+        """Reject an inline expression that does not render or that the jq compile check refuses, as its fire does.
 
         A broken condition or door-contract expression would otherwise surface only as a hook
-        that never fires (indistinguishable from a false condition). A templated text naming a
-        stored resource is checked to exist by ``register``; its content renders per event and is
-        compiled then, so a compile failure surfaces loudly at fire time. The four door-contract
-        expressions read the run's parked interactions as ``$parked``, so they are compiled with
-        that variable declared.
+        that never fires (indistinguishable from a false condition). The fire renders each
+        expression as a template, then runs the program; so does this check, as the writer, for
+        each text that loads no stored file. A text loading one is not rendered here: one naming it
+        by id or by a literal name is checked by the entry against its records; one computing the
+        name is checked at each fire, where every such text renders and compiles. The four
+        door-contract expressions read the run's parked interactions as ``$parked``, so they are
+        compiled with that variable declared.
         """
-        condition: TemplatedText | None = params.condition
-        if condition is not None and condition.content:
-            try:
-                await compile_check(condition.content)
-            except JqProgramError as exc:
-                raise ValueError(f"hook {params.name!r}: condition is refused: {exc}") from exc
-        for field in ("start_expr", "cancel_expr", "resume_expr", "extras_expr"):
-            text: TemplatedText | None = getattr(params, field)
-            if text is None or not text.content:
+        fields: list[tuple[str, TemplatedText | None, tuple[str, ...]]] = [("condition", params.condition, ())]
+        fields += [
+            (field, getattr(params, field), (PARKED_VARIABLE,))
+            for field in ("start_expr", "cancel_expr", "resume_expr", "extras_expr")
+        ]
+        for field, text, variables in fields:
+            if text is None or not text.content or reads_stored_text(text):
                 continue
             try:
-                await compile_check(text.content, variables=(PARKED_VARIABLE,))
+                program = await tai42_app.storage.resource_manager.render_templated_text(text)
+            except TemplateRenderError as exc:
+                raise ValueError(f"hook {params.name!r}: {field} {exc}") from exc
+            try:
+                await compile_check(program, variables=variables)
             except JqProgramError as exc:
                 raise ValueError(f"hook {params.name!r}: {field} is refused: {exc}") from exc
 
-    async def _check_condition(self, hook: HookParams, payload: dict[str, Any]) -> bool:
+    @staticmethod
+    async def _condition_holds(hook: HookParams, payload: dict[str, Any]) -> bool:
         writer = get_monitoring().writer
         with writer.start_span(name="hook_check_condition", kind=SpanKind.CHAIN):
             raw_condition = (
@@ -106,7 +163,7 @@ class BaseHooksManager(ABC):
                 # be swallowed as a skipped hook -- a skip is indistinguishable
                 # from a condition that cleanly evaluated to false. A condition
                 # that evaluates without error to a falsy value still skips below.
-                writer.update_current_span(level=MonitoringLevel.ERROR, status_message=str(e))
+                writer.update_current_span(level=MonitoringLevel.ERROR, status_message=error_text(e))
                 raise
             return bool(result)
 
@@ -116,16 +173,23 @@ class BaseHooksManager(ABC):
         payload: dict[str, Any],
         tool_kwargs_override: dict[str, Any] | None = None,
         *,
+        door: str,
         idempotency_key: str,
         mark_acted: Callable[[VisitAct, StartSpec | None], Awaitable[None]],
     ) -> None:
-        """Fire one hook's tool AS the hook's bound execution key, reporting each action it takes.
+        """Fire one hook AS the hook's ``runs_as`` key, under ``door``, reporting each action it takes.
 
         The bind stays HERE, inside the attempt's own task, so a hook is never fired under another
-        hook's key or the server's unbounded authority. ``mark_acted`` hears every notice the visit
-        gives before and after it acts; a start notice carries the :class:`StartSpec` the start
-        runs with, so the start alone can be replayed. ``idempotency_key`` reaches the started tool
-        as its ``TOOL_EXTRA_IDEMPOTENCY_KEY`` extra.
+        hook's key or the server's unbounded authority; a hook carrying no key binds the
+        deployment's own identity with access control off and is refused by the bind with it on.
+        The condition is part of the fire: it renders under the bind, after the use check, and a
+        false one ends the fire there, before the door contract.
+        ``mark_acted`` hears every notice the visit gives before and after it acts; a start notice
+        carries the :class:`StartSpec` the start runs with, so the start alone can be replayed.
+        ``idempotency_key`` reaches the started tool as its ``TOOL_EXTRA_IDEMPOTENCY_KEY`` extra. A
+        session or agent target's fire is one input of a session under that key as its id
+        (:func:`~tai42_skeleton.hooks.session_fire.fire_hook_input`), so an attempt made again delivers
+        the input the first delivered; ``tool_kwargs_override`` shapes a tool's run alone.
         """
         # Imported at call time: the operation module runs a module-level app-lifecycle
         # decorator, so a top-level import would force it to load before the app is bound.
@@ -135,22 +199,20 @@ class BaseHooksManager(ABC):
         with writer.start_span(name="hook_run_tool", kind=SpanKind.CHAIN):
             writer.update_current_span(
                 metadata={
-                    "tool": hook.tool,
+                    "target_kind": hook.target_kind,
+                    "target_name": hook.target_name,
                     "tool_kwargs": hook.tool_kwargs,
                     "tool_kwargs_override": tool_kwargs_override,
                 }
             )
-            if not hook.execution_key:
-                # No bound key means no authority to fire under; the server's own is not a
-                # substitute. Refuse before any work.
-                raise PermissionDeniedError(f"hook {hook.name!r} binds no execution key; refusing to fire")
-
-            hook_context = await _hook_state_context(hook, payload)
-            context_scope: AbstractContextManager[Any] = (
-                state_context(hook_context) if hook_context is not None else nullcontext()
-            )
-            async with bind_execution_identity(hook.execution_key, bound_fingerprint=hook.execution_key_fingerprint):
-                with context_scope:
+            async with hook_fire_scope(hook, door):
+                if not await BaseHooksManager._condition_holds(hook, payload):
+                    return
+                hook_context = await _hook_state_context(hook, payload, door)
+                with state_context(hook_context):
+                    if hook.target_kind != "tool":
+                        await fire_hook_input(hook, payload, hook_context, input_id=idempotency_key)
+                        return
                     # The door contract reads the run's own parked interactions as ``$parked``;
                     # fetch them once over the hook's own state context and feed them to the pure
                     # evaluator, so the cancel/resume/start/extras it yields are a function of the
@@ -162,7 +224,7 @@ class BaseHooksManager(ABC):
                         None
                         if tool_input is None
                         else StartSpec(
-                            tool=hook.tool,
+                            tool=hook.target_name,
                             input=tool_input,
                             extras=dict(outcome.extras),
                             state_context=hook_context,
@@ -178,45 +240,75 @@ class BaseHooksManager(ABC):
                     # ``to="caller"`` entry fires the run's own delivery rather than returning inline.
                     # ``visit`` deposits ``state_binding`` around ``start`` alone (never around a
                     # resume's continuation), so the hook keeps no ambient tool-invocation deposit.
-                    await tai42_app.interactions.visit(
-                        target_name=hook.tool,
-                        cancel=outcome.cancel,
-                        resume=outcome.resume,
-                        start=(
-                            None
-                            if tool_input is None
-                            else recorded_start(hook.tool, tool_input, run_recorded, idempotency_key)
-                        ),
-                        extras=outcome.extras,
-                        state_binding=hook.state_binding,
-                        receives_outcome=False,
-                        on_act=_on_act,
+                    await tai42_app.interactions.hand_over_to_tool(
+                        ToolHandOver(
+                            target_name=hook.target_name,
+                            cancel=outcome.cancel,
+                            resume=outcome.resume,
+                            start=(
+                                None
+                                if tool_input is None
+                                else recorded_start(hook.target_name, tool_input, run_recorded, idempotency_key)
+                            ),
+                            extras=outcome.extras,
+                            state_binding=hook.state_binding,
+                            receives_outcome=False,
+                            on_act=_on_act,
+                        )
                     )
 
     async def register(self, params: HookParams) -> bool:
-        """Register the hook described by ``params``; return whether it was newly added.
+        """Register the hook described by ``params``, the register door's write; return whether it was newly added.
 
-        The one write service every hook write runs through (the register door and the backup
-        restore alike): the stored template ids it names exist and the inline jq compiles, then a
-        carried state binding opens its save region — validated, its templates attached — and the
-        backend stores the hook inside it. A refusal raises before anything is stored; a store
-        failure detaches what the region attached.
+        Each stored template id it and its binding name is the writer's use of that file; then
+        :meth:`_write`, which attaches the binding's templates.
+        """
+        from tai42_skeleton.tools import binding_save
+
+        await assert_templates_usable(hook_template_refs(params), ValueError)
+        return await self._write(params, binding_save.saved_binding)
+
+    async def restore(self, params: HookParams) -> bool:
+        """Store the restored hook ``params``, the backup restore's write; return whether it was newly added.
+
+        A restore is no principal's use: each stored template id it and its binding name must be
+        a stored file the records hold, none is rendered and no template is attached; then
+        :meth:`_write`.
+        """
+        from tai42_skeleton.tools import binding_save
+
+        await assert_templates_recorded(hook_template_refs(params), ValueError)
+        return await self._write(params, binding_save.restored_binding)
+
+    async def _write(self, params: HookParams, binding_region: BindingRegion) -> bool:
+        """Store ``params`` once its references are checked; return whether it was newly added.
+
+        The inline expressions render and compile, then a carried state binding opens the entry's
+        ``binding_region`` and the backend stores the hook inside it. A refusal raises before
+        anything is stored; a store failure detaches what the region attached.
         """
         from tai42_skeleton.app import instance
 
-        await assert_templates_stored(instance.app.storage.provider, hook_template_refs(params), ValueError)
         await self.validate_jq_fields(params)
         if params.state_binding is None:
             return await self._store_hook(params)
-        from tai42_skeleton.tools import binding_save
         from tai42_skeleton.tools.programs_attach_guard import hook_holder
 
-        async with binding_save.saved_binding(instance.app, params.state_binding, holder=hook_holder(params.name)):
+        async with binding_region(instance.app, params.state_binding, holder=hook_holder(params.name)):
             return await self._store_hook(params)
 
     @abstractmethod
     async def _store_hook(self, params: HookParams) -> bool:
         """Store the already-validated hook ``params``; return whether it was newly added."""
+        ...
+
+    @abstractmethod
+    async def rewrite(self, params: HookParams) -> bool:
+        """Replace the stored hook ``params`` names, on its own topic, with ``params``; ``False`` when none is there.
+
+        The write of a hook whose definition is unchanged — its ownership fields rewritten — so it
+        takes none of :meth:`register`'s checks and never stores a hook an unregister removed.
+        """
         ...
 
     @abstractmethod
@@ -226,12 +318,12 @@ class BaseHooksManager(ABC):
 
     @abstractmethod
     async def list_hooks(self) -> dict[str, HookParams]:
-        """Return every registered hook, keyed by name."""
+        """Return every registered hook, keyed by name, in name order."""
         ...
 
     @abstractmethod
     async def list_hooks_by_topic(self, topic: str) -> dict[str, HookParams]:
-        """Return the hooks bound to ``topic``, keyed by name."""
+        """Return the hooks bound to ``topic``, keyed by name, in name order."""
         ...
 
     # -- Per-topic webhook-verifier bindings ---------------------------------
@@ -351,9 +443,9 @@ class BaseHooksManager(ABC):
 
     @abstractmethod
     async def list_hook_runs(
-        self, status: Literal["outstanding", "failed"] | None, limit: int, cursor: str | None
+        self, status: HookRunsSection | None, limit: int, after: HookRunsCursor | None
     ) -> HookRunsPage:
-        """One page of hook runs, ordered as :class:`HookRunsPage` states.
+        """One page of hook runs after ``after``, ordered as :class:`HookRunsPage` states.
 
         ``outstanding`` lists the pending and running runs, ``failed`` the failed ones and ``None``
         every run.
@@ -382,6 +474,26 @@ class BaseHooksManager(ABC):
         """Delete a failed job."""
         ...
 
+    async def assert_topic_fires_a_hook(self, topic: str, *, door: str) -> None:
+        """Assert a hook on ``topic`` may fire through ``door`` now: its fire's bind and use check, run once.
+
+        The hooks are bound in name order, stopping at the first that binds; a topic with no
+        hooks passes. An ingress asks this before it keeps the runs: a topic that fires a hook
+        keeps a run for every hook on it, and a refusing hook's run is refused by its own
+        attempt, which binds and checks again. Raises :class:`TopicFiresNoHookError` when every
+        hook refuses (a key that does not bind, a disabled hook).
+        """
+        hooks = await self.list_hooks_by_topic(topic)
+        refusals: dict[str, IdentityBindError | RecordDisabledError] = {}
+        for name in sorted(hooks):
+            try:
+                async with hook_fire_scope(hooks[name], door):
+                    return
+            except (IdentityBindError, RecordDisabledError) as refusal:
+                refusals[name] = refusal
+        if refusals:
+            raise TopicFiresNoHookError(refusals)
+
     async def on_event(
         self,
         topic: str,
@@ -391,6 +503,7 @@ class BaseHooksManager(ABC):
         dispatch_key: DispatchKey | None = None,
         replay_claim: ReplayClaim | None = None,
         monitoring_disabled: bool = False,
+        door: str = HOOK_DOOR.name,
     ) -> AcceptResult:
         """Keep one run per hook on ``topic``, then return; the runs happen asynchronously.
 
@@ -400,7 +513,8 @@ class BaseHooksManager(ABC):
         every attempt. ``replay_claim`` is a webhook delivery id, claimed in the same atomic step
         as the runs are kept: a delivery already claimed keeps nothing and returns
         ``already_seen``. ``monitoring_disabled`` makes the accept and every attempt of its runs
-        record nothing in monitoring.
+        record nothing in monitoring. ``door`` is the door the event entered through, deposited by
+        every attempt of its runs: ``hook`` unless a minted trigger link fired it.
 
         On the serving loop the runs are kept already claimed by this process and their first
         attempts are spawned at once. Off the serving loop, or once the shutdown stop has begun,
@@ -418,7 +532,7 @@ class BaseHooksManager(ABC):
             ):
                 hooks_map = await self.list_hooks_by_topic(topic)
                 now = runtime.now()
-                spawn = runtime.on_serving_loop() and not runtime.stopping()
+                spawn = runtime.spawns_attempts_now()
                 claimed_by = runtime.claimed_by() if spawn else None
                 lease_until = now + self.settings.run_lease_seconds if spawn else None
                 jobs = [
@@ -431,6 +545,7 @@ class BaseHooksManager(ABC):
                         attempts=1 if spawn else 0,
                         next_attempt_at=now,
                         created_at=now,
+                        door=door,
                         tool_kwargs_override=tool_kwargs_override,
                         dispatch_key=dispatch_key,
                         monitoring_disabled=monitoring_disabled,
@@ -494,17 +609,18 @@ def recorded_start(
     return _start
 
 
-async def _hook_state_context(hook: HookParams, payload: dict[str, Any]) -> StateContext | None:
-    """The ambient ``hook``-door state context for a fire, or ``None`` when the hook declares no subject.
+async def _hook_state_context(hook: HookParams, payload: dict[str, Any], door: str) -> StateContext:
+    """The ambient state context a fire deposits under ``door``, with no subject when the hook declares none.
 
-    The subject's ``key_expr`` runs over the event payload and MUST yield a non-empty string — an
+    Built under the fire's bind: ``actor`` is the acting principal the bind set. The subject's
+    ``key_expr`` runs over the event payload and MUST yield a non-empty string — an
     empty/blank/non-string key fails the fire loudly, never a silent skip — so a state write during
-    the fire is keyed and attributed to the hook (actor = the hook's execution key; ``turn_id`` is
-    None, a hook fire is not a conversation turn).
+    the fire is keyed and attributed (``turn_id`` is None, a hook fire is not a conversation turn).
     """
+    actor = acting_principal()
     subject: HookSubject | None = hook.subject
     if subject is None:
-        return None
+        return StateContext(door=door, candidates=None, thread=None, actor=actor, turn_id=None)
     # Render the templated key_expr to its jq program IMMEDIATELY before evaluating it; a
     # by-id text whose stored resource cannot be fetched raises out of the manager and the
     # fire fails loudly like any hook error.
@@ -513,10 +629,11 @@ async def _hook_state_context(hook: HookParams, payload: dict[str, Any]) -> Stat
     if not isinstance(key, str) or not key.strip():
         raise ValueError(f"hook {hook.name!r} subject key_expr {key_expr!r} must yield a non-empty string, got {key!r}")
     return StateContext(
-        door="hook",
+        door=door,
         candidates=SubjectCandidates(
             target_kind=subject.target_kind, target_name=subject.target_name, by_kind={subject.kind: key}
         ),
-        actor=hook.execution_key,
+        thread=None,
+        actor=actor,
         turn_id=None,
     )

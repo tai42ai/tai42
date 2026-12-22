@@ -23,6 +23,7 @@ def _spec(**overrides: Any):
         "image": "registry.example/img@sha256:abc",
         "workspace_key": "ws-01",
         "durability": "ephemeral",
+        "home_path": "/home/user",
         "ttl_seconds": 3600,
     }
     base.update(overrides)
@@ -35,11 +36,24 @@ def test_session_spec_minimal_defaults():
     spec = _spec()
     assert isinstance(spec, SandboxSessionSpec)
     assert spec.env == {}
-    assert spec.network == "none"
+    assert spec.network == "egress"
+    assert spec.prepared_environment is None
     assert spec.isolation is None
     assert spec.cpu is None
     assert spec.memory_mb is None
+    assert spec.disk_class is None
     assert spec.labels == {}
+
+
+def test_a_persistent_spec_names_a_disk_class_as_a_non_empty_name():
+    assert _spec(durability="persistent", disk_class="fast").disk_class == "fast"
+    with pytest.raises(ValidationError, match="disk_class"):
+        _spec(durability="persistent", disk_class="")
+
+
+def test_an_ephemeral_spec_naming_a_disk_class_is_refused():
+    with pytest.raises(ValidationError, match="disk_class: a disk class names a persistent spec's saved disks"):
+        _spec(durability="ephemeral", disk_class="fast")
 
 
 def test_ttl_seconds_must_be_positive():
@@ -48,6 +62,126 @@ def test_ttl_seconds_must_be_positive():
     with pytest.raises(ValidationError):
         _spec(ttl_seconds=-5)
     assert _spec(ttl_seconds=1).ttl_seconds == 1
+
+
+def test_ttl_seconds_none_is_a_session_with_no_ttl():
+    assert _spec(ttl_seconds=None).ttl_seconds is None
+
+
+def test_ttl_seconds_is_required():
+    from tai42_contract.sandbox import SandboxSessionSpec
+
+    with pytest.raises(ValidationError, match="ttl_seconds"):
+        SandboxSessionSpec.model_validate({"image": "img", "durability": "ephemeral", "home_path": "/home/user"})
+
+
+@pytest.mark.parametrize("durability", ["ephemeral", "persistent"])
+def test_home_path_is_required_whatever_the_durability(durability: str):
+    from tai42_contract.sandbox import SandboxSessionSpec
+
+    spec = {"image": "img", "workspace_key": "ws-01", "durability": durability, "ttl_seconds": 60}
+    with pytest.raises(ValidationError, match="home_path"):
+        SandboxSessionSpec.model_validate(spec)
+    with pytest.raises(ValidationError, match="home_path"):
+        SandboxSessionSpec.model_validate({**spec, "home_path": None})
+
+
+def test_a_persistent_spec_with_no_workspace_key_is_refused_naming_the_field():
+    from tai42_contract.sandbox import SandboxSessionSpec
+
+    with pytest.raises(ValidationError, match="workspace_key"):
+        SandboxSessionSpec.model_validate(
+            {"image": "img", "durability": "persistent", "home_path": "/home/user", "ttl_seconds": 60}
+        )
+
+
+def test_an_ephemeral_spec_with_no_workspace_key_is_admitted():
+    from tai42_contract.sandbox import SandboxSessionSpec
+
+    spec = SandboxSessionSpec.model_validate(
+        {"image": "img", "durability": "ephemeral", "home_path": "/home/user", "ttl_seconds": 60}
+    )
+    assert spec.workspace_key is None
+
+
+def test_a_spec_names_its_image_or_its_prepared_environment_one_of_the_two():
+    from tai42_contract.sandbox import PreparedEnvironmentRef
+
+    ref = PreparedEnvironmentRef(cache_key="sha256:ab")
+    assert _spec(image=None, prepared_environment=ref).prepared_environment == ref
+    with pytest.raises(ValidationError, match="one of the two"):
+        _spec(prepared_environment=ref)
+    with pytest.raises(ValidationError, match="one of the two"):
+        _spec(image=None)
+
+
+def test_a_prepared_environment_ref_is_its_cache_key_alone():
+    from tai42_contract.sandbox import PreparedEnvironmentRef
+
+    with pytest.raises(ValidationError):
+        PreparedEnvironmentRef.model_validate({"cache_key": "sha256:ab", "ref": "built:1"})
+
+
+@pytest.mark.parametrize("path", ["/home/user", "/root"])
+def test_home_path_accepts_a_normalized_absolute_path(path: str):
+    assert _spec(home_path=path).home_path == path
+
+
+@pytest.mark.parametrize("path", ["home/user", "/", "/home/../etc", "/home/user/"])
+def test_home_path_rejects_a_relative_root_or_unnormalized_path(path: str):
+    with pytest.raises(ValidationError, match="home_path"):
+        _spec(home_path=path)
+
+
+def test_prepared_environment_cache_key_is_the_digest_of_the_definition():
+    from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentPackages
+
+    first = PreparedEnvironment(
+        base_image="base:1", packages=PreparedEnvironmentPackages(pip=["httpx"]), home_path="/home/user"
+    )
+    same = PreparedEnvironment.model_validate(
+        {"base_image": "base:1", "packages": {"pip": ["httpx"]}, "home_path": "/home/other"}
+    )
+    changed = PreparedEnvironment(
+        base_image="base:1", packages=PreparedEnvironmentPackages(pip=["httpx", "rich"]), home_path="/home/user"
+    )
+    assert first.cache_key.startswith("sha256:")
+    assert first.cache_key == same.cache_key
+    assert first.cache_key != changed.cache_key
+    assert PreparedEnvironment(image="img@sha256:1", home_path="/home/user").cache_key != first.cache_key
+
+
+def test_prepared_environment_names_one_definition_and_refuses_a_given_cache_key():
+    from tai42_contract.sandbox import PreparedEnvironment, PreparedEnvironmentPackages
+
+    with pytest.raises(ValidationError, match="one of the two"):
+        PreparedEnvironment(home_path="/home/user")
+    with pytest.raises(ValidationError, match="one of the two"):
+        PreparedEnvironment(image="a", base_image="b", home_path="/home/user")
+    with pytest.raises(ValidationError, match="used as it is"):
+        PreparedEnvironment(image="a", packages=PreparedEnvironmentPackages(apt=["git"]), home_path="/home/user")
+    with pytest.raises(ValidationError):
+        PreparedEnvironment.model_validate({"image": "a", "cache_key": "sha256:mine", "home_path": "/home/user"})
+
+
+def test_prepared_environment_carries_the_image_user_s_home():
+    from tai42_contract.sandbox import PreparedEnvironment
+
+    assert PreparedEnvironment(image="a", home_path="/home/user").home_path == "/home/user"
+    with pytest.raises(ValidationError, match="home_path"):
+        PreparedEnvironment.model_validate({"image": "a"})
+    with pytest.raises(ValidationError, match="home_path"):
+        PreparedEnvironment(image="a", home_path="home/user")
+
+
+def test_engine_hosts_default_to_none_declared_and_carry_the_kind_s_hosts():
+    assert _spec().engine_hosts == []
+    assert _spec(engine_hosts=["engine.internal"]).engine_hosts == ["engine.internal"]
+
+
+def test_way_hosts_default_to_none_and_carry_the_session_s_own_hosts():
+    assert _spec().way_hosts == []
+    assert _spec(way_hosts=["api.eu.example.test"]).way_hosts == ["api.eu.example.test"]
 
 
 @pytest.mark.parametrize("key", ["ws-01", "A_b-9", "x" * 64])
@@ -69,6 +203,12 @@ def test_durability_literal_accepts_both_tiers(tier: str):
 def test_durability_literal_rejects_unknown_tier():
     with pytest.raises(ValidationError):
         _spec(durability="durable")
+
+
+def test_the_durable_disks_are_the_workspace_then_the_home():
+    from tai42_contract.sandbox import SANDBOX_DISKS
+
+    assert SANDBOX_DISKS == ("workspace", "home")
 
 
 def test_isolation_accepts_none_and_every_tier():
@@ -109,10 +249,44 @@ def test_exec_result_carries_streams_and_code():
 
     res = ExecResult(exit_code=0, stdout="ok", stderr="")
     assert (res.exit_code, res.stdout, res.stderr) == (0, "ok", "")
+    assert (res.output_truncated, res.output_bytes_dropped) == (False, 0)
 
 
-def test_session_info_carries_workspace_path():
-    from tai42_contract.sandbox import SandboxSessionInfo
+def test_truncation_rides_the_exec_result_and_the_stream_exit():
+    from tai42_contract.sandbox import ExecResult, SandboxStreamExit
+
+    res = ExecResult(exit_code=-9, stdout="x", stderr="", output_truncated=True, output_bytes_dropped=7)
+    exit_item = SandboxStreamExit(exit_code=-9, output_truncated=True, output_bytes_dropped=7)
+    assert (res.output_truncated, res.output_bytes_dropped) == (True, 7)
+    assert (exit_item.output_truncated, exit_item.output_bytes_dropped) == (True, 7)
+
+
+def test_a_resource_reading_carries_its_value_or_its_reason():
+    from tai42_contract.sandbox import SandboxResourceReading
+
+    assert SandboxResourceReading(value=2.0).value == 2.0
+    assert SandboxResourceReading(reason="uncapped").reason == "uncapped"
+    with pytest.raises(ValidationError, match="one of the two"):
+        SandboxResourceReading()
+    with pytest.raises(ValidationError, match="one of the two"):
+        SandboxResourceReading(value=1.0, reason="both")
+
+
+def test_a_dir_entry_carries_name_kind_bytes_and_modified_time():
+    from typing import get_args
+
+    from tai42_contract.sandbox import SandboxDirEntry, SandboxDirEntryKind
+
+    now = datetime.now(UTC)
+    entry = SandboxDirEntry(name="a.txt", kind="file", bytes=3, modified_at=now)
+    assert (entry.name, entry.kind, entry.bytes, entry.modified_at) == ("a.txt", "file", 3, now)
+    with pytest.raises(ValidationError):
+        SandboxDirEntry.model_validate({"name": "x", "kind": "socket", "bytes": 0, "modified_at": now})
+    assert get_args(SandboxDirEntryKind) == ("file", "dir")
+
+
+def test_session_info_carries_workspace_path_state_and_resources():
+    from tai42_contract.sandbox import SandboxResourceReading, SandboxSessionInfo
 
     now = datetime.now(UTC)
     info = SandboxSessionInfo(
@@ -121,12 +295,59 @@ def test_session_info_carries_workspace_path():
         workspace_key="ws-01",
         workspace_path="/workspace",
         durability="persistent",
+        state="running",
         created_at=now,
-        expires_at=now,
+        expires_at=None,
+        cpu=SandboxResourceReading(value=1.0),
+        memory=SandboxResourceReading(reason="not reported"),
     )
     assert info.workspace_path == "/workspace"
     assert info.image == "repo/app@sha256:abc"
+    assert info.state == "running"
+    assert info.expires_at is None
     assert info.labels == {}
+    assert (info.state_cause, info.state_detail) == (None, None)
+
+
+def _info(**overrides: Any):
+    from tai42_contract.sandbox import SandboxResourceReading, SandboxSessionInfo
+
+    base: dict[str, Any] = {
+        "id": "s1",
+        "image": "img",
+        "workspace_key": "ws-01",
+        "workspace_path": "/workspace",
+        "durability": "persistent",
+        "state": "asleep",
+        "created_at": datetime.now(UTC),
+        "expires_at": None,
+        "cpu": SandboxResourceReading(reason="asleep"),
+        "memory": SandboxResourceReading(reason="asleep"),
+    }
+    base.update(overrides)
+    return SandboxSessionInfo.model_validate(base)
+
+
+def test_an_asleep_info_carries_its_cause_and_the_recovery_s_finding():
+    recovered = _info(state_cause="recovered", state_detail="no object for the running row")
+    assert (recovered.state_cause, recovered.state_detail) == ("recovered", "no object for the running row")
+    slept = _info(state_cause="sleep")
+    assert (slept.state_cause, slept.state_detail) == ("sleep", None)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"state": "running", "state_cause": "sleep"},
+        {"state": "running", "state_detail": "x"},
+        {},
+        {"state_cause": "sleep", "state_detail": "x"},
+        {"state_cause": "recovered"},
+    ],
+)
+def test_a_state_cause_off_its_shape_is_refused(overrides: dict[str, Any]):
+    with pytest.raises(ValidationError, match="state_"):
+        _info(**overrides)
 
 
 def test_stream_chunk_and_exit_shapes():
@@ -169,24 +390,207 @@ def test_isolation_strength_orders_none_container_vm():
 # -- Errors --------------------------------------------------------------------
 
 
-def test_error_family_all_derive_from_sandbox_error():
+def test_error_family_all_derive_from_sandbox_error_and_the_class_tells_a_refusal_from_a_failure():
     from tai42_contract.sandbox import (
+        SandboxCreateTakenOverError,
+        SandboxDiskLostError,
+        SandboxDurabilityChangeError,
+        SandboxEnvironmentNotReadyError,
+        SandboxEphemeralSleepError,
         SandboxError,
         SandboxExecTimeoutError,
         SandboxFileNotFoundError,
+        SandboxIsADirectoryError,
+        SandboxNotADirectoryError,
+        SandboxNotATarStreamError,
+        SandboxPathOutsideWorkspaceError,
+        SandboxPlatformPathError,
+        SandboxPutFileBoundError,
+        SandboxRefusedError,
+        SandboxSessionBeingCreatedError,
+        SandboxSessionHasNoTtlError,
         SandboxSessionNotFoundError,
+        SandboxSessionNotRunningError,
         SandboxSpecRejectedError,
+        SandboxTarMemberOutsideWorkspaceError,
         SandboxUnavailableError,
+        SandboxVerbNotSupportedError,
+        SandboxWorkspaceHeldBySessionError,
+        SandboxWorkspaceHeldError,
     )
 
-    for cls in (
-        SandboxUnavailableError,
+    refusals = (
         SandboxSessionNotFoundError,
         SandboxFileNotFoundError,
+        SandboxIsADirectoryError,
         SandboxSpecRejectedError,
-    ):
+        SandboxVerbNotSupportedError,
+        SandboxWorkspaceHeldError,
+        SandboxWorkspaceHeldBySessionError,
+        SandboxDurabilityChangeError,
+        SandboxSessionBeingCreatedError,
+        SandboxEphemeralSleepError,
+        SandboxEnvironmentNotReadyError,
+        SandboxSessionHasNoTtlError,
+        SandboxSessionNotRunningError,
+        SandboxPathOutsideWorkspaceError,
+        SandboxTarMemberOutsideWorkspaceError,
+        SandboxNotADirectoryError,
+        SandboxPlatformPathError,
+        SandboxPutFileBoundError,
+        SandboxNotATarStreamError,
+        SandboxDiskLostError,
+    )
+    for cls in refusals:
+        assert issubclass(cls, SandboxRefusedError)
+    assert issubclass(SandboxRefusedError, SandboxError)
+    for cls in (SandboxError, SandboxUnavailableError, SandboxExecTimeoutError, SandboxCreateTakenOverError):
         assert issubclass(cls, SandboxError)
-    assert issubclass(SandboxExecTimeoutError, SandboxError)
+        assert not issubclass(cls, SandboxRefusedError)
+
+
+def test_several_failed_acts_of_a_verb_are_one_failure_of_the_verb_through_every_split():
+    from tai42_contract.errors import ErrorKind, error_kind
+    from tai42_contract.sandbox import SandboxActsFailedError, SandboxError, SandboxRefusedError
+
+    engine = SandboxError("engine")
+    refused = SandboxRefusedError("no")
+    failed = SandboxActsFailedError("sandbox reap: 2 act(s) failed", [engine, refused])
+    failed.add_note("made: A")
+
+    assert isinstance(failed, ExceptionGroup)
+    assert isinstance(failed, SandboxError)
+    assert not isinstance(failed, SandboxRefusedError)
+    assert error_kind(failed) is ErrorKind.UPSTREAM_ERROR
+    refusals, rest = failed.split(SandboxRefusedError)
+    assert isinstance(refusals, SandboxActsFailedError)
+    assert isinstance(rest, SandboxActsFailedError)
+    assert (refusals.exceptions, rest.exceptions) == ((refused,), (engine,))
+    assert rest.__notes__ == ["made: A"]
+    assert isinstance(failed.subgroup(SandboxRefusedError), SandboxActsFailedError)
+
+
+def test_the_refusal_texts_are_the_contract_s_words():
+    from tai42_contract.sandbox import (
+        SandboxDiskLostError,
+        SandboxIsADirectoryError,
+        SandboxNotATarStreamError,
+        SandboxPathOutsideWorkspaceError,
+        SandboxPlatformPathError,
+        SandboxPutFileBoundError,
+        SandboxSessionHasNoTtlError,
+        SandboxVerbNotSupportedError,
+    )
+
+    refused = SandboxVerbNotSupportedError("sleep_session", "SomeSandbox")
+    assert str(refused) == "sleep_session: not supported by SomeSandbox"
+    assert (refused.verb, refused.provider) == ("sleep_session", "SomeSandbox")
+    assert str(SandboxSessionHasNoTtlError("s1")) == "this session has no TTL"
+    outside = SandboxPathOutsideWorkspaceError("../x", "/workspace")
+    assert str(outside) == "path ../x leaves the workspace"
+    assert (outside.path, outside.root) == ("../x", "/workspace")
+    assert str(SandboxPlatformPathError(".tai42-session")) == "path .tai42-session is the platform's"
+    a_directory = SandboxIsADirectoryError("skills")
+    assert (str(a_directory), a_directory.path) == ("path 'skills' is a directory", "skills")
+    bound = SandboxPutFileBoundError(2, 1)
+    assert str(bound) == "a put of 2 bytes passes the bound 1"
+    assert (bound.size, bound.limit) == (2, 1)
+    not_a_tar = SandboxNotATarStreamError("truncated header")
+    assert str(not_a_tar) == "the directory transfer is not a tar stream: truncated header"
+    assert not_a_tar.reason == "truncated header"
+    assert str(SandboxDiskLostError("workspace", None)) == "workspace lost: no marker"
+    assert str(SandboxDiskLostError("workspace", "k2")) == "workspace lost: marker of k2"
+    assert str(SandboxDiskLostError("home", None)) == "home lost: no marker"
+    assert str(SandboxDiskLostError("home", "k2")) == "home lost: marker of k2"
+
+
+def test_an_act_on_a_session_whose_compute_is_not_up_is_refused_naming_its_state():
+    from tai42_contract.sandbox import SandboxSessionNotRunningError
+
+    refused = SandboxSessionNotRunningError("s1", "asleep")
+    assert str(refused) == "session s1 is asleep: its compute is not up"
+    assert (refused.session_id, refused.state) == ("s1", "asleep")
+
+
+def test_a_tar_member_outside_the_workspace_is_refused_naming_the_member():
+    from tai42_contract.sandbox import SandboxPathOutsideWorkspaceError, SandboxTarMemberOutsideWorkspaceError
+
+    refused = SandboxTarMemberOutsideWorkspaceError("../x")
+    assert str(refused) == "tar member ../x leaves the workspace"
+    assert refused.member == "../x"
+    # A door that answers a path's refusal with its own text still gives this one's.
+    assert not isinstance(refused, SandboxPathOutsideWorkspaceError)
+
+
+def test_a_directory_verb_at_something_else_is_refused_naming_the_path():
+    from tai42_contract.sandbox import SandboxNotADirectoryError
+
+    refused = SandboxNotADirectoryError("a.txt")
+    assert str(refused) == "path 'a.txt' is not a directory"
+    assert refused.path == "a.txt"
+
+
+def test_a_create_over_a_key_whose_session_is_up_is_refused_naming_the_key():
+    from tai42_contract.sandbox import SandboxWorkspaceHeldError
+
+    refused = SandboxWorkspaceHeldError("ws-1")
+    assert str(refused) == "a session is up on workspace ws-1"
+    assert refused.workspace_key == "ws-1"
+
+
+def test_a_removal_of_a_held_workspace_is_refused_naming_the_session_that_holds_it():
+    from tai42_contract.sandbox import SandboxWorkspaceHeldBySessionError
+
+    refused = SandboxWorkspaceHeldBySessionError("ws-1", "s1")
+    assert str(refused) == "workspace ws-1 is held by session s1"
+    assert (refused.workspace_key, refused.session_id) == ("ws-1", "s1")
+
+
+def test_an_ephemeral_spec_over_durable_disks_is_a_rejected_spec():
+    from tai42_contract.sandbox import SandboxDurabilityChangeError, SandboxSpecRejectedError
+
+    refused = SandboxDurabilityChangeError("ws-1")
+    assert isinstance(refused, SandboxSpecRejectedError)
+    assert str(refused) == "workspace ws-1 has durable disks: a wake cannot change durability"
+    assert refused.workspace_key == "ws-1"
+
+
+def test_a_sleep_or_a_destroy_of_a_session_being_created_is_refused_naming_the_key():
+    from tai42_contract.sandbox import SandboxSessionBeingCreatedError
+
+    refused = SandboxSessionBeingCreatedError("ws-1")
+    assert str(refused) == "a session is being created on workspace ws-1"
+    assert refused.workspace_key == "ws-1"
+
+
+def test_a_sleep_of_an_ephemeral_session_is_refused_with_its_reason():
+    from tai42_contract.sandbox import SandboxEphemeralSleepError
+
+    refused = SandboxEphemeralSleepError("s1")
+    assert str(refused) == "an ephemeral session cannot sleep: its one disk dies with its compute"
+    assert refused.session_id == "s1"
+
+
+def test_a_create_on_an_environment_that_is_not_ready_is_refused_naming_its_key():
+    from tai42_contract.sandbox import SandboxEnvironmentNotReadyError
+
+    refused = SandboxEnvironmentNotReadyError("sha256:ab")
+    assert str(refused) == "prepared environment sha256:ab is not ready"
+    assert refused.cache_key == "sha256:ab"
+
+
+def test_a_create_taken_over_by_another_worker_is_a_failure_naming_the_key():
+    from tai42_contract.sandbox import SandboxCreateTakenOverError
+
+    failed = SandboxCreateTakenOverError("ws-1")
+    assert str(failed) == "the create of workspace ws-1 was taken over by another worker"
+    assert failed.workspace_key == "ws-1"
+
+
+def test_the_marker_file_is_the_contract_s_name():
+    from tai42_contract.sandbox import SESSION_MARKER_NAME
+
+    assert SESSION_MARKER_NAME == ".tai42-session"
 
 
 def test_session_not_found_carries_id():
@@ -225,35 +629,93 @@ def test_exec_timeout_carries_lengths_never_content():
     assert "4 bytes" in str(err)
 
 
+def test_exec_timeout_names_one_byte_as_one():
+    from tai42_contract.sandbox import SandboxExecTimeoutError
+
+    err = SandboxExecTimeoutError(timeout_seconds=2.0, stdout_len=1, stderr_len=1)
+    assert str(err) == "sandbox exec exceeded its 2.0s timeout (stdout 1 byte, stderr 1 byte)"
+
+
+# -- Capabilities --------------------------------------------------------------
+
+
+def test_a_provider_that_declares_nothing_offers_nothing():
+    from tai42_contract.sandbox import ProviderCapabilities
+
+    capabilities = ProviderCapabilities()
+    assert capabilities.tiers == frozenset()
+    assert capabilities.isolation == frozenset()
+    assert capabilities.environment is None
+    assert not any(
+        (
+            capabilities.egress_allow_list,
+            capabilities.internal_cidrs,
+            capabilities.caps,
+            capabilities.create_env,
+            capabilities.disk_classes,
+        )
+    )
+
+
+def test_an_environment_capability_names_its_form_and_offers_no_more_unsaid():
+    from tai42_contract.sandbox import SandboxEnvironmentCapability
+
+    capability = SandboxEnvironmentCapability(form="image")
+    assert (capability.apt, capability.custom_image) == (False, False)
+    with pytest.raises(ValidationError):
+        SandboxEnvironmentCapability.model_validate({"apt": True})
+
+
+@pytest.mark.parametrize("facet", [{"tiers": ["lan"]}, {"isolation": ["jail"]}, {"home_disk": True}])
+def test_a_capability_outside_the_contracts_words_is_refused(facet: dict[str, Any]):
+    from tai42_contract.sandbox import ProviderCapabilities
+
+    with pytest.raises(ValidationError):
+        ProviderCapabilities.model_validate(facet)
+
+
 # -- ABCs ----------------------------------------------------------------------
 
 
 def test_sandbox_abcs_are_abstract():
-    from tai42_contract.sandbox import Sandbox, SandboxExecHandle, SandboxSession
+    from tai42_contract.sandbox import Sandbox, SandboxExecHandle, SandboxSession, SessionSandbox
 
-    for abc_cls in (Sandbox, SandboxSession, SandboxExecHandle):
+    for abc_cls in (Sandbox, SandboxSession, SessionSandbox, SandboxExecHandle):
         assert abc_cls.__abstractmethods__, f"{abc_cls.__name__} has no abstract methods"
         with pytest.raises(TypeError):
             abc_cls()  # pyright: ignore[reportAbstractUsage]
 
 
 def test_sandbox_abstract_methods_pinned_by_name():
-    from tai42_contract.sandbox import Sandbox, SandboxExecHandle, SandboxSession
+    from tai42_contract.sandbox import Sandbox, SandboxExecHandle, SandboxSession, SessionSandbox
 
     assert Sandbox.__abstractmethods__ == frozenset(
         {
             "create_session",
             "get_session",
             "list_sessions",
+            "sleep_session",
             "destroy_session",
+            "remove_workspace",
             "reap",
-            "exec_default_timeout_seconds",
+            "recover_orphans",
+            "prepare_environment",
+            "list_prepared_environments",
+            "remove_expired_prepared_environments",
+            "capabilities",
             "reap_interval_seconds",
         }
     )
-    assert SandboxSession.__abstractmethods__ == frozenset(
-        {"id", "workspace_path", "info", "exec", "exec_start", "put_file", "get_file", "touch", "destroy"}
+    assert SessionSandbox.__abstractmethods__ == frozenset(
+        {"workspace_path", "policy", "exec", "exec_start", "put_file", "get_file", "list_dir"}
     )
+    assert SandboxSession.__abstractmethods__ == SessionSandbox.__abstractmethods__ | {
+        "id",
+        "info",
+        "touch",
+        "destroy",
+    }
+    assert issubclass(SandboxSession, SessionSandbox)
     assert SandboxExecHandle.__abstractmethods__ == frozenset({"write_stdin", "close_stdin", "output", "kill"})
 
 
@@ -305,6 +767,8 @@ def test_app_interactions_exposes_ask_typed_by_the_contract_protocol():
         "question_format",
         "react",
         "visit",
+        "hand_over_record_input",
+        "hand_over_to_tool",
         "settle_visit_claim",
         "run_answer",
         "normalise_started",
@@ -314,11 +778,26 @@ def test_app_interactions_exposes_ask_typed_by_the_contract_protocol():
         "cancel_parked",
         "current_fire_identity",
         "bound_execution_identity_for_fire",
+        "continuation_job_frame",
         "assert_resume_authorized",
         "assert_delivery_authorized",
         "redelivery_horizon_seconds",
         "callback_url_prefix",
+        "chain_keys_admitted",
         "settle_chained_terminal",
+        "capture_run_end_record",
+        "run_end_record_bound",
+        "settle_run_end",
+        "record_waiter",
+        "keep_waiter",
+        "forget_waiter",
+        "owe_delivery",
+        "waiter_frame",
+        "deliver_run_end",
+        "caller_questions",
+        "kill_park",
+        "kill_run_if_pending",
+        "abort_parked_step",
     }
     # ``ask`` is a read property typed as the already-carried Ask Protocol.
     prop = inspect.getattr_static(AppInteractions, "ask")
@@ -390,6 +869,12 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
         def visit(self) -> object:
             return None
 
+        async def hand_over_record_input(self, fire: object) -> object:
+            return None
+
+        async def hand_over_to_tool(self, fire: object) -> object:
+            return None
+
         @property
         def settle_visit_claim(self) -> object:
             return None
@@ -415,7 +900,10 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
         def current_fire_identity(self) -> tuple[str, str] | None:
             return None
 
-        def bound_execution_identity_for_fire(self, execution_key: str, fingerprint: str) -> object:
+        def bound_execution_identity_for_fire(self, runs_as: str | None, fingerprint: str | None) -> object:
+            return None
+
+        def continuation_job_frame(self, runs_as: str | None, fingerprint: str | None, context: object) -> object:
             return None
 
         async def assert_resume_authorized(self, interaction_id: str) -> None:
@@ -430,7 +918,49 @@ def test_app_interactions_double_threads_on_mismatch_through_the_typed_facet():
         def callback_url_prefix(self) -> str | None:
             return None
 
+        def chain_keys_admitted(self, chain_keys: object) -> object:
+            return None
+
         async def settle_chained_terminal(self, chain_key: str, result: object) -> object:
+            return result
+
+        def capture_run_end_record(self) -> object:
+            return None
+
+        def run_end_record_bound(self, record: object) -> object:
+            return None
+
+        async def record_waiter(self, chain_key: str, door: object, *, until: object) -> None:
+            return None
+
+        async def keep_waiter(self, chain_key: str, *, until: object) -> None:
+            return None
+
+        async def forget_waiter(self, chain_key: str) -> None:
+            return None
+
+        def owe_delivery(self) -> None:
+            return None
+
+        def waiter_frame(self, chain_key: str, *, unbound: bool = False) -> object:
+            return None
+
+        async def caller_questions(self, interaction_ids: object) -> list[str]:
+            return []
+
+        async def kill_park(self, interaction_id: str, *, reason: str, terminal: str = "failed") -> bool:
+            return False
+
+        async def kill_run_if_pending(self, run_delivery_id: str, *, reason: str, terminal: str = "failed") -> bool:
+            return False
+
+        async def abort_parked_step(self, interaction_id: str, *, reason: str) -> bool:
+            return False
+
+        async def deliver_run_end(self, end: object, chain_key: str, *, refusal: object = None) -> None:
+            return None
+
+        async def settle_run_end(self, result: object) -> object:
             return result
 
     facet = _InteractionsDouble()

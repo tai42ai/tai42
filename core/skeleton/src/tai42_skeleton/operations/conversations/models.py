@@ -1,44 +1,27 @@
-"""Request/query/body DTOs and paging constants for the conversation-route doors.
-
-Plus the option/section type adapters the send seam coerces raw dicts through.
-"""
+"""Request/query/body DTOs and paging constants for the conversation-route doors."""
 
 from __future__ import annotations
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, TypeAdapter
-from tai42_contract.channels import Option, OptionSection
+from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from tai42_contract.conversations import ConversationMode
 
 from tai42_skeleton.conversations.record_pages import TranscriptOrder
-
-# Coerces raw option dicts into the typed ``Option`` discriminated union once, so the send seam
-# and the AnswerPart validation both see typed models rather than raw dicts.
-_OPTIONS_ADAPTER = TypeAdapter(list[Option])
-# The sectioned-options counterpart, coerced once so the send seam and the AnswerPart validation
-# both see typed ``OptionSection`` models rather than raw dicts.
-_SECTIONS_ADAPTER = TypeAdapter(list[OptionSection])
 
 #: The largest page either thread read door serves. A larger ``page_size`` is capped to it —
 #: valid data, not an error — so one read can never ask for an unbounded slice.
 MAX_THREAD_PAGE_SIZE = 200
 
-#: The highest page number either thread read door serves. A page past it names a rank the
-#: index cannot be sliced at, which the backend answers with an error of its own; it is a
-#: malformed window and is refused as one here.
-MAX_THREAD_PAGE = 1_000_000
+#: The page every thread read door serves when a caller names no ``page_size``.
+DEFAULT_THREAD_PAGE_SIZE = 50
 
 
 class ThreadWindowQuery(BaseModel):
-    """The ``?page=``/``?pageSize=`` window the route thread listing takes.
+    """The ``?cursor=``/``?page_size=`` window every thread read door takes."""
 
-    Spec metadata only — the door parses its query at the HTTP edge.
-    """
-
-    page: int = Field(default=1, ge=1, le=MAX_THREAD_PAGE, description="1-based page number, newest activity first.")
+    cursor: str | None = Field(default=None, description="The next_cursor of a prior page; the first page has none.")
     page_size: int = Field(
-        default=50,
+        default=DEFAULT_THREAD_PAGE_SIZE,
         ge=1,
-        alias="pageSize",
         description=f"Items per page. A larger value is capped to {MAX_THREAD_PAGE_SIZE}, never refused.",
     )
 
@@ -48,8 +31,6 @@ class ThreadListQuery(ThreadWindowQuery):
 
     Both are a BOUNDED app-side post-scan (no per-route+status index), so a filtered page may
     report ``truncated``.
-
-    Spec metadata only — the door parses its query at the HTTP edge.
     """
 
     status: str | None = Field(
@@ -67,13 +48,11 @@ class TranscriptQuery(ThreadWindowQuery):
     """The transcript door's query on top of the shared window.
 
     ``thread_id`` is REQUIRED and holds at least one non-whitespace character — a client generated
-    without it calls the door with no thread to read, and a blank one names no thread; both are
-    answered 400.
+    without it calls the door with no thread to read, and a blank one names no thread. It rides the
+    query because it carries the api door's percent-encoded ``{principal}/{end user}`` address, which
+    no path spelling round-trips; a query value is decoded exactly once.
     """
 
-    page: int = Field(
-        default=1, ge=1, le=MAX_THREAD_PAGE, description="1-based page number, in the requested ``order``."
-    )
     thread_id: str = Field(min_length=1, pattern=r"\S", description="The thread to read, as the send door returned it.")
     order: TranscriptOrder = Field(
         default="asc",
@@ -91,25 +70,25 @@ class MessageSearchQuery(ThreadWindowQuery):
 
     ``q`` is REQUIRED and holds at least one non-whitespace character; the search is a BOUNDED scan
     across the route's threads, so a page may report ``truncated``.
-
-    Spec metadata only — the door parses its query at the HTTP edge.
     """
 
     q: str = Field(min_length=1, pattern=r"\S", description="The text to search the route's records for.")
 
 
 class ThreadDeleteQuery(BaseModel):
-    """The thread-delete door's ``?thread_id=`` query.
+    """The thread-delete door's ``?thread_id=&force=`` query.
 
     ``thread_id`` is REQUIRED and holds at least one non-whitespace character — a client generated
-    without it calls the door with no thread to forget, and a blank one names no thread; both are
-    answered 400.
-
-    Spec metadata only — the door parses its query at the HTTP edge.
+    without it calls the door with no thread to forget, and a blank one names no thread. ``force``
+    closes a route-opened session while a turn runs or waits or work is open.
     """
 
     thread_id: str = Field(
         min_length=1, pattern=r"\S", description="The thread to forget, as the send door returned it."
+    )
+    force: bool = Field(
+        default=False,
+        description="Close the thread's route-opened session even while a turn runs or waits or work is open.",
     )
 
 

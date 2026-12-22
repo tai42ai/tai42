@@ -17,17 +17,11 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import ToolRetryPolicy
-from tai42_kit.clients import RedisConnectionSettings, current_client_epoch
+from tai42_kit.clients import current_client_epoch
 from tai42_kit.settings import KeyMaterial, TaiBaseSettings
 
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings, push_probe_record
 from tai42_e2e_fixtures.tool_display import E2E_ECHO_ANNOTATIONS, E2E_ECHO_TITLE
-
-
-class _E2eProbeRedisSettings(RedisConnectionSettings):
-    """Points the probe-record client at the harness probe channel (logical DB
-    0) via ``E2E_PROBE_REDIS_URL``."""
-
-    model_config = SettingsConfigDict(env_prefix="E2E_PROBE_")
 
 
 class E2eProbeSecretSettings(TaiBaseSettings):
@@ -203,19 +197,9 @@ async def e2e_settings_snapshot() -> dict:
     }
 
 
-async def _push_marker(key: str, value: str) -> None:
-    """RPUSH ``{"value", "pid"}`` (this process's pid) onto ``e2e:rec:{key}``, the list the
-    harness reads, under a ``RedisClient`` lease taken for this write alone."""
-    from collections.abc import Awaitable
-    from typing import cast
-
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
-
-    record = json.dumps({"value": value, "pid": os.getpid()})
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
-        # The pooled client yields an async Redis; rpush returns an awaitable.
-        await cast(Awaitable[int], client.rpush(f"e2e:rec:{key}", record))
+async def _push_marker(key: str, value: object) -> None:
+    """Push ``{"value", "pid"}`` (this process's pid) onto the probe list the harness reads as ``key``."""
+    await push_probe_record(key, {"value": value, "pid": os.getpid()})
 
 
 _HOLD_BOUND_SECONDS = 300
@@ -247,7 +231,7 @@ async def _fail_until(key: str, failures: int) -> int:
     from tai42_kit.clients import client_ctx
     from tai42_kit.clients.impl.redis import RedisClient
 
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         count = await cast(Awaitable[int], client.incr(f"e2e:count:{key}"))
         if count <= failures:
             raise ConnectionError(f"e2e_fail_until {key!r}: call {count} of {failures} failing calls")
@@ -282,6 +266,21 @@ def e2e_typed_echo(payload: dict[str, Any]) -> dict[str, Any]:
     globals resolve under postponed annotations — the shape a branch presenting this
     signature from another namespace must still run."""
     return payload
+
+
+@tai42_app.tools.tool(tags={"e2e"})
+async def e2e_yielding(key: str, count: int):
+    """Record one run under ``key``, then yield the numbers below ``count`` — the tool whose
+    return can be read only once."""
+    await _push_marker(key, "run")
+    for number in range(count):
+        yield number
+
+
+@tai42_app.tools.tool(tags={"e2e"})
+def e2e_bytes() -> Any:
+    """Return an object whose ``raw`` is bytes that are no text, which an answer carries as base64."""
+    return {"raw": b"\xff"}
 
 
 @tai42_app.tools.tool(tags={"e2e"})
@@ -342,7 +341,7 @@ async def e2e_hold_until_released(key: str, seconds: int = 300) -> str:
 
     _require_hold_bound("e2e_hold_until_released", seconds)
     await _push_marker(key, "started")
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
         released = await cast(Awaitable[Any], client.blpop([f"e2e:rel:{key}"], timeout=seconds))
     if released is None:
         raise TimeoutError(f"e2e_hold_until_released({key!r}) was never released within {seconds} seconds")
@@ -373,7 +372,7 @@ async def e2e_drain_hold(key: str, seconds: int = 300) -> str:
     _require_hold_bound("e2e_drain_hold", seconds)
 
     async def released() -> bool:
-        async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
+        async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
             return await cast(Awaitable[Any], client.lpop(f"e2e:rel:{key}")) is not None
 
     await _push_marker(key, "started")
@@ -478,7 +477,7 @@ async def run_tool(tool_name: str, arguments: dict[str, object]) -> object:
 
 
 @tai42_app.tools.tool(tags={"e2e"})
-async def e2e_sandbox_attribution_probe(
+async def e2e_run_under_attribution(
     tags: list[str], metadata: dict, *, inner_tool: str = "e2e_echo", inner_arguments: dict | None = None
 ) -> dict:
     """Deposit a ``RunAttribution`` on the ambient ContextVar, then run a tool through the
@@ -494,7 +493,9 @@ async def e2e_sandbox_attribution_probe(
 
     attribution = RunAttribution(tags=list(tags), metadata=dict(metadata))
     with run_attribution(attribution):
-        result = await tai42_app.tools.run_tool(inner_tool, inner_arguments or {"payload": "attributed"})
+        result = await tai42_app.tools.run_tool(
+            inner_tool, {"payload": "attributed"} if inner_arguments is None else inner_arguments
+        )
     return {
         "tags": list(tags),
         "metadata": dict(metadata),

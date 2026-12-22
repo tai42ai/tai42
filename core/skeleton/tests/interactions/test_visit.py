@@ -9,6 +9,8 @@ actions, the start-path normalisation, the door state-binding scoping, and the p
 
 from __future__ import annotations
 
+import math
+import re
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -21,6 +23,7 @@ from tai42_contract.interactions import (
     ResumeItem,
     SuspendedInteraction,
     TakeItem,
+    VisitAct,
     VisitRequestError,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
@@ -28,13 +31,20 @@ from tai42_contract.states.binding import StateAttach, StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import current_tool_invocation
 from tai42_kit.utils.state_context import state_context
+from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.interactions import continuation as continuation_module
+from tai42_skeleton.interactions import continuation_due
+from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import parked_runs as parked_runs_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
+
+from .._interactions_store import configure_interactions_store
+
+_NON_FINITE = (math.nan, math.inf, -math.inf)
 
 
 def _candidates(target_name: str = "a", **by_kind: str) -> SubjectCandidates:
@@ -42,7 +52,14 @@ def _candidates(target_name: str = "a", **by_kind: str) -> SubjectCandidates:
 
 
 def _context(candidates: SubjectCandidates) -> StateContext:
-    return StateContext(door="conversation", candidates=candidates, actor="u-1", turn_id="t-1", inbound_id="in-1")
+    return StateContext(
+        door="api:conversations-messages",
+        candidates=candidates,
+        thread=None,
+        actor="u-1",
+        turn_id="t-1",
+        inbound_id="in-1",
+    )
 
 
 def _park(
@@ -78,7 +95,7 @@ def _park(
 @pytest.fixture(autouse=True)
 def _wired(monkeypatch, fake_redis, fake_client_ctx):
     """Point the visit + continuation store seams at the shared fake and mark the store configured."""
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     settings = InteractionsSettings()
     monkeypatch.setattr(visit_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(visit_module, "interactions_settings", lambda: settings)
@@ -87,7 +104,11 @@ def _wired(monkeypatch, fake_redis, fake_client_ctx):
     monkeypatch.setattr(parked_runs_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(parked_runs_module, "interactions_store_configured", lambda: True)
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(continuation_due, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(continuation_due, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
     return settings
 
 
@@ -168,7 +189,7 @@ async def test_start_returns_user_park_is_parked():
     outcome = await visit_module.visit(target_name="t", cancel=[], resume=[], start=_start, extras={})
     assert outcome.action == "started"
     assert outcome.kind == "parked"
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_id == "u9"
 
 
@@ -186,7 +207,7 @@ async def test_start_returns_caller_asks(store, fake_redis):
     assert outcome.asks[0].to == "caller"
     # The asks outcome ALSO carries the re-park sentinel over every still-open id of the step, so a
     # caller passing the step up hands the sentinel itself back.
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_ids == ["c1"]
     assert outcome.suspended.caller_interaction_ids == ["c1"]
     assert outcome.suspended.resume_owner == "resume_tool"
@@ -205,7 +226,7 @@ async def test_asks_outcome_sentinel_splits_a_mixed_step(store, fake_redis):
         outcome = await visit_module.visit(target_name="t", cancel=[], resume=[], start=_start, extras={})
     assert outcome.kind == "asks"
     assert [entry.id for entry in outcome.asks] == ["c1"]
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_ids == ["c1", "u2"]
     assert outcome.suspended.caller_interaction_ids == ["c1"]
     assert outcome.suspended.resume_owner == "resume_tool"
@@ -390,6 +411,42 @@ async def test_resume_answer_mismatch_raises_nothing_claimed(store, fake_redis):
         )
     entries = {entry["id"]: entry for entry in await store.list_parked_for(fake_redis, _candidates())}
     assert entries["i1"]["status"] == "asking"  # nothing claimed
+
+
+@pytest.mark.parametrize(
+    ("answer", "why"),
+    [
+        *(({"x": [1.5, number]}, f"holds a number JSON cannot carry ({number})") for number in _NON_FINITE),
+        (nested_lists(230), "cannot be stored and read back: "),
+        (nested_lists(3000), "cannot be stored and read back: "),
+    ],
+    ids=["nan", "inf", "-inf", "deep", "deeper"],
+)
+async def test_a_resume_answer_the_store_cannot_hold_is_refused_before_anything_acts(store, fake_redis, answer, why):
+    await _seed_caller(store, fake_redis, "k1", gid="g9", asked_by=["other"])
+    for iid in ("i1", "i2"):
+        free_ask = _park(store, iid, candidates=_candidates()).model_copy(
+            update={"to": "caller", "answer_format": AnswerFormat.FREE}
+        )
+        await store.add(fake_redis, free_ask, idle_ttl=86400, to="caller")
+    acts: list[VisitAct] = []
+
+    async def _on_act(act: VisitAct) -> None:
+        acts.append(act)
+
+    refusal = "^" + re.escape(f"the answer of interaction 'i1' {why}")
+    with state_context(_context(_candidates())), pytest.raises(AnswerMismatchError, match=refusal):
+        await visit_module.visit(
+            target_name="t",
+            cancel=["k1"],
+            resume=[ResumeItem(id="i1", payload=answer), ResumeItem(id="i2", payload={"ok": 1})],
+            start=None,
+            extras={},
+            on_act=_on_act,
+        )
+    assert acts == []
+    entries = {entry["id"]: entry for entry in await store.list_parked_for(fake_redis, _candidates())}
+    assert [entries[iid]["status"] for iid in ("k1", "i1", "i2")] == ["asking", "asking", "asking"]
 
 
 async def test_multi_run_across_two_steps_raises(store, fake_redis):

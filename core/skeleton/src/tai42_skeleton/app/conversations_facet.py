@@ -1,7 +1,7 @@
 """The ``app.conversations`` namespace, forwarding to the conversation bridge.
 
 Forwards to the bridge in :mod:`tai42_skeleton.conversations`. ``accept`` turns a received
-message into an agent turn and returns the new message's id; ``record_delivery_status`` is the
+message into its route's turn and returns the new message's id; ``record_delivery_status`` is the
 out-of-band sink an adapter calls when a provider later reports an outbound message's terminal
 fate; ``await_delivery`` holds an adapter's next send until its previous message is reported
 delivered; ``send_recorded`` records a send the adapter makes itself.
@@ -50,7 +50,7 @@ class ConversationsFacet:
         locale: str | None = None,
         form_tag: str | None = None,
     ) -> str:
-        """Turn a received message into an agent turn and return the new message's id."""
+        """Turn a received message into its route's turn and return the new message's id."""
         return await self._app._conversation_accept(
             channel,
             our_identity,
@@ -116,9 +116,9 @@ class ConversationsFacet:
             reason=reason,
         )
 
-    async def pending_messages(self, thread_id: str, *, after: str) -> list[PendingMessage]:
-        """The thread's participant messages accepted after ``after`` and not yet carried into a turn."""
-        return await self._app._conversation_pending_messages(thread_id, after=after)
+    async def pending_messages(self, *, after: str) -> list[PendingMessage]:
+        """The participant messages accepted after ``after`` on its own thread and not yet carried into a turn."""
+        return await self._app._conversation_pending_messages(after=after)
 
     def register_target_validator(
         self, target_kind: ConversationTargetKind, target_name: str, validator: TargetBindValidator

@@ -12,6 +12,7 @@ import json
 import httpx
 import pytest
 
+from .ascii_locale import run_cli_under_ascii_locale
 from .remote_harness import data_response, error_response, run_cli, visible
 
 
@@ -143,8 +144,10 @@ def test_put_refuses_a_missing_jq_file(monkeypatch: pytest.MonkeyPatch, tmp_path
         handler,
         ["state-templates", "put", "counters", "--data", "{}", "--jq", str(tmp_path / "absent.jq")],
     )
-    assert result.exit_code != 0
-    assert "absent.jq" in visible(result.output)
+    assert result.exit_code == 2, result.output
+    output = visible(result.output)
+    assert "--jq" in output
+    assert f"cannot read '{tmp_path / 'absent.jq'}': [Errno 2] No such file or directory" in output
 
 
 def test_put_rejects_both_data_and_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -191,6 +194,19 @@ def test_delete_surfaces_an_attached_conflict(monkeypatch: pytest.MonkeyPatch) -
     assert "is attached on state" in visible(result.output)
 
 
+@pytest.mark.parametrize("source", ["--file", "stdin"])
+def test_state_templates_put_reads_its_document_as_utf8_whatever_the_locale(tmp_path, source: str) -> None:
+    document = '{"label": "caf\u00e9"}'.encode()
+    (tmp_path / "doc.json").write_bytes(document)
+    file_args = ["--file", str(tmp_path / "doc.json")] if source == "--file" else []
+    args = ["state-templates", "put", "counters", *file_args]
+
+    exit_code, output, bodies = run_cli_under_ascii_locale(args, stdin=document)
+
+    assert exit_code == 0, output
+    assert bodies == [{"document": {"label": "caf\u00e9"}}]
+
+
 def test_put_refuses_a_document_file_that_does_not_exist(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError("nothing is sent")
@@ -198,4 +214,4 @@ def test_put_refuses_a_document_file_that_does_not_exist(monkeypatch: pytest.Mon
     argv = ["state-templates", "put", "counters", "--file", str(tmp_path / "missing.json")]
     result = run_cli(monkeypatch, handler, argv)
     assert result.exit_code == 2
-    assert "Invalid value for '--file'" in visible(result.output)
+    assert f"Invalid value for --file: cannot read {str(tmp_path / 'missing.json')!r}" in visible(result.output)

@@ -16,6 +16,7 @@ from pydantic import BaseModel
 from tai42_contract.hooks import TopicVerifierBinding
 from tai42_contract.interactions import AskAnswer, InteractionResponse
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.interactions import InteractionStore, ask
@@ -24,15 +25,13 @@ from tai42_skeleton.interactions.helper import InteractionLimitError, Interactio
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.tools.turn_budget import _PARKED_QUESTION_ATTR, turn_budget
 
-from .._helpers import await_add_event, set_public_base_url
+from .._deployment_settings import set_public_base_url
+from .._interactions_store import await_add_event, configure_interactions_store
 
 
 @pytest.fixture(autouse=True)
 def _interactions_store_configured(monkeypatch):
-    # the interactions surface is OFF with no Redis. These tests exercise the ON
-    # feature, so configure its store — the fake connection still stands in; only the
-    # presence gate reads this env var.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
 
 
 def _wire(
@@ -121,7 +120,7 @@ async def test_template_substitution_preserves_other_braces(monkeypatch, fake_re
     template = "https://sign.example/doc/{callback_url}?keep={other}"
 
     answerer = asyncio.create_task(_answer_with_capture(fake_redis, store, captured, {"ok": True}))
-    result = await ask("q", answer_format="external", link=template, timeout=5)
+    result = await ask("q", answer_format="external", link=template, timeout=WAIT_TIMEOUT_S)
     await answerer
 
     assert result == AskAnswer(answer={"ok": True}, reply_to=None, params=None)
@@ -148,7 +147,7 @@ async def test_builder_receives_exact_callback_url(monkeypatch, fake_redis, fake
         return "https://external.example/go"
 
     answerer = asyncio.create_task(_answer_with_capture(fake_redis, store, {}, "done"))
-    await ask("q", answer_format="external", link=builder, timeout=5)
+    await ask("q", answer_format="external", link=builder, timeout=WAIT_TIMEOUT_S)
     await answerer
 
     assert seen == ["https://cb.example/api/interactions/callback/TICKET123"]
@@ -190,7 +189,7 @@ async def test_http_localhost_accepted(monkeypatch, fake_redis, fake_client_ctx,
     settings = _wire(monkeypatch, fake_redis, fake_client_ctx, public_base_url=base)
     store = InteractionStore(settings.key_prefix)
     answerer = asyncio.create_task(_answer_plain(fake_redis, store, "ok"))
-    result = await ask("q", answer_format="external", link="{callback_url}", timeout=5)
+    result = await ask("q", answer_format="external", link="{callback_url}", timeout=WAIT_TIMEOUT_S)
     await answerer
     assert result == AskAnswer(answer="ok", reply_to=None, params=None)
 
@@ -205,7 +204,7 @@ async def test_max_concurrent_admits_below_limit(monkeypatch, fake_redis, fake_c
     fake_redis._zadd(store.open_key, {"other": 9_999_999_999_999.0})
 
     answerer = asyncio.create_task(_answer_plain(fake_redis, store, "hi"))
-    result = await ask("q", timeout=5)
+    result = await ask("q", timeout=WAIT_TIMEOUT_S)
     await answerer
     assert result == AskAnswer(answer="hi", reply_to=None, params=None)
 
@@ -229,7 +228,7 @@ async def test_max_concurrent_purges_stale_then_admits(monkeypatch, fake_redis, 
     fake_redis._zadd(store.open_key, {"stale": 1.0})
 
     answerer = asyncio.create_task(_answer_plain(fake_redis, store, "ok"))
-    result = await ask("q", timeout=5)
+    result = await ask("q", timeout=WAIT_TIMEOUT_S)
     await answerer
     assert result == AskAnswer(answer="ok", reply_to=None, params=None)
 
@@ -327,7 +326,7 @@ async def test_external_pydantic_schema_stored(monkeypatch, fake_redis, fake_cli
         await store.record_answer(fake_redis, resp, gid, reply_ttl=60)
 
     answerer = asyncio.create_task(grab())
-    await ask("q", answer_format="external", link="{callback_url}", schema=_Form, timeout=5)
+    await ask("q", answer_format="external", link="{callback_url}", schema=_Form, timeout=WAIT_TIMEOUT_S)
     await answerer
 
     assert captured["payload"]["schema"] == _Form.model_json_schema()

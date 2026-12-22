@@ -6,7 +6,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 from uuid import uuid4
 
-from tai42_contract.conversations import ConversationRoute
+from tai42_contract.conversations import ConversationRoute, conversation_door_kind
 from tai42_contract.interactions import LocationElement, MediaItem
 from tai42_contract.locale import normalize_optional_locale
 
@@ -26,6 +26,7 @@ from tai42_skeleton.conversations.turn.inbound_checks import (
     _checked_params,
 )
 from tai42_skeleton.conversations.turn.keys import _api_bucket_key, _api_client_address
+from tai42_skeleton.conversations.turn.message_media import claimed_message_media, message_media_ids
 from tai42_skeleton.conversations.turn.record import _new_record
 from tai42_skeleton.conversations.turn.routing import _multichannel_context, _resolve_thread_id
 from tai42_skeleton.conversations.turn.schedule import _schedule_turn
@@ -60,15 +61,16 @@ async def submit_api_message(
     :class:`~tai42_contract.errors.ServerReloadingError` (retriable), before any write.
 
     Admission runs in the channel door's order — rate cap, thread reservation, intake
-    record — so a refusal writes nothing and a returned ``message_id`` always names a
-    durable record. ``external_user_id`` is matched VERBATIM after a whitespace trim: two
-    spellings are two threads.
+    record — inside the record's claim on the message's media, so a refusal writes nothing,
+    drops every claim, and a returned ``message_id`` always names a durable record.
+    ``external_user_id`` is matched VERBATIM after a whitespace trim: two spellings are two
+    threads.
 
     ``caller_principal`` is MANDATORY: it qualifies the thread (so no caller can reach
     another's conversation memory by naming its ``external_user_id``) and it alone keys the
     rate bucket (so the cap bounds the accountable party, not a value the caller picks).
 
-    Non-empty ``params`` reach a tool target's payload under ``params``; ``None``/empty
+    Non-empty ``params`` are kept on the record and reach the turn's payload under ``params``; ``None``/empty
     leave the turn without a ``params`` block. The door validates their bounds before submit;
     this seam runs only a cheap isinstance sweep against its in-process caller.
 
@@ -80,7 +82,9 @@ async def submit_api_message(
     (``ConversationMessage.attachments``/``.location``) ride WITH ``text`` under the SAME
     record + payload semantics — validated defensively here, stored on the record's
     ``inbound_attachments``/``inbound_location``, and surfaced to a tool target's payload under
-    the stable ``attachments``/``location`` keys only when present.
+    the stable ``attachments``/``location`` keys only when present. An attachment naming a media
+    of this platform is claimed by the record; on an agent or a session target any other url
+    refuses the write.
 
     ``form_tag`` (``ConversationMessage.form_tag``) is the caller-set opaque per-send tag echoed
     back WITH a form submission under the SAME posture: bounded and refused without a ``form``
@@ -107,10 +111,9 @@ async def submit_api_message(
         )
     address = canonical_address(external_user_id)
     route = await _get_api_route(route_name)
+    media_ids = message_media_ids(route, checked_attachments)
     client_address = _api_client_address(caller_principal, address)
-    multichannel = await _multichannel_context(
-        route, door="api", channel=None, our_identity=None, address=client_address, accountable=caller_principal
-    )
+    multichannel = await _multichannel_context(route, address=client_address, accountable=caller_principal)
     thread_id = await _resolve_thread_id(route, multichannel, client_address)
     store = cache.get_conversations_manager().records
     inbound_reply_to = (
@@ -121,40 +124,43 @@ async def submit_api_message(
     message_id = str(uuid4())
 
     caps = get_turn_caps()
-    admission = caps.admit_address(_api_bucket_key(route.route_name, caller_principal), route.turns_per_hour_override)
-    if admission is not AddressAdmission.ADMIT:
-        effective_rate = caps.effective_rate(route.turns_per_hour_override)
-        raise AddressRateLimitedError(
-            f"caller {caller_principal!r} is over its rate cap of "
-            f"{effective_rate}/hour on route {route.route_name!r}; "
-            "retry after a short wait"
+    async with claimed_message_media(media_ids, message_id=message_id, principal=caller_principal):
+        admission = caps.admit_address(
+            _api_bucket_key(route.route_name, caller_principal), route.turns_per_hour_override
         )
+        if admission is not AddressAdmission.ADMIT:
+            effective_rate = caps.effective_rate(route.turns_per_hour_override)
+            raise AddressRateLimitedError(
+                f"caller {caller_principal!r} is over its rate cap of "
+                f"{effective_rate}/hour on route {route.route_name!r}; "
+                "retry after a short wait"
+            )
+        caps.reserve_thread_slot(thread_id)
+        intake_token = uuid4().hex
+        intake = _new_record(
+            route=route,
+            message_id=message_id,
+            thread_id=thread_id,
+            client_address=client_address,
+            caller_principal=caller_principal,
+            provider_message_id=None,
+            inbound_text=text,
+            inbound_params=checked_params or None,
+            inbound_form=checked_form,
+            inbound_form_tag=checked_form_tag,
+            inbound_attachments=checked_attachments,
+            inbound_location=checked_location,
+            inbound_reply_to=inbound_reply_to,
+            inbound_locale=checked_locale,
+            delivery_status=DeliveryStatus.ACCEPTED,
+        )
+        try:
+            await store.create_record(intake, route=route, intake_token=intake_token, refresh_mode=True)
+        except BaseException:
+            caps.release_thread_slot(thread_id)
+            raise
 
-    caps.reserve_thread_slot(thread_id)
-    intake_token = uuid4().hex
-    intake = _new_record(
-        route=route,
-        message_id=message_id,
-        thread_id=thread_id,
-        client_address=client_address,
-        caller_principal=caller_principal,
-        provider_message_id=None,
-        inbound_text=text,
-        inbound_form=checked_form,
-        inbound_form_tag=checked_form_tag,
-        inbound_attachments=checked_attachments,
-        inbound_location=checked_location,
-        inbound_reply_to=inbound_reply_to,
-        inbound_locale=checked_locale,
-        delivery_status=DeliveryStatus.ACCEPTED,
-    )
-    try:
-        await store.create_record(intake, route=route, intake_token=intake_token, refresh_mode=True)
-    except BaseException:
-        caps.release_thread_slot(thread_id)
-        raise
-
-    task = await _schedule_turn(
+    completed = await _schedule_turn(
         caps,
         route=route,
         intake=intake,
@@ -170,12 +176,12 @@ async def submit_api_message(
     )
 
     return await _api_wait_or_callback(
-        task, message_id, thread_id, caps.clamp_sync_wait(wait_seconds), client_connected
+        completed, message_id, thread_id, caps.clamp_sync_wait(wait_seconds), client_connected
     )
 
 
 async def _get_api_route(route_name: str) -> ConversationRoute:
     route = await cache.get_conversations_manager().get_route(route_name)
-    if route is None or route.door != "api":
+    if route is None or conversation_door_kind(route.door) != "api":
         raise ConversationRouteResolutionError(f"no api conversation route named {route_name!r}")
     return route

@@ -5,7 +5,6 @@ from __future__ import annotations
 import pytest
 from tai42_contract.conversations import InboundMediaKind, InboundRejectionReason
 from tai42_contract.interactions import (
-    MediaAlreadyBoundError,
     MediaError,
     MediaNotFoundError,
     MediaSourceReadError,
@@ -49,7 +48,7 @@ def test_each_fault_classifies(exc: Exception, transient: bool, reason: InboundR
 
 @pytest.mark.parametrize(
     "exc",
-    [MediaError("bare"), MediaNotFoundError("gone"), MediaAlreadyBoundError("bound"), RuntimeError("bug")],
+    [MediaError("bare"), MediaNotFoundError("gone"), RuntimeError("bug")],
 )
 def test_a_fault_outside_the_tuple_is_not_caught_by_a_channel(exc: Exception) -> None:
     # A channel catches exactly the tuple, so every other fault propagates loudly.

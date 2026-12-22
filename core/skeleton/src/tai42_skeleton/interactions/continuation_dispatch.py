@@ -23,24 +23,25 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Mapping, Sequence
-from datetime import UTC, datetime
+from collections.abc import Sequence
 from typing import Any, Final
 
 from tai42_contract.interactions import (
     EXPIRY_ANSWER,
     CallerAskLanding,
+    DeferredBinding,
     DeliveryAddress,
     InteractionRequest,
     InteractionResponse,
 )
 from tai42_contract.presets import PresetParkStages
-from tai42_contract.states import StateBinding, StateContext, SubjectCandidates
+from tai42_contract.states import StateContext, SubjectCandidates
 
+from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.interactions.continuation import drive_and_deliver
 from tai42_skeleton.interactions.settings import InteractionsSettings
-from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore
+from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore, ttl
 
 logger = logging.getLogger(__name__)
 
@@ -48,17 +49,30 @@ logger = logging.getLogger(__name__)
 # ``EXPIRY_ANSWER`` is re-exported from the contract so callers reach the fire seam
 # and the expiry marker from one place.
 __all__ = [
+    "CALLER_RESUMED_BY",
+    "CANCEL_ANSWERED_BY",
     "EXPIRY_ANSWER",
     "EXPIRY_ANSWERED_BY",
+    "EXTERNAL_CALLBACK_ANSWERED_BY",
     "continuation_due_timing",
     "dispatch_continuation",
     "fire_continuation_after_claim",
     "redeliver_continuation",
 ]
 
-# Recorded as the answerer when the reaper resolves a park by expiry — a namespaced
-# system sentinel that cannot collide with a looked-up user id.
-EXPIRY_ANSWERED_BY: Final[str] = "system:expiry"
+# Recorded as the answerer when the reaper resolves a park by expiry — in the platform's provenance
+# namespace, which no principal id lies in.
+EXPIRY_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}expiry"
+
+# Recorded as the answerer when a person's cancel withdraws a park whose continuation still fires
+# (a session's ask): in the same namespace, so no principal id can equal it.
+CANCEL_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}cancel"
+
+# Recorded as the answerer of an answer delivered through the callback door.
+EXTERNAL_CALLBACK_ANSWERED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}external-callback"
+
+# Recorded as the answerer of a caller resume: the resolving run, not a human.
+CALLER_RESUMED_BY: Final[str] = f"{PLATFORM_PROVENANCE_PREFIX}caller"
 
 # Strong references to in-flight detached continuation tasks. The event loop holds
 # only a WEAK reference to a bare ``create_task`` result, so without this a
@@ -89,6 +103,7 @@ def _spawn_detached_delivery(
     tool: str,
     interaction_id: str,
     answer: Any,
+    answered_by: str,
     reply_to_medium_message_id: str | None,
     params: dict[str, str] | None,
     park_context: StateContext | None,
@@ -98,10 +113,9 @@ def _spawn_detached_delivery(
     delivery: DeliveryAddress | None,
     run_delivery_id: str | None,
     candidates: SubjectCandidates | None,
-    deferred_binding: StateBinding | None = None,
-    run_input: Mapping[str, Any] | None = None,
-    door_id: str | None = None,
+    deferred_binding: DeferredBinding | None = None,
     output_stages: PresetParkStages | None = None,
+    session: str | None = None,
 ) -> None:
     """Spawn the detached drive-and-deliver task, holding a strong reference until it ends.
 
@@ -118,6 +132,7 @@ def _spawn_detached_delivery(
             tool=tool,
             interaction_id=interaction_id,
             answer=answer,
+            answered_by=answered_by,
             reply_to_medium_message_id=reply_to_medium_message_id,
             params=params,
             park_context=park_context,
@@ -130,9 +145,8 @@ def _spawn_detached_delivery(
             candidates=candidates,
             receives_outcome=False,
             deferred_binding=deferred_binding,
-            run_input=run_input,
-            door_id=door_id,
             output_stages=output_stages,
+            session=session,
         ),
         name=f"interaction-continuation-{interaction_id}",
     )
@@ -146,15 +160,15 @@ def _spawn_detached_delivery(
 
 
 def continuation_due_timing(settings: InteractionsSettings) -> tuple[int, int]:
-    """``(record TTL, first-attempt time in ms)`` for a durable continuation-due record, computed at call time.
+    """``(horizon in seconds, first-attempt time in ms)`` for a durable continuation-due record, computed at call time.
 
-    TTL = the idle retention horizon; the first
-    redelivery attempt is seeded one redelivery delay out, so a healthy fire clears the
-    record before the reaper would ever redeliver it. Callers pass these to
+    The horizon is the idle retention horizon, from which the store sets the record's deadline and
+    its TTL backstop; the first redelivery attempt is seeded one redelivery delay out, so a healthy
+    fire clears the record before the reaper would ever redeliver it. Callers pass these to
     ``record_answer`` so the outbox enqueue commits in the SAME transaction as the
     claim; the caller supplies its own ``settings`` (the store holds none).
     """
-    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    now_ms = ttl.now_ms()
     return settings.idle_ttl_seconds, now_ms + int(settings.redelivery_delay_seconds * 1000)
 
 
@@ -177,7 +191,9 @@ def dispatch_continuation(
     if request.continuation_identity is None:
         raise AssertionError
     candidates = (
-        request.continuation_state_context.candidates if request.continuation_state_context is not None else None
+        request.continuation_state_context.addressed_subjects()
+        if request.continuation_state_context is not None
+        else None
     )
     _spawn_detached_delivery(
         store,
@@ -186,6 +202,7 @@ def dispatch_continuation(
         tool=request.continuation_tool,
         interaction_id=request.interaction_id,
         answer=response.answer,
+        answered_by=response.answered_by,
         reply_to_medium_message_id=response.reply_to_medium_message_id,
         params=response.params,
         park_context=request.continuation_state_context,
@@ -196,9 +213,8 @@ def dispatch_continuation(
         run_delivery_id=request.run_delivery_id,
         candidates=candidates,
         deferred_binding=request.deferred_binding,
-        run_input=request.run_input,
-        door_id=request.door_id,
         output_stages=request.deferred_output_stages,
+        session=request.session,
     )
 
 
@@ -213,7 +229,7 @@ def redeliver_continuation(store: InteractionStore, due: ContinuationDue) -> Non
     the drive's resume lineage, so this detached redelivery binds the run's address, delivery
     identity and chain lineage without re-reading the request.
     """
-    candidates = due.state_context.candidates if due.state_context is not None else None
+    candidates = due.state_context.addressed_subjects() if due.state_context is not None else None
     _spawn_detached_delivery(
         store,
         identity=due.identity,
@@ -221,6 +237,7 @@ def redeliver_continuation(store: InteractionStore, due: ContinuationDue) -> Non
         tool=due.tool,
         interaction_id=due.interaction_id,
         answer=due.answer,
+        answered_by=due.answered_by,
         reply_to_medium_message_id=due.reply_to_medium_message_id,
         params=due.params,
         park_context=due.state_context,
@@ -231,9 +248,8 @@ def redeliver_continuation(store: InteractionStore, due: ContinuationDue) -> Non
         run_delivery_id=due.run_delivery_id,
         candidates=candidates,
         deferred_binding=due.deferred_binding,
-        run_input=due.run_input,
-        door_id=due.door_id,
         output_stages=due.deferred_output_stages,
+        session=due.session,
     )
 
 

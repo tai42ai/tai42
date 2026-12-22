@@ -2,41 +2,49 @@
 
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Annotated, ClassVar
 
-from pydantic import BaseModel, Field, RootModel
+from pydantic import BaseModel, Discriminator, RootModel, Tag
 from tai42_contract.conversations import (
+    ROUTE_KIND,
     ApiConversationRouteCreate,
     ChannelConversationRouteCreate,
+    ConversationDoor,
     ConversationMode,
     ConversationTargetKind,
     TargetConversationConfig,
+    route_door_tag,
 )
+from tai42_contract.ownership import OwnedKind, OwnedRecord
 
 from tai42_skeleton.conversations.mode import ModeSource
 from tai42_skeleton.conversations.models import AskReplyView, AskSendView, ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_pages import TranscriptOrder
 
 
-class ApiConversationRouteView(ApiConversationRouteCreate):
+class ApiConversationRouteView(ApiConversationRouteCreate, OwnedRecord):
     """A stored ``api`` conversation route as every read serves it.
 
-    The client-supplied fields plus the server-derived ``execution_key_fingerprint``, with
-    ``callback_secret`` OMITTED — reads always strip it, so the view never advertises a field the wire
-    withholds. The one-time ``callback_secret`` is returned separately by the create door.
+    The client-supplied fields plus the ownership fields and the server-derived
+    ``runs_as_fingerprint``, with ``callback_secret`` OMITTED — reads always strip it, so the view
+    never advertises a field the wire withholds. The one-time ``callback_secret`` is returned
+    separately by the create door.
     """
 
-    execution_key_fingerprint: str
+    ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
 
 
-class ChannelConversationRouteView(ChannelConversationRouteCreate):
-    """A stored ``channel`` conversation route as every read serves it, plus ``execution_key_fingerprint``."""
+class ChannelConversationRouteView(ChannelConversationRouteCreate, OwnedRecord):
+    """A stored ``channel`` conversation route as every read serves it: plus its ownership fields."""
 
-    execution_key_fingerprint: str
+    ownership_kind: ClassVar[OwnedKind] = ROUTE_KIND
 
 
-#: A stored conversation route as every read serves it, discriminated on ``door``.
-ConversationRouteView = Annotated[ApiConversationRouteView | ChannelConversationRouteView, Field(discriminator="door")]
+#: A stored conversation route as every read serves it, discriminated on its door's kind.
+ConversationRouteView = Annotated[
+    Annotated[ApiConversationRouteView, Tag("api")] | Annotated[ChannelConversationRouteView, Tag("channel")],
+    Discriminator(route_door_tag),
+]
 
 
 class ConversationRouteViewBody(RootModel[ConversationRouteView]):
@@ -71,13 +79,15 @@ class ConversationRouteCreateResult(BaseModel):
 class ConversationRecordView(ConversationRecord):
     """A conversation answer record as a read door serves it.
 
-    An admin read carries every
-    field; the caller-scoped read withholds the route-key's internal detail — ``channel``,
-    ``our_identity``, ``provider_message_id``, ``callback_url``, ``error``, ``attempts``, the
-    per-part ``sends`` and all of ``ask`` but ``sensitive`` and of ``ask_reply`` but ``answer``
-    are present only for an admin caller and are absent from the caller_view subset.
+    The route's owner reads every field; a send record's ``attempts`` is ``null``, since the only
+    count taken of one is its ask's, in ``ask``. Every other reader reads the caller_view subset,
+    which withholds the route-key's internal detail — ``door``, ``our_identity``,
+    ``provider_message_id``, ``callback_url``,
+    ``error``, ``attempts``, the per-part ``sends`` and all of ``ask`` but ``sensitive`` and of
+    ``ask_reply`` but ``answer`` are present only for the route's owner.
     """
 
+    door: ConversationDoor | None = None
     attempts: int | None = None
     ask: AskSendView | None = None
     ask_reply: AskReplyView | None = None
@@ -100,33 +110,31 @@ class ThreadSummaryRow(BaseModel):
 class ThreadSummaryEnvelope(BaseModel):
     """A page of thread summaries.
 
-    ``next_page`` is ``null`` on the last page; ``truncated`` is ``true`` when a filtered scan spent its
+    ``next_cursor`` is ``null`` on the last page; ``truncated`` is ``true`` when a filtered scan spent its
     budget before the page filled; ``unreadable`` counts the threads with no readable record, omitted
     from the page.
     """
 
     items: list[ThreadSummaryRow]
     total: int
-    page: int
     page_size: int
-    next_page: int | None
+    next_cursor: str | None
     truncated: bool
     unreadable: int = 0
 
 
 class TranscriptEnvelope(BaseModel):
-    """A page of a thread's records (admin full records or the caller_view subset).
+    """A page of a thread's records (whole records for the route's owner, else the caller_view subset).
 
-    ``order`` is the direction served; ``next_page`` is ``null`` on the last page; ``unreadable`` counts
+    ``order`` is the direction served; ``next_cursor`` is ``null`` on the last page; ``unreadable`` counts
     the members whose row was gone or unparseable, omitted from the page; ``person_id`` names the linked
     person a person thread aggregates (``null`` for a route-keyed thread).
     """
 
     items: list[ConversationRecordView]
     total: int
-    page: int
     page_size: int
-    next_page: int | None
+    next_cursor: str | None
     order: TranscriptOrder
     truncated: bool
     unreadable: int = 0
@@ -134,22 +142,24 @@ class TranscriptEnvelope(BaseModel):
 
 
 class MessageSearchEnvelope(BaseModel):
-    """A page of a route's message-search matches (admin-only, so always full records).
+    """A page of a route's message-search matches (whole for the route's owner, else the caller_view subset).
 
-    ``unreadable`` counts the scanned members whose row was gone or unparseable, omitted from the results.
+    ``next_cursor`` is ``null`` on the last page; ``unreadable`` counts the scanned members whose row was
+    gone or unparseable, omitted from the results.
     """
 
     items: list[ConversationRecordView]
     total: int
-    page: int
     page_size: int
-    next_page: int | None
+    next_cursor: str | None
     truncated: bool
     unreadable: int = 0
 
 
 class FailedConversationsEnvelope(BaseModel):
-    """Every answer record whose delivery ended ``failed`` (admin-only, full records).
+    """The answer records whose delivery ended ``failed`` on the routes the caller reads.
+
+    A record of a route the caller owns is whole, any other the caller_view subset.
 
     ``unreadable`` counts the indexed failed members whose row was gone or unparseable, omitted from
     the list.
@@ -204,6 +214,13 @@ class PersonDeleteResult(BaseModel):
     erased: bool
     states_erased: int
     absorbed_person_ids: list[str]
+
+
+class PersonLocaleSetResult(BaseModel):
+    """A person's stored locale write: the person and the locale it now holds, ``None`` when cleared."""
+
+    person_id: str
+    locale: str | None
 
 
 class ThreadMessageAck(BaseModel):

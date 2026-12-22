@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import json
 import logging
+from typing import Any
 
-import httpx
 import pytest
 from tai42_contract.channels import AnswerForwardError, ChannelDeliveryError, InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_contract.interactions.models import AnswerWording, FormWording, Wording
-from tai42_kit.settings import reset_all_settings
+from tai42_kit.clients.testing import queued_response
 
 import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
 from tai42_channel_whatsapp.channel import WhatsAppChannel
@@ -37,12 +37,19 @@ from .conftest import (
     PHONE_NUMBER_ID,
     PICTURE_JPEG,
     WA_ID,
+    WABA_ID,
     FakeHttpx,
     FakePictureFetch,
     FakeRedis,
+    _flow_accepted,
+    _flow_cache_key,
+    _flow_created,
+    _flow_schema_cache_key,
     _pending_intact,
+    _published,
+    _seed_flow_cache,
     _seed_pending_form,
-    expected_flow_identity,
+    _set_stored_rejections,
     expected_flow_name,
     flow_list_page,
     form_reply_payload,
@@ -50,7 +57,6 @@ from .conftest import (
     listed_flow,
     make_delivery,
     message_payload,
-    response,
     signed_request,
 )
 
@@ -58,8 +64,6 @@ pytestmark = pytest.mark.usefixtures("whatsapp_env")
 
 
 # --- Form (Flow) replies: nfm_reply -------------------------------------------
-
-_WABA_ID = "WABA-100"
 
 
 def test_date_value_passes_the_decode_unchanged():
@@ -110,48 +114,9 @@ def test_merged_range_object_splits_onto_the_two_date_keys():
     assert _coerce_form_answer(response, schema, labels) == {"start": "2026-05-01", "end": "2026-05-04"}
 
 
-def _flow_cache_key() -> str:
-    _, schema_hash = build_form_flow(_FORM_SCHEMA)
-    return f"channel:whatsapp:flow:{_WABA_ID}:{expected_flow_identity(schema_hash)}"
-
-
-def _flow_created(flow_id: str = "flow-remade") -> httpx.Response:
-    """A Cloud-API create for a re-published Flow (a re-send after the cache was lost)."""
-    return response(200, json={"id": flow_id})
-
-
-def _published() -> httpx.Response:
-    """A Cloud-API publish ack."""
-    return response(200, json={"success": True})
-
-
-@pytest.fixture
-def waba_env(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Add the WABA id the form re-send path resolves the cached flow id under."""
-    monkeypatch.setenv("CHANNEL_WHATSAPP_WABA_ID", _WABA_ID)
-    reset_all_settings()
-
-
-def _seed_flow_cache(fake_redis: FakeRedis, flow_id: str = "flow-cached") -> None:
-    """The published-flow cache entry the original form send left behind."""
-    fake_redis.store[_flow_cache_key()] = flow_id
-
-
-def _set_stored_rejections(fake_redis: FakeRedis, rejections: int) -> None:
-    """Rewrite the pending form record's rejection counter in place (drive the cap)."""
-    data = json.loads(fake_redis.store[_PENDING_KEY])
-    data["rejections"] = rejections
-    fake_redis.store[_PENDING_KEY] = json.dumps(data)
-
-
 def _stored_rejections(fake_redis: FakeRedis) -> int:
     """The pending form record's current rejection counter."""
     return json.loads(fake_redis.store[_PENDING_KEY])["rejections"]
-
-
-def _flow_accepted(wamid: str = "wamid.RESEND") -> httpx.Response:
-    """A Cloud-API accept for a re-sent Flow message."""
-    return response(200, json={"contacts": [{"input": WA_ID, "wa_id": WA_ID}], "messages": [{"id": wamid}]})
 
 
 async def test_form_reply_forwards_coerced_answer_dict(handler, channels, fake_redis: FakeRedis):
@@ -370,7 +335,7 @@ async def test_form_rejection_resend_reuses_the_submit_and_title(
     channels.inbound_retry_reason = "note: must not be blank"
     fake_httpx.get_responses.append(flow_list_page())
     fake_httpx.responses.append(_flow_created("flow-resend"))
-    fake_httpx.responses.append(response(200, json={"success": True}))
+    fake_httpx.responses.append(queued_response(200, json={"success": True}))
     fake_httpx.responses.append(_flow_accepted())
 
     await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
@@ -510,7 +475,7 @@ async def test_form_rejection_re_send_failure_raises_and_keeps_pending(
     await _seed_pending_form()
     _seed_flow_cache(fake_redis)
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
-    fake_httpx.responses.append(response(500, text="graph down"))  # the re-send itself fails
+    fake_httpx.responses.append(queued_response(500, text="graph down"))  # the re-send itself fails
 
     with pytest.raises(ChannelDeliveryError, match="HTTP 500"):
         await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
@@ -536,9 +501,9 @@ async def test_form_rejection_cache_miss_recreates_flow_and_re_sends(
     result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
 
     assert result.status_code == 200
-    assert [call["url"] for call in fake_httpx.get_calls] == [f"https://graph.facebook.com/v23.0/{_WABA_ID}/flows"]
+    assert [call["url"] for call in fake_httpx.get_calls] == [f"https://graph.facebook.com/v23.0/{WABA_ID}/flows"]
     assert [call["url"] for call in fake_httpx.calls] == [
-        f"https://graph.facebook.com/v23.0/{_WABA_ID}/flows",
+        f"https://graph.facebook.com/v23.0/{WABA_ID}/flows",
         "https://graph.facebook.com/v23.0/flow-remade/publish",
         f"https://graph.facebook.com/v23.0/{PHONE_NUMBER_ID}/messages",
     ]
@@ -552,7 +517,8 @@ async def test_form_rejection_cache_miss_recreates_flow_and_re_sends(
     assert _stored_rejections(fake_redis) == 1
     assert _SEEN_KEY in fake_redis.store
     # The re-created Flow is now cached under the same key a later hit would reuse.
-    assert fake_redis.store[_flow_cache_key()] == "flow-remade"
+    _, schema_hash = build_form_flow(_FORM_SCHEMA)
+    assert fake_redis.store[_flow_cache_key(schema_hash)] == "flow-remade"
 
 
 async def test_form_rejection_cache_miss_finds_published_flow_by_name(
@@ -571,12 +537,12 @@ async def test_form_rejection_cache_miss_finds_published_flow_by_name(
     result = await handler(signed_request(form_reply_payload({"flow_token": "int-1", "note": "x"})))
 
     assert result.status_code == 200
-    assert [call["url"] for call in fake_httpx.get_calls] == [f"https://graph.facebook.com/v23.0/{_WABA_ID}/flows"]
+    assert [call["url"] for call in fake_httpx.get_calls] == [f"https://graph.facebook.com/v23.0/{WABA_ID}/flows"]
     assert [call["url"] for call in fake_httpx.calls] == [
         f"https://graph.facebook.com/v23.0/{PHONE_NUMBER_ID}/messages"
     ]
     assert fake_httpx.calls[0]["json"]["interactive"]["action"]["parameters"]["flow_id"] == "flow-live"
-    assert fake_redis.store[_flow_cache_key()] == "flow-live"
+    assert fake_redis.store[_flow_cache_key(schema_hash)] == "flow-live"
 
 
 async def test_form_deliver_then_rejection_reuses_the_same_flow_through_the_real_key(
@@ -791,17 +757,15 @@ def _nf_token(suffix: str = "cafef00d") -> str:
     return f"{_NF_PREFIX}{schema_hash}:{suffix}"
 
 
-def _schema_cache_key() -> str:
-    _, schema_hash = build_form_flow(_FORM_SCHEMA)
-    return f"channel:whatsapp:flow-schema:{_WABA_ID}:{schema_hash}"
-
-
-def _seed_schema_cache(fake_redis: FakeRedis) -> None:
-    """The durable schema+map entry the notify-form send left beside the flow id."""
-    labels = {label: key for key, label in payload_labels(_FORM_SCHEMA["properties"]).items()}
-    fake_redis.store[_schema_cache_key()] = json.dumps(
-        {"schema": _FORM_SCHEMA, "names": labels, "pages": None, "option_fields": [], "date_bounds": {}}
+def _seed_schema_cache(fake_redis: FakeRedis, schema: dict[str, Any] = _FORM_SCHEMA) -> str:
+    """The durable schema+map entry a notify-form send over ``schema`` left beside the flow id.
+    Returns the Flow's schema hash."""
+    labels = {label: key for key, label in payload_labels(schema["properties"]).items()}
+    _, schema_hash = build_form_flow(schema)
+    fake_redis.store[_flow_schema_cache_key(schema_hash)] = json.dumps(
+        {"schema": schema, "names": labels, "pages": None, "option_fields": [], "date_bounds": {}}
     )
+    return schema_hash
 
 
 async def test_notify_form_reply_accepts_coerced_form_and_rendered_text(
@@ -918,7 +882,7 @@ async def test_notify_form_reply_leaves_pending_ask_untouched(
 
 async def test_notify_form_reply_redelivery_deduped(waba_env, handler, stub_app, channels, fake_redis: FakeRedis):
     _seed_schema_cache(fake_redis)
-    fake_redis.store[_SEEN_KEY] = "1"
+    fake_redis.store[_SEEN_KEY] = "done"
 
     result = await handler(signed_request(form_reply_payload({"flow_token": _nf_token(), "note": "again"})))
 
@@ -1073,11 +1037,7 @@ async def test_notify_form_reply_maps_payload_labels_back_to_schema_keys(
 ):
     # The ask-less notify path decodes the same way: the sidecar carries the schema and the
     # reverse map, and the reply's label-keyed answers resolve to schema keys.
-    _, schema_hash = build_form_flow(_ODD_SCHEMA)
-    labels = {label: key for key, label in payload_labels(_ODD_SCHEMA["properties"]).items()}
-    fake_redis.store[f"channel:whatsapp:flow-schema:{_WABA_ID}:{schema_hash}"] = json.dumps(
-        {"schema": _ODD_SCHEMA, "names": labels, "pages": None, "option_fields": [], "date_bounds": {}}
-    )
+    schema_hash = _seed_schema_cache(fake_redis, _ODD_SCHEMA)
     token = f"{_NF_PREFIX}{schema_hash}:cafef00d"
     plabels = payload_labels(_ODD_SCHEMA["properties"])
     response = {"flow_token": token, plabels["a.b=/c/4:d"]: "7", plabels["note"]: "hi"}
@@ -1110,8 +1070,7 @@ async def test_form_rejection_resend_names_the_refused_field_by_its_label(
         question=delivery.question,
         form_names={label: key for key, label in payload_labels(schema["properties"]).items()},
     )
-    _, schema_hash = build_form_flow(schema)
-    fake_redis.store[f"channel:whatsapp:flow:{_WABA_ID}:{expected_flow_identity(schema_hash)}"] = "flow-cached"
+    _seed_flow_cache(fake_redis, schema)
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     channels.inbound_retry_reason = "This value is not in the expected form"
     channels.inbound_retry_field = "email"
@@ -1241,8 +1200,7 @@ async def test_a_resend_reproduces_the_first_sends_boolean_words(
     wording = Wording(form=FormWording(fields={"agree": FieldWording(true_label="Si", false_label="Nein")}))
     await _reserve_worded(fake_redis, wording, pages)
     # The Flow the first send published, keyed with the caller's words baked in.
-    _, schema_hash = build_form_flow(_FORM_SCHEMA, pages, boolean_words={"agree": ("Si", "Nein")})
-    fake_redis.store[f"channel:whatsapp:flow:{_WABA_ID}:{expected_flow_identity(schema_hash)}"] = "flow-worded"
+    _seed_flow_cache(fake_redis, pages=pages, boolean_words={"agree": ("Si", "Nein")}, flow_id="flow-worded")
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
     channels.inbound_retry_reason = "note: must not be blank"
     fake_httpx.responses.append(_flow_accepted())

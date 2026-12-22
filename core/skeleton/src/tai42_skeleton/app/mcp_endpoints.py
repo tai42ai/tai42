@@ -1,6 +1,7 @@
 """The MCP endpoint a request path addresses — the endpoint a client configures as its server URL.
 
-Derived from the live route registry's mounted transport records, read by record name, and
+Derived from the mounted transport records of the route registry's committed generation (the
+surfaces the epoch serves), read by record name, and
 from path SHAPE under the sub-MCP mount — never from a path literal: a deployment that
 serves the streamable-HTTP transport at a configured path is covered by construction. The
 sub-MCP rule never asks whether a slug exists, so every well-formed slug gets the same
@@ -12,7 +13,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from tai42_skeleton.access_control.path_canon import canonicalize_path, under_prefix
-from tai42_skeleton.app.route_registry import route_registry
+from tai42_skeleton.app.route_registry import GenerationView, RouteMetadata, route_registry
 from tai42_skeleton.app.sub_mcp_app import SSE_MESSAGES_SEGMENT, SSE_STREAM_SEGMENT, is_valid_slug
 
 # The record names the transport surfaces are recorded under (``serving_core.py``, ``http.py``).
@@ -46,21 +47,18 @@ class _EndpointTable:
     sub_mcp_prefixes: tuple[str, ...]
 
 
-_table: tuple[int, _EndpointTable] | None = None
-
-
 def _mount_prefix(template: str) -> str:
     if not template.endswith(_TEMPLATE_TAIL):
         raise RuntimeError(f"mounted record {template!r} is not a '<prefix>{_TEMPLATE_TAIL}' template")
     return canonicalize_path(template[: -len(_TEMPLATE_TAIL)])
 
 
-def _build_table() -> _EndpointTable:
+def _build_table(routes: list[RouteMetadata]) -> _EndpointTable:
     streamable: set[str] = set()
     sse_streams: set[str] = set()
     message_prefixes: set[str] = set()
     sub_mcp_prefixes: list[str] = []
-    for meta in route_registry.routes():
+    for meta in routes:
         if not meta.mounted:
             continue
         if meta.name == STREAMABLE_HTTP_RECORD:
@@ -87,13 +85,8 @@ def _build_table() -> _EndpointTable:
     )
 
 
-def _endpoint_table() -> _EndpointTable:
-    """The endpoint table derived from the registry, rebuilt whenever the registry records anything."""
-    global _table
-    version = route_registry.version
-    if _table is None or _table[0] != version:
-        _table = (version, _build_table())
-    return _table[1]
+# The endpoint table of the committed generation.
+_endpoint_table: GenerationView[_EndpointTable] = GenerationView(route_registry, _build_table)
 
 
 def mcp_endpoint_for(path: str) -> str | None:
@@ -106,7 +99,7 @@ def mcp_endpoint_for(path: str) -> str | None:
       ``X/<slug>/messages`` and everything beneath it map to ``X/<slug>/sse``; any other path
       under the mount, or a malformed slug, is ``None``.
     """
-    table = _endpoint_table()
+    table = _endpoint_table.current()
     if path in table.streamable or path in table.sse_streams:
         return path
     for prefix, stream in table.sse_messages:

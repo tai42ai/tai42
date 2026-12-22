@@ -16,16 +16,17 @@ a PLATFORM EVENT captured on the hooks manager's ``on_event``.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
+import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import httpx
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDelivery, ChannelNotification, Correlation, SendOutcome
+from tai42_contract.channels import Correlation
 from tai42_contract.conversations import BlankInboundTextError
-from tests._helpers import AddressingChannel
+from tai42_kit.clients.testing import client_ctx_yielding
+from tests._fakes.addressing_channels import FailingNotifyChannel, NotifyRecordingChannel
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels import inbound as inbound_module
@@ -39,7 +40,8 @@ from tai42_skeleton.channels.inbound import (
 )
 from tai42_skeleton.hooks import cache as hooks_cache
 
-from .._helpers import set_public_base_url
+from .._deployment_settings import set_public_base_url
+from .._fakes.hooks_manager import RecordingHooksManager
 
 _CALLBACK_URL = "https://host.example/api/interactions/callback/tkt"
 _INTERACTION_ID = "int-42"
@@ -60,44 +62,6 @@ class FakeStore:
 
     async def release_correlation(self, key: str) -> None:
         self.released.append(key)
-
-
-class RecordingChannel(AddressingChannel):
-    """A registered channel that records every participant notice handed to ``notify``."""
-
-    def __init__(self) -> None:
-        self.notifications: list[ChannelNotification] = []
-
-    async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:  # pragma: no cover - unused
-        return self.outcome(delivery, [])
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        self.notifications.append(notification)
-        return self.outcome(notification, [])
-
-
-class FailingNotifyChannel(AddressingChannel):
-    """A channel whose ``notify`` raises — proves a notify failure is non-fatal."""
-
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:  # pragma: no cover - unused
-        return self.outcome(delivery, [])
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        self.calls += 1
-        raise RuntimeError("provider unreachable")
-
-
-class FakeHooksManager:
-    """Captures every ``on_event`` the handler emits."""
-
-    def __init__(self) -> None:
-        self.events: list[SimpleNamespace] = []
-
-    async def on_event(self, topic, payload, *, tool_kwargs_override=None):
-        self.events.append(SimpleNamespace(topic=topic, payload=payload))
 
 
 def _entry(**overrides) -> Correlation:
@@ -125,12 +89,10 @@ def _bridge(*, owns_retry_notice: bool = False, reply_to_medium_message_id: str 
 
 
 @pytest.fixture
-def wired(monkeypatch):
+def wired(monkeypatch, register_channel):
     """Register a recording participant channel and capture the conversation-bridge and
     operator-event seams. Yields a namespace of the captured side effects."""
-    app._channel_registry.reset()
-    channel = RecordingChannel()
-    tai42_app.channels.register("fakechan", channel)
+    channel = register_channel("fakechan", NotifyRecordingChannel())
 
     accept_calls: list[SimpleNamespace] = []
 
@@ -167,15 +129,14 @@ def wired(monkeypatch):
 
     monkeypatch.setattr(app, "_conversation_accept", _fake_accept)
 
-    hooks = FakeHooksManager()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
 
     # The host-pin fails CLOSED when the public base is unset, so configure it to the
     # host _CALLBACK_URL is on; the pin-specific tests re-point it via _pin_public_base.
     _pin_public_base(monkeypatch, "https://host.example")
 
-    yield SimpleNamespace(channel=channel, accept_calls=accept_calls, events=hooks.events)
-    app._channel_registry.reset()
+    return SimpleNamespace(channel=channel, accept_calls=accept_calls, events=hooks.events)
 
 
 def _stub_forward(monkeypatch, response: httpx.Response | None = None, *, raises: Exception | None = None):
@@ -301,6 +262,24 @@ async def test_409_caller_ask_refusal_releases_and_bridges(wired, monkeypatch):
     # A refused caller ask needs no participant notice or operator event — it is a bridge.
     assert wired.channel.notifications == []
     assert wired.events == []
+
+
+async def test_a_409_logs_the_door_s_own_refusal_as_it_bridges_the_late_reply(wired, monkeypatch, caplog):
+    store = FakeStore(_entry())
+    refusal = f"ask {_INTERACTION_ID} was withdrawn (a later call on the thread went on before the answer came)"
+    _stub_forward(monkeypatch, httpx.Response(409, json={"error": refusal}))
+
+    with caplog.at_level(logging.WARNING, logger=inbound_module.logger.name):
+        result = await handle_inbound_answer(
+            channel_id="fakechan", correlation_key="k", answer="late reply", store=store, bridge=_bridge()
+        )
+
+    assert result.outcome is InboundAnswerOutcome.BRIDGED
+    assert store.released == ["k"]
+    assert [call.text for call in wired.accept_calls] == ["hello there"]
+    [line] = [record.getMessage() for record in caplog.records if record.name == inbound_module.logger.name]
+    assert refusal in line
+    assert "calling run" not in line
 
 
 # -- 4. 400 retryable: KEPT + participant notice + one alert ---------------------------
@@ -462,6 +441,16 @@ async def test_5xx_raises_and_keeps_correlation(wired, monkeypatch, status):
     assert wired.accept_calls == []
 
 
+async def test_a_transport_fault_with_no_text_is_told_by_its_type(wired, monkeypatch):
+    _stub_forward(monkeypatch, raises=httpx.ReadTimeout(""))
+
+    with pytest.raises(AnswerForwardError) as failed:
+        await handle_inbound_answer(
+            channel_id="fakechan", correlation_key="k", answer="x", store=FakeStore(_entry()), bridge=_bridge()
+        )
+    assert str(failed.value) == "forwarding the answer to the door failed: ReadTimeout"
+
+
 async def test_transport_fault_raises_and_keeps_correlation(wired, monkeypatch):
     # A transport fault forwarding to the door is indeterminate — raise loudly, keep
     # the correlation, leave no side effects.
@@ -481,14 +470,12 @@ async def test_transport_fault_raises_and_keeps_correlation(wired, monkeypatch):
 # -- 7. a notify failure on the 400 path is swallowed ----------------------------
 
 
-async def test_400_retryable_notify_failure_is_swallowed(monkeypatch):
+async def test_400_retryable_notify_failure_is_swallowed(register_channel, monkeypatch):
     # A participant-notice failure must never turn a handled rejection into a lost
     # webhook: the event still fires and RETRY_KEPT still returns.
-    app._channel_registry.reset()
-    failing = FailingNotifyChannel()
-    tai42_app.channels.register("fakechan", failing)
+    failing = register_channel("fakechan", FailingNotifyChannel())
 
-    hooks = FakeHooksManager()
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     _pin_public_base(monkeypatch, "https://host.example")
 
@@ -503,7 +490,6 @@ async def test_400_retryable_notify_failure_is_swallowed(monkeypatch):
     assert failing.calls == 1  # the notice was attempted
     assert store.released == []
     assert len(hooks.events) == 1  # the event still fired despite the notify failure
-    app._channel_registry.reset()
 
 
 # -- door-body parse: a malformed 400 body degrades to retry-in-place ------------
@@ -722,27 +708,32 @@ async def test_unrouted_reply_emits_platform_event(wired, monkeypatch):
 # -- security carry-in (b): rejection-reason truncation --------------------------
 
 
-async def test_400_reason_is_truncated_in_notice_and_event(wired, monkeypatch):
+@pytest.mark.parametrize(
+    ("reason", "carried"),
+    [
+        ("x" * 1000, "x" * 299 + "…"),
+        ("x" * 300, "x" * 300),
+    ],
+)
+async def test_400_reason_is_truncated_in_notice_and_event(wired, monkeypatch, reason, carried):
     # A pathological door reason must not blow up the participant notice or the persisted
-    # event: the reason is bounded to 300 chars before either use.
-    long_reason = "x" * 1000
+    # event: the reason is bounded to 300 chars before either use, a cut one ending with "…".
     store = FakeStore(_entry())
-    _stub_forward(monkeypatch, httpx.Response(400, json={"error": long_reason, "retry_in_place": True}))
+    _stub_forward(monkeypatch, httpx.Response(400, json={"error": reason, "retry_in_place": True}))
 
     result = await handle_inbound_answer(
         channel_id="fakechan", correlation_key="k", answer="maybe", store=store, bridge=_bridge()
     )
 
     assert result.outcome is InboundAnswerOutcome.RETRY_KEPT
-    truncated = "x" * 300
-    # The result carries the SAME truncated reason the notice/event use.
-    assert result.retry_reason == truncated
+    # The result carries the SAME bounded reason the notice/event use.
+    assert result.retry_reason == carried
     assert len(wired.events) == 1
-    assert wired.events[0].payload["reason"] == truncated
+    assert wired.events[0].payload["reason"] == carried
     assert len(wired.events[0].payload["reason"]) == 300
     assert len(wired.channel.notifications) == 1
-    # The notice carries the truncated reason and nothing of the 1000-char original.
-    assert truncated in wired.channel.notifications[0].message
+    # The notice carries the bounded reason and nothing more of the original.
+    assert carried in wired.channel.notifications[0].message
     assert "x" * 301 not in wired.channel.notifications[0].message
 
 
@@ -832,14 +823,11 @@ class _RecordingClient:
 def _record_posts(monkeypatch) -> _RecordingClient:
     client = _RecordingClient()
 
-    @asynccontextmanager
-    async def _ctx(*args, **kwargs):
-        yield client
-
-    monkeypatch.setattr(tai42_app.clients, "client_ctx", _ctx)
+    monkeypatch.setattr(tai42_app.clients, "client_ctx", client_ctx_yielding(client))
     return client
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_the_forwarded_body_names_the_quoted_message_only_when_there_is_one(monkeypatch):
     client = _record_posts(monkeypatch)
 
@@ -862,8 +850,7 @@ async def test_400_bridge_policy_keeps_correlation_bridges_and_sends_no_notice(w
     # A bridge-policy ask treats an unmatched reply as a DIGRESSION: the correlation is KEPT
     # (the ask stays parked), NO participant notice is sent, and the reply is handed to the
     # conversation as a fresh routed turn through the STANDARD target-agnostic accept door
-    # (a tool route and an agent route are dispatched identically — accept's tool-route
-    # dispatch is covered in test_turn.py). The operator event still fires, tagged bridge.
+    # (a tool route and an agent route are dispatched identically). The operator event still fires, tagged bridge.
     store = FakeStore(_entry(on_mismatch=AnswerMismatchPolicy.BRIDGE))
     _stub_forward(monkeypatch, httpx.Response(400, json={"error": "not a valid choice", "retry_in_place": True}))
 

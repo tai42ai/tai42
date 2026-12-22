@@ -139,6 +139,8 @@ def _ensure_routers_imported() -> None:
     A router module resolves ``tai42_app.http.custom_route`` at import, so the offline
     import runs under the ``_SpecApp`` stand-in bound for that import ALONE — this
     enumeration is a read and must leave the process's app binding as it found it.
+    The core's build-cached doors are declared first, as a build's declaring step does, so
+    every door a router's routes name exists before the router registers them.
     """
     from tai42_contract.app import tai42_app
 
@@ -151,6 +153,9 @@ def _ensure_routers_imported() -> None:
         for module in effective:
             importlib.import_module(module)
         return
+    from tai42_skeleton.app.core_doors import declare_core_doors
+
+    declare_core_doors()
     with tai42_app.bound(_SpecApp()):
         _pkg._import_all_router_modules()
 
@@ -158,9 +163,10 @@ def _ensure_routers_imported() -> None:
 def load_api_routes() -> list[RouteMetadata]:
     """The shared route-enumeration primitive: every registered ``/api/*`` route.
 
-    Imports the enumeration universe if needed, then returns its metadata. In a STARTED
-    process that universe is the deployment's effective router set (so this enumerates
-    exactly the served surface); offline it is the whole router package. Both the OpenAPI
+    Imports the enumeration universe if needed, then returns its metadata from the registry's
+    dedup map: in a STARTED process every route the process recorded since it started, not only
+    the routes the epoch serves (those are :meth:`RouteRegistry.live_routes`); offline the whole
+    router package. Both the OpenAPI
     emitter/coverage gate and the CLI↔route parity gate call this so they enumerate the
     API surface identically.
     """
@@ -173,12 +179,10 @@ def load_all_routes() -> list[RouteMetadata]:
 
     Covers ``/api/*`` and the non-``/api`` operational routes (``/health``,
     ``/ready``, …) alike. Imports the enumeration universe if needed, then
-    returns its metadata. In a STARTED
-    process that universe is the deployment's effective router set, so this enumerates
-    exactly the served surface and never pulls an un-mounted router into the live route
-    table; offline it is the whole router package. The access-control resolver derives its
-    SPA-shell reserved set from the non-``/api`` GET routes surfaced here, so a route added
-    to a router joins the reserved set with no static list to maintain.
+    returns its metadata from the registry's dedup map: in a STARTED process every route the
+    process recorded since it started (it never pulls an un-mounted router into the live route
+    table, and the routes the epoch serves are :meth:`RouteRegistry.live_routes`); offline the
+    whole router package.
     """
     _ensure_routers_imported()
     return _pkg.route_registry.routes()
@@ -196,10 +200,9 @@ def route_action_violations() -> list[str]:
     they are not audited here.
 
     Enumerates through :func:`load_all_routes` so the enumeration universe is imported
-    before the audit runs — in a started process that is the deployment's served router
-    surface, so the audit judges exactly what the deployment serves; iterating the raw
-    registry could pass VACUOUSLY (an empty loop is a silent no-op) had the routers not
-    yet been imported.
+    before the audit runs: every route the process recorded, a superset of what it serves;
+    iterating the raw registry could pass VACUOUSLY (an empty loop is a silent no-op) had
+    the routers not yet been imported.
     """
     violations: list[str] = []
     for meta in load_all_routes():

@@ -9,10 +9,7 @@ from pathlib import Path
 import pytest
 from _range_sync_support import (
     _CONNECTOR_YML,
-    _CONTRACTLESS_SCAFFOLD_YML,
     _DESC_YMLS,
-    _SCAFFOLD_YML,
-    _UNSHIPPED_YMLS,
     _build_descriptor_only_tree,
     _build_descriptor_pin_tree,
     _build_scaffold_tree,
@@ -151,41 +148,12 @@ def test_check_detects_descriptor_only_connector_drift(tmp_path: Path):
     )
 
 
-def test_discover_scaffold_and_shipped_files(tmp_path: Path):
+def test_discover_shipped_files(tmp_path: Path):
     _build_scaffold_tree(tmp_path)
     members = range_sync.discover_members(tmp_path)
-
-    scaffolds = [p.relative_to(tmp_path).as_posix() for p in range_sync.scaffold_descriptor_files(members, tmp_path)]
-    assert scaffolds == [_SCAFFOLD_YML, _CONTRACTLESS_SCAFFOLD_YML]
 
     # a plugin member contributes its root copy and its packaged copy, in that order
     plugin_files = [
         yml.relative_to(tmp_path).as_posix() for _, yml in range_sync.plugin_descriptor_files(members, tmp_path)
     ]
     assert plugin_files == ["plugins/demo/tai-plugin.yml", "plugins/demo/src/tai42_demo/tai-plugin.yml"]
-
-
-def test_apply_rewrites_scaffold_to_global_range(tmp_path: Path):
-    _build_scaffold_tree(tmp_path)
-    before = {rel: (tmp_path / rel).read_bytes() for rel in (*_UNSHIPPED_YMLS, _CONTRACTLESS_SCAFFOLD_YML)}
-    report = range_sync.apply(tmp_path)
-
-    assert "contract: '>=2.0,<3'" in (tmp_path / _SCAFFOLD_YML).read_text()
-    assert any(
-        y == _SCAFFOLD_YML and old == ">=1.1,<2" and new == ">=2.0,<3" for y, old, new in report.contract_changes
-    )
-
-    # a scaffold with no contract range, and every copy the member does not ship,
-    # are byte-identical afterwards
-    for rel, original in before.items():
-        assert (tmp_path / rel).read_bytes() == original, rel
-
-    assert range_sync.check(tmp_path).dirty is False
-
-
-def test_check_detects_scaffold_drift(tmp_path: Path):
-    _build_scaffold_tree(tmp_path)
-    report = range_sync.check(tmp_path)
-    drifted = {y for y, _, _ in report.contract_changes}
-    assert _SCAFFOLD_YML in drifted
-    assert drifted.isdisjoint(_UNSHIPPED_YMLS)

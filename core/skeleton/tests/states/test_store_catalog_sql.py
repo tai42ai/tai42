@@ -1,6 +1,6 @@
 """The ``state_templates`` and ``state_attachments`` SQL — template reads/upsert/delete, attach
 reads, and the attach writes as the rows of a guarded schema change — driven against the in-memory fake
-Postgres (the ``pg``/``store`` fixtures in ``conftest``).
+Postgres (the ``states_pg``/``store`` fixtures in ``conftest``).
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from .conftest import FakeStatesPg
 from .guarded_writes import guarded
 
 
-async def test_template_upsert_get_list_delete(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+async def test_template_upsert_get_list_delete(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
     assert await store.get_template("m") is None
     await store.upsert_template("m", {"name": "m"}, "hash-1")
     row = await store.get_template("m")
@@ -30,28 +30,28 @@ async def test_template_upsert_get_list_delete(pg: FakeStatesPg, store: Postgres
     assert await store.delete_template("m") is False
 
 
-async def test_attached_template_counts(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+async def test_attached_template_counts(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
     for state, template in (("s1", "m1"), ("s2", "m1"), ("s1", "m2")):
-        pg.attachments[(state, template)] = {
+        states_pg.attachments[(state, template)] = {
             "state": state,
             "template": template,
             "path": [],
             "parameters": {},
             "declarations": {},
-            "updated_at": pg.tick(),
+            "updated_at": states_pg.tick(),
         }
     assert await store.attached_template_counts() == {"m1": 2, "m2": 1}
 
 
-async def test_attach_reads(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+async def test_attach_reads(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
     for state, template in (("s1", "m2"), ("s1", "m1"), ("s2", "m1")):
-        pg.attachments[(state, template)] = {
+        states_pg.attachments[(state, template)] = {
             "state": state,
             "template": template,
             "path": ["p"],
             "parameters": {"k": 1},
             "declarations": {},
-            "updated_at": pg.tick(),
+            "updated_at": states_pg.tick(),
         }
     assert await store.get_attachment("s1", "m1") is not None
     assert await store.get_attachment("s1", "nope") is None
@@ -64,76 +64,78 @@ async def test_attach_reads(pg: FakeStatesPg, store: PostgresStatesStore) -> Non
     ]
 
 
-async def test_upsert_attach_writes_row_and_effective_schema(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    pg.seed_declaration("alerts")
+async def test_upsert_attach_writes_row_and_effective_schema(
+    states_pg: FakeStatesPg, store: PostgresStatesStore
+) -> None:
+    states_pg.seed_declaration("alerts")
     eff = {"type": "object", "properties": {"a": {"type": "object"}}}
     await guarded(store, store.upsert_attachment, "alerts", "m", ["a"], {"k": 1}, {"d": 2}, effective_schema=eff)
-    assert pg.attachments[("alerts", "m")]["path"] == ["a"]
-    assert pg.declarations["alerts"]["effective_schema"] == eff
+    assert states_pg.attachments[("alerts", "m")]["path"] == ["a"]
+    assert states_pg.declarations["alerts"]["effective_schema"] == eff
     # a second upsert on the same (state, template) updates in place
     await guarded(store, store.upsert_attachment, "alerts", "m", ["b"], {}, {}, effective_schema=eff)
-    assert pg.attachments[("alerts", "m")]["path"] == ["b"]
+    assert states_pg.attachments[("alerts", "m")]["path"] == ["b"]
 
 
-async def test_update_attach_declarations(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    pg.seed_declaration("alerts")
-    pg.attachments[("alerts", "m")] = {
+async def test_update_attach_declarations(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+    states_pg.seed_declaration("alerts")
+    states_pg.attachments[("alerts", "m")] = {
         "state": "alerts",
         "template": "m",
         "path": ["a"],
         "parameters": {},
         "declarations": {"old": 1},
-        "updated_at": pg.tick(),
+        "updated_at": states_pg.tick(),
     }
     eff = {"type": "object", "properties": {"a": {"type": "object"}}}
     await guarded(store, store.update_attachment_declarations, "alerts", "m", {"new": 2}, effective_schema=eff)
-    assert pg.attachments[("alerts", "m")]["declarations"] == {"new": 2}
-    assert pg.declarations["alerts"]["effective_schema"] == eff
+    assert states_pg.attachments[("alerts", "m")]["declarations"] == {"new": 2}
+    assert states_pg.declarations["alerts"]["effective_schema"] == eff
     with pytest.raises(StateNotFoundError, match="is not attached on state 'alerts'"):
         await guarded(store, store.update_attachment_declarations, "alerts", "absent", {}, effective_schema=eff)
 
 
-async def test_update_attach_parameters(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    pg.seed_declaration("alerts")
-    pg.attachments[("alerts", "m")] = {
+async def test_update_attach_parameters(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+    states_pg.seed_declaration("alerts")
+    states_pg.attachments[("alerts", "m")] = {
         "state": "alerts",
         "template": "m",
         "path": ["a"],
         "parameters": {"k": 1},
         "declarations": {},
-        "updated_at": pg.tick(),
+        "updated_at": states_pg.tick(),
     }
     eff = {"type": "object", "properties": {"a": {"type": "object"}}}
     await guarded(store, store.update_attachment_parameters, "alerts", "m", {"k": 2}, effective_schema=eff)
-    assert pg.attachments[("alerts", "m")]["parameters"] == {"k": 2}
+    assert states_pg.attachments[("alerts", "m")]["parameters"] == {"k": 2}
     with pytest.raises(StateNotFoundError, match="is not attached on state 'alerts'"):
         await guarded(store, store.update_attachment_parameters, "alerts", "absent", {}, effective_schema=eff)
 
 
-async def test_delete_attach(pg: FakeStatesPg, store: PostgresStatesStore) -> None:
-    pg.seed_declaration("alerts")
-    pg.attachments[("alerts", "m")] = {
+async def test_delete_attach(states_pg: FakeStatesPg, store: PostgresStatesStore) -> None:
+    states_pg.seed_declaration("alerts")
+    states_pg.attachments[("alerts", "m")] = {
         "state": "alerts",
         "template": "m",
         "path": ["a"],
         "parameters": {},
         "declarations": {},
-        "updated_at": pg.tick(),
+        "updated_at": states_pg.tick(),
     }
     eff = {"type": "object", "properties": {}}
     await guarded(store, store.delete_attachment, "alerts", "m", effective_schema=eff)
-    assert ("alerts", "m") not in pg.attachments
-    assert pg.declarations["alerts"]["effective_schema"] == eff
+    assert ("alerts", "m") not in states_pg.attachments
+    assert states_pg.declarations["alerts"]["effective_schema"] == eff
     with pytest.raises(StateNotFoundError, match="is not attached on state 'alerts'"):
         await guarded(store, store.delete_attachment, "alerts", "m", effective_schema=eff)
 
 
 async def test_a_fetched_row_is_a_snapshot_a_later_write_leaves_unchanged(
-    pg: FakeStatesPg, store: PostgresStatesStore
+    states_pg: FakeStatesPg, store: PostgresStatesStore
 ) -> None:
     """A read returns the row as it stood when the statement ran, as a database read does."""
     await store.upsert_template("m", {"name": "m", "v": 1}, None)
-    pg.seed_declaration("alerts")
+    states_pg.seed_declaration("alerts")
     template = await store.get_template("m")
     declaration = await store.get_declaration("alerts")
     listed = await store.list_templates()

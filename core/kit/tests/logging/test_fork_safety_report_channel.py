@@ -119,27 +119,27 @@ def _a_proxy(tmp_path: Path) -> _Shape:
     return _Shape(proxy, lambda: proxy.calls)
 
 
+def _read_once_closed(close: Callable[[], object], path: Path) -> Callable[[], bytes]:
+    """What was written to ``path``, read once ``close`` has closed what wrote it."""
+
+    def received() -> bytes:
+        close()
+        return path.read_bytes()
+
+    return received
+
+
 def _a_codecs_writer(tmp_path: Path) -> _Shape:
     path = tmp_path / "codecs.log"
     target = open(path, "wb")  # noqa: SIM115
     writer = codecs.getwriter("utf-8")(target)
-
-    def received() -> bytes:
-        target.close()
-        return path.read_bytes()
-
-    return _Shape(writer, received)
+    return _Shape(writer, _read_once_closed(target.close, path))
 
 
 def _a_text_stream_with_no_buffered_writer(tmp_path: Path) -> _Shape:
     path = tmp_path / "raw.log"
     stream = io.TextIOWrapper(io.FileIO(path, "w"), encoding="utf-8", write_through=True)
-
-    def received() -> bytes:
-        stream.close()
-        return path.read_bytes()
-
-    return _Shape(stream, received)
+    return _Shape(stream, _read_once_closed(stream.close, path))
 
 
 def _a_text_stream_over_a_bytes_io(tmp_path: Path) -> _Shape:
@@ -156,12 +156,7 @@ def _a_text_stream_over_a_bytes_io(tmp_path: Path) -> _Shape:
 def _a_text_stream_whose_buffer_raises(tmp_path: Path) -> _Shape:
     path = tmp_path / "unreadable.log"
     stream = UnreadableBufferText(open(path, "wb"), encoding="utf-8")  # noqa: SIM115
-
-    def received() -> bytes:
-        stream.close()
-        return path.read_bytes()
-
-    return _Shape(stream, received)
+    return _Shape(stream, _read_once_closed(stream.close, path))
 
 
 def _a_text_proxy_whose_buffer_raises(tmp_path: Path) -> _Shape:
@@ -183,12 +178,7 @@ def _a_detached_standard_stream(tmp_path: Path) -> _Shape:
     path = tmp_path / "detached.log"
     stream = open(path, "w", encoding="utf-8")  # noqa: SIM115
     buffer = stream.detach()
-
-    def received() -> bytes:
-        buffer.close()
-        return path.read_bytes()
-
-    return _Shape(stream, received)
+    return _Shape(stream, _read_once_closed(buffer.close, path))
 
 
 class _PythonRaw(io.RawIOBase):
@@ -209,23 +199,13 @@ class _PythonRaw(io.RawIOBase):
 def _a_text_stream_over_a_buffered_writer_subclass(tmp_path: Path) -> _Shape:
     path = tmp_path / "subclass.log"
     stream = io.TextIOWrapper(BufferedWriterSubclass(io.FileIO(path, "w")), encoding="utf-8")
-
-    def received() -> bytes:
-        stream.close()
-        return path.read_bytes()
-
-    return _Shape(stream, received)
+    return _Shape(stream, _read_once_closed(stream.close, path))
 
 
 def _a_text_stream_over_a_raw_layer_subclass(tmp_path: Path) -> _Shape:
     path = tmp_path / "raw_subclass.log"
     stream = io.TextIOWrapper(io.BufferedWriter(FileIOSubclass(path, "w")), encoding="utf-8")
-
-    def received() -> bytes:
-        stream.close()
-        return path.read_bytes()
-
-    return _Shape(stream, received)
+    return _Shape(stream, _read_once_closed(stream.close, path))
 
 
 def _a_text_stream_over_a_python_raw_layer(tmp_path: Path) -> _Shape:

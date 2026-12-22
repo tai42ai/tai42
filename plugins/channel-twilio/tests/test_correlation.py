@@ -3,7 +3,7 @@
 Conformance for the contract port — a NX reserve, a non-destructive peek, and an
 idempotent release round-trip on the fake redis, the one-pending-per-pair guarantee
 the NX enforces — plus the ``reserve_pending``/``release_pending`` deliver-path front
-door and the inbound ``MessageSid`` claim.
+door and the ``MessageSid`` delivery guard.
 """
 
 from __future__ import annotations
@@ -14,6 +14,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, Wording
+from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 from tai42_kit.settings import NotConfiguredError
 
@@ -22,6 +23,7 @@ from tai42_channel_twilio.correlation import (
     correlation_key,
     release_pending,
     reserve_pending,
+    settle_delivery,
     twilio_correlation_store,
 )
 
@@ -45,6 +47,13 @@ def _entry(callback_url: str = _CALLBACK, interaction_id: str = "int-1") -> Corr
 
 
 # -- the contract port: set (NX) / get (peek) / release (idempotent) -------------
+
+
+@pytest.mark.parametrize("ttl", [0, -5])
+async def test_non_positive_ttl_raises(fake_redis: FakeRedis, ttl: int):
+    with pytest.raises(ValueError, match="TTL must be positive"):
+        await twilio_correlation_store.set_correlation(_KEY, _entry(), ttl_seconds=ttl)
+    assert fake_redis.store == {}
 
 
 async def test_set_get_round_trip(fake_redis: FakeRedis):
@@ -184,28 +193,31 @@ async def test_release_pending_frees_the_pair(fake_redis: FakeRedis):
     )
 
 
-# -- the inbound MessageSid claim (upstream replay guard) ------------------------
+# -- the MessageSid delivery guard (upstream replay guard) -----------------------
 
 
-async def test_a_sid_is_claimed_once_for_the_dedupe_ttl(fake_redis: FakeRedis):
-    async with claim_delivery("SM123") as claimed:
-        assert claimed is True
-    async with claim_delivery("SM123") as again:
-        assert again is False
+async def test_a_claimed_sid_is_in_flight_then_done_for_the_dedupe_ttl(fake_redis: FakeRedis):
+    claim = await claim_delivery("SM123")
+    assert claim is not None
+    with pytest.raises(DeliveryInFlightError):
+        await claim_delivery("SM123")
 
+    async with settle_delivery(claim):
+        pass
+
+    assert await claim_delivery("SM123") is None
+    assert fake_redis.store["channel:twilio:seen:SM123"] == "done"
     assert fake_redis.ttls["channel:twilio:seen:SM123"] == 172_800
 
 
-async def test_a_claim_is_released_when_its_processing_raises(fake_redis: FakeRedis):
-    async def process_and_fail() -> None:
-        async with claim_delivery("SM123") as claimed:
-            assert claimed is True
-            raise RuntimeError("forward failed")
+async def test_a_failed_sid_releases_its_claim_for_the_redelivery(fake_redis: FakeRedis):
+    claim = await claim_delivery("SM123")
+    assert claim is not None
+    with pytest.raises(RuntimeError):
+        async with settle_delivery(claim):
+            raise RuntimeError("handling failed")
 
-    with pytest.raises(RuntimeError, match="forward failed"):
-        await process_and_fail()
-
-    assert "channel:twilio:seen:SM123" not in fake_redis.store
+    assert await claim_delivery("SM123") is not None
 
 
 async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, monkeypatch: pytest.MonkeyPatch):

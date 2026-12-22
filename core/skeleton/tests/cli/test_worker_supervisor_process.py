@@ -22,14 +22,10 @@ import signal
 import subprocess
 import sys
 import textwrap
-import time
 from pathlib import Path
 
-import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound_blocking
 
-pytestmark = pytest.mark.skipif(sys.platform == "win32", reason="POSIX signals (SIGSEGV/SIGSTOP) drive the workers")
-
-_DEADLINE = 120.0
 _HEALTHCHECK_TIMEOUT = 5
 
 _APP_MODULE = """
@@ -92,13 +88,9 @@ _STARTED = re.compile(r"Started server process \[(\d+)\]")
 
 
 def _wait_for(log: Path, predicate, what: str) -> str:
-    deadline = time.monotonic() + _DEADLINE
-    while time.monotonic() < deadline:
-        text = log.read_text(errors="replace")
-        if predicate(text):
-            return text
-        time.sleep(0.1)
-    raise AssertionError(f"timed out waiting for {what}; log so far:\n{log.read_text(errors='replace')}")
+    if not condition_holds_within_bound_blocking(lambda: predicate(log.read_text(errors="replace"))):
+        raise AssertionError(f"timed out waiting for {what}; log so far:\n{log.read_text(errors='replace')}")
+    return log.read_text(errors="replace")
 
 
 def test_worker_deaths_are_logged_with_reason_and_status(tmp_path: Path) -> None:
@@ -142,8 +134,8 @@ def test_worker_deaths_are_logged_with_reason_and_status(tmp_path: Path) -> None
         # process group id cannot have been reused, and the group holds only its workers.
         proc.terminate()
         try:
-            proc.wait(timeout=30)
+            proc.wait(timeout=WAIT_TIMEOUT_S)
         except subprocess.TimeoutExpired:
             with contextlib.suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
-            proc.wait(timeout=10)
+            proc.wait(timeout=WAIT_TIMEOUT_S)

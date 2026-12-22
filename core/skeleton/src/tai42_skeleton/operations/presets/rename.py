@@ -3,10 +3,9 @@
 from __future__ import annotations
 
 import logging
-import sys
 from typing import Any, NoReturn
 
-from tai42_contract.agent import PRESET_NAME_PATTERN
+from tai42_contract.ownership import OwnershipAct
 from tai42_contract.presets.errors import (
     PresetExistsError,
     PresetNameConflictError,
@@ -20,39 +19,20 @@ from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import BadRequestError, ConflictError, NotFoundError, operation
 from tai42_skeleton.operations._broadcast import fleet_fanout
 from tai42_skeleton.operations.errors import OperationFailedError
-from tai42_skeleton.operations.holders import bound_branches, holders_refusal, rename_holders
+from tai42_skeleton.operations.holders import JudgedConfig, holders_refusal, rename_holders
+from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import _enforce_registration_tier
+from tai42_skeleton.operations.presets.conflicted import refuse_conflicted
 from tai42_skeleton.operations.presets.models import PresetRename
-from tai42_skeleton.operations.reference_graph import StoredPresets
+from tai42_skeleton.operations.presets.ownership import preset_owner_write
+from tai42_skeleton.operations.presets.read import require_preset
+from tai42_skeleton.operations.presets.taken_name import refuse_taken_name
 from tai42_skeleton.operations.response_models.presets import PresetRenameResult
-from tai42_skeleton.presets.manager import is_valid_preset_name
+from tai42_skeleton.presets.manager import preset_name_refusal
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
-
-# This submodule's own package generation, captured at import time (a reload builds a
-# fresh package + submodules together, so each generation's submodule reads its OWN
-# package). ``_agent_tool_names`` is read through it at call time, so a test's
-# ``monkeypatch.setattr`` on the package attribute is honored.
-_pkg = sys.modules["tai42_skeleton.operations.presets"]
-
-
-async def _check_rename_target(mgr: Any, new_name: str) -> None:
-    """NEW-name pre-checks in create's exact order and codes.
-
-    The quarantine 409 → the live-tool collision 409 → the agent tool-name collision 400 → the
-    duplicate-preset 409. Raises the mapped 400/409. Tool-name safety of ``new_name`` is validated at the
-    top of ``rename_preset``, before any existence check, so it is not repeated here.
-    """
-    if mgr.is_quarantined(new_name):
-        raise ConflictError(f"a quarantined preset {new_name!r} exists — delete the quarantined record first")
-    if await mgr.name_conflicts(new_name):
-        raise ConflictError(f"preset name {new_name!r} collides with an existing tool")
-    # Read the agent-name space through the package object so a monkeypatch bites.
-    if new_name in _pkg._agent_tool_names():
-        raise BadRequestError(f"preset name {new_name!r} collides with an agent tool name")
-    if mgr.is_registered(new_name):
-        raise ConflictError(f"preset {new_name!r} already exists")
 
 
 async def _rebind_new_then_drop_old(mgr: Any, store: Any, name: str, new_name: str, branches: list[str]) -> Any:
@@ -62,12 +42,14 @@ async def _rebind_new_then_drop_old(mgr: Any, store: Any, name: str, new_name: s
     store back on a re-register failure so store + live never diverge), run every rename cascade for the
     preset and each extension branch pair (undoing the rename when one raises), tear the OLD binding down
     — the point of no return — then re-key the tool_meta overlay of ``name`` and of each of its extension
-    ``branches``. Returns the moved store record; raises the mapped 409s and a cascade failure's 500.
+    ``branches``. The store move is the owner's edit, made under the record's lock.
+    Returns the moved store record; raises the mapped 409s and a cascade failure's 500.
     """
     # Move the store key. The pre-checks make the typed conflicts race-window catches,
     # mapped exactly as create maps its post-write errors.
     try:
-        record = await store.rename_preset(name, new_name)
+        async with preset_owner_write(name, OwnershipAct.EDIT):
+            record = await store.rename_preset(name, new_name)
     except PresetNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} not found") from exc
     except PresetExistsError as exc:
@@ -94,7 +76,7 @@ async def _rebind_new_then_drop_old(mgr: Any, store: Any, name: str, new_name: s
         if isinstance(reload_exc, PresetNameConflictError):
             raise ConflictError(f"preset name {new_name!r} collides with an existing tool") from reload_exc
         raise
-    new_branches = bound_branches(new_name)
+    new_branches = instance.app.tools.branches_of(new_name)
 
     # The cascades run once the new name is bound (the new branch names are only real then)
     # and before the old name is torn down, so a cascade raising is still undone.
@@ -160,7 +142,10 @@ async def _unwind_rename(
     re-points the store record to ``name``. The undo stops at the first step that raises: that failure is
     logged with its traceback and raised, naming the step, chained to the undo step's exception.
     """
-    head = f"preset {name!r} cannot be renamed — a rename cascade failed for {failed[0]!r} -> {failed[1]!r}: {cause}"
+    head = (
+        f"preset {name!r} cannot be renamed — a rename cascade failed for {failed[0]!r} -> {failed[1]!r}: "
+        f"{error_text(cause)}"
+    )
     step = ""
     try:
         for cascade, old, new in reversed(applied):
@@ -172,7 +157,7 @@ async def _unwind_rename(
         await store.rename_preset(new_name, name)
     except Exception as undo_exc:
         logger.exception("rename of preset %r could not be undone at %s", name, step)
-        raise OperationFailedError(f"{head}; the undo stopped at {step}: {undo_exc}") from undo_exc
+        raise OperationFailedError(f"{head}; the undo stopped at {step}: {error_text(undo_exc)}") from undo_exc
     raise OperationFailedError(head) from cause
 
 
@@ -181,7 +166,7 @@ async def _unwind_rename(
     tags=["presets"],
     destructive=True,
     reload_gated=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError, *OWNER_ACT_ERRORS],
     request_model=PresetRename,
     response_model=PresetRenameResult,
 )
@@ -204,27 +189,22 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
     # quarantine/existence/tier check, so an invalid new name is a 400 no matter the
     # current preset's state (a missing or quarantined or fenced preset still yields
     # 400, never 404/409/403).
-    if not is_valid_preset_name(new_name):
-        raise BadRequestError(f"invalid preset name {new_name!r}: must match {PRESET_NAME_PATTERN}")
+    name_refusal = preset_name_refusal(new_name)
+    if name_refusal is not None:
+        raise BadRequestError(name_refusal)
     # A no-op rename is a caller error, surfaced loudly — never a silent 200.
     if new_name == name:
         raise BadRequestError("new name must differ from the current name")
 
     mgr = instance.app.preset_manager
-    # A conflicted record was never registered and its name may be owned by a foreign
-    # tool — rename must not touch it, nor launder a quarantined record into a clean
-    # name (the delete-only stance save/rollback take).
-    if mgr.is_quarantined(name):
-        raise ConflictError(f"preset {name!r} is conflicted and is delete-only")
+    # The owner's edit; a name out of the caller's reach (none on a store-less deploy) is a 404.
+    await require_preset(name, OwnershipAct.EDIT)
 
-    # A store-less deploy holds no preset, so an unquarantined name is a genuine 404
-    # without a Postgres open (delete's reasoning).
-    if not component_store_configured(SKELETON_COMPONENT):
-        raise NotFoundError(f"preset {name!r} not found")
+    # Rename must not launder a quarantined record into a clean name.
+    refuse_conflicted(name)
 
     store = instance.app.presets.store
     try:
-        await store.get_preset(name)
         active_body = await store.get_active_body(name)
     except PresetNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} not found") from exc
@@ -232,15 +212,15 @@ async def rename_preset(name: str, new_name: str) -> dict[str, Any]:
     # renaming a fenced base tool's preset is admin-fenced too. Runs BEFORE the store move.
     await _enforce_registration_tier(active_body.base_tool)
     # The one read of the branch tools the rename moves; the gate and the overlay re-key share it.
-    branches = bound_branches(name)
+    branches = instance.app.tools.branches_of(name)
 
-    await _check_rename_target(mgr, new_name)
+    await refuse_taken_name(new_name)
 
     # Referential integrity: BLOCK (a holder is never rewritten) a rename that would strand
     # any live holder of the name or one of its branches, listing every holder so the
     # operator updates them first, before any rename cascade runs. A referee raising fails
     # the rename loudly.
-    holders = await rename_holders(name, branches, await StoredPresets.read())
+    holders = await rename_holders(name, branches, await JudgedConfig.live("rename_preset"))
     if holders:
         raise await holders_refusal(f"preset {name!r} cannot be renamed", holders, "update those references first")
 

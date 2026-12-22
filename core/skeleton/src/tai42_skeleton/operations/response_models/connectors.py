@@ -1,16 +1,16 @@
-"""Response models for the connectors operations: the start-connect outcome and the KEK re-encrypt sweep."""
+"""Response models for the connections operations: the connect outcome and the KEK re-encrypt sweep."""
 
 from __future__ import annotations
 
 from pydantic import BaseModel, RootModel
-from tai42_contract.connectors.models import StartConnectNoAuthResponse, StartConnectResponse
+from tai42_contract.connectors.models import ConnectionFlowView, StartConnectResponse
 
 
-class StartConnectOutcome(RootModel[StartConnectResponse | StartConnectNoAuthResponse]):
-    """A Connect start.
+class StartConnectOutcome(RootModel[StartConnectResponse | ConnectionFlowView]):
+    """A connect or a reconnect.
 
-    Either an OAuth authorize URL (``StartConnectResponse``) or an immediate no-auth connection
-    (``StartConnectNoAuthResponse``).
+    An ``oauth`` way's authorize URL (``StartConnectResponse``), or a ``form`` way's record with
+    what the flow says of the connect ask it named (``ConnectionFlowView``).
     """
 
 

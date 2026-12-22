@@ -1,4 +1,4 @@
-"""The unauthenticated external-answer callback door (GET page + POST claim) for the interactions surface.
+"""The unauthenticated external-answer callback routes (GET page + POST claim) for the interactions surface.
 
 Serves ``/api/interactions/callback/{ticket}`` (its mid-form reaction sibling is
 :mod:`.callback_react`).
@@ -20,6 +20,7 @@ from typing import Any, Literal, NamedTuple
 from pydantic import BaseModel, ValidationError
 from starlette.requests import Request
 from starlette.responses import HTMLResponse, JSONResponse, PlainTextResponse, Response
+from tai42_contract.conversations import door_channel
 from tai42_contract.hooks import TopicVerifierBinding
 from tai42_contract.interactions import (
     CALLBACK_LINK_FORMATS,
@@ -37,6 +38,7 @@ from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entr
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.channels.settle import complete_owed_settle
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.models import AskReply
 from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
@@ -45,20 +47,26 @@ from tai42_skeleton.conversations.settings import conversations_settings
 # The answer check is the shared ``check_answer`` (the one check every door reaches). The
 # still-handler callback door shares the human answer door's reply-TTL and serializer-guarded
 # claim helpers, imported from the operations module.
-from tai42_skeleton.interactions.answer_check import check_answer
+from tai42_skeleton.interactions.answer_check import check_answer, read_reply_text
 from tai42_skeleton.interactions.caller_ask import CALLER_ASK_RESOLUTION_REFUSED, is_caller_ask
-from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing, fire_continuation_after_claim
+from tai42_skeleton.interactions.continuation_dispatch import (
+    EXTERNAL_CALLBACK_ANSWERED_BY,
+    continuation_due_timing,
+    fire_continuation_after_claim,
+)
+from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
     enforce_submitted_check,
 )
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.middleware.rate_limit import SKELETON_DOOR_BUDGET
+from tai42_skeleton.interactions.withdrawal import withdrawn_mark_refusal, withdrawn_refusal
+from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.interactions import (
-    _claim_or_serialization_error,
+    _claim_storable_answer,
     _reply_ttl,
 )
 from tai42_skeleton.webhooks.verify import VERIFY_ERROR, WebhookVerifyFailure, verify_webhook
@@ -82,9 +90,6 @@ logger = logging.getLogger(__name__)
 # mid-reload. The seam symbols (``client_ctx``/``interactions_settings``/
 # ``interactions_store_configured``) are read through it at call time.
 _pkg = sys.modules["tai42_skeleton.routers.interactions"]
-
-# The free-form label recorded on an answer delivered through the callback door.
-_EXTERNAL_ANSWERED_BY = "external-callback"
 
 # A ``post_only`` (body-signature) verifier authenticates the raw body only, so an
 # empty-body POST carries no signed answer — the query string is unauthenticated
@@ -149,7 +154,8 @@ async def _record_callback_answer(
 ) -> JSONResponse:
     """Atomically claim ``answer`` for the ticketed question, then record it as the ask's channel reply.
 
-    A lost race maps to the same idempotent 200 already_answered. ``params`` is the
+    A race lost to an answer maps to the same idempotent 200 already_answered, one lost to a withdrawal to the
+    withdrawn refusal. ``params`` is the
     OPTIONAL channel enrichment the inbound-answer ladder forwarded alongside the answer
     (the answer-seam counterpart of a bridged turn's entry params); it rides the stored
     :class:`InteractionResponse.params` for the asking run to read beside ``answer``.
@@ -168,7 +174,7 @@ async def _record_callback_answer(
     response = InteractionResponse(
         interaction_id=interaction_id,
         answer=answer,
-        answered_by=_EXTERNAL_ANSWERED_BY,
+        answered_by=EXTERNAL_CALLBACK_ANSWERED_BY,
         answered_at=datetime.now(UTC),
         params=params,
         medium_message_id=medium_message_id,
@@ -178,29 +184,55 @@ async def _record_callback_answer(
         await _record_newest_inbound(interaction_id, medium_message_id)
     # An async park enqueues its durable continuation-due record atomically with the
     # claim; a sync question passes no timing and enqueues nothing.
-    due_ttl, due_first_attempt_at_ms = (
+    due_horizon, due_first_attempt_at_ms = (
         continuation_due_timing(settings) if state.request.mode == "async" else (None, None)
     )
-    claimed = await _claim_or_serialization_error(
-        store,
-        r,
-        response,
-        state.group_id,
-        _reply_ttl(state.request),
-        ticket=ticket,
-        ticket_ttl=settings.idle_ttl_seconds,
-        continuation_due_ttl=due_ttl,
-        continuation_first_attempt_at_ms=due_first_attempt_at_ms,
-    )
-    if claimed is None:
-        return callback_json({"error": "answer payload could not be serialized"}, 400)
+    try:
+        claimed = await _claim_storable_answer(
+            store,
+            r,
+            response,
+            state.group_id,
+            _reply_ttl(state.request),
+            ticket=ticket,
+            ticket_ttl=settings.idle_ttl_seconds,
+            continuation_horizon=due_horizon,
+            continuation_first_attempt_at_ms=due_first_attempt_at_ms,
+        )
+    except BadRequestError as exc:
+        return callback_json({"error": exc.message}, 400)
     if not claimed:
-        return callback_json({"data": {"status": "already_answered"}}, 200)
+        return await _ended_reply(r, store, interaction_id, await store.get_state(r, interaction_id))
     # This door claimed the answer: record the reply on the ask's send record, then fire an async
     # park's stored continuation ONCE (the shared post-claim seam both answer doors run).
     await _record_ask_reply(interaction_id, answer, medium_message_id, reply_to_medium_message_id)
     await fire_continuation_after_claim(r, store, state.request, response)
+    await complete_owed_settle(r, store, interaction_id)
     return callback_json({"data": {"interaction_id": interaction_id, "status": "answered"}}, 200)
+
+
+async def _unheld_reply(r: Any, store: InteractionStore, interaction_id: str) -> JSONResponse:
+    """The reply to an answer to an ask no state is held of: its mark's refusal (409), else the uniform 404."""
+    withdrawn = await withdrawn_mark_refusal(r, store, interaction_id)
+    if withdrawn is not None:
+        return callback_json({"error": withdrawn}, 409)
+    return callback_json({"error": "not found"}, 404)
+
+
+async def _ended_reply(
+    r: Any, store: InteractionStore, interaction_id: str, state: InteractionState | None
+) -> JSONResponse:
+    """The reply to an answer whose question ended before it: gone, withdrawn, or answered by someone else.
+
+    :func:`_unheld_reply` for a state gone, the withdrawn refusal (409) for a withdrawal, the idempotent
+    200 ``already_answered`` for an answer.
+    """
+    if state is None:
+        return await _unheld_reply(r, store, interaction_id)
+    withdrawn = withdrawn_refusal(state)
+    if withdrawn is not None:
+        return callback_json({"error": withdrawn}, 409)
+    return callback_json({"data": {"status": "already_answered"}}, 200)
 
 
 async def _record_newest_inbound(interaction_id: str, medium_message_id: str) -> None:
@@ -217,9 +249,10 @@ async def _record_newest_inbound(interaction_id: str, medium_message_id: str) ->
     _, record = await records.ask_send_record(interaction_id)
     if record is None:
         return
-    if record.channel is None or record.our_identity is None:
+    channel = door_channel(record.door)
+    if channel is None or record.our_identity is None:
         raise ValueError(f"send record {record.message_id} of ask {interaction_id} carries no channel and our_identity")
-    await records.record_newest_inbound(record.channel, record.our_identity, record.client_address, medium_message_id)
+    await records.record_newest_inbound(channel, record.our_identity, record.client_address, medium_message_id)
 
 
 async def _record_ask_reply(
@@ -367,9 +400,7 @@ def _parse_typed_answer(raw: bytes, fmt: AnswerFormat) -> Response | _TypedAnswe
         if not isinstance(raw_params, dict):
             return callback_json({"error": "params must be a JSON object"}, 400)
         try:
-            answer_params = bound_entry_params(
-                raw_params, mode=OverBoundParamsMode.REFUSE, door="interactions-callback"
-            )
+            answer_params = bound_entry_params(raw_params, mode=OverBoundParamsMode.REFUSE, door=CONTINUATION_DOOR.name)
         except ValueError as exc:
             return callback_json({"error": f"invalid params: {exc}"}, 400)
     medium_message_id = parsed.get("medium_message_id")
@@ -396,23 +427,23 @@ async def _claim_channel_typed(
     """The non-EXTERNAL branch: a ticketed channel-delivered question.
 
     The plugin forwards the human's reply as ``{"answer": <value>}``, with the optional
-    ``params``, ``medium_message_id`` and ``reply_to_medium_message_id`` beside it. The value is
-    validated against the STORED format (the authed door's exact rules) and the TYPED
-    value recorded.
+    ``params``, ``medium_message_id`` and ``reply_to_medium_message_id`` beside it. A ``free``
+    ask's reply text is read by the reply reader. The value is validated against the STORED
+    format (the authed door's exact rules) and the TYPED value recorded.
     """
     parsed = _parse_typed_answer(raw, state.request.answer_format)
     if isinstance(parsed, Response):
         return parsed
     value = parsed.answer
+    question = QuestionFormat(answer_format=state.request.answer_format, format_payload=state.request.format_payload)
     try:
+        if question.answer_format is AnswerFormat.FREE:
+            value = read_reply_text(question, value)
         # The returned value is the answer the consumer receives — identical but for a
         # FORM, whose conditionally-hidden fields are dropped at the one facet, so the
         # channel-forwarded answer is recorded with the same effective shape the
         # authenticated door records.
-        value = check_answer(
-            QuestionFormat(answer_format=state.request.answer_format, format_payload=state.request.format_payload),
-            value,
-        )
+        value = check_answer(question, value)
     except AnswerMismatchError as exc:
         # The failing field's dotted path rides as an optional ``field`` key so a
         # channel can pin the error on the right control; absent when unlocated.
@@ -426,13 +457,19 @@ async def _claim_channel_typed(
     # The consumer's submit check runs HERE, server-side, before the record: a reacting form that
     # declares ``submitted`` runs its handler through the one reaction chokepoint. Per-field errors
     # refuse the answer re-answerable in place (the ask stands); a handler raise/timeout is a loud
-    # 502; a form no longer open a 409. A channel that ran the check first never lets the server skip it.
+    # 502; a form that ended meanwhile is answered as an ended question. A channel that ran the check first
+    # never lets the server skip it.
     try:
         await enforce_submitted_check(interaction_id, state.request.answer_format, state.request.format_payload, value)
     except SubmittedCheckRejectedError as exc:
         return callback_json({"error": exc.reason, "errors": exc.errors, "retry_in_place": True}, 400)
     except FormReactionClosedError as exc:
-        return callback_json({"error": exc.reason}, 409)
+        # A form that ended since this door read it is answered as every other ended question is,
+        # so the channel learns how it ended; a form still pending is closed to reactions.
+        ended = await store.get_state(r, interaction_id)
+        if ended is not None and ended.status == "pending":
+            return callback_json({"error": exc.reason}, 409)
+        return await _ended_reply(r, store, interaction_id, ended)
     except FormReactionHandlerError as exc:
         return callback_json({"error": exc.reason}, 502)
     return await _record_callback_answer(
@@ -492,12 +529,11 @@ async def _callback_post(
         return callback_json({"error": "not found"}, 404)
     state = await store.get_state(r, interaction_id)
     if state is None:
-        # A cancel/timeout prune deletes the state while the ticket lives out its
-        # TTL — the same uniform 404, never a None dereference.
-        return callback_json({"error": "not found"}, 404)
+        # A prune deletes the state while the ticket lives out its TTL.
+        return await _unheld_reply(r, store, interaction_id)
     if is_caller_ask(state):
         # A caller ask is addressed to the calling run and resolved only by that run
-        # resuming; the public answer door refuses it loudly (both the typed and the
+        # resuming; the public answer route refuses it loudly (both the typed and the
         # external claim branch flow through here). A caller ask carries no channel
         # delivery and no ticket, so this is defence-in-depth on the ticket resolution.
         return callback_json({"error": CALLER_ASK_RESOLUTION_REFUSED}, 409)
@@ -512,6 +548,9 @@ async def _callback_post(
     if denied is not None:
         return denied
 
+    withdrawn = withdrawn_refusal(state)
+    if withdrawn is not None:
+        return callback_json({"error": withdrawn}, 409)
     if state.status == "answered":
         # Idempotent duplicate handling (incl. provider retries after success);
         # the ticket is never deleted and its TTL was refreshed on claim. A bound
@@ -556,6 +595,9 @@ async def _callback_get(request: Request, r: Any, store: InteractionStore, setti
         # live, answered, or dead. The ticket for a bound question is never
         # exported to a human, so no legitimate reader loses anything.
         return _callback_gone(settings)
+    if state.status == "withdrawn":
+        # A withdrawn question takes no answer: the same page as a question that is gone.
+        return _callback_gone(settings)
     if state.status == "answered":
         return HTMLResponse(_render_done_page(_page_wording(state)), headers=_HTML_HEADERS)
     if state.request.answer_format is AnswerFormat.FORM:
@@ -592,6 +634,7 @@ class InteractionCallbackAck(BaseModel):
 
 @http_surface().custom_route(
     "/api/interactions/callback/{ticket}",
+    door=CONTINUATION_DOOR.name,
     methods=["GET", "POST"],
     summary="External interaction callback door",
     tags=["interactions"],
@@ -603,20 +646,20 @@ class InteractionCallbackAck(BaseModel):
         reads_body=False,
         error_statuses=(400, 401, 404, 409, 413, 500),
         success_status=200,
-        rate_limit_budget=SKELETON_DOOR_BUDGET,
+        rate_limit_budget=SKELETON_ROUTE_BUDGET,
     ),
 )
 async def callback(request: Request) -> Response:
     """Serve the external interaction callback door (GET page, POST answer claim)."""
-    # Rate limiting for this public door lives in the app-level
+    # Rate limiting for this public route lives in the app-level
     # ``RateLimitMiddleware``, registered at app construction so it is always on
     # (tunable/disable via ``TAI_RATE_LIMIT_*``); it runs ahead of this route for
-    # the interactions-callback door family.
+    # the interactions-callback rate-limit family.
     settings = _pkg.interactions_settings()
     store = InteractionStore(settings.key_prefix)
 
-    # OFF gate — BEFORE client_ctx. This is an UNAUTHENTICATED door, so an
-    # unconfigured store must answer the door's OWN uniform 404 (indistinguishable
+    # OFF gate — BEFORE client_ctx. This is an UNAUTHENTICATED route, so an
+    # unconfigured store must answer the route's OWN uniform 404 (indistinguishable
     # from an unknown/expired ticket), never a discriminable 501 that would oracle
     # the store's absence to an outsider.
     if not _pkg.interactions_store_configured():
@@ -624,7 +667,7 @@ async def callback(request: Request) -> Response:
             return _callback_gone(settings)
         # A POST still runs the SAME size guard the configured path runs BEFORE the
         # uniform 404, so an oversized POST answers 413 identically in both states —
-        # the size cap is not a configured-vs-off oracle on this public door.
+        # the size cap is not a configured-vs-off oracle on this public route.
         oversized = await callback_post_size_guard(request, settings)
         if isinstance(oversized, Response):
             return oversized

@@ -8,61 +8,27 @@ credential — the handler never runs, so its config deps are irrelevant.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-
-from starlette.applications import Starlette
 from starlette.routing import Route
-from starlette.testclient import TestClient
 
 import tai42_skeleton.routers.config as router
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control.adapter import AuthAdapter
-from tai42_skeleton.access_control.settings import AccessControlSettings
 
-from ._auth_boundary import wire_store_from_route_strings
+from ._auth_boundary import AUTHED, boundary_client
 
-# tier 1: path -> template key. Every config door maps to one protected template.
-_PATH_PATTERNS = {
-    r"/api/config/settings-schema": "/config-api",
-    r"/api/config/env": "/config-api",
+_ROUTES = [
+    Route("/api/config/settings-schema", router.read_settings_schema, methods=["GET"]),
+    Route("/api/config/env", router.read_env, methods=["GET"]),
+]
+_STANCES = {
+    r"/api/config/settings-schema": AUTHED,
+    r"/api/config/env": AUTHED,
 }
 
 
-class _AcFake:
-    def __init__(self, strings: dict) -> None:
-        self._strings = strings
-
-    async def get(self, key):
-        return self._strings.get(key)
-
-    async def hgetall(self, key):
-        return {}
-
-
-def _boundary_client(monkeypatch) -> TestClient:
-    ac_settings = AccessControlSettings(path_patterns=_PATH_PATTERNS)
-    ac_fake = _AcFake({"/config-api": "config-api-protected"})
-
-    @asynccontextmanager
-    async def ac_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield ac_fake
-
-    monkeypatch.setattr(policy_module, "client_ctx", ac_ctx)
-    wire_store_from_route_strings(monkeypatch, ac_fake._strings)
-
-    routes = [
-        Route("/api/config/settings-schema", router.read_settings_schema, methods=["GET"]),
-        Route("/api/config/env", router.read_env, methods=["GET"]),
-    ]
-    app = Starlette(routes=routes, middleware=AuthAdapter(ac_settings).get_middleware())
-    return TestClient(app)
-
-
 def test_settings_schema_rejected_without_auth(monkeypatch):
-    client = _boundary_client(monkeypatch)
+    client = boundary_client(monkeypatch, _ROUTES, _STANCES)
     assert client.get("/api/config/settings-schema").status_code in (401, 403)
 
 
 def test_env_read_rejected_without_auth(monkeypatch):
-    client = _boundary_client(monkeypatch)
+    client = boundary_client(monkeypatch, _ROUTES, _STANCES)
     assert client.get("/api/config/env").status_code in (401, 403)

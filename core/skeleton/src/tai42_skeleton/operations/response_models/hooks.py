@@ -9,6 +9,7 @@ from pydantic import BaseModel, JsonValue
 from tai42_contract.hooks import HookParams
 
 from tai42_skeleton.hooks.trigger_auth import TriggerAuth
+from tai42_skeleton.hooks.trigger_links import TriggerLinkRecord
 
 
 class HookListView(BaseModel):
@@ -68,22 +69,13 @@ class TriggerLinkCreated(BaseModel):
     expires_at: str | None
 
 
-class TriggerLinkView(BaseModel):
+class TriggerLinkView(TriggerLinkRecord):
     """One listed trigger link: the stored record plus its token-hash PREFIX and derived ``trigger_auth`` axis.
 
     Never a raw token — none is stored. ``created_at`` is an ISO-8601 timestamp string; ``expires_at`` is one
     or ``null`` for a permanent link.
     """
 
-    name: str
-    topic: str
-    execution_key: str
-    execution_key_fingerprint: str
-    require_api_key: bool
-    tool_kwargs: dict[str, JsonValue] | None
-    created_by: str | None
-    created_at: str
-    expires_at: str | None
     token_hash_prefix: str
     trigger_auth: TriggerAuth
 

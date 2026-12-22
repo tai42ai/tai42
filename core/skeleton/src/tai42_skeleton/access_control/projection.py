@@ -1,7 +1,7 @@
 """The derived capability projection — what the caller can actually reach.
 
 ``GET /api/auth/me`` answers this projection: the (path, method) surface, dynamic route
-patterns, sub-MCP mounts, tools, and agents an authenticated caller can reach RIGHT NOW,
+patterns, sub-MCP mounts and tools an authenticated caller can reach RIGHT NOW,
 derived — never stored, never a second ACL. The one invariant is **projection ⊆ gate**:
 every projected surface is one the real middleware + backend stack would ADMIT on the
 probe path it was decided on.
@@ -75,18 +75,16 @@ from tai42_skeleton.access_control.role_grants import role_level_decision
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.access_control.standing import JqPass, Standing, StandingDenied, jq_passes, resolve_standing
 from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
-from tai42_skeleton.app.route_registry import RouteMetadata, load_api_routes
+from tai42_skeleton.app.route_registry import RouteMetadata, route_registry
 from tai42_skeleton.app.sub_mcp_app import sub_mcp_access_pattern, sub_mcp_mount_url
-from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.routers.paths import RUN_TOOL_PATH, TOOL_RUNS_PATH, agent_run_path
+from tai42_skeleton.operations.errors import standing_changed_refusal
+from tai42_skeleton.routers.paths import RUN_TOOL_PATH, TOOL_RUNS_PATH
 from tai42_skeleton.sub_mcp.store import get_sub_mcp_store
+from tai42_skeleton.tools.dispatch_gate import tools_in_reach
 
 logger = logging.getLogger(__name__)
-
-# The synthetic caller id used when the gate is OFF: there is no principal to project,
-# so the route returns a total projection under this named identity.
-NO_AUTH_USER_ID = "__no_auth__"
 
 # The global tool-execution doors: iff the caller can reach one of these, the whole
 # registry tool surface is projected (there is no per-tool ACL).
@@ -157,7 +155,6 @@ class ProjectionResult(BaseModel):
     route_patterns: list[PatternEntry]
     sub_mcp: list[SubMcpEntry]
     tools: list[str]
-    agents: list[str]
     mintable: bool
     # False only on the gate-off synthetic projection: no identity is checked on this deployment.
     access_control_enabled: bool
@@ -167,8 +164,8 @@ class ProjectionResult(BaseModel):
 
 
 def _registry_routes() -> list[RouteMetadata]:
-    """Every registered ``/api/*`` route's (path, methods) metadata."""
-    return load_api_routes()
+    """Every ``/api/*`` route the committed generation serves."""
+    return [meta for meta in route_registry.live_routes() if meta.path.startswith("/api/")]
 
 
 async def _sub_mcp_routes() -> dict[str, Any]:
@@ -182,13 +179,6 @@ async def _sub_mcp_routes() -> dict[str, Any]:
 async def _all_registry_tools() -> list[str]:
     """Every registered tool name."""
     return sorted((await tai42_app.tools.get_tools()).keys())
-
-
-def _all_agent_names() -> list[str]:
-    """Every registered agent name."""
-    from tai42_skeleton.app import instance
-
-    return sorted(instance.app.agents.all_agents().keys())
 
 
 # -- claims digest + frozen wrapper (the cache mechanism) --------------------
@@ -383,7 +373,7 @@ async def _build_uncached(
         logger.error(  # noqa: TRY400 a refusal outcome with its reason, not an unexpected error — no traceback
             "access_control: projection refused for %s — %s", user_id, denied
         )
-        raise PermissionDeniedError("access denied: principal standing changed during the request") from denied
+        raise standing_changed_refusal() from denied
     owner_claim = standing.owner
     admin = standing.is_admin
 
@@ -398,7 +388,6 @@ async def _build_uncached(
     route_patterns = await _project_route_patterns(verifier, settings, scope_set, version, admits)
     sub_mcp = await _project_sub_mcp(verifier, settings, scope_set, version, admits)
     tools = await _project_tools(projected_pairs, sub_mcp)
-    agents = await _project_agents(verifier, settings, scope_set, version, admits)
 
     return ProjectionResult(
         user_id=user_id,
@@ -411,7 +400,6 @@ async def _build_uncached(
         route_patterns=route_patterns,
         sub_mcp=sub_mcp,
         tools=tools,
-        agents=agents,
         mintable=_mintable(),
         access_control_enabled=True,
     )
@@ -578,37 +566,18 @@ async def _project_sub_mcp(
 
 
 async def _project_tools(projected_pairs: set[tuple[str, str]], sub_mcp: list[SubMcpEntry]) -> list[str]:
-    """Every registry tool iff a global tool-run door is projected; otherwise the union of allowed mounts' tools.
+    """The tools in the caller's reach at the tool gate among the doors' tools.
 
-    No per-tool ACL exists or is invented.
+    The doors' tools are every registry tool where a global tool-run door is projected, else the
+    union of the allowed mounts' tools.
     """
+    from tai42_skeleton.app import instance
+
     if any(door in projected_pairs for door in _TOOL_RUN_DOORS):
-        return await _all_registry_tools()
-    tool_names: set[str] = set()
-    for entry in sub_mcp:
-        tool_names.update(entry.tools)
-    return sorted(tool_names)
-
-
-async def _project_agents(
-    verifier: AccessControlVerifier,
-    settings: AccessControlSettings,
-    scope_set: set[str],
-    version: int,
-    admits: Callable[[str, str], Awaitable[bool]],
-) -> list[str]:
-    """Each agent whose per-agent run door passes the gate (resolution + jq POST).
-
-    A path-specific jq fence therefore projects per-agent truthfully.
-    """
-    agents: list[str] = []
-    for name in _all_agent_names():
-        run_path = canonicalize_path(agent_run_path(name))
-        if await _path_reachable(verifier, settings, scope_set, version, run_path, "POST") and await admits(
-            run_path, "POST"
-        ):
-            agents.append(name)
-    return agents
+        door_tools = await _all_registry_tools()
+    else:
+        door_tools = [name for entry in sub_mcp for name in entry.tools]
+    return sorted(await tools_in_reach(instance.app, door_tools))
 
 
 def _mintable() -> bool:
@@ -620,15 +589,15 @@ def _mintable() -> bool:
 
 
 def synthetic_full_projection() -> ProjectionResult:
-    """The gate-OFF total projection: with no identity to project, every surface is reachable.
+    """The gate-OFF total projection: the one principal there is reaches every surface.
 
-    ``admin=True`` + the universal scope under the named ``__no_auth__`` identity; the list
+    ``admin=True`` + the universal scope under the ``deployment`` principal; the list
     fields are explicitly EMPTY (the Studio renders everything off the full-projection
     flag). ``mintable`` is still DERIVED — a provider that physically cannot mint reports
     ``False`` even here. ``access_control_enabled`` is ``False``: no identity is checked.
     """
     return ProjectionResult(
-        user_id=NO_AUTH_USER_ID,
+        user_id=DEPLOYMENT_PRINCIPAL,
         owner_user_id=None,
         principal=None,
         admin=True,
@@ -638,7 +607,6 @@ def synthetic_full_projection() -> ProjectionResult:
         route_patterns=[],
         sub_mcp=[],
         tools=[],
-        agents=[],
         mintable=_mintable(),
         access_control_enabled=False,
     )

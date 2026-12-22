@@ -9,8 +9,10 @@ its own kind (validated through its registered attach validator), and any key ou
 set is refused.
 
 - :func:`~tai42_kit.states.templates.validate.validate_template` parses and checks a raw
-  document against every platform rule, raising
-  :class:`~tai42_contract.states.errors.TemplateValidationError` loudly on the first violation.
+  document against every platform rule, raising on the first violation: pydantic's
+  ``ValidationError`` where the document does not parse as a
+  :class:`~tai42_contract.states.models.StateTemplateDocument`,
+  :class:`~tai42_contract.states.errors.TemplateValidationError` on every other rule.
 - :func:`~tai42_kit.states.templates.programs.compile_programs` renders and compiles every
   program body of a validated template (needs the kit's ``jq`` extra).
 - :func:`~tai42_kit.states.templates.parameters.substitute_parameters` replaces
@@ -48,7 +50,11 @@ from tai42_kit.states.templates.programs import (
     compile_programs,
 )
 from tai42_kit.states.templates.regimes import REGIMES, regime_for
-from tai42_kit.states.templates.validate import validate_template
+from tai42_kit.states.templates.validate import (
+    validate_template,
+    validate_template_document,
+    validate_template_fragment,
+)
 
 __all__ = [
     "DECLARATIONS_CHECK_VARIABLES",
@@ -66,4 +72,6 @@ __all__ = [
     "validate_attach_values",
     "validate_reconcile_input",
     "validate_template",
+    "validate_template_document",
+    "validate_template_fragment",
 ]

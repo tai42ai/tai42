@@ -4,7 +4,7 @@ Branches a tool into an ``<tool>_output_schema`` variant that forces the tool's 
 schema to a caller-supplied JSON Schema (config ``"schema"`` key) and validates every result
 against it. The config-accepting factory takes the four-argument ``(func, name, description,
 config)`` form. The variant advertises the schema through the return-annotation channel and at
-runtime validates the result, returning it unchanged on a match and raising loudly (with a
+runtime validates the result, handing it on when it matches and raising loudly (with a
 JSON-path) on a mismatch. The configured schema is meta-schema-checked at bind time, failing loudly.
 """
 
@@ -75,7 +75,7 @@ def output_schema(func, orig_name, orig_desc, config):
     composed_sig = inspect.signature(func).replace(return_annotation=output_model)
 
     async def func_impl(*args: Any, **kwargs: Any) -> Any:
-        return await enforce_output_schema(func, args, kwargs, schema)
+        return await enforce_output_schema(func, orig_name, args, kwargs, schema)
 
     description = f"""Output-schema extension for '{orig_name}'.
 Calls the original tool and validates its result against a fixed JSON Schema, raising on any mismatch.

@@ -12,8 +12,6 @@ from __future__ import annotations
 import dataclasses
 import operator
 import uuid
-from collections.abc import Iterator
-from types import SimpleNamespace
 from typing import Annotated, Any, TypedDict, cast
 from uuid import UUID
 
@@ -34,7 +32,6 @@ from langgraph.types import Send, interrupt
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from pydantic import BaseModel, PrivateAttr
-from tai42_contract.app import tai42_app
 from tai42_contract.monitoring import MonitoringObservation, SpanKind, StepRole, TraceContext
 
 from tai42_kit.llm.monitoring_callbacks import MonitoringCallbackHandler, _shallow_members, declared_chain_payload
@@ -42,6 +39,9 @@ from tai42_kit.llm.run_trace import bind_run_trace
 from tai42_kit.monitoring import encode_payload, is_payload_ref, open_run_trace, resolve_refs
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.testing import InMemoryOtelReader, span_to_observation
+
+from ..monitoring.conftest import finished  # noqa: TID252 shared with the monitoring tests
+from .conftest import finished_observations
 
 _FILLER = 4096
 _PARENT = "c" * 16
@@ -57,31 +57,6 @@ def _result(n: int) -> str:
 
 
 # --- the recording stack -----------------------------------------------------------------------
-
-
-@pytest.fixture
-def exporter() -> InMemorySpanExporter:
-    return InMemorySpanExporter()
-
-
-@pytest.fixture
-def writer(monkeypatch: pytest.MonkeyPatch, exporter: InMemorySpanExporter) -> Iterator[OtelWriter]:
-    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
-    w = OtelWriter(exporter=exporter)
-    app = SimpleNamespace(monitoring=SimpleNamespace(active=SimpleNamespace(writer=w)))
-    with tai42_app.bound(app):
-        yield w
-    w.shutdown()
-
-
-def _observations(writer: OtelWriter, exporter: InMemorySpanExporter) -> list[MonitoringObservation]:
-    writer.flush()
-    return [span_to_observation(s) for s in exporter.get_finished_spans()]
-
-
-def _spans(writer: OtelWriter, exporter: InMemorySpanExporter) -> list[ReadableSpan]:
-    writer.flush()
-    return list(exporter.get_finished_spans())
 
 
 def _sends_as_dicts(value: Any) -> Any:
@@ -226,7 +201,7 @@ def test_synthetic_graph_parentage_current_span_grouping_and_producer_mode(
     graph = _synthetic_graph(writer, _ScriptedChatModel(turns=1), current)
     config = bind_run_trace(None, _CONTEXT, grouping_nodes=frozenset({"a"}), chain_payloads="producer")
     graph.invoke({"value": "v", "seen": []}, _cfg(config))
-    observations = _observations(writer, exporter)
+    observations = finished_observations(writer, exporter)
     by_name = {o.name: o for o in observations}
     root = by_name["LangGraph"]
     assert root.parent_id == _PARENT
@@ -255,7 +230,7 @@ async def test_async_parallel_nodes_each_see_their_own_span(writer: OtelWriter, 
     current: dict[str, str | None] = {}
     graph = _synthetic_graph(writer, _ScriptedChatModel(turns=1), current)
     await graph.ainvoke({"value": "v", "seen": []}, _cfg(bind_run_trace(None, _CONTEXT)))
-    by_name = {o.name: o for o in _observations(writer, exporter)}
+    by_name = {o.name: o for o in finished_observations(writer, exporter)}
     for name in ("a", "b", "p1", "p2"):
         assert current[name] == by_name[name].id, name
 
@@ -276,7 +251,7 @@ def test_two_graph_runs_bound_in_one_run_trace_sit_under_its_run_span(
     with open_run_trace() as root:
         graph.invoke({"x": 0}, _cfg(bind_run_trace(None, root.context)))
         graph.invoke({"x": 1}, _cfg(bind_run_trace(None, root.context)))
-    spans = _spans(writer, exporter)
+    spans = finished(writer, exporter)
     (run,) = [s for s in spans if s.name == "run"]
     assert run.parent is None
     assert run.context is not None
@@ -304,7 +279,7 @@ def test_interrupt_ends_the_span_without_error(writer: OtelWriter, exporter: InM
     graph = builder.compile(checkpointer=InMemorySaver())
     config = bind_run_trace({"configurable": {"thread_id": "i"}}, _CONTEXT)
     graph.invoke({"x": 0}, _cfg(config))
-    ask_span = next(o for o in _observations(writer, exporter) if o.name == "ask")
+    ask_span = next(o for o in finished_observations(writer, exporter) if o.name == "ask")
     assert ask_span.level is None
     assert ask_span.metadata is not None
     assert ask_span.metadata["interrupted"] is True
@@ -323,7 +298,7 @@ def test_chain_error_is_recorded_at_error(writer: OtelWriter, exporter: InMemory
     graph = builder.compile()
     with pytest.raises(RuntimeError, match="node broke"):
         graph.invoke({"x": 0}, _cfg(bind_run_trace(None, _CONTEXT)))
-    node = next(o for o in _observations(writer, exporter) if o.name == "broken")
+    node = next(o for o in finished_observations(writer, exporter) if o.name == "broken")
     assert (node.level, node.status_message) == ("ERROR", "node broke")
 
 
@@ -372,7 +347,7 @@ async def test_agent_loop_records_each_value_once_and_resolves_to_the_real_value
     graph = _agent_loop_graph(_ScriptedChatModel(turns=3))
     config, capture = _bound_config(writer)
     await graph.ainvoke({"messages": [HumanMessage(content="start")]}, config)
-    spans = _spans(writer, exporter)
+    spans = finished(writer, exporter)
     _assert_no_marker_inline_in_chains(spans)
 
     generations = [s for s in spans if dict(s.attributes or {}).get("tai42.span.kind") == SpanKind.LLM.value]
@@ -411,7 +386,7 @@ async def test_create_agent_records_rebound_messages_member_wise(writer: OtelWri
     agent = create_agent(_ScriptedChatModel(turns=3), tools=[echo], name="probe-agent")
     config, capture = _bound_config(writer)
     await agent.ainvoke({"messages": [HumanMessage(content="start")]}, config)
-    spans = _spans(writer, exporter)
+    spans = finished(writer, exporter)
     _assert_no_marker_inline_in_chains(spans)
     observations = [span_to_observation(s) for s in spans]
     chains = await _assert_resolved_equals_real(observations, capture, exporter)
@@ -495,7 +470,7 @@ def test_declared_chain_payload_records_the_build_on_the_declared_run_only(
     config = bind_run_trace(None, _CONTEXT, chain_payloads="producer")
     with declared_chain_payload(run_id, build):
         graph.invoke({"x": 1}, _cfg({**config, "run_id": run_id}))
-    observations = _observations(writer, exporter)
+    observations = finished_observations(writer, exporter)
     root = next(o for o in observations if o.parent_id == _PARENT)
     assert root.input == {"built": ["x"]}
     assert root.output == {"built": ["x"]}
@@ -518,7 +493,7 @@ def test_a_raising_build_records_the_failure_visibly(writer: OtelWriter, exporte
     with declared_chain_payload(run_id, build):
         result = graph.invoke({"x": 1}, _cfg({**bind_run_trace(None, _CONTEXT), "run_id": run_id}))
     assert result == {"x": 2}
-    root = next(o for o in _observations(writer, exporter) if o.parent_id == _PARENT)
+    root = next(o for o in finished_observations(writer, exporter) if o.parent_id == _PARENT)
     assert root.input == {"error_type": "ValueError", "message": "bad build"}
 
 

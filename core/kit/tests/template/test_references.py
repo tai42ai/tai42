@@ -9,6 +9,7 @@ from tai42_contract.tools import TemplateRef
 
 from tai42_kit.settings import NotConfiguredError, require
 from tai42_kit.template.references import assert_templates_stored, template_reference_faults
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, wait_reached
 
 from ._stat_storage import StatStorage
 
@@ -100,7 +101,7 @@ async def test_the_distinct_ids_are_checked_concurrently(store: StatStorage, mon
         in_flight.add(path)
         if in_flight == set(ids):
             all_in_flight.set()
-        await asyncio.wait_for(all_in_flight.wait(), timeout=2)
+        await wait_reached(all_in_flight, "every distinct id's stat in flight")
         raise FileNotFoundError(path)
 
     monkeypatch.setattr(store, "stat", _stat)
@@ -128,7 +129,7 @@ async def test_a_provider_failure_cancels_the_checks_still_in_flight(
     monkeypatch.setattr(store, "stat", _stat)
     refs = [TemplateRef(id=resource_id, site="system_prompt") for resource_id in ("jq/slow", "jq/fails")]
     with pytest.raises(OSError, match=r"^store unreachable$") as caught:
-        await asyncio.wait_for(template_reference_faults(store, refs), timeout=2)
+        await asyncio.wait_for(template_reference_faults(store, refs), timeout=WAIT_TIMEOUT_S)
     assert caught.value is failure
     assert cancelled == ["jq/slow"]
 

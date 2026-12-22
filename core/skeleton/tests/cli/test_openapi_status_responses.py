@@ -1,4 +1,4 @@
-"""OpenAPI emission — status responses: the coverage gate, the three 503 sources and
+"""OpenAPI emission — status responses: the coverage gate, the 503 sources and
 their shapes, and per-door documented status sets."""
 
 from __future__ import annotations
@@ -8,8 +8,9 @@ from jsonschema import Draft202012Validator, ValidationError
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
 from tai42_skeleton.app.route_registry import RouteMetadata
+from tai42_skeleton.cli.openapi import _COMPLETION_OWED_DESCRIPTION
 
-from .conftest import _operation
+from .conftest import _openapi_path, _operation
 
 # -- Coverage gate -----------------------------------------------------------
 
@@ -27,7 +28,7 @@ def test_every_route_meets_the_self_describe_bar(api_routes: list[RouteMetadata]
         assert meta.tags, f"{meta.path} missing tags"
         assert isinstance(meta.authed, bool), f"{meta.path} has a non-bool authed"
         # request_model is REQUIRED for every authed route that reads a body; a
-        # public external door (authed=False) may accept an opaque provider body.
+        # public external route (authed=False) may accept an opaque provider body.
         if meta.authed and meta.reads_body:
             assert meta.request_model is not None, f"{meta.path} reads a body but declares no request_model"
         # A route declares a typed body OR a reasoned no-body, never a bare None:
@@ -52,9 +53,9 @@ def test_gated_routes_declare_the_retriable_503(spec: dict, api_routes: list[Rou
             assert response["headers"]["Retry-After"]["schema"]["type"] == "integer"
 
 
-# -- The three sources of a 503, and the SHAPE each publishes -----------------
+# -- The four sources of a 503, and the SHAPE each publishes -----------------
 #
-# A 503 reaches a route from three independent sources that answer DIFFERENT bodies, so
+# A 503 reaches a route from four independent sources that answer DIFFERENT bodies, so
 # the published shape has to follow the source rather than the status:
 #
 # * a declared ``503`` (an operation's ``UnavailableError``, or a native handler that
@@ -63,19 +64,21 @@ def test_gated_routes_declare_the_retriable_503(spec: dict, api_routes: list[Rou
 #   body plus a ``Retry-After`` header;
 # * the leaving refusal (``answers_leaving``: every route holding the writer's exit, and run-tool,
 #   which relays a projected change's refusal) answers ``{"error": …, "leaving": <reason>}`` —
-#   ``LeavingError``: a worker that decided to leave refuses the change before it begins.
+#   ``LeavingError``: a worker that decided to leave refuses the change before it begins;
+# * a landed change's owed completion (``answers_completion_owed``) answers
+#   ``{"error": …, "completion_owed": true}`` — ``CompletionOwedError``: a change the request
+#   made landed. Run-tool relays a projected change's.
 #
 # Every route publishing a 503 is pinned into its class below, so a route changing
 # source — or a new one arriving — trips here and its shape is re-confirmed.
 _ERROR = "Error"
 _RELOADING = "ReloadingError"
 _LEAVING = "LeavingError"
+_COMPLETION_OWED = "CompletionOwedError"
 
 _EXPECTED_503_GATE_ONLY: set[tuple[str, str]] = {
     ("DELETE", "/api/presets/{name}"),
     ("DELETE", "/api/sub-mcp/{slug}"),
-    ("POST", "/api/agents/authored/{name}/runs"),
-    ("POST", "/api/agents/{name}/runs"),
     ("POST", "/api/checkpoints/sweep"),
     ("POST", "/api/mcp-status/reload-failed"),
     ("POST", "/api/mcp-status/{title}/deregister"),
@@ -113,6 +116,22 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     ("GET", "/api/interactions/media/{media_id}"),
     ("HEAD", "/api/interactions/media/{media_id}"),
     ("GET", "/api/schedules"),
+    # The open and the fork refuse a kind whose state lifetime or engine hosts declaration is not
+    # valid, the files door answers a transfer the compute's end interrupted, and the media door a
+    # media store that is unavailable, each with a 503; none is reload-gated, so each carries that
+    # 503 alone.
+    ("GET", "/api/sessions/{session_id}/files/{path:path}"),
+    ("POST", "/api/media"),
+    ("POST", "/api/sessions"),
+    ("POST", "/api/sessions/{session_id}/fork"),
+    ("PUT", "/api/sessions/{session_id}/files/{path:path}"),
+    # A model call that loses its hold on its thread while it runs answers a 503 of its own.
+    ("POST", "/api/model-call"),
+    # The limits doors refuse a principal two accounts providers claim with a 503; none is
+    # reload-gated, so each carries that 503 alone.
+    ("GET", "/api/me/limits"),
+    ("GET", "/api/limits/{person}"),
+    ("PUT", "/api/limits/{person}"),
     # The advertised-tools read answers a 503 while the server's start is in progress
     # (``mcp-server-starting``) or while this worker has not loaded it (``mcp-server-not-loaded``);
     # it is not reload-gated, so it carries that 503 alone.
@@ -146,19 +165,16 @@ _EXPECTED_503_DECLARED_ONLY: set[tuple[str, str]] = {
     ("GET", "/api/states/{name}/subjects"),
 }
 
-# The fleet soft restart and the connector doors that write the managed manifest entries hold the
-# writer's exit and are neither reload-gated nor declare an ``UnavailableError``, so the leaving
-# refusal is their only 503.
+# The fleet soft restart holds the writer's exit and is neither reload-gated nor declares an
+# ``UnavailableError``, so the leaving refusal is its only 503.
 _EXPECTED_503_LEAVING_ONLY: set[tuple[str, str]] = {
     ("POST", "/api/fleet/reload-config"),
-    ("POST", "/api/connectors/connections/start"),
-    ("DELETE", "/api/connectors/connections/{connection_id}"),
-    ("PATCH", "/api/connectors/connections/{connection_id}/sub-services"),
-    ("POST", "/api/connectors/oauth/complete"),
 }
 
 _EXPECTED_503_DECLARED_AND_GATE: set[tuple[str, str]] = {
     ("DELETE", "/api/schedules/{schedule_name}"),
+    ("POST", "/api/schedules/{schedule_name}/share"),
+    ("POST", "/api/schedules/{schedule_name}/unshare"),
     ("POST", "/api/conversations/{route_name}/events"),
     ("POST", "/api/conversations/{route_name}/messages"),
     ("POST", "/api/schedules"),
@@ -173,13 +189,11 @@ _EXPECTED_503_DECLARED_AND_GATE: set[tuple[str, str]] = {
 _EXPECTED_503_GATE_AND_LEAVING: set[tuple[str, str]] = {
     ("POST", "/api/backup/import"),
     ("DELETE", "/api/agents-config/entries/{title}"),
-    ("DELETE", "/api/connectors/providers/{provider_id}"),
     ("DELETE", "/api/mcp-config/entries/{title}"),
     ("DELETE", "/api/tools-config/entries/{title}"),
     ("POST", "/api/agents-config/entries"),
     ("POST", "/api/api-tools"),
     ("POST", "/api/config/reload"),
-    ("POST", "/api/connectors/providers"),
     ("POST", "/api/tools-config/entries"),
     ("POST", "/api/tools/{name}/extensions"),
     ("POST", "/api/tools/{name}/extensions/combos"),
@@ -194,10 +208,6 @@ _EXPECTED_503_ALL_THREE: set[tuple[str, str]] = {
     ("POST", "/api/marketplace/uninstall"),
     ("POST", "/api/marketplace/update"),
     ("POST", "/api/marketplace/upgrade-all"),
-    # The synchronous run-tool door declares the pending-save UnavailableError (a subject of the
-    # run still has a pending state save after the drain timeout) and relays the leaving refusal
-    # of a projected change it runs.
-    ("POST", "/api/run-tool"),
     # The writes that can change an MCP tool selection check the tools still used against the
     # listing this worker bound the server from; with no listing held they refuse a 503 while the
     # server's start is in progress (``mcp-server-starting``) or while this worker has not loaded
@@ -211,14 +221,37 @@ _EXPECTED_503_ALL_THREE: set[tuple[str, str]] = {
     ("PUT", "/api/mcp-config/entries/{title}/tool-filter"),
 }
 
+_EXPECTED_503_ALL_FOUR: set[tuple[str, str]] = {
+    # The synchronous run-tool door declares the pending-save UnavailableError (a subject of the
+    # run still has a pending state save after the drain timeout) and relays a projected change's
+    # leaving refusal and its owed completion.
+    ("POST", "/api/run-tool"),
+}
+
+_EXPECTED_503_COMPLETION_OWED_ONLY: set[tuple[str, str]] = {
+    # The transfer answers a 503 where the record landed and its former owner is not yet told; it is not
+    # reload-gated, so it carries that 503 alone.
+    ("POST", "/api/ownership/team-things/{kind}/{name:path}/transfer"),
+    # A principal's create, change and removal answer a 503 where it landed and a step it owes failed
+    # or a reader of it is not yet told; none is reload-gated, so each carries that 503 alone.
+    ("POST", "/api/auth/principals"),
+    ("PUT", "/api/auth/principals/{user_id}"),
+    ("DELETE", "/api/auth/principals/{user_id}"),
+    # A member action whose end landed and its step failed or a reader of it is not yet told answers
+    # that 503 once the provider finished its steps; it is not reload-gated, so it carries that 503 alone.
+    ("POST", "/api/auth/member-actions/invoke"),
+}
+
 # The shapes each class publishes, in the order the 503 slot lists them.
 _EXPECTED_503_CLASSES: dict[tuple[str, ...], set[tuple[str, str]]] = {
     (_RELOADING,): _EXPECTED_503_GATE_ONLY,
     (_ERROR,): _EXPECTED_503_DECLARED_ONLY,
     (_LEAVING,): _EXPECTED_503_LEAVING_ONLY,
+    (_COMPLETION_OWED,): _EXPECTED_503_COMPLETION_OWED_ONLY,
     (_ERROR, _RELOADING): _EXPECTED_503_DECLARED_AND_GATE,
     (_RELOADING, _LEAVING): _EXPECTED_503_GATE_AND_LEAVING,
     (_ERROR, _RELOADING, _LEAVING): _EXPECTED_503_ALL_THREE,
+    (_ERROR, _RELOADING, _LEAVING, _COMPLETION_OWED): _EXPECTED_503_ALL_FOUR,
 }
 
 _EXPECTED_503_SHAPES: list[tuple[str, str, tuple[str, ...]]] = sorted(
@@ -235,6 +268,7 @@ def _503_source_classes(api_routes: list[RouteMetadata]) -> dict[tuple[str, ...]
                 (_ERROR, 503 in meta.error_statuses),
                 (_RELOADING, meta.reload_gated),
                 (_LEAVING, meta.answers_leaving),
+                (_COMPLETION_OWED, meta.answers_completion_owed),
             )
             if present
         )
@@ -253,7 +287,7 @@ def test_each_503_publishes_the_shape_of_each_of_its_sources(
 ) -> None:
     # One source publishes its body's ``$ref``; several publish one slot admitting each body. The
     # ``Retry-After`` header rides exactly the slots the reload gate is a source of.
-    response = spec["paths"][path][method.lower()]["responses"]["503"]
+    response = spec["paths"][_openapi_path(path)][method.lower()]["responses"]["503"]
     refs = [{"$ref": f"#/components/schemas/{shape}"} for shape in shapes]
     expected_schema = refs[0] if len(refs) == 1 else {"anyOf": refs}
     assert response["content"]["application/json"]["schema"] == expected_schema
@@ -266,6 +300,38 @@ def test_each_503_publishes_the_shape_of_each_of_its_sources(
 def test_a_declared_only_503_names_the_unavailable_reason(spec: dict) -> None:
     response = spec["paths"]["/api/notifications"]["post"]["responses"]["503"]
     assert response["description"] == "The server cannot serve this request right now; retry shortly."
+
+
+@pytest.mark.parametrize(("method", "path"), sorted(_EXPECTED_503_COMPLETION_OWED_ONLY))
+def test_an_owed_completion_503_is_described_as_landed_not_retriable(spec: dict, method: str, path: str) -> None:
+    response = spec["paths"][_openapi_path(path)][method.lower()]["responses"]["503"]
+    assert response["description"] == _COMPLETION_OWED_DESCRIPTION
+
+
+def test_the_run_tool_503_names_the_retriable_reasons_then_the_owed_completion(spec: dict) -> None:
+    response = spec["paths"]["/api/run-tool"]["post"]["responses"]["503"]
+    assert response["description"] == (
+        "The server cannot serve this request right now, or the server is applying a config reload, "
+        f"or this worker is leaving and begins no change; retry shortly. {_COMPLETION_OWED_DESCRIPTION}"
+    )
+
+
+@pytest.mark.parametrize(
+    "refusal",
+    [
+        pytest.param({"error": REJECT_MESSAGE, "reloading": True}, id="reloading"),
+        pytest.param({"error": "leaving — this worker is leaving", "leaving": "a restart"}, id="leaving"),
+        pytest.param({"error": "Service Unavailable", "detail": "Initializing..."}, id="starting"),
+        pytest.param({"error": "the api:tools door's identity cannot be bound: gone"}, id="unbound identity"),
+        pytest.param({"error": "principal p was disabled", "completion_owed": False}, id="marker not true"),
+    ],
+)
+def test_the_owed_completion_shape_admits_its_marked_body_and_no_refusal(spec: dict, refusal: dict) -> None:
+    components = {"components": spec["components"]}
+    owed = Draft202012Validator({"$ref": "#/components/schemas/CompletionOwedError", **components})
+    owed.validate({"error": "principal p was disabled; its end is not yet complete: down", "completion_owed": True})
+    with pytest.raises(ValidationError):
+        owed.validate(refusal)
 
 
 def test_the_leaving_shape_requires_the_message_and_the_reason(spec: dict) -> None:
@@ -281,7 +347,7 @@ def test_the_leaving_shape_requires_the_message_and_the_reason(spec: dict) -> No
 def test_the_combined_503_schema_admits_every_body_and_oneof_would_not(spec: dict) -> None:
     """The combined shape is ``anyOf`` for a reason, pinned by validating real bodies.
 
-    ``Error`` constrains only ``error``, so a reloading or a leaving body satisfies two
+    ``Error`` constrains only ``error``, so a reloading, a leaving or an owed body satisfies two
     branches. Under ``anyOf`` each real body validates; under ``oneOf`` — exactly one
     branch — the route's own answer would fail the spec it is published under.
     """
@@ -291,14 +357,15 @@ def test_the_combined_503_schema_admits_every_body_and_oneof_would_not(spec: dic
     components = {"components": spec["components"]}
     reloading_body = {"error": REJECT_MESSAGE, "reloading": True}
     leaving_body = {"error": "leaving — this worker is leaving (a restart) and begins no change", "leaving": "a"}
+    owed_body = {"error": "preset p is usr-2's now; its former owner is not yet told: down", "completion_owed": True}
     unavailable_body = {"error": "a subject of the run has a pending save"}
 
     any_of = Draft202012Validator({**combined, **components})
-    for body in (reloading_body, leaving_body, unavailable_body):
+    for body in (reloading_body, leaving_body, owed_body, unavailable_body):
         any_of.validate(body)
 
     one_of = Draft202012Validator({"oneOf": combined["anyOf"], **components})
-    for body in (reloading_body, leaving_body):
+    for body in (reloading_body, leaving_body, owed_body):
         with pytest.raises(ValidationError):
             one_of.validate(body)
 
@@ -311,16 +378,12 @@ def test_the_combined_503_schema_admits_every_body_and_oneof_would_not(spec: dic
 _EXPECTED_RELOAD_GATED: set[tuple[str, str]] = {
     ("POST", "/api/agents-config/entries"),
     ("DELETE", "/api/agents-config/entries/{title}"),
-    ("POST", "/api/agents/authored/{name}/runs"),
-    ("POST", "/api/agents/{name}/runs"),
     ("POST", "/api/api-tools"),
     ("POST", "/api/backup/import"),
     ("POST", "/api/checkpoints/sweep"),
     ("POST", "/api/config/env"),
     ("POST", "/api/config/profiles/{name}/apply"),
     ("POST", "/api/config/reload"),
-    ("POST", "/api/connectors/providers"),
-    ("DELETE", "/api/connectors/providers/{provider_id}"),
     ("POST", "/api/conversations/{route_name}/events"),
     ("POST", "/api/conversations/{route_name}/messages"),
     ("POST", "/api/manifest/replace"),
@@ -345,6 +408,8 @@ _EXPECTED_RELOAD_GATED: set[tuple[str, str]] = {
     ("POST", "/api/runs/prune"),
     ("POST", "/api/schedules"),
     ("DELETE", "/api/schedules/{schedule_name}"),
+    ("POST", "/api/schedules/{schedule_name}/share"),
+    ("POST", "/api/schedules/{schedule_name}/unshare"),
     ("POST", "/api/sub-mcp"),
     ("DELETE", "/api/sub-mcp/{slug}"),
     ("POST", "/api/tool-runs"),
@@ -360,9 +425,23 @@ _EXPECTED_RELOAD_GATED: set[tuple[str, str]] = {
 # the gated set: ``reads_body`` is declared per route, so pinning the full set trips
 # on any change to the body-reading surface).
 _EXPECTED_READS_BODY: set[tuple[str, str]] = {
+    ("POST", "/api/model-call"),
+    ("POST", "/api/sessions"),
+    ("POST", "/api/sessions/{session_id}/input"),
+    ("POST", "/api/sessions/{session_id}/close"),
+    ("POST", "/api/sessions/{session_id}/agent-version"),
+    ("POST", "/api/sessions/{session_id}/rewind"),
+    ("POST", "/api/sessions/{session_id}/fork"),
+    ("PUT", "/api/sessions/{session_id}/files/{path:path}"),
+    ("POST", "/api/media"),
     ("POST", "/api/agents-config/entries"),
-    ("POST", "/api/agents/authored/{name}/runs"),
-    ("POST", "/api/agents/{name}/runs"),
+    ("POST", "/api/agents"),
+    ("POST", "/api/agents/validate"),
+    ("POST", "/api/agents/{name}/rename"),
+    ("POST", "/api/agents/{name}/rollback"),
+    ("POST", "/api/agents/{name}/share"),
+    ("POST", "/api/agents/{name}/versions"),
+    ("PUT", "/api/agents/{name}/versions/{version}/tags"),
     ("POST", "/api/api-tools"),
     ("POST", "/api/auth/api-keys"),
     ("PUT", "/api/auth/api-keys/{user_id}"),
@@ -386,14 +465,15 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/config/reload"),
     ("PUT", "/api/config/profiles/{name}"),
     ("POST", "/api/config/profiles/{name}/rollback"),
-    ("POST", "/api/connectors/connections/start"),
-    ("POST", "/api/connectors/connections/{connection_id}/reconnect"),
-    ("PATCH", "/api/connectors/connections/{connection_id}/sub-services"),
-    ("POST", "/api/connectors/oauth/complete"),
-    ("POST", "/api/connectors/providers"),
-    ("POST", "/api/connectors/providers/discover"),
-    ("PUT", "/api/connectors/providers/{provider_id}/client"),
+    ("POST", "/api/connections/start"),
+    ("POST", "/api/connections/{connection_id}/reconnect"),
+    ("PUT", "/api/connections/{connection_id}/sub-services"),
+    ("POST", "/api/connections/{connection_id}/share"),
+    ("POST", "/api/connections/oauth/complete"),
+    ("POST", "/api/marketplace/discover"),
+    ("PUT", "/api/marketplace/items/{item}/connectors/{connector}/vendor-app"),
     ("POST", "/api/conversations/{route_name}"),
+    ("POST", "/api/conversations/{route_name}/share"),
     ("POST", "/api/conversations/{route_name}/events"),
     ("POST", "/api/conversations/{route_name}/messages"),
     ("POST", "/api/conversations/{route_name}/thread/messages"),
@@ -402,6 +482,8 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/delete-template"),
     ("POST", "/api/delete-template-dir"),
     ("POST", "/api/hooks"),
+    ("POST", "/api/hooks/{name}/share"),
+    ("POST", "/api/hooks/trigger-links/{name}/share"),
     ("POST", "/api/hooks/trigger-links"),
     ("PUT", "/api/hooks/topics/{topic}/verifier"),
     ("POST", "/api/interactions/{interaction_id}/answer"),
@@ -410,6 +492,8 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/setup"),
     ("POST", "/api/auth/principals"),
     ("PUT", "/api/auth/principals/{user_id}"),
+    ("PUT", "/api/limits/{person}"),
+    ("POST", "/api/ownership/team-things/{kind}/{name:path}/transfer"),
     ("POST", "/api/login/claim"),
     ("POST", "/api/manifest/replace"),
     ("POST", "/api/marketplace/install"),
@@ -428,6 +512,7 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/presets/validate"),
     ("POST", "/api/presets/{name}/rename"),
     ("POST", "/api/presets/{name}/rollback"),
+    ("POST", "/api/presets/{name}/share"),
     ("POST", "/api/presets/{name}/versions"),
     ("PUT", "/api/presets/{name}/versions/{version}/tags"),
     ("PUT", "/api/state-templates/{name}"),
@@ -438,7 +523,9 @@ _EXPECTED_READS_BODY: set[tuple[str, str]] = {
     ("POST", "/api/resources/get"),
     ("POST", "/api/run-tool"),
     ("POST", "/api/schedules"),
+    ("POST", "/api/schedules/{schedule_name}/share"),
     ("POST", "/api/storage/resources"),
+    ("POST", "/api/storage/resources/{resource_id:path}/share"),
     ("POST", "/api/sub-mcp"),
     ("POST", "/api/template"),
     ("PATCH", "/api/tool-meta/tools/{tool_name}"),
@@ -537,7 +624,7 @@ _OFF_GATE_501_DOORS: set[tuple[str, str]] = {
     ("POST", "/api/marketplace/upgrade-all"),
     ("PATCH", "/api/tool-meta/tools/{tool_name}"),
     ("POST", "/api/tool-meta/folders"),
-    ("POST", "/api/connectors/connections/start"),
+    ("POST", "/api/connections/start"),
     ("POST", "/api/presets"),
     ("POST", "/api/presets/validate"),
     ("PUT", "/api/presets/{name}/versions/{version}/tags"),
@@ -554,6 +641,8 @@ _OFF_GATE_501_DOORS: set[tuple[str, str]] = {
     ("DELETE", "/api/auth/public-routes"),
     ("POST", "/api/auth/claim-links"),
     ("POST", "/api/auth/api-keys/{user_id}/policy/rollback"),
+    # The media door refuses a deployment with no redis conversations backend, which holds its metadata.
+    ("POST", "/api/media"),
 }
 
 
@@ -575,10 +664,10 @@ def test_the_interactions_stream_documents_its_resume_refusals(spec: dict, api_r
 
 
 _STORED_OBJECT_DELETE_DOORS: dict[tuple[str, str], set[int]] = {
-    ("POST", "/api/delete-template"): {400, 401, 409, 500, 501},
-    ("POST", "/api/delete-template-dir"): {400, 401, 404, 409, 500, 501},
-    ("DELETE", "/api/storage/resources/{resource_id:path}"): {400, 401, 404, 409, 500, 501},
-    ("DELETE", "/api/storage/dirs/{dir_path:path}"): {400, 401, 404, 409, 500, 501},
+    ("POST", "/api/delete-template"): {400, 401, 403, 404, 409, 500, 501},
+    ("POST", "/api/delete-template-dir"): {400, 401, 403, 404, 409, 500, 501},
+    ("DELETE", "/api/storage/resources/{resource_id:path}"): {400, 401, 403, 404, 409, 500, 501},
+    ("DELETE", "/api/storage/dirs/{dir_path:path}"): {400, 401, 403, 404, 409, 500, 501},
 }
 
 
@@ -593,6 +682,16 @@ def test_a_stored_object_delete_door_documents_the_held_409(
     assert "409" in _operation(spec, meta, method)["responses"]
 
 
+@pytest.mark.parametrize("method", ["GET", "PUT"])
+def test_the_session_files_doors_document_the_501_of_a_verb_the_provider_lacks(
+    spec: dict, api_routes: list[RouteMetadata], method: str
+) -> None:
+    path = "/api/sessions/{session_id}/files/{path:path}"
+    (meta,) = [m for m in api_routes if m.path == path and method in m.methods]
+    assert 501 in meta.error_statuses
+    assert "501" in _operation(spec, meta, method)["responses"]
+
+
 @pytest.mark.parametrize("method", ["GET", "POST"])
 def test_resource_load_doors_document_the_files_extra_501(
     spec: dict, api_routes: list[RouteMetadata], method: str
@@ -601,6 +700,15 @@ def test_resource_load_doors_document_the_files_extra_501(
     (meta,) = [m for m in api_routes if m.path == "/api/resources/get" and method in m.methods]
     assert 501 in meta.error_statuses
     assert "501" in spec["paths"]["/api/resources/get"][method.lower()]["responses"]
+
+
+def test_the_install_preview_documents_the_500_of_an_unreadable_stored_install(
+    spec: dict, api_routes: list[RouteMetadata]
+) -> None:
+    # A stored install whose ref or spec does not read is corrupt local state, a 500.
+    (meta,) = [m for m in api_routes if m.path == "/api/marketplace/install/preview" and "POST" in m.methods]
+    assert 500 in meta.error_statuses
+    assert "500" in _operation(spec, meta, "POST")["responses"]
 
 
 @pytest.mark.parametrize(
@@ -655,9 +763,11 @@ _EXPECTED_TOOL_DISPATCH_DOOR_STATUSES: dict[tuple[str, str], set[int]] = {
     # schedule's state binding names an occupied attach path), OperationFailedError,
     # NotSupportedError, UnavailableError (503) — and the reload gate's own 503 beside it.
     ("POST", "/api/schedules"): {400, 401, 403, 404, 409, 500, 501, 503},
-    # 401 authed, PermissionDeniedError, OperationFailedError, NotSupportedError, UnavailableError
-    # (503) — and the reload gate's own 503 beside it.
-    ("DELETE", "/api/schedules/{schedule_name}"): {401, 403, 500, 501, 503},
+    # 401 authed, PermissionDeniedError and OwnerUnboundError (403), RecordOutOfReachError (404 —
+    # the schedule is not the caller's or does not exist), OwnerEndedError (409 — the owner has
+    # ended), OperationFailedError, NotSupportedError, UnavailableError (503) — and the reload
+    # gate's own 503 beside it.
+    ("DELETE", "/api/schedules/{schedule_name}"): {401, 403, 404, 409, 500, 501, 503},
 }
 
 
@@ -683,49 +793,49 @@ def test_tool_dispatch_doors_declare_their_exact_status_sets(
     )
 
 
-def test_hook_registration_documents_the_required_execution_key(spec: dict) -> None:
-    # ``execution_key`` is REQUIRED on the register body, with the non-empty constraint
-    # the model enforces.
-    schema = spec["components"]["schemas"]["HookRegister"]
-    assert "execution_key" in schema["required"]
-    assert schema["properties"]["execution_key"]["type"] == "string"
-    assert schema["properties"]["execution_key"]["minLength"] == 1
+def _assert_optional_non_empty_runs_as(schema: dict) -> None:
+    # ``runs_as`` is optional in the body — the write rule requires it with access control on
+    # and refuses it with it off — and non-empty where given.
+    assert "runs_as" not in schema.get("required", [])
+    (string_variant,) = [v for v in schema["properties"]["runs_as"]["anyOf"] if v.get("type") == "string"]
+    assert string_variant["minLength"] == 1
+    assert {"type": "null"} in schema["properties"]["runs_as"]["anyOf"]
+
+
+def test_hook_registration_documents_the_optional_runs_as(spec: dict) -> None:
+    _assert_optional_non_empty_runs_as(spec["components"]["schemas"]["HookRegister"])
 
 
 def test_hook_registration_omits_the_server_derived_fingerprint(spec: dict) -> None:
-    # ``execution_key_fingerprint`` is server-derived at bind, never a client field, so
+    # ``runs_as_fingerprint`` is server-derived at bind, never a client field, so
     # the published request contract must not list it.
     reg = spec["paths"]["/api/hooks"]["post"]["requestBody"]["content"]["application/json"]["schema"]
     assert reg["$ref"].endswith("/HookRegister")
     schema = spec["components"]["schemas"]["HookRegister"]
-    assert "execution_key_fingerprint" not in schema.get("properties", {})
-    assert "execution_key_fingerprint" not in schema.get("required", [])
-    assert "execution_key" in schema["required"]
+    assert "runs_as_fingerprint" not in schema.get("properties", {})
+    assert "runs_as_fingerprint" not in schema.get("required", [])
 
 
-@pytest.mark.parametrize("field", ["name", "topic", "tool", "execution_key"])
+@pytest.mark.parametrize("field", ["name", "topic", "target_name"])
 def test_hook_registration_documents_every_identifier_as_non_empty(spec: dict, field: str) -> None:
-    # An empty name, topic or tool is a record no door can reach; the trigger-link mint
+    # An empty name, topic or target name is a record no door can reach; the trigger-link mint
     # refuses the empty topic too, so both writers of a topic agree.
     schema = spec["components"]["schemas"]["HookRegister"]
     assert field in schema["required"]
     assert schema["properties"][field]["minLength"] == 1
 
 
-def test_trigger_link_mint_documents_the_execution_key_and_the_door_requirement(spec: dict) -> None:
+def test_trigger_link_mint_documents_the_optional_runs_as_and_the_door_requirement(spec: dict) -> None:
     # Same for a trigger link, plus the door's own authentication requirement, which
     # defaults to token-only (the QR-on-a-wall case).
     schema = spec["components"]["schemas"]["TriggerLinkCreate"]
-    assert "execution_key" in schema["required"]
-    assert schema["properties"]["execution_key"]["minLength"] == 1
+    _assert_optional_non_empty_runs_as(schema)
     assert "require_api_key" not in schema["required"]
     assert schema["properties"]["require_api_key"]["default"] is False
 
 
 @pytest.mark.parametrize("path", ["/api/hooks", "/api/hooks/trigger-links"])
-def test_the_execution_key_bind_doors_document_their_refusals(
-    spec: dict, api_routes: list[RouteMetadata], path: str
-) -> None:
+def test_the_runs_as_bind_doors_document_their_refusals(spec: dict, api_routes: list[RouteMetadata], path: str) -> None:
     # The bind gate answers 403 (not owned, or absent — identical, so the door is no
     # existence oracle) and 404 (unknown key, for an admin); both doors document both.
     (meta,) = [m for m in api_routes if m.path == path and "POST" in m.methods]
@@ -783,73 +893,84 @@ def test_conversation_message_body_documents_the_optional_wait_seconds(spec: dic
 
 
 @pytest.mark.parametrize("variant", ["ApiConversationRouteCreate", "ChannelConversationRouteCreate"])
-def test_conversation_route_create_requires_the_target_and_execution_key(spec: dict, variant: str) -> None:
-    # Target kind/name and execution key are all required: a route naming no target or no
-    # identity cannot be stored.
+def test_conversation_route_create_requires_the_target_and_documents_the_optional_runs_as(
+    spec: dict, variant: str
+) -> None:
+    # Target kind/name are required: a route naming no target cannot be stored.
     schema = spec["components"]["schemas"][variant]
-    assert {"route_name", "door", "target_kind", "target_name", "execution_key"} <= set(schema["required"])
-    for field in ("target_name", "execution_key"):
-        assert schema["properties"][field]["minLength"] == 1
+    assert {"route_name", "door", "target_kind", "target_name"} <= set(schema["required"])
+    assert schema["properties"]["target_name"]["minLength"] == 1
+    _assert_optional_non_empty_runs_as(schema)
 
 
 @pytest.mark.parametrize("variant", ["ApiConversationRouteCreate", "ChannelConversationRouteCreate"])
 def test_conversation_route_create_omits_the_server_minted_fields(spec: dict, variant: str) -> None:
-    # ``callback_secret`` and ``execution_key_fingerprint`` are both server-derived, so
+    # ``callback_secret`` and ``runs_as_fingerprint`` are both server-derived, so
     # the create request contract lists neither.
     schema = spec["components"]["schemas"][variant]
-    for field in ("callback_secret", "execution_key_fingerprint"):
+    for field in ("callback_secret", "runs_as_fingerprint"):
         assert field not in schema.get("properties", {})
         assert field not in schema.get("required", [])
-    assert "execution_key" in schema["required"]
 
 
-@pytest.mark.parametrize(
-    "path",
-    [
-        "/api/conversations/messages/failed",
-        "/api/conversations/{route_name}/threads",
-    ],
-)
-def test_admin_listing_doors_document_the_403_refusal(spec: dict, api_routes: list[RouteMetadata], path: str) -> None:
-    # The admin-only listing doors are whole-door admin gates: a non-admin caller is
-    # refused 403 before any record is read, and each documents that status.
+def test_the_failed_listing_documents_no_refusal_verdict(spec: dict, api_routes: list[RouteMetadata]) -> None:
+    # The failed-delivery listing lists the failed records of the routes the caller reads and
+    # refuses no caller: a route out of reach leaves the listing, so no 403, 404 or 409 is its.
+    path = "/api/conversations/messages/failed"
     (meta,) = [m for m in api_routes if m.path == path and "GET" in m.methods]
-    assert 403 in meta.error_statuses
-    assert "403" in spec["paths"][path]["get"]["responses"]
+    assert not {403, 404, 409} & set(meta.error_statuses)
+    assert not {"403", "404", "409"} & set(spec["paths"][path]["get"]["responses"])
 
 
 @pytest.mark.parametrize(
     "path",
     [
+        "/api/conversations/{route_name}/threads",
+        "/api/conversations/{route_name}/messages/search",
         "/api/conversations/{route_name}/transcript",
         "/api/conversations/{route_name}/messages/{message_id}",
     ],
 )
-def test_grant_gated_read_doors_document_no_403(spec: dict, api_routes: list[RouteMetadata], path: str) -> None:
-    # The grant-gated read doors never answer an authorization verdict: every refusal is
-    # a uniform 404, so a guessable id cannot tell "yours, refused" from "no such record".
+def test_route_reader_doors_document_the_one_checks_refusals(
+    spec: dict, api_routes: list[RouteMetadata], path: str
+) -> None:
+    # The route's readers read these doors through the one check, as the route's own read: a
+    # route out of reach is its 404, a disabled one a sharee reads its 409, and no 403 verdict.
     (meta,) = [m for m in api_routes if m.path == path and "GET" in m.methods]
+    assert {404, 409} <= set(meta.error_statuses)
     assert 403 not in meta.error_statuses
-    assert 404 in meta.error_statuses
-    assert "403" not in spec["paths"][path]["get"]["responses"]
+    responses = spec["paths"][path]["get"]["responses"]
+    assert {"404", "409"} <= set(responses)
+    assert "403" not in responses
 
 
-def test_conversation_route_create_body_is_the_door_discriminated_union(spec: dict) -> None:
+def _assert_door_variants(spec: dict, api: str, channel: str) -> None:
+    """The api variant's ``door`` is the one api conversation door; the channel variant's any ``channel:<name>``."""
+    schemas = spec["components"]["schemas"]
+    for name in (api, channel):
+        assert "door" in schemas[name]["required"]
+    assert schemas[api]["properties"]["door"]["const"] == "api:conversations-messages"
+    assert schemas[channel]["properties"]["door"]["pattern"] == "^channel:[^:]*[^:\\s][^:]*$"
+
+
+def test_conversation_route_create_body_is_the_door_kind_union(spec: dict) -> None:
     body = spec["paths"]["/api/conversations/{route_name}"]["post"]["requestBody"]["content"]["application/json"]
     assert body["schema"] == {"$ref": "#/components/schemas/ConversationRouteCreateBody"}
     component = spec["components"]["schemas"]["ConversationRouteCreateBody"]
-    assert component["discriminator"]["propertyName"] == "door"
     assert component["oneOf"] == [
         {"$ref": "#/components/schemas/ApiConversationRouteCreate"},
         {"$ref": "#/components/schemas/ChannelConversationRouteCreate"},
     ]
-    channel = spec["components"]["schemas"]["ChannelConversationRouteCreate"]
-    assert channel["properties"]["channel"]["pattern"] == "^[^:]*[^:\\s][^:]*$"
+    _assert_door_variants(spec, "ApiConversationRouteCreate", "ChannelConversationRouteCreate")
 
 
-def test_conversation_route_reads_serve_the_door_discriminated_view(spec: dict) -> None:
+def test_conversation_route_reads_serve_the_door_kind_view(spec: dict) -> None:
     one = spec["paths"]["/api/conversations/{route_name}"]["get"]["responses"]["200"]["content"]["application/json"]
     data = one["schema"]["properties"]["data"]
     assert data == {"$ref": "#/components/schemas/ConversationRouteViewBody"}
     view = spec["components"]["schemas"]["ConversationRouteViewBody"]
-    assert view["discriminator"]["propertyName"] == "door"
+    assert view["oneOf"] == [
+        {"$ref": "#/components/schemas/ApiConversationRouteView"},
+        {"$ref": "#/components/schemas/ChannelConversationRouteView"},
+    ]
+    _assert_door_variants(spec, "ApiConversationRouteView", "ChannelConversationRouteView")

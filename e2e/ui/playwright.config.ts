@@ -1,5 +1,9 @@
 import { fileURLToPath } from "node:url";
-import { defineConfig, devices } from "@playwright/test";
+import {
+  defineConfig,
+  devices,
+  type ReporterDescription,
+} from "@playwright/test";
 
 import {
   API_KEY,
@@ -8,11 +12,11 @@ import {
   MP_ADMIN_TOKEN,
   MP_PORT,
   MP_WEB_PORT,
-  OAUTH_MCP_PORT,
   SETUP_PORT,
   UI_PORT,
 } from "./tests/helpers";
-import { TARGET, undeclaredSpecs } from "./tests/target";
+import { FETCH_STREAMS_TAG } from "./tests/engine-tags";
+import { TARGET, TARGETS_DIR } from "./tests/target";
 
 /**
  * The live browser-e2e harness. The Studio is SERVED BY THE SKELETON (never
@@ -23,8 +27,8 @@ import { TARGET, undeclaredSpecs } from "./tests/target";
  * profile (multi-worker skeleton + backend + metrics, access control ON, the
  * built dist served) on a KNOWN port; Playwright polls it, then owns its
  * lifecycle. With `TAI_E2E_TARGET` set there is no `webServer`: the run builds no
- * stack and drives that running stack instead, and the global setup reads which
- * kinds it has on so each spec's declared needs are matched against it.
+ * stack and drives that running stack instead, and the left-out reporter in both
+ * reporter lists leaves out of the run the tests the target cannot serve.
  *
  * The stack boot needs loopback Redis + Postgres from `docker compose up -d`
  * (repo root) and the built Studio dist. The port/key/llm-port defaults here
@@ -36,12 +40,36 @@ import { TARGET, undeclaredSpecs } from "./tests/target";
 // The target (TAI_E2E_TARGET) when the run drives one — no stack is built — else the
 // stack this run boots.
 const baseURL = TARGET?.url ?? `http://127.0.0.1:${String(UI_PORT)}`;
-// A spec that declares no needs is built-stack only: a run against a target leaves it out.
-const undeclared = TARGET ? undeclaredSpecs() : [];
+
+/** Leaves out of the run the tests the target cannot serve. */
+const leftOutReporter: ReporterDescription = [
+  "@tai42/e2e-playwright-target/left-out-reporter",
+  { targetsDir: TARGETS_DIR },
+];
+
+/** A pattern for each named spec file under `testDir`. */
+function specFiles(...names: string[]): RegExp[] {
+  return names.map((name) => new RegExp(`(^|/)${name}\\.spec\\.ts$`));
+}
+
+/** The opt-in specs whose flag is not `1`: every project leaves them out of the run. */
+const notOptedIn = specFiles(
+  ...(process.env.TAI_E2E_MARKETPLACE === "1" ? [] : ["marketplace"]),
+  ...(process.env.TAI_E2E_MARKETPLACE_SITE === "1"
+    ? []
+    : ["marketplace-web", "viewport-sweep", "a11y-audit"]),
+);
+
+/** The specs the widening browsers leave out: they run on chromium alone. */
+const chromiumOnly = specFiles(
+  "viewport-sweep",
+  "a11y-audit",
+  "project-selection",
+  "login",
+);
 
 export default defineConfig({
   testDir: "./tests",
-  testIgnore: undeclared,
   // CI stamps the resolved tai-studio commit into the HTML report as provenance;
   // a local run without the env var records an empty string, never `undefined`.
   metadata: { "tai-studio-sha": process.env.TAI_STUDIO_SHA ?? "" },
@@ -61,8 +89,13 @@ export default defineConfig({
   timeout: 120_000,
   expect: { timeout: 10_000 },
   reporter: process.env.CI
-    ? [["github"], ["html", { open: "never" }], ["junit", { outputFile: "junit.xml" }]]
-    : [["list"], ["junit", { outputFile: "junit.xml" }]],
+    ? [
+        ["github"],
+        leftOutReporter,
+        ["html", { open: "never" }],
+        ["junit", { outputFile: "junit.xml" }],
+      ]
+    : [["list"], leftOutReporter, ["junit", { outputFile: "junit.xml" }]],
   use: {
     baseURL,
     trace: "retain-on-failure",
@@ -71,19 +104,21 @@ export default defineConfig({
   // The specs run on chromium as the PR/default browser; firefox + webkit widen
   // the matrix when the ui suite changed or the CI run is manual (the workflow's
   // `run_browsers` gate). Every project shares the one webServer and the tall
-  // viewport below. The cross-viewport / a11y sweep lives in
-  // `viewport-sweep.spec.ts` and the accessibility audit in `a11y-audit.spec.ts`:
-  // each sets its own per-test viewport/theme and runs chromium-only, so the two
-  // widening browsers `testIgnore` them rather than laying out the whole 320-1920
-  // ladder — and re-running the axe pass — three times over.
+  // viewport below, and leaves the opt-in specs whose flag is off out of the run.
+  // The cross-viewport / a11y sweep lives in `viewport-sweep.spec.ts` and the
+  // accessibility audit in `a11y-audit.spec.ts`: each sets its own per-test
+  // viewport/theme, so the two widening browsers leave them out rather than laying
+  // out the whole 320-1920 ladder — and re-running the axe pass — three times over.
+  // `project-selection.spec.ts` drives no browser, so it too runs on chromium alone.
   // `login.spec.ts` drives its OWN stack (the unseeded setup stack on SETUP_URL, via a
-  // file-level `test.use({ baseURL })`) and pins itself to chromium (its setup flow mutates
-  // that stack once, so a second engine would find the deployment already initialized). It is
-  // NOT a `testIgnore` here so the CI `--project=chromium` run — which addresses these
-  // projects by engine name — still runs it; the spec's own `test.skip` gates the engine.
+  // file-level `test.use({ baseURL })`) whose setup flow mutates that stack once, so a
+  // second engine would find the deployment already initialized: the widening browsers
+  // leave it out too. A project's `testIgnore` reaches that project alone, so the CI
+  // `--project=chromium` run still runs every one of these specs.
   projects: [
     {
       name: "chromium",
+      testIgnore: notOptedIn,
       // Override the desktop default's 720px height: the compose/create dialogs
       // grow once a base tool/agent is chosen (they render the tool's input hints),
       // and the modal does not scroll its own body, so a short viewport pushes the
@@ -97,7 +132,7 @@ export default defineConfig({
     },
     {
       name: "firefox",
-      testIgnore: [/(viewport-sweep|a11y-audit)\.spec\.ts$/, ...undeclared],
+      testIgnore: [...notOptedIn, ...chromiumOnly],
       use: {
         ...devices["Desktop Firefox"],
         viewport: { width: 1280, height: 1600 },
@@ -105,7 +140,10 @@ export default defineConfig({
     },
     {
       name: "webkit",
-      testIgnore: [/(viewport-sweep|a11y-audit)\.spec\.ts$/, ...undeclared],
+      testIgnore: [...notOptedIn, ...chromiumOnly],
+      // Linux WebKit delivers fetch-streams unreliably: the tests rendering one are left
+      // out of this engine's run, and chromium + firefox cover the stream path.
+      grepInvert: new RegExp(FETCH_STREAMS_TAG),
       use: {
         ...devices["Desktop Safari"],
         viewport: { width: 1280, height: 1600 },
@@ -120,7 +158,6 @@ export default defineConfig({
   // process: the harness's Redis-DB allocator tracks its in-use set in memory, so two runner
   // processes would collide on the shared server. The runner brings the setup stack up before
   // the seeded one, so both are ready by the time Playwright sees this `url` respond.
-  globalSetup: TARGET ? "./tests/global-setup.ts" : undefined,
   webServer: TARGET
     ? undefined
     : {
@@ -159,12 +196,13 @@ export default defineConfig({
           TAI_E2E_UI_PORT: String(UI_PORT),
           TAI_E2E_UI_LLM_PORT: String(LLM_PORT),
           TAI_E2E_UI_IDP_PORT: String(IDP_PORT),
-          TAI_E2E_UI_OAUTH_MCP_PORT: String(OAUTH_MCP_PORT),
           TAI_E2E_UI_API_KEY: API_KEY,
-          // The opt-in marketplace gate + its pinned coordinates. When unset the
-          // runner boots nothing marketplace-flavored and the specs skip; the pnpm
-          // site build (only under the gate) lands inside the timeout above.
+          // The opt-in marketplace gates + their pinned coordinates. With the first unset
+          // the runner boots nothing marketplace-flavored and the specs are left out of the
+          // run; the pnpm site build (only under the second) lands inside the timeout above.
           TAI_E2E_MARKETPLACE: process.env.TAI_E2E_MARKETPLACE ?? "0",
+          TAI_E2E_MARKETPLACE_SITE:
+            process.env.TAI_E2E_MARKETPLACE_SITE ?? "0",
           TAI_E2E_UI_MP_PORT: String(MP_PORT),
           TAI_E2E_UI_MP_WEB_PORT: String(MP_WEB_PORT),
           TAI_E2E_UI_MP_ADMIN_TOKEN: MP_ADMIN_TOKEN,

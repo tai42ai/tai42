@@ -13,118 +13,30 @@ from __future__ import annotations
 
 import copy
 import logging
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
-from tai42_contract.errors import ClientDisconnectedError
 from tai42_contract.settings_profiles import SettingsProfileBody
 from tai42_contract.settings_profiles.errors import SettingsProfileNotFoundError
-from tai42_contract.versioning import VersionedStore
-from tai42_contract.versioning.errors import (
-    DocumentExistsError,
-    DocumentNotFoundError,
-    DocumentVersionNotFoundError,
-)
-from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
+from tai42_contract.versioning.models import DocumentRecord
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import WorkerRow
 from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleReport, RecycleRow, RecycleStop
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, open_writer_exit_scope, writer_exit_scope
 from tai42_skeleton.config.deployment_env import fleet_deployment_ownership
 from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
-from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError
+from tai42_skeleton.config.service.serving_side import ServingSideChecks
+from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, versioning_gate
 from tai42_skeleton.operations import settings_profiles as profile_ops
 from tai42_skeleton.settings_profiles.store import SettingsProfileStoreView
 
-from .._fakes.bus import FakeBus
-from .._fakes.combo_check_app import CHECK_DOCUMENT, booted_check_app, clean_server
+from .._deployment_env import recapture_deployment_env
+from .._fakes.bus import FakeBus, OutageBus
+from .._fakes.combo_check_app import CHECK_DOCUMENT, booted_check_app
+from .._fakes.mcp_surface import clean_server
+from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.write_span import ExclusiveWriteStore
-from .._helpers import recapture_deployment_env
-from ..config.fake_pipeline import ComboChecks
-
-
-class _MemStore(VersionedStore):
-    """Faithful in-memory ``VersionedStore`` for op tests (one active row per key)."""
-
-    def __init__(self) -> None:
-        self.docs: dict[tuple[str, str], dict[str, Any]] = {}
-
-    async def create(self, kind, name, body, tags=None, *, tx=None) -> DocumentRecord:
-        key = (kind, name)
-        if key in self.docs:
-            raise DocumentExistsError(kind, name)
-        self.docs[key] = {"active": 1, "versions": {1: (dict(body), list(tags or []))}}
-        return DocumentRecord(kind=kind, name=name, active_version=1, is_active=True, created_at="t")
-
-    async def save_version(self, kind, name, body, tags=None, *, tx=None) -> DocumentVersion:
-        doc = self.docs.get((kind, name))
-        if doc is None:
-            raise DocumentNotFoundError(kind, name)
-        new_version = max(doc["versions"]) + 1
-        doc["versions"][new_version] = (dict(body), list(tags or []))
-        doc["active"] = new_version
-        return DocumentVersion(version=new_version, body=body, tags=list(tags or []), created_at="t", is_current=True)
-
-    async def list(self, kind) -> list[DocumentRecord]:
-        return [
-            DocumentRecord(kind=k, name=n, active_version=d["active"], is_active=True, created_at="t")
-            for (k, n), d in self.docs.items()
-            if k == kind
-        ]
-
-    async def get(self, kind, name) -> DocumentRecord:
-        doc = self._require(kind, name)
-        return DocumentRecord(kind=kind, name=name, active_version=doc["active"], is_active=True, created_at="t")
-
-    async def get_active_body(self, kind, name, *, tx=None, for_update=False) -> dict[str, Any]:
-        doc = self._require(kind, name)
-        return dict(doc["versions"][doc["active"]][0])
-
-    async def list_versions(self, kind, name) -> list[DocumentVersion]:
-        doc = self._require(kind, name)
-        return [
-            DocumentVersion(version=v, body=body, tags=tags, created_at="t", is_current=v == doc["active"])
-            for v, (body, tags) in sorted(doc["versions"].items())
-        ]
-
-    async def get_version(self, kind, name, version, *, tx=None) -> DocumentVersion:
-        doc = self.docs.get((kind, name))
-        if doc is None or version not in doc["versions"]:
-            raise DocumentVersionNotFoundError(kind, name, version)
-        body, tags = doc["versions"][version]
-        return DocumentVersion(
-            version=version, body=body, tags=tags, created_at="t", is_current=version == doc["active"]
-        )
-
-    async def rollback(self, kind, name, version, *, tx=None) -> DocumentRecord:
-        doc = self.docs.get((kind, name))
-        if doc is None or version not in doc["versions"]:
-            raise DocumentVersionNotFoundError(kind, name, version)
-        doc["active"] = version
-        return DocumentRecord(kind=kind, name=name, active_version=version, is_active=True, created_at="t")
-
-    async def soft_delete(self, kind, name) -> None:
-        self._require(kind, name)
-        del self.docs[(kind, name)]
-
-    async def delete(self, kind, name, *, tx=None) -> None:
-        self._require(kind, name)
-        del self.docs[(kind, name)]
-
-    async def rename(self, kind, name, new_name) -> DocumentRecord:  # pragma: no cover - unused
-        raise NotImplementedError
-
-    def transaction(self):  # pragma: no cover - unused by the profile view
-        raise NotImplementedError
-
-    def _require(self, kind, name) -> dict[str, Any]:
-        doc = self.docs.get((kind, name))
-        if doc is None:
-            raise DocumentNotFoundError(kind, name)
-        return doc
+from ..config.fake_pipeline import FakeLiveSurfaceChecks
 
 
 class _FakeManager:
@@ -141,12 +53,13 @@ class _FakeManager:
 
 @pytest.fixture
 def view() -> SettingsProfileStoreView:
-    return SettingsProfileStoreView(_MemStore())
+    return SettingsProfileStoreView(MemoryVersionedStore())
 
 
 @pytest.fixture(autouse=True)
 def _wire(monkeypatch: pytest.MonkeyPatch, view: SettingsProfileStoreView) -> None:
     monkeypatch.setattr(profile_ops, "component_store_configured", lambda _component: True)
+    monkeypatch.setattr(versioning_gate, "component_store_configured", lambda _component: True)
     monkeypatch.setattr(profile_ops, "settings_profile_store", lambda: view)
     # ``put_profile`` and ``diff_profile`` judge ownership over this process's own deployment,
     # a one-worker fleet, so only an X-band, deployment-set or dangling payload is refused.
@@ -156,7 +69,12 @@ def _wire(monkeypatch: pytest.MonkeyPatch, view: SettingsProfileStoreView) -> No
         profile_ops.ConfigService,
         "from_app",
         classmethod(
-            lambda cls: ConfigService(config_manager=_FakeManager(), admin=None, bus=bus, combo_check=ComboChecks())  # type: ignore[arg-type]
+            lambda cls: ConfigService(
+                config_manager=_FakeManager(),  # type: ignore[arg-type]
+                admin=None,  # type: ignore[arg-type]
+                bus=bus,
+                live_surface_checks=FakeLiveSurfaceChecks(),
+            )
         ),
     )
 
@@ -230,7 +148,12 @@ async def test_put_refuses_a_dangling_env_marker(monkeypatch: pytest.MonkeyPatch
         profile_ops.ConfigService,
         "from_app",
         classmethod(
-            lambda cls: ConfigService(config_manager=_Manager(), admin=None, bus=FakeBus(), combo_check=ComboChecks())  # type: ignore[arg-type]
+            lambda cls: ConfigService(
+                config_manager=_Manager(),  # type: ignore[arg-type]
+                admin=None,  # type: ignore[arg-type]
+                bus=FakeBus(),
+                live_surface_checks=FakeLiveSurfaceChecks(),
+            )
         ),
     )
     with pytest.raises(BadRequestError, match="NEEDED"):
@@ -453,7 +376,7 @@ async def test_list_empty_when_store_unconfigured(monkeypatch: pytest.MonkeyPatc
 
 
 async def test_reads_refuse_501_when_store_unconfigured(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(profile_ops, "component_store_configured", lambda _component: False)
+    monkeypatch.setattr(versioning_gate, "component_store_configured", lambda _component: False)
     with pytest.raises(NotSupportedError):
         await profile_ops.get_profile("p")
     with pytest.raises(NotSupportedError):
@@ -470,7 +393,7 @@ def _stub_apply_service(monkeypatch: pytest.MonkeyPatch, outcome: ProfileApplyOu
     seen: dict[str, Any] = {}
 
     class _Svc:
-        async def apply_replace_env(self, env, *, save_previous):  # type: ignore[no-untyped-def]
+        async def apply_replace_env(self, env, *, save_previous, judge_setting_values):  # type: ignore[no-untyped-def]
             seen["env"] = env
             seen["save_previous"] = save_previous
             if outcome.self_exit_armed:
@@ -612,7 +535,6 @@ async def test_apply_absent_is_404() -> None:
     ids=["with-marks-row", "without-marks-row"],
 )
 async def test_save_previous_version_snapshots_the_stored_band_as_a_profile(
-    monkeypatch: pytest.MonkeyPatch,
     view: SettingsProfileStoreView,
     stored: dict[str, str],
     expected_env: dict[str, str],
@@ -620,9 +542,7 @@ async def test_save_previous_version_snapshots_the_stored_band_as_a_profile(
 ) -> None:
     # The @previous snapshot is the pre-apply stored env in the profile shape: the rows without
     # the marks variable, the band's own marks in ``secret_keys``. Applying it writes the
-    # pre-apply band back exactly, whatever the live manifest's connectors declare.
-    live_manifest = {"connectors": [{"id": "acme", "kind": "oauth", "client_secret_env": "ACME_CLIENT_SECRET"}]}
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(admin=SimpleNamespace(live_manifest=live_manifest)))
+    # pre-apply band back exactly.
     await profile_ops._save_previous_version(dict(stored))
 
     body = await view.get_active_body("@previous")
@@ -635,7 +555,7 @@ async def test_apply_maps_refusal_to_400(monkeypatch: pytest.MonkeyPatch, view: 
     await view.create_profile("p", SettingsProfileBody(**_body(env={"A": "1"}, secret_keys=[])))
 
     class _Svc:
-        async def apply_replace_env(self, env, *, save_previous):  # type: ignore[no-untyped-def]
+        async def apply_replace_env(self, env, *, save_previous, judge_setting_values):  # type: ignore[no-untyped-def]
             raise ValueError("Refusing to apply: SUB_MCP_REDIS_URL is set by the deployment.")
 
     monkeypatch.setattr(profile_ops.ConfigService, "from_app", classmethod(lambda cls: _Svc()))
@@ -691,7 +611,7 @@ class _MarkedManager(ExclusiveWriteStore):
 
 
 def _live_check_service(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Serve the booted check app's combo check through a service over a one-worker fleet.
+    """Serve the booted check app's live-surface checks through a service over a one-worker fleet.
 
     The booted app joins the bus its boot builds; the service judges ownership over its own.
     """
@@ -704,7 +624,7 @@ def _live_check_service(monkeypatch: pytest.MonkeyPatch) -> None:
                 config_manager=_MarkedManager(),  # type: ignore[arg-type]
                 admin=None,  # type: ignore[arg-type]
                 bus=FakeBus(),  # type: ignore[arg-type]
-                combo_check=instance.app.extensions,
+                live_surface_checks=ServingSideChecks(instance.app),
             )
         ),
     )
@@ -738,19 +658,8 @@ async def test_apply_profile_refuses_an_env_the_combo_check_refuses(
 # -- the bus cannot answer ------------------------------------------------------
 
 
-class _OutageBus(FakeBus):
-    """A bus that answers until ``down`` is set, then fails its census the way a severed bus does."""
-
-    down = False
-
-    async def census(self) -> list[WorkerRow]:
-        if self.down:
-            raise ClientDisconnectedError("bus down")
-        return await super().census()
-
-
 async def _sibling_read_then_outage(monkeypatch: pytest.MonkeyPatch, key: str) -> None:
-    bus = _OutageBus(origin="serve-x", remotes=["backend-1"])
+    bus = OutageBus(origin="serve-x", remotes=["backend-1"])
     bus.rows[1].deployment_keys = [key]
     await fleet_deployment_ownership(bus)
     bus.down = True
@@ -759,7 +668,12 @@ async def _sibling_read_then_outage(monkeypatch: pytest.MonkeyPatch, key: str) -
         profile_ops.ConfigService,
         "from_app",
         classmethod(
-            lambda cls: ConfigService(config_manager=_FakeManager(), admin=None, bus=bus, combo_check=ComboChecks())  # type: ignore[arg-type]
+            lambda cls: ConfigService(
+                config_manager=_FakeManager(),  # type: ignore[arg-type]
+                admin=None,  # type: ignore[arg-type]
+                bus=bus,
+                live_surface_checks=FakeLiveSurfaceChecks(),
+            )
         ),
     )
 

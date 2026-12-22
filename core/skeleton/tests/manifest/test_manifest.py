@@ -3,7 +3,7 @@ building, and the include/exclude filter predicates."""
 
 import pytest
 
-from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.manifest import Manifest, nearest_parent_package
 
 
 def _manifest() -> Manifest:
@@ -91,6 +91,14 @@ def test_should_include_records_decisions_without_polluting_config():
     # The decisions are recorded off to the side instead.
     assert "upper" in m.resolved_includes["pkg.text_tools"]
     assert "danger" in m.resolved_excludes["pkg.text_tools"]
+
+
+def test_nearest_parent_package_is_the_longest_candidate_prefix():
+    candidates = {"pkg", "pkg.math_tools"}
+    assert nearest_parent_package("pkg.math_tools.sub.deep", candidates) == "pkg.math_tools"
+    assert nearest_parent_package("pkg.math_tools", candidates) == "pkg.math_tools"
+    assert nearest_parent_package("pkg.text_tools", candidates) == "pkg"
+    assert nearest_parent_package("pkg_other.math_tools", candidates) is None
 
 
 def test_find_module_longest_prefix_via_submodule():

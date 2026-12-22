@@ -86,7 +86,8 @@ async def test_schedule_fires_across_reload_then_unschedules_cross_worker(
     await api_a.post(
         "/api/schedules",
         json={
-            "tool_name": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "tool_kwargs": {"key": key, "value": "tick"},
             "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},
             "schedule_name": schedule_name,
@@ -144,7 +145,7 @@ async def test_schedule_fires_across_reload_then_unschedules_cross_worker(
     listing = await api_b.get("/api/schedules")
     (row,) = [row for row in listing if row.get("name") == schedule_name]
     # A typed ``ScheduleListRow`` on every backend: the fired tool and the cadence.
-    assert row["tool"] == "e2e_record", row
+    assert (row["target_kind"], row["target_name"]) == ("tool", "e2e_record"), row
     assert row["cadence"] == {"kind": "interval", "every": float(_INTERVAL_SECONDS), "relative": False}, row
 
     # Unschedule THROUGH replica B — the schedule B never created, proving the
@@ -159,3 +160,47 @@ async def test_schedule_fires_across_reload_then_unschedules_cross_worker(
     # And it is gone from the listing.
     listing_after = await api_b.get("/api/schedules")
     assert not any(row.get("name") == schedule_name for row in listing_after), listing_after
+
+
+# The stack boot inside the first test's timer (120) + the two run waits (2 x 40) + the quiescence wait (30).
+@pytest.mark.timeout(240)
+async def test_run_now_and_a_set_next_run_each_run_an_hourly_schedule_once(
+    schedule_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api = schedule_stack.api(port=schedule_stack.port_a)
+    key = uniq("by-hand")
+    name = uniq("hourly")
+    await api.post(
+        "/api/schedules",
+        json={
+            "target_kind": "tool",
+            "target_name": "e2e_record",
+            "tool_kwargs": {"key": key, "value": "tick"},
+            "cadence": {"kind": "interval", "every": 3600},
+            "schedule_name": name,
+        },
+    )
+
+    async def reaches(runs: int) -> None:
+        async def reached() -> bool:
+            return await _firing_count(schedule_stack, key) >= runs
+
+        await wait_for_async(reached, deadline=40.0, message=f"schedule {name!r} never made its run {runs}")
+
+    async def next_run() -> float:
+        (row,) = [row for row in await api.get("/api/schedules") if row["name"] == name]
+        return row["next_run_at_ts"]
+
+    async with schedule_stack.mcp(port=schedule_stack.port_a) as mcp:
+        before = await next_run()
+        queued = (await mcp.call_tool("backend_run_schedule_now", {"name": name})).data
+        assert queued == {"status": "queued", "name": name}
+        await reaches(1)
+        assert await next_run() == before
+
+        updated = (await mcp.call_tool("backend_update_schedule", {"name": name, "next_run_in_ms": 2000})).data
+        assert updated["status"] == "updated", updated
+        await reaches(2)
+
+    assert await _wait_quiescent(schedule_stack, key, quiet_for=5.0, deadline=30.0) == 2
+    await api.delete(f"/api/schedules/{name}")

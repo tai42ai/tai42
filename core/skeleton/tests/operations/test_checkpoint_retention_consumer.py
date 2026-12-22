@@ -5,7 +5,7 @@ interrupt, resumes and finishes, then marks its thread finished through the kit.
 past the finished horizon the platform sweep deletes it and leaves an unmarked thread alone; a
 filter the consumer registers under ``probe`` spares a marked thread it claims (reported in
 ``spared``), and a thread the consumer marks active again is not swept. Runs on the in-process
-and sqlite stores, and on real Redis / Postgres when they are configured.
+and sqlite stores in the unit pass, and on real Redis / Postgres in the ``integration`` pass.
 
 The consumer also declares a shorter retention for some of its threads: their writes go through
 the saver the registry hands for that retention, their finished mark is due the declared finished
@@ -14,7 +14,6 @@ life after the terminal, and on a swept store their declared waiting is their ow
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator, Sequence
 from datetime import UTC, datetime, timedelta
@@ -36,6 +35,8 @@ from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.operations import checkpoints as checkpoints_ops
+
+from .._env_gated_tiers import require_real_pg, require_real_redis
 
 
 def _append(left: list[str], right: list[str]) -> list[str]:
@@ -85,16 +86,11 @@ class _Later(datetime):
 def _store(request: pytest.FixtureRequest, tmp_path: Any) -> tuple[str, str | None]:
     provider = request.param
     if provider == "sqlite":
-        pytest.importorskip("aiosqlite")
         return provider, str(tmp_path / "probe.db")
     if provider == "redis":
-        url = os.environ.get("TAI42_SKELETON_REAL_REDIS_URL")
-        if not url:
-            pytest.skip("real-Redis consumer test is opt-in: set TAI42_SKELETON_REAL_REDIS_URL to a Redis 8 URL")
-        return provider, url
+        return provider, require_real_redis("the consumer's real Redis 8 checkpoint saver")
     if provider == "postgres":
-        if os.environ.get("TAI42_SKELETON_REAL_PG") not in ("1", "true", "True"):
-            pytest.skip("real-Postgres consumer test is opt-in: set TAI42_SKELETON_REAL_PG=1 and the PG env")
+        require_real_pg("the consumer's real database")
         from tai42_kit.db import database_settings
 
         return provider, database_settings("default").pg_dsn

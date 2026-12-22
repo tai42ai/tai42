@@ -17,41 +17,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from tai42_contract.app import tai42_app
-from tai42_contract.storage import Storage
-
-
-class _FakeStorageFacet:
-    def __init__(self) -> None:
-        self.registered: type[Storage] | None = None
-
-    def register_storage(self, cls: type[Storage] | None = None):
-        def decorator(target: type[Storage]) -> type[Storage]:
-            self.registered = target
-            return target
-
-        return decorator(cls) if cls is not None else decorator
-
-
-class _FakeClientsFacet:
-    def __init__(self) -> None:
-        self.client: object | None = None
-
-    def client_ctx(self, client_cls: type, settings: object = None, *, fresh: bool = False, **kwargs: object):
-        client = self.client
-
-        @asynccontextmanager
-        async def _ctx() -> AsyncIterator[object]:
-            if client is None:
-                raise RuntimeError("test must install a mock client via the `client` fixture")
-            yield client
-
-        return _ctx()
+from tai42_kit.clients.testing import ClientsYieldingOne
+from tai42_kit.plugins.testing import RecordingStorage
 
 
 class _FakeApp:
     def __init__(self) -> None:
-        self.storage = _FakeStorageFacet()
-        self.clients = _FakeClientsFacet()
+        self.storage = RecordingStorage()
+        self.clients = ClientsYieldingOne()
 
 
 _fake_app = _FakeApp()

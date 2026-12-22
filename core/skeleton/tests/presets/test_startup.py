@@ -7,7 +7,7 @@ persisted versioned preset is re-registered as the app BOOTS, and a stale preset
 is QUARANTINED without aborting the boot (which runs under ``raise_on_error=True``).
 
 The store is configured by setting ``TAI_DATABASE_DEFAULT_PG_PASSWORD`` (the gate that
-lets the handler open Postgres), and the ``pg`` fixture points that open at the
+lets the handler open Postgres), and the ``versioning_pg`` fixture points that open at the
 in-memory fake — so the boot path runs the true store + engine offline.
 """
 
@@ -16,13 +16,15 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from tai42_contract.presets import PresetBody
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
+from .._fakes.preset_ownership import store_preset_body
 from ..versioning.conftest import FakeVersioningPg
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
@@ -40,17 +42,9 @@ def store_configured(monkeypatch) -> None:
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
 
 
-async def _seed(name: str, base_tool: str) -> None:
-    """Persist a versioned preset directly through the generic store, so it is
-    present in the store BEFORE the app boots (the create route's view guard is
-    bypassed to also model a name that only became a foreign tool after persist)."""
-    body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs={"units": "v"}, extensions=[])
-    await app.versioning.store.create("preset", name, body.model_dump())
-
-
-def test_startup_hook_reregisters_versioned_preset(pg: FakeVersioningPg, store_configured):
+def test_startup_hook_reregisters_versioned_preset(versioning_pg: FakeVersioningPg, store_configured):
     async def run():
-        await _seed("ver", "weather")
+        await store_preset_body("ver", "weather", {"units": "v"})
         # Boot: the on_startup handler rehydrates the persisted preset.
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -61,11 +55,10 @@ def test_startup_hook_reregisters_versioned_preset(pg: FakeVersioningPg, store_c
     asyncio.run(run())
 
 
-def test_startup_hook_quarantines_foreign_name_without_bricking_boot(pg: FakeVersioningPg, store_configured):
+def test_startup_hook_quarantines_foreign_name_without_bricking_boot(versioning_pg: FakeVersioningPg, store_configured):
     async def run():
         # A persisted preset whose NAME is occupied by the live base tool "echo".
-        body = PresetBody(base_tool="weather", description="d", fixed_kwargs={}, extensions=[])
-        await app.versioning.store.create("preset", "echo", body.model_dump())
+        await store_preset_body("echo", "weather")
 
         # Boot succeeds (no raise) even though this preset can't register.
         async with app.app_context(_manifest()):
@@ -78,9 +71,11 @@ def test_startup_hook_quarantines_foreign_name_without_bricking_boot(pg: FakeVer
     asyncio.run(run())
 
 
-def test_startup_hook_quarantines_missing_base_tool_without_bricking_boot(pg: FakeVersioningPg, store_configured):
+def test_startup_hook_quarantines_missing_base_tool_without_bricking_boot(
+    versioning_pg: FakeVersioningPg, store_configured
+):
     async def run():
-        await _seed("orphan", "gone_tool")
+        await store_preset_body("orphan", "gone_tool", {"units": "v"})
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
             assert mgr.is_quarantined("orphan")
@@ -90,30 +85,29 @@ def test_startup_hook_quarantines_missing_base_tool_without_bricking_boot(pg: Fa
     asyncio.run(run())
 
 
-def test_startup_hook_skipped_when_store_unconfigured(pg: FakeVersioningPg, monkeypatch):
+def test_startup_hook_skipped_when_store_unconfigured(versioning_pg: FakeVersioningPg, monkeypatch):
     async def run():
         # Skeleton database unconfigured: the boot hook must not touch the store, even
         # though a row exists — so the preset is NOT rehydrated (and no pg read). The
         # seed runs before the gate is closed so a row exists to prove the skip.
-        await _seed("ver", "weather")
+        await store_preset_body("ver", "weather", {"units": "v"})
         monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
         # The registry serves what it resolved during the seed until a settings reset.
         reset_all_settings()
-        pg.executed.clear()
+        versioning_pg.executed.clear()
         async with app.app_context(_manifest()):
             assert not app.preset_manager.is_registered("ver")
-        assert pg.executed == []  # the gate skipped the Postgres open entirely
+        assert versioning_pg.executed == []  # the gate skipped the Postgres open entirely
 
     asyncio.run(run())
 
 
-def test_startup_hook_preset_owned_base_quarantined_either_order(pg: FakeVersioningPg, store_configured):
+def test_startup_hook_preset_owned_base_quarantined_either_order(versioning_pg: FakeVersioningPg, store_configured):
     async def run():
         # "chained" precedes "legit" by name (list_presets orders by name), and its
         # base_tool is a preset — quarantined regardless of load order.
-        await _seed("legit", "weather")
-        chained = PresetBody(base_tool="legit", description="d", fixed_kwargs={}, extensions=[])
-        await app.versioning.store.create("preset", "chained", chained.model_dump())
+        await store_preset_body("legit", "weather", {"units": "v"})
+        await store_preset_body("chained", "legit")
 
         async with app.app_context(_manifest()):
             mgr = app.preset_manager

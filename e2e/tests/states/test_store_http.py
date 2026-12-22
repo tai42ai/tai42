@@ -5,7 +5,7 @@ One composed path on ``core_stack`` walks the whole ledger a real declaration ta
 declare a state with its subject kinds, upload a template and attach it (so a path is
 governed by a ``composing`` regime), then drive the record doors — a whole-path
 ``set`` over the composing path is refused (422), the keyed ``set_by_key`` op is
-accepted, the write ledger records the ``api`` door with the touched paths, a
+accepted, the write ledger records the ``api:states`` door with the touched paths, a
 content search finds the subject, a fold aliases one subject onto another, and an
 additive migration re-validates every record. A validate leg pins that the record
 validate door answers exactly what the kit's store-free ``RecordValidator`` answers
@@ -32,9 +32,11 @@ from tai42_kit.states.record_validation import RecordValidator
 
 from tai42_e2e import Infra
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.index_pages import listed_rows
 from tai42_e2e.manifests import build_replicas_stack
 from tai42_e2e.pgwire import PgStatementTap
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.state_records import record_path
 from tai42_e2e.tcprelay import TcpRelay, wait_relay_ready
 
 # The OFF door's machine-readable refusal code (``operations.states._NOT_CONFIGURED_CODE``).
@@ -42,11 +44,7 @@ _NOT_CONFIGURED_CODE = "states-not-configured"
 
 
 def _record_path(state: str, target_kind: str, target_name: str, kind: str, key: str) -> str:
-    # Each segment is percent-encoded (``safe=""`` encodes ``/`` too), the same contract
-    # the SDK and CLI apply, so a subject key that carries ``/`` (a thread id) forms one
-    # path segment the record doors route to intact rather than splitting.
-    parts = [quote(part, safe="") for part in (state, target_kind, target_name, kind, key)]
-    return "/api/states/{}/records/{}/{}/{}/{}".format(*parts)
+    return record_path(state, {"target_kind": target_kind, "target_name": target_name, "kind": kind, "key": key})
 
 
 @pytest.mark.needs("kind:states")
@@ -148,13 +146,13 @@ async def test_core_stack_composed_state_store_path(core_stack: TaiStack, uniq: 
     read = await api.get(record)
     assert read["data"]["box"]["items"] == [{"id": "a-42", "label": "status"}]
 
-    # -- the write ledger records the ``api`` door with the touched paths -------
+    # -- the write ledger records the ``api:states`` door with the touched paths -
     writes_page = await api.get(f"{record}/writes")
     # A single write fits one page, so the keyset cursor is exhausted (null).
     assert writes_page["next_cursor"] is None
     writes = writes_page["items"]
     assert len(writes) == 1
-    assert writes[0]["origin"]["door"] == "api"
+    assert writes[0]["origin"]["door"] == "api:states"
     assert writes[0]["paths"] == [["box", "items"]]
 
     # -- a content search finds the subject ------------------------------------
@@ -564,7 +562,7 @@ async def test_core_stack_record_key_with_slash_round_trips_by_url(
 
     # -- the ``/writes`` sub-action of the slashed key resolves (not mis-routed) --
     writes_page = await api.get(f"{record}/writes")
-    assert [w["origin"]["door"] for w in writes_page["items"]] == ["api", "api"]
+    assert [w["origin"]["door"] for w in writes_page["items"]] == ["api:states", "api:states"]
 
     # -- a key whose tail is the sub-action name ``writes`` addresses the record --
     tail_key = "conv/writes"
@@ -628,7 +626,7 @@ async def test_auth_stack_slashed_key_record_door_is_gated_for_a_non_admin_key(
     merged = await caller.request("PATCH", record, json={"note": "second"})
     assert merged["data"]["note"] == "second"
     writes_page = await caller.get(f"{record}/writes")
-    assert [w["origin"]["door"] for w in writes_page["items"]] == ["api", "api"]
+    assert [w["origin"]["door"] for w in writes_page["items"]] == ["api:states", "api:states"]
     await caller.delete(record)
     assert await caller.get(record) is None
 
@@ -709,8 +707,8 @@ async def test_a_door_binding_save_resolves_its_named_template_references_in_one
         return {
             "name": name,
             "topic": uniq("door-topic").replace("_", "-"),
-            "tool": "e2e_echo",
-            "execution_key": uniq("door-exec"),
+            "target_kind": "tool",
+            "target_name": "e2e_echo",
             "state_binding": binding,
         }
 
@@ -732,7 +730,7 @@ async def test_a_door_binding_save_resolves_its_named_template_references_in_one
         f"a save naming two programs sent {two_references} statements carrying the state's name, "
         f"one naming a single program {one_reference}"
     )
-    hooks_before = {item["name"] for item in (await api.get("/api/hooks"))["items"]}
+    hooks_before = set(await listed_rows(api, "/api/hooks"))
     assert first in hooks_before
 
     # A reference to a template the binding neither attaches nor declares is refused, after the
@@ -743,7 +741,7 @@ async def test_a_door_binding_save_resolves_its_named_template_references_in_one
     assert refused.json()["error"] == (
         f"invalid hook params: template {absent!r} is not attached on state {state!r}"
     ), refused.text
-    hooks_after = {item["name"] for item in (await api.get("/api/hooks"))["items"]}
+    hooks_after = set(await listed_rows(api, "/api/hooks"))
     assert hooks_after == hooks_before
     served = await api.get(f"/api/states/{state}")
     assert [m["template"] for m in served["attachments"]] == [template]

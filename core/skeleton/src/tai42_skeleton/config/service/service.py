@@ -24,11 +24,13 @@ drives never severs it. A writer abandoned before its span's entry completed rel
 config-write lock at once and leaves the entry to its thread, which exits the span as soon
 as it is in; the store span keeps the next writer out until then. A writer whose
 cancellation lands as its entry completes exits the span itself. A span's exit completes
-before its writer returns. A span whose exit fails after the persist is recorded on the
-result (``span_release_error``), and the reload / broadcast tail still runs
-(:mod:`~tai42_skeleton.config.service.exclusion`). Lock order: config-write lock → store
-write span → reload gate → fork gate, never the reverse; nothing that holds the reload gate
-writes config.
+before its writer returns. A release of the write exclusion that fails after the persist is
+recorded on the result under its name (``span_release_error``), and the reload / broadcast tail
+still runs
+(:mod:`~tai42_skeleton.config.service.exclusion`). An env write also holds the records of the
+stored files it newly names from their check through its env persist. Lock order: config-write
+lock → store write span → stored-file records → reload gate → fork gate, never the reverse;
+nothing that holds the reload gate writes config.
 
 Validation resolves ``!ENV`` markers against the env the store converges every worker to
 (:meth:`_converged_env`), not against this process's env alone: a key another worker
@@ -91,7 +93,6 @@ from __future__ import annotations
 import copy
 import logging
 import os
-import sys
 from typing import TYPE_CHECKING, Any, cast
 
 from tai42_kit.process_lock import ProcessLock
@@ -100,23 +101,22 @@ from tai42_skeleton.app.recycle import RecycleReport, orchestrate_recycle
 from tai42_skeleton.app.writer_exit import require_writer_exit_held
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, resolve_deployment_ownership
 from tai42_skeleton.config.errors import OrphanEnvWriteError
-from tai42_skeleton.config.secret_seal import _leaving_connector_secrets
 from tai42_skeleton.config.service.broadcast import _BroadcastMixin
 from tai42_skeleton.config.service.exclusion import WriteSpan, write_exclusion
 from tai42_skeleton.config.service.profile_apply import _ProfileApplyMixin
 from tai42_skeleton.config.service.resolution import _environ, _ResolutionMixin
 from tai42_skeleton.config.service.results import ApplyResult, PersistedChange
 from tai42_skeleton.config.service.selection_holders import refuse_held_unpicks
-from tai42_skeleton.config.service.validation import _ValidationMixin
+from tai42_skeleton.config.service.validation import _ValidationMixin, validated_manifest
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, format_secret_marks, parse_secret_marks
+from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, format_secret_marks
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
     from contextlib import AbstractAsyncContextManager
 
     from tai42_skeleton.app.bus import WorkerBus
-    from tai42_skeleton.config.service.results import _ComboCheck, _FleetPublisher, _ManifestStore, _ReloadAdmin
+    from tai42_skeleton.config.service.results import _FleetPublisher, _LiveSurfaceChecks, _ManifestStore, _ReloadAdmin
     from tai42_skeleton.config.service.validation import _ManifestValidationInputs
 
 logger = logging.getLogger(__name__)
@@ -147,8 +147,7 @@ def _unchanged(_document: dict[str, Any]) -> None:
 # every other entry releases both before ``_reload_and_broadcast`` acquires the reload gate, and
 # nothing that holds the reload gate writes config — no deadlock.
 _config_write_lock = ProcessLock()
-if sys.platform != "win32":
-    os.register_at_fork(after_in_child=_config_write_lock.reset_after_fork)
+os.register_at_fork(after_in_child=_config_write_lock.reset_after_fork)
 
 
 class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _BroadcastMixin):
@@ -164,21 +163,22 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         admin: _ReloadAdmin,
         bus: _FleetPublisher,
         *,
-        combo_check: _ComboCheck,
+        live_surface_checks: _LiveSurfaceChecks,
         orchestrate: Callable[..., Awaitable[RecycleReport]] = orchestrate_recycle,
     ) -> None:
-        """Bind the config manager, the admin reload seam, the worker bus, the combo check and the recycle roll.
+        """Bind the config manager, the admin reload seam, the worker bus, the live-surface checks and the recycle roll.
 
-        ``combo_check`` lists the live serving generation's served tools, read once as a validation
-        input, and dry-run binds one extension combo of a tool over its served base, raising on a
-        refusal; the gate runs it on every combo of a candidate manifest. ``orchestrate`` is the fleet recycle
+        ``live_surface_checks`` lists the live serving generation's served tools, read once as a
+        validation input, dry-run binds one extension combo of a tool over its served base, and
+        checks the ``api_tools`` curation against the live operation faces, raising on a refusal;
+        the gate runs them on every candidate manifest. ``orchestrate`` is the fleet recycle
         roll a reload's recycle decision runs; it defaults to the running primitive
         and is injectable so the roll is exercised in isolation.
         """
         self._config_manager = config_manager
         self._admin = admin
         self._bus = bus
-        self._combo_check = combo_check
+        self._live_surface_checks = live_surface_checks
         self._orchestrate = orchestrate
 
     def _write_exclusion(self) -> AbstractAsyncContextManager[WriteSpan]:
@@ -203,23 +203,31 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         """
         return await resolve_deployment_ownership(self._bus, op_name)
 
+    async def read_deployment_settings(self, op_name: str) -> dict[str, str]:
+        """The settings the deployment holds now: the env every worker sharing the store converges to.
+
+        Judged by the fleet's ownership for ``op_name``, read once (:meth:`deployment_ownership`).
+        """
+        return self.effective_env({}, await self.deployment_ownership(op_name))
+
     @classmethod
     def from_app(cls) -> ConfigService:
         """Wire the pipeline from the running app.
 
         Pulls the active config manager, the admin reload seam, this process's worker bus and the
-        live extension combo check.
+        live-surface checks.
         """
         from tai42_contract.app import tai42_app
 
         from tai42_skeleton.app import instance
+        from tai42_skeleton.config.service.serving_side import ServingSideChecks
 
         return cls(
             config_manager=tai42_app.config.config_manager,
             # The bound app's admin facet is the skeleton's, which also lists a server's served names.
             admin=cast("_ReloadAdmin", tai42_app.admin),
             bus=instance.app.bus,
-            combo_check=instance.app.extensions,
+            live_surface_checks=ServingSideChecks(instance.app),
         )
 
     @classmethod
@@ -229,19 +237,19 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         A host-side process serves nothing: it runs the pipeline's write stage
         (:meth:`persist_change`) and the deployment converges on the change at its next start.
         It writes through the deployment's config manager, and reads the bus the boot read built
-        for the deployment-ownership census only. Its admin and combo check are the host-side
+        for the deployment-ownership census only. Its admin and live-surface checks are the host-side
         ones (:mod:`~tai42_skeleton.config.service.host_side`). Raises when the boot read did not
         run, as the process app's bus does.
         """
         from tai42_skeleton.app import instance
-        from tai42_skeleton.config.service.host_side import HostSideAdmin, HostSideComboCheck
+        from tai42_skeleton.config.service.host_side import HostSideAdmin, HostSideChecks
 
         app = instance.app
         return cls(
             config_manager=app.config.config_manager,
             admin=HostSideAdmin(),
             bus=app.bus,
-            combo_check=HostSideComboCheck(),
+            live_surface_checks=HostSideChecks(),
         )
 
     def read_manifest_document(self) -> dict[str, Any]:
@@ -276,22 +284,13 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         is SEALED against the pre-mutation document before it persists, so a mutator
         that ingests resolved secret values (a resolved round-trip) cannot bake a
         secret to disk — see :meth:`_seal_secrets`.
-
-        When the mutation DROPS an oauth connector, its ``client_secret_env`` NAME must
-        stay masked after removal (its value is not deleted), so this method DELEGATES to
-        the combined :meth:`apply_env_and_change` seam — persisting the marks union and the
-        manifest mutation atomically — instead of the plain transaction. When nothing
-        leaves, the plain path runs unchanged.
         """
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_change")
             preserved = self._read_preserved_manifest()
             candidate = copy.deepcopy(preserved)
             mutator(candidate)
-            if _leaving_connector_secrets(preserved, candidate):
-                persisted = await self._apply_change_with_leaving(mutator, ownership)
-            else:
-                persisted = await self._apply_change_locked(mutator, preserved, candidate, ownership)
+            persisted = await self._apply_change_locked(mutator, preserved, candidate, ownership)
         return PersistedChange(persisted, span.release_error)
 
     async def converge(self, persisted: PersistedChange) -> ApplyResult:
@@ -310,14 +309,14 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         candidate: dict[str, Any],
         ownership: DeploymentOwnership,
     ) -> dict[str, Any]:
-        """Validate, check and persist a manifest mutation that drops no oauth connector.
+        """Validate, check and persist a manifest mutation.
 
         Validated against the env the stored env converges to under ``ownership``. The caller holds
         the write exclusion.
         """
         # An invalid mutation is refused before the held-unpick check lists any MCP server.
         validated = await self._validate_manifest_noting_inputs(candidate, ownership)
-        await self._refuse_held_unpicks(preserved, candidate)
+        await self._refuse_held_unpicks(preserved, candidate, ownership)
         # The inputs a re-validation inside the transaction reads: the candidate's when nothing
         # moved, else a fresh snapshot taken by the last await before the transaction.
         inputs = validated if validated.unchanged() else await self._manifest_validation_inputs()
@@ -368,42 +367,34 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         against the CURRENT persisted manifest before it persists, so a replacement
         carrying a resolved secret (a resolved round-trip) is retagged or refused —
         see :meth:`_seal_secrets`.
-
-        When the replacement DROPS an oauth connector, its ``client_secret_env`` NAME must
-        stay masked after removal, so this method DELEGATES to the combined
-        :meth:`apply_env_and_change` seam with a replace-as-mutator (``clear()`` +
-        ``update()``, so the whole-document replace still DELETES omitted sections — never
-        a merge) — persisting the marks union and the replace atomically. When nothing
-        leaves, the plain replace runs unchanged.
         """
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_replace")
             preserved = self._read_preserved_manifest()
-            if _leaving_connector_secrets(preserved, document):
-
-                def replace_mutator(doc: dict[str, Any]) -> None:
-                    doc.clear()
-                    doc.update(document)
-
-                persisted = await self._apply_change_with_leaving(replace_mutator, ownership)
-            else:
-                validated = await self._validate_manifest_noting_inputs(document, ownership)
-                await self._refuse_held_unpicks(preserved, document)
-                # Validated again, against a fresh snapshot of its inputs, when the env, the bus
-                # setting, the live serving generation or its tool surface changed during the listing.
-                if not validated.unchanged():
-                    self._validate_manifest(document, ownership, await self._manifest_validation_inputs())
-                self._seal_secrets(document, preserved)
-                persisted = self._config_manager.replace_manifest(document)
+            validated = await self._validate_manifest_noting_inputs(document, ownership)
+            await self._refuse_held_unpicks(preserved, document, ownership)
+            # Validated again, against a fresh snapshot of its inputs, when the env, the bus
+            # setting, the live serving generation or its tool surface changed during the listing.
+            if not validated.unchanged():
+                self._validate_manifest(document, ownership, await self._manifest_validation_inputs())
+            self._seal_secrets(document, preserved)
+            persisted = self._config_manager.replace_manifest(document)
         return await self._reload_and_broadcast(document=persisted, span_release_error=span.release_error)
 
     async def _refuse_held_unpicks(
-        self, before: Mapping[str, Any], after: Mapping[str, Any], *, env: Mapping[str, str] | None = None
+        self,
+        before: Mapping[str, Any],
+        after: Mapping[str, Any],
+        ownership: DeploymentOwnership,
+        *,
+        env: Mapping[str, str] | None = None,
     ) -> None:
         """Refuse a write whose MCP selection change would stop picking a tool something still uses.
 
         Both documents are projected to the typed manifest; ``after`` resolves its ``!ENV`` markers
-        against ``env`` when given (the post-change env of a write that changes the env). Raises
+        against ``env`` when given (the post-change env of a write that changes the env). The holders
+        are judged in the write's candidate: ``after`` and the settings of ``env``, or, for a write
+        that keeps the env, the deployment's settings judged by the caller's ``ownership``. Raises
         the 409, 503 or 502 of :func:`refuse_held_unpicks` before anything persists. A write that keeps
         the env and leaves the ``mcp`` section as stored changes no selection and is not projected.
         """
@@ -415,34 +406,12 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         else:
             with _environ(dict(env), stored_env_file=self._stored_env_file()):
                 after_manifest = self._typed_projection(after)
-        await refuse_held_unpicks(before_manifest, after_manifest, self._admin.served_mcp_names)
+        settings_env = env if env is not None else self.effective_env({}, ownership)
+        await refuse_held_unpicks(before_manifest, after_manifest, self._admin.served_mcp_names, settings_env)
 
     def _typed_projection(self, document: Mapping[str, Any]) -> Manifest:
         """The resolved ``Manifest`` of a PRESERVED document, schema-checked, its combos not dry-run."""
-        return Manifest.model_validate(self._resolve(document))
-
-    async def _apply_change_with_leaving(
-        self, mutator: Callable[[dict[str, Any]], None], ownership: DeploymentOwnership
-    ) -> dict[str, Any]:
-        """Persist a manifest mutation that drops an oauth connector through the combined env+manifest seam.
-
-        The leaving ``client_secret_env`` names are folded into the stored
-        ``TAI_ENV_SECRET_KEYS`` marks and the manifest mutation land atomically. The caller
-        holds the write exclusion and runs the reload tail on the returned persisted
-        document once it has released it.
-
-        ``prepare`` returns an EMPTY change set and the caller's own ``mutator``:
-        :meth:`apply_env_and_change` itself computes the leaving names from the mutated
-        candidate and folds the marks union into the env write (written only when it grows
-        the stored set). Its validate/seal/persist rules then apply exactly as for the
-        combined seam's native callers, and a manifest-persist failure surfaces the same
-        :class:`OrphanEnvWriteError` (a marks write may have landed).
-        """
-
-        async def prepare(_stored: dict[str, str]) -> tuple[dict[str, str], Callable[[dict[str, Any]], None]]:
-            return {}, mutator
-
-        return await self._apply_env_and_change_locked(prepare, ownership)
+        return validated_manifest(self._resolve(document))
 
     async def apply_env_change(self, changes: dict[str, str], secret_keys: list[str] | None = None) -> ApplyResult:
         """Apply env changes, validating the effective config before anything is written.
@@ -460,10 +429,12 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
             changes = {**changes, SECRET_MARKS_ENV_VAR: format_secret_marks(dict.fromkeys(secret_keys))}
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_env_change")
-            await self._apply_env_change_locked(changes, ownership)
+            await self._apply_env_change_locked(changes, ownership, span, judge_setting_values=True)
         return await self._reload_and_broadcast(document=None, span_release_error=span.release_error)
 
-    async def apply_derived_env_change(self, derive: Callable[[dict[str, str]], dict[str, str]]) -> ApplyResult:
+    async def apply_derived_env_change(
+        self, derive: Callable[[dict[str, str]], dict[str, str]], *, judge_setting_values: bool = True
+    ) -> ApplyResult:
         """Apply env changes derived from the stored env, read under the write exclusion.
 
         ``derive`` receives the CURRENT stored env and returns the changes, so a write that
@@ -471,24 +442,34 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         validate, held-unpick and write steps as :meth:`apply_env_change`, and the reload and
         broadcast run once the exclusion is released. An exception ``derive`` raises propagates
         with nothing written.
+
+        ``judge_setting_values=False`` is for a write that puts back what stood before: a value a
+        loaded settings group refuses is then stored, except one of the settings the validation
+        itself reads. Every other refusal still runs.
         """
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_derived_env_change")
-            await self._apply_env_change_locked(derive(self._read_stored_env()), ownership)
+            await self._apply_env_change_locked(
+                derive(self._read_stored_env()), ownership, span, judge_setting_values=judge_setting_values
+            )
         return await self._reload_and_broadcast(document=None, span_release_error=span.release_error)
 
-    async def _apply_env_change_locked(self, changes: dict[str, str], ownership: DeploymentOwnership) -> None:
-        """Validate and write env ``changes`` judged by ``ownership``, the write exclusion held by the caller."""
+    async def _apply_env_change_locked(
+        self, changes: dict[str, str], ownership: DeploymentOwnership, span: WriteSpan, *, judge_setting_values: bool
+    ) -> None:
+        """Validate and write env ``changes`` judged by ``ownership``, inside the caller's exclusion ``span``."""
 
         def validate(inputs: _ManifestValidationInputs) -> None:
-            self._validate_env(changes, ownership, inputs)
+            self._validate_env(changes, ownership, inputs, judge_setting_values=judge_setting_values)
 
         validated = await self._env_validation_inputs()
         validate(validated.process)
         document = self._read_preserved_manifest()
-        await self._refuse_held_unpicks(document, document, env=self.effective_env(changes, ownership))
+        after = self.effective_env(changes, ownership)
+        await self._refuse_held_unpicks(document, document, ownership, env=after)
+        await self._hold_named_stored_files(span, after, ownership)
         # Validated again when the process env, the stored env or manifest, or the live serving
-        # generation or its tool surface changed while the held-unpick check awaited.
+        # generation or its tool surface changed while the held-unpick and stored-file checks awaited.
         await self._validate_again_if_moved(validated, validate)
         self._config_manager.write_env(changes)
 
@@ -497,6 +478,7 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         prepare: Callable[[dict[str, str]], Awaitable[tuple[dict[str, str], Callable[[dict[str, Any]], None]]]],
         *,
         manifest_pointer: str | None = None,
+        judge_setting_values: bool = True,
     ) -> ApplyResult:
         """Combined env-write + manifest-mutate as ONE consistent unit.
 
@@ -539,6 +521,11 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
 
         ``manifest_pointer`` is the caller's target pointer, named in the orphan report
         when it is known (``set_mcp_secret_env`` supplies it).
+
+        ``judge_setting_values=False`` is for a write whose values code not loaded yet will read (a
+        plugin install or update, imported by the reload after the write): a value a loaded
+        settings group refuses is then stored, a platform setting's included, except one of the
+        settings the validation itself reads. Every other refusal still runs.
         """
         # STEP 0-3 run under the write exclusion: the stored read, the caller's derive,
         # and both persists are one atomic span so a concurrent write cannot read the same
@@ -546,7 +533,13 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         # exclusion so ``reload_gate`` is never acquired while it is held.
         async with self._write_exclusion() as span:
             ownership = await self.deployment_ownership("apply_env_and_change")
-            persisted = await self._apply_env_and_change_locked(prepare, ownership, manifest_pointer=manifest_pointer)
+            persisted = await self._apply_env_and_change_locked(
+                prepare,
+                ownership,
+                span,
+                manifest_pointer=manifest_pointer,
+                judge_setting_values=judge_setting_values,
+            )
         # STEP 4 — lock RELEASED; reload + broadcast (acquires reload_gate) runs outside it.
         return await self._reload_and_broadcast(document=persisted, span_release_error=span.release_error)
 
@@ -554,10 +547,12 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         self,
         prepare: Callable[[dict[str, str]], Awaitable[tuple[dict[str, str], Callable[[dict[str, Any]], None]]]],
         ownership: DeploymentOwnership,
+        span: WriteSpan,
         *,
-        manifest_pointer: str | None = None,
+        manifest_pointer: str | None,
+        judge_setting_values: bool,
     ) -> dict[str, Any]:
-        """STEP 0-3 of :meth:`apply_env_and_change` judged by ``ownership``, the write exclusion held by the caller.
+        """STEP 0-3 of :meth:`apply_env_and_change` judged by ``ownership``, the caller holding the exclusion ``span``.
 
         Returns the persisted manifest for the caller's reload tail.
         """
@@ -576,22 +571,21 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
         preserved = self._read_preserved_manifest()
         candidate = copy.deepcopy(preserved)
         mutator(candidate)
-        # Stickiness across removal: an oauth connector this mutation DROPS keeps its
-        # secret value in the store, so fold its client_secret_env NAME into the marks
-        # union (stored union caller marks union leaving; written only when it grows the stored
-        # set) BEFORE the env write, so the value stays masked after the connector goes.
-        self._fold_leaving_secret_marks(changes, stored, preserved, candidate)
 
         def validate(inputs: _ManifestValidationInputs) -> None:
-            self._validate_env_and_manifest(changes, candidate, ownership, inputs)
+            self._validate_env_and_manifest(
+                changes, candidate, ownership, inputs, judge_setting_values=judge_setting_values
+            )
 
         validated = await self._env_validation_inputs()
         validate(validated.process)
-        await self._refuse_held_unpicks(preserved, candidate, env=self.effective_env(changes, ownership))
+        after = self.effective_env(changes, ownership)
+        await self._refuse_held_unpicks(preserved, candidate, ownership, env=after)
+        await self._hold_named_stored_files(span, after, ownership)
         # The candidate is validated again before the env write when the process env, the stored
         # env, or the live serving generation or its tool surface changed while the held-unpick
-        # check awaited. A moved stored manifest is checked inside the transaction, which
-        # re-applies the mutator to the live document and validates the result. The inputs
+        # and stored-file checks awaited. A moved stored manifest is checked inside the transaction,
+        # which re-applies the mutator to the live document and validates the result. The inputs
         # returned are current at the last await before the transaction, whose validation
         # binds over their served tools.
         inputs = (await self._validate_again_if_moved(validated, validate)).process
@@ -617,7 +611,9 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
             # (``_validate_manifest`` would wrongly reject the just-written store key its
             # os.environ marker resolution cannot see). It binds the combos over the served
             # tools taken by the last await before the transaction.
-            self._validate_env_and_manifest(changes, document, ownership, inputs)
+            self._validate_env_and_manifest(
+                changes, document, ownership, inputs, judge_setting_values=judge_setting_values
+            )
             self._seal_secrets(document, current)
 
         try:
@@ -637,31 +633,3 @@ class ConfigService(_ProfileApplyMixin, _ValidationMixin, _ResolutionMixin, _Bro
                 f"{label}{pointer}. Re-run the op to complete the manifest write."
             ) from exc
         return persisted
-
-    @staticmethod
-    def _fold_leaving_secret_marks(
-        changes: dict[str, str],
-        stored: Mapping[str, str],
-        preserved: Mapping[str, Any],
-        candidate: Mapping[str, Any],
-    ) -> None:
-        """Fold every dropped oauth ``client_secret_env`` NAME into ``changes[TAI_ENV_SECRET_KEYS]``.
-
-        Every NAME this change DROPS from the manifest is folded in so a leaving
-        connector's secret value stays masked after removal (its value is never deleted).
-
-        The union is ``stored marks union caller marks (already in ``changes`` when the caller
-        set them) union leaving names``, written back only when it GROWS the stored set — so a
-        no-op change never rewrites the marks and a leaving name already marked adds nothing.
-        Names only; env VALUES are untouched.
-        """
-        leaving = _leaving_connector_secrets(preserved, candidate)
-        if not leaving:
-            return
-        stored_marks = parse_secret_marks(stored.get(SECRET_MARKS_ENV_VAR))
-        base = (
-            parse_secret_marks(changes[SECRET_MARKS_ENV_VAR]) if SECRET_MARKS_ENV_VAR in changes else list(stored_marks)
-        )
-        final = list(dict.fromkeys([*base, *sorted(leaving)]))
-        if set(final) != set(stored_marks):
-            changes[SECRET_MARKS_ENV_VAR] = format_secret_marks(final)

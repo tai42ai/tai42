@@ -7,12 +7,11 @@ import base64
 from typing import cast
 
 import pytest
-from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import crypto
-from tai42_skeleton.connectors.oauth.crypto import ConnectorEncryptionConfigError
+from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError, ConnectorEncryptionConfigError
 
 from .conftest import CID, CID2, TEST_KEK_B64
 
@@ -41,7 +40,7 @@ def test_nonce_makes_ciphertext_unique_per_call():
 def test_connection_id_is_bound_as_aad():
     """A blob encrypted for one connection cannot be decrypted under another."""
     blob = crypto.encrypt(b"payload", aad=CID)
-    with pytest.raises(InvalidTag):
+    with pytest.raises(ConnectorBlobUnreadableError):
         crypto.decrypt(blob, aad=CID2)
 
 
@@ -55,7 +54,7 @@ def test_the_associated_data_is_the_given_string_bytes():
 def test_a_blob_sealed_under_another_namespace_does_not_open():
     """A client-store blob (``oauth-client:<row id>``) never opens as the connection with that id."""
     blob = crypto.encrypt(b"payload", aad=f"oauth-client:{CID}")
-    with pytest.raises(InvalidTag):
+    with pytest.raises(ConnectorBlobUnreadableError):
         crypto.decrypt(blob, aad=CID)
     assert crypto.decrypt(blob, aad=f"oauth-client:{CID}") == b"payload"
 
@@ -63,7 +62,7 @@ def test_a_blob_sealed_under_another_namespace_does_not_open():
 def test_tampered_ciphertext_raises():
     blob = bytearray(crypto.encrypt(b"payload", aad=CID))
     blob[-1] ^= 0x01  # flip a tag bit
-    with pytest.raises(InvalidTag):
+    with pytest.raises(ConnectorBlobUnreadableError):
         crypto.decrypt(bytes(blob), aad=CID)
 
 
@@ -106,14 +105,18 @@ def test_decrypt_uses_a_previous_key_from_the_ring(monkeypatch):
 
 def test_decrypt_fails_when_no_ring_key_matches(monkeypatch):
     # Once the old key is dropped from the ring (rotation converged, previous retired),
-    # a blob still under it is dead — surfacing as InvalidTag, never silently readable.
+    # a blob still under it is dead — surfacing as an unreadable blob with its text, never silently readable.
     blob = crypto.encrypt(b"payload", aad=CID)  # under A
     key_b = base64.b64encode(bytes(range(96, 128))).decode("ascii")
     monkeypatch.setenv("CONNECTORS_KEK", key_b)
     monkeypatch.delenv("CONNECTORS_KEK_PREVIOUS", raising=False)
     reset_all_settings()
-    with pytest.raises(InvalidTag):
+    with pytest.raises(ConnectorBlobUnreadableError) as raised:
         crypto.decrypt(blob, aad=CID)
+    assert str(raised.value) == (
+        "no key of the CONNECTORS_KEK ring opens this blob: "
+        "a wrong CONNECTORS_KEK, a corrupted blob or a blob sealed for another record"
+    )
 
 
 def test_decrypt_reporting_key_flags_current_vs_previous(monkeypatch):

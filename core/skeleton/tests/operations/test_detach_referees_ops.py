@@ -170,6 +170,7 @@ def test_a_role_member_reads_the_holders_its_role_reads_and_a_count_of_the_other
         "name": "presets",
         "locator": {"count": 1},
         "summary": "preset version: 1 not readable with your role",
+        "owned_kind": None,
     }
 
     async def run() -> None:

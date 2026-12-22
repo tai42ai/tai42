@@ -9,10 +9,12 @@ from inspect import Parameter, Signature
 from typing import Annotated, Any, NamedTuple, cast
 
 import mcp
+from fastmcp.tools.base import ToolResult
 from makefun import create_function
 from pydantic import MISSING, BaseModel, Field, TypeAdapter
 from pydantic.fields import FieldInfo
-from tai42_contract.errors import ClientDisconnectedError
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
+from tai42_contract.errors import ClientDisconnectedError, error_kind
 from tai42_contract.manifest import TaiMCPConfig
 from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
 from tai42_contract.secrets import SecretValue, contains_secrets
@@ -27,7 +29,7 @@ from tai42_kit.utils.data.secret_argument import SecretArgument, validate_reveal
 from tai42_kit.utils.data.string_util import makefun_func_name
 from tai42_kit.utils.unset import UNSET, without_unset
 
-from tai42_skeleton.connectors.runtime.resolver import (
+from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorAuthExpiredError,
     ConnectorConnectionError,
     ConnectorInsufficientScopeError,
@@ -43,6 +45,7 @@ from tai42_skeleton.connectors.token_injection import (
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest.transport import detect_transport
 from tai42_skeleton.monitoring import get_monitoring
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.settings.mcp_settings import mcp_dispatch_settings
 from tai42_skeleton.tools import mcp_health
 from tai42_skeleton.tools.adapters.input_root import InputRoot, extra_parameter, input_root
@@ -82,15 +85,18 @@ def _build_signature(
     shape: InputRoot,
     output_schema: dict[str, Any],
     schema_max_depth: int,
+    connection_parameter: Parameter | None = None,
 ) -> Signature:
     """One keyword parameter per declared field and, for an open root, a trailing ``**extra``.
 
-    Each parameter carries its field's type with the field's metadata (value constraints) and
+    Each field's parameter carries its field's type with the field's metadata (value constraints) and
     takes a platform-marked secret value itself (:data:`SecretArgument`). A required field's
     parameter has no default; every optional one defaults to :data:`UNSET`, the omitted-value
     marker the callable's body drops before it validates the call, so an argument nobody
     supplied is never validated nor sent. A field's authored default is advertised on its
     parameter's schema (``json_schema_extra``), not used as the parameter's value.
+    ``connection_parameter``, where given, stands as it is before the ``**extra``, which is named
+    apart from it too.
     """
     return_annotation = json_schema_to_pydantic_model(output_schema, "OutputModel", max_depth=schema_max_depth)
 
@@ -107,6 +113,8 @@ def _build_signature(
                 annotation=Annotated[field.annotation, *metadata, SecretArgument],
             )
         )
+    if connection_parameter is not None:
+        params.append(connection_parameter)
     if shape.is_open:
         params.append(extra_parameter({p.name for p in params}, Annotated[shape.extra_type, SecretArgument]))
 
@@ -143,11 +151,15 @@ def _unwrap_result_envelope(output: Any) -> Any:
 
     Applied only when the child advertised the wrap (see
     :func:`_wraps_result_envelope`). A ``{"result": <value>}`` dict yields its
-    inner value; any other shape — an error response (a ``CallToolResult``, not a
-    plain dict) or a value the child did not wrap — passes through untouched.
+    inner value; a ``ToolResult`` whose structured content is that envelope keeps it,
+    marked wrapped as FastMCP marks a wrapped result, so its reader unwraps it; any
+    other shape — an error response (a ``CallToolResult``, not a plain dict) or a
+    value the child did not wrap — passes through untouched.
     """
     if isinstance(output, dict) and set(output) == {"result"}:
         return output["result"]
+    if isinstance(output, ToolResult) and set(output.structured_content or {}) == {"result"}:
+        return output.model_copy(update={"meta": {"fastmcp": {"wrap_result": True}}})
     return output
 
 
@@ -229,6 +241,7 @@ async def _dispatch_once(
     tool_name: str,
     arguments: dict[str, Any],
     mcp_client: FastMCPClient,
+    connection: str | None,
 ):
     """Dispatch the call through the managed-credential seam, which drives the token-expired retry inside it.
 
@@ -238,7 +251,7 @@ async def _dispatch_once(
     is classified inside the seam, so it never reaches the reconnect retry as a
     disconnect.
     """
-    return await call_with_auth(config, transport, tool_name, arguments, mcp_client)
+    return await call_with_auth(config, transport, tool_name, arguments, mcp_client, connection=connection)
 
 
 async def _dispatch_with_reconnect(
@@ -247,6 +260,7 @@ async def _dispatch_with_reconnect(
     tool_name: str,
     arguments: dict[str, Any],
     mcp_client: FastMCPClient,
+    connection: str | None,
 ):
     """Dispatch through :func:`_dispatch_once` with a single fresh-session retry on a lost/unbuildable session.
 
@@ -262,7 +276,7 @@ async def _dispatch_with_reconnect(
     and re-raises a local misconfiguration or a programming error.
     """
     try:
-        response = await _dispatch_once(config, transport, tool_name, arguments, mcp_client)
+        response = await _dispatch_once(config, transport, tool_name, arguments, mcp_client, connection)
     except ClientDisconnectedError:
         logger.warning(
             "MCP dispatch lost its session or could not connect — retrying once (mcp='%s' tool='%s')",
@@ -270,7 +284,7 @@ async def _dispatch_with_reconnect(
             _log_safe(tool_name),
         )
         try:
-            response = await _dispatch_once(config, transport, tool_name, arguments, mcp_client)
+            response = await _dispatch_once(config, transport, tool_name, arguments, mcp_client, connection)
         except ClientDisconnectedError as exc:
             # The retry also failed (dead session again or a connect that still
             # could not build): the upstream MCP is unavailable. Convert to a
@@ -296,6 +310,8 @@ async def mcp_tool_call_wrapper(
     tool_name: str,
     tool_input_model: Any,
     tool_arguments: dict[str, Any],
+    *,
+    connection: str | None = None,
 ):
     """Pre-flight, dispatch, token-expired retry, and the call's span holding the wire arguments.
 
@@ -310,6 +326,8 @@ async def mcp_tool_call_wrapper(
     (``mcp_client.current(config=...)``), pooled per event-loop. The retry path
     rotates the config (rotated Authorization) and so opens a distinct
     connection — there is no single stable config to pin at this level.
+
+    ``connection`` is the id of the connection the call names, which the managed request acts as.
     """
     mcp_client = FastMCPClient()
     arguments, recorded = _build_input_value(tool_input_model, tool_arguments)
@@ -317,20 +335,20 @@ async def mcp_tool_call_wrapper(
     check_managed_transport(config, transport)
 
     with _remote_call_span(tool_name, recorded) as span:
-        response = await _dispatch_to_result(config, transport, tool_name, arguments, mcp_client)
+        response = await _dispatch_to_result(config, transport, tool_name, arguments, mcp_client, connection)
         # An error response carries no usable output and is handed back unchanged.
         output = extract_tool_output(response)
-        error_text = extract_tool_error(response) if tool_has_error(response) else None
+        reported = extract_tool_error(response) if tool_has_error(response) else None
         if span is not None:
-            if error_text is None:
+            if reported is None:
                 span.update(output=output)
             else:
-                span.update(level=MonitoringLevel.ERROR, status_message=error_text)
+                span.update(level=MonitoringLevel.ERROR, status_message=reported)
 
     # The span enclosing this call is marked too (the extraction util is
     # framework-agnostic and does not touch monitoring).
-    if error_text is not None:
-        get_monitoring().writer.update_current_span(level=MonitoringLevel.ERROR, status_message=error_text)
+    if reported is not None:
+        get_monitoring().writer.update_current_span(level=MonitoringLevel.ERROR, status_message=reported)
 
     return output
 
@@ -351,7 +369,7 @@ def _remote_call_span(tool_name: str, arguments: dict[str, Any]) -> Iterator[Spa
         try:
             yield span
         except Exception as exc:
-            span.update(level=MonitoringLevel.ERROR, status_message=str(exc))
+            span.update(level=MonitoringLevel.ERROR, status_message=error_text(exc))
             raise
 
 
@@ -361,14 +379,20 @@ async def _dispatch_to_result(
     tool_name: str,
     arguments: dict[str, Any],
     mcp_client: FastMCPClient,
+    connection: str | None,
 ):
     """Dispatch the call, typing every remote-call failure into a structured tool-error result.
 
     A local misconfiguration or a programming error is re-raised.
     """
     try:
-        response = await _dispatch_with_reconnect(config, transport, tool_name, arguments, mcp_client)
-    except (ConnectorConnectionError, ConnectorAuthExpiredError, ConnectorInsufficientScopeError) as exc:
+        response = await _dispatch_with_reconnect(config, transport, tool_name, arguments, mcp_client, connection)
+    except (
+        ConnectorConnectionError,
+        ConnectorAuthExpiredError,
+        ConnectorInsufficientScopeError,
+        ConnectionRefusedByResolverError,
+    ) as exc:
         # A managed call blocked on user action — invalid_grant (reconnect),
         # refresh budget exhausted, auth still expired after a forced refresh, an
         # entry refused its credential, or the server's scope challenge —
@@ -392,7 +416,7 @@ async def _dispatch_to_result(
             _log_safe(tool_name),
         )
         mcp_health.record_failure(config.title, cause)
-        response = mcp_dispatch_failed_result(config, tool_name)
+        response = mcp_dispatch_failed_result(config, tool_name, error_kind(exc))
     except Exception as exc:
         # Anything that is NOT a remote-call failure — a local managed-auth misconfiguration (a
         # resolved empty token, a missing connector ref), a force-refresh failure, or a
@@ -405,7 +429,12 @@ async def _dispatch_to_result(
 
 
 def mcp_tool_to_func(
-    config: TaiMCPConfig, tool: mcp.Tool, name: str, module: str, schema_max_depth: int | None = None
+    config: TaiMCPConfig,
+    tool: mcp.Tool,
+    name: str,
+    module: str,
+    schema_max_depth: int | None = None,
+    connection_parameter: Parameter | None = None,
 ) -> Callable:
     """Build a callable wrapping ``tool`` that dispatches to the MCP server.
 
@@ -416,6 +445,9 @@ def mcp_tool_to_func(
     server's own edge, never this one's, and are not re-served: a server key under this
     platform's ``_meta`` namespace would otherwise steer the platform's own tool facets, and this
     edge runs the bound tool as a plain call whatever task support the server declares.
+
+    ``connection_parameter``, where given, is one more keyword the callable takes: the connection the
+    call names, handed to the managed request and never sent to the server.
     """
     # Resolve the schema-depth bound once. The binding pass passes it in — resolved
     # OUTSIDE its per-tool skip guard, so a malformed TAI_MCP_SCHEMA_MAX_DEPTH fails
@@ -425,7 +457,9 @@ def mcp_tool_to_func(
     tool_name = tool.name
     tool_input_model = _build_input_model(tool, depth)
     inner_output_schema = _build_output_schema(tool)
-    sig = _build_signature(input_root(tool_input_model, tool_name), inner_output_schema, depth)
+    sig = _build_signature(
+        input_root(tool_input_model, tool_name), inner_output_schema, depth, connection_parameter=connection_parameter
+    )
     # The output schema forwarded above is unwrapped when the child auto-wrapped a
     # non-object return under ``result``; the runtime value must be unwrapped the
     # same way, so re-binding this tool onto THIS server's ``/mcp`` re-wraps it once
@@ -433,7 +467,10 @@ def mcp_tool_to_func(
     wraps_result = _wraps_result_envelope(tool.outputSchema or {})
 
     async def func_impl(**kwargs):
-        output = await mcp_tool_call_wrapper(config, tool_name, tool_input_model, without_unset(kwargs))
+        connection = None if connection_parameter is None else kwargs.pop(connection_parameter.name, None)
+        output = await mcp_tool_call_wrapper(
+            config, tool_name, tool_input_model, without_unset(kwargs), connection=connection
+        )
         return _unwrap_result_envelope(output) if wraps_result else output
 
     safe_name = makefun_func_name(name)

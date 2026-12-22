@@ -18,9 +18,10 @@ from tai42_kit.settings import require
 
 import tai42_channel_slack.inbound  # noqa: F401  (route-registration side-effect)
 from tai42_channel_slack.channel import SlackChannel
+from tai42_channel_slack.channel_door import CHANNEL_NAME
 from tai42_channel_slack.settings import slack_settings
 
-tai42_app.channels.register("slack", SlackChannel())
+tai42_app.channels.register(CHANNEL_NAME, SlackChannel())
 
 
 @tai42_app.lifecycle.on_startup

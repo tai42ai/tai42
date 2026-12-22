@@ -1,6 +1,7 @@
 """The presets contract: the ``PresetSpec`` model, ``PresetBody`` shape, errors, and store.
 
-Covers the :class:`~tai42_contract.agent.base.PresetSpec` data model, the
+Covers the :class:`~tai42_contract.presets.spec.PresetSpec` data model and its
+:data:`~tai42_contract.presets.spec.PRESET_NAME_PATTERN` name law, the
 :class:`PresetBody` persisted shape, the preset-specific errors, and the
 :class:`PresetStore` Protocol.
 
@@ -18,7 +19,6 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any, Protocol, runtime_checkable
 
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.manifest import ExtensionElement
 from tai42_contract.preset_stages import PresetOutputStage, PresetParkStages, preset_output_failed_outcome
 from tai42_contract.presets.errors import (
@@ -40,14 +40,17 @@ from tai42_contract.presets.models import (
     PresetSeed,
     PresetSeedToolMeta,
 )
+from tai42_contract.presets.ownership import PRESET_KIND, PresetOwnership
+from tai42_contract.presets.spec import PRESET_NAME_PATTERN, PresetSpec
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
 
-#: A per-base-tool write validator: given the FULL body about to persist, returns
-#: the BLOCKING issue lines that forbid the write (empty = pass). Blocking only —
-#: warnings are not a write-path concept.
-PresetWriteValidator = Callable[[PresetBody], Awaitable[Sequence[str]]]
+#: A per-base-tool write validator: given the preset's name and the FULL body about to
+#: persist under it, returns the BLOCKING issue lines that forbid the write (empty = pass).
+#: Blocking only — warnings are not a write-path concept. While it runs, a read of the name
+#: still answers with the version active before the write, or none on a create.
+PresetWriteValidator = Callable[[str, PresetBody], Awaitable[Sequence[str]]]
 
 
 @runtime_checkable
@@ -72,8 +75,9 @@ class PresetStore(Protocol):
         output_map: TemplatedText | str | None = None,
         state_binding: StateBinding | None = None,
         tags: list[str] | None = None,
+        ownership: PresetOwnership,
     ) -> DocumentRecord:
-        """Create a versioned preset.
+        """Create a versioned preset owned as ``ownership`` says.
 
         ``spec`` carries ``name``/``description``/
         ``base_tool``/``fixed_kwargs``; ``extensions`` (the combos list) and the
@@ -81,8 +85,7 @@ class PresetStore(Protocol):
         land in the persisted :class:`PresetBody`. ``tags`` labels version 1 in the
         SAME create commit (``None`` leaves it untagged); a caller that must tag the
         first version does so atomically, never through a separate follow-up write.
-        Raise :class:`ValueError` on a blank ``description``,
-        :class:`PresetExistsError` on a duplicate name,
+        Raise :class:`PresetExistsError` on a duplicate name,
         :class:`PresetNameConflictError` if the name collides with a base tool.
         """
         ...
@@ -120,12 +123,8 @@ class PresetStore(Protocol):
         ``None`` = clear, an explicit value = wins.
         ``description`` is editable per
         version: ``None`` = carry the active description forward, an explicit
-        non-empty string = set it. The RESULTING description — explicit or carried
-        — is validated non-empty (raising :class:`ValueError`, surfaced as a 400),
-        so an explicit ``""`` is rejected. An empty INNER combo
-        (``[[]]`` or any ``[]`` member of ``extensions``) is REJECTED. The new body
-        never DROPS a field. Raise :class:`PresetNotFoundError` if the preset is
-        absent.
+        string = set it. The new body never DROPS a field. Raise
+        :class:`PresetNotFoundError` if the preset is absent.
         """
         ...
 
@@ -135,6 +134,25 @@ class PresetStore(Protocol):
 
     async def get_preset(self, name: str) -> DocumentRecord:
         """Fetch a preset's active record.
+
+        Raise :class:`PresetNotFoundError` if absent.
+        """
+        ...
+
+    async def preset_ownership(self, name: str) -> PresetOwnership:
+        """The ownership record of preset ``name``.
+
+        Raise :class:`PresetNotFoundError` if absent, and ``ValueError`` for a stored preset that
+        carries no valid ownership record.
+        """
+        ...
+
+    async def list_preset_ownership(self) -> list[tuple[str, PresetOwnership]]:
+        """Every active preset's name and ownership record, in name order."""
+        ...
+
+    async def set_preset_ownership(self, name: str, ownership: PresetOwnership) -> None:
+        """Replace preset ``name``'s ownership record, its versions untouched.
 
         Raise :class:`PresetNotFoundError` if absent.
         """
@@ -201,6 +219,8 @@ class PresetStore(Protocol):
 __all__ = [
     "CARRY_FORWARD",
     "PRESET_INPUT_MAP_ANNOTATION",
+    "PRESET_KIND",
+    "PRESET_NAME_PATTERN",
     "PRESET_OUTPUT_MAP_ANNOTATION",
     "CarryForward",
     "PresetBody",
@@ -212,6 +232,7 @@ __all__ = [
     "PresetNotFoundError",
     "PresetOutputMap",
     "PresetOutputStage",
+    "PresetOwnership",
     "PresetParkStages",
     "PresetSeed",
     "PresetSeedToolMeta",

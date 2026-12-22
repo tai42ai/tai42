@@ -7,12 +7,12 @@ from typing import TYPE_CHECKING
 from tai42_contract.states import ResolvedTemplateJq
 from tai42_contract.states.errors import StateNotFoundError, ValueValidationError
 
-from tai42_skeleton.states.template_install import install_template, install_templates, uninstall_template
+from tai42_skeleton.states.template_install import install_template, uninstall_template
 
 from .base import _Facet
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Collection, Mapping, Sequence
+    from collections.abc import Collection, Mapping, Sequence
     from contextlib import AbstractAsyncContextManager
     from typing import Any, Literal
 
@@ -41,7 +41,6 @@ if TYPE_CHECKING:
         StateSubject,
         StateTemplateDocument,
         StateTemplateSaved,
-        StateUnit,
         TemplateJqApplyResult,
         TemplateJqCall,
         TemplateJqReference,
@@ -51,10 +50,10 @@ if TYPE_CHECKING:
         WritesPage,
     )
 
-    from tai42_skeleton.jq_library import JqLibraryChanges
     from tai42_skeleton.states.outbox.models import OutboxRow, PendingSavesFilter
     from tai42_skeleton.states.service.pending_saves import RetryOutcome
     from tai42_skeleton.states.service.template_jq import ResolvedProgram
+    from tai42_skeleton.states.service.unit import _StateUnit
 
 
 class StatesFacet(_Facet):
@@ -147,20 +146,6 @@ class StatesFacet(_Facet):
             self._app._states_service, doc, jq, replace=replace, migration=migration, origin=origin
         )
 
-    async def put_templates(
-        self,
-        entries: Sequence[tuple[StateTemplateDocument, str | None]],
-        *,
-        replace: bool,
-        library_files: Callable[[frozenset[str]], JqLibraryChanges],
-    ) -> list[StateTemplateDocument]:
-        """Store every ``(document, jq)`` of ``entries`` and the library files ``library_files`` makes as one write.
-
-        Skeleton-only (the backup restore's write of the jq library with its templates), so it is off the
-        ``AppStates`` protocol: :func:`~tai42_skeleton.states.template_install.install_templates`.
-        """
-        return await install_templates(self._app._states_service, entries, library_files=library_files, replace=replace)
-
     async def delete_template(self, name: str) -> None:
         """Remove the state-template document named ``name`` and its jq file.
 
@@ -232,16 +217,13 @@ class StatesFacet(_Facet):
         body: AttachBody,
         *,
         origin: WriteOrigin | None = None,
-        skip_reconcilers: bool = False,
     ) -> StateAttached:
-        """Attach ``template`` to ``state`` with ``body``; ``skip_reconcilers`` bypasses reconcilers.
+        """Attach ``template`` to ``state`` with ``body``; ``origin`` completes each migrated record's ledger row.
 
         The answer names the saves held by a failed save or by a reply's outcome the validators and reconcilers
         read past.
         """
-        return await self._app._states_service.attach(
-            state, template, body, origin=origin, skip_reconcilers=skip_reconcilers
-        )
+        return await self._app._states_service.attach(state, template, body, origin=origin)
 
     async def check_attach(self, state: str, template: str, body: AttachBody) -> None:
         """Admit the attach ``attach`` would perform, without writing; raises its refusal."""
@@ -254,14 +236,13 @@ class StatesFacet(_Facet):
         declarations: dict[str, Any],
         *,
         options: dict[str, Any] | None = None,
-        skip_reconcilers: bool = False,
     ) -> list[HeldPendingSave]:
         """Update the per-template ``declarations`` of ``template``'s attachment on ``state``.
 
         Returns the saves held by a failed save or by a reply's outcome the validators and reconcilers read past.
         """
         return await self._app._states_service.update_attachment_declarations(
-            state, template, declarations, options=options, skip_reconcilers=skip_reconcilers
+            state, template, declarations, options=options
         )
 
     async def detach(
@@ -336,6 +317,28 @@ class StatesFacet(_Facet):
     async def discard_pending_save(self, row_id: int, *, principal: str | None) -> OutboxRow | None:
         """Drop the failed save, or the one awaiting its reply's outcome, ``row_id`` for good; ``None`` when neither."""
         return await self._app._states_service.discard_pending_save(row_id, principal=principal)
+
+    async def restore_configuration(self, payload: dict[str, Any], report: dict[str, Any], *, overwrite: bool) -> None:
+        """The backup section's restore of its configuration rows; off the ``AppStates`` protocol.
+
+        :func:`~tai42_skeleton.states.configuration_restore.restore_configuration`, tallying ``report``.
+        """
+        from tai42_skeleton.states.configuration_restore import restore_configuration
+
+        await restore_configuration(self._app._states_service, payload, report, overwrite=overwrite)
+
+    async def restored_templates(
+        self, payload: dict[str, Any], *, overwrite: bool, stored_with_it: Collection[str]
+    ) -> dict[str, StateTemplateDocument]:
+        """The template documents the backup section's restore of ``payload`` writes; off the ``AppStates`` protocol.
+
+        :func:`~tai42_skeleton.states.configuration_restore.restored_templates`.
+        """
+        from tai42_skeleton.states.configuration_restore import restored_templates
+
+        return await restored_templates(
+            self._app._states_service, payload, overwrite=overwrite, stored_with_it=stored_with_it
+        )
 
     async def restore_aliases(
         self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool
@@ -420,14 +423,31 @@ class StatesFacet(_Facet):
             state, subject, name, input_, op_id=op_id, origin=origin
         )
 
-    async def enqueue_batch(self, items: Sequence[StateBatchWrite]) -> UnitCommitResult:
+    async def enqueue_batch(
+        self, items: Sequence[StateBatchWrite], *, on_outcome: Sequence[StateBatchWrite] = ()
+    ) -> UnitCommitResult:
         """Stage ``items`` into a fresh bound unit and enqueue them as one pending save.
 
-        The door binding's write set outside any unit. Skeleton-only, off the ``AppStates`` protocol.
+        ``on_outcome`` is held for the turn's reply. The door binding's write set outside any unit.
+        Skeleton-only, off the ``AppStates`` protocol.
         """
-        return await self._app._states_service.enqueue_batch(items)
+        return await self._app._states_service.enqueue_batch(items, on_outcome=on_outcome)
 
-    def open_unit(self) -> AbstractAsyncContextManager[StateUnit]:
+    async def write_set_recorded(self, set_key: str) -> bool:
+        """Whether the write set ``set_key`` names is recorded, as written or as closed.
+
+        Skeleton-only, off the ``AppStates`` protocol.
+        """
+        return await self._app._states_service.write_set_recorded(set_key)
+
+    async def record_write_set(self, set_key: str) -> None:
+        """Close the write set ``set_key`` names: no later commit under the key writes anything.
+
+        Skeleton-only, off the ``AppStates`` protocol.
+        """
+        await self._app._states_service.record_write_set(set_key)
+
+    def open_unit(self) -> AbstractAsyncContextManager[_StateUnit]:
         """Open a unit of work over the states facet, bound to the caller's scope for the ``async with`` block.
 
         The caller stages writes (and deferred calls) against the yielded unit and reads its own
@@ -436,6 +456,14 @@ class StatesFacet(_Facet):
         discarded at teardown.
         """
         return self._app._states_service.open_unit()
+
+    async def save_staged(self) -> UnitCommitResult:
+        """Save what the ambient unit has staged so far as one pending save; the unit stays open.
+
+        Nothing is written, and the result is empty, with no ambient unit, a committed or discarded one, or nothing
+        staged. A save that fails ends the unit.
+        """
+        return await self._app._states_service.save_staged()
 
     async def erase(self, state: str, subject: StateSubject, *, origin: WriteOrigin) -> None:
         """Erase ``subject``'s document under ``state``."""
@@ -520,7 +548,8 @@ class StatesFacet(_Facet):
 
 def _served_resolution(program: ResolvedProgram, purpose: Literal["input", "update"]) -> ResolvedTemplateJq:
     """The served model of a resolved ``template_jq`` program."""
-    template, _version, path, _parameters, _declarations, name = program
+    document, _version, _body, path, _parameters, _declarations, name = program
+    programs = dict(document.template_jq or {})
     return ResolvedTemplateJq(
-        template=template.name, program=name, purpose=purpose, params=list(template.template_jq[name].params), path=path
+        template=document.name, program=name, purpose=purpose, params=list(programs[name].params), path=path
     )

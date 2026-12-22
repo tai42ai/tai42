@@ -1,10 +1,10 @@
 """C-access-control — the setup door, end to end.
 
-A fresh install with access control ON and the redis key provider has no principal. The
-public ``POST /api/setup`` door initializes the deployment once behind the boot-time setup
-token: it creates the owner principal, mints the owner's first key, and returns the raw key
-once. The door is one-shot (409 after the owner exists), per-IP throttled (the backoff is
-consulted before the token compare), and — with ``TAI_SETUP_OPEN`` — ungated for local dev.
+A fresh install with access control ON and the redis key provider holds no principal but the
+deployment's own. The public ``POST /api/setup`` door initializes the deployment once behind
+the boot-time setup token: it creates the owner principal, mints the owner's first key, and
+returns the raw key once. The door is one-shot (409 after the owner exists), per-IP throttled
+(the backoff is consulted before the token compare), and — with ``TAI_SETUP_OPEN`` — ungated for local dev.
 
 Each scenario boots its OWN fresh deployment: the door mutates global state (the owner
 principal, the per-IP throttle counters) that a shared stack would leak to the next spec,
@@ -43,13 +43,13 @@ async def test_fresh_deployment_reports_needs_setup(fresh_setup_stack: TaiStack)
     stack = fresh_setup_stack
     public = _public(stack)
 
-    # An authed route is unreachable on the fresh, principal-less deployment.
+    # An authed route is unreachable on the fresh deployment, which holds only its own principal.
     pre = await public.request_raw("GET", "/api/auth/me")
     assert pre.status_code == 401, f"a credential-less authed route must 401: {pre.status_code} {pre.text}"
 
     # /api/login/methods is PUBLIC (the always-public /api/login prefix) and reports the one
-    # platform fact "no principal exists". This keys-only stack has no login-attaching
-    # provider, so the setup door can attach no interactive login.
+    # platform fact "no principal other than the deployment's own exists". This keys-only stack
+    # has no login-attaching provider, so the setup door can attach no interactive login.
     methods = await public.get("/api/login/methods")
     assert methods["needs_setup"] is True, methods
     assert methods["setup_login"] is None, methods

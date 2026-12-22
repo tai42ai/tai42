@@ -14,6 +14,7 @@ from tai42_e2e import Infra, wait_for_async
 from tai42_e2e.manifests import build_replicas_stack
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.variants import short_presence_ttl_env
+from tai42_e2e.worker_lives import worker_generations
 
 pytestmark = pytest.mark.needs("store:redis", "setting:api_tools")
 
@@ -32,7 +33,7 @@ async def test_reload_config_fans_out_confirmed(replicas_stack: TaiStack, uniq: 
 
     # Every worker's life (slot name -> generation) before the reload: a rebuild blocks a
     # worker's serving loop, never its bus heartbeat, so no worker loses its slot to it.
-    lives_before = {worker.name: worker.generation for worker in replicas_stack.census()}
+    lives_before = worker_generations(replicas_stack)
 
     async with replicas_stack.mcp(port=replicas_stack.port_a) as mcp:
         # Prime the SDK's per-session tool-output-schema cache so the post-call result
@@ -50,7 +51,7 @@ async def test_reload_config_fans_out_confirmed(replicas_stack: TaiStack, uniq: 
     census = {worker.name for worker in replicas_stack.census()}
     assert census <= outcomes.keys(), f"not every census worker was in the report: census={census} report={outcomes}"
     assert all(outcomes[name] == "applied" for name in census), f"a worker did not apply: {data}"
-    lives_after = {worker.name: worker.generation for worker in replicas_stack.census()}
+    lives_after = worker_generations(replicas_stack)
     assert lives_after == lives_before, f"a worker lost its bus slot across the reload: {lives_before} -> {lives_after}"
 
     # B's subscription applied the op too (asynchronous via the admin route).

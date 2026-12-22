@@ -31,6 +31,8 @@ import socket
 import struct
 from collections.abc import Callable
 
+from tai42_contract.byte_text import byte_count_text
+
 from tai42_kit.compute.errors import ComputePoolUnavailableError, ComputeWorkerLostError
 from tai42_kit.compute.job import JobOutcome, job_name, outcome_value, pack
 from tai42_kit.compute.pool import ComputePool
@@ -233,7 +235,7 @@ async def _read_exactly(loop: asyncio.AbstractEventLoop, connection: socket.sock
     while received < size:
         count = await loop.sock_recv_into(connection, view[received:])
         if count == 0:
-            raise EOFError(f"the peer closed after {received} of {size} bytes")
+            raise EOFError(f"the peer closed after {received} of {byte_count_text(size)}")
         received += count
     return bytes(data)
 

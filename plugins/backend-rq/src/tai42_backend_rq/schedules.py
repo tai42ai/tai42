@@ -1,28 +1,32 @@
 """Writing a typed cadence into RQ: the scheduler factory and the one schedule writer.
 
-``apply_normalized_schedule`` is shared by the create and import paths so every schedule
-lands the same way, mirroring the interval seconds or cron string into the job ``meta``
-for read-back. RQ cannot honour a relative interval: every write door refuses one first
-(:func:`~tai42_kit.backend.check_cadence_supported` over
-:class:`~tai42_backend_rq.schedule_store.RqScheduleStore`).
+The factory builds the scheduler every schedule fires through
+(:class:`~tai42_backend_rq.fire_scheduler.FireScheduler`).
+
+``write_schedule_entry`` is the one writer the create, import and update paths share, so every
+schedule lands the same way, mirroring the interval seconds or cron string into the job ``meta``
+for read-back. ``schedule_entry_for`` builds its entry and is the one place a cadence RQ cannot
+represent is refused, before anything is written.
 """
 
 from __future__ import annotations
 
 import asyncio
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from rq_scheduler import Scheduler
 from tai42_contract.backend import CrontabCadence, IntervalCadence
 
+from tai42_backend_rq.cron_time import next_cron_time
+from tai42_backend_rq.fire_scheduler import FireScheduler
 from tai42_backend_rq.queue import TaskBudgetQueue
 from tai42_backend_rq.settings import rq_settings
 
 
-def scheduler_for(connection: Any) -> Scheduler:
-    """The scheduler over the configured queue, moving due jobs onto a :class:`TaskBudgetQueue`."""
-    return Scheduler(queue_name=rq_settings().queue_name, connection=connection, queue_class=TaskBudgetQueue)
+def scheduler_for(connection: Any) -> FireScheduler:
+    """The scheduler over the configured queue, moving each fire onto a :class:`TaskBudgetQueue`."""
+    return FireScheduler(queue_name=rq_settings().queue_name, connection=connection, queue_class=TaskBudgetQueue)
 
 
 def interval_seconds(cadence: IntervalCadence) -> int:
@@ -40,57 +44,95 @@ def interval_seconds(cadence: IntervalCadence) -> int:
     return seconds
 
 
+@dataclass(frozen=True)
+class ScheduleEntry:
+    """The scheduler entry of a typed cadence: its first run, interval (``None`` for a crontab) and job meta."""
+
+    first_run: datetime
+    interval: int | None
+    meta: dict[str, Any]
+
+
+def schedule_entry_for(
+    cadence: IntervalCadence | CrontabCadence,
+    *,
+    extra_meta: dict[str, Any] | None = None,
+    first_run_at: datetime | None = None,
+) -> ScheduleEntry:
+    """The scheduler entry of a typed cadence; a cadence RQ cannot represent raises here, before any write.
+
+    The interval seconds (whole seconds) or the cron string is mirrored into the job ``meta`` for
+    read-back, beside ``extra_meta``. ``first_run_at``, when given, is the job's first run.
+
+    Without ``first_run_at``, an interval schedule's FIRST run is one interval out, not at
+    creation: an interval fires on its cadence, never the instant it is registered. Firing at
+    creation would enqueue-and-reschedule the job immediately, and that reschedule
+    (its zset re-add) races a delete issued right after creation, resurrecting a
+    schedule the caller just removed. Deferring the first run by one interval
+    means a freshly registered schedule holds a stable, unfired zset entry that a
+    delete removes cleanly. A crontab schedule runs first at its next matching time
+    after creation (:func:`~tai42_backend_rq.cron_time.next_cron_time`, which its every
+    re-arm calls too), so it never fires at creation.
+    """
+    meta_data: dict[str, Any] = dict(extra_meta or {})
+    now = datetime.now(UTC)
+
+    if isinstance(cadence, IntervalCadence):
+        if cadence.relative:
+            raise ValueError(
+                "relative interval schedules (relative=True) are not supported: "
+                "the RQ scheduler re-arms an interval on its own clock"
+            )
+        interval = interval_seconds(cadence)
+        meta_data["interval"] = interval
+        return ScheduleEntry(first_run_at or now + timedelta(seconds=interval), interval, meta_data)
+    cron = cadence.expression
+    meta_data["cron_string"] = cron
+    # Matched even under ``first_run_at``: a cron string that is invalid or matches no time raises here.
+    next_match = datetime.fromtimestamp(next_cron_time(cron, now.timestamp()), UTC)
+    return ScheduleEntry(first_run_at or next_match, None, meta_data)
+
+
+async def write_schedule_entry(
+    connection: Any, entry: ScheduleEntry, func: Any, args: list[Any], kwargs: dict[str, Any], schedule_name: str
+) -> None:
+    """Create or replace the scheduled job named ``schedule_name`` from ``entry``, in one transaction.
+
+    So the beat never finds a new definition at the old one's next run. The scheduler call is
+    blocking, so it runs off the event loop.
+    """
+
+    def _write() -> None:
+        with connection.pipeline() as pipe:
+            scheduler = scheduler_for(pipe)
+            # A fire watches the zset, and Redis counts a write of an unchanged score as no change.
+            scheduler.cancel(schedule_name)
+            scheduler.schedule(
+                scheduled_time=entry.first_run,
+                func=func,
+                args=args,
+                kwargs=kwargs,
+                interval=entry.interval,
+                result_ttl=-1,
+                id=schedule_name,
+                meta=entry.meta,
+            )
+            pipe.execute()
+
+    await asyncio.to_thread(_write)
+
+
 async def apply_normalized_schedule(
-    scheduler: Any,
+    connection: Any,
     cadence: IntervalCadence | CrontabCadence,
     func: Any,
     args: list[Any],
     kwargs: dict[str, Any],
     schedule_name: str,
+    *,
+    extra_meta: dict[str, Any] | None = None,
+    first_run_at: datetime | None = None,
 ) -> None:
-    """Create a scheduled job named ``schedule_name`` from a typed cadence.
-
-    An interval becomes a recurring ``scheduler.schedule`` call (whole seconds), a crontab a
-    ``scheduler.cron`` call; the interval seconds or cron string is mirrored into the job
-    ``meta`` for read-back. The scheduler calls are blocking, so they run off the event loop.
-
-    An interval schedule's FIRST run is one interval out, not at creation: an
-    interval fires on its cadence, never the instant it is registered. Firing at
-    creation would enqueue-and-reschedule the job immediately, and that reschedule
-    (its zset re-add) races a delete issued right after creation, resurrecting a
-    schedule the caller just removed. Deferring the first run by one interval
-    means a freshly registered schedule holds a stable, unfired zset entry that a
-    delete removes cleanly. A crontab schedule is already anchored to its next
-    matching wall-clock time, so it never fires at creation.
-    """
-    meta_data: dict[str, Any] = {}
-
-    if isinstance(cadence, IntervalCadence):
-        interval_val = interval_seconds(cadence)
-        meta_data["interval"] = interval_val
-
-        await asyncio.to_thread(
-            lambda: scheduler.schedule(
-                scheduled_time=datetime.now(UTC) + timedelta(seconds=interval_val),
-                func=func,
-                args=args,
-                kwargs=kwargs,
-                interval=interval_val,
-                id=schedule_name,
-                meta=meta_data,
-            )
-        )
-    else:
-        cron = cadence.expression
-        meta_data["cron_string"] = cron
-
-        await asyncio.to_thread(
-            lambda: scheduler.cron(
-                cron,
-                func=func,
-                args=args,
-                kwargs=kwargs,
-                id=schedule_name,
-                meta=meta_data,
-            )
-        )
+    """Create or replace the scheduled job named ``schedule_name`` from a typed cadence (:func:`schedule_entry_for`)."""
+    entry = schedule_entry_for(cadence, extra_meta=extra_meta, first_run_at=first_run_at)
+    await write_schedule_entry(connection, entry, func, args, kwargs, schedule_name)

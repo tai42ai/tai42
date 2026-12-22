@@ -14,7 +14,6 @@ PostgreSQL's session advisory locks (the roll-hold world of the marketplace inst
 from __future__ import annotations
 
 import logging
-from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -34,19 +33,12 @@ from tai42_skeleton.marketplace import locks
 from tai42_skeleton.marketplace.errors import UnrunRollError
 from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
-from tai42_skeleton.operations.projection import project_operations
 
 from .._fakes.bus import FakeBus
+from .._fakes.projected_tools import projected_operation_tools
 from .._writer_exit_edge import admit_change
-from ..config.fake_pipeline import _reset_settings_after  # noqa: F401  — autouse fixture, active on import
+from ..marketplace._roll_hold_world import RECYCLE_KEY, World, keys, relay_spec, world
 from ..marketplace._specs import make_resolved
-from ..marketplace.test_installer_roll_hold import (  # noqa: F401  — fixtures
-    _RECYCLE_KEY,
-    _relay_spec,
-    _World,
-    keys,
-    world,
-)
 
 _DRIVER_TEXT = "consuming input failed: server closed the connection unexpectedly (host db-internal-7)"
 _UNRUN = "config changes landed, but the fleet recycle roll they owe did not complete: OperationalError"
@@ -60,7 +52,7 @@ class _Session:
 
 
 @pytest.fixture
-def session(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Session:  # noqa: F811
+def session(world: World, monkeypatch: pytest.MonkeyPatch) -> _Session:
     """The writer's session, dropping by default: the fleet hold's downgrade then raises the driver's error."""
     state = _Session()
     downgrade = locks._AdvisoryHold.downgrade
@@ -75,12 +67,12 @@ def session(world: _World, monkeypatch: pytest.MonkeyPatch) -> _Session:  # noqa
 
 
 @pytest.fixture
-def dropped_session(world: _World, session: _Session, monkeypatch: pytest.MonkeyPatch) -> _World:  # noqa: F811
+def dropped_session(world: World, session: _Session, monkeypatch: pytest.MonkeyPatch) -> World:
     """The world serving the marketplace routes on its bus, its writer's session dropping after each commit."""
     monkeypatch.setattr(instance.app, "_bus", world.bus)
     monkeypatch.setattr(mkt_ops, "Installer", lambda *args, **kwargs: world.installer)
     monkeypatch.setattr(mkt_ops, "component_store_configured", lambda component: True)
-    world.registry.resolved = make_resolved(_relay_spec())
+    world.registry.resolved = make_resolved(relay_spec())
     return world
 
 
@@ -101,23 +93,25 @@ async def _post(path: str, body: dict[str, Any]) -> httpx.Response:
         return await client.post(path, json=body)
 
 
+@pytest.mark.usefixtures(keys.__name__, world.__name__)
 async def test_an_http_install_whose_session_dropped_after_commit_says_the_change_landed_and_the_roll_did_not_run(
-    dropped_session: _World, caplog: pytest.LogCaptureFixture
+    dropped_session: World, caplog: pytest.LogCaptureFixture
 ) -> None:
     with caplog.at_level(logging.ERROR):
-        response = await _post("/api/marketplace/install", {"ref": _relay_spec().ref, "env": {_RECYCLE_KEY: "NEW"}})
+        response = await _post("/api/marketplace/install", {"ref": relay_spec().ref, "env": {RECYCLE_KEY: "NEW"}})
 
     assert response.status_code == 500
     assert response.json() == {"error": _UNRUN}
     # The change landed; the driver's text reaches the log, never the reply.
-    assert dropped_session.config_store.env[_RECYCLE_KEY] == "NEW"
+    assert dropped_session.config_store.env[RECYCLE_KEY] == "NEW"
     assert dropped_session.probe.rolls == 0
     assert _DRIVER_TEXT in caplog.text
     dropped_session.assert_the_key_is_free()
 
 
+@pytest.mark.usefixtures(keys.__name__, world.__name__)
 async def test_an_http_update_whose_session_dropped_after_commit_says_the_change_landed_and_the_roll_did_not_run(
-    dropped_session: _World, session: _Session, writer_exit_edge: object
+    dropped_session: World, session: _Session, writer_exit_edge: object
 ) -> None:
     # The setup install runs below any door, under the edge fixture admitting it; the update under test is
     # served over HTTP.
@@ -125,56 +119,46 @@ async def test_an_http_update_whose_session_dropped_after_commit_says_the_change
     admit_change(dropped_session.bus)
     await dropped_session.install("NEW")
     session.drops = True
-    newer = _relay_spec("1.1.0")
+    newer = relay_spec("1.1.0")
     dropped_session.registry.resolved = make_resolved(newer)
 
-    response = await _post("/api/marketplace/update", {"ref": newer.ref, "env": {_RECYCLE_KEY: "NEWER"}})
+    response = await _post("/api/marketplace/update", {"ref": newer.ref, "env": {RECYCLE_KEY: "NEWER"}})
 
     assert response.status_code == 500
     assert response.json() == {"error": _UNRUN}
-    assert dropped_session.config_store.env[_RECYCLE_KEY] == "NEWER"
+    assert dropped_session.config_store.env[RECYCLE_KEY] == "NEWER"
 
 
+@pytest.mark.usefixtures(keys.__name__, world.__name__)
 async def test_a_failed_http_install_whose_session_dropped_before_its_roll_says_both(
-    dropped_session: _World,
+    dropped_session: World,
 ) -> None:
     dropped_session.store.record_error = RuntimeError("attribution write failed")
     # The sibling still runs on a value the undo does not put back, so the failed install owes a roll.
     dropped_session.bindings.bound["serve-b"] = "EARLIER"
 
-    response = await _post("/api/marketplace/install", {"ref": _relay_spec().ref, "env": {_RECYCLE_KEY: "NEW"}})
+    response = await _post("/api/marketplace/install", {"ref": relay_spec().ref, "env": {RECYCLE_KEY: "NEW"}})
 
     assert response.status_code == 500
     assert response.json() == {"error": f"{_UNRUN}\nthe operation failed before its roll ran: RuntimeError"}
     dropped_session.assert_the_key_is_free()
 
 
+@pytest.mark.usefixtures(keys.__name__, world.__name__)
 async def test_a_projected_install_whose_session_dropped_after_commit_says_the_change_landed_and_the_roll_did_not_run(
-    dropped_session: _World,
+    dropped_session: World,
 ) -> None:
     registry = OperationRegistry()
     registry.register(operation_metadata_of(mkt_ops.marketplace_install))
-    registered: dict[str, Any] = {}
-
-    class _Tools:
-        def tool(self, *, force: bool, name: str, tags: Any, annotations: Any) -> Any:
-            def decorator(func: Any) -> Any:
-                registered[name] = func
-                return func
-
-            return decorator
-
-    project_operations(
-        SimpleNamespace(tools=_Tools()),
-        ApiToolsConfig(include=["marketplace_install"], expose_destructive=True),
-        registry=registry,
+    registered = projected_operation_tools(
+        registry, ApiToolsConfig(include=["marketplace_install"], expose_destructive=True)
     )
 
     with pytest.raises(ToolError) as raised:
-        await registered["marketplace_install"](ref=_relay_spec().ref, env={_RECYCLE_KEY: "NEW"})
+        await registered["marketplace_install"](ref=relay_spec().ref, env={RECYCLE_KEY: "NEW"})
 
     assert str(raised.value) == _UNRUN
-    assert dropped_session.config_store.env[_RECYCLE_KEY] == "NEW"
+    assert dropped_session.config_store.env[RECYCLE_KEY] == "NEW"
 
 
 class _UnrunRollInstaller:
@@ -201,7 +185,7 @@ async def test_an_http_uninstall_or_upgrade_all_whose_roll_did_not_run_says_the_
     monkeypatch.setattr(mkt_ops, "Installer", lambda *args, **kwargs: _UnrunRollInstaller())
     monkeypatch.setattr(mkt_ops, "component_store_configured", lambda component: True)
 
-    response = await _post(path, {"ref": _relay_spec().ref} if path.endswith("uninstall") else {})
+    response = await _post(path, {"ref": relay_spec().ref} if path.endswith("uninstall") else {})
 
     assert response.status_code == 500
     assert response.json() == {"error": _UNRUN}

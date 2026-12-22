@@ -7,6 +7,8 @@ of its schema nodes (``tai42_kit.states.schema_walk``), the validation of its re
 (``tai42_kit.states.schema_change_rules``), the state-template document and its validated form, with
 the compile of its program bodies, the rules an attach's values hold and the composition of the
 effective schema (``tai42_kit.states.templates``), the stored template ids a state declaration and a template
-document name (``tai42_kit.states.template_refs``), and the ``template_jq`` program semantics
-(``tai42_kit.states.template_jq``). Importers name the submodule; this package re-exports nothing.
+document name (``tai42_kit.states.template_refs``), the ``template_jq`` program semantics
+(``tai42_kit.states.template_jq``), the op apply (``tai42_kit.states.apply``) and subject
+resolution (``tai42_kit.states.subjects``). Importers name the submodule; this package
+re-exports nothing.
 """

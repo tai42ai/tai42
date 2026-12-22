@@ -5,58 +5,25 @@ of a run against a target."""
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
-from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse, PlainTextResponse
 
 from tai42_e2e import ports
-from tai42_e2e._threaded import ThreadedServer
 from tai42_e2e.booting import boot_stack
 from tai42_e2e.harness import connect_infra
 from tai42_e2e.manifests import build_core_stack, build_replicas_stack
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.target import Target, TargetError, check_needs, fetch_kinds, load_target
 
+from .conftest import TARGET_KEY, TARGET_KINDS
+
 # Pure harness self-test: it drives a stand-in target, never a stack of the product.
 pytestmark = [pytest.mark.backendless, pytest.mark.needs("no-stack")]
 
-_KEY = "sk-target-test"
-_KINDS = [
-    {"kind": "storage", "state": "active", "plugin": "tai42_storage_local", "detail": "LocalStorage"},
-    {"kind": "channels", "state": "active", "plugin": None, "detail": "channels: web, relay"},
-    {"kind": "config", "state": "default", "plugin": None, "detail": "mode: file"},
-    {"kind": "accounts", "state": "off", "plugin": None, "detail": "no accounts provider registered"},
-]
-
-
-@pytest.fixture
-def target_url() -> Iterator[str]:
-    """A stand-in for a running stack: ``/health``, and ``/api/system/kinds`` behind the key."""
-    app = FastAPI()
-
-    @app.get("/health")
-    def health() -> PlainTextResponse:
-        return PlainTextResponse("OK")
-
-    @app.get("/api/system/kinds")
-    def kinds(request: Request) -> JSONResponse:
-        if request.headers.get("authorization") != f"Bearer {_KEY}":
-            return JSONResponse({"detail": "unauthorized"}, status_code=401)
-        return JSONResponse({"data": _KINDS})
-
-    port = ports.allocate_port()
-    try:
-        with ThreadedServer(app, "127.0.0.1", port):
-            yield f"http://127.0.0.1:{port}"
-    finally:
-        ports.release_port(port)
-
 
 def _known() -> Target:
-    return Target("https://stack.example.com", provides=frozenset({"probe-tools"})).with_kinds(_KINDS)
+    return Target("https://stack.example.com", provides=frozenset({"probe-tools"})).with_kinds(TARGET_KINDS)
 
 
 def test_needs_outside_the_vocabulary_raise() -> None:
@@ -98,10 +65,14 @@ def test_named_target_is_read_from_its_file(tmp_path: Path, monkeypatch: pytest.
     (tmp_path / "alpha.yml").write_text(
         "url: http://127.0.0.1:8000\nkey_env: ALPHA_KEY\nprovides:\n  - mutable\n", encoding="utf-8"
     )
-    monkeypatch.setenv("ALPHA_KEY", _KEY)
+    monkeypatch.setenv("ALPHA_KEY", TARGET_KEY)
     for value in ("alpha", str(tmp_path / "alpha.yml")):
         target = load_target(value, tmp_path)
-        assert (target.url, target.key, target.provides) == ("http://127.0.0.1:8000", _KEY, frozenset({"mutable"}))
+        assert (target.url, target.key, target.provides) == (
+            "http://127.0.0.1:8000",
+            TARGET_KEY,
+            frozenset({"mutable"}),
+        )
 
 
 @pytest.mark.parametrize(
@@ -131,7 +102,7 @@ def test_blank_target_setting_is_unset() -> None:
 
 
 def test_kinds_are_fetched_with_the_key(target_url: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TAI_E2E_KEY", _KEY)
+    monkeypatch.setenv("TAI_E2E_KEY", TARGET_KEY)
     target = fetch_kinds(Target(target_url))
     assert set(target.kinds) == {"storage", "channels", "config"}
     assert "web" in target.kinds["channels"]
@@ -146,7 +117,7 @@ def test_kinds_refused_without_the_key_raise(target_url: str, monkeypatch: pytes
 async def test_stack_of_a_target_run_addresses_the_target(
     target_url: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setenv("TAI_E2E_KEY", _KEY)
+    monkeypatch.setenv("TAI_E2E_KEY", TARGET_KEY)
     infra = connect_infra(HarnessSettings(), Target(target_url))
     for builder in (build_core_stack, build_replicas_stack):
         with contextlib.contextmanager(boot_stack)(infra, tmp_path, builder, seed_auth=True) as stack:

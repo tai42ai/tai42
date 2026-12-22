@@ -1,10 +1,7 @@
 """The jq text of a token run: jq reads it as the program the tokens came from."""
 
-import pytest
-
-pytest.importorskip("jq")
-
 import jq
+import pytest
 
 from tai42_kit.utils.data.jq_reads.tokens import spell, tokenize
 

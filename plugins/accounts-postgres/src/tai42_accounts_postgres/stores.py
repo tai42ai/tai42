@@ -2,9 +2,9 @@
 
 All SQL lives here; service and route code never write SQL. Unique violations are
 split by constraint name so an email conflict and a ``user_id`` collision take
-different paths. Expired/consumed rows are swept opportunistically on the write
-that would create new ones; the sweep has no private error handling, so a sweep
-failure propagates with the enclosing operation.
+different paths. Expired sessions are swept opportunistically on the write that would
+create new ones; the sweep has no private error handling, so a sweep failure propagates
+with the enclosing operation.
 """
 
 from __future__ import annotations
@@ -23,6 +23,9 @@ if TYPE_CHECKING:
 
 _EMAIL_UNIQUE = "accounts_users_email_unique"
 _USER_ID_UNIQUE = "accounts_users_user_id_unique"
+# An invitation is open until it is consumed or its person has a password; the predicate over
+# ``accounts_invites`` aliased ``i`` and its person's ``accounts_users`` row aliased ``u``.
+_INVITE_IS_OPEN = "i.consumed_at IS NULL AND u.password_hash IS NULL"
 
 
 class EmailTakenError(LoginConflictError):
@@ -113,6 +116,21 @@ class UsersStore:
         ):
             await cur.execute(
                 "SELECT user_id, email, password_hash, disabled, created_at FROM accounts_users WHERE user_id = %s",
+                (user_id,),
+            )
+            return await cur.fetchone()
+
+    async def get_member(self, user_id: str) -> dict[str, Any] | None:
+        """The user row for ``user_id``, flagged ``invited`` while an invitation is open, in one read; else ``None``."""
+        async with (
+            client_ctx(PostgresClient, self._settings) as pool,
+            read_connection(pool) as conn,
+            conn.cursor(row_factory=dict_row) as cur,
+        ):
+            await cur.execute(
+                "SELECT u.user_id, u.email, u.created_at, EXISTS ("  # noqa: S608 -- constant predicate
+                f"SELECT 1 FROM accounts_invites i WHERE i.user_id = u.user_id AND {_INVITE_IS_OPEN}"
+                ") AS invited FROM accounts_users u WHERE u.user_id = %s",
                 (user_id,),
             )
             return await cur.fetchone()
@@ -244,28 +262,24 @@ class InvitesStore:
         self._settings = settings
 
     async def create(self, token_hash: str, user_id: str, expires_at: Any) -> None:
-        """Mint an invite, replacing any prior one for the user (one live invite per user).
-
-        Sweeps consumed/expired rows in the same transaction.
-        """
+        """Mint an invite, replacing any prior one for the user: one row per user, the last mint's."""
         async with (
             client_ctx(PostgresClient, self._settings) as pool,
             pool.connection() as conn,
-            conn.transaction(),
             conn.cursor() as cur,
         ):
-            await cur.execute("DELETE FROM accounts_invites WHERE user_id = %s", (user_id,))
-            await cur.execute("DELETE FROM accounts_invites WHERE consumed_at IS NOT NULL OR expires_at <= now()")
             await cur.execute(
-                "INSERT INTO accounts_invites (token_hash, user_id, expires_at) VALUES (%s, %s, %s)",
+                "INSERT INTO accounts_invites (token_hash, user_id, expires_at) VALUES (%s, %s, %s) "
+                "ON CONFLICT (user_id) DO UPDATE SET token_hash = EXCLUDED.token_hash, "
+                "expires_at = EXCLUDED.expires_at, consumed_at = NULL",
                 (token_hash, user_id, expires_at),
             )
 
     async def consume(self, token_hash: str, now: Any) -> str | None:
-        """Atomically consume a live invite, returning its ``user_id`` or ``None``.
+        """Atomically consume an open, unexpired invite, returning its ``user_id`` or ``None``.
 
-        Single-use and TTL are enforced in the UPDATE predicate (``consumed_at IS
-        NULL AND expires_at > now``), so a replay/expired/unknown token returns no row.
+        Both conditions are enforced in the UPDATE predicate, so a replayed, expired or unknown
+        token, or one whose person has a password, returns no row.
         """
         async with (
             client_ctx(PostgresClient, self._settings) as pool,
@@ -273,9 +287,9 @@ class InvitesStore:
             conn.cursor(row_factory=dict_row) as cur,
         ):
             await cur.execute(
-                "UPDATE accounts_invites SET consumed_at = %s "
-                "WHERE token_hash = %s AND consumed_at IS NULL AND expires_at > %s "
-                "RETURNING user_id",
+                "UPDATE accounts_invites i SET consumed_at = %s FROM accounts_users u "  # noqa: S608 -- constant predicate
+                f"WHERE u.user_id = i.user_id AND i.token_hash = %s AND {_INVITE_IS_OPEN} AND i.expires_at > %s "
+                "RETURNING i.user_id",
                 (now, token_hash, now),
             )
             row = await cur.fetchone()
@@ -291,13 +305,13 @@ class InvitesStore:
             await cur.execute("DELETE FROM accounts_invites WHERE user_id = %s", (user_id,))
 
     async def list_open(self) -> list[dict[str, Any]]:
-        """Every open (unconsumed) invitation with its invited person, oldest first.
+        """Every open invitation with its invited person, oldest first.
 
         Joins the invitation to its ``accounts_users`` row so each carries the invited
         ``email`` and the user's ``created_at``, plus the invitation's own
         ``expires_at``. An invitation past ``expires_at`` is still listed (so an admin
-        can see it and regenerate); a consumed one is excluded — its person has a
-        password and is a member, not a pending invite.
+        can see it and regenerate); a consumed one, or one whose person has a password,
+        is excluded — its person is a member, not a pending invite.
         """
         async with (
             client_ctx(PostgresClient, self._settings) as pool,
@@ -305,8 +319,8 @@ class InvitesStore:
             conn.cursor(row_factory=dict_row) as cur,
         ):
             await cur.execute(
-                "SELECT u.user_id, u.email, u.created_at, i.expires_at "
+                "SELECT u.user_id, u.email, u.created_at, i.expires_at "  # noqa: S608 -- constant predicate
                 "FROM accounts_invites i JOIN accounts_users u ON u.user_id = i.user_id "
-                "WHERE i.consumed_at IS NULL ORDER BY u.created_at"
+                f"WHERE {_INVITE_IS_OPEN} ORDER BY u.created_at"
             )
             return list(await cur.fetchall())

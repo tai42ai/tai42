@@ -12,16 +12,19 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import json
-from contextlib import asynccontextmanager
+import logging
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
+from fakeredis import aioredis
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import UnavailableError
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, RunTerminalFailed, SuspendedInteraction
 from tai42_contract.secrets import SecretValue
 from tai42_contract.states import StateContext, StateSubject, SubjectCandidates
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.state_context import state_context
 
 from tai42_skeleton.interactions import visit as visit_module
@@ -32,11 +35,17 @@ from tai42_skeleton.operations import tool_runs as ops
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.operations.tool_runs import ToolRunStore
+from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
-from tai42_skeleton.tools.binding.errors import UnknownToolError
 
+from .._fakes.access_control_gate import set_access_control
 from .._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
+from .._fakes.runnable_tools import RunnableTools
 from .._fakes.tool_runs_redis import FakeRedis
+from .._refused_characters import refused_characters
+from .._textless_errors import textless_errors
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted")
 
 # The addressed subject a parkable submit/fire names, and the matching candidates a caller ask
 # is seeded and indexed under, so the visit's subject listing reaches the ask.
@@ -71,11 +80,7 @@ def _wire_interactions_store(monkeypatch):
     fake = InteractionsFakeRedis()
     settings = InteractionsSettings()
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(visit_module, "client_ctx", ctx)
+    monkeypatch.setattr(visit_module, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(visit_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(visit_module, "interactions_store_configured", lambda: True)
     return fake, InteractionStore(settings.key_prefix)
@@ -96,11 +101,16 @@ async def _seed_caller_ask(store: InteractionStore, fake, iid: str) -> None:
         mode="async",
         continuation_tool="resume_tool",
         continuation_identity="svc-key",
-        continuation_state_context=StateContext(door="api", candidates=_CANDIDATES),
+        continuation_state_context=StateContext(door="api:tools", candidates=_CANDIDATES, thread=None),
         expiry_at=expiry,
         asked_by=[],
     )
     await store.add(fake, request, idle_ttl=86400, to="caller")
+
+
+@pytest.fixture(autouse=True)
+def _entered_through_the_tools_door(door_context: StateContext) -> None:
+    """The submit door reads the door its request entered through, as the route's entry deposited it."""
 
 
 @pytest.fixture(autouse=True)
@@ -111,44 +121,20 @@ def _tool_runs_store_configured(monkeypatch):
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
 
 
-class _FakeTools:
-    def __init__(self, registered: set[str] | None = None) -> None:
-        self.result: object = None
-        self.calls: list[tuple] = []
-        self._registered = registered if registered is not None else {"alpha"}
-
-    async def get_tools(self):
-        return {name: SimpleNamespace(name=name, meta=None) for name in self._registered}
-
-    async def has_tool(self, key):
-        return key in self._registered
-
-    async def get_tool(self, key):
-        if key not in self._registered:
-            raise UnknownToolError(key)
-        return SimpleNamespace(name=key, meta=None)
-
-    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
-        self.calls.append((key, arguments, offload_sync))
-        return self.result
-
-
 @pytest.fixture
-def wired(monkeypatch):
+def wired_with_no_caller(monkeypatch):
+    """The wired tool-run surface under access control on, its request's caller not logged in."""
+    set_access_control(monkeypatch, enable=True)
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(ops, "client_ctx", ctx)
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
     monkeypatch.setattr(ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
     monkeypatch.setattr(ops, "_ACTIVE_RUNS", 0)
 
-    def install(registered: set[str] | None = None) -> _FakeTools:
-        tools = _FakeTools(registered)
+    def install(registered: set[str] | None = None) -> RunnableTools:
+        tools = RunnableTools(registered if registered is not None else {"alpha"})
         _bind_impl(monkeypatch, tools)
         return tools
 
@@ -160,10 +146,16 @@ def wired(monkeypatch):
         task.cancel()
 
 
+@pytest.fixture
+def wired(wired_with_no_caller, a_logged_in_caller):
+    """The wired tool-run surface, its request's caller logged in."""
+    return wired_with_no_caller
+
+
 async def _drain() -> None:
     tasks = list(ops._SUPERVISORS)
     if tasks:
-        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), 2.0)
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), WAIT_TIMEOUT_S)
 
 
 async def test_submit_returns_run_id_and_runs_through_the_offload_seam(wired):
@@ -176,6 +168,18 @@ async def test_submit_returns_run_id_and_runs_through_the_offload_seam(wired):
     assert tools.calls == [("alpha", {"x": 2}, True)]
     record = await wired.store.get_run(wired.fake, out["run_id"])
     assert record["status"] == "succeeded"
+
+
+async def test_a_crash_resume_submit_with_a_non_finite_argument_is_a_bad_request(wired):
+    tools = wired.install()
+
+    async def _get_crash_resume_tool(key):
+        return SimpleNamespace(name=key, meta={"tai42/crash_resume": True})
+
+    tools.get_tool = _get_crash_resume_tool
+    with pytest.raises(BadRequestError, match=r"^the arguments of tool 'alpha' holds a number JSON cannot carry"):
+        await ops.submit_run("alpha", {"x": float("nan")})
+    assert await ops.list_tool_runs("alpha") == []
 
 
 async def test_background_submit_runs_in_a_fresh_root_with_an_explicit_acting_context(wired):
@@ -218,7 +222,7 @@ async def test_background_submit_runs_in_a_fresh_root_with_an_explicit_acting_co
 
     tools.run_tool = _run_tool
 
-    identity = CallerIdentity(user_id="svc-key", is_admin=True, execution_key_fingerprint="")
+    identity = CallerIdentity(user_id="svc-key", is_admin=True, key_fingerprint="")
     id_token = set_execution_identity(identity)
     secret_token = set_request_secret_capability(True)
     attribution_token = set_run_attribution(RunAttribution(user_id="svc-key"))
@@ -312,7 +316,9 @@ async def test_hook_run_recorded_of_a_caller_asking_tool_records_the_ask_entries
     tools = wired.install()
     tools.result = SuspendedInteraction(interaction_id="c1", interaction_ids=["c1"], caller_interaction_ids=["c1"])
 
-    with state_context(StateContext(door="conversation", candidates=_CANDIDATES, actor="u-1")):
+    with state_context(
+        StateContext(door="api:conversations-messages", candidates=_CANDIDATES, thread=None, actor="u-1")
+    ):
         await ops.run_recorded("alpha", {}, crash_resume_eligible=False)
 
     entries = await ops.list_tool_runs("alpha")
@@ -331,7 +337,9 @@ async def test_hook_run_recorded_of_a_user_parking_tool_records_the_suspended_se
     tools = wired.install()
     tools.result = SuspendedInteraction(interaction_id="u-hook")
 
-    with state_context(StateContext(door="conversation", candidates=_CANDIDATES, actor="u-1")):
+    with state_context(
+        StateContext(door="api:conversations-messages", candidates=_CANDIDATES, thread=None, actor="u-1")
+    ):
         await ops.run_recorded("alpha", {}, crash_resume_eligible=False)
 
     entries = await ops.list_tool_runs("alpha")
@@ -392,7 +400,7 @@ async def test_crash_resume_re_drive_records_caller_asks_under_the_fires_own_sub
         return await original(key, arguments, offload_sync=offload_sync, extras=extras)
 
     tools.run_tool = _capturing
-    fire_context = StateContext(door="hook", candidates=_CANDIDATES, actor="svc-key")
+    fire_context = StateContext(door="hook", candidates=_CANDIDATES, thread=None, actor="svc-key")
     record = {
         "tool_name": "alpha",
         "arguments": "{}",
@@ -423,7 +431,13 @@ async def test_crash_resume_re_drive_of_a_failed_terminal_records_the_outcome(wi
         raise RunTerminalFailed({"reason": "aborted"})
 
     tools.run_tool = _raise
-    record = {"tool_name": "alpha", "arguments": "{}", "extras": "{}"}
+    fire_context = StateContext(door="hook", candidates=None, thread=None, actor="svc-key")
+    record = {
+        "tool_name": "alpha",
+        "arguments": "{}",
+        "extras": "{}",
+        "state_context": json.dumps(fire_context.model_dump(mode="json")),
+    }
     with pytest.raises(RunTerminalFailed):
         await reconcile._crash_resume("r-x", record)
 
@@ -442,7 +456,7 @@ async def test_crash_resume_re_drive_records_the_suspended_sentinel_for_a_user_p
     _wire_interactions_store(wired.monkeypatch)
     tools = wired.install()
     tools.result = SuspendedInteraction(interaction_id="i-detached")
-    fire_context = StateContext(door="hook", candidates=_CANDIDATES)
+    fire_context = StateContext(door="hook", candidates=_CANDIDATES, thread=None)
     record = {
         "tool_name": "alpha",
         "arguments": "{}",
@@ -466,32 +480,22 @@ async def test_crash_resume_re_drive_records_the_suspended_sentinel_for_a_user_p
     }
 
 
-async def test_crash_resume_re_drive_deposits_no_context_without_a_stored_one(wired):
-    # A record with no stored context (a fire that ran under no subject) re-drives with NO context
-    # deposited: the run executes and records its result, the ambient context left ``None``.
+async def test_crash_resume_skips_a_record_with_no_stored_context(wired, caplog):
+    # A record with no stored context has no door to re-drive under: the re-drive is skipped loudly
+    # and nothing runs under the reconciling reader's context.
     from tai42_skeleton.operations.tool_runs import reconcile
-    from tai42_skeleton.states.context import current_state_context
 
-    _wire_interactions_store(wired.monkeypatch)
     tools = wired.install()
-    tools.result = {"ok": 1}
-    seen: dict = {}
-    original = tools.run_tool
-
-    async def _capturing(key, arguments, *, offload_sync=False, extras=None):
-        seen["ctx"] = current_state_context()
-        return await original(key, arguments, offload_sync=offload_sync, extras=extras)
-
-    tools.run_tool = _capturing
     record = {"tool_name": "alpha", "arguments": "{}", "extras": "{}"}
-    await reconcile._crash_resume("r-z", record)
+    with caplog.at_level(logging.ERROR):
+        await asyncio.create_task(reconcile._crash_resume("r-z", record), context=contextvars.Context())
 
-    assert seen["ctx"] is None
-    entries = await ops.list_tool_runs("alpha")
-    assert [entry["status"] for entry in entries] == ["succeeded"]
+    assert tools.calls == []
+    assert "unreadable or missing arguments/extras/context blob" in caplog.text
+    assert await ops.list_tool_runs("alpha") == []
 
 
-async def test_background_submit_of_a_crash_resume_tool_is_redriven_with_the_park_indexed(wired):
+async def test_background_submit_of_a_crash_resume_tool_is_redriven_with_the_park_indexed(wired, as_the_platform):
     # A crash-resume-declared tool submitted in the BACKGROUND is a detached record: it goes through
     # the SAME shared create seam the hook door does, so the submit record carries the crash-resume
     # flag, its arguments/extras, and the subject context rebuilt from the submitted ``StateSubject``.
@@ -521,7 +525,7 @@ async def test_background_submit_of_a_crash_resume_tool_is_redriven_with_the_par
     assert record["crash_resume"] == "1"
     assert json.loads(record["arguments"]) == {"x": 1}
     stored_context = json.loads(record["state_context"])
-    assert stored_context["door"] == "api"
+    assert stored_context["door"] == API_TOOLS_DOOR.name
     assert stored_context["candidates"]["by_kind"] == {"person": "pA"}
 
     # The supervisor's liveness key lapses (the crash), so the GET-by-id reconcile door marks the
@@ -542,6 +546,36 @@ async def test_background_submit_of_a_crash_resume_tool_is_redriven_with_the_par
     assert answer["kind"] == "asks"
     assert [entry["id"] for entry in answer["asks"]] == ["c1"]
     assert answer["asks"][0]["to"] == "caller"
+
+
+@refused_characters
+async def test_a_failed_run_is_recorded_with_the_characters_a_store_refuses_replaced_in_its_error(wired, text, held):
+    tools = wired.install()
+
+    async def _fails(*args, **kwargs):
+        raise RuntimeError(text)
+
+    tools.run_tool = _fails
+    async with aioredis.FakeRedis(decode_responses=True) as redis:
+        wired.monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(redis))
+        out = await ops.submit_run("alpha", {})
+        await _drain()
+        record = await wired.store.get_run(redis, out["run_id"])
+    assert (record["status"], record["error"]) == ("failed", held)
+
+
+@textless_errors
+async def test_a_run_that_failed_with_an_error_that_gives_no_text_ends_failed(wired, error):
+    tools = wired.install()
+
+    async def _fails(*args, **kwargs):
+        raise error
+
+    tools.run_tool = _fails
+    out = await ops.submit_run("alpha", {})
+    await _drain()
+    record = await wired.store.get_run(wired.fake, out["run_id"])
+    assert (record["status"], record["error"]) == ("failed", type(error).__name__)
 
 
 async def test_background_submit_of_an_unencodable_result_records_failed_read_at_the_poll(wired):
@@ -580,11 +614,9 @@ async def test_background_run_masks_wrapped_secrets_in_the_stored_record(wired):
     assert "tok-4242-xyzzy" not in record["result"]
 
 
-async def test_background_run_of_a_secret_preset_masks_the_real_secret_in_the_record(wired):
-    # A PRESET run by name through the in-process dispatch. Its forwarding fn
-    # re-enters the parent tool's convert_result in-process,
-    # which must NOT reveal here — the wrapper has to survive to the background recorder
-    # so the durable record carries the placeholder, never the real secret.
+async def test_background_run_of_a_secret_preset_masks_the_real_secret_in_the_record(wired, as_the_platform):
+    # A PRESET run by name through the in-process dispatch: its base's wrapped secret
+    # reaches the background recorder wrapped, so the durable record carries the placeholder, never the real secret.
     from tai42_skeleton.app.instance import app
     from tai42_skeleton.manifest import Manifest
 
@@ -606,7 +638,7 @@ async def test_background_run_of_a_secret_preset_masks_the_real_secret_in_the_re
             await app.preset_manager.remove("acme_vault")
 
 
-async def test_background_run_of_an_env_reference_preset_masks_the_resolved_secret(wired):
+async def test_background_run_of_an_env_reference_preset_masks_the_resolved_secret(wired, as_the_platform):
     # A preset baking a ``!ENV ${VAR}`` reference into its fixed_kwargs resolves the
     # variable to a wrapped ``SecretValue`` at bind and forwards it to the base tool;
     # a background run of that preset records the masked placeholder, never the resolved
@@ -640,7 +672,7 @@ async def test_background_run_of_an_env_reference_preset_masks_the_resolved_secr
             await app.preset_manager.remove("ref_payload")
 
 
-async def test_background_run_of_a_secret_preset_schema_failure_redacts_the_record_error(wired):
+async def test_background_run_of_a_secret_preset_schema_failure_redacts_the_record_error(wired, as_the_platform):
     # A secret preset whose output_schema the REAL value violates: the guard raises,
     # the background recorder persists the failure — but the durable ``error`` text must
     # carry only the redacted judgement (json path), never the real token the schema
@@ -888,13 +920,13 @@ async def test_list_tool_runs_off_when_store_unconfigured_returns_empty(monkeypa
 # -- submit binds the caller's own execution identity ------------------------
 
 
-class _IdentityReadingTools(_FakeTools):
+class _IdentityReadingTools(RunnableTools):
     """A tools double whose run_tool records the execution identity it runs under —
     the detached supervisor copies the submitting context, so what this sees is what
     an async-parking tool would rebind its continuation as."""
 
     def __init__(self) -> None:
-        super().__init__()
+        super().__init__({"alpha"})
         self.seen_identities: list[object] = []
 
     async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
@@ -904,101 +936,40 @@ class _IdentityReadingTools(_FakeTools):
         return await super().run_tool(key, arguments, offload_sync=offload_sync)
 
 
-async def test_submit_binds_the_callers_own_key_into_the_detached_run(wired):
-    # An HTTP submit carries no execution identity; the door rebuilds the CALLER'S OWN
-    # key (live grants) and the spawned supervisor inherits it — the seam an
-    # async-parking tool needs to rebind its continuation.
+async def test_submit_carries_the_bound_identity_into_the_detached_run(wired):
+    # The submit runs under the identity its door bound (the guard's, or a fire's); the spawned
+    # supervisor inherits it — the seam an async-parking tool needs to rebind its continuation —
+    # and the record is owned by that identity's key.
+    from tai42_skeleton.authz.execution import execution_identity_scope
+    from tai42_skeleton.authz.execution_identity import get_execution_identity
     from tai42_skeleton.authz.identity import CallerIdentity
 
     tools = _IdentityReadingTools()
     _bind_impl(wired.monkeypatch, tools)
-    wired.monkeypatch.setattr(ops, "request_identity", lambda: ("usr-caller", False))
+    bound = CallerIdentity(user_id="key-caller", principal="alice", key_fingerprint="fp-live")
 
-    rebuilt = CallerIdentity(user_id="usr-caller", execution_key_fingerprint="fp-live")
-
-    async def _rebuild(key: str):
-        assert key == "usr-caller"
-        return rebuilt
-
-    from tai42_skeleton.authz import execution as authz_execution
-
-    wired.monkeypatch.setattr(authz_execution, "rebuild_execution_identity", _rebuild)
-
-    await ops.submit_run("alpha", {"x": 1})
+    outer = get_execution_identity()
+    with execution_identity_scope(bound):
+        out = await ops.submit_run("alpha", {"x": 1})
     await _drain()
 
-    assert tools.seen_identities == [rebuilt]
+    assert tools.seen_identities == [bound]
+    record = await wired.store.get_run(wired.fake, out["run_id"])
+    assert (record["principal"], record["key"]) == ("alice", "key-caller")
     # The submit request itself is released — the binding lives only in the copy.
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-
-    assert get_execution_identity() is None
+    assert get_execution_identity() is outer
 
 
-async def test_submit_from_a_fire_keeps_the_fires_binding(wired):
-    # A hook/schedule fire submits WITH its identity already bound; the door must
-    # inherit it untouched, never clobber it with a rebuild. The submit ALSO sees
-    # a request identity and the rebuild WOULD return a different identity — only
-    # the no-clobber guard keeps the fire's binding, so removing the guard flips
-    # the detached run to the caller identity and fails this test.
-    from tai42_skeleton.authz.execution_identity import reset_execution_identity, set_execution_identity
-    from tai42_skeleton.authz.identity import CallerIdentity
-
+async def test_a_submit_with_no_caller_logged_in_is_refused_and_starts_no_run(wired_with_no_caller):
     tools = _IdentityReadingTools()
-    _bind_impl(wired.monkeypatch, tools)
-    wired.monkeypatch.setattr(ops, "request_identity", lambda: ("usr-caller", False))
-    fire_identity = CallerIdentity(user_id="svc-fire", execution_key_fingerprint="fp-fire")
+    _bind_impl(wired_with_no_caller.monkeypatch, tools)
+    wired_with_no_caller.monkeypatch.setattr(ops, "request_identity", lambda: (None, False))
 
-    async def _rebuild(key: str):
-        return CallerIdentity(user_id="usr-caller", execution_key_fingerprint="fp-live")
-
-    from tai42_skeleton.authz import execution as authz_execution
-
-    wired.monkeypatch.setattr(authz_execution, "rebuild_execution_identity", _rebuild)
-
-    token = set_execution_identity(fire_identity)
-    try:
+    with pytest.raises(PermissionDeniedError, match="no caller identity"):
         await ops.submit_run("alpha", {"x": 1})
-        await _drain()
-    finally:
-        reset_execution_identity(token)
-
-    assert tools.seen_identities == [fire_identity]
-
-
-async def test_submit_degrades_to_unbound_when_the_rebuild_cannot_answer(wired):
-    # A rebuild the infrastructure cannot answer degrades to the pre-bind behavior:
-    # the submit succeeds, the detached run stays unbound, nothing propagates.
-    from tai42_skeleton.authz import execution as authz_execution
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-
-    tools = _IdentityReadingTools()
-    _bind_impl(wired.monkeypatch, tools)
-    wired.monkeypatch.setattr(ops, "request_identity", lambda: ("usr-caller", False))
-
-    async def _rebuild_raises(key: str):
-        raise RuntimeError("policy store unreachable")
-
-    wired.monkeypatch.setattr(authz_execution, "rebuild_execution_identity", _rebuild_raises)
-
-    out = await ops.submit_run("alpha", {"x": 1})
     await _drain()
 
-    assert isinstance(out["run_id"], str)
-    assert tools.seen_identities == [None]
-    assert get_execution_identity() is None
-
-
-async def test_submit_unauthenticated_binds_nothing(wired):
-    # No caller id (gate off / anonymous): the run stays identity-less, exactly as
-    # before — the async-ask seam then fail-closes loudly inside the tool.
-    tools = _IdentityReadingTools()
-    _bind_impl(wired.monkeypatch, tools)
-    wired.monkeypatch.setattr(ops, "request_identity", lambda: (None, False))
-
-    await ops.submit_run("alpha", {"x": 1})
-    await _drain()
-
-    assert tools.seen_identities == [None]
+    assert tools.seen_identities == []
 
 
 async def test_a_background_submit_drains_its_subject_once_in_its_supervised_run(wired):

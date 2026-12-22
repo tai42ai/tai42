@@ -4,9 +4,10 @@
 its calls phase), after taking every record key's advisory lock in sorted order and finding no
 older row with unapplied records on those keys (per-key FIFO). ``run_calls`` runs a row's calls
 under a leased claim that waits for every older outstanding row on its subjects. A failure is
-retried with a backoff when transient; a deterministic one, or the last attempt, fails the row
-loudly and holds its subjects. A row awaiting its reply's outcome is held until the outcome
-releases it; a released row applies its writes as written, under the origin completed at hold.
+retried with a backoff when transient, and no attempt is made before that backoff ends; a
+deterministic one, or the last attempt, fails the row loudly and holds its subjects. A row awaiting
+its reply's outcome is held until the outcome releases it; a released row applies its writes as
+written, under the origin completed at hold.
 """
 
 from __future__ import annotations
@@ -17,23 +18,24 @@ import os
 import socket
 import uuid
 from collections.abc import Coroutine
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from time import monotonic
 from typing import TYPE_CHECKING, Any
 
-from psycopg import OperationalError
 from psycopg.errors import LockNotAvailable
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.monitoring import TraceContext
 
+from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.service.staging import staged_from_outbox
 
-from .calls import deferred_call_kind
+from .calls import DeferredCallKind, deferred_call_kind
 from .keys import record_key
 from .loud import report_failed
 from .metrics import outbox_metrics
-from .models import OutboxRow, RowApply
+from .models import OutboxCall, OutboxRow, RowApply
 
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
@@ -46,21 +48,13 @@ logger = logging.getLogger(__name__)
 
 _TRANSIENT_KINDS = frozenset({ErrorKind.TIMED_OUT, ErrorKind.UNAVAILABLE, ErrorKind.DELIVERY_FAILED})
 
-# The fast-path and failure-emit tasks this process spawned on its serving loop; shutdown awaits them.
+# The fast-path, calls-round and failure-emit tasks this process spawned on its serving loop; shutdown awaits them.
 _in_flight: set[asyncio.Task[Any]] = set()
 
 
 def is_transient(exc: BaseException) -> bool:
     """Whether a failure may pass on a retry: a timeout, an unavailable dependency, a lost connection."""
-    return isinstance(exc, OperationalError) or error_kind(exc) in _TRANSIENT_KINDS
-
-
-def on_serving_loop() -> bool:
-    """Whether the caller runs on this process's serving loop (a task spawned there keeps running)."""
-    from tai42_skeleton.app.instance import built_app
-
-    app = built_app()
-    return app is not None and app.on_serving_loop()
+    return error_kind(exc) in _TRANSIENT_KINDS
 
 
 def spawn_tracked(coro: Coroutine[Any, Any, Any], *, name: str) -> asyncio.Task[Any]:
@@ -77,10 +71,6 @@ def spawn_tracked(coro: Coroutine[Any, Any, Any], *, name: str) -> asyncio.Task[
 def in_flight_tasks() -> set[asyncio.Task[Any]]:
     """The tracked tasks still running."""
     return {task for task in _in_flight if not task.done()}
-
-
-def _error_text(exc: BaseException) -> str:
-    return f"{type(exc).__name__}: {exc}"
 
 
 # -- the record part --------------------------------------------------------
@@ -105,7 +95,7 @@ async def apply_row(service: _StatesServiceBase, row_id: int, *, deadline: float
         if first.outcome == "failed":
             return RowApply("held", held_by=older_id)
         if first.outcome in ("retry", "contended"):
-            return RowApply(first.outcome, error=first.error)
+            return RowApply(first.outcome, error=first.error, retry_in=first.retry_in)
 
 
 def _lock_timeout(deadline: float | None) -> float:
@@ -121,24 +111,38 @@ def _applicable_at(row: OutboxRow) -> datetime:
     return row.applicable_at
 
 
+def _not_applicable_now(row: OutboxRow, retry_in: float | None) -> RowApply | None:
+    """The answer for a row that takes no attempt now; ``None`` for a ``pending`` row that is due."""
+    if row.status == "awaiting_outcome":
+        return RowApply("awaiting", held_by=row.id)
+    if row.status == "failed" and row.records_applied_at is None:
+        return RowApply("failed", held_by=row.id)
+    if row.status != "pending":
+        return RowApply("not_pending")
+    if retry_in is not None:
+        return RowApply("retry", retry_in=retry_in)
+    return None
+
+
 async def _apply_once(service: _StatesServiceBase, row_id: int, deadline: float | None) -> RowApply | tuple[int, str]:
     """One attempt in one transaction; an older unapplied row on the keys is returned instead."""
     store = service._store
     keys = await store.outbox_record_keys(row_id)
     if keys is None:
         return RowApply("not_pending")
-    row: OutboxRow | None = None
     try:
         async with store.begin() as conn:
             await store.outbox_lock_keys(conn, keys, _lock_timeout(deadline))
             older = await store.outbox_older_unapplied(conn, row_id, keys)
             if older is not None:
                 return older
-            row = await store.outbox_lock_row(conn, row_id)
-            if row is not None and row.status == "awaiting_outcome":
-                return RowApply("awaiting", held_by=row_id)
-            if row is None or row.status != "pending":
+            locked = await store.outbox_lock_row(conn, row_id)
+            if locked is None:
                 return RowApply("not_pending")
+            row, retry_in = locked
+            not_now = _not_applicable_now(row, retry_in)
+            if not_now is not None:
+                return not_now
             applicable_at = _applicable_at(row)
             served: tuple[list[ApplyResult], list[ApplyResult]] | None = None
             if row.landed_status is not None:
@@ -210,21 +214,42 @@ def _report_divergence(row: OutboxRow, provisional: list[ApplyResult], applied: 
     )
 
 
+async def _answer_now(store: PostgresStatesStore, row_id: int) -> RowApply:
+    """What row ``row_id`` answers as it stands, no attempt made; a due one answers ``retry`` in 0 seconds."""
+    current = await store.outbox_row_and_due(row_id)
+    if current is None:
+        return RowApply("not_pending")
+    return _not_applicable_now(*current) or RowApply("retry", retry_in=0.0)
+
+
 async def _attempt_failed(
     store: PostgresStatesStore, row_id: int, phase: str, exc: BaseException, *, claim: str | None
 ) -> RowApply:
-    """Record one failed attempt: back off when transient and attempts remain, else fail the row loudly."""
+    """Record one failed attempt: back off when transient and attempts remain, else fail the row loudly.
+
+    A record-part failure on a row no longer ``pending`` and due is no attempt: the answer is what the row is now.
+    """
     transient = is_transient(exc)
     outcome = await store.outbox_record_failure(
         row_id,
         phase=phase,
-        error=_error_text(exc),
+        error=named_error_text(exc),
         transient=transient,
         max_attempts=states_settings().outbox_max_attempts,
         retry_base_seconds=states_settings().outbox_retry_base_seconds,
         retry_cap_seconds=states_settings().outbox_retry_cap_seconds,
         claim=claim,
     )
+    now = RowApply("not_pending")
+    if outcome is None and phase == "records":
+        now = await _answer_now(store, row_id)
+        if now.outcome == "retry":
+            logger.warning(
+                "states outbox: pending save %s met a failure before it is due, which counts as no attempt: %s",
+                row_id,
+                named_error_text(exc),
+            )
+            return replace(now, error=exc)
     metrics = outbox_metrics()
     metrics.attempt_failures.labels(phase, "transient" if transient else "deterministic").inc()
     if outcome is None:
@@ -232,20 +257,20 @@ async def _attempt_failed(
             "states outbox: pending save %s failed in its %s phase and moved on before the failure was recorded: %s",
             row_id,
             phase,
-            _error_text(exc),
+            named_error_text(exc),
             exc_info=exc,
         )
-        return RowApply("not_pending", error=exc)
-    status, attempts = outcome
+        return replace(now, error=exc)
+    status, attempts, retry_in = outcome
     if status != "failed":
         logger.warning(
             "states outbox: pending save %s failed attempt %d in its %s phase; retrying after a backoff: %s",
             row_id,
             attempts,
             phase,
-            _error_text(exc),
+            named_error_text(exc),
         )
-        return RowApply("retry", error=exc)
+        return RowApply("retry", error=exc, retry_in=retry_in)
     metrics.failed.labels(phase).inc()
     failed = await store.outbox_row(row_id)
     if failed is not None:
@@ -254,8 +279,29 @@ async def _attempt_failed(
 
 
 # -- the calls part ---------------------------------------------------------
+class DeferredCallCancelledError(Exception):
+    """A deferred call raised ``CancelledError`` itself, while nothing cancelled the save's run."""
+
+    __tai_error_kind__ = ErrorKind.CANCELLED
+
+    def __init__(self, target: str) -> None:
+        """Name the ``target`` whose call raised."""
+        super().__init__(f"deferred call {target!r} raised its own CancelledError; nothing cancelled this save")
+
+
 class _ClaimLostError(Exception):
     """The calls claim was taken over by another runner."""
+
+
+class _NotRunAgainError(Exception):
+    """The call a lapsed claim interrupted is not run again; the message is the save's error."""
+
+
+@dataclass(slots=True)
+class _RunningCall:
+    """The target of the call a claimed row is at, kept by its calls task for whoever records the task's end."""
+
+    target: str
 
 
 async def run_calls(service: _StatesServiceBase, row_id: int) -> None:
@@ -263,7 +309,10 @@ async def run_calls(service: _StatesServiceBase, row_id: int) -> None:
 
     No claim (another runner holds it, an older row on its subjects is outstanding, or it is not
     due) is a no-op. A call a lapsed claim interrupted is re-run only when its kind reports it
-    resumable; otherwise the row fails.
+    resumable and an attempt remains; otherwise the row fails. The end of a claimed call is recorded
+    on the row, with three exceptions: a run that is itself cancelled, or whose store cannot be
+    reached to record the end, leaves the row claimed until its lease lapses; a run whose claim
+    another runner took leaves the row to that runner.
     """
     store = service._store
     me = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex}"
@@ -272,17 +321,29 @@ async def run_calls(service: _StatesServiceBase, row_id: int) -> None:
     if claimed is None:
         return
     previous, row = claimed
-    if previous == "running" and row.calls_done < len(row.calls):
-        interrupted = row.calls[row.calls_done]
-        if not await deferred_call_kind(interrupted.kind).resumable(interrupted.payload):
-            await _fail_interrupted(store, row_id, interrupted.target, me)
-            return
-    await _run_under_claim(store, row, me, lease)
+    await _run_under_claim(store, row, previous, me, lease)
 
 
-async def _fail_interrupted(store: PostgresStatesStore, row_id: int, target: str, claim: str) -> None:
-    """Fail a row whose call a process exit interrupted and whose kind cannot re-run it."""
-    error = f"deferred call {target!r} was interrupted by a process exit and its tool does not declare crash-resume"
+async def _refuse_another_run(kind: DeferredCallKind, call: OutboxCall, attempts: int) -> None:
+    """Raise unless the interrupted ``call`` may run again: its kind reports it resumable and an attempt remains.
+
+    ``attempts`` counts the claim that asks.
+    """
+    if not await kind.resumable(call.payload):
+        raise _NotRunAgainError(
+            f"deferred call {call.target!r} was interrupted before its end was recorded, "
+            "and its tool does not declare crash-resume"
+        )
+    allowed = states_settings().outbox_max_attempts
+    if attempts > allowed:
+        raise _NotRunAgainError(
+            f"deferred call {call.target!r} was interrupted on attempt {attempts - 1} of {allowed} "
+            "before its end was recorded, and no attempts remain"
+        )
+
+
+async def _fail_interrupted(store: PostgresStatesStore, row_id: int, error: str, claim: str) -> None:
+    """Fail a row whose interrupted call is not run again."""
     if await store.outbox_fail(row_id, phase="calls", error=error, claim=claim):
         outbox_metrics().failed.labels("calls").inc()
         failed = await store.outbox_row(row_id)
@@ -290,17 +351,29 @@ async def _fail_interrupted(store: PostgresStatesStore, row_id: int, target: str
             await report_failed(failed, error_kind=None)
 
 
-async def _run_under_claim(store: PostgresStatesStore, row: OutboxRow, claim: str, lease: float) -> None:
-    """Run the calls in their own task while a heartbeat holds the claim; a lost claim cancels them."""
-    calls = asyncio.create_task(_run_claimed(store, row, claim), name=f"tai-states-outbox-calls-{row.id}")
+async def _run_under_claim(store: PostgresStatesStore, row: OutboxRow, previous: str, claim: str, lease: float) -> None:
+    """Run the calls in their own task while a heartbeat holds the claim, and record how they ended.
+
+    A lost claim cancels them. ``previous`` is the status the claim replaced.
+    """
+    at = _RunningCall(row.calls[-1].target)
+    calls = asyncio.create_task(_run_claimed(store, row, previous, claim, at), name=f"tai-states-outbox-calls-{row.id}")
     lost = asyncio.Event()
     heartbeat = asyncio.create_task(_heartbeat(store, row.id, claim, lease, calls, lost))
     try:
         await calls
-    except asyncio.CancelledError:
-        if not lost.is_set():
+    except asyncio.CancelledError as exc:
+        task = asyncio.current_task()
+        if task is not None and task.cancelling() > 0:
             raise
-        logger.exception("states outbox: pending save %s lost its calls claim; its call was cancelled", row.id)
+        if lost.is_set():
+            logger.exception("states outbox: pending save %s lost its calls claim; its call was cancelled", row.id)
+            return
+        own = DeferredCallCancelledError(at.target)
+        own.__cause__ = exc
+        await _attempt_failed(store, row.id, "calls", own, claim=claim)
+    except _NotRunAgainError as exc:
+        await _fail_interrupted(store, row.id, str(exc), claim)
     except _ClaimLostError:
         logger.exception("states outbox: pending save %s lost its calls claim to another runner", row.id)
     except Exception as exc:
@@ -311,13 +384,17 @@ async def _run_under_claim(store: PostgresStatesStore, row: OutboxRow, claim: st
             calls.cancel()
 
 
-async def _run_claimed(store: PostgresStatesStore, row: OutboxRow, claim: str) -> None:
+async def _run_claimed(store: PostgresStatesStore, row: OutboxRow, previous: str, claim: str, at: _RunningCall) -> None:
+    """Run the claimed row's remaining calls in order, ``at`` naming the current one, then delete the row."""
     from .drain import outbox_apply_scope
 
     subject_keys = frozenset(row.subject_keys)
     for index in range(row.calls_done, len(row.calls)):
         call = row.calls[index]
+        at.target = call.target
         kind = deferred_call_kind(call.kind)
+        if previous == "running" and index == row.calls_done:
+            await _refuse_another_run(kind, call, row.attempts)
         with outbox_apply_scope(row.id, subject_keys, claim):
             await kind.apply(call.payload, idempotency_key=f"{row.id}:{index}")
         if not await store.outbox_call_done(row.id, claim):
@@ -335,12 +412,25 @@ async def _heartbeat(
     calls: asyncio.Task[None],
     lost: asyncio.Event,
 ) -> None:
-    """Extend the claim's lease every third of it; a lost claim cancels the calls."""
+    """Extend the claim's lease every third of it; a lost claim cancels the calls.
+
+    A beat that fails leaves the claim to the next one: past the lease, that one finds it lost if
+    another runner took it.
+    """
     while not calls.done():
         await asyncio.sleep(lease / 3)
         if calls.done():
             return
-        if not await store.outbox_heartbeat(row_id, claim, lease):
+        try:
+            held = await store.outbox_heartbeat(row_id, claim, lease)
+        except Exception:
+            logger.warning(
+                "states outbox: pending save %s: its calls claim could not be renewed; trying again",
+                row_id,
+                exc_info=True,
+            )
+            continue
+        if not held:
             lost.set()
             calls.cancel()
             return

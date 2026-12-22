@@ -55,6 +55,9 @@ class _StoreOutcomeWrites(_StoreKeys):
         so an aged outcome always leaves through the sweep's loud event, never a silent TTL delete.
         ``run_delivery_id`` rides the row (with ``interaction_id``) so the sweep's dropped-untaken
         event names the run.
+
+        A result JSON cannot carry (a non-finite float in it, or one that holds itself) is refused with
+        :class:`~tai42_skeleton.utils.finite_json.UnstorableJsonError`: nothing of it is written then.
         """
         descriptor = records.subjects_descriptor(candidates)
         subject_keys = records.iter_subject_keys(descriptor)
@@ -64,7 +67,7 @@ class _StoreOutcomeWrites(_StoreKeys):
             # The resumed interaction's ``running`` membership is complete — drop it.
             pipe.srem(self.subject_parks_key(target_kind, target_name, kind, key), interaction_id)
         if not existing:
-            now_ms = ttl._now_ms()
+            now_ms = ttl.now_ms()
             outcome_key = self.outcome_key(completion_id)
             pipe.hset(
                 outcome_key,

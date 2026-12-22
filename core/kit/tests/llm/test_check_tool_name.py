@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from tai42_contract.agent import TOOL_NAME_MAX_LEN
+from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
 from tai42_kit.llm import ToolNameTooLongError, check_tool_name
 

@@ -11,11 +11,8 @@ from tai42_skeleton.marketplace.errors import (
     RegistryResponseError,
 )
 
+from ._installer_fakes import Harness, assert_no_pip
 from ._specs import make_resolved, make_spec
-from .test_installer import (
-    Harness,
-    _assert_no_pip,
-)
 
 # -- resolve-response guards (garbled/compromised registry data) -------------
 
@@ -49,7 +46,7 @@ async def test_install_resolve_missing_or_null_required_field_is_registry_respon
     h.registry.resolved = resolved
     with pytest.raises(RegistryResponseError, match=key):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 async def test_install_null_contract_range_is_contract_less_and_proceeds(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -74,7 +71,7 @@ async def test_install_resolve_advisories_not_list_is_registry_response_error(mo
     h.registry.resolved = resolved
     with pytest.raises(RegistryResponseError, match="advisories"):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 async def test_install_unknown_source_is_registry_response_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,7 +80,7 @@ async def test_install_unknown_source_is_registry_response_error(monkeypatch: py
     h.registry.resolved = make_resolved(spec, source="svn")
     with pytest.raises(RegistryResponseError, match="unknown install source"):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 async def test_install_github_missing_provenance_is_registry_response_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,7 +91,7 @@ async def test_install_github_missing_provenance_is_registry_response_error(monk
     h.registry.resolved = make_resolved(spec, source="github", repository_url=None, tag=None)
     with pytest.raises(RegistryResponseError, match="repository_url or tag"):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 async def test_install_github_missing_artifact_ref_is_registry_response_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -108,7 +105,7 @@ async def test_install_github_missing_artifact_ref_is_registry_response_error(mo
     h.registry.resolved = resolved
     with pytest.raises(RegistryResponseError, match="artifact_ref or sha256"):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 async def test_install_malformed_contract_range_is_registry_response_error(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,7 +118,7 @@ async def test_install_malformed_contract_range_is_registry_response_error(monke
     h.registry.resolved = make_resolved(spec, contract_range="not a specifier!!")
     with pytest.raises(RegistryResponseError, match="unusable contract_range"):
         await h.installer().install("tai42/toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)
 
 
 # -- ref normalization -------------------------------------------------------
@@ -133,4 +130,4 @@ async def test_install_mixed_case_ref_is_malformed(monkeypatch: pytest.MonkeyPat
     h = Harness()
     with pytest.raises(MalformedRefError, match="lowercase"):
         await h.installer().install("Tai42/Toolbox")
-    _assert_no_pip(h)
+    assert_no_pip(h)

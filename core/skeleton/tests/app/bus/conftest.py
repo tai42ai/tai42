@@ -25,13 +25,17 @@ import pytest
 from fakeredis import aioredis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_contract.errors import ClientDisconnectedError
+from tai42_kit.clients.impl.redis import KitAsyncRedis
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity, WorkerKind, WorkerState
 from tai42_skeleton.app.bus.subscribe import OpApplier, OpFailurePayload
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.config.deployment_env import published_env_readers
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from ..._fakes.client_ctx import client_ctx_on_server
 from ..._fakes.kit_redis import KitFakeRedis
 
 
@@ -44,15 +48,7 @@ def server() -> fakeredis.FakeServer:
 def wire_bus_client(monkeypatch: pytest.MonkeyPatch, server: fakeredis.FakeServer) -> None:
     """Route the bus's ``client_ctx`` to a fresh fake handle on the shared server."""
 
-    @asynccontextmanager
-    async def fake_ctx(client_cls, settings=None, *, fresh=False, **kwargs) -> AsyncIterator[KitFakeRedis]:
-        client = KitFakeRedis(server=server, decode_responses=True)
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_module, "client_ctx", fake_ctx)
+    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(server))
 
 
 @pytest.fixture
@@ -83,11 +79,12 @@ def wire_pooled_bus_client(monkeypatch: pytest.MonkeyPatch, server: fakeredis.Fa
 
 
 def make_settings(namespace: str = "tai", **over: float) -> BusSettings:
+    """Bus settings whose heartbeat TTL, unless ``over`` names one, outlasts any test: no host's stall lapses a life."""
     return BusSettings(
         redis=BusRedisSettings(redis_url="redis://fake"),
         namespace=namespace,
         apply_timeout=over.get("apply_timeout", 0.3),
-        heartbeat_ttl=over.get("heartbeat_ttl", 0.5),
+        heartbeat_ttl=over.get("heartbeat_ttl", WAIT_TIMEOUT_S),
     )
 
 
@@ -146,14 +143,12 @@ async def _spawn_subscriber(
         ready.set()
 
     task = _start(bus, callback, on_ready, failure_payload=failure_payload)
-    await asyncio.wait_for(ready.wait(), timeout=2.0)
+    await asyncio.wait_for(ready.wait(), timeout=WAIT_TIMEOUT_S)
 
     async def _counted() -> bool:
         return any(row.name == bus.identity.name and row.state == WorkerState.ready for row in await bus.census())
 
-    async with asyncio.timeout(2.0):
-        while not await _counted():
-            await asyncio.sleep(0.01)
+    await poll_until(_counted)
     return task, bus.identity
 
 
@@ -162,20 +157,11 @@ async def _stop(*tasks: asyncio.Task[None]) -> None:
 
     A task :func:`_start` did not start has no bus on record, so only its cancel runs.
     """
-    for task in tasks:
-        task.cancel()
-    for task in tasks:
-        with contextlib.suppress(asyncio.CancelledError):
-            await task
+    await asyncio.gather(*(cancel_and_wait(task) for task in tasks))
     for task in tasks:
         bus = _SUBSCRIBED.pop(task, None)
         if bus is not None:
             await bus.leave_census()
-
-
-async def _until(pred: Callable[[], bool]) -> None:
-    while not pred():
-        await asyncio.sleep(0.01)
 
 
 async def _register_bare_presence(
@@ -248,8 +234,9 @@ async def _noop_op(_op: dict, *, deadline: float) -> None:
 
 
 class _FramePubsub:
-    """A pubsub that yields a fixed queue of pre-built reply frames, then None — so
-    the collect gates can be driven with crafted (name, generation, op_id) frames."""
+    """A pubsub that yields a fixed queue of pre-built reply frames, then, as a quiet
+    subscription does, waits out each poll's ``timeout`` and gives None — so the collect
+    gates can be driven with crafted (name, generation, op_id) frames."""
 
     def __init__(self, frames: list) -> None:
         self._frames = list(frames)
@@ -257,6 +244,7 @@ class _FramePubsub:
     async def get_message(self, ignore_subscribe_messages: bool = True, timeout: float = 0.0) -> dict | None:
         if self._frames:
             return {"data": json.dumps(self._frames.pop(0))}
+        await asyncio.sleep(timeout)
         return None
 
 
@@ -328,3 +316,34 @@ def recording_bus_client(monkeypatch: pytest.MonkeyPatch, server: fakeredis.Fake
 
     monkeypatch.setattr(bus_module, "client_ctx", fake_ctx)
     return clients
+
+
+def record_client_opens(
+    monkeypatch: pytest.MonkeyPatch, server: fakeredis.FakeServer, record: Callable[[bool], object]
+) -> None:
+    """Route the bus's ``client_ctx`` to clients on ``server``, calling ``record`` with each open's ``fresh``."""
+
+    @asynccontextmanager
+    async def opened(client_cls, settings=None, *, fresh: bool = False, **kw) -> AsyncIterator[KitFakeRedis]:
+        record(fresh)
+        client = KitFakeRedis(server=server, decode_responses=True)
+        try:
+            yield client
+        finally:
+            await client.aclose()
+
+    monkeypatch.setattr(bus_module, "client_ctx", opened)
+
+
+def record_pubsubs(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Every pub/sub handle a fake bus client opens, in open order."""
+    pubsubs: list[Any] = []
+    kit_pubsub = KitAsyncRedis.pubsub
+
+    def recording_pubsub(self: KitAsyncRedis, **kwargs: Any) -> Any:
+        pubsub = kit_pubsub(self, **kwargs)
+        pubsubs.append(pubsub)
+        return pubsub
+
+    monkeypatch.setattr(KitFakeRedis, "pubsub", recording_pubsub)
+    return pubsubs

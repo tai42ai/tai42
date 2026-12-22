@@ -1,40 +1,34 @@
-"""The store-key guard against a real root: realpath's symlink handling under the anchor."""
+"""The store-key guard: the contract's one key rule, refused as the guard's own error."""
 
 from __future__ import annotations
 
 import pytest
 
-import tai42_kit.template.path_guard as path_guard
-from tai42_kit.template.path_guard import UnsafeTemplatePathError
+from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
 
-def test_safe_path_symlink_escape_rejected(monkeypatch, tmp_path):
-    """With ``_TEMPLATE_ROOT`` monkeypatched to a REAL directory (as a
-    filesystem-backed store's own root would be), a key through a component that
-    symlinks OUTSIDE the root resolves out via realpath and is refused. This
-    exercises realpath's symlink handling against a real root — production uses a
-    virtual (non-existent) anchor, so its guard is lexical only and this branch
-    never fires there; the store layer owns symlink defense for a real root."""
-    root = tmp_path / "root"
-    root.mkdir()
-    outside = tmp_path / "outside"
-    outside.mkdir()
-    (outside / "secret.j2").write_text("secret", encoding="utf-8")
-    (root / "link").symlink_to(outside)  # a component under-root that escapes
-    monkeypatch.setattr(path_guard, "_TEMPLATE_ROOT", str(root))
-
-    with pytest.raises(UnsafeTemplatePathError):
-        path_guard.safe_template_path("link/secret.j2")
+@pytest.mark.parametrize("key", ["prompts/hello.j2", "a/..b/c..", "name"])
+def test_a_canonical_key_is_returned_as_given(key: str) -> None:
+    assert safe_template_path(key) == key
 
 
-def test_safe_path_symlink_inside_root_passes(monkeypatch, tmp_path):
-    """With ``_TEMPLATE_ROOT`` monkeypatched to a REAL directory, a symlink that
-    stays INSIDE the root resolves under-root and is allowed — the guard rejects
-    escapes, not every symlink."""
-    root = tmp_path / "root"
-    (root / "real").mkdir(parents=True)
-    (root / "real" / "t.j2").write_text("hi", encoding="utf-8")
-    (root / "link").symlink_to(root / "real")
-    monkeypatch.setattr(path_guard, "_TEMPLATE_ROOT", str(root))
+@pytest.mark.parametrize("value", [None, "", 3, b"a/b"])
+def test_a_value_that_is_no_non_empty_string_is_refused(value: object) -> None:
+    with pytest.raises(UnsafeTemplatePathError, match=r"^path must be a non-empty string$"):
+        safe_template_path(value)
 
-    assert path_guard.safe_template_path("link/t.j2") == "link/t.j2"
+
+@pytest.mark.parametrize("key", ["/etc/passwd", "../x", "a/../../x", "a//b", "a/", "./x"])
+def test_a_key_with_a_segment_that_is_no_name_is_refused(key: str) -> None:
+    with pytest.raises(UnsafeTemplatePathError) as caught:
+        safe_template_path(key)
+    assert str(caught.value) == (
+        f"non-canonical store key {key!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
+    )
+
+
+@pytest.mark.parametrize("key", ["a\\..\\..\\x", "a\x00b"])
+def test_a_key_holding_a_backslash_or_a_nul_is_refused(key: str) -> None:
+    with pytest.raises(UnsafeTemplatePathError) as caught:
+        safe_template_path(key)
+    assert str(caught.value) == f"non-canonical store key {key!r}: a key holds no backslash and no NUL"

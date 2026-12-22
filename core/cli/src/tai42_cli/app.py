@@ -30,6 +30,7 @@ from importlib.metadata import entry_points
 from typing import Annotated, Any, cast
 
 import click
+import httpx
 import typer
 from dotenv import find_dotenv
 from tai42_contract.config.manager import CONFIG_MODE_ENV, CONFIG_MODE_PATTERN, FILE_CONFIG_MODE
@@ -46,19 +47,23 @@ from tai42_cli.commands import (
     channels,
     checkpoints,
     config,
-    connectors,
+    connections,
     conversations,
+    doors,
     extensions,
     fleet,
     hooks,
     interactions,
     jq_library,
     keys,
+    limits,
     manifest,
+    marketplace,
     mcp,
+    model,
     notifications,
     obs,
-    plugins,
+    ownership,
     presets,
     principals,
     resources,
@@ -67,6 +72,7 @@ from tai42_cli.commands import (
     sandbox,
     schedules,
     scopes,
+    session,
     setup,
     state_templates,
     states,
@@ -79,6 +85,7 @@ from tai42_cli.commands import (
     traces,
 )
 from tai42_cli.context import AppContext
+from tai42_cli.render import write_text
 
 # The entry-point group a server package publishes to contribute its local and
 # runtime commands (``serve``/``db``/``doctor``/``backend`` …) to this CLI.
@@ -91,25 +98,29 @@ class TaiCLIGroup(TyperGroup):
     Typer bundles its own vendored copy of click, so Typer's runner only
     recognises its vendored exception types. Contributed launcher commands (and
     the native command modules) raise standard-``click`` exceptions, and remote
-    commands raise :class:`ApiError`. This override translates all of those into
-    Typer's own control-flow exceptions so they render cleanly — a usage message,
-    or a server message with its HTTP status, on stderr and a non-zero exit —
-    instead of a traceback.
+    commands raise :class:`ApiError`, or ``httpx.TransportError`` when the server
+    cannot be reached. This override translates all of those into Typer's own
+    control-flow exceptions so they render cleanly — a usage message, a server
+    message with its HTTP status, or the transport's error text, on stderr and a
+    non-zero exit — instead of a traceback.
     """
 
     def invoke(self, ctx: Any) -> Any:
-        """Run the command, translating click and API exceptions into Typer's own."""
+        """Run the command, translating click, API and transport exceptions into Typer's own."""
         try:
             return super().invoke(ctx)
         except ApiError as exc:
-            typer.echo(f"Error (HTTP {exc.status_code}): {exc}", err=True)
+            write_text(f"Error (HTTP {exc.status_code}): {exc}", err=True)
+            raise typer.Exit(1) from exc
+        except httpx.TransportError as exc:
+            write_text(f"Error: {exc}", err=True)
             raise typer.Exit(1) from exc
         except click.exceptions.Exit as exc:
             raise typer.Exit(exc.exit_code) from exc
         except click.exceptions.Abort as exc:
             raise typer.Abort() from exc
         except click.ClickException as exc:
-            typer.echo(f"Error: {exc.format_message()}", err=True)
+            write_text(f"Error: {exc.format_message()}", err=True)
             raise typer.Exit(exc.exit_code) from exc
 
 
@@ -273,11 +284,13 @@ _REMOTE_GROUPS: list[tuple[typer.Typer, str]] = [
     (tools.app, "tools"),
     (presets.app, "presets"),
     (agents.app, "agents"),
+    (model.app, "model"),
     (extensions.app, "extensions"),
-    (connectors.app, "connectors"),
+    (connections.app, "connections"),
     (conversations.app, "conversations"),
     (hooks.app, "hooks"),
     (channels.app, "channels"),
+    (doors.app, "doors"),
     (checkpoints.app, "checkpoints"),
     (notifications.app, "notifications"),
     (storage.app, "storage"),
@@ -292,17 +305,20 @@ _REMOTE_GROUPS: list[tuple[typer.Typer, str]] = [
     (setup.app, "setup"),
     (keys.app, "keys"),
     (principals.app, "principals"),
+    (limits.app, "limits"),
+    (ownership.app, "ownership"),
     (scopes.app, "scopes"),
     (roles.app, "roles"),
     (runs.app, "runs"),
     (auth.app, "auth"),
     (backup.app, "backup"),
     (schedules.app, "schedules"),
+    (session.app, "session"),
     (states.app, "states"),
     (state_templates.app, "state-templates"),
     (jq_library.app, "jq-library"),
     (obs.app, "obs"),
-    (plugins.app, "plugins"),
+    (marketplace.app, "marketplace"),
     (traces.app, "traces"),
     (interactions.app, "interactions"),
     (system.app, "system"),

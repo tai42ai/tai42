@@ -1,6 +1,7 @@
 """Stand-ins for the binding save region, for door tests that pin what a door saves.
 
-:func:`patch_saved_binding` replaces :func:`tai42_skeleton.tools.binding_save.saved_binding`, and
+:func:`patch_saved_binding` replaces :func:`tai42_skeleton.tools.binding_save.saved_binding` and its
+restore twin :func:`~tai42_skeleton.tools.binding_save.restored_binding`, and
 :func:`patch_binding_save` replaces a module's ``binding_save`` region, each with one that records
 every admitted binding and its holder and raises the given error in place of the admission (a
 callable picks the error per binding, ``None`` admitting it), so a door test runs without a
@@ -27,7 +28,7 @@ def patch_saved_binding(
     *,
     exits: list[BaseException | None] | None = None,
 ) -> list[tuple[StateBinding, BindingHolder | None]]:
-    """Patch the door save region; return the ``(binding, holder)`` list it records, in order.
+    """Patch the door's and the restore's save region; return the ``(binding, holder)`` list it records, in order.
 
     ``exits``, when given, records how each region's body ended: the exception it raised, or ``None``.
     """
@@ -49,6 +50,7 @@ def patch_saved_binding(
             exits.append(None)
 
     monkeypatch.setattr(binding_save, "saved_binding", _saved)
+    monkeypatch.setattr(binding_save, "restored_binding", _saved)
     return calls
 
 
@@ -65,6 +67,9 @@ class FakeBindingSave:
         refusal = self._error(binding) if callable(self._error) else self._error
         if refusal is not None:
             raise refusal
+
+    async def admit_restored(self, binding: StateBinding, *, holder: BindingHolder | None) -> None:
+        await self.admit(binding, holder=holder)
 
     async def undo(self, *, cause: BaseException | None = None) -> None:
         self.undone += 1

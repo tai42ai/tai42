@@ -12,9 +12,9 @@ from tai42_channel_web.store.questions import (
     claim_question,
     release_question,
     reserve_question,
-    restore_question,
 )
 from tai42_channel_web.store.registrations import drop_session, register_session, resolve_session
+from tai42_channel_web.store.settlement import restore_question, settle_question
 from tai42_channel_web.store.transcript import append_answered, append_media, append_message, append_question
 
 from .conftest import CALLBACK, IDENTITY, SESSION_TOKEN, VISITOR_ID, FakeRedis, _deadline
@@ -46,7 +46,8 @@ async def test_every_store_op_raises_when_redis_url_unset(stub_app, monkeypatch:
         reserve_question("int-1", record),
         release_question("int-1"),
         claim_question("int-1"),
-        restore_question("int-1", record, 5),
+        restore_question("int-1", record),
+        settle_question("int-1", "answered", _deadline()),
     ):
         with pytest.raises(NotConfiguredError, match="CHANNEL_WEB_REDIS_URL"):
             await call
@@ -54,7 +55,7 @@ async def test_every_store_op_raises_when_redis_url_unset(stub_app, monkeypatch:
 
 def test_the_store_connects_to_the_channel_url(stub_app, fake_redis: FakeRedis):
     connection.pooled_redis_ctx()
-    assert stub_app.clients.ctx_kwargs[-1]["settings"].client_kwargs()["url"] == "redis://test/0"
+    assert stub_app.clients.openings[-1]["settings"].client_kwargs()["url"] == "redis://test/0"
 
 
 def test_redis_url_falls_back_to_the_default_namespace(
@@ -66,12 +67,12 @@ def test_redis_url_falls_back_to_the_default_namespace(
     monkeypatch.setenv("TAI_DEFAULT_REDIS_URL", "redis://shared/1")
     reset_all_settings()
     connection.pooled_redis_ctx()
-    assert stub_app.clients.ctx_kwargs[-1]["settings"].client_kwargs()["url"] == "redis://shared/1"
+    assert stub_app.clients.openings[-1]["settings"].client_kwargs()["url"] == "redis://shared/1"
 
 
 def test_tail_connection_strips_the_socket_read_timeout(stub_app, fake_redis: FakeRedis):
     # The keepalive XREAD blocks legitimately; a blanket read timeout would kill it.
     connection.tail_redis_ctx()
-    kwargs = stub_app.clients.ctx_kwargs[-1]
+    kwargs = stub_app.clients.openings[-1]
     assert kwargs["settings"].socket_timeout is None
     assert kwargs["fresh"] is True

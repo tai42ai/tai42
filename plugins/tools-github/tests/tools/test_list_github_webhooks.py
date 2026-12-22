@@ -74,7 +74,8 @@ def test_non_2xx_propagates(github_env: Callable[..., None], stub_server: Any) -
     assert "500" in str(excinfo.value)
 
 
-def test_bad_repo_shape_raises() -> None:
+def test_bad_repo_shape_raises(github_env: Callable[..., None]) -> None:
+    github_env()
     with pytest.raises(ValueError, match="repo"):
         _call("not-a-repo")
 
@@ -82,7 +83,7 @@ def test_bad_repo_shape_raises() -> None:
 @pytest.mark.parametrize("token", [None, ""])
 def test_missing_or_empty_token_raises(github_env: Callable[..., None], token: str | None) -> None:
     github_env(token=token)
-    with pytest.raises(ValueError, match="TOOLS_GITHUB_TOKEN"):
+    with pytest.raises(ValueError, match="holds no GitHub token"):
         _call()
 
 

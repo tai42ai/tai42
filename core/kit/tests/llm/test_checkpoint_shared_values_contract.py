@@ -1,23 +1,18 @@
 """Large values stored once, the same contract on every registered checkpoint store, read through the seam only.
 
-Every store registered at collection runs: the in-process, sqlite and probe stores always, real Redis
-and Postgres when they are configured. Each assertion goes through the seam a registration provides
+Every store registered at collection runs: the in-process, sqlite and probe stores in the unit pass, real Redis
+and Postgres in the ``integration`` pass. Each assertion goes through the seam a registration provides
 (the saver the kit builds, the store's value store), never through a store's own keys or tables.
 """
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 from pathlib import Path
 from typing import Any
 
 import pytest
-
-pytest.importorskip("langgraph")
-
-from langgraph.checkpoint.base import create_checkpoint, empty_checkpoint
 
 from tai42_kit.llm.checkpoint import (
     CheckpointReferenceError,
@@ -27,36 +22,17 @@ from tai42_kit.llm.checkpoint import (
 )
 from tai42_kit.settings import reset_all_settings
 
-from ._real_redis import real_redis_url
+from ._checkpoint_store_params import checkpoint_store_conn_string, checkpoint_store_params
+from .conftest import put_checkpoint
 
 pytestmark = pytest.mark.usefixtures("noop_monitoring")
 
 SWITCH_ENV = "LLM_PROVIDER_CHECKPOINT_SHARED_VALUES"
 SIZE_ENV = "LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES"
 COMPRESS_ENV = "LLM_PROVIDER_CHECKPOINT_INLINE_COMPRESS_BYTES"
-_METADATA: dict[str, Any] = {"source": "loop", "step": 0, "parents": {}}
-_REAL: frozenset[str] = frozenset({"redis", "postgres"})
 
 # One document above the 1 KiB threshold whose fields are each below it: stored once, one digest.
 DOC = {"title": "document", "a": "a" * 600, "b": "b" * 600}
-
-
-def _conn_string(provider: str, tmp: Path) -> str | None:
-    if provider == "sqlite":
-        pytest.importorskip("aiosqlite")
-        return str(tmp / "checkpoints.db")
-    if provider == "redis":
-        return real_redis_url()
-    if provider == "postgres":
-        if os.environ.get("TAI42_KIT_REAL_PG") not in ("1", "true", "True"):
-            pytest.skip(
-                "real-Postgres contract test is opt-in: set TAI42_KIT_REAL_PG=1 and the TAI_DATABASE_DEFAULT_PG_* env"
-            )
-        from tai42_kit.db import database_settings
-
-        return database_settings("default").pg_dsn
-    # The in-process stores take no connection; the probe stores keep one store per string.
-    return f"contract-{uuid.uuid4().hex}" if provider.startswith("probe") else None
 
 
 class Store:
@@ -90,15 +66,11 @@ class Store:
         return await self.resource.values.held_digests(thread_id)
 
 
-@pytest.fixture(
-    params=[
-        pytest.param(name, marks=pytest.mark.integration) if name in _REAL else name for name in checkpoint_providers()
-    ]
-)
+@pytest.fixture(params=checkpoint_store_params())
 async def store(
     request: pytest.FixtureRequest, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> AsyncIterator[Store]:
-    opened = Store(str(request.param), _conn_string(str(request.param), tmp_path), monkeypatch)
+    opened = Store(str(request.param), checkpoint_store_conn_string(str(request.param), tmp_path), monkeypatch)
     try:
         yield opened
     finally:
@@ -107,17 +79,6 @@ async def store(
 
 def _config(thread_id: str) -> Any:
     return {"configurable": {"thread_id": thread_id, "checkpoint_ns": ""}}
-
-
-async def _put(saver: Any, config: Any, previous: Any, values: dict[str, Any], changed: dict[str, Any]) -> Any:
-    checkpoint = empty_checkpoint() if previous is None else create_checkpoint(previous[0], None, previous[1] + 1)
-    versions = dict(previous[0]["channel_versions"]) if previous is not None else {}
-    versions.update(changed)
-    checkpoint["channel_values"] = values
-    checkpoint["channel_versions"] = versions
-    step = 0 if previous is None else previous[1] + 1
-    saved = await saver.aput(config, checkpoint, {**_METADATA, "step": step}, changed)
-    return saved, (checkpoint, step)
 
 
 def _version(saver: Any, current: Any = None) -> Any:
@@ -129,12 +90,12 @@ async def test_a_large_value_is_held_once_and_read_back(store: Store) -> None:
     thread_id = f"contract-{uuid.uuid4().hex}"
     try:
         doc_version = _version(saver)
-        saved, previous = await _put(
+        saved, previous = await put_checkpoint(
             saver, _config(thread_id), None, {"doc": DOC, "n": 1}, {"doc": doc_version, "n": doc_version}
         )
         held = await store.held(thread_id)
         assert len(held) == 1
-        await _put(saver, saved, previous, {"doc": DOC, "n": 2}, {"n": _version(saver, doc_version)})
+        await put_checkpoint(saver, saved, previous, {"doc": DOC, "n": 2}, {"n": _version(saver, doc_version)})
         assert await store.held(thread_id) == held
         latest = await saver.aget_tuple(_config(thread_id))
         assert latest.checkpoint["channel_values"] == {"doc": DOC, "n": 2}
@@ -148,7 +109,7 @@ async def test_a_pending_write_shares_the_value_its_thread_holds(store: Store) -
     saver = await store.open("true")
     thread_id = f"contract-{uuid.uuid4().hex}"
     try:
-        saved, _previous = await _put(saver, _config(thread_id), None, {"doc": DOC}, {"doc": _version(saver)})
+        saved, _previous = await put_checkpoint(saver, _config(thread_id), None, {"doc": DOC}, {"doc": _version(saver)})
         held = await store.held(thread_id)
         await saver.aput_writes(saved, [("doc", DOC)], task_id="task-1")
         assert await store.held(thread_id) == held
@@ -168,7 +129,7 @@ async def test_a_value_kept_inline_above_the_inline_compress_bytes_reads_back(
     note = "n" * 900
     try:
         version = _version(saver)
-        saved, _previous = await _put(
+        saved, _previous = await put_checkpoint(
             saver, _config(thread_id), None, {"doc": DOC, "note": note}, {"doc": version, "note": version}
         )
         await saver.aput_writes(saved, [("note", note)], task_id="task-1")
@@ -184,7 +145,7 @@ async def test_a_value_kept_inline_above_the_inline_compress_bytes_reads_back(
 async def test_deleting_the_thread_deletes_its_values(store: Store) -> None:
     saver = await store.open("true")
     thread_id = f"contract-{uuid.uuid4().hex}"
-    await _put(saver, _config(thread_id), None, {"doc": DOC}, {"doc": _version(saver)})
+    await put_checkpoint(saver, _config(thread_id), None, {"doc": DOC}, {"doc": _version(saver)})
     assert await store.held(thread_id)
     await saver.adelete_thread(thread_id)
     assert await store.held(thread_id) == set()
@@ -195,7 +156,7 @@ async def test_a_value_the_store_no_longer_holds_fails_the_read_loudly(store: St
     saver = await store.open("true")
     thread_id = f"contract-{uuid.uuid4().hex}"
     try:
-        await _put(saver, _config(thread_id), None, {"doc": DOC}, {"doc": _version(saver)})
+        await put_checkpoint(saver, _config(thread_id), None, {"doc": DOC}, {"doc": _version(saver)})
         [digest] = await store.held(thread_id)
         await store.resource.values.delete_thread(thread_id)
         with pytest.raises(CheckpointReferenceError, match=f"references a value {digest} the store does not hold"):
@@ -210,7 +171,7 @@ async def test_with_the_switch_off_nothing_is_held(store: Store) -> None:
     saver = await store.open("false")
     thread_id = f"contract-{uuid.uuid4().hex}"
     try:
-        saved, _previous = await _put(saver, _config(thread_id), None, {"doc": DOC}, {"doc": _version(saver)})
+        saved, _previous = await put_checkpoint(saver, _config(thread_id), None, {"doc": DOC}, {"doc": _version(saver)})
         await saver.aput_writes(saved, [("doc", DOC)], task_id="task-1")
         assert await store.held(thread_id) == set()
         tup = await saver.aget_tuple(_config(thread_id))
@@ -224,7 +185,7 @@ async def test_unset_follows_the_stores_channel_storage(store: Store) -> None:
     saver = await store.open(None)
     thread_id = f"contract-{uuid.uuid4().hex}"
     try:
-        await _put(saver, _config(thread_id), None, {"doc": DOC}, {"doc": _version(saver)})
+        await put_checkpoint(saver, _config(thread_id), None, {"doc": DOC}, {"doc": _version(saver)})
         copies = checkpoint_providers()[store.provider].channel_storage == "per_checkpoint"
         assert len(await store.held(thread_id)) == (1 if copies else 0)
     finally:
@@ -235,7 +196,9 @@ async def test_a_thread_written_with_sharing_on_reads_back_with_it_off(store: St
     writer = await store.open("true")
     thread_id = f"contract-{uuid.uuid4().hex}"
     try:
-        saved, _previous = await _put(writer, _config(thread_id), None, {"doc": DOC}, {"doc": _version(writer)})
+        saved, _previous = await put_checkpoint(
+            writer, _config(thread_id), None, {"doc": DOC}, {"doc": _version(writer)}
+        )
         await writer.aput_writes(saved, [("doc", DOC)], task_id="task-1")
         assert await store.held(thread_id)
         reader = await store.open("false")
@@ -256,12 +219,12 @@ async def test_alist_resolves_a_reference_held_only_by_the_oldest_tuple(store: S
     try:
         first = _version(saver)
         values = {"doc": DOC, "n": 1} if held_by == "channel" else {"n": 1}
-        saved, previous = await _put(saver, _config(thread_id), None, values, dict.fromkeys(values, first))
+        saved, previous = await put_checkpoint(saver, _config(thread_id), None, values, dict.fromkeys(values, first))
         if held_by == "pending write":
             await saver.aput_writes(saved, [("doc", DOC)], task_id="task-1")
         second = _version(saver, first)
-        saved, previous = await _put(saver, saved, previous, {"n": 2}, {"n": second})
-        await _put(saver, saved, previous, {"n": 3}, {"n": _version(saver, second)})
+        saved, previous = await put_checkpoint(saver, saved, previous, {"n": 2}, {"n": second})
+        await put_checkpoint(saver, saved, previous, {"n": 3}, {"n": _version(saver, second)})
         tuples = [tup async for tup in saver.alist(_config(thread_id))]
         assert [tup.checkpoint["channel_values"]["n"] for tup in tuples] == [3, 2, 1]
         oldest = tuples[2]
@@ -277,7 +240,6 @@ async def test_a_sqlite_conversation_stores_less_with_its_values_shared(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The size proof on the copying development store: a large unchanged channel kept once, not per checkpoint."""
-    pytest.importorskip("aiosqlite")
     sizes: dict[str, int] = {}
     for switch in ("true", "false"):
         opened = Store("sqlite", str(tmp_path / f"size-{switch}.db"), monkeypatch)
@@ -285,9 +247,13 @@ async def test_a_sqlite_conversation_stores_less_with_its_values_shared(
         thread_id = f"size-{switch}"
         try:
             docs = {f"d{i}": {"i": i, "a": f"{i}" + "a" * 4000, "b": "b" * 4000} for i in range(8)}
-            saved, previous = await _put(saver, _config(thread_id), None, {"docs": docs, "n": 0}, {"docs": 1, "n": 1})
+            saved, previous = await put_checkpoint(
+                saver, _config(thread_id), None, {"docs": docs, "n": 0}, {"docs": 1, "n": 1}
+            )
             for step in range(1, 10):
-                saved, previous = await _put(saver, saved, previous, {"docs": docs, "n": step}, {"n": step + 1})
+                saved, previous = await put_checkpoint(
+                    saver, saved, previous, {"docs": docs, "n": step}, {"n": step + 1}
+                )
             conn = opened.resource.handle
             total = 0
             for query in (

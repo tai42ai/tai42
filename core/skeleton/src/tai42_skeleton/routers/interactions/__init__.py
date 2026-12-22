@@ -11,7 +11,7 @@ Doors:
   in the retained stream). It carries no historical backlog and no end-of-backlog
   marker (the paged list door is the initial-load surface).
 * ``GET /api/interactions/media/{media_id}`` — the UNAUTHENTICATED served-media
-  door: the media id is the capability secret (a vendor fetches the url from its
+  route: the media id is the capability secret (a vendor fetches the url from its
   own servers, a browser ``<img>`` from the inbox origin). Serves the stored bytes
   with their mime, read through the shared stored-media reader
   (:mod:`tai42_skeleton.interactions.served_media`); a malformed id is a 400, a
@@ -32,15 +32,15 @@ Doors:
   door under the same correlation + audience gate. It runs the one reaction
   chokepoint and returns the validated form update. STATELESS — nothing durable
   is recorded.
-* ``POST /api/interactions/callback/{ticket}`` — the UNAUTHENTICATED data door
+* ``POST /api/interactions/callback/{ticket}`` — the UNAUTHENTICATED data route
   for external-format answers (the server-to-server / confirm-form claim path).
   Sensitive data rides the JSON body here.
 * ``POST /api/interactions/callback/{ticket}/react`` — the UNAUTHENTICATED
-  mid-form reaction door, a sibling of the callback answer door under the same
+  mid-form reaction route, a sibling of the callback answer door under the same
   ticket capability and size caps. It runs the one reaction chokepoint and
   returns the validated form update. STATELESS.
 * ``GET /api/interactions/callback/{ticket}`` — the UNAUTHENTICATED redirect
-  door. GET never mutates state (link scanners prefetch these URLs). It serves a
+  route. GET never mutates state (link scanners prefetch these URLs). It serves a
   page by the question's answer format: for confirm/external the byte-constant
   confirm page whose form POSTs back to the same URL; for a channel-delivered
   ``form`` a schema-rendered HTML form that POSTs ``{"answer": {...}}`` as JSON

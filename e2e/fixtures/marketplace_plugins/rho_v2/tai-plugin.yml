@@ -1,0 +1,22 @@
+spec_version: 1
+namespace: tai42
+name: e2e-rho
+package: tai-e2e-market-rho
+version: 0.0.0
+description: "Installable marketplace fixture plugin: a skill whose folder holds a guide and a script."
+license: Apache-2.0
+repository: https://github.com/tai42ai/tai-e2e
+contract: ">=0.4,<0.5"
+categories: [utilities]
+tags: [skill, rho]
+permissions:
+  network: false
+  subprocess: false
+  filesystem: false
+provides:
+  - kind: skill
+    name: e2e_rho_skill
+    description: "Read a guide and run its probe script."
+    tags: [rho]
+    skill:
+      path: skill

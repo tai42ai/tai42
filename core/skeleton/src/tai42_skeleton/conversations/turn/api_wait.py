@@ -27,7 +27,7 @@ class ApiSubmitResult:
 
 
 async def _api_wait_or_callback(
-    task: asyncio.Task[ConversationRecord],
+    completed: asyncio.Future[ConversationRecord],
     message_id: str,
     thread_id: str,
     wait_seconds: int,
@@ -46,20 +46,20 @@ async def _api_wait_or_callback(
     record). ``wait_seconds == 0`` never evaluates the probe.
     """
     if wait_seconds > 0:
-        done, _pending = await asyncio.wait({task}, timeout=wait_seconds)
-        if task in done and task.exception() is None:
-            record = task.result()
+        done, _pending = await asyncio.wait({completed}, timeout=wait_seconds)
+        if completed in done and completed.exception() is None:
+            record = completed.result()
             if await client_connected() and await mark_wait_delivered(message_id):
                 return ApiSubmitResult(message_id=message_id, thread_id=thread_id, answer=record.answer_payload())
             # Client gone before the claim, or lost the claim to a racing delivery — fall through
             # to the async shape.
-    _deliver_when_done(task, message_id)
+    _deliver_when_done(completed, message_id)
     return ApiSubmitResult(message_id=message_id, thread_id=thread_id, answer=None)
 
 
-def _deliver_when_done(task: asyncio.Task[ConversationRecord], message_id: str) -> None:
-    """Spawn the record's delivery when its turn task completes successfully."""
-    if task.done():
-        _spawn_delivery_on_success(task, message_id)
+def _deliver_when_done(completed: asyncio.Future[ConversationRecord], message_id: str) -> None:
+    """Spawn the record's delivery when its turn's record completed successfully."""
+    if completed.done():
+        _spawn_delivery_on_success(completed, message_id)
         return
-    task.add_done_callback(lambda t: _spawn_delivery_on_success(t, message_id))
+    completed.add_done_callback(lambda done: _spawn_delivery_on_success(done, message_id))

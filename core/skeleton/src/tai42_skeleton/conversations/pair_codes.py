@@ -85,7 +85,6 @@ class MintingConversation:
     target_name: str
     route_name: str
     door: ConversationDoor
-    channel: str | None
     our_identity: str | None
     address: str
 
@@ -118,7 +117,6 @@ class ConversationPairCodeStore:
         ttl = self.settings.pair_code_ttl_seconds
         dak = _door_address_key(
             door=conversation.door,
-            channel=conversation.channel,
             our_identity=conversation.our_identity,
             address=conversation.address,
         )

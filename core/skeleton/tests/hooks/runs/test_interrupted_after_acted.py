@@ -15,11 +15,11 @@ from tai42_skeleton.hooks.runs.models import StartSpec
 from tai42_skeleton.hooks.runs.sweep import sweep_tick
 from tai42_skeleton.operations.errors import ConflictError
 
-from .conftest import as_process, get_run, hook, operator, park_candidates
+from .conftest import as_process, get_run, hook, operator, park_candidates, record_evaluated_contracts
 
 DEAD = "dead-host:1:aaaa"
 _BINDING = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".who"))])
-_CONTEXT = StateContext(door="hook", candidates=park_candidates(), actor="k-hook", turn_id=None)
+_CONTEXT = StateContext(door="hook", candidates=park_candidates(), thread=None, actor="k-hook", turn_id=None)
 _START = StartSpec(tool="probe", input={"n": 1}, extras={"x": 1}, state_context=_CONTEXT, state_binding=_BINDING)
 
 
@@ -44,20 +44,15 @@ async def reclaim(manager, hook_runs, clock) -> None:
 
 @pytest.fixture
 def spies(monkeypatch) -> dict[str, list]:
-    seen: dict[str, list] = {"evaluate": [], "bind": []}
-    real_evaluate = base_hooks_manager.evaluate_door_contract
+    seen: dict[str, list] = {"evaluate": record_evaluated_contracts(monkeypatch), "bind": []}
     real_bind = attempt_module.bind_execution_identity
 
-    async def _evaluate(contract, payload, parked):
-        seen["evaluate"].append(contract.name)
-        return await real_evaluate(contract, payload, parked)
-
-    def _bind(key, *, bound_fingerprint=""):
+    def _bind(key, *, bound_fingerprint="", door, owner=None):
         seen["bind"].append(key)
-        return real_bind(key, bound_fingerprint=bound_fingerprint)
+        return real_bind(key, bound_fingerprint=bound_fingerprint, door=door, owner=owner)
 
-    monkeypatch.setattr(base_hooks_manager, "evaluate_door_contract", _evaluate)
     monkeypatch.setattr(attempt_module, "bind_execution_identity", _bind)
+    monkeypatch.setattr(base_hooks_manager, "bind_execution_identity", _bind)
     return seen
 
 
@@ -76,6 +71,8 @@ async def test_a_flagged_start_is_replayed_alone(backend, world, hook_runs, cloc
     await reclaim(manager, hook_runs, clock)
 
     assert await get_run(manager, run_id) is None
+    [handed] = world.interactions.tool_hand_overs
+    assert (handed.target_name, handed.cancel, handed.resume) == ("probe", [], [])
     [visit] = world.interactions.visit_calls
     assert (visit.cancel, visit.resume, visit.extras, visit.state_binding) == ([], [], {"x": 1}, _BINDING)
     assert world.interactions.parked_reads == []

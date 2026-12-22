@@ -25,8 +25,8 @@ caller through the routing's delivery tool. A dispatch nothing chained still get
 The CLAIM point cannot chain: a park reaching it as content belongs to no dispatch it could
 attribute the call to, so there it is adopt-or-refuse.
 
-Every driver builds the chain fires here too — :func:`repark_notice` when a chained run re-parks,
-:func:`terminal_chain_notice` at its terminal — so each payload has one shape.
+A run's end fires along a chain routing through :func:`fire_terminal_chain`, its payload built by
+:func:`terminal_chain_notice`, so each fire has one shape.
 """
 
 from __future__ import annotations
@@ -36,17 +36,17 @@ import uuid
 from collections.abc import Generator
 from contextvars import ContextVar
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, Final
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     CHAINED_PARK_KEY_PREFIX,
     CHAINED_PARK_TOKEN_KEY,
     PARK_COMPLETION_FAILED,
-    PARK_COMPLETION_REPARKED,
     PARK_COMPLETION_SUCCEEDED,
     ChainedResume,
     NestedParkOwnershipError,
+    RunEnd,
     RunFailed,
     get_chained_resume,
     get_resume_continuation_tool,
@@ -56,27 +56,15 @@ if TYPE_CHECKING:
     from tai42_contract.app import TaiApp
 
 __all__ = [
-    "PARK_SUPERSEDED_OUTCOME",
     "assert_park_adoptable",
     "attach_chained_park",
     "chained_park_claims",
     "fire_terminal_chain",
     "is_chained_park_key",
     "new_chained_park_key",
-    "repark_notice",
     "resolve_park_adoption",
-    "supersede_chain_notice",
     "terminal_chain_notice",
 ]
-
-# The person-data-free failed outcome a superseded chain routing is ended with when a later inline
-# resumer takes a run over: it names the take-over so an operator trace reads why, and the caller's
-# own failure path surfaces it as the uniform "the call came back empty" notice.
-PARK_SUPERSEDED_OUTCOME: Final[dict[str, str]] = {
-    "status": "superseded",
-    "reason": "the run was resumed inline by another caller, which now owns its outcome",
-}
-
 
 _chained_park_claims: ContextVar[dict[str, datetime | None] | None] = ContextVar(
     "tai42_chained_park_claims", default=None
@@ -255,38 +243,13 @@ def assert_park_adoptable(resume_owner: str | None, *, interaction_id: str, tool
     )
 
 
-def repark_notice(expiry_at: datetime | None) -> tuple[str, dict[str, Any]] | None:
-    """The ``(tool, payload)`` fired when a park is raised under a bound chain routing.
-
-    Returns ``None`` when no chain routing is bound around the current dispatch.
-
-    A chained caller's own suspension horizon is INHERITED from the nested run's current ask,
-    so when that run re-parks on a new ask the caller's horizon must move with it. The notice
-    is that signal: the routing's ``delivery_tool`` paired with ``{CHAINED_PARK_TOKEN_KEY:
-    routing.chain_key, "expiry_at": <iso>, "status": PARK_COMPLETION_REPARKED}`` — the one
-    non-terminal status, carrying the new deadline in place of a result and the chain key the
-    delivery tool reverses back to the caller's park. It resolves nothing; the completion still
-    fires later under a terminal status.
-
-    Only a bound chain routing is notified, so no other delivery tool ever sees this fire.
-    """
-    routing = get_chained_resume()
-    if routing is None:
-        return None
-    return routing.delivery_tool, {
-        CHAINED_PARK_TOKEN_KEY: routing.chain_key,
-        "expiry_at": expiry_at.isoformat() if expiry_at is not None else None,
-        "status": PARK_COMPLETION_REPARKED,
-    }
-
-
-def terminal_chain_notice(routing: ChainedResume, result: Any) -> tuple[str, dict[str, Any]]:
+def terminal_chain_notice(routing: ChainedResume, result: Any, notes: Any = None) -> tuple[str, dict[str, Any]]:
     """The ``(delivery tool, payload)`` a run's terminal fires along its captured chain routing.
 
-    A :class:`~tai42_contract.interactions.RunFailed` result is a failed terminal: its opaque
-    ``outcome`` rides as the ``result`` under the ``failed`` status. Any other result is a
-    success, carried whole. The payload keys are exactly the chain key, ``result`` and
-    ``status``.
+    A :class:`~tai42_contract.interactions.RunFailed` result is a failed terminal: its opaque ``outcome``
+    rides as the ``result`` under the ``failed`` status. Any other result is a success, carried whole; a
+    :class:`~tai42_contract.interactions.RunEnd` is the value it holds. The payload keys are exactly the chain
+    key, ``result`` and ``status``, and ``notes`` where the run's driver noted something on the end.
     """
     if isinstance(result, RunFailed):
         payload = {
@@ -295,32 +258,21 @@ def terminal_chain_notice(routing: ChainedResume, result: Any) -> tuple[str, dic
             "status": PARK_COMPLETION_FAILED,
         }
     else:
-        payload = {CHAINED_PARK_TOKEN_KEY: routing.chain_key, "result": result, "status": PARK_COMPLETION_SUCCEEDED}
+        value = result.result if isinstance(result, RunEnd) else result
+        payload = {CHAINED_PARK_TOKEN_KEY: routing.chain_key, "result": value, "status": PARK_COMPLETION_SUCCEEDED}
+    if notes is not None:
+        payload["notes"] = notes
     return routing.delivery_tool, payload
 
 
-async def fire_terminal_chain(routing: ChainedResume, result: Any, *, app: TaiApp | None = None) -> Any:
-    """Fire a chained run's terminal ``result`` along ``routing``; return what the fire returns.
+async def fire_terminal_chain(
+    routing: ChainedResume, result: Any, *, notes: Any = None, app: TaiApp | None = None
+) -> Any:
+    """Fire a chained run's terminal ``result``, settled where it was recorded, along ``routing``; return the fire's.
 
-    The result is first settled through ``app.interactions.settle_chained_terminal`` (the output
-    stages of the preset dispatches captured for the routing's chain key, a refusal settling to a
-    :class:`~tai42_contract.interactions.RunFailed`), then fired as :func:`terminal_chain_notice`
-    builds it, continuing the ancestor's own chain. ``app`` defaults to the bound ``tai42_app``.
+    It is fired as :func:`terminal_chain_notice` builds it, continuing the ancestor's own chain. ``app`` defaults to
+    the bound ``tai42_app``.
     """
     target = tai42_app if app is None else app
-    settled = await target.interactions.settle_chained_terminal(routing.chain_key, result)
-    tool, payload = terminal_chain_notice(routing, settled)
+    tool, payload = terminal_chain_notice(routing, result, notes)
     return await target.tools.run_tool(tool, payload, continues_chain=routing.asked_by)
-
-
-def supersede_chain_notice(routing: ChainedResume) -> tuple[str, dict[str, Any]]:
-    """The ``(delivery tool, payload)`` that ends a chain routing a later inline resumer superseded.
-
-    A run resumed inline by a caller that chains it with a routing of its own takes the call over:
-    the drive runs under the resumer's routing and its terminal reaches the resumer, so the routing
-    the park had captured no longer fires at this run's terminal. This notice ends that superseded
-    routing ``failed`` with :data:`PARK_SUPERSEDED_OUTCOME`, so a caller still parked on it fails
-    loudly through its own error path instead of waiting on a key nothing will fire. The drive still
-    fires the resumer's routing with the real terminal through :func:`terminal_chain_notice`.
-    """
-    return terminal_chain_notice(routing, RunFailed(outcome=dict(PARK_SUPERSEDED_OUTCOME)))

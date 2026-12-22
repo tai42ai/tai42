@@ -5,8 +5,9 @@
 -- token store, OAuth client store and market catalog, the generic
 -- versioned-document store and its role_audit append-only triggers, the
 -- access-control policy/route tables, the
--- marketplace install-attribution record, the tool-metadata overlay, and the
--- platform-side runs index. One transaction (the runner wraps each file); every
+-- marketplace install-attribution record, the per-person settings overrides, the
+-- ownership acts' transfers and ended principals, the tool-metadata overlay, and
+-- the platform-side runs index. One transaction (the runner wraps each file); every
 -- object guards with IF NOT EXISTS / ON CONFLICT so a replay is inert.
 -- ============================================================
 
@@ -27,12 +28,13 @@
 -- per-token expiries live INSIDE the encrypted blob, not as columns — the store
 -- treats the blob as opaque and nothing queries by them.
 --
--- `provider_id` and `alias` are the ONLY plaintext record fields kept as
--- columns, and only to back the `UNIQUE (provider_id, alias)` constraint: the
--- alias is a user-typed display label (not a secret), so the database enforces
--- per-provider alias uniqueness durably. A racing pair of same-alias connects
--- can no longer both pass a list-scan check and both persist — the second INSERT
--- hits the unique constraint and is rejected as the authority.
+-- `connector_id`, `owner`, `visibility` and `single` are the ONLY plaintext record
+-- fields kept as columns, and only to back the two partial unique indexes that
+-- arbitrate a connector of cardinality `one` (`single`): at most one `private`
+-- connection per (connector, owner) and at most one `shared` connection per
+-- connector. Two racing connects cannot both persist: the second write hits a
+-- slot index and is rejected. A `many` connector's rows (`single` false) are
+-- never arbitrated.
 --
 -- `cache_version` is a per-row monotonic counter bumped on every durable write.
 -- The redis-pg store carries it alongside the cached blob and applies a cache
@@ -41,27 +43,34 @@
 -- writer already installed (cache-coherence fence).
 CREATE TABLE IF NOT EXISTS connector_connections (
     connection_id      UUID         NOT NULL,
-    provider_id        TEXT         NOT NULL,
-    alias              TEXT         NOT NULL,
+    connector_id       TEXT         NOT NULL,
+    owner              TEXT         NOT NULL,
+    visibility         TEXT         NOT NULL CHECK (visibility IN ('private', 'shared')),
+    single             BOOLEAN      NOT NULL,
     encrypted_blob     BYTEA        NOT NULL,
     session_expires_at TIMESTAMPTZ,
     cache_version      BIGINT       NOT NULL DEFAULT 1,
     created_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
-    PRIMARY KEY (connection_id),
-    CONSTRAINT connector_connections_provider_alias_unique UNIQUE (provider_id, alias)
+    PRIMARY KEY (connection_id)
 );
--- The `connection_id` primary key is the sole point-read path
--- (`WHERE connection_id = %s`); the listing read enumerates the table. The
--- `UNIQUE (provider_id, alias)` constraint additionally indexes those two
--- columns to arbitrate concurrent same-alias connects.
+CREATE UNIQUE INDEX IF NOT EXISTS connector_connections_private_slot
+    ON connector_connections (connector_id, owner) WHERE single AND visibility = 'private';
+CREATE UNIQUE INDEX IF NOT EXISTS connector_connections_shared_slot
+    ON connector_connections (connector_id) WHERE single AND visibility = 'shared';
+CREATE INDEX IF NOT EXISTS connector_connections_by_connector
+    ON connector_connections (connector_id, owner);
+-- The `connection_id` primary key is the point-read path (`WHERE connection_id = %s`);
+-- the connector index serves the choice of a principal's connection at use (own
+-- private and shared, one read); the listing read enumerates the table. The two
+-- slot indexes arbitrate concurrent connects and shares of a `one` connector.
 
 -- ------------------------------------------------------------
 -- Connectors — OAuth client store (sealed client credentials)
 -- ------------------------------------------------------------
--- The OAuth clients the engine holds for a provider that names no env client:
--- a MANUAL client an administrator registered by hand, and DYNAMIC clients the
--- engine registered with an authorization server (RFC 7591). Read once per flow
+-- The OAuth clients the engine holds for a connector's sign-in: a MANUAL client,
+-- the connector's vendor app an administrator registered at the vendor, and DYNAMIC
+-- clients the engine registered with an authorization server (RFC 7591). Read once per flow
 -- start and once per refresh, never on the token hot path, so it has no cache.
 --
 -- `encrypted_blob` is AES-GCM ciphertext of a JSON object holding the client
@@ -70,7 +79,7 @@ CREATE TABLE IF NOT EXISTS connector_connections (
 -- to another row or into `connector_connections`.
 --
 -- The lookup columns are plaintext because the store selects by them:
--- `provider_id` and `issuer` (a client is bound to the authorization server that
+-- `connector_id` and `issuer` (a client is bound to the authorization server that
 -- issued it and is never used with another), `client_id` (public by protocol:
 -- it travels in every authorization URL), `source`, `redirect_uri` (the ONE
 -- redirect URI a dynamic client was registered with; NULL for a manual client),
@@ -80,7 +89,7 @@ CREATE TABLE IF NOT EXISTS connector_connections (
 -- registration keep refreshing.
 CREATE TABLE IF NOT EXISTS connector_oauth_clients (
     client_row_id      UUID         NOT NULL,
-    provider_id        TEXT         NOT NULL,
+    connector_id       TEXT         NOT NULL,
     issuer             TEXT         NOT NULL,
     client_id          TEXT         NOT NULL,
     source             TEXT         NOT NULL CHECK (source IN ('manual', 'dynamic')),
@@ -91,12 +100,12 @@ CREATE TABLE IF NOT EXISTS connector_oauth_clients (
     created_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
     updated_at         TIMESTAMPTZ  NOT NULL DEFAULT now(),
     PRIMARY KEY (client_row_id),
-    CONSTRAINT connector_oauth_clients_natural_key UNIQUE (provider_id, issuer, client_id)
+    CONSTRAINT connector_oauth_clients_natural_key UNIQUE (connector_id, issuer, client_id)
 );
--- One manual client per provider. The natural-key constraint also indexes
--- `provider_id` as its leading column: every provider-scoped read uses it.
+-- One manual client (the vendor app) per connector. The natural-key constraint also indexes
+-- `connector_id` as its leading column: every connector-scoped read uses it.
 CREATE UNIQUE INDEX IF NOT EXISTS connector_oauth_clients_one_manual
-    ON connector_oauth_clients (provider_id) WHERE source = 'manual';
+    ON connector_oauth_clients (connector_id) WHERE source = 'manual';
 
 -- ------------------------------------------------------------
 -- Connector categories — grouping for the Connectors UI tabs. GLOBAL. One row
@@ -122,11 +131,28 @@ INSERT INTO connector_category (id, display_name, sort_order) VALUES
     ('other',         'Other',         1000)
 ON CONFLICT (id) DO NOTHING;
 
+-- ------------------------------------------------------------
+-- Managed entries' listed tools — GLOBAL, the deployment's, no owner and no
+-- credential. One row per managed manifest entry (`<item>_<sub_service>`): the
+-- server's `tools/list` answer, written by a connection's act that lists the
+-- entry (or by a credential-less listing that answered), replaced by the next
+-- such listing, deleted with the item's entries at the uninstall. Every worker
+-- binds the entry's tools from it with no request to the server
+-- (connectors.store.listing_store). `tools` is JSON: it reads back with its members in the
+-- order the server listed them. Its check refuses a NUL character or a lone surrogate.
+CREATE TABLE IF NOT EXISTS managed_entry_listings (
+    title         TEXT         NOT NULL,
+    connector_id  TEXT         NOT NULL,
+    tools         JSON         NOT NULL CHECK ((tools::jsonb) IS NOT NULL),
+    listed_at     TIMESTAMPTZ  NOT NULL,
+    PRIMARY KEY (title)
+);
+
 -- ============================================================
 -- Versioned-document store — the generic versioning primitive
 -- ============================================================
 -- A `kind`-discriminated, body-opaque persistence primitive: append-only
--- version rows over an opaque JSONB body, an active-version pointer, and
+-- version rows over an opaque JSON body, an active-version pointer, and
 -- rollback. The store knows NOTHING about what any `kind` holds — presets
 -- (`kind='preset'`), AC policies (`kind='ac_policy'`), authored agents, and any
 -- future kind are typed VIEWS layered on top. Identity is `(kind, name)`
@@ -142,6 +168,9 @@ ON CONFLICT (id) DO NOTHING;
 -- `(kind, name)` while allowing soft-deleted ghosts to coexist (so a name can be
 -- created again after a soft delete, and repeated soft deletes each leave their
 -- own ghost) — a plain full unique would wrongly reject the recreate.
+-- `ownership` is the ownership fields of a document of an owned kind (one record
+-- shared by every version), opaque like `body`; NULL for a kind whose
+-- documents have no owner.
 CREATE TABLE IF NOT EXISTS versioned_documents (
     id             BIGSERIAL    NOT NULL,
     kind           TEXT         NOT NULL,
@@ -149,6 +178,7 @@ CREATE TABLE IF NOT EXISTS versioned_documents (
     active_version INTEGER      NOT NULL,
     is_active      BOOLEAN      NOT NULL DEFAULT TRUE,
     created_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    ownership      JSONB,
     PRIMARY KEY (id)
 );
 CREATE UNIQUE INDEX IF NOT EXISTS versioned_documents_active_name_unique
@@ -157,7 +187,9 @@ CREATE UNIQUE INDEX IF NOT EXISTS versioned_documents_active_name_unique
 -- ------------------------------------------------------------
 -- versioned_document_versions — immutable, append-only version rows. A version
 -- is written once and never changes (`version`, `body`, `tags`, `created_at`).
--- `body` is the opaque JSONB the store never inspects; `tags` is the generic
+-- `body` is the opaque JSON the store never inspects: it reads back as it was
+-- written, the order of an object's members included. Its check refuses a NUL
+-- character or a lone surrogate. `tags` is the generic
 -- per-version grouping label (kind-agnostic, no product meaning). The FK
 -- `ON DELETE CASCADE` removes a document's whole version set with it on a hard
 -- delete of the active row. `UNIQUE (document_id, version)` keeps the append
@@ -168,7 +200,7 @@ CREATE TABLE IF NOT EXISTS versioned_document_versions (
     id          BIGSERIAL    NOT NULL,
     document_id BIGINT       NOT NULL REFERENCES versioned_documents (id) ON DELETE CASCADE,
     version     INTEGER      NOT NULL,
-    body        JSONB        NOT NULL,
+    body        JSON         NOT NULL CHECK ((body::jsonb) IS NOT NULL),
     tags        TEXT[]       NOT NULL DEFAULT '{}',
     created_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
     PRIMARY KEY (id),
@@ -263,6 +295,129 @@ CREATE TRIGGER trg_versioned_documents_role_audit_guard_update
     FOR EACH ROW EXECUTE FUNCTION versioned_documents_role_audit_guard_update();
 
 -- ============================================================
+-- Sessions — one personal live run of an agent
+-- ============================================================
+-- `sessions` is the record; `session_inputs`, `session_events` and
+-- `session_commands` hang off it and go with it (`ON DELETE CASCADE`): the
+-- retention's removal is the delete of the record. Every write the session's
+-- holder makes is fenced by its lease (`holder`, `lease_until`), renewed by the
+-- write's first statement. `event_seq` is the last `seq` the session's log
+-- assigned: an event's insert takes the next under the record's row lock, so
+-- the log is totally ordered per session. `tool_reach` is the session's last
+-- computed tool reach, NULL before the open computes it.
+CREATE TABLE IF NOT EXISTS sessions (
+    id                    TEXT         NOT NULL,
+    owner                 TEXT         NOT NULL,
+    key                   TEXT,
+    origin                JSONB,
+    forked_from           JSONB,
+    agent                 TEXT         NOT NULL,
+    agent_version         INTEGER      NOT NULL CHECK (agent_version > 0),
+    built_version         INTEGER,
+    started_builds        INTEGER[]    NOT NULL DEFAULT '{}',
+    kind                  TEXT         NOT NULL,
+    state                 TEXT         NOT NULL,
+    keep_running          BOOLEAN      NOT NULL,
+    network               TEXT         NOT NULL CHECK (network IN ('none', 'internal', 'egress')),
+    disk_class            TEXT,
+    sandbox_session_id    TEXT,
+    opened_at             TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    last_turn_at          TIMESTAMPTZ,
+    last_work_at          TIMESTAMPTZ,
+    last_files_at         TIMESTAMPTZ,
+    closed_at             TIMESTAMPTZ,
+    expires_at            TIMESTAMPTZ  NOT NULL,
+    expiry_cause          TEXT         NOT NULL CHECK (expiry_cause IN ('lifetime', 'kind_state', 'account_ended')),
+    kind_state_until      TIMESTAMPTZ,
+    removal_at            TIMESTAMPTZ,
+    idle_shutdown_seconds BIGINT       NOT NULL CHECK (idle_shutdown_seconds > 0),
+    open_work             JSONB        NOT NULL DEFAULT '{}'::jsonb,
+    holder                TEXT,
+    lease_until           TIMESTAMPTZ,
+    event_seq             BIGINT       NOT NULL DEFAULT 0,
+    tool_reach            JSONB,
+    PRIMARY KEY (id),
+    CONSTRAINT sessions_state_check CHECK (
+        state IN ('opening', 'idle', 'running', 'waiting', 'failed', 'expired', 'closing', 'closed')
+    )
+);
+CREATE INDEX IF NOT EXISTS sessions_owner_idx ON sessions (owner);
+CREATE INDEX IF NOT EXISTS sessions_agent_idx ON sessions (agent) WHERE state <> 'closed';
+
+-- The session map of the records whose agent target opens a session per key: one
+-- row per (kind, name, key) — the record's kind and name and the fire's key —,
+-- naming the session the key's fires go to. Removed with the session it names.
+CREATE TABLE IF NOT EXISTS session_map (
+    kind        TEXT  NOT NULL,
+    name        TEXT  NOT NULL,
+    key         TEXT  NOT NULL,
+    session_id  TEXT  NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    PRIMARY KEY (kind, name, key)
+);
+CREATE INDEX IF NOT EXISTS session_map_session_idx ON session_map (session_id);
+
+-- One row per input, written by the input seam at enqueue; `turn` is the number
+-- of the turn it started, NULL until that turn starts. `shaped` is the input
+-- `{text, attachments, unseen}` its turn is handed where its door shaped it, and
+-- `binding` the `{state_binding, state_context}` that turn runs under; both NULL
+-- for an input no door shaped.
+CREATE TABLE IF NOT EXISTS session_inputs (
+    input_id     TEXT         NOT NULL,
+    session_id   TEXT         NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    received_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    text         TEXT,
+    attachments  JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    door         TEXT         NOT NULL,
+    key          TEXT,
+    reply_to     JSONB,
+    turn         INTEGER,
+    shaped       JSONB,
+    binding      JSONB,
+    PRIMARY KEY (input_id)
+);
+CREATE INDEX IF NOT EXISTS session_inputs_session_idx ON session_inputs (session_id);
+
+-- The log of record: every event but the live-only `message.delta` and `reasoning.delta`, `seq` per session.
+-- `work_id` is the open work an event belongs to, null on a turn's own events and the session's.
+CREATE TABLE IF NOT EXISTS session_events (
+    session_id  TEXT         NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    seq         BIGINT       NOT NULL,
+    turn        INTEGER      NOT NULL,
+    work_id     TEXT,
+    at          TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    event       TEXT         NOT NULL,
+    data        JSONB        NOT NULL,
+    frame_id    TEXT,
+    PRIMARY KEY (session_id, seq)
+);
+
+-- A session's events of one name, newest by `seq`: the log's reads that ask for one event.
+CREATE INDEX IF NOT EXISTS session_events_event_idx ON session_events (session_id, event, seq);
+
+-- A session's events of one turn by name: the reads of a turn's pending asks and their ends.
+CREATE INDEX IF NOT EXISTS session_events_turn_idx ON session_events (session_id, turn, event);
+
+-- The commands of record, in the order they were written (`id`); a command is
+-- never removed but with its session.
+CREATE TABLE IF NOT EXISTS session_commands (
+    id          BIGSERIAL    NOT NULL,
+    session_id  TEXT         NOT NULL REFERENCES sessions (id) ON DELETE CASCADE,
+    kind        TEXT         NOT NULL,
+    payload     JSONB        NOT NULL DEFAULT '{}'::jsonb,
+    written_at  TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    taken_at    TIMESTAMPTZ,
+    taken_by    TEXT,
+    done_at     TIMESTAMPTZ,
+    PRIMARY KEY (id),
+    CONSTRAINT session_commands_kind_check CHECK (
+        kind IN ('open', 'input', 'answer', 'stop', 'close', 'agent_version', 'fork', 'rewind', 'engine_turn',
+                 'fail', 'wake', 'sleep', 'expire', 'remove', 'withdraw')
+    )
+);
+CREATE INDEX IF NOT EXISTS session_commands_pending_idx
+    ON session_commands (session_id, id) WHERE done_at IS NULL;
+
+-- ============================================================
 -- Access-control policy store — the enforced authz rules
 -- ============================================================
 -- The authorization POLICY RULES the auth gate enforces: per-user policy bodies
@@ -270,7 +425,7 @@ CREATE TRIGGER trg_versioned_documents_role_audit_guard_update
 -- these rules. Two live counter surfaces stay in Redis and are NOT tables here:
 -- the plain-Redis `ac:policy_version` cache-buster and the plain-Redis `ac:context:*`
 -- per-user live-counter hashes; and the api-key IDENTITY record (key hash ->
--- `{user_id, description}`) is owned by the identity provider's own storage.
+-- `{user_id, owner_user_id, description}`) is owned by the identity provider's own storage.
 -- Single-tenant: no tenant column (each user runs their own full stack).
 
 -- ------------------------------------------------------------
@@ -301,19 +456,33 @@ CREATE TABLE IF NOT EXISTS access_control_policies (
 -- cache and reads a single row by `user_id` only on a miss).
 
 -- ------------------------------------------------------------
+-- principal_kind — the one domain of a principal's kind, every column holding one
+-- typed by it: `human` (authenticates through an accounts provider), `service`
+-- (holds keys only, never logs in) or `deployment` (the deployment's own, which
+-- the stdio transport serves as). CREATE DOMAIN has no IF NOT EXISTS; the guard
+-- keeps a replay inert.
+DO $$
+BEGIN
+    IF to_regtype('principal_kind') IS NULL THEN
+        CREATE DOMAIN principal_kind AS TEXT CHECK (VALUE IN ('human', 'service', 'deployment'));
+    END IF;
+END
+$$;
+
+-- ------------------------------------------------------------
 -- access_control_principals — one row per PRINCIPAL: the unit of identity and
--- authority every credential belongs to. `kind` is `human` (authenticates through
--- an accounts provider) or `service` (holds keys only, never logs in). `created_by`
--- is the principal id that created this one, or NULL for the owner the setup door
--- mints. `disabled` is the AUTHORITATIVE off-switch; its enforcement projection is
+-- authority every credential belongs to. `kind` is one of `principal_kind`.
+-- `created_by` is the principal id that created this one: NULL for the owner the
+-- setup door creates, `system:boot` for the deployment's own. `disabled` is the
+-- AUTHORITATIVE off-switch; its enforcement projection is
 -- `access_control_policies.policy_data->'disabled'` on the principal's own policy
 -- row, written in the same transaction by the single disabled writer. A principals
--- row exists for the owner, for every human, and for every service principal; an
--- api key's own policy row is a CREDENTIAL of the principal named by its owner
--- claim and never gets a principals row.
+-- row exists for the owner, for the deployment's own, for every human, and for
+-- every service principal; an api key's own policy row is a CREDENTIAL of the
+-- principal named by its owner claim and never gets a principals row.
 CREATE TABLE IF NOT EXISTS access_control_principals (
     user_id      TEXT         NOT NULL,
-    kind         TEXT         NOT NULL CHECK (kind IN ('human', 'service')),
+    kind         principal_kind NOT NULL,
     display_name TEXT         NOT NULL,
     created_by   TEXT,
     disabled     BOOLEAN      NOT NULL DEFAULT FALSE,
@@ -362,8 +531,9 @@ CREATE TABLE IF NOT EXISTS marketplace_installs (
     -- plugin (a PluginSpec whose every item is a data item and which names no
     -- `package`): it resolves from a `spec` pointer and installs nothing but its
     -- manifest entry, carrying its provenance in the same repository_url/tag/
-    -- artifact_ref/sha256 columns a github pin uses.
-    source         TEXT         NOT NULL CHECK (source IN ('pypi', 'github', 'spec')),
+    -- artifact_ref/sha256 columns a github pin uses. `address` is an MCP server
+    -- installed by its address: an item the install created, no registry pin.
+    source         TEXT         NOT NULL CHECK (source IN ('pypi', 'github', 'spec', 'address')),
     -- The git repository URL and tag the github pin came from (both NULL for a
     -- pypi source), kept for display/provenance. The install itself does NOT
     -- clone this tag: it downloads `artifact_ref` and verifies `sha256` (below).
@@ -396,6 +566,101 @@ CREATE TABLE IF NOT EXISTS marketplace_installs (
 );
 -- `ref` is the sole point-read path (`WHERE ref = %s`); the installed listing
 -- enumerates the table. Operator-sized (tens of rows), no further indexes.
+
+-- ============================================================
+-- Stored file ownership — one ownership record per stored file
+-- ============================================================
+-- A stored file is an object the storage routes uploaded to the content store
+-- (the storage provider, outside this database), keyed by its `resource_id`;
+-- `ownership` is its ownership fields as opaque JSONB. An object with no row is
+-- no stored file.
+CREATE TABLE IF NOT EXISTS stored_file_ownership (
+    resource_id TEXT COLLATE "C" NOT NULL,
+    ownership   JSONB NOT NULL,
+    PRIMARY KEY (resource_id)
+);
+
+-- ============================================================
+-- Person limits — one per-person settings override per person
+-- ============================================================
+-- `person` is the person's key: the member id an accounts provider gives, or the
+-- principal id of a human principal no provider claims. A column holding NULL
+-- falls to the deployment default; a row with every column NULL overrides nothing.
+CREATE TABLE IF NOT EXISTS person_limits (
+    person                TEXT    NOT NULL,
+    max_open_sessions     BIGINT  CHECK (max_open_sessions > 0),
+    max_agents            BIGINT  CHECK (max_agents > 0),
+    max_lifetime_seconds  BIGINT  CHECK (max_lifetime_seconds > 0),
+    idle_shutdown_seconds BIGINT  CHECK (idle_shutdown_seconds > 0),
+    network_reach         TEXT    CHECK (network_reach IN ('open', 'tools-only')),
+    environment_reach     TEXT    CHECK (environment_reach IN ('base', 'custom')),
+    disk_class            TEXT    CHECK (disk_class <> ''),
+    PRIMARY KEY (person)
+);
+
+-- ============================================================
+-- Ownership acts — the one-record transfers and the ended principals
+-- ============================================================
+-- `owner_transfers`: one row per administrator's one-record transfer, written in
+-- the transaction of the owner rewrite, with the three principals' display names
+-- and the former owner's kind as they stood at the transfer, so the former owner's
+-- notification reads the row and never a principal row a removal deleted since.
+-- `told_at` is set with the notification's write. `principal_ends`: one row per
+-- ended principal that had something to work on, written in the principal guard's
+-- transaction with the account's change; `works_on` is what the act works on and
+-- `expired`, `revoked`, `removed_with_account`, `passed` and `needs_key` what each
+-- step did. In both tables `holder` and `lease_until` are the worker's hold: a row
+-- whose `holder` is NULL or whose `lease_until` has passed is lapsed, and every
+-- write of a holding worker is fenced by its `holder`.
+CREATE TABLE IF NOT EXISTS owner_transfers (
+    id                  UUID         NOT NULL,
+    kind                TEXT         NOT NULL,
+    name                TEXT         NOT NULL,
+    former_owner        TEXT         NOT NULL,
+    former_owner_name   TEXT         NOT NULL,
+    former_owner_kind   principal_kind NOT NULL,
+    owner               TEXT         NOT NULL,
+    owner_name          TEXT         NOT NULL,
+    transferred_by      TEXT         NOT NULL,
+    transferred_by_name TEXT         NOT NULL,
+    transferred_at      TIMESTAMPTZ  NOT NULL,
+    told_at             TIMESTAMPTZ,
+    holder              TEXT,
+    lease_until         TIMESTAMPTZ,
+    PRIMARY KEY (id)
+);
+CREATE INDEX IF NOT EXISTS owner_transfers_untold_idx ON owner_transfers (transferred_at) WHERE told_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS principal_ends (
+    id                    UUID         NOT NULL,
+    principal             TEXT         NOT NULL,
+    principal_name        TEXT         NOT NULL,
+    principal_kind        principal_kind NOT NULL,
+    performed_by          TEXT         NOT NULL,
+    performed_by_name     TEXT         NOT NULL,
+    administrator         TEXT         NOT NULL,
+    administrator_name    TEXT         NOT NULL,
+    administrator_kind    principal_kind NOT NULL,
+    kind                  TEXT         NOT NULL CHECK (kind IN ('disabled', 'removed')),
+    works_on              JSONB        NOT NULL,
+    expired               JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    revoked               JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    removed_with_account  JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    passed                JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    needs_key             JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    written_at            TIMESTAMPTZ  NOT NULL DEFAULT now(),
+    done_at               TIMESTAMPTZ,
+    administrator_told_at TIMESTAMPTZ,
+    owner_told_at         TIMESTAMPTZ,
+    holder                TEXT,
+    lease_until           TIMESTAMPTZ,
+    PRIMARY KEY (id)
+);
+CREATE INDEX IF NOT EXISTS principal_ends_principal_idx ON principal_ends (principal) WHERE done_at IS NULL;
+CREATE INDEX IF NOT EXISTS principal_ends_administrator_idx ON principal_ends (administrator)
+    WHERE administrator_told_at IS NULL;
+CREATE INDEX IF NOT EXISTS principal_ends_owner_untold_idx ON principal_ends (principal)
+    WHERE kind = 'disabled' AND owner_told_at IS NULL;
 
 -- ============================================================
 -- Tool metadata overlay — folders + per-tool organizational row
@@ -455,77 +720,107 @@ CREATE TABLE IF NOT EXISTS tool_meta (
 -- Runs index — one enumerable row per run
 -- ============================================================
 -- The platform-side RUNS INDEX — one enumerable row per run, so a deployment can
--- list its runs WITHOUT the observability vendor. A "run" here is one OUTERMOST
--- registered-preset dispatch (the run_tool chokepoint writes exactly one row per
--- such dispatch, aligning a row with a monitoring trace); nested sub-preset
--- dispatches and raw (non-preset) tool calls are NOT rows. Node-level detail stays
--- in checkpoints and the vendor — this table is enumeration only.
+-- list its runs WITHOUT the observability vendor. A run is one OUTERMOST tool dispatch
+-- (`kind` the run kind its tool declares: `tool` or `model-call`) or one session turn
+-- (`turn`); a nested dispatch is part of its outermost run, never a row of its own.
 --
 -- The row is written at dispatch START (`outcome='running'`, `ended_at` NULL) and
 -- updated at completion/exception to its terminal `outcome`. A row left `running`
 -- with a NULL `ended_at` is an in-flight OR crash-interrupted run — reported
--- honestly as such, never silently reconciled here (that is the tool-run surface's
--- job). `trace_id` is the monitoring trace for deep-linking; it is NULLABLE and
--- best-effort ("captured once available") — a preset whose body opens no trace, or
--- a deployment with monitoring disabled, simply has none.
+-- honestly as such, never silently reconciled here. `trace_id` is the monitoring
+-- trace for deep-linking; NULLABLE and best-effort.
 --
--- `preset_name`/`preset_version` are the ambient preset identity + retained active
--- version the same chokepoint stamps onto the trace; `user_id`/`session_id` are the
--- generic attribution identity (a conversation's person-or-address and its resolved
--- thread) deposited at the run seam — generic key/values the platform assigns no
--- meaning to beyond "the value a reader filters/groups on". Single-tenant: no tenant
--- column. Idempotent (`IF NOT EXISTS`) so a replay is inert.
+-- `door` is the door the run entered through; `principal` the account it acted as
+-- (NULL for the platform's own runs under the system door); `key` the minted key it
+-- acted as, NULL on an account-bound run. `tool_name` is the tool a dispatch's run
+-- dispatched, NULL on a turn row. `preset_name`/`preset_version` are set for
+-- a dispatch of a registered preset. `session_id`/`turn` name a turn row's session
+-- and turn. `cost_usd`, `input_tokens` and `output_tokens` are the figures the run
+-- reported; `attempts` each attempt's outcome; `connections` the connections the run
+-- used; its nested calls are the rows of `run_calls`. Single-tenant: no tenant column.
+-- Idempotent (`IF NOT EXISTS`) so a replay is inert.
 --
 -- `interaction_id` is the LIFECYCLE-CORRELATION key (nullable): a dispatch that
 -- async-parks records the interaction id its `SuspendedInteraction` sentinel carries,
--- and the later out-of-band resume dispatch (the continuation fire) records the SAME
+-- and every later out-of-band resume dispatch (the continuation fire) records the SAME
 -- id at its START — so one equality query joins a logical run's parked row and its
--- resume row. First-set wins (the store's COALESCE keeps an existing value): a resume
--- that parks AGAIN keeps its ORIGIN id — the new park's id is NOT separately recorded,
--- so the column fully joins a SINGLE-park lifecycle (the dominant case); a multi-park
--- chain is not end-to-end walkable by interaction_id alone (deep-chain reconstruction
--- stays with the checkpoint/vendor story). NULL when no correlation exists (a plain
--- run), never an error — fail-safe like every other write at this chokepoint.
+-- resume rows. First-set wins (the store's COALESCE keeps an existing value): a resume
+-- that parks AGAIN keeps its ORIGIN id, so the column joins a SINGLE-park lifecycle;
+-- a multi-park chain is not end-to-end walkable by interaction_id alone. NULL when no
+-- correlation exists.
 --
 -- `outcome='aborted'` is a CANCELLED dispatch (asyncio.CancelledError — a user
 -- abort, a shutdown drain, an epoch retire): cancelled is not failed, so it is a
 -- distinct terminal state from `error`. The terminal write during a cancellation is
 -- best-effort and unshielded — a run whose cancellation outruns the write honestly
--- stays `running` (crash-interrupted posture) rather than blocking the cancel.
+-- stays `running` rather than blocking the cancel.
 CREATE TABLE IF NOT EXISTS run_index (
     run_id         TEXT         NOT NULL,
-    preset_name    TEXT         NOT NULL,
-    preset_version INTEGER      NOT NULL,
+    kind           TEXT         NOT NULL,
+    door           TEXT         NOT NULL,
+    principal      TEXT,
+    key            TEXT,
+    tool_name      TEXT,
+    preset_name    TEXT,
+    preset_version INTEGER,
     trace_id       TEXT,
-    user_id        TEXT,
     session_id     TEXT,
+    turn           INTEGER,
     interaction_id TEXT,
     outcome        TEXT         NOT NULL DEFAULT 'running',
+    -- The text of the failure a run that ended `error` answered its caller; NULL on every other.
+    error          TEXT,
     started_at     TIMESTAMPTZ  NOT NULL DEFAULT now(),
     ended_at       TIMESTAMPTZ,
+    cost_usd       DOUBLE PRECISION,
+    input_tokens   BIGINT,
+    output_tokens  BIGINT,
+    attempts       JSONB        NOT NULL DEFAULT '[]'::jsonb,
+    connections    JSONB        NOT NULL DEFAULT '[]'::jsonb,
     -- The parked interaction ids this run resumed or took across its dispatch span
     -- (nested inline resumes roll up here, as they open no row of their own). Written
     -- at the terminal write; `[]` for a run that resumed nothing.
     resumed_interactions JSONB   NOT NULL DEFAULT '[]'::jsonb,
+    -- The list's tie-break across equal `started_at`, and the second half of its page
+    -- cursor: random, so a cursor discloses neither a run id nor the run volume.
+    order_key      UUID         NOT NULL DEFAULT gen_random_uuid(),
     PRIMARY KEY (run_id),
+    CONSTRAINT run_index_kind_check
+        CHECK (kind IN ('tool', 'model-call', 'turn')),
     CONSTRAINT run_index_outcome_check
         CHECK (outcome IN ('running', 'success', 'error', 'parked', 'aborted'))
 );
 
--- The list door pages newest-first over `started_at` and the retention prune deletes
--- by `started_at` cutoff, so a DESC index backs both the ordered page scan and the
--- range delete.
+-- The list door pages newest-first over `(started_at, order_key)` from its cursor and the
+-- retention prune deletes by `started_at` cutoff, so one composite DESC index backs the
+-- ordered keyset seek and the range delete. A row of a session that exists lives with the
+-- session.
 CREATE INDEX IF NOT EXISTS run_index_started_at_idx
-    ON run_index (started_at DESC);
+    ON run_index (started_at DESC, order_key DESC);
 
--- The remaining indexes back the equality filters the list door exposes (preset
--- name+version, attribution user, attribution session, lifecycle interaction), so a
--- filtered page never scans the whole table.
+-- The remaining indexes back the list statement's scope predicates (principal, key,
+-- preset name) and its equality filters (preset name+version, session, lifecycle
+-- interaction), and the trace routes' read by trace id, so none scans the whole table.
 CREATE INDEX IF NOT EXISTS run_index_preset_idx
     ON run_index (preset_name, preset_version);
-CREATE INDEX IF NOT EXISTS run_index_user_idx
-    ON run_index (user_id);
+CREATE INDEX IF NOT EXISTS run_index_principal_idx
+    ON run_index (principal);
+CREATE INDEX IF NOT EXISTS run_index_key_idx
+    ON run_index (key);
 CREATE INDEX IF NOT EXISTS run_index_session_idx
     ON run_index (session_id);
 CREATE INDEX IF NOT EXISTS run_index_interaction_idx
     ON run_index (interaction_id);
+CREATE INDEX IF NOT EXISTS run_index_trace_idx
+    ON run_index (trace_id);
+
+-- The nested calls of a run, one row per call, removed with the run. `position` orders a
+-- run's entries as they were written; it numbers the table, so it has gaps within a run.
+-- `entry` is JSON, not JSONB: it is written and read whole, never queried inside, and a
+-- tool's result may hold what JSONB refuses (a NUL character).
+CREATE TABLE IF NOT EXISTS run_calls (
+    run_id    TEXT    NOT NULL REFERENCES run_index (run_id) ON DELETE CASCADE,
+    position  BIGINT  GENERATED ALWAYS AS IDENTITY,
+    entry     JSON    NOT NULL,
+    PRIMARY KEY (run_id, position)
+);

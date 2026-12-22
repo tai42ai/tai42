@@ -1,14 +1,72 @@
 """The authenticated principal and the caller-identity/isolation helpers the request scope shares."""
 
-from collections.abc import Mapping
-from typing import Any
+from typing import TYPE_CHECKING
 
 from fastmcp.server.auth import AccessToken
 from mcp.server.auth.middleware.bearer_auth import AuthenticatedUser
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM, UNIVERSAL_SCOPE, get_current_user_id
-from tai42_contract.access_control.models import AccessPolicy
+from tai42_contract.access_control import UNIVERSAL_SCOPE
+from tai42_contract.access_control.models import AccessPolicy, PrincipalKind
 
-from tai42_skeleton.access_control.request_scopes import get_request_identity_claims, get_request_is_admin
+if TYPE_CHECKING:
+    from tai42_skeleton.authz.identity import CallerIdentity
+
+# The deployment's own principal, in both modes: the one principal with access control off; with it on, a
+# principal row the platform seeds at boot.
+DEPLOYMENT_PRINCIPAL = "deployment"
+DEPLOYMENT_KIND: PrincipalKind = "deployment"
+
+# Every id the platform itself writes into a field that otherwise holds a principal's or a key's id lies in this
+# namespace, and no principal or key id does.
+PLATFORM_PROVENANCE_PREFIX = "system:"
+
+# The creator the platform writes on the deployment's own principal row.
+DEPLOYMENT_CREATED_BY = f"{PLATFORM_PROVENANCE_PREFIX}boot"
+
+
+class ReservedPrincipalIdError(ValueError):
+    """A create naming a reserved identity: the deployment's own id or kind on another, or a provenance user id."""
+
+
+class DeploymentPrincipalRemovalError(Exception):
+    """A removal naming the deployment's own principal, the identity the stdio transport serves as: never removed."""
+
+    def __init__(self) -> None:
+        """Carry the one refusal text."""
+        super().__init__(f"principal {DEPLOYMENT_PRINCIPAL!r} is the deployment's own and cannot be removed")
+
+
+class DeploymentPrincipalAdminError(Exception):
+    """A policy write that would make the deployment's own principal an admin: it never counts as one."""
+
+    def __init__(self) -> None:
+        """Carry the one refusal text."""
+        super().__init__(f"principal {DEPLOYMENT_PRINCIPAL!r} is the deployment's own and is never made an admin")
+
+
+def refuse_provenance_user_id(user_id: str) -> None:
+    """Raise :class:`ReservedPrincipalIdError` when ``user_id`` lies in the platform's provenance namespace.
+
+    A record under such an id would read as the platform's own act.
+    """
+    if user_id.startswith(PLATFORM_PROVENANCE_PREFIX):
+        raise ReservedPrincipalIdError(
+            f"user id {user_id!r} lies in the platform's reserved {PLATFORM_PROVENANCE_PREFIX!r} namespace"
+        )
+
+
+def refuse_reserved_principal_identity(user_id: str, kind: str) -> None:
+    """Raise :class:`ReservedPrincipalIdError` unless a principal row of ``user_id`` and ``kind`` may exist.
+
+    The deployment's own id and its kind belong together: either one on a row without the other is
+    refused, as is an id in the provenance namespace.
+    """
+    if user_id == DEPLOYMENT_PRINCIPAL and kind != DEPLOYMENT_KIND:
+        raise ReservedPrincipalIdError(f"principal id {user_id!r} is the deployment's own; choose another id")
+    if kind == DEPLOYMENT_KIND and user_id != DEPLOYMENT_PRINCIPAL:
+        raise ReservedPrincipalIdError(
+            f"principal kind {DEPLOYMENT_KIND!r} is the deployment's own alone; {user_id!r} cannot take it"
+        )
+    refuse_provenance_user_id(user_id)
 
 
 def effective_scopes(key_scopes: list[str], owner_scopes: list[str]) -> list[str]:
@@ -89,128 +147,68 @@ class TaiUser(AuthenticatedUser):
         return self.token.client_id
 
 
-def acting_principal() -> tuple[str | None, Mapping[str, Any] | None, bool]:
-    """``(own id, claims, is_admin)`` of the principal ACTING at the current dispatch.
-
-    A bound execution identity takes PRECEDENCE, never a fallback: a fire dispatched as a
-    Starlette ``BackgroundTask`` runs inside the triggering request's contextvar context,
-    so the request-scope vars are still that caller's and must not be consulted while a
-    fire is bound. Under a fire all three facts come from the bound identity; outside one
-    they are the request-scope caller's. ``own``/``claims`` are ``None`` and ``is_admin``
-    ``False`` when none is bound.
-
-    ``is_admin`` is the auth backend's admin verdict, computed once when it bound the
-    caller: it rides on the execution identity (built at fire-open) and, in the request
-    scope, is the admin fact the guard middleware stamps alongside the claims — read here,
-    never re-derived from policies.
-
-    The same rule :func:`~tai42_skeleton.operations._authority.resolve_caller` applies, so
-    isolation and the pass-role gate never key on different principals.
+def bound_identity() -> "CallerIdentity | None":
+    """The execution identity bound to the current run, ``None`` when none is bound.
 
     Imported at call time: ``authz`` reaches this module back through ``authz.check`` →
     ``access_control.policy`` → ``access_control.store`` → ``access_control.principals_mixin``.
     """
     from tai42_skeleton.authz.execution_identity import get_execution_identity
 
-    identity = get_execution_identity()
-    if identity is not None:
-        return identity.user_id, identity.claims, identity.is_admin
-    return get_current_user_id(), get_request_identity_claims(), get_request_is_admin()
+    return get_execution_identity()
+
+
+def acting_principal() -> str | None:
+    """The principal ACTING at the current dispatch — the account the bound identity acts as.
+
+    A minted key acts as its owner, an account as itself, the deployment's own identity as
+    :data:`DEPLOYMENT_PRINCIPAL`. ``None`` when no identity is bound or the bound one is the
+    platform-internal principal. Read off the bound execution identity alone, never the
+    request-scope caller: every request binds its identity before the route runs.
+    """
+    identity = bound_identity()
+    return identity.principal if identity is not None else None
+
+
+def acting_key() -> str | None:
+    """The minted key ACTING at the current dispatch, read off the bound execution identity.
+
+    ``None`` on an account-bound run (an account, the deployment's own identity), for the
+    platform-internal principal and with no identity bound.
+    """
+    identity = bound_identity()
+    if identity is None or identity.principal is None or identity.user_id == identity.principal:
+        return None
+    return identity.user_id
 
 
 def restricted_identity() -> str | None:
-    """The identity a RESTRICTED caller is isolated to — its OWN id — or ``None`` when unrestricted.
+    """The key a RESTRICTED caller is isolated to, or ``None`` when unrestricted.
 
-    An ADMIN caller is NEVER restricted: under identity-first every api key carries an owner
-    claim, so the owner's own ADMIN key would otherwise be confined to its slice. Admin is
-    the enforcement's own verdict (:func:`is_admin_policy` on the owner-attenuated effective
-    policy), read off :func:`acting_principal` — so it holds for both a request-scope caller
-    and a fire-bound execution identity, and it is never re-derived from policies here.
+    A restricted caller is a non-administrator's owned key: the bound identity's key acting as
+    a principal other than itself, that principal's role (``principal_is_admin`` on the identity)
+    not an administrator's; an administrator's key is never restricted, whatever its own grants.
+    It sees and touches ONLY the slice its OWN key's acts wrote — never its owner's, never a
+    sibling owned key's.
 
-    A NON-admin caller is restricted iff its claims carry ``OWNER_USER_ID_CLAIM`` — a
-    non-admin owned key acting on behalf of its owner. Being an owned key is what CONFINES
-    it, but the identity it is confined to is its OWN id (its ``user_id`` / token
-    ``client_id``), NOT its owner's: each owned key is its own island. A restricted caller
-    sees and touches ONLY the tool runs, interactions, and notifications belonging to
-    (addressed to) its OWN key identity — never its owner's, never a sibling owned key's.
-
-    ``None`` therefore covers the admin caller, a session / top-level principal (no owner
-    claim), and the unauthenticated / gate-off cases where no caller is bound. This helper
-    is the one definition of "restricted" the whole codebase shares.
-
-    The deciding facts come from :func:`acting_principal`, so a fire is isolated to the key
-    it is authorized as rather than to whoever triggered it, and no Starlette ``Request`` is
-    needed — the flat-argument operation doors can enforce isolation without one. With the
-    gate off no claims are bound, so the result is ``None``.
+    ``None`` therefore covers an administrator, an account acting as itself, the deployment's
+    own identity, the internal principal and no bound identity. This helper is the one
+    definition of "restricted" the whole codebase shares.
     """
-    own, claims, is_admin = acting_principal()
-    if is_admin:
+    identity = bound_identity()
+    if identity is None or identity.principal_is_admin:
         return None
-    if claims is None or claims.get(OWNER_USER_ID_CLAIM) is None:
-        return None
-    if own is None:
-        # An owner-claim-bearing principal always has a bound own id. A miss is a broken
-        # invariant, not a state to isolate to nothing: confining to None would open the
-        # full view to a restricted caller.
-        raise RuntimeError("owner-claim-bearing caller has no bound own id; identity invariant broken")
-    return own
-
-
-class CrossIdentityAudienceError(Exception):
-    """A RESTRICTED caller tried to address an ``audience`` other than its own identity.
-
-    The cross-identity inject/exfil attempt :func:`clamp_write_audience` rejects.
-
-    It is an AUTHORIZATION denial, NOT input validation: a write door (``notify_user``)
-    maps it to the same ``403``/``ForbiddenError`` the read-side answer door raises for
-    the symmetric cross-identity read denial, so both boundary violations surface as
-    403 — distinct from the blank-audience ``ValueError`` a door validates as a 400.
-    Kept as an access-control domain exception (not the operations-layer
-    ``ForbiddenError``) so this foundational module stays free of an upward operations
-    dependency; the door owns the mapping.
-    """
-
-
-def clamp_write_audience(audience: str | None) -> str | None:
-    """Scope the ``audience`` a write door may address to the caller's own slice.
-
-    The WRITE-side dual of the isolation read clamps, for a write door (``ask`` /
-    ``notify_user``).
-
-    A RESTRICTED caller (:func:`restricted_identity` returns a non-None id — an owned
-    key confined to its OWN slice) may address ONLY its own identity, so its writes
-    land exclusively in its own isolation slice — the write-side guarantee the read
-    clamps assume. ``audience is None`` is scoped to SELF (the owned key addresses its
-    own slice), ``audience == own id`` passes unchanged, and ANY OTHER identity is a
-    loud :class:`CrossIdentityAudienceError` (a cross-identity inject/exfil attempt
-    through another identity's slice) — an AUTHORIZATION denial the write doors map to
-    a ``403``, mirroring the read-side answer door, NOT the blank-audience
-    ``ValueError``/400. An UNRESTRICTED caller (admin / system / a top-level principal's
-    execution key / no bound principal at all) is returned unchanged — it may address any
-    identity, or broadcast with ``audience is None``.
-
-    Returns the audience the door must persist. A door runs its own blank-audience
-    validation first; this clamp is in addition to it.
-    """
-    own = restricted_identity()
-    if own is None:
-        return audience
-    if audience is None:
-        return own
-    if audience != own:
-        raise CrossIdentityAudienceError("a restricted caller may address only its own identity")
-    return audience
+    return acting_key()
 
 
 def request_identity() -> tuple[str | None, str | None]:
     """``(user_id, restricted)`` for the current caller, resolved once so a door never re-derives it.
 
-    ``user_id`` is the acting principal's own id (:func:`acting_principal`), so a fire's
-    writes are attributed to the KEY rather than to whoever triggered it. The second
-    element is the ISOLATION identity (:func:`restricted_identity`) — the caller's OWN id
-    when restricted, else ``None`` (unrestricted → full view). ``restricted is not None``
-    is the restricted test. Both are ``None`` when no principal is bound; a gate-off FIRE
-    still binds its key, so only the isolation half is ``None`` there. When restricted,
-    the two are the SAME id.
+    ``user_id`` is the bound identity's own id — the key that acted, or an account's own id —
+    the id a record a later run rebinds from carries. The second element is the ISOLATION
+    identity (:func:`restricted_identity`) — the key when restricted, else ``None``
+    (unrestricted → full view); ``restricted is not None`` is the restricted test. Both are
+    ``None`` when no identity is bound. When restricted, the two are the SAME id.
     """
-    return acting_principal()[0], restricted_identity()
+    identity = bound_identity()
+    return (identity.user_id if identity is not None else None), restricted_identity()

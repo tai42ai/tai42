@@ -4,12 +4,14 @@ S3 stores bytes and content-types natively; ``stat`` reports the stored
 ``ContentType`` and ``ContentLength`` and maps a missing object to
 ``FileNotFoundError``; ``load_object`` answers the bytes with the stored ``ContentType``
 from one ``get_object``; ``load_range`` reads a byte range with a ranged ``get_object``;
-``list`` of a directory pages only the keys under its prefix.
+``list`` of a directory pages only the keys under its prefix; ``delete_objects`` deletes a
+set of keys with one ``delete_objects`` request per 1000.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from typing import Any, Final
 
 from botocore.exceptions import ClientError
@@ -19,7 +21,6 @@ from tai42_contract.storage import (
     Storage,
     StoragePathConflictError,
     StoredObject,
-    assert_not_root,
     directory_prefix,
 )
 from tai42_kit.settings import NotConfiguredError
@@ -183,28 +184,24 @@ class S3Storage(Storage):
             await client.delete_object(Bucket=bucket, Key=path)
         logger.info("Deleted object %s", path)
 
-    async def delete_dir(self, path: str) -> None:
-        """Delete every object under the ``path`` directory prefix, raising ``FileNotFoundError`` when none."""
-        assert_not_root(path)
+    async def delete_objects(self, paths: Sequence[str]) -> None:
+        """Delete every key of ``paths`` with ``delete_objects``, 1000 keys a request.
 
-        # The path is a directory prefix, so a bare "d" can't match sibling keys like "d2/x.j2".
-        prefix = directory_prefix(path)
+        S3 answers an absent key as deleted, so no key is checked first; an empty ``paths``
+        sends nothing. A response naming ``Errors`` raises ``RuntimeError`` with those keys.
+        """
+        if not paths:
+            return
         bucket = _bucket()
-
+        keys = [{"Key": path} for path in paths]
         async with tai42_app.clients.client_ctx(S3Client) as client:
-            keys = [{"Key": key} for key in await _list_keys(client, bucket, prefix)]
-
-            if not keys:
-                raise FileNotFoundError(f"Object directory not found or empty: {path}")
-
             for start in range(0, len(keys), _DELETE_BATCH_SIZE):
                 chunk = keys[start : start + _DELETE_BATCH_SIZE]
                 resp = await client.delete_objects(Bucket=bucket, Delete={"Objects": chunk}, **_checksum_kwargs())
                 errors = resp.get("Errors", [])
                 if errors:
-                    raise RuntimeError(f"Failed to delete some objects under {path}: {errors}")
-
-        logger.info("Deleted %d objects under %s", len(keys), path)
+                    raise RuntimeError(f"Failed to delete some objects: {errors}")
+        logger.info("Deleted %d objects", len(keys))
 
     async def stat(self, path: str) -> ObjectStat:
         """The :class:`ObjectStat` for ``path``, raising ``FileNotFoundError`` when absent."""

@@ -26,11 +26,10 @@ from tai42_skeleton.access_control.startup import (
     check_route_actions,
     check_route_rows_canonical,
     check_spa_shell_public,
-    declare_gate_state_to_kit,
     probe_identity_provider,
+    seed_deployment_principal,
     seed_roles,
 )
-from tai42_skeleton.access_control.verifier import reset_registered_reserved_paths
 from tai42_skeleton.app import bus_settings
 from tai42_skeleton.app.fastmcp_settings import apply_fastmcp_logging, apply_fastmcp_settings
 from tai42_skeleton.app.server import TaiMCP
@@ -56,6 +55,10 @@ from tai42_skeleton.middleware.rate_limit import check_rate_limit_families
 from tai42_skeleton.plugins.registry import rebuild_studio_plugin_registry
 from tai42_skeleton.plugins.settings import check_hosted_ui_settings
 from tai42_skeleton.routers import tool_runs_settings
+from tai42_skeleton.sandbox import recover_and_reach_registered_sandbox
+from tai42_skeleton.sessions.address_reply import set_address_reply_sender
+from tai42_skeleton.sessions.route_turn import set_route_turn_hooks
+from tai42_skeleton.sessions.settings import sessions_settings
 from tai42_skeleton.settings import rate_limit
 from tai42_skeleton.states import db as states_readiness
 from tai42_skeleton.sub_mcp import service as sub_mcp_service
@@ -80,6 +83,12 @@ def bound_serving_loop() -> asyncio.AbstractEventLoop | None:
     """The built app's serving loop, or ``None`` with no app built or none bound."""
     app = built_app()
     return None if app is None else app.serving_loop()
+
+
+def on_serving_loop() -> bool:
+    """Whether the caller runs on the built app's serving loop (a task spawned there keeps running)."""
+    app = built_app()
+    return app is not None and app.on_serving_loop()
 
 
 def _declare_platform_readiness_and_drain(app: TaiMCP) -> None:
@@ -111,6 +120,8 @@ def _declare_platform_readiness_and_drain(app: TaiMCP) -> None:
     # are part of the drain a leaving worker announces.
     app.exit_drain.declare_shutdown("tool_runs", _tool_runs_shutdown_drain_seconds)
     app.exit_drain.declare_shutdown("credential_refresh", lambda: refresh_owner.ACLOSE_TIMEOUT_SECONDS)
+    # The session holders' stop waits for their current acts up to its bound, then ends their tasks.
+    app.exit_drain.declare_shutdown("session_holders", lambda: sessions_settings().stop_seconds)
 
 
 def _tool_runs_shutdown_drain_seconds() -> float:
@@ -122,6 +133,27 @@ def _tool_runs_shutdown_drain_seconds() -> float:
     from tai42_skeleton.operations.tool_runs.supervisor import shutdown_drain_seconds
 
     return shutdown_drain_seconds()
+
+
+async def _register_session_answer_tool() -> None:
+    """Register the ``session_answer`` continuation from the sessions package.
+
+    The package's actor reaches this module through the tool reach, so it is imported here, at startup.
+    """
+    from tai42_skeleton.sessions.lifecycle import register_session_answer_tool
+
+    await register_session_answer_tool()
+
+
+async def _register_model_call_tools() -> None:
+    """Register the model call's hidden resume and chain delivery tools, and its park driver with the kit."""
+    from tai42_skeleton.operations.model_call.pause.chain import register_model_call_chain_tool
+    from tai42_skeleton.operations.model_call.pause.driver import register_model_call_driver
+    from tai42_skeleton.operations.model_call.pause.resume_tool import register_model_call_resume_tool
+
+    register_model_call_resume_tool()
+    register_model_call_chain_tool()
+    register_model_call_driver()
 
 
 def connectors_in_use() -> bool:
@@ -268,7 +300,7 @@ def _when_access_control_enabled(handler: Callable[[], Any]) -> Callable[[], Any
 @asynccontextmanager
 async def lifespan(app_):
     """The ASGI lifespan: enter the sub-MCP router's lifespan for the duration of the served process."""
-    # Process-wide resource teardown (pooled clients, store/checkpoint pools,
+    # Process-wide resource teardown (pooled clients, checkpoint pools,
     # monitoring flush) runs on ``app_context`` — the seam both this served path
     # and the backend worker cross — so it is not duplicated here. See
     # ``TaiMCPLifecycleMixin._teardown_resources``.
@@ -280,11 +312,17 @@ async def lifespan(app_):
 def _register_feature_lifecycles(app: TaiMCP) -> None:
     """Register the feature lifecycles that run whatever routers ``default_routers`` mounts.
 
-    The conversation completion tools and re-drive run every epoch build, the delivery sweep
-    on the serving loop after every swap; the advisory poll starts only where the
-    ``marketplace_advisories`` operation is served; the hook-run sweep starts after every swap.
+    The conversation completion tools, the ``session_answer`` continuation, the model call's hidden tools and the
+    re-drive run every epoch
+    build. On the serving loop, at boot and after every swap, the registered sandbox provider's recovery and its
+    network reach's build and apply run, then its reap loop, the delivery sweep, the advisory poll (only where the
+    ``marketplace_advisories`` operation is served) and the hook-run sweep start.
     """
+    app.lifecycle.on_post_swap(recover_and_reach_registered_sandbox)
+    app.lifecycle.on_post_swap(app._spawn_sandbox_reaper)
     app.lifecycle.on_startup(register_conversation_completion_tools)
+    app.lifecycle.on_startup(_register_session_answer_tool)
+    app.lifecycle.on_startup(_register_model_call_tools)
     app.lifecycle.on_startup(redrive_pending_conversations)
     app.lifecycle.on_post_swap(start_conversations_delivery_sweep)
     app.lifecycle.on_shutdown(stop_conversations_delivery_sweep)
@@ -343,27 +381,57 @@ def _register_generation_checks(app: TaiMCP) -> None:
     app.lifecycle.on_reload(check_hosted_ui_settings)
 
 
+def _register_platform_registry_entries(app: TaiMCP) -> None:
+    """Re-arm the platform's in-house entries of the registries each ``start()`` resets, at boot and every reload.
+
+    The public seams of those registries are for plugins; the platform's own holders, listers
+    and owned kinds register here.
+    """
+    # Platform-internal tool referees (schedules/hooks/routes/parks/states) are re-armed every
+    # epoch on the rename and the delete seam: the referee collections are reset on each
+    # start(), and these in-house holders re-register here. Consulted only by the rename and
+    # delete gates, their previews and the unpick check of a config write, after boot, so
+    # ordering among the handlers is free.
+    from tai42_skeleton.app.template_detach_referees import register_platform_detach_referees
+    from tai42_skeleton.app.tool_referees import register_platform_tool_referees
+
+    app.lifecycle.on_startup(register_platform_tool_referees)
+    app.lifecycle.on_reload(register_platform_tool_referees)
+    # The platform's own door-binding holders (presets/conversation configs/hooks/
+    # schedules) re-arm the template-detach referees the same way: the collection is
+    # reset each start(), so these in-house holders re-register here. Consulted only by the
+    # detach gate and its preview, after boot, so ordering among the handlers is free.
+    app.lifecycle.on_startup(register_platform_detach_referees)
+    app.lifecycle.on_reload(register_platform_detach_referees)
+    # The platform's own owned kinds re-register the same way: the ownership registry is reset
+    # each start(), so these in-house kinds register here (a plugin's kind registers on import).
+    from tai42_skeleton.app.platform_owned_kinds import register_platform_owned_kinds
+
+    app.lifecycle.on_startup(register_platform_owned_kinds)
+    app.lifecycle.on_reload(register_platform_owned_kinds)
+    # The platform's own media claiming record kinds register their readers with the ingest's claim rule,
+    # keyed by kind, so a reload's registration replaces the one before.
+    from tai42_skeleton.app.media_claiming_kinds import register_platform_claiming_kinds
+
+    app.lifecycle.on_startup(register_platform_claiming_kinds)
+    app.lifecycle.on_reload(register_platform_claiming_kinds)
+    _register_platform_state_seams(app)
+
+
 def _register_storage_lifecycles(app: TaiMCP) -> None:
     """Register the storage declarations every epoch's fresh registries need.
 
     The platform's template-delete referees and its jq library referee re-arm at boot and on
     every reload, into the epoch's fresh referee registries; consulted only by the delete gates
-    and the library writes, after boot, so their order among the handlers is free. The
-    inbound-media storage marks (not backed up, unlisted) and the jq library's not-backed-up
-    mark are declared into each epoch's fresh mark registry: every startup handler also runs at
-    each reload build.
+    and the library writes, after boot, so their order among the handlers is free.
     """
     from tai42_skeleton.app.template_delete_referees import register_platform_template_delete_referees
-    from tai42_skeleton.conversations.media_meta import declare_media_prefix_marks
-    from tai42_skeleton.jq_library.backup import declare_library_prefix_marks
     from tai42_skeleton.states.template_install import register_states_jq_library_referee
 
     app.lifecycle.on_startup(register_platform_template_delete_referees)
     app.lifecycle.on_reload(register_platform_template_delete_referees)
     app.lifecycle.on_startup(register_states_jq_library_referee)
     app.lifecycle.on_reload(register_states_jq_library_referee)
-    app.lifecycle.on_startup(declare_media_prefix_marks)
-    app.lifecycle.on_startup(declare_library_prefix_marks)
 
 
 def _register_platform_state_seams(app: TaiMCP) -> None:
@@ -371,7 +439,7 @@ def _register_platform_state_seams(app: TaiMCP) -> None:
 
     The consumer-lister and attach-validator registries are reset on each start(), so the
     platform-owned entries re-register at boot and on every reload (the public seams are for
-    plugins, which register their own). The consumer listers (hooks/schedules/agents/presets) show a
+    plugins, which register their own). The consumer listers (hooks/schedules/presets) show a
     state bound only by one of them as a consumer and refuse its deletion; the attach validator
     keeps a programs template off a state a stored door binding reads or changes through a custom jq.
     """
@@ -399,9 +467,9 @@ def build_app() -> TaiMCP:
     so the stored env the boot env bridge applies decides whether they run.
 
     Idempotent: the first call builds the app singleton; later calls return the
-    same app. Provider descriptors come from the code-built registry — each
+    same app. Installed connectors come from the code-built registry — each
     manifest ``connectors`` entry is registered via ``register_connector`` during
-    boot/reload registration — so the resolver's sync ``get_provider`` needs no
+    boot/reload registration — so the resolver's sync ``get_connector`` needs no
     per-boot Postgres read.
 
     The root-logger re-apply and fastmcp's settings re-read are NOT wired here:
@@ -425,9 +493,6 @@ def build_app() -> TaiMCP:
         # rebuilds the adapter + verifier chain rather than pinning the boot one.
         app = TaiMCP(name="Tai", lifespan=lifespan)
         _declare_platform_readiness_and_drain(app)
-        # The gate state is handed to the kit FIRST in every epoch build, whatever the
-        # gate's setting, so any later handler that enqueues a callback job finds it.
-        app.lifecycle.on_startup(declare_gate_state_to_kit)
         _register_states_lifecycles(app)
         _register_generation_checks(app)
         # The access-control handlers run only while the gate is enabled, read as each epoch
@@ -440,11 +505,14 @@ def build_app() -> TaiMCP:
         # The control-plane role templates (admin/editor/viewer) are seeded before
         # traffic, so a bootstrap ``apply_role`` can never KeyError on a fresh deploy.
         app.lifecycle.on_startup(_when_access_control_enabled(seed_roles))
+        # The deployment's own principal is seeded under the seeded editor role, so every door that names
+        # it — the stdio serve, a transfer, the feed — finds its row in every process served with the gate on.
+        app.lifecycle.on_startup(_when_access_control_enabled(seed_deployment_principal))
         # The route table is read once per epoch build: a row stored in a form no request
         # path reduces to fails the boot loudly, naming the rows to correct or delete.
         app.lifecycle.on_startup(_when_access_control_enabled(check_route_rows_canonical))
         # The setup token is fixed once (SET NX on the shared AC Redis) and logged once
-        # by the winner while no principal exists, so a fresh deployment can initialize
+        # by the winner while no added principal exists, so a fresh deployment can initialize
         # itself through the public POST /api/setup door. Runs after the providers are
         # probed and roles seeded so the serviceability check can resolve the mint
         # provider and the mint path is ready.
@@ -455,22 +523,19 @@ def build_app() -> TaiMCP:
         # The route surface outside the control plane is audited on every method: the
         # derived reserved set is printed, an unacknowledged public-by-declaration route
         # there (any method) fails the boot closed, and the control-plane terminal-deny
-        # invariant is confirmed. Also on reload: a reload can add an authed GET route
-        # outside the control plane while the HTTP-edge verifier outlives it, so a stale reserved set would
-        # serve that route the anonymous shell. The reset must run AFTER the reimport.
+        # invariant is confirmed. Also on reload, over the generation the reload builds.
         spa_shell_audit = _when_access_control_enabled(check_spa_shell_public)
         app.lifecycle.on_startup(spa_shell_audit)
         app.lifecycle.on_reload(spa_shell_audit)
-        app.lifecycle.on_reload(_when_access_control_enabled(reset_registered_reserved_paths))
         # Every gated route must resolve to an authorization action-class
         # (read/write/fenced/secret) — an unclassifiable route fails the boot closed,
         # so allow-by-omission can never reach the enforcement path.
         app.lifecycle.on_startup(_when_access_control_enabled(check_route_actions))
         # Every registered fenced/secret route must resolve back to itself through the
         # gate's resolver, so the admin-only fence can never silently fail open. Also on
-        # reload, which can mount a new fenced route: the audit rebuilds the route index
-        # against the re-imported surface, so a reload-added fence that resolves
-        # elsewhere fails the reload loudly instead of failing open until a restart.
+        # reload, which can mount a new fenced route: the audit judges the generation the
+        # reload builds, so a reload-added fence that resolves elsewhere fails the reload
+        # loudly instead of failing open until a restart.
         fenced_route_audit = _when_access_control_enabled(check_fenced_routes_resolvable)
         app.lifecycle.on_startup(fenced_route_audit)
         app.lifecycle.on_reload(fenced_route_audit)
@@ -500,24 +565,8 @@ def build_app() -> TaiMCP:
         # is unconfigured, and an unreachable Postgres fails the boot/op loudly.
         app.lifecycle.on_startup(rehydrate_versioned_presets_if_store_in_use)
         app.lifecycle.on_reload(rehydrate_versioned_presets_if_store_in_use)
-        # Platform-internal rename referees (schedules/hooks/routes/extensions/parks/states) are
-        # re-armed every epoch: the referee collection is reset on each start(), and these
-        # in-house holders re-register here (the public register_rename_referee seam is for
-        # plugins). Consulted only by the rename gate and its preview, after boot, so ordering
-        # among the handlers is free.
-        from tai42_skeleton.app.template_detach_referees import register_platform_detach_referees
-        from tai42_skeleton.app.tool_rename_referees import register_platform_rename_referees
-
-        app.lifecycle.on_startup(register_platform_rename_referees)
-        app.lifecycle.on_reload(register_platform_rename_referees)
-        # The platform's own door-binding holders (presets/conversation configs/hooks/
-        # schedules) re-arm the template-detach referees the same way: the collection is
-        # reset each start(), so these in-house holders re-register here. Consulted only by the
-        # detach gate and its preview, after boot, so ordering among the handlers is free.
-        app.lifecycle.on_startup(register_platform_detach_referees)
-        app.lifecycle.on_reload(register_platform_detach_referees)
+        _register_platform_registry_entries(app)
         _register_storage_lifecycles(app)
-        _register_platform_state_seams(app)
         # Declared preset seeds are applied AFTER the preset-rehydrate handler (handler
         # dicts run in insertion order): a seed CREATES through the operations-layer
         # internal path, which registers the tool, so ordering it here makes a seeded
@@ -541,6 +590,14 @@ def build_app() -> TaiMCP:
         # Registered LAST in the startup order: a re-driven conversation turn may call a
         # preset or a sub-MCP tool rehydrated above.
         _register_feature_lifecycles(app)
+        # Every session's reply to a route goes out through the bridge, and the route's side of a session's turn on a
+        # route's message is the bridge's. Local import: the bridge's turn engine imports the session operations,
+        # whose tools' reach imports this module, so a top-level import would cycle.
+        from tai42_skeleton.conversations.route_turn import RouteTurns
+        from tai42_skeleton.conversations.session_replies import send_session_reply
+
+        set_address_reply_sender(send_session_reply)
+        set_route_turn_hooks(RouteTurns())
         # A mount is a reachable surface, so a mount change must invalidate cached
         # capability projections exactly as a route-table edit does: the sub-MCP write
         # chokepoint notifies this listener after every durable mount change.

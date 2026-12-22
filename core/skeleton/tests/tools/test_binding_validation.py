@@ -24,13 +24,27 @@ from tai42_contract.states.errors import (
 from tai42_contract.template import TemplatedText
 from tai42_kit.utils.data import JqCompileError
 
-from tai42_skeleton.storage import StorageRegistry
-from tai42_skeleton.template import ResourceManager
-from tai42_skeleton.tools.binding_save import saved_binding, validate_binding
+from tai42_skeleton.tools.binding_save import saved_binding, validate_binding, validate_restored_binding
 
-from .._fakes.template_holders import app_held_templates, app_write_refused_by
-from ..template.test_resource_manager import _InMemoryStorage
-from ._fake_states_facet import WINDOW_PARAMS, FakeStates, fake_app, fake_storage, rows_binding, rows_states
+from .._fakes.memory_resource_manager import resource_manager_holding
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
+from ._fake_states_facet import (
+    BY_ID_PROVIDER,
+    WINDOW_PARAMS,
+    FakeStates,
+    fake_app,
+    fake_storage,
+    rows_binding,
+    rows_states,
+    rows_template,
+)
+
+
+@pytest.fixture(autouse=True)
+def _by_id_stored_files(monkeypatch: pytest.MonkeyPatch) -> None:
+    set_ownership_gate(monkeypatch, enable=False)
+    install_stored_file_ownership(monkeypatch, HeldStoredFiles(BY_ID_PROVIDER))
 
 
 async def _save(app: Any, binding: StateBinding) -> None:
@@ -414,29 +428,14 @@ async def test_by_id_slots_resolve_and_compile_at_save() -> None:
     assert states.attached_now == []
 
 
-def _real_resource_manager(resources: dict[str, str]) -> ResourceManager:
-    """A real resource manager over an in-memory store holding ``resources``."""
-
-    class _Store(_InMemoryStorage):
-        def __init__(self) -> None:
-            super().__init__(resources)
-
-    registry = StorageRegistry()
-    registry.register_storage(_Store)
-    return ResourceManager(
-        registry.provider,
-        on_evicted=lambda _eviction: None,
-        held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
-    )
-
-
 async def test_by_id_slot_whose_stored_body_cannot_be_rendered_fails_the_save_loudly() -> None:
     # A stored slot body with broken Jinja fails its render at save: a LOUD refusal naming the
     # slot and the id, never an unmapped template-engine error.
     states = FakeStates(attached={"status": []}, templates={})
     b = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(id="broken-expr"))])
-    app: Any = SimpleNamespace(states=states, storage=fake_storage(_real_resource_manager({"broken-expr": "{{ oops"})))
+    app: Any = SimpleNamespace(
+        states=states, storage=fake_storage(resource_manager_holding({"broken-expr": "{{ oops"}))
+    )
     with pytest.raises(
         ValueValidationError,
         match=r"state binding subject_expr for state 'status' references stored id 'broken-expr', "
@@ -448,7 +447,7 @@ async def test_by_id_slot_whose_stored_body_cannot_be_rendered_fails_the_save_lo
 async def test_inline_slot_that_cannot_be_rendered_fails_the_save_loudly() -> None:
     states = FakeStates(attached={"status": []}, templates={})
     b = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content='"{{ oops"'))])
-    app: Any = SimpleNamespace(states=states, storage=fake_storage(_real_resource_manager({})))
+    app: Any = SimpleNamespace(states=states, storage=fake_storage(resource_manager_holding({})))
     with pytest.raises(
         ValueValidationError,
         match=r"state binding subject_expr for state 'status' is not a renderable template",
@@ -525,3 +524,83 @@ async def test_save_with_named_slots_only_reads_no_attachment_renderings() -> No
     )
     await _save(fake_app(states), b)
     assert states.rendered_attachment_reads == []
+
+
+# -- a restore asks the records only -----------------------------------------------------------
+
+
+class _NoRender:
+    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
+        raise AssertionError(f"rendered {text!r}")
+
+
+def _private_slot_binding(subject: str = "x/subj") -> StateBinding:
+    return StateBinding(
+        states=[
+            StateAttach(
+                state="status",
+                subject_expr=TemplatedText(id=subject),
+                updates=[StateUpdate(jq=TemplatedText(content='{% include "x/upd" %}'))],
+            )
+        ]
+    )
+
+
+async def test_a_restored_binding_naming_another_maker_s_private_files_renders_none_and_attaches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from .._fakes.caller_identity import bound_caller_identity
+    from .._fakes.stored_file_ownership import stage_another_makers_private_file
+
+    records = stage_another_makers_private_file(monkeypatch, "x/subj")
+    records.own("x/upd", "x")
+    states = FakeStates(attached={"status": []}, templates={})
+    app: Any = SimpleNamespace(states=states, storage=SimpleNamespace(resource_manager=_NoRender(), provider=None))
+
+    with bound_caller_identity("root", is_admin=True):
+        with pytest.raises(ValueValidationError, match=r"stored id 'x/subj' at states\[0\]\.subject_expr is not"):
+            await _save(app, _private_slot_binding())
+        await validate_restored_binding(app, _private_slot_binding(), holder=None)
+
+    absent = _private_slot_binding("x/absent")
+    with bound_caller_identity("root", is_admin=True), pytest.raises(ValueValidationError, match="'x/absent'"):
+        await validate_restored_binding(app, absent, holder=None)
+
+
+async def test_a_restore_refuses_a_template_not_attached_and_attaches_none() -> None:
+    states = FakeStates(attached={"status": []}, templates={"rows-view": rows_template()})
+    with pytest.raises(StateNotFoundError, match=r"^template 'rows-view' is not attached on state 'status'$"):
+        await validate_restored_binding(fake_app(states), rows_binding(templates=["rows-view"]), holder=None)
+    assert states.attached_now == []
+
+
+@pytest.mark.parametrize(
+    "sharing", [{}, {"visibility": "shared", "shared_with": ["root"]}], ids=["private", "shared-with-the-restorer"]
+)
+async def test_a_restored_binding_whose_inline_slot_computes_its_include_name_renders_nothing(
+    monkeypatch: pytest.MonkeyPatch, sharing: dict[str, Any]
+) -> None:
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app import instance
+
+    from .._fakes.caller_identity import bound_caller_identity
+    from .._fakes.gated_stored_files import stage_gated_stored_files, stage_stored_file
+    from .._fakes.memory_storage import InMemoryBytesStorage
+
+    with tai42_app.bound(instance.build_app()):
+        records = stage_gated_stored_files(monkeypatch)
+        stage_stored_file(records, "x/part", ".key", owner="x", **sharing)
+        app: Any = SimpleNamespace(
+            states=FakeStates(attached={"status": []}, templates={}), storage=instance.app.storage
+        )
+        binding = StateBinding(
+            states=[StateAttach(state="status", subject_expr=TemplatedText(content='{% include "x/pa" ~ "rt" %}'))]
+        )
+        provider = instance.app.storage.provider
+        assert isinstance(provider, InMemoryBytesStorage)
+
+        with bound_caller_identity("root", is_admin=True):
+            await validate_restored_binding(app, binding, holder=None)
+
+        assert [call for call in provider.calls if call[0] != "stat"] == []

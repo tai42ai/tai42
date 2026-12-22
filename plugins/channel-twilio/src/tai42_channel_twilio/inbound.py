@@ -40,6 +40,7 @@ from tai42_contract.interactions import (
     MediaOrigin,
 )
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
+from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.inbound_media import build_inbound_media_params, inbound_media_placeholder
 from tai42_kit.net import open_media_stream
 from tai42_kit.net.media_faults import (
@@ -51,21 +52,25 @@ from tai42_kit.net.media_faults import (
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 from tai42_kit.settings import NotConfiguredError, require, require_secret
 
+from tai42_channel_twilio.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_twilio.correlation import (
     WHATSAPP_ADDRESS_PREFIX,
     claim_delivery,
     correlation_key,
     mark_reply_window,
+    settle_delivery,
     twilio_correlation_store,
 )
 from tai42_channel_twilio.settings import twilio_settings
+
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
 
 _SIGNATURE_HEADER = "X-Twilio-Signature"
 # Twilio's mandated request-signature digest is HMAC-SHA1; 20 bytes, 28 base64 chars.
 _SHA1_DIGEST_LEN = hashlib.sha1().digest_size  # noqa: S324
-# Bound what an unauthenticated door reads into memory — loud 413, never truncation.
+# Bound what an unauthenticated route reads into memory — loud 413, never truncation.
 _MAX_BODY_BYTES = 1 * 1024 * 1024
 
 # Twilio MessageStatus → the terminal receipt to record; anything else (queued,
@@ -162,6 +167,7 @@ def _auth_error_response(
 
 @tai42_app.http.custom_route(
     "/inbound",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Twilio inbound message webhook",
     tags=["channels"],
@@ -172,20 +178,19 @@ async def twilio_inbound(request: Request) -> Response:
     """Receive a Twilio inbound message and resolve the pair's pending question, or route it to the bridge.
 
     Order is load-bearing: bounded body read (413) → signature (nothing trusted
-    before it) → the MessageSid claim → the WhatsApp reply-window mark → the blank check →
-    the media check → the shared inbound-answer ladder. The sid is claimed before anything is
-    done with it, so a redelivery, overlapping or later, finds the claim and acks 204 doing
-    nothing. A message with no body and no media is
+    before it) → the ``MessageSid`` claim → the WhatsApp reply-window mark → the blank check →
+    the media check → the shared inbound-answer ladder. A sid already handled acks 204; a sid
+    another delivery is handling now answers 503, so Twilio retries it (under the ``#rp=5xx``
+    override) once that delivery has finished. A message with no body and no media is
     content this channel cannot read and never an answer: it skips the ladder (a pending question
     stays parked), gets one unsupported-type notice and acks 204. A message
     that carries media is never an answer either: it skips the ladder (a pending question stays
     parked) and bridges as one turn per media item, its caption riding the first. A text-only
     correlated reply is resolved by the ladder (forward / retry-in-place / bridge over the
     plugin's :class:`CorrelationStore`); a correlation MISS (``NO_CORRELATION``)
-    goes to this channel's bridge. Every resolved/kept/bridged
-    outcome acks 204 and keeps the claim; an ``AnswerForwardError``
-    (401/413/5xx / transport fault) propagates so Twilio's retry re-runs the ladder —
-    the answer is never silently lost, and the claim is released on that raise.
+    goes to this channel's bridge. Every resolved/kept/bridged outcome acks 204 and marks the
+    ``MessageSid`` handled; an ``AnswerForwardError`` (401/413/5xx / transport fault) propagates
+    and releases the claim, so Twilio's retry re-runs the ladder — the answer is never silently lost.
     """
     try:
         form_pairs = await _authenticated_form_pairs(request)
@@ -198,14 +203,19 @@ async def twilio_inbound(request: Request) -> Response:
     if not message_sid:
         return PlainTextResponse("missing MessageSid", status_code=400)
 
-    async with claim_delivery(message_sid) as claimed:
-        if not claimed:
-            return Response(status_code=204)
-        return await _process_inbound(form, message_sid)
+    try:
+        claim = await claim_delivery(message_sid)
+    except DeliveryInFlightError:
+        logger.info("Twilio inbound %s is being handled by another delivery; answered 503", message_sid)
+        return PlainTextResponse("delivery in flight", status_code=503)
+    if claim is None:
+        return Response(status_code=204)
+    async with settle_delivery(claim):
+        return await _handle_inbound(form, message_sid)
 
 
-async def _process_inbound(form: dict[str, str], message_sid: str) -> Response:
-    """Resolve one claimed inbound: the reply-window mark, then the blank, media and answer branches."""
+async def _handle_inbound(form: dict[str, str], message_sid: str) -> Response:
+    """Route one claimed inbound: the reply-window mark, then the blank, media or ladder path."""
     # Inbound direction: To = the deployment's Twilio number, From = the human.
     twilio_number = form.get("To", "")
     human_number = form.get("From", "")
@@ -441,7 +451,7 @@ async def _accept_media_item(
         # participant's message.
         params=bound_entry_params(
             build_inbound_media_params(
-                door="twilio",
+                door=CHANNEL_DOOR_NAME,
                 kind=kind,
                 media_id=ingested.media_id,
                 mime_type=ingested.mime,
@@ -450,7 +460,7 @@ async def _accept_media_item(
                 size=ingested.size,
             ),
             mode=OverBoundParamsMode.DROP,
-            door="twilio",
+            door=CHANNEL_DOOR_NAME,
         ),
     )
 
@@ -469,20 +479,19 @@ async def _reject_media_item(
 ) -> None:
     """Notify the participant once that one media could not be received, then keep any caption.
 
-    The notice is guarded by a per-item claim (``f"{message_sid}:media:{index}:rejected"`` —
-    which cannot collide with a bare ``MessageSid``, as Twilio sids carry no colon), taken before
-    the rejection seam runs and kept once it returns, so a redelivery driven by a SIBLING item's
-    transient fault never repeats a rejection already handled. The seam logs a failed send of the
-    notice and does not raise, so that item is not notified again; a fault the seam propagates (a
-    route-resolution store fault) releases the claim and reaches the door's guard, so the retry
-    notifies. When
+    The notice is claimed under a per-item delivery key (``f"{message_sid}:media:{index}:rejected"`` —
+    which cannot collide with a bare ``MessageSid``, as Twilio sids carry no colon) and marked handled
+    once the rejection seam returns, so a redelivery driven by a SIBLING item's transient fault
+    never repeats a rejection already handled. The seam logs a failed send of the notice and does
+    not raise, so that item is not notified again; a fault the seam propagates (a route-resolution
+    store fault) releases the item's claim and reaches the door's guard, so the retry notifies. When
     the item carried the message ``Body`` as a caption, that text is still bridged as a turn (with
     the kind/mime parity params but no served reference — the media does not exist); that turn is
     idempotent under its ``provider_message_id``.
     """
-    item_key = f"{message_sid}:media:{index}:rejected"
-    async with claim_delivery(item_key) as claimed:
-        if claimed:
+    claim = await claim_delivery(f"{message_sid}:media:{index}:rejected")
+    if claim is not None:
+        async with settle_delivery(claim):
             await tai42_app.conversations.notify_inbound_rejected(
                 channel_id="twilio",
                 recipient=client_address,
@@ -501,15 +510,16 @@ async def _reject_media_item(
             medium_message_id=message_sid,
             reply_to_medium_message_id=reply_to_medium_message_id,
             params=bound_entry_params(
-                build_inbound_media_params(door="twilio", kind=kind, mime_type=declared_mime),
+                build_inbound_media_params(door=CHANNEL_DOOR_NAME, kind=kind, mime_type=declared_mime),
                 mode=OverBoundParamsMode.DROP,
-                door="twilio",
+                door=CHANNEL_DOOR_NAME,
             ),
         )
 
 
 @tai42_app.http.custom_route(
     "/status",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Twilio delivery status webhook",
     tags=["channels"],

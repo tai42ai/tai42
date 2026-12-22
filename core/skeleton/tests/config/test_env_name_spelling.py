@@ -26,12 +26,8 @@ from tai42_skeleton.config.boundary import (
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.operations.manifest.secret_env import _resolve_secret_env_key
 
-from .._helpers import recapture_deployment_env
-from .fake_pipeline import (
-    FakeConfigStore,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
-    _service,
-)
+from .._deployment_env import recapture_deployment_env
+from .fake_pipeline import FakeConfigStore, _service
 
 
 @pytest.fixture(autouse=True)

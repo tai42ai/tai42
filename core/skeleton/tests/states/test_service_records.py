@@ -4,7 +4,6 @@ listing / search / prune reads — driven against the in-memory ``FakeStatesStor
 from __future__ import annotations
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import (
     InvalidPathError,
     StateNotFoundError,
@@ -18,16 +17,9 @@ from tai42_kit.states.record_validation import RecordValidator
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 
-from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _FakeApp, _subject, _template_doc
+from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _subject, _template_doc, counted_begins
 
-
-@pytest.fixture
-def svc(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    # The attach-check evaluation and the by-id save compile render through the bound
-    # resource manager, so bind a fake for the service's lifetime.
-    with tai42_app.bound(_FakeApp()):
-        yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+pytestmark = pytest.mark.usefixtures("door_context")
 
 
 async def test_replace_writes_and_reads_back(svc: StatesService) -> None:
@@ -72,6 +64,17 @@ async def test_apply_empty_ops_is_a_noop_result(svc: StatesService) -> None:
     result = await svc.apply("alerts", _subject(), [], op_id=None, origin=_ORIGIN)
     assert result.applied is False
     assert result.data is None
+
+
+async def test_apply_a_failing_guard_leaves_the_record_and_reports_one_guard_skip(svc: StatesService) -> None:
+    await svc.put_declaration(_STATE)
+    await svc.replace("alerts", _subject(), {"n": 1}, origin=_ORIGIN)
+    guarded = {"op": "set", "path": ["n"], "value": 2, "guard": {"path": ["n"], "expected": 5}}
+    result = await svc.apply("alerts", _subject(), [guarded], op_id=None, origin=_ORIGIN)
+    assert result.skipped == [{"op": "set", "path": ["n"], "reason": "guard"}]
+    view = await svc.read("alerts", _subject())
+    assert view is not None
+    assert view.data == {"n": 1}
 
 
 async def test_erase_removes_the_record(svc: StatesService) -> None:
@@ -346,39 +349,23 @@ def _set_op(field: str, value: object) -> dict[str, object]:
 
 async def test_apply_batch_empty_returns_empty_without_opening_a_transaction(svc: StatesService) -> None:
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
-    begins = 0
-    original = store.begin
-
-    def _counting_begin():
-        nonlocal begins
-        begins += 1
-        return original()
-
-    store.begin = _counting_begin  # type: ignore[method-assign]
-    results = await svc.apply_batch([])
+    with counted_begins(store) as begins:
+        results = await svc.apply_batch([])
     assert results == []
-    assert begins == 0
+    assert len(begins) == 0
 
 
 async def test_apply_batch_applies_every_item_in_one_transaction(svc: StatesService) -> None:
     await svc.put_declaration(_STATE)
     store: FakeStatesStore = svc._store  # type: ignore[assignment]
-    begins = 0
-    original = store.begin
-
-    def _counting_begin():
-        nonlocal begins
-        begins += 1
-        return original()
-
-    store.begin = _counting_begin  # type: ignore[method-assign]
     writes = [
         StateBatchWrite(state="alerts", subject=_subject(key="t1"), ops=[_set_op("n", 1)], origin=_ORIGIN),
         StateBatchWrite(state="alerts", subject=_subject(key="t2"), ops=[_set_op("n", 2)], origin=_ORIGIN),
         StateBatchWrite(state="alerts", subject=_subject(key="t3"), ops=[_set_op("n", 3)], origin=_ORIGIN),
     ]
-    results = await svc.apply_batch(writes)
-    assert begins == 1  # one store.begin — one transaction for the whole set
+    with counted_begins(store) as begins:
+        results = await svc.apply_batch(writes)
+    assert len(begins) == 1  # one store.begin — one transaction for the whole set
     assert len(results) == 3
     assert [r.applied for r in results] == [True, True, True]
     assert store.records[("alerts", "agent", "a", "thread", "t1")] == {"n": 1}

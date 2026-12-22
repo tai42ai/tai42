@@ -9,25 +9,32 @@ bound to a no-op fake at import so the route decorators register cleanly under t
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import dataclasses
+import importlib
 import importlib.resources
 import json
 import os
+import sys
 import types
-from collections.abc import AsyncIterator, Sequence
-from contextlib import asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any, ClassVar
 
 import psycopg
 import pytest
+import tai42_kit.doors
 from starlette.requests import Request
-from tai42_contract.accounts.errors import LastAdminError
+from tai42_contract.accounts.errors import LastAdminError, PrincipalEndRefusedError
 from tai42_contract.app import HostedUiPaths
+from tai42_contract.doors import DoorDeclaration
+from tai42_contract.errors import CompletionOwedError
 from tai42_kit.clients import PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import MigrationEntry, apply_migrations, component_store_settings
+from tai42_kit.plugins.testing import RecordingLifecycle
 from tai42_kit.settings import reset_all_settings
 
 from tai42_accounts_postgres.db import COMPONENT
@@ -94,15 +101,6 @@ class _FakeHttp:
         return _FakeHttp.hosted_ui_paths
 
 
-class _FakeLifecycle:
-    def __init__(self) -> None:
-        self.startup_handlers: list[Any] = []
-
-    def on_startup(self, func):
-        self.startup_handlers.append(func)
-        return func
-
-
 class _FakeAccounts:
     """The ``tai42_app.accounts`` facet: resolves the current epoch's recorded provider
     instance by name (``wire`` records ``accounts-postgres`` here), so the routes'
@@ -124,7 +122,7 @@ class _FakeAccounts:
 class _FakeApp:
     def __init__(self) -> None:
         self.http = _FakeHttp()
-        self.lifecycle = _FakeLifecycle()
+        self.lifecycle = RecordingLifecycle()
         self.accounts = _FakeAccounts()
 
 
@@ -145,6 +143,22 @@ def record_provider_settings(settings: object) -> None:
     provider, so ``service.provider_settings()`` resolves them through the accounts facet
     (replacing the deleted module holder)."""
     _fake_app.accounts.providers["accounts-postgres"] = types.SimpleNamespace(settings=settings)
+
+
+def reimport_recording_doors(monkeypatch: pytest.MonkeyPatch, module: str) -> list[DoorDeclaration]:
+    """Re-import the already-imported ``module`` and return the doors it registers at import.
+
+    The module object, its route registrations and its startup hooks are restored after the test.
+    """
+    declared: list[DoorDeclaration] = []
+    monkeypatch.setattr(tai42_kit.doors, "register_door", declared.append)
+    monkeypatch.setattr(_FakeHttp, "registrations", dict(_FakeHttp.registrations))
+    monkeypatch.setattr(_fake_app.lifecycle, "startup_hooks", [])
+    parent, _, child = module.rpartition(".")
+    monkeypatch.setattr(sys.modules[parent], child, sys.modules[module])
+    monkeypatch.delitem(sys.modules, module)
+    importlib.import_module(module)
+    return declared
 
 
 # -- a psycopg-shaped seam for stores.py ----------------------------------------
@@ -242,14 +256,6 @@ class ScriptedPg:
         return FakeConn(self)
 
 
-def make_pg_ctx(pg: ScriptedPg):
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield pg
-
-    return _ctx
-
-
 # -- a redis seam for the rate limiter -----------------------------------------
 
 
@@ -303,14 +309,6 @@ class FakeRedis:
         return removed
 
 
-def make_redis_ctx(fake: FakeRedis):
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake
-
-    return _ctx
-
-
 # -- in-memory store fakes for provider/route tests -----------------------------
 
 
@@ -321,6 +319,8 @@ def _now() -> datetime:
 class FakeUsersStore:
     def __init__(self) -> None:
         self.rows: dict[str, dict[str, Any]] = {}
+        # The invitations ``get_member`` reads its ``invited`` flag from, wired by ``invites_store``.
+        self.invites: FakeInvitesStore | None = None
 
     async def create_login(self, user_id: str, email: str, password_hash: str | None = None) -> None:
         from tai42_accounts_postgres.stores import EmailTakenError, LoginExistsError
@@ -346,6 +346,16 @@ class FakeUsersStore:
     async def get_by_user_id(self, user_id: str) -> dict[str, Any] | None:
         row = self.rows.get(user_id)
         return dict(row) if row is not None else None
+
+    async def get_member(self, user_id: str) -> dict[str, Any] | None:
+        row = self.rows.get(user_id)
+        if row is None:
+            return None
+        assert self.invites is not None
+        invited = any(
+            invite["user_id"] == user_id and self.invites.is_open(invite) for invite in self.invites.rows.values()
+        )
+        return {"user_id": user_id, "email": row["email"], "created_at": row["created_at"], "invited": invited}
 
     async def list(self) -> list[dict[str, Any]]:
         return [
@@ -413,6 +423,11 @@ class FakeInvitesStore:
     def __init__(self, users: FakeUsersStore) -> None:
         self._users = users
         self.rows: dict[str, dict[str, Any]] = {}
+        users.invites = self
+
+    def is_open(self, invite: dict[str, Any]) -> bool:
+        user = self._users.rows.get(invite["user_id"])
+        return invite["consumed_at"] is None and user is not None and user["password_hash"] is None
 
     async def create(self, token_hash: str, user_id: str, expires_at: Any) -> None:
         for th in list(self.rows):
@@ -422,7 +437,7 @@ class FakeInvitesStore:
 
     async def consume(self, token_hash: str, now: Any) -> str | None:
         row = self.rows.get(token_hash)
-        if row is None or row["consumed_at"] is not None or row["expires_at"] <= now:
+        if row is None or not self.is_open(row) or row["expires_at"] <= now:
             return None
         row["consumed_at"] = now
         return row["user_id"]
@@ -435,11 +450,9 @@ class FakeInvitesStore:
     async def list_open(self) -> list[dict[str, Any]]:
         joined = []
         for row in self.rows.values():
-            if row["consumed_at"] is not None:
+            if not self.is_open(row):
                 continue
-            user = self._users.rows.get(row["user_id"])
-            if user is None:
-                continue
+            user = self._users.rows[row["user_id"]]
             joined.append(
                 {
                     "user_id": user["user_id"],
@@ -457,11 +470,21 @@ class FakeAdminServices:
 
     Records every call. ``roles`` holds each principal's role (``create_principal`` and
     ``apply_role`` write it, ``remove_policy`` drops it) and ``disabled`` the disabled
-    principals; ``principal_roles`` answers from ``roles``. The last-admin rule is the
-    platform's: a demotion, a disable or a removal of the last enabled ``admin`` raises
-    ``LastAdminError`` with nothing written. ``known_roles`` mirrors role application: a
+    principals; ``principal_roles`` answers from ``roles``; ``remove_person_limits`` is only
+    recorded. The last-admin rule is the platform's: a demotion, a disable or a removal of the
+    last enabled ``admin`` raises ``LastAdminError`` with nothing written. ``known_roles`` mirrors role application: a
     name outside it raises ``KeyError`` before writing. ``None`` accepts every name.
-    ``fail_apply_role`` fails role application with a store fault.
+    ``fail_apply_role`` fails role application with a store fault. The principals in
+    ``holding`` hold things nobody can receive: their disable and removal raise
+    ``PrincipalEndRefusedError`` with nothing written. The principals in ``owing`` land their
+    create, role, disable, enable or removal and raise ``CompletionOwedError`` for what the platform still owes of it.
+
+    ``guard`` is the principal guard: a disable's or enable's flip and its ``credential_write`` run
+    holding it; ``observe_under_guard``, where set, is called after
+    the write while the guard is held, its answers kept in ``observed_under_guard``. With
+    ``disable_step_release`` set, a disable then holds its end's step under the guard, setting
+    ``disable_step_reached``, until the test sets the release; the call returns only after.
+    ``guard_waiters`` counts the calls waiting for the guard.
     """
 
     calls: list[tuple[Any, ...]] = field(default_factory=list)
@@ -469,6 +492,14 @@ class FakeAdminServices:
     known_roles: set[str] | None = None
     roles: dict[str, str | None] = field(default_factory=dict)
     disabled: set[str] = field(default_factory=set)
+    holding: set[str] = field(default_factory=set)
+    owing: set[str] = field(default_factory=set)
+    guard: asyncio.Lock = field(default_factory=asyncio.Lock)
+    guard_waiters: int = 0
+    observe_under_guard: Callable[[], Any] | None = None
+    observed_under_guard: list[Any] = field(default_factory=list)
+    disable_step_reached: asyncio.Event = field(default_factory=asyncio.Event)
+    disable_step_release: asyncio.Event | None = None
 
     def _refuse_if_last_admin(self, user_id: str) -> None:
         if self.roles.get(user_id) != "admin" or user_id in self.disabled:
@@ -476,6 +507,18 @@ class FakeAdminServices:
         others = [uid for uid, role in self.roles.items() if uid != user_id and role == "admin"]
         if not [uid for uid in others if uid not in self.disabled]:
             raise LastAdminError("the last enabled admin principal cannot be demoted, disabled or deleted")
+
+    def _refuse_if_holding(self, user_id: str) -> None:
+        if user_id in self.holding:
+            raise PrincipalEndRefusedError(
+                f"principal {user_id} holds 1 things and no administrator is bound to receive them"
+            )
+
+    def _raise_if_owing(self, user_id: str, change: str) -> None:
+        if user_id in self.owing:
+            raise CompletionOwedError(
+                f"principal {user_id} was {change}", "its end is not yet complete", RuntimeError("vendor down")
+            )
 
     async def create_principal(
         self,
@@ -492,6 +535,7 @@ class FakeAdminServices:
         if self.fail_apply_role:
             raise RuntimeError("apply_role boom")
         self.roles[user_id] = role
+        self._raise_if_owing(user_id, f"created with the role {role}")
 
     async def apply_role(self, user_id: str, role: str) -> None:
         self.calls.append(("apply_role", user_id, role))
@@ -502,26 +546,57 @@ class FakeAdminServices:
         if role != "admin":
             self._refuse_if_last_admin(user_id)
         self.roles[user_id] = role
+        self._raise_if_owing(user_id, f"given the role {role}")
 
     async def remove_policy(self, user_id: str) -> None:
         self.calls.append(("remove_policy", user_id))
         if user_id not in self.roles:
             raise KeyError(f"cannot remove unknown principal: {user_id!r}")
         self._refuse_if_last_admin(user_id)
+        self._refuse_if_holding(user_id)
         self.roles.pop(user_id)
         self.disabled.discard(user_id)
+        self._raise_if_owing(user_id, "removed")
 
-    async def set_user_disabled(self, user_id: str, disabled: bool) -> None:
+    async def set_user_disabled(
+        self, user_id: str, disabled: bool, *, credential_write: Callable[[], Awaitable[None]] | None = None
+    ) -> None:
         self.calls.append(("set_user_disabled", user_id, str(disabled)))
-        if disabled:
-            self._refuse_if_last_admin(user_id)
-            self.disabled.add(user_id)
-        else:
-            self.disabled.discard(user_id)
+        async with self._guarded():
+            if disabled:
+                self._refuse_if_last_admin(user_id)
+                self._refuse_if_holding(user_id)
+                self.disabled.add(user_id)
+            else:
+                self.disabled.discard(user_id)
+            if credential_write is not None:
+                await credential_write()
+            if self.observe_under_guard is not None:
+                self.observed_under_guard.append(self.observe_under_guard())
+        if disabled and self.disable_step_release is not None:
+            async with self._guarded():
+                self.disable_step_reached.set()
+                await self.disable_step_release.wait()
+        self._raise_if_owing(user_id, "disabled" if disabled else "enabled")
+
+    @contextlib.asynccontextmanager
+    async def _guarded(self) -> AsyncIterator[None]:
+        self.guard_waiters += 1
+        try:
+            await self.guard.acquire()
+        finally:
+            self.guard_waiters -= 1
+        try:
+            yield
+        finally:
+            self.guard.release()
 
     async def principal_roles(self, user_ids: Sequence[str]) -> dict[str, str | None]:
         self.calls.append(("principal_roles", tuple(user_ids)))
         return {uid: self.roles[uid] for uid in user_ids if uid in self.roles}
+
+    async def remove_person_limits(self, person: str) -> None:
+        self.calls.append(("remove_person_limits", person))
 
 
 @dataclass
@@ -575,20 +650,13 @@ def response_json(response: Any) -> Any:
 
 @pytest.fixture(autouse=True)
 def _isolate_registries():
-    """Snapshot + restore both module-level registries around each test so a
+    """Keep both module-level registries' registrations across each test so a
     registration never leaks into the next."""
     from tai42_kit.access_control import registry as identity_registry
     from tai42_kit.accounts import registry as accounts_registry
 
-    identity_saved = dict(identity_registry._PROVIDERS._generation.committed())
-    accounts_saved = dict(accounts_registry._PROVIDERS._generation.committed())
-    try:
+    with identity_registry.registrations_kept(), accounts_registry.registrations_kept():
         yield
-    finally:
-        identity_registry._PROVIDERS._generation.committed().clear()
-        identity_registry._PROVIDERS._generation.committed().update(identity_saved)
-        accounts_registry._PROVIDERS._generation.committed().clear()
-        accounts_registry._PROVIDERS._generation.committed().update(accounts_saved)
 
 
 @pytest.fixture(autouse=True)
@@ -670,7 +738,7 @@ def wire(monkeypatch, users_store, sessions_store, invites_store, admin):
     )
 
 
-# -- the opt-in live-Postgres fixture for the integration suites ----------------
+# -- the live-Postgres fixture for the integration suites ----------------
 
 _ACCOUNTS_REAL_PG_ENV = "TAI42_ACCOUNTS_REAL_PG"
 
@@ -698,17 +766,17 @@ async def accounts_db(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Postgres
     """The account stores' database, migrated and empty, for a real-Postgres integration
     test — the store settings resolved from the live connection env.
 
-    OPT-IN: set ``TAI42_ACCOUNTS_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
-    live Postgres. Without the opt-in the requesting test SKIPS VISIBLY with a clear reason
-    (never a silent skip). The plugin's own shipped migration chain is applied through the
-    kit runner; the account tables are truncated on entry and exit so each test owns an
-    empty roster.
+    Needs a live backend: set ``TAI42_ACCOUNTS_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*``
+    at a live Postgres; selected without them, the requesting test fails naming the variable.
+    The plugin's own shipped migration chain is applied through the kit runner; the account
+    tables are truncated on entry and exit so each test owns an empty roster.
     """
     if os.environ.get(_ACCOUNTS_REAL_PG_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres accounts store test is opt-in: set {_ACCOUNTS_REAL_PG_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (proves the named unique "
-            "constraints and advisory-lock serialization the fakes only script — no fake)"
+        pytest.fail(
+            f"{_ACCOUNTS_REAL_PG_ENV}=1 is not set: this integration test runs against the live Postgres the "
+            "TAI_DATABASE_DEFAULT_PG_* env names (needs the named unique constraints and advisory-lock "
+            "serialization the fakes only script, no fake); deselect it with -m 'not integration'",
+            pytrace=False,
         )
     for key, value in _LIVE_PG_ENV.items():
         monkeypatch.setenv(key, value)

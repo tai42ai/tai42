@@ -104,6 +104,18 @@ def test_setup_invite_announces_the_completion_line(monkeypatch: pytest.MonkeyPa
     assert "/login" in outcome.output
 
 
+def test_setup_strips_control_characters_from_the_completion_line(monkeypatch: pytest.MonkeyPatch) -> None:
+    result = {**_RESULT, "login_attached": False, "invite_token": "inv\x07-xyz", "login_path": "/log\x9bin"}
+    outcome = run_cli(
+        monkeypatch,
+        _server(needs_setup=True, setup_login={"kinds": ["invite"]}, seen={}, result=result),
+        ["setup", "--token", "tok", "--display-name", "Owner", "--invite", "--email", "o@example.com"],
+    )
+    assert outcome.exit_code == 0, outcome.output
+    line = "Complete the owner's login at /login with invite token inv-xyz (one-time)."
+    assert outcome.stderr.splitlines()[-1] == line
+
+
 def test_setup_invite_without_email_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: dict = {}
     result = run_cli(

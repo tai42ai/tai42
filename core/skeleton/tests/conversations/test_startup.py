@@ -1,13 +1,13 @@
-"""The conversation recovery lifecycle wiring: the ``on_startup`` hook that re-drives every
-unfinished record, the ``on_post_swap`` hook that (re)establishes the periodic sweep on
-the serving loop, and the ``on_shutdown`` hook that stops it — registered when the app is
-constructed, whatever routers it mounts.
+"""The conversation recovery lifecycle wiring: the ``on_startup`` hook that resumes the
+records a stopped process left stranded, the ``on_post_swap`` hook that (re)establishes
+the periodic sweep on the serving loop, and the ``on_shutdown`` hook that stops it —
+registered when the app is constructed, whatever routers it mounts.
 
-The recovery passes themselves are tested in ``test_turn`` and ``test_delivery_sweep``;
-here only the wiring is asserted — that each hook runs its passes, in the order the
-durability story depends on, and no-ops without a backend. The sweep lives on the
-``on_post_swap`` hook (not ``on_startup``) so it is re-established on the serving loop
-after every epoch swap and retires with its generation.
+The recovery passes themselves are tested in ``test_redrive`` and ``test_delivery_sweep``;
+here only the wiring is asserted — that each hook runs its passes, the intake before the
+delivery, and no-ops without a backend. The sweep lives on the ``on_post_swap`` hook (not
+``on_startup``) so it is re-established on the serving loop after every epoch swap and
+retires with its generation.
 """
 
 from __future__ import annotations
@@ -77,19 +77,13 @@ def order(monkeypatch) -> list[str]:
     return ran
 
 
-async def test_startup_registers_the_completion_tools(monkeypatch):
-    # Both completion continuations are force-registered at startup so the tools the turn engine
-    # binds always resolve: ``conversation_deliver`` (a parked AGENT turn's own final answer) and
-    # ``deliver_tool_completion`` (a parked TOOL turn's terminal, mapped via reply_expr). Each
-    # ``tool(...)`` call carries the exact name, hidden meta and force flag.
+async def test_startup_registers_the_completion_tool(monkeypatch):
+    # The completion continuation is force-registered at startup so the tool the turn engine binds
+    # always resolves: ``deliver_tool_completion`` (a parked TOOL turn's terminal, mapped via
+    # reply_expr). The ``tool(...)`` call carries the exact name, hidden meta and force flag.
     from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.conversations.turn import (
-        COMPLETION_TOOL_NAME,
-        DELIVER_TOOL_COMPLETION_NAME,
-        deliver_agent_completion,
-        deliver_tool_completion,
-    )
+    from tai42_skeleton.conversations.turn import DELIVER_TOOL_COMPLETION_NAME, deliver_tool_completion
 
     calls: list = []
     original_tool = skeleton_app.tools.tool
@@ -105,21 +99,15 @@ async def test_startup_registers_the_completion_tools(monkeypatch):
         finally:
             monkeypatch.setattr(skeleton_app.tools, "tool", original_tool)
 
-    assert len(calls) == 2
-    registered = {kwargs["name"]: (func, kwargs) for func, kwargs in calls}
-    assert set(registered) == {COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME}
-    agent_func, agent_kwargs = registered[COMPLETION_TOOL_NAME]
-    assert agent_func is deliver_agent_completion
-    tool_func, tool_kwargs = registered[DELIVER_TOOL_COMPLETION_NAME]
+    ((tool_func, tool_kwargs),) = calls
+    assert tool_kwargs["name"] == DELIVER_TOOL_COMPLETION_NAME
     assert tool_func is deliver_tool_completion
-    for kwargs in (agent_kwargs, tool_kwargs):
-        assert kwargs["force"] is True
-        assert kwargs["meta"] == {"tai42/hidden": True}
+    assert tool_kwargs["force"] is True
+    assert tool_kwargs["meta"] == {"tai42/hidden": True}
 
 
 async def test_startup_redrives_intake_then_delivery(monkeypatch, order):
-    # Intake re-drive FIRST: it gives every stranded ``accepted`` record a terminal outcome
-    # the delivery re-drive then picks up. The sweep is established separately (post-swap).
+    # The sweep is established separately (post-swap).
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     await lifecycle.redrive_pending_conversations()
     assert order == ["redrive_accepted", "redrive_pending"]

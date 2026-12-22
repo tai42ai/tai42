@@ -103,6 +103,7 @@ def test_versioned_store_is_runtime_checkable():
         async def list_versions(self, *a: object, **k: object): ...
         async def get_version(self, *a: object, **k: object): ...
         async def rollback(self, *a: object, **k: object): ...
+        async def set_ownership(self, *a: object, **k: object): ...
         async def soft_delete(self, *a: object, **k: object): ...
         async def delete(self, *a: object, **k: object): ...
         async def rename(self, *a: object, **k: object): ...
@@ -147,6 +148,37 @@ def test_preset_body_round_trips_author_bound_config():
     assert again.extensions == [combo]
 
 
+_MALFORMED_PRESET_COMBOS: list[tuple[object, str]] = [
+    ([[]], "Value error, an extension combo must not be empty; a combo names at least one extension"),
+    ([["batch"], []], "Value error, an extension combo must not be empty; a combo names at least one extension"),
+    (
+        [["chain", {"name": "x", "config": {"k": 1}, "junk": 1}]],
+        "Value error, extension element 'x' has unexpected keys: ['junk']",
+    ),
+    ([[5]], "Value error, an extension element is a non-empty extension name or a {'name', 'config'} mapping"),
+]
+
+
+@pytest.mark.parametrize(("extensions", "message"), _MALFORMED_PRESET_COMBOS)
+def test_preset_body_refuses_a_malformed_combo_at_the_combo(extensions: object, message: str):
+    from tai42_contract.presets import PresetBody
+
+    with pytest.raises(pydantic.ValidationError) as caught:
+        PresetBody.model_validate({"base_tool": "b", "description": "d", "extensions": extensions})
+    errors = caught.value.errors()
+    assert len(errors) == 1
+    assert errors[0]["type"] == "value_error"
+    assert errors[0]["loc"][:1] == ("extensions",)
+    assert errors[0]["msg"] == message
+
+
+def test_preset_body_accepts_no_extensions_and_a_named_combo():
+    from tai42_contract.presets import PresetBody
+
+    assert PresetBody(base_tool="b", description="d", extensions=[]).extensions == []
+    assert PresetBody(base_tool="b", description="d", extensions=[["chain"]]).extensions == [["chain"]]
+
+
 def test_preset_body_defaults():
     from tai42_contract.presets import PresetBody
 
@@ -187,6 +219,25 @@ def test_preset_store_create_preset_threads_input_schema():
     assert sig.parameters["output_schema"].default is None
 
 
+def test_preset_store_create_preset_requires_the_new_preset_s_ownership_record():
+    from tai42_contract.presets import PresetStore
+
+    ownership = inspect.signature(PresetStore.create_preset).parameters["ownership"]
+    assert ownership.kind is inspect.Parameter.KEYWORD_ONLY
+    assert ownership.default is inspect.Parameter.empty
+
+
+def test_a_preset_s_ownership_record_names_the_preset_kind():
+    from tai42_contract.ownership import OwnershipLevel
+    from tai42_contract.presets import PRESET_KIND, PresetOwnership
+
+    assert (PRESET_KIND.level, PRESET_KIND.key, PRESET_KIND.noun.one) == (OwnershipLevel.TEAM, "presets", "preset")
+    record = PresetOwnership(owner="alice")
+    assert (record.visibility, record.enabled) == ("private", True)
+    with pytest.raises(ValueError, match="a record of kind preset has no owner"):
+        PresetOwnership.model_validate({"visibility": "private"})
+
+
 # -- Preset errors -------------------------------------------------------------
 
 
@@ -220,6 +271,9 @@ def test_preset_store_is_runtime_checkable():
         async def save_version(self, *a: object, **k: object): ...
         async def list_presets(self, *a: object, **k: object): ...
         async def get_preset(self, *a: object, **k: object): ...
+        async def preset_ownership(self, *a: object, **k: object): ...
+        async def list_preset_ownership(self, *a: object, **k: object): ...
+        async def set_preset_ownership(self, *a: object, **k: object): ...
         async def get_active_kwargs(self, *a: object, **k: object): ...
         async def list_versions(self, *a: object, **k: object): ...
         async def get_version(self, *a: object, **k: object): ...
@@ -279,8 +333,8 @@ def test_preset_store_save_version_editable_fields_carry_forward_by_default():
 
 
 def test_preset_spec_is_reexported():
-    # PresetSpec keeps its single home in agent.base and its re-export here.
-    from tai42_contract.agent.base import PresetSpec as SpecHome
+    # PresetSpec keeps its single home in presets.spec and its re-export here.
     from tai42_contract.presets import PresetSpec
+    from tai42_contract.presets.spec import PresetSpec as SpecHome
 
     assert PresetSpec is SpecHome

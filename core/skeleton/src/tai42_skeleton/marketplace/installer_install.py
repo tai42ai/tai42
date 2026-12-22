@@ -19,6 +19,7 @@ from tai42_contract.plugins import PluginSpec
 from tai42_skeleton.app.route_registry import CrossOwnerRouteCollisionError
 from tai42_skeleton.config.service import ApplyResult, joined_span_release_errors
 from tai42_skeleton.marketplace import (
+    connector_rules,
     env_apply,
     manifest_apply,
     notes,
@@ -35,6 +36,13 @@ from tai42_skeleton.marketplace.installer_base import _InstallerBase
 from tai42_skeleton.marketplace.manifest_patch import ProvidesUndo, apply_provides, collisions, remove_provides
 from tai42_skeleton.marketplace.operation_roll import guarded_operation
 from tai42_skeleton.marketplace.pip import ensure_pip_available
+from tai42_skeleton.marketplace.skill_files import (
+    WrittenSkillFolders,
+    delete_skill_items,
+    require_skill_store,
+    skill_names,
+    write_skill_folders,
+)
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
 
@@ -53,13 +61,14 @@ class _InstallFlow(_InstallerBase):
         """Resolve a candidate install/update and report its routes and env picture without any change.
 
         No pip, no manifest, no store write. A resolved public route under a reserved prefix, an
-        unknown-item override, or a registry/contract fault raises loudly, exactly as the install
-        would.
+        unknown-item override, a ``skill`` item on a deployment that keeps no stored files, or a
+        registry/contract fault raises loudly, exactly as the install would.
         """
-        ns, name = resolve.parse_ref(ref)
         existing = await self._store.get(ref)
+        ns, name = resolve.listing_for_resolve(ref, existing)
         resolved = await self._registry.resolve(ns, name, version)
         spec, _source = resolve.prepare_resolved(resolved)
+        require_skill_store(spec)
         pinned_version = resolve.require(resolved, "version")
         svc = self._svc()
         return route_preflight.build_route_preview(
@@ -90,7 +99,8 @@ class _InstallFlow(_InstallerBase):
         (the ONE pinning call, advisory/spec/contract checks included); collision +
         declared-route pre-flight BEFORE pip; build the plugin's environment (the layer
         rebuilt with it, or its own server environment) beside the one in use and swap it
-        in; plugin migrations; patch the manifest through the one door and reload; write
+        in; plugin migrations; write each ``skill`` item's files as its version's folder of
+        stored files; patch the manifest through the one door and reload; write
         the attribution row; delete the unused builds; then, with the fleet key downgraded to
         shared, roll the fleet recycle the change owes (:func:`guarded_operation`), so a worker
         it restarts verifies the finished install.
@@ -98,7 +108,8 @@ class _InstallFlow(_InstallerBase):
         ``env`` / ``secret_keys`` land in the env store in the SAME combined
         transaction as the provides entry, for any plugin;
         ``route_mounts`` remaps a route-carrying item's base and any public route
-        requires ``accept_public_routes`` — both checked BEFORE pip. Each step past
+        requires ``accept_public_routes`` — both checked BEFORE pip, as is a ``skill`` item on a
+        deployment that keeps no stored files. Each step past
         the swap unwinds in reverse on failure, the environment swapped back first (a failed
         unwind → :class:`InstallUnwindError`). A cancellation while the migrations run swaps
         the environment back; one that lands while the change is written waits for that write
@@ -120,17 +131,18 @@ class _InstallFlow(_InstallerBase):
     ) -> dict[str, Any]:
         """Order the install steps under the held lock.
 
-        Guards, resolve, package prep, env pre-check, collision + route pre-flight, then the
-        package steps and the commit.
+        Guards, resolve, the stored-file store a ``skill`` item needs, package prep, env
+        pre-check, collision + route pre-flight, then the package steps and the commit.
         """
-        ns, name = resolve.parse_ref(ref)
         existing = await self._store.get(ref)
+        ns, name = resolve.listing_for_resolve(ref, existing)
         if existing is not None:
             raise InstallStateError(f"{ref} is already installed (version {existing.version}); use update")
 
         resolved = await self._registry.resolve(ns, name, version)
         spec, source = resolve.prepare_resolved(resolved)
         pinned_version = resolve.require(resolved, "version")
+        require_skill_store(spec)
 
         # Package prep runs only for a packaged spec: a descriptor-only plugin
         # (``spec.package is None``) installs nothing, so needs neither pip nor the
@@ -142,7 +154,9 @@ class _InstallFlow(_InstallerBase):
         # Early, readable env pre-check before any pip work: a required var neither
         # supplied, stored, nor in the process env fails now, naming it.
         env_apply.precheck_required_env(self._cm(), spec, env)
-        found = collisions(self._svc().read_manifest_document(), spec)
+        manifest_document = self._svc().read_manifest_document()
+        connector_rules.refuse_connector_declarations(spec, manifest_document)
+        found = collisions(manifest_document, spec)
         if found:
             raise ManifestCollisionError("; ".join(found))
 
@@ -209,7 +223,9 @@ class _InstallFlow(_InstallerBase):
         try:
             await self._run_plugin_migrations(spec)
         except (Exception, asyncio.CancelledError) as migration_error:
-            await self._unwind(migration_error, change=change, provides_undo=None, env_written=None)
+            await self._unwind(
+                migration_error, change=change, provides_undo=None, env_written=None, written_folders=None
+            )
             raise
         return change
 
@@ -226,10 +242,11 @@ class _InstallFlow(_InstallerBase):
         secret_keys: list[str] | None,
         change: OperationChange | None,
     ) -> tuple[ApplyResult, list[str]]:
-        """Commit the manifest+env+row transactionally, then finish ``change``.
+        """Write the skill folders, commit the manifest+env+row transactionally, then finish ``change``.
 
-        Apply provides+env, write the attribution row, post-record remount reload; on any
-        failure swap ``change`` back and unwind the config writes. Once the row is written the
+        Write each ``skill`` item's version folder, apply provides+env, write the attribution
+        row, post-record remount reload; on any failure swap ``change`` back and unwind the config
+        writes and the skill folders the install created. Once the row is written the
         unused builds are deleted (:meth:`OperationChange.finish`); returns the change's result
         and the environment notes of that finish.
 
@@ -247,8 +264,10 @@ class _InstallFlow(_InstallerBase):
         # ``env_written`` records what the env write changes, so the unwind reverts exactly
         # that rather than blind-deleting a key.
         env_written = env_apply.EnvWrite()
+        written_folders = WrittenSkillFolders()
         provides_undo: list[ProvidesUndo] = []
         try:
+            await write_skill_folders(spec, written_folders)
 
             def mutator(document: dict[str, Any]) -> None:
                 # The last run is the one that persists, so its undo is the one kept.
@@ -301,6 +320,7 @@ class _InstallFlow(_InstallerBase):
                 change=change,
                 provides_undo=provides_undo[0] if persisted else None,
                 env_written=env_written,
+                written_folders=written_folders,
             )
             # The row is written only after the manifest reload, so it needs dropping only on
             # the collision-recovery path, where it precedes the authoritative remount.
@@ -341,18 +361,26 @@ class _InstallFlow(_InstallerBase):
         """Uninstall a marketplace-installed plugin — convergent and registry-free.
 
         Order: read the stored record (unknown ref → not-installed); reconstruct the spec
-        from LOCAL truth; for a packaged plugin, rebuild the layer without it and swap it in
-        (an ``mcp-server`` package builds nothing and its ``current`` is withdrawn); unpatch
-        the manifest through the one door and converge it the way this installer's door
-        converges — the fleet reloads now, or the deployment loads it at its next start (a
-        re-run re-attempts a prior failed deregister; skipped only for an all-env-selected
-        plugin); drop the row; delete the unused builds, or the server package's whole
-        environment; then, with the fleet key downgraded to shared, roll the fleet recycle the
-        convergence owes (:func:`guarded_operation`). A failed deregister or row delete swaps the
-        environment back and re-raises, leaving whatever manifest change landed in place;
-        re-running forward is the recovery. A cancellation that lands once the environment is
-        swapped waits for the removal to end whole and then propagates. The receipt's
-        ``manifest_written`` says whether the manifest was written.
+        from LOCAL truth; refuse a shipped connector with a connection in use; delete every
+        installed version's folder of each ``skill`` item, all or none under the store's hold (a
+        held file refuses the uninstall, nothing removed, and so does every stored file in a
+        process no start armed to read the hold); for a packaged
+        plugin, rebuild the layer without it and swap it in (an ``mcp-server`` package builds
+        nothing and its ``current`` is withdrawn); unpatch the manifest through the one door and
+        converge it the way this installer's door converges — the fleet reloads now, or the
+        deployment loads it at its next start (a re-run re-attempts a prior failed deregister;
+        skipped only for an all-env-selected plugin); forget each shipped connector's vendor app
+        and its items' kept listings; drop the row; delete the unused builds, or the server
+        package's whole environment; then, with the fleet key downgraded to shared, roll the fleet
+        recycle the convergence owes (:func:`guarded_operation`). The skill folders' delete is the
+        first removing step and nothing restores it: a later step failing leaves them gone. Every
+        other step that can refuse or be swapped back runs before the forgets, the other deletions
+        nothing restores. A failed
+        deregister, forget or row delete swaps the environment back and re-raises, the row
+        standing and whatever manifest change landed in place; re-running forward is the
+        recovery. A cancellation that lands once the environment is swapped waits for the
+        removal to end whole and then propagates. The receipt's ``manifest_written`` says
+        whether the manifest was written.
         """
         async with guarded_operation(self._fleet_lock, self._svc, change=f"the uninstall of {ref}") as operation:
             receipt = await self._uninstall_locked(ref)
@@ -364,6 +392,8 @@ class _InstallFlow(_InstallerBase):
         if row is None:
             raise InstallStateError(f"{ref} is not installed", not_installed=True)
         spec = resolve.spec_from_row(row)
+        await connector_rules.refuse_connectors_in_use(spec)
+        await delete_skill_items(skill_names(spec))
         placed = place_row(row)
         change: OperationChange | None = None
         if placed is not None:
@@ -384,21 +414,29 @@ class _InstallFlow(_InstallerBase):
     async def _commit_uninstall(
         self, ref: str, spec: PluginSpec, change: OperationChange | None
     ) -> tuple[bool, ApplyResult | None, list[str]]:
-        """Deregister ``spec``, drop its row, then finish ``change``.
+        """Deregister ``spec``, forget its connectors' vendor apps and kept listings, drop its row, finish ``change``.
 
-        A failed deregister or row delete swaps ``change`` back and re-raises. Returns whether
+        A failed deregister, forget or row delete swaps ``change`` back and re-raises. Returns whether
         the manifest was written, the deregister's convergence result and the environment notes
         of the finish (:meth:`OperationChange.finish`).
         """
         try:
             manifest_written, reload_result = await self._deregister(spec)
         except Exception as deregister_error:
-            await self._unwind(deregister_error, change=change, provides_undo=None, env_written=None)
+            await self._unwind(
+                deregister_error, change=change, provides_undo=None, env_written=None, written_folders=None
+            )
+            raise
+        try:
+            await connector_rules.forget_vendor_apps(spec)
+            await connector_rules.forget_managed_listings(spec)
+        except Exception as forget_error:
+            await self._unwind(forget_error, change=change, provides_undo=None, env_written=None, written_folders=None)
             raise
         try:
             await self._store.delete(ref)
         except Exception as delete_error:
-            await self._unwind(delete_error, change=change, provides_undo=None, env_written=None)
+            await self._unwind(delete_error, change=change, provides_undo=None, env_written=None, written_folders=None)
             raise
         return manifest_written, reload_result, [] if change is None else change.finish()
 

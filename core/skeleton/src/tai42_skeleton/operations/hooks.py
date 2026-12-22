@@ -11,7 +11,7 @@
 * ``set_topic_verifier`` binds (or replaces) a topic's webhook verifier; an unknown
   verifier name is rejected at bind time (400).
 * ``delete_topic_verifier`` removes a topic's binding — reopening its public ingress
-  door to anyone who knows the topic name; a missing binding is a 404.
+  route to anyone who knows the topic name; a missing binding is a 404.
 * ``list_hook_runs`` lists the kept hook runs (outstanding, failed, or both) with their
   totals, never their payloads; ``retry_hook_run`` re-queues a failed run as a fresh run
   with the same id; ``discard_hook_run`` deletes a failed run. A missing run is a 404 and a
@@ -19,26 +19,23 @@
 
 These operations are the single source the ``/api/hooks*`` routes, the ``tai hooks``
 CLI, and the MCP tool surface derive from — one definition behind every edge. Not all of
-them project as MCP tools by DEFAULT: the five ``authority_changing`` ones —
-``register_hook``, ``set_topic_verifier``, ``delete_topic_verifier``,
-``create_trigger_link`` and ``delete_trigger_link`` — are tier-2 and reachable as tools
-only through an explicit ``api_tools.include``, because each wires, mints or revokes
-authority on a public URL, or decides the lock on one. The rest project normally, and
+them project as MCP tools by DEFAULT: the three ``authority_changing`` ones —
+``register_hook``, ``set_topic_verifier`` and ``delete_topic_verifier`` — are tier-2 and
+reachable as tools only through an explicit ``api_tools.include``, because each wires
+authority onto a public URL, or decides the lock on one. The rest project normally, and
 the HTTP doors and the CLI cover every one of them either way. A hook's ``tool_kwargs``
 can carry caller-supplied values, so the list read is secret-bearing; that is acceptable
 on this authed surface (as with config env).
 
 The two verifier operations are additionally ADMIN-ONLY: their routes are ``fenced``, so
 the per-tag level pass hard-fences them at the HTTP edge and at both tool edges. A
-binding is the only authentication a topic's public ingress door has, and the topic
+binding is the only authentication a topic's public ingress route has, and the topic
 namespace carries no owner to key a per-caller rule on.
 
-Both record writers — hook registration (an upsert, so the create AND the edit path)
-and trigger-link mint — bind an ``execution_key``. A HOOK's key is the identity that
-hook's fire runs as; a LINK's key is the identity its dispatch is gated on, the hooks
-it fans out to each still firing as their own. Binding either is a pass-role decision
-(:func:`~tai42_skeleton.operations._authority.assert_execution_key_bindable`), taken
-BEFORE the write, so a refusal leaves no record behind.
+Hook registration (an upsert, so the create AND the edit path) takes the ``runs_as``
+write rule and binds a ``runs_as`` key, the identity the hook's fire runs as. Binding it
+is a pass-role decision (:func:`~tai42_skeleton.operations._authority.assert_runs_as_bindable`),
+taken BEFORE the write, so a refusal leaves no record behind.
 """
 
 from __future__ import annotations
@@ -49,22 +46,46 @@ from typing import Annotated, Any, Literal, NoReturn
 
 from pydantic import BaseModel, Field
 from tai42_contract.app import tai42_app
-from tai42_contract.errors import OperationError
-from tai42_contract.hooks import HOOK_DELIVERY_BLURB, HookParams, HookRegister, HookSubject, TopicVerifierBinding
+from tai42_contract.conversations import ConversationTargetKind
+from tai42_contract.hooks import (
+    HOOK_DELIVERY_BLURB,
+    HOOK_KIND,
+    HookParams,
+    HookRegister,
+    HookSubject,
+    TopicVerifierBinding,
+)
+from tai42_contract.ownership import OwnedKindRegistration, OwnershipAct, RecordOutOfReachError
+from tai42_contract.sessions import SessionInput
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, TemplatedText, expression_annotation
+from tai42_kit.ownership import whole_store_registration
 
-from tai42_skeleton.hooks import trigger_links
 from tai42_skeleton.hooks.cache import get_hooks_manager
+from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_FEATURE
 from tai42_skeleton.hooks.runs import runtime as hook_runs_runtime
+from tai42_skeleton.hooks.runs.listing import listed_sections
 from tai42_skeleton.hooks.runs.metrics import hook_run_metrics
-from tai42_skeleton.hooks.runs.models import HookRun, page_offset
+from tai42_skeleton.hooks.runs.models import HookRun, HookRunsCursor
 from tai42_skeleton.hooks.trigger_auth import webhook_trigger_auth
-from tai42_skeleton.hooks.trigger_links import TriggerLinkError
 from tai42_skeleton.operations import BadRequestError, NotFoundError, ValidationRejectedError, operation
-from tai42_skeleton.operations._authority import assert_execution_key_bindable, resolve_caller
+from tai42_skeleton.operations._authority import assert_runs_as_bindable, resolve_caller
+from tai42_skeleton.operations._paging import page_limit, read_cursor
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
-from tai42_skeleton.operations.errors import ConflictError, ForbiddenError, NotSupportedError, OperationFailedError
+from tai42_skeleton.operations.errors import ConflictError, OperationFailedError
+from tai42_skeleton.operations.ownership_acts import (
+    OWNER_ACT_ERRORS,
+    SharedRecordView,
+    ShareRequest,
+    ShareWith,
+    share_record,
+    upserted_ownership,
+)
+from tai42_skeleton.operations.record_target import (
+    record_input_written,
+    release_unnamed_record_media,
+)
 from tai42_skeleton.operations.reference_check import RegistryReference
 from tai42_skeleton.operations.reference_graph import assert_blob_references_resolve
 from tai42_skeleton.operations.response_models.hooks import (
@@ -77,10 +98,10 @@ from tai42_skeleton.operations.response_models.hooks import (
     RemovedByName,
     RemovedByTopic,
     TopicVerifierView,
-    TriggerLinkCreated,
-    TriggerLinkListView,
 )
 from tai42_skeleton.operations.response_models.shared import StringListResponse
+from tai42_skeleton.ownership import owners_write, records_in_reach
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 logger = logging.getLogger(__name__)
 
@@ -96,52 +117,6 @@ class HookListQuery(BaseModel):
     )
 
 
-class TriggerLinkCreate(BaseModel):
-    """Mint a trigger link for a hook ``topic``.
-
-    ``ttl_seconds`` is REQUIRED (no default ⇒ the key must be present) and STRICT
-    (``"3600"``, ``3600.0``, ``3600.5`` and bools all reject under one regime): a
-    positive int is a timed link, ``null`` is a permanent link, and ``0``/negative
-    is a loud 400 — expiry is the creator's explicit choice with no default and no
-    product ceiling. ``execution_key`` is the api-key identity the link's dispatch is
-    gated on — the link dies with the key — and the creator must be allowed to
-    delegate it; each hook the dispatch reaches still fires as its OWN bound key.
-    ``require_api_key`` makes the link's door demand an authenticated principal ON TOP
-    of the token — one the authentication backend admits, and, when that principal is
-    governed by a ROLE, one the ordinary ``hooks``-tag level pass admits at the request's
-    method (``read`` for GET, ``write`` for POST); the governing policy is the OWNER's for
-    an owned key, so a key escapes that pass exactly when its governing policy is admin or
-    carries no role pointer. The
-    default is token-only — the QR-on-a-wall case. ``topic`` must be non-empty, the same
-    rule the stored record enforces, so the mint door never writes a link its own restore
-    would refuse. ``tool_kwargs`` (optional) is stored on the link and merged into every
-    fired hook's input BELOW that hook's own static ``tool_kwargs``, so it supplies only
-    the arguments the hook's author left unpinned — a colliding key stays the author's.
-    """
-
-    topic: str = Field(min_length=1)
-    execution_key: str = Field(min_length=1)
-    name: str | None = None
-    ttl_seconds: int | None = Field(strict=True)
-    tool_kwargs: dict[str, Any] | None = None
-    require_api_key: bool = False
-
-
-# The status → operation-error mapping shared by the three trigger-link adapters,
-# mirroring how ``ClaimLinkError`` maps to the operation error surface.
-_TRIGGER_ERROR_BY_STATUS: dict[int, type[OperationError]] = {
-    400: BadRequestError,
-    404: NotFoundError,
-    409: ConflictError,
-    501: NotSupportedError,
-}
-
-
-def _map_trigger_error(exc: TriggerLinkError) -> OperationError:
-    error_cls = _TRIGGER_ERROR_BY_STATUS.get(exc.status, OperationError)
-    return error_cls(exc.message)
-
-
 @operation(
     summary="List registered hooks",
     tags=["hooks"],
@@ -152,7 +127,7 @@ async def list_hooks(topic: str | None = None) -> dict[str, Any]:
     """List registered hooks plus the per-topic verifier bindings.
 
     With a topic, lists only the hooks registered for that topic; without one,
-    lists every registered hook. The response carries the hooks under ``items``
+    lists every registered hook — of either, those in the caller's reach. The response carries the hooks under ``items``
     (with ``total``), the per-topic verifier bindings under ``topic_verifiers``, and
     under ``trigger_auth`` how a topic's webhook ingress door authenticates its caller —
     DERIVED from the live verifier bindings just read, never stored. ``trigger_auth`` is
@@ -162,16 +137,17 @@ async def list_hooks(topic: str | None = None) -> dict[str, Any]:
     """
     manager = get_hooks_manager()
     hooks = await manager.list_hooks_by_topic(topic=topic) if topic else await manager.list_hooks()
-    items = [params.model_dump(mode="json") for params in hooks.values()]
+    reached = [params for _, params in await records_in_reach(hooks.items(), feature=HOOK_FEATURE)]
+    items = [params.model_dump(mode="json") for params in reached]
     topic_verifiers = await manager.all_topic_verifiers()
     # Every topic the reader can see here: the listed hooks' topics plus every topic
     # carrying a binding (one may be bound before any hook is registered on it).
-    topics = {params.topic for params in hooks.values()} | set(topic_verifiers)
+    topics = {params.topic for params in reached} | set(topic_verifiers)
     trigger_auth = {name: webhook_trigger_auth(verifier_bound=name in topic_verifiers) for name in sorted(topics)}
     return {
         "items": items,
         "total": len(items),
-        "topic_verifiers": {name: binding.model_dump(mode="json") for name, binding in topic_verifiers.items()},
+        "topic_verifiers": {name: binding.model_dump(mode="json") for name, binding in sorted(topic_verifiers.items())},
         "trigger_auth": trigger_auth,
     }
 
@@ -273,22 +249,24 @@ _HOOK_EXTRAS_EXPR_PARAM = Annotated[
 
 
 # ``authority_changing``: registering binds an api-key identity onto a topic the PUBLIC
-# ``/universal_webhook/{topic}`` door fires unauthenticated.
+# ``/universal_webhook/{topic}`` route fires unauthenticated.
 @operation(
     summary="Register a hook",
     tags=["hooks"],
     destructive=True,
     authority_changing=True,
-    errors=[BadRequestError, ConflictError, ForbiddenError, NotFoundError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError, *OWNER_ACT_ERRORS],
     request_model=HookRegister,
     response_model=HookRegisterResult,
 )
 async def register_hook(
     name: str,
     topic: str,
-    tool: str,
-    execution_key: str,
+    target_kind: ConversationTargetKind,
+    target_name: str,
+    runs_as: str | None = None,
     tool_kwargs: dict[str, Any] | None = None,
+    input: SessionInput | None = None,  # noqa: A002 - the request member's name
     condition: _HOOK_CONDITION_PARAM = None,
     start_expr: _HOOK_START_EXPR_PARAM = None,
     cancel_expr: _HOOK_CANCEL_EXPR_PARAM = None,
@@ -301,51 +279,147 @@ async def register_hook(
     """Register a hook from its flat parameters — an UPSERT (the create path and the edit path).
 
     Supports conditional execution (``condition``) and the four door-contract expressions
-    (``start_expr`` builds the fired tool's kwargs; ``cancel_expr`` / ``resume_expr`` act on the
-    run's parked interactions; ``extras_expr`` builds the started run's extras) — each a templated
-    text carrying its jq inline or by stored id — plus dynamic tool arguments.
-    ``execution_key`` is the api-key identity every fire runs as; the caller's authority
+    (``start_expr`` builds the fired tool's kwargs, or a session or agent target's whole input;
+    ``cancel_expr`` / ``resume_expr`` act on the run's parked interactions; ``extras_expr`` builds
+    the started run's extras) — each a templated text carrying its jq inline or by stored id — plus
+    a tool target's dynamic arguments.
+    A new name is a create, owned by the acting principal and private; an existing name is
+    its owner's edit, its ownership fields kept. ``runs_as`` is the key every fire runs as
+    (the write rule: required with access control on, refused with it off; a key of the
+    hook's owner); the caller's authority
     to delegate it and its usability by a tokenless fire are decided BEFORE the upsert, so
     a refusal stores nothing and leaves any existing hook of that name untouched. Returns
     ``{"registered", "name"}``; ``registered`` is ``True`` for a create and a replace
-    alike. The hook tool and every name its ``tool_kwargs`` compose must be served (a 400);
-    what ``start_expr`` builds at fire is judged at fire.
+    alike. A ``tool`` target and every name its ``tool_kwargs`` compose must be served (a 400);
+    a ``session`` target must be a session of the hook's owner and an ``agent`` target a template
+    the owner may use, and a stored ``input`` one the input act would take, its media claimed by the
+    hook (each a 400 naming its ``field``); what ``start_expr`` builds at fire is judged at fire.
     """
-    execution_key_fingerprint = await assert_execution_key_bindable(await resolve_caller(), execution_key)
-    await assert_blob_references_resolve(RegistryReference("hook tool", tool), tool, tool_kwargs or {}, "tool_kwargs")
-    # The model parse and the write service both run inside the definition mapping: a field the
-    # model refuses, a jq the compile check refuses and a binding the states store refuses are each a
-    # 4xx that stores no hook; a store or transport failure stays unmapped (a 500).
-    with definition_door("hook params"):
-        params = HookParams(
-            name=name,
-            topic=topic,
-            tool=tool,
-            execution_key=execution_key,
-            execution_key_fingerprint=execution_key_fingerprint,
-            tool_kwargs=tool_kwargs or {},
-            subject=subject,
-            state_binding=state_binding,
-            condition=condition,
-            start_expr=start_expr,
-            cancel_expr=cancel_expr,
-            resume_expr=resume_expr,
-            extras_expr=extras_expr,
+    register = validate_body(
+        HookRegister,
+        {
+            "name": name,
+            "topic": topic,
+            "target_kind": target_kind,
+            "target_name": target_name,
+            "runs_as": runs_as,
+            "tool_kwargs": tool_kwargs or {},
+            "input": input,
+            "subject": subject,
+            "state_binding": state_binding,
+            "condition": condition,
+            "start_expr": start_expr,
+            "cancel_expr": cancel_expr,
+            "resume_expr": resume_expr,
+            "extras_expr": extras_expr,
+        },
+        "hook params",
+    )
+    caller = await resolve_caller()
+    async with upserted_ownership(HOOK_KIND, name, feature=HOOK_FEATURE, read=lambda: _hook_named(name)) as ownership:
+        runs_as_fingerprint = await assert_runs_as_bindable(
+            caller, HOOK_KIND.noun.one, runs_as, owner=ownership["owner"]
         )
-        registered = await get_hooks_manager().register(params)
+        previous = await _hook_named(name)
+        held = [] if previous is None or previous.input is None else list(previous.input.attachments)
+        if register.target_kind == "tool":
+            await assert_blob_references_resolve(
+                RegistryReference("hook tool", target_name), target_name, tool_kwargs or {}, "tool_kwargs"
+            )
+        async with record_input_written(
+            "hook", name, register.target_kind, target_name, register.input, owner=ownership["owner"], held=held
+        ):
+            # The stored record adds only server-composed fields to the validated body, so a refusal here
+            # is a fault. The write service runs inside the definition mapping: a jq the compile check refuses
+            # and a binding the states store refuses are each a 4xx that stores no hook; a store or
+            # transport failure stays unmapped (a 500).
+            params = HookParams(**dict(register), **ownership, runs_as_fingerprint=runs_as_fingerprint)
+            with definition_door("hook params"):
+                registered = await get_hooks_manager().register(params)
     return {"registered": registered, "name": name}
 
 
-@operation(summary="Unregister a hook", tags=["hooks"], errors=[NotFoundError], response_model=RemovedByName)
+@operation(
+    summary="Unregister a hook",
+    tags=["hooks"],
+    destructive=True,
+    errors=[*OWNER_ACT_ERRORS],
+    response_model=RemovedByName,
+)
 async def unregister_hook(name: str) -> dict[str, Any]:
-    """Unregister a hook by name. An unknown hook name is a loud 404.
+    """Unregister a hook by name, its owner's act. A hook not in the caller's reach is a loud 404.
 
     Returns ``{"removed", "name"}``.
     """
-    removed = await get_hooks_manager().unregister(name=name)
-    if not removed:
-        raise NotFoundError(f"hook not found: {name!r}")
+    manager = get_hooks_manager()
+    async with owners_write(
+        HOOK_KIND, name, OwnershipAct.DELETE, feature=HOOK_FEATURE, read=lambda: _reached_hook(name)
+    ) as hook:
+        if not await manager.unregister(name=name):
+            raise RecordOutOfReachError(HOOK_KIND, name)
+        if hook.input is not None:
+            await release_unnamed_record_media("hook", name, hook.input.attachments, ())
     return {"removed": True, "name": name}
+
+
+@operation(
+    summary="Share a hook",
+    tags=["hooks"],
+    errors=[BadRequestError, *OWNER_ACT_ERRORS],
+    request_model=ShareRequest,
+    response_model=SharedRecordView,
+)
+async def share_hook(name: str, share_with: ShareWith) -> SharedRecordView:
+    """Share the hook ``name`` with the principals named, or with ``*`` (the whole deployment), its owner's act."""
+    return await share_record(
+        HOOK_KIND, name, share_with, feature=HOOK_FEATURE, read=lambda: _reached_hook(name), write=_rewrite_hook
+    )
+
+
+@operation(
+    summary="Unshare a hook",
+    tags=["hooks"],
+    errors=[*OWNER_ACT_ERRORS],
+    response_model=SharedRecordView,
+)
+async def unshare_hook(name: str) -> SharedRecordView:
+    """Return the hook ``name`` to private, its owner's act."""
+    return await share_record(
+        HOOK_KIND, name, None, feature=HOOK_FEATURE, read=lambda: _reached_hook(name), write=_rewrite_hook
+    )
+
+
+async def _hook_named(name: str) -> HookParams | None:
+    return (await get_hooks_manager().list_hooks()).get(name)
+
+
+async def hook_names_media(name: str, media_id: str) -> bool:
+    """Whether the stored input of the hook ``name`` names ``media_id`` (the media's reader)."""
+    hook = await _hook_named(name)
+    return hook is not None and hook.input is not None and media_id in hook.input.attachments
+
+
+async def _reached_hook(name: str) -> HookParams:
+    hook = await _hook_named(name)
+    if hook is None:
+        raise RecordOutOfReachError(HOOK_KIND, name)
+    return hook
+
+
+async def _rewrite_hook(hook: HookParams) -> None:
+    if not await get_hooks_manager().rewrite(hook):
+        raise RecordOutOfReachError(HOOK_KIND, hook.name)
+
+
+def hook_registration() -> OwnedKindRegistration:
+    """The hook kind's ownership registration, over the hooks manager."""
+
+    async def read_all() -> list[tuple[str, HookParams]]:
+        return list((await get_hooks_manager().list_hooks()).items())
+
+    return whole_store_registration(
+        HOOK_KIND, read_all=read_all, rewrite=lambda _name, _as_read, hook: _rewrite_hook(hook)
+    )
 
 
 @operation(summary="List registered webhook verifiers", tags=["hooks"], response_model=StringListResponse)
@@ -378,18 +452,22 @@ async def set_topic_verifier(topic: str, verifier: str, config: dict[str, Any] |
     """Bind (or replace) a topic's webhook verifier.
 
     The verifier name is resolved against the registry here — an unknown name is
-    rejected at BIND time (400), never left to fail at delivery.
+    rejected at BIND time (400), never left to fail at delivery. A ``config`` the store
+    cannot hold and read back is a 400 too, and the topic keeps the binding it had.
     """
     try:
         tai42_app.webhook_verifiers.get(verifier)
     except Exception as exc:
         raise BadRequestError(f"unknown webhook verifier: {verifier!r}") from exc
-    await get_hooks_manager().set_topic_verifier(topic, {"verifier": verifier, "config": config or {}})
+    try:
+        await get_hooks_manager().set_topic_verifier(topic, {"verifier": verifier, "config": config or {}})
+    except UnstorableJsonError as exc:
+        raise BadRequestError(str(exc)) from exc
     return {"topic": topic, "verifier": verifier}
 
 
 # ``authority_changing``: the binding is the ONLY authentication
-# ``/universal_webhook/{topic}`` has — unbinding reopens that public door and takes every
+# ``/universal_webhook/{topic}`` has — unbinding reopens that public route and takes every
 # out-of-service trigger link on the topic back into service.
 @operation(
     summary="Unbind a topic's webhook verifier",
@@ -400,7 +478,7 @@ async def set_topic_verifier(topic: str, verifier: str, config: dict[str, Any] |
     response_model=RemovedByTopic,
 )
 async def delete_topic_verifier(topic: str) -> dict[str, Any]:
-    """Remove a topic's verifier binding, reopening its public ingress door.
+    """Remove a topic's verifier binding, reopening its public ingress route.
 
     A missing binding is a loud 404.
     """
@@ -410,108 +488,9 @@ async def delete_topic_verifier(topic: str) -> dict[str, Any]:
     return {"removed": True, "topic": topic}
 
 
-# -- Trigger links -----------------------------------------------------------
-#
-# A trigger link is a PUBLIC capability URL that fires a hook topic; the CRUD lives
-# under the ``hooks`` tag (grantable read/write). Both mutating ops are
-# ``authority_changing`` so an agent never silently mints or revokes a public
-# capability through the MCP tool surface. The redis hooks backend is required — an
-# in-memory deployment refuses with a loud 501 (``NotSupportedError``), a capability
-# the deployment does not provide, distinct from a transient 503 outage.
-
-
-@operation(
-    summary="Create a trigger link",
-    tags=["hooks"],
-    destructive=True,
-    authority_changing=True,
-    errors=[BadRequestError, ConflictError, ForbiddenError, NotFoundError, NotSupportedError],
-    request_model=TriggerLinkCreate,
-    response_model=TriggerLinkCreated,
-)
-async def create_trigger_link(
-    topic: str,
-    execution_key: str,
-    name: str | None,
-    ttl_seconds: int | None,
-    tool_kwargs: dict[str, Any] | None,
-    require_api_key: bool = False,
-) -> dict[str, Any]:
-    """Mint a trigger link for ``topic``.
-
-    ``ttl_seconds`` is the creator's explicit choice (``null`` permanent, positive
-    timed; ``0``/negative → 400); a unique name is generated when omitted; a
-    verifier-bound topic is refused (400); ``tool_kwargs`` rides every fire, filling
-    only the arguments each fired hook's author left
-    unpinned. ``execution_key`` is the api-key identity the link's dispatch is gated on,
-    decided BEFORE the mint so a refusal leaves no live URL. ``require_api_key`` makes
-    the link's door demand an authenticated caller beside the token. Returns
-    ``{"name", "trigger_path", "token", "topic", "expires_at"}``
-    — the token appears ONLY here (nothing else stores or lists it).
-
-    ``created_by`` is stamped from the AMBIENT caller identity, never a request field
-    (which would be caller-spoofable); with the gate off there is no principal and it
-    is stored ``null``.
-    """
-    caller = await resolve_caller()
-    execution_key_fingerprint = await assert_execution_key_bindable(caller, execution_key)
-    try:
-        return await trigger_links.create_trigger_link(
-            topic=topic,
-            name=name,
-            ttl_seconds=ttl_seconds,
-            tool_kwargs=tool_kwargs,
-            execution_key=execution_key,
-            execution_key_fingerprint=execution_key_fingerprint,
-            require_api_key=require_api_key,
-            created_by=caller.caller_id,
-        )
-    except TriggerLinkError as exc:
-        raise _map_trigger_error(exc) from exc
-
-
-@operation(
-    summary="List trigger links",
-    tags=["hooks"],
-    errors=[NotSupportedError],
-    response_model=TriggerLinkListView,
-)
-async def list_trigger_links() -> dict[str, Any]:
-    """Every live trigger link's record plus its hash PREFIX and its derived ``trigger_auth``.
-
-    Never a raw token (none is stored; a listed link's QR is unrecoverable by design).
-    Returns ``{"items", "total"}``.
-    """
-    try:
-        return await trigger_links.list_trigger_links()
-    except TriggerLinkError as exc:
-        raise _map_trigger_error(exc) from exc
-
-
-@operation(
-    summary="Delete a trigger link",
-    tags=["hooks"],
-    destructive=True,
-    authority_changing=True,
-    errors=[NotFoundError, NotSupportedError],
-    response_model=RemovedByName,
-)
-async def delete_trigger_link(name: str) -> dict[str, Any]:
-    """Revoke a trigger link by name — immediate and DURABLE.
-
-    A permanent tombstone keeps a restored backup from re-arming it. An unknown name is a
-    loud 404. Returns ``{"removed", "name"}``.
-    """
-    try:
-        await trigger_links.revoke_trigger_link(name)
-    except TriggerLinkError as exc:
-        raise _map_trigger_error(exc) from exc
-    return {"removed": True, "name": name}
-
-
 # -- hook runs: the operator doors over failed and outstanding runs ------------
 
-_MAX_RUNS_LIMIT = 200
+_MAX_RUNS_PAGE_SIZE = 200
 
 
 def _run_time(value: float) -> datetime:
@@ -563,28 +542,26 @@ def _refuse_absent(run_id: str, outcome: str) -> NoReturn:
 @operation(
     summary="List hook runs",
     tags=["hooks"],
-    errors=[ValidationRejectedError],
+    errors=[BadRequestError, ValidationRejectedError],
     response_model=HookRunsPage,
 )
 async def list_hook_runs(
-    status: Literal["outstanding", "failed"] | None = None, limit: int = 50, cursor: str | None = None
+    status: Literal["outstanding", "failed"] | None = None, page_size: int = 50, cursor: str | None = None
 ) -> dict[str, Any]:
     """Kept hook runs, with the outstanding and failed totals; never their payloads.
 
     ``status`` ``outstanding`` lists the pending and running runs, the soonest due first;
     ``failed`` the failed runs, the most recently failed first; none lists both, outstanding
-    first. A page holds at most ``limit`` runs; ``cursor`` continues from a page's ``next_cursor``.
+    first. A page holds at most ``page_size`` runs, capped at the door's largest page, never refused
+    above it; a ``page_size`` below 1 is a 400. ``cursor`` continues from a page's ``next_cursor``.
     """
     if status not in (None, "outstanding", "failed"):
         raise ValidationRejectedError(f"status is 'outstanding' or 'failed', got {status!r}")
-    if not 1 <= limit <= _MAX_RUNS_LIMIT:
-        raise ValidationRejectedError(f"limit is between 1 and {_MAX_RUNS_LIMIT}, got {limit}")
-    try:
-        page_offset(cursor)
-    except ValueError as exc:
-        raise ValidationRejectedError(str(exc)) from None
+    limit = page_limit(page_size, max_page_size=_MAX_RUNS_PAGE_SIZE)
+    sections = listed_sections(status)
+    after = read_cursor(cursor, lambda token: HookRunsCursor.from_token(token, sections))
     manager = get_hooks_manager()
-    page = await manager.list_hook_runs(status, limit, cursor)
+    page = await manager.list_hook_runs(status, limit, after)
     counts = await manager.count_hook_runs()
     return {
         "items": [hook_run_view(run) for run in page.items],
@@ -610,7 +587,7 @@ async def retry_hook_run(id: str) -> dict[str, Any]:  # noqa: A002 - the door's 
     """
     manager = get_hooks_manager()
     now = hook_runs_runtime.now()
-    spawn = hook_runs_runtime.on_serving_loop() and not hook_runs_runtime.stopping()
+    spawn = hook_runs_runtime.spawns_attempts_now()
     if spawn:
         result = await manager.retry_hook_run(
             id,

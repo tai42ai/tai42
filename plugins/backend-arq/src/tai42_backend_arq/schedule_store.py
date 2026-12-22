@@ -1,8 +1,10 @@
 """The arq schedule store: each schedule a Redis hash plus the pending job that fires it.
 
 A schedule is the hash ``arq:schedule:{name}``: the fired target, its args and kwargs (JSON),
-the cadence dump (``schedule``), its compact ``cron_or_interval`` form, the ``enabled`` flag,
-and the pending job (``job_id``, its due time ``last_scheduled_ts``). A disabled schedule keeps
+the cadence dump (``schedule``), its compact ``cron_or_interval`` form, the ``paused`` flag,
+the pending job (``job_id``, its due time ``last_scheduled_ts``), its ownership fields
+(``ownership``, a ``ScheduleOwnership`` dump), and the refusal of its last fire
+(``fire_error``, a ``ScheduleRowError`` dump) beside the startup watchdog's recovery failure. A paused schedule keeps
 its hash and its pending job, which fires without effect. Every state change runs under the
 per-schedule lock (:func:`~tai42_backend_arq.scheduler.schedule_lock`), so an existence check
 made under it stays true for the write that follows.
@@ -17,16 +19,23 @@ import orjson
 from tai42_contract.backend import (
     CrontabCadence,
     IntervalCadence,
+    ScheduleOwnership,
     ScheduleRecord,
     ScheduleRowError,
     StoredSchedule,
 )
-from tai42_kit.backend import fired_kwargs
+from tai42_kit.backend import fired_kwargs, read_stored_ownership
 
 from tai42_backend_arq import pool
-from tai42_backend_arq.records import derive_cron_or_interval, next_run_after, read_stored_cadence
-from tai42_backend_arq.scheduler import abort_schedule_task, safe_schedule_transition, schedule_lock
-from tai42_backend_arq.settings import arq_settings
+from tai42_backend_arq.records import (
+    derive_cron_or_interval,
+    next_run_after,
+    read_stored_cadence,
+    read_stored_paused,
+)
+from tai42_backend_arq.schedule_hashes import read_schedule_hashes
+from tai42_backend_arq.scheduler import abort_schedule_task, resume_schedule, safe_schedule_transition, schedule_lock
+from tai42_backend_arq.settings import arq_settings, stored_json
 
 
 def _decode_optional(value: bytes | None) -> str | None:
@@ -34,23 +43,36 @@ def _decode_optional(value: bytes | None) -> str | None:
     return value.decode() if value else None
 
 
+#: The hash field holding the refusal of the schedule's last fire.
+_FIRE_ERROR_FIELD = "fire_error"
+
+#: The hash field holding the schedule's ownership fields.
+_OWNERSHIP_FIELD = "ownership"
+
+
 def _row_error(data: dict[bytes, bytes]) -> ScheduleRowError | None:
-    """The startup watchdog's terminal recovery failure recorded on a schedule hash, if any."""
+    """The later of the two failures a schedule hash records: the watchdog's recovery and the last fire's refusal."""
+    errors: list[ScheduleRowError] = []
     message = _decode_optional(data.get(b"recovery_error"))
-    if message is None:
-        return None
-    return ScheduleRowError(message=message, at_iso=_decode_optional(data.get(b"recovery_failed_at")))
+    if message is not None:
+        errors.append(ScheduleRowError(message=message, at_iso=_decode_optional(data.get(b"recovery_failed_at"))))
+    fire_error = data.get(_FIRE_ERROR_FIELD.encode())
+    if fire_error is not None:
+        errors.append(ScheduleRowError.model_validate_json(fire_error))
+    return max(errors, key=lambda error: error.at_iso or "", default=None)
 
 
 def _stored(name: str, data: dict[bytes, bytes]) -> StoredSchedule:
     """The schedule a hash holds; a hash in a format this backend does not read raises."""
     next_run_raw = data.get(b"last_scheduled_ts")
+    pattern = arq_settings().arq_schedule_pattern
     return StoredSchedule(
         name=name,
         args=orjson.loads(data.get(b"args", b"[]")),
         kwargs=orjson.loads(data.get(b"kwargs", b"{}")),
-        cadence=read_stored_cadence(name, data.get(b"schedule"), arq_settings().arq_schedule_pattern),
-        enabled=data.get(b"enabled", b"true").decode() == "true",
+        cadence=read_stored_cadence(name, data.get(b"schedule"), pattern),
+        paused=read_stored_paused(name, data.get(b"paused"), pattern),
+        ownership=read_stored_ownership(name, data.get(_OWNERSHIP_FIELD.encode()), pattern),
         next_run_at_ts=float(next_run_raw) if next_run_raw else None,
         error=_row_error(data),
     )
@@ -59,14 +81,27 @@ def _stored(name: str, data: dict[bytes, bytes]) -> StoredSchedule:
 class ArqScheduleStore:
     """The Redis-hash store of arq's schedules."""
 
-    @property
-    def relative_intervals(self) -> bool:
-        """``False``: the arq scheduler re-arms an interval on its own clock only."""
-        return False
+    def check_name(self, name: str) -> None:
+        """Take every name: a schedule's name is the end of its hash's key, which holds any text."""
+
+    def check_cadence(self, cadence: IntervalCadence | CrontabCadence) -> None:
+        """Raise ``ValueError`` for a cadence the arq scheduler cannot fire.
+
+        The scheduler re-arms an interval on its own clock only, so a relative one is refused; a crontab
+        is refused where it has no next run (:func:`~tai42_backend_arq.records.next_run_after`).
+        """
+        if isinstance(cadence, IntervalCadence):
+            if cadence.relative:
+                raise ValueError(
+                    "relative interval schedules (relative=True) are not supported: "
+                    "the arq scheduler re-arms an interval on its own clock"
+                )
+            return
+        next_run_after(cadence.expression)
 
     @property
-    def holds_disabled(self) -> bool:
-        """``True``: a disabled schedule keeps its hash, its ``enabled`` flag ``false``."""
+    def holds_paused(self) -> bool:
+        """``True``: a paused schedule keeps its hash, its ``paused`` flag ``true``."""
         return True
 
     async def write(self, record: ScheduleRecord) -> None:
@@ -75,11 +110,12 @@ class ArqScheduleStore:
         defer_by, last_scheduled_ts = next_run_after(cron_or_interval, datetime.now(UTC))
         mapping_updates = {
             "target": "tool_execution",
-            "args": orjson.dumps(record.args),
-            "kwargs": orjson.dumps(fired_kwargs(record, arq_settings().tool_name_arg)),
+            "args": stored_json(record.args),
+            "kwargs": stored_json(fired_kwargs(record, arq_settings().tool_name_arg)),
             "schedule": record.cadence.model_dump_json(),
             "cron_or_interval": str(cron_or_interval),
-            "enabled": "true" if record.enabled else "false",
+            "paused": "true" if record.paused else "false",
+            _OWNERSHIP_FIELD: record.ownership.model_dump_json(),
         }
         async with pool.arq_connection() as arq_redis:
             await safe_schedule_transition(
@@ -88,7 +124,6 @@ class ArqScheduleStore:
                 defer_by=defer_by,
                 last_scheduled_ts=last_scheduled_ts,
                 mapping_updates=mapping_updates,
-                enforce_job_id=None,
             )
 
     async def exists(self, name: str) -> bool:
@@ -103,17 +138,9 @@ class ArqScheduleStore:
         return _stored(name, data) if data else None
 
     async def read_all(self) -> list[StoredSchedule]:
-        """Every schedule hash a key scan finds; one emptied between the scan and its read is left out."""
-        settings = arq_settings()
-        stored: list[StoredSchedule] = []
+        """Every schedule hash a key scan finds."""
         async with pool.arq_connection() as arq_redis:
-            keys = [key async for key in arq_redis.scan_iter(match=settings.arq_schedule_pattern.encode())]
-            for key in keys:
-                raw = key.decode() if isinstance(key, bytes) else key
-                data = await arq_redis.hgetall(raw)
-                if data:
-                    stored.append(_stored(raw.removeprefix(settings.arq_schedule_hash), data))
-        return stored
+            return [_stored(name, data) for name, data in (await read_schedule_hashes(arq_redis)).items()]
 
     async def delete(self, name: str) -> bool:
         """Abort the pending job, then remove the hash."""
@@ -125,13 +152,47 @@ class ArqScheduleStore:
             await arq_redis.delete(key)
         return True
 
-    async def set_enabled(self, name: str, enabled: bool) -> bool:
-        """Write the hash's ``enabled`` flag; the pending job reads it when it fires."""
+    async def set_paused(self, name: str, paused: bool) -> bool:
+        """Write the hash's ``paused`` flag; the pending job reads it when it fires.
+
+        A resume (:func:`~tai42_backend_arq.scheduler.resume_schedule`) also replaces a pending job whose
+        run came while the schedule was paused, or that is lost.
+        """
+        key = arq_settings().arq_schedule_key(name)
+        async with pool.arq_connection() as arq_redis:
+            if not paused:
+                return await resume_schedule(arq_redis, name)
+            async with schedule_lock(arq_redis, name):
+                if not await arq_redis.exists(key):
+                    return False
+                await arq_redis.hset(key, "paused", "true")
+        return True
+
+    async def set_ownership(self, name: str, ownership: ScheduleOwnership) -> bool:
+        """Write the hash's ``ownership`` under the schedule's lock, so a deleted hash stays deleted."""
         key = arq_settings().arq_schedule_key(name)
         async with pool.arq_connection() as arq_redis, schedule_lock(arq_redis, name):
             if not await arq_redis.exists(key):
                 return False
-            await arq_redis.hset(key, "enabled", "true" if enabled else "false")
+            await arq_redis.hset(key, _OWNERSHIP_FIELD, ownership.model_dump_json())
+        return True
+
+    async def set_fire_error(self, name: str, error: ScheduleRowError | None) -> bool:
+        """Write the hash's ``fire_error`` under the schedule's lock, so a deleted hash stays deleted, or remove it.
+
+        A removal creates nothing, so it takes no lock: every fire that binds removes the field.
+        """
+        key = arq_settings().arq_schedule_key(name)
+        async with pool.arq_connection() as arq_redis:
+            if error is None:
+                if not await arq_redis.exists(key):
+                    return False
+                await arq_redis.hdel(key, _FIRE_ERROR_FIELD)
+                return True
+            async with schedule_lock(arq_redis, name):
+                if not await arq_redis.exists(key):
+                    return False
+                await arq_redis.hset(key, _FIRE_ERROR_FIELD, error.model_dump_json())
         return True
 
     async def run_now(self, name: str) -> bool:
@@ -178,6 +239,5 @@ class ArqScheduleStore:
                 defer_by=next_run_at_ts - now.timestamp(),
                 last_scheduled_ts=next_run_at_ts,
                 mapping_updates=mapping_updates,
-                enforce_job_id=None,
             )
         return next_job is not None

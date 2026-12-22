@@ -23,27 +23,16 @@ from tai42_skeleton.conversations.models import PersonThreadClosedError
 from tai42_skeleton.conversations.turn import (
     ApiSubmitResult,
     ConversationRouteResolutionError,
-    EventTargetNotToolError,
     ThreadAddressUnknownError,
     ThreadNotFoundError,
 )
 from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations.errors import NotSupportedError
 
-from .conftest import DOOR_RULE_REFUSALS
+from .._http_requests import http_request
+from .conftest import DOOR_RULE_REFUSALS, conversations_router
 
 _PATH = "/api/conversations/chat/messages"
-
-
-def _router():
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app.instance import app as skeleton_app
-
-    with tai42_app.bound(skeleton_app):
-        from tai42_skeleton.routers import conversations as router
-
-    return router
 
 
 class _Engine:
@@ -92,9 +81,9 @@ class _Engine:
 
 
 def _client(monkeypatch, engine: _Engine) -> TestClient:
-    router = _router()
+    router = conversations_router()
     monkeypatch.setattr(conversations_package, "submit_api_message", engine)
-    monkeypatch.setattr(router, "get_current_user_id", lambda: "caller")
+    monkeypatch.setattr(router, "acting_principal", lambda: "caller")
     routes = [Route("/api/conversations/{route_name}/messages", router.send_conversation_message, methods=["POST"])]
     return TestClient(Starlette(routes=routes))
 
@@ -108,7 +97,7 @@ def _post(client: TestClient, path: str = _PATH, body=None):
 
 def test_a_door_rejects_during_a_reload_before_the_turn(monkeypatch):
     engine = _Engine()
-    router = _router()
+    router = conversations_router()
     monkeypatch.setattr(conversations_package, "submit_api_message", engine)
 
     class _Reloading:
@@ -218,6 +207,14 @@ def test_a_typed_engine_error_maps_to_its_status(monkeypatch, error, status):
     response = _post(client)
     assert response.status_code == status
     assert response.json()["error"] == str(error)
+
+
+def test_a_refused_write_answers_400_with_its_field(monkeypatch):
+    error = BadRequestError("attachment 0 is no media of this platform: …", extra={"field": "attachments"})
+    client = _client(monkeypatch, _Engine(raises=error))
+    response = _post(client)
+    assert response.status_code == 400
+    assert response.json() == {"error": error.message, "field": "attachments"}
 
 
 # -- the answer shapes ---------------------------------------------------------
@@ -384,9 +381,9 @@ class _EventEngine:
 
 
 def _event_client(monkeypatch, engine: _EventEngine) -> TestClient:
-    router = _router()
+    router = conversations_router()
     monkeypatch.setattr(conversations_package, "submit_event", engine)
-    monkeypatch.setattr(router, "get_current_user_id", lambda: "caller")
+    monkeypatch.setattr(router, "acting_principal", lambda: "caller")
     routes = [Route("/api/conversations/{route_name}/events", router.send_conversation_event, methods=["POST"])]
     return TestClient(Starlette(routes=routes))
 
@@ -415,7 +412,6 @@ def test_event_finished_turn_answers_200_with_the_answer_inline(monkeypatch):
         (ThreadNotFoundError("no such thread"), 404),
         (ThreadAddressUnknownError("no participant message to address"), 400),
         (ConversationRouteResolutionError("no such route"), 404),
-        (EventTargetNotToolError("agent target"), 409),
         (AddressRateLimitedError("over cap"), 429),
         (ThreadQueueOverflowError("full"), 503),
         (PersonThreadClosedError("bridge:@person:p-1"), 503),
@@ -458,57 +454,48 @@ def test_event_blank_id_is_a_400_that_never_reaches_the_engine(monkeypatch):
 
 
 def _create_request(body: bytes, route_name: str = "chat") -> Request:
-    async def _receive():
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "headers": [],
-        "path_params": {"route_name": route_name},
-        "query_string": b"",
-    }
-    return Request(scope, _receive)
+    return http_request("POST", "/", body=body, path_params={"route_name": route_name})
 
 
 async def test_extract_route_create_injects_the_path_route_name():
-    router = _router()
+    router = conversations_router()
     fields = await router._extract_route_create(
         _create_request(
-            b'{"door": "api", "target_kind": "agent", "target_name": "relay", "execution_key": "svc", "callback_url": "https://cb.example/x"}'
+            b'{"door": "api:conversations-messages", "target_kind": "agent", "target_name": "relay", '
+            b'"runs_as": "svc", "callback_url": "https://cb.example/x"}'
         )
     )
     assert fields["route_name"] == "chat"
-    assert fields["door"] == "api"
+    assert fields["door"] == "api:conversations-messages"
 
 
 async def test_extract_route_create_rejects_invalid_json():
-    router = _router()
+    router = conversations_router()
     with pytest.raises(BadRequestError, match="invalid JSON body"):
         await router._extract_route_create(_create_request(b"not json"))
 
 
 async def test_extract_route_create_rejects_a_non_object_body():
-    router = _router()
+    router = conversations_router()
     with pytest.raises(BadRequestError, match="JSON object"):
         await router._extract_route_create(_create_request(b"[1, 2, 3]"))
 
 
 async def test_extract_route_create_rejects_a_body_route_name_disagreeing_with_the_path():
-    router = _router()
+    router = conversations_router()
     with pytest.raises(BadRequestError, match="must match"):
         await router._extract_route_create(
             _create_request(
-                b'{"route_name": "other", "door": "api", "target_kind": "agent", '
-                b'"target_name": "relay", "execution_key": "svc"}'
+                b'{"route_name": "other", "door": "api:conversations-messages", "target_kind": "agent", '
+                b'"target_name": "relay", "runs_as": "svc"}'
             )
         )
 
 
 async def test_extract_route_create_rejects_an_invalid_route_body():
-    router = _router()
+    router = conversations_router()
     with pytest.raises(BadRequestError, match="invalid conversation route"):
-        await router._extract_route_create(_create_request(b'{"door": "channel"}'))
+        await router._extract_route_create(_create_request(b'{"door": "channel:twilio"}'))
 
 
 def test_a_body_locale_reaches_the_engine(monkeypatch):
@@ -536,31 +523,10 @@ def test_a_malformed_locale_is_a_400(monkeypatch):
     assert engine.calls == []
 
 
-# The HTTP door renders each refusal through the one body rule: the violated rule, never the input.
-_DOOR_RULE_TEXTS = [
-    ({"door": "api", "channel": "twilio"}, "Input should be None"),
-    ({"door": "api", "our_identity": "+15550001111"}, "Input should be None"),
-    ({"door": "api", "callback_url": "https://user@cb.example/x"}, "String should match pattern"),
-    ({"door": "api", "callback_url": "http://cb.example/x"}, "String should match pattern"),
-    ({"door": "channel", "our_identity": "+15550001111"}, "Field required"),
-    ({"door": "channel", "channel": "twilio"}, "Field required"),
-    ({"door": "channel", "channel": "twi:lio", "our_identity": "+15550001111"}, "String should match pattern"),
-    (
-        {"door": "channel", "channel": "twilio", "our_identity": "+1", "callback_url": "https://cb.example/x"},
-        "Input should be None",
-    ),
-    ({"door": "email"}, "'door' must be one of the expected tags: 'api', 'channel'"),
-]
-
-
-def test_the_door_rule_texts_cover_every_door_rule_refusal():
-    assert [overrides for overrides, _ in _DOOR_RULE_TEXTS] == [overrides for overrides, _ in DOOR_RULE_REFUSALS]
-
-
-@pytest.mark.parametrize(("overrides", "rule"), _DOOR_RULE_TEXTS)
+@pytest.mark.parametrize(("overrides", "rule"), DOOR_RULE_REFUSALS)
 async def test_extract_route_create_refuses_each_door_rule(overrides: dict, rule: str):
-    router = _router()
-    body = {"target_kind": "agent", "target_name": "relay", "execution_key": "svc", **overrides}
+    router = conversations_router()
+    body = {"target_kind": "agent", "target_name": "relay", "runs_as": "svc", **overrides}
     with pytest.raises(BadRequestError, match=r"^invalid conversation route: ") as caught:
         await router._extract_route_create(_create_request(json.dumps(body).encode()))
     assert rule in caught.value.message

@@ -1,0 +1,54 @@
+{
+  "name": "@tai42/e2e-playwright-target",
+  "version": "0.0.0",
+  "description": "Point a Playwright suite at a running tai42 stack: name the stack, declare what each test needs, and leave out of the run the tests the stack cannot serve.",
+  "license": "Apache-2.0",
+  "author": "tai42 <oss@tai42.ai>",
+  "homepage": "https://tai42.ai",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/tai42ai/tai42",
+    "directory": "e2e/playwright-target"
+  },
+  "bugs": {
+    "url": "https://github.com/tai42ai/tai42/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "default": "./dist/index.js"
+    },
+    "./left-out-reporter": {
+      "types": "./dist/left-out-reporter.d.ts",
+      "default": "./dist/left-out-reporter.js"
+    }
+  },
+  "files": [
+    "NOTICE",
+    "dist"
+  ],
+  "scripts": {
+    "build": "node -e \"fs.rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.build.json",
+    "prepare": "pnpm run build",
+    "typecheck": "tsc --noEmit",
+    "test": "pnpm run build && playwright test"
+  },
+  "dependencies": {
+    "yaml": "^2.9.1"
+  },
+  "peerDependencies": {
+    "@playwright/test": ">=1.62.0"
+  },
+  "devDependencies": {
+    "@playwright/test": "^1.64.1",
+    "@types/node": "^26.6.6",
+    "typescript": "^7.0.2"
+  }
+}

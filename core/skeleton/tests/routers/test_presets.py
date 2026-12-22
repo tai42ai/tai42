@@ -3,7 +3,7 @@ engine + store.
 
 Every case drives the route handlers directly (the router-test pattern) inside a
 live ``app.app_context`` with the true ``PostgresVersionedStore`` +
-``PresetStoreView`` over the stateful fake Postgres (the ``pg`` fixture) and the
+``PresetStoreView`` over the stateful fake Postgres (the ``versioning_pg`` fixture) and the
 real ``PresetManager`` — so create/edit atomicity, the wire-diff emit matrix, and
 the base-plus-branch teardown are exercised end-to-end, not mocked. ``emit`` swaps
 the concrete server's ``emit_list_changed`` for a recorder so each mutation's
@@ -16,7 +16,7 @@ import asyncio
 import contextlib
 import json
 import logging
-from contextlib import asynccontextmanager
+from collections.abc import Sequence
 from typing import Any
 
 import pytest
@@ -24,9 +24,10 @@ from starlette.requests import Request
 from tai42_contract.presets import PresetBody
 from tai42_contract.presets.errors import PresetNotFoundError
 from tai42_contract.tools import ReferenceHolder
-from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.compute import ComputePool
-from tai42_kit.settings import reset_all_settings
+from tai42_kit.settings import EnvReader, reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_kit.utils.data import jq_util
 
 import tai42_skeleton.versioning.store as store_module
@@ -42,118 +43,39 @@ from tai42_skeleton.app.bus import (
 )
 from tai42_skeleton.app.bus.ops import FleetOp, fleet_op_wire
 from tai42_skeleton.app.reload_gate import reload_gate
+from tai42_skeleton.config.deployment_env import published_env_readers
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.routers import presets as router
 from tai42_skeleton.tools.binding import UnknownToolError
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.binding_save_seam import patch_binding_save, patch_saved_binding
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.client_ctx import client_ctx_raising
+from .._fakes.mcp_surface import presets_and_tools_removed_after
+from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET, DEPLOYMENT_PRESET_FIELDS
+from .._http_requests import json_request, raw_json_request
+from .._http_responses import response_data, response_error, response_json
 from .._writer_exit_edge import stand_in_edge
+from ..versioning._backup_pg import FakeVersioningBackupPg
 from ..versioning.conftest import FakeVersioningPg
+from ._boot_seed_documents import non_boot_documents
+
+pytestmark = [
+    pytest.mark.usefixtures("door_context"),
+    pytest.mark.usefixtures(presets_and_tools_removed_after.__name__),
+    pytest.mark.usefixtures("ownership_gate_off"),
+]
+
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
-    "tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["weather", "echo"]}],
-    "agents": [{"title": "ag", "module": "tests.routers._authoring_fixtures", "include": ["authorable_agent"]}],
+    "tools": [{"title": "fx", "module": "tests.presets._fixtures", "include": ["weather", "echo", "plan_tool"]}],
 }
 
 
 def _manifest() -> Manifest:
     return Manifest.model_validate(_MANIFEST)
-
-
-# -- request / response helpers ----------------------------------------------
-
-
-def _request(method: str, path: str, *, body: Any = None, query: str = "", **path_params: str) -> Request:
-    payload = b"" if body is None else json.dumps(body).encode()
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": query.encode(),
-        "path_params": path_params,
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _data(resp) -> Any:
-    return json.loads(bytes(resp.body))["data"]
-
-
-def _err(resp) -> str:
-    return json.loads(bytes(resp.body))["error"]
-
-
-def _non_role_documents(pg: FakeVersioningPg) -> list[dict[str, Any]]:
-    """The versioned documents excluding the admin/editor/viewer role templates the
-    access-control startup seeds into the store at every boot, so an assertion over a
-    preset operation's own store writes ignores that boot seed."""
-    return [d for d in pg.documents if d["kind"] != "role"]
-
-
-# -- fixtures ----------------------------------------------------------------
-
-
-@pytest.fixture
-def pg(monkeypatch) -> FakeVersioningPg:
-    fake = FakeVersioningPg()
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield fake
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
-    # Signal a store-configured deployment (the gate list/delete/reconcile consult):
-    # faking the store transport must also configure the skeleton database.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    return fake
-
-
-@pytest.fixture
-def emit(monkeypatch) -> list[str]:
-    """Record every ``emit_list_changed`` the routes fire."""
-    calls: list[str] = []
-
-    async def spy(kind: str) -> None:
-        calls.append(kind)
-
-    monkeypatch.setattr(instance.app, "emit_list_changed", spy)
-    return calls
-
-
-@pytest.fixture(autouse=True)
-def _reset_preset_registry():
-    """Tear down every runtime-registered / quarantined preset after each test —
-    the process app (FastMCP server + ``PresetManager``) is a singleton that
-    outlives one ``app_context``, so a preset a test binds would otherwise leak."""
-    yield
-    mgr = instance.app.preset_manager
-
-    # Clear every remaining registered preset and base tool: the singleton server
-    # + ``PresetManager`` outlive one ``app_context``, so a manifest-bound base
-    # (weather/echo) or a leaked preset would collide with the next test's bind
-    # under ``on_duplicate="error"``.
-    async def _clear() -> None:
-        for name in list(mgr.registered_names()):
-            await mgr.remove(name)
-        provider = instance.app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    for name in list(mgr.quarantined_names()):
-        mgr.drop_quarantine(name)
 
 
 # -- create body helpers -----------------------------------------------------
@@ -168,19 +90,19 @@ def _create_body(name: str, base_tool: str = "weather", **over: Any) -> dict[str
 
 
 async def _create_versioned(name: str, base_tool: str = "weather", **over: Any) -> None:
-    resp = await router.create_preset(_request("POST", "/api/presets", body=_create_body(name, base_tool, **over)))
-    assert resp.status_code == 200, _err(resp)
+    resp = await router.create_preset(json_request("POST", "/api/presets", body=_create_body(name, base_tool, **over)))
+    assert resp.status_code == 200, response_error(resp)
 
 
 # -- list --------------------------------------------------------------------
 
 
-def test_list_returns_store_backed_rows(pg, emit):
+def test_list_returns_store_backed_rows(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
 
-            rows = _data(await router.list_presets(_request("GET", "/api/presets")))
+            rows = response_data(await router.list_presets(json_request("GET", "/api/presets")))
             assert [r["name"] for r in rows] == ["ver"]
             assert rows[0]["active_version"] == 1
             assert rows[0]["conflicted"] is False
@@ -190,17 +112,19 @@ def test_list_returns_store_backed_rows(pg, emit):
     asyncio.run(run())
 
 
-def test_list_surfaces_conflicted_badge(pg, emit):
+def test_list_surfaces_conflicted_badge(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A stored preset whose NAME is a live base tool: seed through the
             # GENERIC store (the view's create-guard would block it), then rehydrate
             # so it lands in the quarantine set.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
 
-            rows = _data(await router.list_presets(_request("GET", "/api/presets")))
+            rows = response_data(await router.list_presets(json_request("GET", "/api/presets")))
             row = next(r for r in rows if r["name"] == "weather")
             assert row["conflicted"] is True
 
@@ -210,17 +134,18 @@ def test_list_surfaces_conflicted_badge(pg, emit):
 # -- create: happy paths + emit ----------------------------------------------
 
 
-def test_create_persists_registers_emits(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_create_persists_registers_emits(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await router.create_preset(
-                _request(
+                json_request(
                     "POST",
                     "/api/presets",
                     body=_create_body("wv", fixed_kwargs={"units": "imperial"}, description="d"),
                 )
             )
-            data = _data(resp)
+            data = response_data(resp)
             assert data["active_version"] == 1
             # The record carries no ``ephemeral`` / ``persisted`` keys.
             assert "ephemeral" not in data
@@ -228,13 +153,13 @@ def test_create_persists_registers_emits(pg, emit):
             # Live + runnable, the baked value served as a fixed constant.
             assert await instance.app.tools.run_tool("wv", {"city": "x"}) == {"city": "x", "units": "imperial"}
             # Persisted, and exactly one notification.
-            assert [d["name"] for d in _non_role_documents(pg)] == ["wv"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["wv"]
             assert emit == ["tool"]
 
     asyncio.run(run())
 
 
-def test_create_typed_schema_hides_baked_key(pg, emit):
+def test_create_typed_schema_hides_baked_key(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "imperial"})
@@ -249,68 +174,68 @@ def test_create_typed_schema_hides_baked_key(pg, emit):
 # -- create: atomicity + guards ----------------------------------------------
 
 
-def test_create_collision_guard_before_write_409_no_row_no_emit(pg, emit):
+def test_create_collision_guard_before_write_409_no_row_no_emit(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("weather", base_tool="echo"))
+                json_request("POST", "/api/presets", body=_create_body("weather", base_tool="echo"))
             )
             assert resp.status_code == 409
-            assert _non_role_documents(pg) == []  # guard ran BEFORE the store write
+            assert non_boot_documents(versioning_pg) == []  # guard ran BEFORE the store write
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_create_bad_extension_rejected_before_write_no_emit(pg, emit):
+def test_create_bad_extension_rejected_before_write_no_emit(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # An unknown extension fails the pre-write registry validation, so the
             # create is a 400 that never writes a store row (validate-then-commit).
             resp = await router.create_preset(
-                _request(
+                json_request(
                     "POST",
                     "/api/presets",
                     body=_create_body("bad", base_tool="echo", extensions=[["ghost_ext"]]),
                 )
             )
             assert resp.status_code == 400
-            assert "ghost_ext" in _err(resp)
-            assert _non_role_documents(pg) == []  # nothing committed
+            assert "ghost_ext" in response_error(resp)
+            assert non_boot_documents(versioning_pg) == []  # nothing committed
             assert "bad" not in await instance.app.tools.get_tools()
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_create_bad_fixed_kwargs_rejected_before_write(pg, emit):
+def test_create_bad_fixed_kwargs_rejected_before_write(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A ``fixed_kwargs`` key that is not an argument of the base tool fails
             # the dry-run bake — a 400 with nothing committed.
             resp = await router.create_preset(
-                _request(
+                json_request(
                     "POST",
                     "/api/presets",
                     body=_create_body("bad", base_tool="echo", fixed_kwargs={"nope": 1}),
                 )
             )
             assert resp.status_code == 400
-            assert _non_role_documents(pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_create_residual_register_fail_preserves_soft_deleted_ghost(pg, emit, monkeypatch):
+def test_create_residual_register_fail_preserves_soft_deleted_ghost(versioning_pg, emit, monkeypatch):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A soft-deleted ghost of the same name already exists.
             await _create_versioned("g", base_tool="echo", fixed_kwargs={})
             await instance.app.presets.store.soft_delete("g")
             await instance.app.preset_manager.remove("g")
-            ghost_docs = [dict(d) for d in _non_role_documents(pg)]  # the is_active=False row
-            ghost_versions = [dict(v) for v in pg.versions]  # its audit history
+            ghost_docs = [dict(d) for d in non_boot_documents(versioning_pg)]  # the is_active=False row
+            ghost_versions = [dict(v) for v in versioning_pg.versions]  # its audit history
             assert ghost_docs
             assert all(not d["is_active"] for d in ghost_docs)
 
@@ -323,55 +248,60 @@ def test_create_residual_register_fail_preserves_soft_deleted_ghost(pg, emit, mo
             monkeypatch.setattr(instance.app.preset_manager, "register", _boom)
 
             with pytest.raises(TaiValidationError):
-                await router.create_preset(_request("POST", "/api/presets", body=_create_body("g", base_tool="echo")))
+                await router.create_preset(
+                    json_request("POST", "/api/presets", body=_create_body("g", base_tool="echo"))
+                )
 
             # The scoped hard delete wiped ONLY the failed create's active row + its
             # versions; the audit ghost AND its version history remain intact.
-            assert [dict(d) for d in _non_role_documents(pg)] == ghost_docs
-            assert [dict(v) for v in pg.versions] == ghost_versions
+            assert [dict(d) for d in non_boot_documents(versioning_pg)] == ghost_docs
+            assert [dict(v) for v in versioning_pg.versions] == ghost_versions
 
     asyncio.run(run())
 
 
-def test_create_over_existing_preset_409(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_create_over_existing_preset_409(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("dup", fixed_kwargs={"units": "e"})
-            resp = await router.create_preset(_request("POST", "/api/presets", body=_create_body("dup")))
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=_create_body("dup")))
             assert resp.status_code == 409
             # The live tool is untouched and no second store row was written.
             assert await instance.app.tools.run_tool("dup", {"city": "x"}) == {"city": "x", "units": "e"}
-            assert [d["name"] for d in _non_role_documents(pg)] == ["dup"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["dup"]
 
     asyncio.run(run())
 
 
-def test_create_quarantined_name_409(pg, emit):
+def test_create_quarantined_name_409(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            await instance.app.presets.store.create_preset(_spec("orphan", base_tool="gone_tool"), extensions=[])
+            await instance.app.presets.store.create_preset(
+                _spec("orphan", base_tool="gone_tool"), extensions=[], ownership=DEPLOYMENT_PRESET
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("orphan")
-            resp = await router.create_preset(_request("POST", "/api/presets", body=_create_body("orphan")))
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=_create_body("orphan")))
             assert resp.status_code == 409
-            assert "delete the quarantined record first" in _err(resp)
+            assert "delete the quarantined record first" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_create_preset_typed_base_400(pg, emit):
+def test_create_preset_typed_base_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("basep", fixed_kwargs={"units": "v"})
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("chained", base_tool="basep"))
+                json_request("POST", "/api/presets", body=_create_body("chained", base_tool="basep"))
             )
             assert resp.status_code == 400
 
     asyncio.run(run())
 
 
-def test_create_over_a_preset_branch_400(pg, emit):
+def test_create_over_a_preset_branch_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # ``src`` binds a ``src_exta`` branch tool. That branch is a live tool, but it is
@@ -380,18 +310,18 @@ def test_create_over_a_preset_branch_400(pg, emit):
             assert "src_exta" in await instance.app.tools.get_tools()
             emit.clear()
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("onbranch", base_tool="src_exta"))
+                json_request("POST", "/api/presets", body=_create_body("onbranch", base_tool="src_exta"))
             )
             assert resp.status_code == 400
-            assert _err(resp) == "base tool 'src_exta' is derived from preset 'src'"
+            assert response_error(resp) == "base tool 'src_exta' is derived from preset 'src'"
             assert not instance.app.preset_manager.is_registered("onbranch")
-            assert all(d["name"] != "onbranch" for d in _non_role_documents(pg))
+            assert all(d["name"] != "onbranch" for d in non_boot_documents(versioning_pg))
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_create_over_a_non_preset_branch_is_accepted(pg, emit):
+def test_create_over_a_non_preset_branch_is_accepted(versioning_pg, emit):
     manifest = Manifest.model_validate(
         {**_MANIFEST, "tools": [{**_MANIFEST["tools"][0], "extensions": {"weather": [["exta"]]}}]}
     )
@@ -406,28 +336,57 @@ def test_create_over_a_non_preset_branch_is_accepted(pg, emit):
     asyncio.run(run())
 
 
-def test_create_unknown_base_400(pg, emit):
+def test_create_unknown_base_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("x", base_tool="nope"))
+                json_request("POST", "/api/presets", body=_create_body("x", base_tool="nope"))
             )
             assert resp.status_code == 400
 
     asyncio.run(run())
 
 
-def test_create_explicit_empty_extensions_400(pg, emit):
+_EMPTY_COMBO_400 = (
+    "invalid preset body: extensions.0: Value error, an extension combo must not be empty; "
+    "a combo names at least one extension"
+)
+
+
+def test_create_explicit_empty_extensions_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("x", base_tool="echo", extensions=[]))
+                json_request("POST", "/api/presets", body=_create_body("x", base_tool="echo", extensions=[]))
             )
             assert resp.status_code == 400
+            assert response_error(resp) == "explicit empty 'extensions' is rejected; omit the field for no extensions"
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("x", base_tool="echo", extensions=[[]]))
+                json_request("POST", "/api/presets", body=_create_body("x", base_tool="echo", extensions=[[]]))
             )
             assert resp.status_code == 400
+            assert response_error(resp) == _EMPTY_COMBO_400
+            assert "input_value=" not in response_error(resp)
+            resp = await router.create_preset(
+                json_request("POST", "/api/presets", body=_create_body("x", base_tool="echo", extensions="nope"))
+            )
+            assert resp.status_code == 400
+            assert response_error(resp) == "invalid preset body: extensions: Input should be a valid list"
+
+    asyncio.run(run())
+
+
+def test_save_version_empty_combo_400(versioning_pg, emit):
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=_create_body("x")))
+            assert resp.status_code == 200, response_error(resp)
+            resp = await router.save_version(
+                json_request("POST", "/api/presets/x/versions", name="x", body={"extensions": [[]]})
+            )
+            assert resp.status_code == 400
+            assert response_error(resp) == _EMPTY_COMBO_400
+            assert "input_value=" not in response_error(resp)
 
     asyncio.run(run())
 
@@ -435,7 +394,8 @@ def test_create_explicit_empty_extensions_400(pg, emit):
 # -- get / versions ----------------------------------------------------------
 
 
-def test_create_over_stale_requested_unbound_name_seeds_extensions(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_create_over_stale_requested_unbound_name_seeds_extensions(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # Model a manifest tool that is REQUESTED but never bound (its MCP server
@@ -449,13 +409,13 @@ def test_create_over_stale_requested_unbound_name_seeds_extensions(pg, emit):
             assert "phantom" not in await instance.app.tools.get_tools()
 
             resp = await router.create_preset(
-                _request(
+                json_request(
                     "POST",
                     "/api/presets",
                     body=_create_body("phantom", base_tool="echo", extensions=[["exta"]]),
                 )
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             tools = set(await instance.app.tools.get_tools())
             assert {"phantom", "phantom_exta"} <= tools
             assert await instance.app.tools.run_tool("phantom_exta", {"text": "hi"}) == "hi|a"
@@ -463,30 +423,34 @@ def test_create_over_stale_requested_unbound_name_seeds_extensions(pg, emit):
     asyncio.run(run())
 
 
-def test_get_preset_and_404(pg, emit):
+def test_get_preset_and_404(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
-            data = _data(await router.get_preset(_request("GET", "/api/presets/wv", name="wv")))
+            data = response_data(await router.get_preset(json_request("GET", "/api/presets/wv", name="wv")))
             assert data["fixed_kwargs"] == {"units": "v"}
             assert data["extensions"] == []
             # An absent name is a 404.
-            assert (await router.get_preset(_request("GET", "/api/presets/nope", name="nope"))).status_code == 404
+            assert (await router.get_preset(json_request("GET", "/api/presets/nope", name="nope"))).status_code == 404
 
     asyncio.run(run())
 
 
-def test_versions_list_and_get(pg, emit):
+def test_versions_list_and_get(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
             await instance.app.presets.store.save_version("wv", fixed_kwargs={"units": "v2"})
-            rows = _data(await router.list_versions(_request("GET", "/api/presets/wv/versions", name="wv")))
+            rows = response_data(await router.list_versions(json_request("GET", "/api/presets/wv/versions", name="wv")))
             assert [r["version"] for r in rows] == [1, 2]
             assert [r["is_current"] for r in rows] == [False, True]
-            one = _data(await router.get_version(_request("GET", "/api/presets/wv/versions/1", name="wv", version="1")))
+            one = response_data(
+                await router.get_version(json_request("GET", "/api/presets/wv/versions/1", name="wv", version="1"))
+            )
             assert one["body"]["fixed_kwargs"] == {"units": "v1"}
-            missing = await router.get_version(_request("GET", "/api/presets/wv/versions/9", name="wv", version="9"))
+            missing = await router.get_version(
+                json_request("GET", "/api/presets/wv/versions/9", name="wv", version="9")
+            )
             assert missing.status_code == 404
 
     asyncio.run(run())
@@ -495,61 +459,63 @@ def test_versions_list_and_get(pg, emit):
 # -- save-version + rollback -------------------------------------------------
 
 
-def test_save_version_reloads_and_serves_new_kwargs(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_save_version_reloads_and_serves_new_kwargs(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
             )
-            assert _data(resp)["version"] == 2
+            assert response_data(resp)["version"] == 2
             assert await instance.app.tools.run_tool("wv", {"city": "x"}) == {"city": "x", "units": "v2"}
 
     asyncio.run(run())
 
 
-def test_save_version_empty_body_400(pg, emit):
+def test_save_version_empty_body_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
-            resp = await router.save_version(_request("POST", "/api/presets/wv/versions", name="wv", body={}))
+            resp = await router.save_version(json_request("POST", "/api/presets/wv/versions", name="wv", body={}))
             assert resp.status_code == 400
 
     asyncio.run(run())
 
 
-def test_save_version_absent_404(pg, emit):
+def test_save_version_absent_404(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await router.save_version(
-                _request("POST", "/api/presets/nope/versions", name="nope", body={"fixed_kwargs": {"units": "x"}})
+                json_request("POST", "/api/presets/nope/versions", name="nope", body={"fixed_kwargs": {"units": "x"}})
             )
             assert resp.status_code == 404
 
     asyncio.run(run())
 
 
-def test_rollback_serves_old_kwargs(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_rollback_serves_old_kwargs(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
             await instance.app.presets.store.save_version("wv", fixed_kwargs={"units": "v2"})
             await instance.app.preset_manager.reload("wv")
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
             )
-            assert _data(resp)["active_version"] == 1
+            assert response_data(resp)["active_version"] == 1
             assert await instance.app.tools.run_tool("wv", {"city": "x"}) == {"city": "x", "units": "v1"}
 
     asyncio.run(run())
 
 
-def test_rollback_missing_version_404(pg, emit):
+def test_rollback_missing_version_404(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 9})
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 9})
             )
             assert resp.status_code == 404
 
@@ -559,7 +525,8 @@ def test_rollback_missing_version_404(pg, emit):
 # -- edit-path re-register atomicity -----------------------------------------
 
 
-def test_save_version_bad_extension_rejected_before_write(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_save_version_bad_extension_rejected_before_write(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={}, extensions=[["exta"]])
@@ -570,11 +537,13 @@ def test_save_version_bad_extension_rejected_before_write(pg, emit):
             # write: a 400, the store version is unchanged, the branch survives, and
             # NO emit (validate-then-commit, no bricking quarantine).
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"extensions": [["ghost_ext"]]})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"extensions": [["ghost_ext"]]})
             )
             assert resp.status_code == 400
-            assert "ghost_ext" in _err(resp)
-            versions = _data(await router.list_versions(_request("GET", "/api/presets/wv/versions", name="wv")))
+            assert "ghost_ext" in response_error(resp)
+            versions = response_data(
+                await router.list_versions(json_request("GET", "/api/presets/wv/versions", name="wv"))
+            )
             assert [v["version"] for v in versions] == [1]  # nothing committed
             assert await instance.app.tools.run_tool("wv", {"text": "hi"}) == "hi"
             assert await instance.app.tools.run_tool("wv_exta", {"text": "hi"}) == "hi|a"
@@ -583,7 +552,7 @@ def test_save_version_bad_extension_rejected_before_write(pg, emit):
     asyncio.run(run())
 
 
-def test_save_version_bad_fixed_kwargs_rejected_before_write(pg, emit):
+def test_save_version_bad_fixed_kwargs_rejected_before_write(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={})
@@ -591,17 +560,19 @@ def test_save_version_bad_fixed_kwargs_rejected_before_write(pg, emit):
             # A ``fixed_kwargs`` key that is not an argument of the base tool fails
             # the dry-run bake — a 400, store version unchanged, no emit.
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"nope": 1}})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"nope": 1}})
             )
             assert resp.status_code == 400
-            versions = _data(await router.list_versions(_request("GET", "/api/presets/wv/versions", name="wv")))
+            versions = response_data(
+                await router.list_versions(json_request("GET", "/api/presets/wv/versions", name="wv"))
+            )
             assert [v["version"] for v in versions] == [1]
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_save_version_residual_reload_failure_repoints_active_no_emit(pg, emit, monkeypatch):
+def test_save_version_residual_reload_failure_repoints_active_no_emit(versioning_pg, emit, monkeypatch):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={})
@@ -618,7 +589,7 @@ def test_save_version_residual_reload_failure_repoints_active_no_emit(pg, emit, 
 
             with pytest.raises(TaiValidationError):
                 await router.save_version(
-                    _request("POST", "/api/presets/wv/versions", name="wv", body={"description": "v2"})
+                    json_request("POST", "/api/presets/wv/versions", name="wv", body={"description": "v2"})
                 )
             # active_version re-pointed back to 1 (the appended v2 stays as history).
             record = await instance.app.presets.store.get_preset("wv")
@@ -631,14 +602,15 @@ def test_save_version_residual_reload_failure_repoints_active_no_emit(pg, emit, 
 # -- delete ------------------------------------------------------------------
 
 
-def test_delete_unregisters_base_and_branches_emits(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_delete_unregisters_base_and_branches_emits(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={}, extensions=[["exta"], ["extb"]])
             assert {"wv", "wv_exta", "wv_extb"} <= set(await instance.app.tools.get_tools())
             emit.clear()
 
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/wv", name="wv"))
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/wv", name="wv"))
             assert resp.status_code == 200
             tools = set(await instance.app.tools.get_tools())
             assert not ({"wv", "wv_exta", "wv_extb"} & tools)
@@ -650,7 +622,7 @@ def test_delete_unregisters_base_and_branches_emits(pg, emit):
     asyncio.run(run())
 
 
-def test_delete_whose_cascade_fails_answers_the_cascade_failure_as_a_500(pg, emit):
+def test_delete_whose_cascade_fails_answers_the_cascade_failure_as_a_500(versioning_pg, emit):
     async def _cleanup_boom(_name: str) -> None:
         raise RuntimeError("cleanup store unreadable")
 
@@ -659,10 +631,10 @@ def test_delete_whose_cascade_fails_answers_the_cascade_failure_as_a_500(pg, emi
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={})
             instance.app.tools.register_delete_cascade(_cleanup_boom)
 
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/wv", name="wv"))
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/wv", name="wv"))
 
             assert resp.status_code == 500
-            assert json.loads(bytes(resp.body)) == {
+            assert response_json(resp) == {
                 "error": "preset 'wv' cannot be deleted — a delete cascade failed for 'wv': cleanup store unreadable"
             }
             assert instance.app.preset_manager.is_registered("wv")
@@ -670,29 +642,32 @@ def test_delete_whose_cascade_fails_answers_the_cascade_failure_as_a_500(pg, emi
     asyncio.run(run())
 
 
-def test_delete_absent_404(pg, emit):
+def test_delete_absent_404(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/nope", name="nope"))
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/nope", name="nope"))
             assert resp.status_code == 404
 
     asyncio.run(run())
 
 
-def test_delete_conflicted_store_side_only_no_emit(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_delete_conflicted_store_side_only_no_emit(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
             emit.clear()
 
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/weather", name="weather"))
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/weather", name="weather"))
             assert resp.status_code == 200
             # The stored doc is gone, the quarantine entry dropped, and the FOREIGN
             # base tool that owns the name stays runnable — no teardown, no emit.
-            assert _non_role_documents(pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert not instance.app.preset_manager.is_quarantined("weather")
             assert await instance.app.tools.run_tool("weather", {"city": "x"}) == {"city": "x", "units": "metric"}
             assert emit == []
@@ -700,10 +675,13 @@ def test_delete_conflicted_store_side_only_no_emit(pg, emit):
     asyncio.run(run())
 
 
-def test_conflicted_write_locked_then_clean_delete_recreate(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_conflicted_write_locked_then_clean_delete_recreate(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            await instance.app.presets.store.create_preset(_spec("orphan", base_tool="gone_tool"), extensions=[])
+            await instance.app.presets.store.create_preset(
+                _spec("orphan", base_tool="gone_tool"), extensions=[], ownership=DEPLOYMENT_PRESET
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("orphan")
             emit.clear()
@@ -711,12 +689,12 @@ def test_conflicted_write_locked_then_clean_delete_recreate(pg, emit):
             # Write-locked while conflicted.
             assert (
                 await router.save_version(
-                    _request("POST", "/api/presets/orphan/versions", name="orphan", body={"fixed_kwargs": {}})
+                    json_request("POST", "/api/presets/orphan/versions", name="orphan", body={"fixed_kwargs": {}})
                 )
             ).status_code == 409
             assert (
                 await router.rollback_preset(
-                    _request("POST", "/api/presets/orphan/rollback", name="orphan", body={"version": 1})
+                    json_request("POST", "/api/presets/orphan/rollback", name="orphan", body={"version": 1})
                 )
             ).status_code == 409
             # The 409 short-circuits before any reload — no emit either.
@@ -725,16 +703,16 @@ def test_conflicted_write_locked_then_clean_delete_recreate(pg, emit):
             # Clean delete-then-recreate: the name is free after the conflicted
             # delete (missing-base cause), so a fresh create yields a normal preset.
             assert (
-                await router.delete_preset(_request("DELETE", "/api/presets/orphan", name="orphan"))
+                await router.delete_preset(json_request("DELETE", "/api/presets/orphan", name="orphan"))
             ).status_code == 200
             resp = await router.create_preset(
-                _request(
+                json_request(
                     "POST",
                     "/api/presets",
                     body=_create_body("orphan", base_tool="weather", fixed_kwargs={"units": "v"}),
                 )
             )
-            assert _data(resp)["conflicted"] is False
+            assert response_data(resp)["conflicted"] is False
             assert await instance.app.tools.run_tool("orphan", {"city": "x"}) == {"city": "x", "units": "v"}
 
     asyncio.run(run())
@@ -743,14 +721,14 @@ def test_conflicted_write_locked_then_clean_delete_recreate(pg, emit):
 # -- the emit matrix ---------------------------------------------------------
 
 
-def test_emit_baked_key_change_emits(pg, emit):
+def test_emit_baked_key_change_emits(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={})  # both city + units exposed
             emit.clear()
             # Baking a NEW key hides it from the exposed inputSchema — a wire change.
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v"}})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v"}})
             )
             assert resp.status_code == 200
             assert emit == ["tool"]
@@ -758,7 +736,8 @@ def test_emit_baked_key_change_emits(pg, emit):
     asyncio.run(run())
 
 
-def test_emit_baked_value_only_change_emits_nothing(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_emit_baked_value_only_change_emits_nothing(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
@@ -766,7 +745,7 @@ def test_emit_baked_value_only_change_emits_nothing(pg, emit):
             # SAME baked-key set, only the hidden VALUE changes — the serialized wire
             # tool is byte-identical, so a correct wire-diff guard emits nothing.
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
             )
             assert resp.status_code == 200
             assert emit == []
@@ -776,7 +755,7 @@ def test_emit_baked_value_only_change_emits_nothing(pg, emit):
     asyncio.run(run())
 
 
-def test_emit_description_only_change_emits(pg, emit):
+def test_emit_description_only_change_emits(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"}, description="original")
@@ -784,7 +763,7 @@ def test_emit_description_only_change_emits(pg, emit):
             # ``description`` is the bound tool's docstring, so a description-only save
             # changes the serialized wire tool — the guard must fire the emit.
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"description": "changed"})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"description": "changed"})
             )
             assert resp.status_code == 200
             assert emit == ["tool"]
@@ -792,7 +771,8 @@ def test_emit_description_only_change_emits(pg, emit):
     asyncio.run(run())
 
 
-def test_emit_extensions_only_change_emits(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_emit_extensions_only_change_emits(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={}, extensions=[["exta"]])
@@ -801,7 +781,7 @@ def test_emit_extensions_only_change_emits(pg, emit):
             # The BASE tool's wire dump is unchanged; only the branch set changes —
             # the guard's extensions comparison must still fire the emit.
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"extensions": [["extb"]]})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"extensions": [["extb"]]})
             )
             assert resp.status_code == 200
             assert emit == ["tool"]
@@ -817,7 +797,8 @@ def test_emit_extensions_only_change_emits(pg, emit):
     asyncio.run(run())
 
 
-def test_save_version_omitting_extensions_carries_them_forward(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_save_version_omitting_extensions_carries_them_forward(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={}, extensions=[["exta"]])
@@ -826,19 +807,22 @@ def test_save_version_omitting_extensions_carries_them_forward(pg, emit):
             # carry the active version's extensions FORWARD (absent → None sentinel), NOT
             # clear them. The branch tool survives.
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"description": "beta"})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"description": "beta"})
             )
             assert resp.status_code == 200
             assert "wv_exta" in set(await instance.app.tools.get_tools())
             assert await instance.app.tools.run_tool("wv_exta", {"text": "hi"}) == "hi|a"
             # The new active version persisted the carried-forward combos, not a cleared [].
-            v2 = _data(await router.get_version(_request("GET", "/api/presets/wv/versions/2", name="wv", version="2")))
+            v2 = response_data(
+                await router.get_version(json_request("GET", "/api/presets/wv/versions/2", name="wv", version="2"))
+            )
             assert v2["body"]["extensions"] == [["exta"]]
 
     asyncio.run(run())
 
 
-def test_save_version_clearing_extensions_tears_branch_and_emits(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_save_version_clearing_extensions_tears_branch_and_emits(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={}, extensions=[["exta"]])
@@ -848,20 +832,22 @@ def test_save_version_clearing_extensions_tears_branch_and_emits(pg, emit):
             # sentinel): the reader's `[]`→clear branch tears the branch tool down and the
             # new version stores no combos — the explicit-clear write path.
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"extensions": []})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"extensions": []})
             )
             assert resp.status_code == 200
             assert emit == ["tool"]
             assert "wv_exta" not in set(await instance.app.tools.get_tools())
             with pytest.raises(UnknownToolError):
                 await instance.app.tools.run_tool("wv_exta", {"text": "hi"})
-            v2 = _data(await router.get_version(_request("GET", "/api/presets/wv/versions/2", name="wv", version="2")))
+            v2 = response_data(
+                await router.get_version(json_request("GET", "/api/presets/wv/versions/2", name="wv", version="2"))
+            )
             assert v2["body"]["extensions"] == []
 
     asyncio.run(run())
 
 
-def test_emit_noop_save_emits_nothing(pg, emit):
+def test_emit_noop_save_emits_nothing(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"}, description="same")
@@ -869,7 +855,7 @@ def test_emit_noop_save_emits_nothing(pg, emit):
             # A save that re-sends the SAME description leaves the serialized wire tool
             # byte-identical and the extensions unchanged, so the guard emits nothing.
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"description": "same"})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"description": "same"})
             )  # identical
             assert resp.status_code == 200
             assert emit == []
@@ -877,7 +863,7 @@ def test_emit_noop_save_emits_nothing(pg, emit):
     asyncio.run(run())
 
 
-def test_emit_rollback_baked_key_change_emits(pg, emit):
+def test_emit_rollback_baked_key_change_emits(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={})  # v1: nothing baked
@@ -885,7 +871,7 @@ def test_emit_rollback_baked_key_change_emits(pg, emit):
             await instance.app.preset_manager.reload("wv")
             emit.clear()
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
             )
             assert resp.status_code == 200
             assert emit == ["tool"]  # baked-key set changes back → wire change
@@ -893,19 +879,45 @@ def test_emit_rollback_baked_key_change_emits(pg, emit):
     asyncio.run(run())
 
 
-def test_emit_rollback_extensions_only_change_emits(pg, emit):
+def test_emit_reordered_output_fields_emit(versioning_pg, emit):
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            fields = {"city": {"type": "string"}, "units": {"type": "string"}}
+            reordered = {"type": "object", "properties": dict(reversed(fields.items()))}
+            await _create_versioned("wv", output_schema={"type": "object", "properties": fields})
+            for emitted in (["tool"], []):  # the reorder, then the same version again
+                emit.clear()
+                resp = await router.save_version(
+                    json_request("POST", "/api/presets/wv/versions", name="wv", body={"output_schema": reordered})
+                )
+                assert resp.status_code == 200
+                assert emit == emitted
+            emit.clear()
+            resp = await router.rollback_preset(
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+            )
+            assert resp.status_code == 200
+            assert emit == ["tool"]
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("as_the_platform")
+def test_emit_rollback_extensions_only_change_emits(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={}, extensions=[["exta"]])  # v1
             # v2 clears the extensions (base tool's wire dump held constant), tearing wv_exta down.
-            await router.save_version(_request("POST", "/api/presets/wv/versions", name="wv", body={"extensions": []}))
+            await router.save_version(
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"extensions": []})
+            )
             assert "wv_exta" not in set(await instance.app.tools.get_tools())
             emit.clear()
             # Rolling back to v1 changes ONLY the extensions (base wire unchanged), so the
             # rollback door's extensions-comparison term must fire the emit — the rollback
             # partner of the save-version extensions-change guard (guards are duplicated inline).
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
             )
             assert resp.status_code == 200
             assert emit == ["tool"]
@@ -915,7 +927,7 @@ def test_emit_rollback_extensions_only_change_emits(pg, emit):
     asyncio.run(run())
 
 
-def test_emit_rehydrate_fires_no_per_preset_emit(pg, emit):
+def test_emit_rehydrate_fires_no_per_preset_emit(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
@@ -931,75 +943,80 @@ def test_emit_rehydrate_fires_no_per_preset_emit(pg, emit):
 # -- description as a version field ------------------------------------------
 
 
-def test_save_version_omitting_description_carries_it_forward(pg, emit):
+def test_save_version_omitting_description_carries_it_forward(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"}, description="original")
             # A save that omits ``description`` carries the active one forward onto the
             # new version body.
             await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
             )
-            v2 = _data(await router.get_version(_request("GET", "/api/presets/wv/versions/2", name="wv", version="2")))
+            v2 = response_data(
+                await router.get_version(json_request("GET", "/api/presets/wv/versions/2", name="wv", version="2"))
+            )
             assert v2["body"]["description"] == "original"
 
     asyncio.run(run())
 
 
-def test_save_version_explicit_description_sets_it(pg, emit):
+def test_save_version_explicit_description_sets_it(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"}, description="original")
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"description": "updated"})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"description": "updated"})
             )
             assert resp.status_code == 200
             # Visible on the new active record view and the new version body.
-            detail = _data(await router.get_preset(_request("GET", "/api/presets/wv", name="wv")))
+            detail = response_data(await router.get_preset(json_request("GET", "/api/presets/wv", name="wv")))
             assert detail["description"] == "updated"
-            v2 = _data(await router.get_version(_request("GET", "/api/presets/wv/versions/2", name="wv", version="2")))
+            v2 = response_data(
+                await router.get_version(json_request("GET", "/api/presets/wv/versions/2", name="wv", version="2"))
+            )
             assert v2["body"]["description"] == "updated"
 
     asyncio.run(run())
 
 
-def test_save_version_explicit_empty_description_400(pg, emit):
+def test_save_version_explicit_empty_description_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"}, description="original")
-            # An explicit empty description is rejected — the resulting description is
-            # validated non-empty on every save.
+            # An explicit empty description is rejected by the body rule at the write.
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"description": ""})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"description": ""})
             )
             assert resp.status_code == 400
             # Nothing committed — the store still has only v1.
-            versions = _data(await router.list_versions(_request("GET", "/api/presets/wv/versions", name="wv")))
+            versions = response_data(
+                await router.list_versions(json_request("GET", "/api/presets/wv/versions", name="wv"))
+            )
             assert [v["version"] for v in versions] == [1]
 
     asyncio.run(run())
 
 
-def test_rollback_restores_target_version_description(pg, emit):
+def test_rollback_restores_target_version_description(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"}, description="original")  # v1
             await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"description": "updated"})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"description": "updated"})
             )  # v2
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
             )
             assert resp.status_code == 200
             # Rollback restores the target version's description onto the active record.
-            detail = _data(await router.get_preset(_request("GET", "/api/presets/wv", name="wv")))
+            detail = response_data(await router.get_preset(json_request("GET", "/api/presets/wv", name="wv")))
             assert detail["description"] == "original"
 
     asyncio.run(run())
 
 
 def _spec(name: str, *, base_tool: str, fixed_kwargs: dict[str, Any] | None = None):
-    from tai42_contract.agent.base import PresetSpec
+    from tai42_contract.presets import PresetSpec
 
     return PresetSpec(name=name, description="d", base_tool=base_tool, fixed_kwargs=fixed_kwargs or {})
 
@@ -1007,189 +1024,176 @@ def _spec(name: str, *, base_tool: str, fixed_kwargs: dict[str, Any] | None = No
 # -- body-validation + error branches ----------------------------------------
 
 
-def _raw_request(method: str, path: str, *, raw: bytes, **path_params: str) -> Request:
-    """A request whose body is delivered verbatim, so a genuinely malformed JSON
-    payload reaches ``request.json()`` (the ``_request`` helper always emits valid
-    JSON)."""
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": path_params,
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": raw, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def test_create_invalid_json_body_400(pg, emit):
+def test_create_invalid_json_body_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            resp = await router.create_preset(_raw_request("POST", "/api/presets", raw=b"not json"))
+            resp = await router.create_preset(raw_json_request("POST", "/api/presets", raw=b"not json"))
             assert resp.status_code == 400
-            assert _err(resp) == "invalid JSON body"
-            assert _non_role_documents(pg) == []
+            assert response_error(resp) == "invalid JSON body"
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
 
-def test_create_non_object_body_400(pg, emit):
+def test_create_non_object_body_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            resp = await router.create_preset(_request("POST", "/api/presets", body=[1, 2, 3]))
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=[1, 2, 3]))
             assert resp.status_code == 400
-            assert _err(resp) == "body must be a JSON object"
+            assert response_error(resp) == "body must be a JSON object"
 
     asyncio.run(run())
 
 
-def test_create_missing_name_400(pg, emit):
+def test_create_missing_name_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            resp = await router.create_preset(_request("POST", "/api/presets", body={"base_tool": "echo"}))
+            resp = await router.create_preset(json_request("POST", "/api/presets", body={"base_tool": "echo"}))
             assert resp.status_code == 400
-            assert "name" in _err(resp)
+            assert "name" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_create_bad_field_types_400(pg, emit):
+def test_create_bad_field_types_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             base = {"name": "x", "base_tool": "echo", "description": "d"}
-            resp = await router.create_preset(_request("POST", "/api/presets", body={**base, "description": 1}))
+            resp = await router.create_preset(json_request("POST", "/api/presets", body={**base, "description": 1}))
             assert resp.status_code == 400
-            assert "description" in _err(resp)
-            resp = await router.create_preset(_request("POST", "/api/presets", body={**base, "fixed_kwargs": 1}))
+            assert "description" in response_error(resp)
+            resp = await router.create_preset(json_request("POST", "/api/presets", body={**base, "fixed_kwargs": 1}))
             assert resp.status_code == 400
-            assert "fixed_kwargs" in _err(resp)
-            resp = await router.create_preset(_request("POST", "/api/presets", body={**base, "extensions": "nope"}))
+            assert "fixed_kwargs" in response_error(resp)
+            resp = await router.create_preset(json_request("POST", "/api/presets", body={**base, "extensions": "nope"}))
             assert resp.status_code == 400
-            assert "extensions" in _err(resp)
+            assert "extensions" in response_error(resp)
             # every rejected body was refused BEFORE any store write
-            assert _non_role_documents(pg) == []
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
 
-def test_create_missing_description_400_nothing_written(pg, emit):
+def test_create_missing_description_400_nothing_written(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # ``description`` is required on create — a body that omits it is a 400 at
             # the HTTP edge, and nothing is written.
-            resp = await router.create_preset(_request("POST", "/api/presets", body={"name": "x", "base_tool": "echo"}))
+            resp = await router.create_preset(
+                json_request("POST", "/api/presets", body={"name": "x", "base_tool": "echo"})
+            )
             assert resp.status_code == 400
-            assert "description" in _err(resp)
-            assert _non_role_documents(pg) == []
+            assert "description" in response_error(resp)
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_create_blank_or_whitespace_description_400(pg, emit):
+def test_create_blank_or_whitespace_description_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            # An explicit empty description is refused at the HTTP edge (non-empty
-            # string required); a whitespace-only one passes the edge but fails the
-            # op's non-empty gate. Both are a 400 that writes nothing.
+            # An empty and a whitespace-only description are each refused by the body rule:
+            # a 400 carrying its text that writes nothing.
             for bad in ("", "   "):
                 resp = await router.create_preset(
-                    _request("POST", "/api/presets", body=_create_body("x", base_tool="echo", description=bad))
+                    json_request("POST", "/api/presets", body=_create_body("x", base_tool="echo", description=bad))
                 )
                 assert resp.status_code == 400, repr(bad)
-            assert _non_role_documents(pg) == []
+                assert response_error(resp) == "a preset description must not be empty", repr(bad)
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_create_over_unrehydrated_store_row_409(pg, emit):
+def test_create_over_unrehydrated_store_row_409(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A store row that was seeded but NEVER registered/rehydrated slips past
             # the manager's quarantine/collision/duplicate pre-checks, so the store's
             # own duplicate guard is the one that fires — a 409, nothing new persisted.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "seeded", body.model_dump())
-            before = [dict(d) for d in _non_role_documents(pg)]
+            await instance.app.versioning.store.create(
+                "preset", "seeded", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
+            before = [dict(d) for d in non_boot_documents(versioning_pg)]
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("seeded", base_tool="echo"))
+                json_request("POST", "/api/presets", body=_create_body("seeded", base_tool="echo"))
             )
             assert resp.status_code == 409
-            assert "already exists" in _err(resp)
-            assert [dict(d) for d in _non_role_documents(pg)] == before  # no second active row
+            assert "already exists" in response_error(resp)
+            assert [dict(d) for d in non_boot_documents(versioning_pg)] == before  # no second active row
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_list_versions_absent_404(pg, emit):
+def test_list_versions_absent_404(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            resp = await router.list_versions(_request("GET", "/api/presets/nope/versions", name="nope"))
+            resp = await router.list_versions(json_request("GET", "/api/presets/nope/versions", name="nope"))
             assert resp.status_code == 404
 
     asyncio.run(run())
 
 
-def test_get_version_non_integer_400(pg, emit):
+def test_get_version_non_integer_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
-            resp = await router.get_version(_request("GET", "/api/presets/wv/versions/abc", name="wv", version="abc"))
+            resp = await router.get_version(
+                json_request("GET", "/api/presets/wv/versions/abc", name="wv", version="abc")
+            )
             assert resp.status_code == 400
-            assert "integer" in _err(resp)
+            assert "integer" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_save_version_bad_field_types_400(pg, emit):
+def test_save_version_bad_field_types_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": 1})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": 1})
             )
             assert resp.status_code == 400
-            assert "fixed_kwargs" in _err(resp)
+            assert "fixed_kwargs" in response_error(resp)
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"extensions": "nope"})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"extensions": "nope"})
             )
             assert resp.status_code == 400
-            assert "extensions" in _err(resp)
+            assert "extensions" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_rollback_bad_version_body_400(pg, emit):
+def test_rollback_bad_version_body_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": "x"})
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": "x"})
             )
             assert resp.status_code == 400
-            assert "integer" in _err(resp)
+            assert "integer" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_rollback_absent_404(pg, emit):
+def test_rollback_absent_404(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/nope/rollback", name="nope", body={"version": 1})
+                json_request("POST", "/api/presets/nope/rollback", name="nope", body={"version": 1})
             )
             assert resp.status_code == 404
 
     asyncio.run(run())
 
 
-def test_rollback_residual_reload_failure_repoints_active_no_emit(pg, emit, monkeypatch):
+def test_rollback_residual_reload_failure_repoints_active_no_emit(versioning_pg, emit, monkeypatch):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={})
@@ -1209,7 +1213,7 @@ def test_rollback_residual_reload_failure_repoints_active_no_emit(pg, emit, monk
 
             with pytest.raises(TaiValidationError):
                 await router.rollback_preset(
-                    _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                    json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
                 )
             # active_version re-pointed back to 2 (the prior active), never left at 1.
             record = await instance.app.presets.store.get_preset("wv")
@@ -1219,7 +1223,7 @@ def test_rollback_residual_reload_failure_repoints_active_no_emit(pg, emit, monk
     asyncio.run(run())
 
 
-def test_rollback_to_unbindable_target_400_nothing_committed(pg, emit):
+def test_rollback_to_unbindable_target_400_nothing_committed(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={})
@@ -1235,10 +1239,10 @@ def test_rollback_to_unbindable_target_400_nothing_committed(pg, emit):
             instance.app.tools.remove_tool("echo")
 
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
             )
             assert resp.status_code == 400
-            assert _err(resp) == "base tool 'echo' is not a registered tool"
+            assert response_error(resp) == "base tool 'echo' is not a registered tool"
             # Active version unchanged, nothing committed, no emit.
             record = await instance.app.presets.store.get_preset("wv")
             assert record.active_version == 2
@@ -1247,15 +1251,15 @@ def test_rollback_to_unbindable_target_400_nothing_committed(pg, emit):
     asyncio.run(run())
 
 
-def test_list_reads_active_bodies_in_one_batched_query(pg, emit):
+def test_list_reads_active_bodies_in_one_batched_query(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("a", fixed_kwargs={"units": "a"})
             await _create_versioned("b", fixed_kwargs={"units": "b"})
             await _create_versioned("c", fixed_kwargs={"units": "c"})
-            pg.executed.clear()
+            versioning_pg.executed.clear()
 
-            rows = _data(await router.list_presets(_request("GET", "/api/presets")))
+            rows = response_data(await router.list_presets(json_request("GET", "/api/presets")))
             assert {r["name"] for r in rows} == {"a", "b", "c"}
 
             # ONE batched JOIN read for all rows (list_active_versioned_bodies), never a
@@ -1263,10 +1267,10 @@ def test_list_reads_active_bodies_in_one_batched_query(pg, emit):
             # fails this.
             batched = [
                 s
-                for s in pg.executed
+                for s in versioning_pg.executed
                 if s.startswith("SELECT d.name, d.active_version, v.body FROM versioned_documents d")
             ]
-            per_row = [s for s in pg.executed if s.startswith("SELECT v.body FROM versioned_documents d")]
+            per_row = [s for s in versioning_pg.executed if s.startswith("SELECT v.body FROM versioned_documents d")]
             assert len(batched) == 1
             assert per_row == []
 
@@ -1276,15 +1280,15 @@ def test_list_reads_active_bodies_in_one_batched_query(pg, emit):
 # -- name validation (tool-name-safe) ----------------------------------------
 
 
-def test_create_invalid_name_400_nothing_written(pg, emit):
+def test_create_invalid_name_400_nothing_written(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             for bad in ("a/b", "x" * 65, "bad name", "po+preset"):
                 resp = await router.create_preset(
-                    _request("POST", "/api/presets", body=_create_body(bad, base_tool="echo"))
+                    json_request("POST", "/api/presets", body=_create_body(bad, base_tool="echo"))
                 )
                 assert resp.status_code == 400, bad
-            assert _non_role_documents(pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
@@ -1293,14 +1297,14 @@ def test_create_invalid_name_400_nothing_written(pg, emit):
 # -- concurrency: per-name serialization -------------------------------------
 
 
-def test_two_concurrent_creates_one_wins_one_409(pg, emit):
+def test_two_concurrent_creates_one_wins_one_409(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # Both creates pass the pre-checks (their awaits interleave), then race
             # the store write + the manager's per-name lock: the first persists and
             # registers, the second raises the typed conflict mapped to 409 — never a
             # silent clobber.
-            reqs = [_request("POST", "/api/presets", body=_create_body("dup", base_tool="echo")) for _ in range(2)]
+            reqs = [json_request("POST", "/api/presets", body=_create_body("dup", base_tool="echo")) for _ in range(2)]
             results = await asyncio.gather(*(router.create_preset(r) for r in reqs))
             assert sorted(r.status_code for r in results) == [200, 409]
             assert instance.app.preset_manager.is_registered("dup")
@@ -1309,7 +1313,8 @@ def test_two_concurrent_creates_one_wins_one_409(pg, emit):
     asyncio.run(run())
 
 
-def test_reload_completes_without_deadlock(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_reload_completes_without_deadlock(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
@@ -1317,7 +1322,7 @@ def test_reload_completes_without_deadlock(pg, emit):
             # reload holds the per-name lock across teardown + re-register and calls
             # the INTERNAL unlocked register, so the held non-reentrant lock is never
             # re-acquired; a bounded wait proves the lock structure is deadlock-free.
-            await asyncio.wait_for(instance.app.preset_manager.reload("wv"), timeout=5)
+            await asyncio.wait_for(instance.app.preset_manager.reload("wv"), timeout=WAIT_TIMEOUT_S)
             assert await instance.app.tools.run_tool("wv", {"city": "x"}) == {"city": "x", "units": "v2"}
 
     asyncio.run(run())
@@ -1326,14 +1331,15 @@ def test_reload_completes_without_deadlock(pg, emit):
 # -- delete frees the name ---------------------------------------------------
 
 
-def test_delete_removes_and_frees_name(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_delete_removes_and_frees_name(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("eph", fixed_kwargs={"units": "e"})
             emit.clear()
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/eph", name="eph"))
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/eph", name="eph"))
             assert resp.status_code == 200
-            data = _data(resp)
+            data = response_data(resp)
             assert data["deleted"] is True
             assert "persisted" not in data
             assert not instance.app.preset_manager.is_registered("eph")
@@ -1347,10 +1353,10 @@ def test_delete_removes_and_frees_name(pg, emit):
     asyncio.run(run())
 
 
-def test_delete_neither_stored_nor_registered_404(pg, emit):
+def test_delete_neither_stored_nor_registered_404(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/ghost", name="ghost"))
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/ghost", name="ghost"))
             assert resp.status_code == 404
 
     asyncio.run(run())
@@ -1363,10 +1369,7 @@ def store_less(monkeypatch):
     (a store-less deploy can hold no preset)."""
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
 
-    @asynccontextmanager
-    async def forbid_client_ctx(client_cls, settings=None, **kwargs):
-        raise AssertionError("versioned store opened in a store-less deployment")
-        yield  # pragma: no cover - unreachable, satisfies the context-manager protocol
+    forbid_client_ctx = client_ctx_raising(AssertionError, "versioned store opened in a store-less deployment")
 
     monkeypatch.setattr(store_module, "client_ctx", forbid_client_ctx)
 
@@ -1376,7 +1379,7 @@ def test_list_store_less_empty_without_opening_store(store_less, emit):
         async with instance.app.app_context(_manifest()):
             # A store-less deploy has no presets — the list is empty and never opens
             # the versioned store.
-            assert _data(await router.list_presets(_request("GET", "/api/presets"))) == []
+            assert response_data(await router.list_presets(json_request("GET", "/api/presets"))) == []
 
     asyncio.run(run())
 
@@ -1389,10 +1392,10 @@ def test_create_store_less_refuses_with_501_without_opening_store(store_less, em
 
     async def run():
         async with instance.app.app_context(_manifest()):
-            resp = await router.create_preset(_request("POST", "/api/presets", body=_create_body("vers")))
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=_create_body("vers")))
             assert resp.status_code == 501
-            assert "versioned-document store" in _err(resp)
-            assert json.loads(bytes(resp.body))["code"] == "versioning-not-configured"
+            assert "versioned-document store" in response_error(resp)
+            assert response_json(resp)["code"] == "versioning-not-configured"
             # Nothing was registered — the refusal is total, not a partial create.
             assert not instance.app.preset_manager.is_registered("vers")
 
@@ -1404,7 +1407,7 @@ def test_delete_store_less_404_without_opening_store(store_less, emit):
         async with instance.app.app_context(_manifest()):
             # No preset can exist store-less, so any delete is a 404 that never opens
             # the versioned store.
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/ghost", name="ghost"))
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/ghost", name="ghost"))
             assert resp.status_code == 404
 
     asyncio.run(run())
@@ -1413,7 +1416,8 @@ def test_delete_store_less_404_without_opening_store(store_less, emit):
 # -- rename ------------------------------------------------------------------
 
 
-def test_rename_moves_row_rebinds_and_emits_once(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_rename_moves_row_rebinds_and_emits_once(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("old", base_tool="echo", fixed_kwargs={}, extensions=[["exta"]], description="d")
@@ -1423,12 +1427,12 @@ def test_rename_moves_row_rebinds_and_emits_once(pg, emit):
             emit.clear()
 
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
+                json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             # No worker bus is configured here, so the embedded new-name rebind fan-out
             # collapses to the ``local-only`` report; the identity fields are unchanged.
-            body = _data(resp)
+            body = response_data(resp)
             assert body["fanout"]["mode"] == "local-only"
             assert {k: v for k, v in body.items() if k != "fanout"} == {
                 "name": "new",
@@ -1437,8 +1441,10 @@ def test_rename_moves_row_rebinds_and_emits_once(pg, emit):
             }
 
             # Store row moved; the full version history is intact under the new name.
-            assert [d["name"] for d in _non_role_documents(pg)] == ["new"]
-            versions = _data(await router.list_versions(_request("GET", "/api/presets/new/versions", name="new")))
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["new"]
+            versions = response_data(
+                await router.list_versions(json_request("GET", "/api/presets/new/versions", name="new"))
+            )
             assert [v["version"] for v in versions] == [1, 2]
 
             # Old base + branch gone; new base + branch bound with the identical baked
@@ -1458,38 +1464,38 @@ def test_rename_moves_row_rebinds_and_emits_once(pg, emit):
     asyncio.run(run())
 
 
-def test_rename_invalid_and_noop_names_400(pg, emit):
+def test_rename_invalid_and_noop_names_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("old", fixed_kwargs={"units": "v"})
             emit.clear()
             for bad in ("", "a/b", "x" * 65):
                 resp = await router.rename_preset(
-                    _request("POST", "/api/presets/old/rename", name="old", body={"new_name": bad})
+                    json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": bad})
                 )
                 assert resp.status_code == 400, bad
             # Missing new_name.
             assert (
-                await router.rename_preset(_request("POST", "/api/presets/old/rename", name="old", body={}))
+                await router.rename_preset(json_request("POST", "/api/presets/old/rename", name="old", body={}))
             ).status_code == 400
             # A no-op rename is a loud 400, never a silent 200.
             noop = await router.rename_preset(
-                _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "old"})
+                json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "old"})
             )
             assert noop.status_code == 400
-            assert "differ" in _err(noop)
+            assert "differ" in response_error(noop)
             # Nothing moved, nothing emitted.
-            assert [d["name"] for d in _non_role_documents(pg)] == ["old"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["old"]
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_rename_absent_old_404(pg, emit):
+def test_rename_absent_old_404(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/nope/rename", name="nope", body={"new_name": "x"})
+                json_request("POST", "/api/presets/nope/rename", name="nope", body={"new_name": "x"})
             )
             assert resp.status_code == 404
 
@@ -1502,141 +1508,140 @@ def test_rename_store_less_404_without_opening_store(store_less, emit):
             # No preset can exist store-less, so a rename is a 404 that never opens the
             # versioned store.
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/ghost/rename", name="ghost", body={"new_name": "x"})
+                json_request("POST", "/api/presets/ghost/rename", name="ghost", body={"new_name": "x"})
             )
             assert resp.status_code == 404
 
     asyncio.run(run())
 
 
-def test_rename_onto_foreign_live_tool_409(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_rename_onto_foreign_live_tool_409(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("old", base_tool="echo", fixed_kwargs={})
             emit.clear()
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "weather"})
+                json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "weather"})
             )
             assert resp.status_code == 409
-            assert "collides with an existing tool" in _err(resp)
+            assert "collides with an existing tool" in response_error(resp)
             # Untouched: old still bound, store row still "old", no emit.
             assert await instance.app.tools.run_tool("old", {"text": "hi"}) == "hi"
-            assert [d["name"] for d in _non_role_documents(pg)] == ["old"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["old"]
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_rename_onto_existing_preset_409(pg, emit):
+def test_rename_onto_existing_preset_409(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("old", fixed_kwargs={"units": "a"})
             await _create_versioned("taken", fixed_kwargs={"units": "b"})
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "taken"})
+                json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "taken"})
             )
             assert resp.status_code == 409
-            assert "already exists" in _err(resp)
+            assert "already exists" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_rename_quarantined_old_409(pg, emit):
+def test_rename_quarantined_old_409(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            await instance.app.presets.store.create_preset(_spec("orphan", base_tool="gone_tool"), extensions=[])
+            await instance.app.presets.store.create_preset(
+                _spec("orphan", base_tool="gone_tool"), extensions=[], ownership=DEPLOYMENT_PRESET
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("orphan")
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/orphan/rename", name="orphan", body={"new_name": "clean"})
+                json_request("POST", "/api/presets/orphan/rename", name="orphan", body={"new_name": "clean"})
             )
             assert resp.status_code == 409
-            assert "delete-only" in _err(resp)
+            assert "delete-only" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_rename_onto_quarantined_new_409(pg, emit):
+def test_rename_onto_quarantined_new_409(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("old", fixed_kwargs={"units": "v"})
-            await instance.app.presets.store.create_preset(_spec("orphan", base_tool="gone_tool"), extensions=[])
+            await instance.app.presets.store.create_preset(
+                _spec("orphan", base_tool="gone_tool"), extensions=[], ownership=DEPLOYMENT_PRESET
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("orphan")
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "orphan"})
+                json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "orphan"})
             )
             assert resp.status_code == 409
-            assert "delete the quarantined record first" in _err(resp)
-
-    asyncio.run(run())
-
-
-def test_rename_onto_agent_tool_name_400(pg, emit, monkeypatch):
-    async def run():
-        async with instance.app.app_context(_manifest()):
-            await _create_versioned("old", fixed_kwargs={"units": "v"})
-            # An agent's ``tool_name`` may not be a bound tool, so name_conflicts misses
-            # it — the dedicated agent-name-space guard catches it with a 400. The
-            # guard lives on the operation, so the seam is patched there.
-            monkeypatch.setattr(preset_ops, "_agent_tool_names", lambda: {"agentic"})
-            resp = await router.rename_preset(
-                _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "agentic"})
-            )
-            assert resp.status_code == 400
-            assert "agent tool name" in _err(resp)
+            assert "delete the quarantined record first" in response_error(resp)
 
     asyncio.run(run())
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_rename_blocked_by_referencing_presets_409_lists_all_sorted(pg, emit):
+def test_rename_blocked_by_referencing_presets_409_lists_all_sorted(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("target", base_tool="weather", fixed_kwargs={"units": "v"})
-            # Two presets whose ACTIVE body composes "target" — one via top-level
-            # tool_names, one via a nested subagents spec. Seeded through the GENERIC
+            # Two presets whose ACTIVE body composes "target" — one via the plan's refs,
+            # one via a plan step. Seeded through the GENERIC
             # store (the referee scan reads active bodies, not the live registry);
             # neutral names pin the SORTED, fully-listed referee message.
             direct = PresetBody(
-                base_tool="authorable_agent", description="d", fixed_kwargs={"tool_names": ["target"]}, extensions=[]
+                base_tool="plan_tool", description="d", fixed_kwargs={"plan": {"refs": ["target"]}}, extensions=[]
             )
             nested = PresetBody(
-                base_tool="authorable_agent",
+                base_tool="plan_tool",
                 description="d",
-                fixed_kwargs={"subagents": [{"tool_names": ["target"]}]},
+                fixed_kwargs={"plan": {"steps": [{"id": "a", "tool": "target"}]}},
                 extensions=[],
             )
-            await instance.app.versioning.store.create("preset", "z_ref", direct.model_dump())
-            await instance.app.versioning.store.create("preset", "a_ref", nested.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "z_ref", direct.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
+            await instance.app.versioning.store.create(
+                "preset", "a_ref", nested.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             emit.clear()
 
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/target/rename", name="target", body={"new_name": "renamed"})
+                json_request("POST", "/api/presets/target/rename", name="target", body={"new_name": "renamed"})
             )
             assert resp.status_code == 409
-            assert "held by:\n- preset 'a_ref'\n- preset 'z_ref'\n" in _err(resp)  # every referee, sorted
-            # Nothing moved, nothing emitted.
-            assert await instance.app.tools.run_tool("target", {"city": "x"}) == {"city": "x", "units": "v"}
+            assert (
+                "held by:\n- preset 'a_ref' composes 'target'\n- preset 'z_ref' composes 'target'\n"
+            ) in response_error(resp)  # every referee, sorted
+            # Nothing moved, nothing emitted: the preset still runs as it did, probed as the
+            # platform itself so the probe needs no caller's grants.
+            from tai42_skeleton.authz.execution import bind_internal_identity
+
+            async with bind_internal_identity():
+                assert await instance.app.tools.run_tool("target", {"city": "x"}) == {"city": "x", "units": "v"}
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_rename_rejected_while_reloading(pg, emit):
+def test_rename_rejected_while_reloading(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("old", fixed_kwargs={"units": "v"})
             async with reload_gate.driving():
                 resp = await router.rename_preset(
-                    _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
+                    json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
                 )
             assert resp.status_code == 503
 
     asyncio.run(run())
 
 
-def test_rename_register_failure_compensates_repoints_store_no_emit(pg, emit, monkeypatch, backend):
+@pytest.mark.usefixtures("as_the_platform")
+def test_rename_register_failure_compensates_repoints_store_no_emit(versioning_pg, emit, monkeypatch, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("old", base_tool="echo", fixed_kwargs={})
@@ -1653,10 +1658,10 @@ def test_rename_register_failure_compensates_repoints_store_no_emit(pg, emit, mo
 
             with pytest.raises(TaiValidationError):
                 await router.rename_preset(
-                    _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
+                    json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
                 )
             # Store row re-pointed back to "old"; the OLD binding was never touched.
-            assert [d["name"] for d in _non_role_documents(pg)] == ["old"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["old"]
             assert (await instance.app.presets.store.get_preset("old")).active_version == 1
             assert await instance.app.tools.run_tool("old", {"text": "hi"}) == "hi"
             assert not instance.app.preset_manager.is_registered("new")
@@ -1743,7 +1748,11 @@ class _RecordingBus:
         return None
 
     async def census(self) -> list[WorkerRow]:
-        return [self._row]
+        return [self._row.model_copy(update={"env_readers": published_env_readers().digest})]
+
+    async def env_readers(self, digests: Sequence[str]) -> dict[str, tuple[EnvReader, ...]]:
+        own = published_env_readers()
+        return {own.digest: own.readers} if own.digest in digests else {}
 
     async def validate_targets(self, targets: Any) -> None:
         return None
@@ -1794,7 +1803,7 @@ def backend(monkeypatch) -> _RecordingBus:
     return fake
 
 
-def test_create_fans_out_reload_tool(pg, emit, backend):
+def test_create_fans_out_reload_tool(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
@@ -1804,13 +1813,13 @@ def test_create_fans_out_reload_tool(pg, emit, backend):
     asyncio.run(run())
 
 
-def test_save_version_fans_out_reload_tool(pg, emit, backend):
+def test_save_version_fans_out_reload_tool(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
             backend.reloaded.clear()
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
             )
             assert resp.status_code == 200
             assert backend.reloaded == [("preset", "wv")]
@@ -1818,7 +1827,7 @@ def test_save_version_fans_out_reload_tool(pg, emit, backend):
     asyncio.run(run())
 
 
-def test_rollback_fans_out_reload_tool(pg, emit, backend):
+def test_rollback_fans_out_reload_tool(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
@@ -1826,7 +1835,7 @@ def test_rollback_fans_out_reload_tool(pg, emit, backend):
             await instance.app.preset_manager.reload("wv")
             backend.reloaded.clear()
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
             )
             assert resp.status_code == 200
             assert backend.reloaded == [("preset", "wv")]
@@ -1834,33 +1843,35 @@ def test_rollback_fans_out_reload_tool(pg, emit, backend):
     asyncio.run(run())
 
 
-def test_delete_fans_out_remove_tool(pg, emit, backend):
+def test_delete_fans_out_remove_tool(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
             backend.reloaded.clear()
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/wv", name="wv"))
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/wv", name="wv"))
             assert resp.status_code == 200
             assert backend.removed == [("preset", "wv")]
 
     asyncio.run(run())
 
 
-def test_delete_conflicted_fans_out_remove_tool(pg, emit, backend):
+def test_delete_conflicted_fans_out_remove_tool(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/weather", name="weather"))
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/weather", name="weather"))
             assert resp.status_code == 200
             assert backend.removed == [("preset", "weather")]
 
     asyncio.run(run())
 
 
-def test_create_no_fanout_without_backend(pg, emit):
+def test_create_no_fanout_without_backend(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # No backend registered — the local apply IS the whole fleet, so nothing
@@ -1872,32 +1883,32 @@ def test_create_no_fanout_without_backend(pg, emit):
     asyncio.run(run())
 
 
-def test_create_fanout_failure_surfaces_after_store_write(pg, emit, backend):
+def test_create_fanout_failure_surfaces_after_store_write(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             backend.fail = True
             with pytest.raises(RuntimeError, match="did not confirm"):
                 await router.create_preset(
-                    _request("POST", "/api/presets", body=_create_body("wv", fixed_kwargs={"units": "v"}))
+                    json_request("POST", "/api/presets", body=_create_body("wv", fixed_kwargs={"units": "v"}))
                 )
             # The store write + local apply already landed before the fan-out raised —
             # re-running the mutation is the recovery, never a swallowed failure.
-            assert [d["name"] for d in _non_role_documents(pg)] == ["wv"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["wv"]
             assert instance.app.preset_manager.is_registered("wv")
 
     asyncio.run(run())
 
 
-def test_rename_fans_out_reload_new_before_remove_old(pg, emit, backend):
+def test_rename_fans_out_reload_new_before_remove_old(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("old", fixed_kwargs={"units": "v"})
             backend.reloaded.clear()
             backend.ops.clear()
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
+                json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             # Reload of the NEW name strictly BEFORE remove of the OLD name — both
             # briefly alive beats neither alive.
             assert backend.ops == [("reload", "preset", "new"), ("remove", "preset", "old")]
@@ -1905,40 +1916,40 @@ def test_rename_fans_out_reload_new_before_remove_old(pg, emit, backend):
     asyncio.run(run())
 
 
-def test_rename_no_fanout_without_backend(pg, emit):
+def test_rename_no_fanout_without_backend(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             assert instance.app.backends.backend is None
             await _create_versioned("old", fixed_kwargs={"units": "v"})
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
+                json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert instance.app.preset_manager.is_registered("new")
             assert not instance.app.preset_manager.is_registered("old")
 
     asyncio.run(run())
 
 
-def test_rename_reload_fanout_failure_does_not_publish_remove(pg, emit, backend):
+def test_rename_reload_fanout_failure_does_not_publish_remove(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("old", fixed_kwargs={"units": "v"})
             backend.fail = True
             with pytest.raises(RuntimeError, match="did not confirm"):
                 await router.rename_preset(
-                    _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
+                    json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
                 )
             # The reload broadcast raised, so the remove fan-out is never published.
             assert backend.removed == []
             # The store move + local rebind already landed before the fan-out raised.
-            assert [d["name"] for d in _non_role_documents(pg)] == ["new"]
+            assert [d["name"] for d in non_boot_documents(versioning_pg)] == ["new"]
             assert instance.app.preset_manager.is_registered("new")
 
     asyncio.run(run())
 
 
-def test_create_non_converged_fanout_logs_loud_error(pg, emit, backend, caplog):
+def test_create_non_converged_fanout_logs_loud_error(versioning_pg, emit, backend, caplog):
     async def run():
         async with instance.app.app_context(_manifest()):
             backend.non_converged = True
@@ -1955,14 +1966,14 @@ def test_create_non_converged_fanout_logs_loud_error(pg, emit, backend, caplog):
     assert any("gh-2" in r.getMessage() for r in errors)
 
 
-def test_delete_non_converged_fanout_logs_loud_error(pg, emit, backend, caplog):
+def test_delete_non_converged_fanout_logs_loud_error(versioning_pg, emit, backend, caplog):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
             backend.non_converged = True
             # The remove fan-out returns a reachable-but-non-converged report — the
             # loud non-convergence log must fire for the remove op too.
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/wv", name="wv"))
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/wv", name="wv"))
             assert resp.status_code == 200
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.operations._broadcast"):
@@ -1983,15 +1994,15 @@ def test_delete_non_converged_fanout_logs_loud_error(pg, emit, backend, caplog):
 # store) leaves the propagation proof unasserted — the exact deploy blind spot this closes.
 
 
-def test_create_response_embeds_reload_fanout_report(pg, emit, backend):
+def test_create_response_embeds_reload_fanout_report(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             backend.reload_reaches = {"serve-w2"}
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("wv", fixed_kwargs={"units": "v"}))
+                json_request("POST", "/api/presets", body=_create_body("wv", fixed_kwargs={"units": "v"}))
             )
-            assert resp.status_code == 200, _err(resp)
-            fanout = _data(resp)["fanout"]
+            assert resp.status_code == 200, response_error(resp)
+            fanout = response_data(resp)["fanout"]
             assert fanout["mode"] == "fleet"
             assert {r["name"]: r["outcome"] for r in fanout["results"]} == {
                 "serve-1": "applied",
@@ -2001,16 +2012,16 @@ def test_create_response_embeds_reload_fanout_report(pg, emit, backend):
     asyncio.run(run())
 
 
-def test_save_version_response_embeds_reload_fanout_report(pg, emit, backend):
+def test_save_version_response_embeds_reload_fanout_report(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
             backend.reload_reaches = {"serve-w2"}
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
             )
-            assert resp.status_code == 200, _err(resp)
-            fanout = _data(resp)["fanout"]
+            assert resp.status_code == 200, response_error(resp)
+            fanout = response_data(resp)["fanout"]
             assert fanout["mode"] == "fleet"
             assert {r["name"]: r["outcome"] for r in fanout["results"]} == {
                 "serve-1": "applied",
@@ -2020,7 +2031,7 @@ def test_save_version_response_embeds_reload_fanout_report(pg, emit, backend):
     asyncio.run(run())
 
 
-def test_rollback_response_embeds_reload_fanout_report(pg, emit, backend):
+def test_rollback_response_embeds_reload_fanout_report(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
@@ -2028,10 +2039,10 @@ def test_rollback_response_embeds_reload_fanout_report(pg, emit, backend):
             await instance.app.preset_manager.reload("wv")
             backend.reload_reaches = {"serve-w2"}
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
             )
-            assert resp.status_code == 200, _err(resp)
-            fanout = _data(resp)["fanout"]
+            assert resp.status_code == 200, response_error(resp)
+            fanout = response_data(resp)["fanout"]
             assert fanout["mode"] == "fleet"
             assert {r["name"]: r["outcome"] for r in fanout["results"]} == {
                 "serve-1": "applied",
@@ -2041,19 +2052,19 @@ def test_rollback_response_embeds_reload_fanout_report(pg, emit, backend):
     asyncio.run(run())
 
 
-def test_rename_response_embeds_reload_fanout_report(pg, emit, backend):
+def test_rename_response_embeds_reload_fanout_report(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("old", fixed_kwargs={"units": "v"})
             backend.reload_reaches = {"serve-w2"}
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
+                json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             # ``reload_reaches`` populates ONLY the reload op, so a ``"fleet"`` report
             # carrying serve-w2 proves the embedded field is the NEW-name rebind fan-out
             # (the primary propagation), not the old-name removal teardown.
-            fanout = _data(resp)["fanout"]
+            fanout = response_data(resp)["fanout"]
             assert fanout["mode"] == "fleet"
             assert {r["name"]: r["outcome"] for r in fanout["results"]} == {
                 "serve-1": "applied",
@@ -2063,30 +2074,32 @@ def test_rename_response_embeds_reload_fanout_report(pg, emit, backend):
     asyncio.run(run())
 
 
-def test_delete_response_embeds_remove_fanout_report(pg, emit, backend):
+def test_delete_response_embeds_remove_fanout_report(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/wv", name="wv"))
-            assert resp.status_code == 200, _err(resp)
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/wv", name="wv"))
+            assert resp.status_code == 200, response_error(resp)
             # The remove fan-out reaches no recorded sibling here, so the report collapses
             # to ``local-only`` — but the field IS present and ``fleet_fanout``-shaped, the
             # same read-your-writes signal the reload doors carry.
-            assert _data(resp)["fanout"]["mode"] == "local-only"
+            assert response_data(resp)["fanout"]["mode"] == "local-only"
 
     asyncio.run(run())
 
 
-def test_delete_conflicted_response_embeds_remove_fanout_report(pg, emit, backend):
+def test_delete_conflicted_response_embeds_remove_fanout_report(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/weather", name="weather"))
-            assert resp.status_code == 200, _err(resp)
-            assert _data(resp)["fanout"]["mode"] == "local-only"
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/weather", name="weather"))
+            assert resp.status_code == 200, response_error(resp)
+            assert response_data(resp)["fanout"]["mode"] == "local-only"
 
     asyncio.run(run())
 
@@ -2094,7 +2107,8 @@ def test_delete_conflicted_response_embeds_remove_fanout_report(pg, emit, backen
 # -- preset tool-reloader (backend-bus dispatch target) ----------------------
 
 
-def test_preset_tool_reloader_reload_rebinds_from_active_body(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_preset_tool_reloader_reload_rebinds_from_active_body(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
@@ -2107,7 +2121,7 @@ def test_preset_tool_reloader_reload_rebinds_from_active_body(pg, emit):
     asyncio.run(run())
 
 
-def test_preset_tool_reloader_remove_tears_down(pg, emit):
+def test_preset_tool_reloader_remove_tears_down(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
@@ -2118,11 +2132,13 @@ def test_preset_tool_reloader_remove_tears_down(pg, emit):
     asyncio.run(run())
 
 
-def test_preset_tool_reloader_remove_drops_quarantine(pg, emit):
+def test_preset_tool_reloader_remove_drops_quarantine(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
             await instance.app.admin.run_tool_reload("preset", "remove", "weather")
@@ -2131,7 +2147,8 @@ def test_preset_tool_reloader_remove_drops_quarantine(pg, emit):
     asyncio.run(run())
 
 
-def test_preset_tool_reloader_remove_conflicted_spares_foreign_tool(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_preset_tool_reloader_remove_conflicted_spares_foreign_tool(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # ``weather`` is a REAL manifest-bound foreign tool. A store row colliding
@@ -2140,7 +2157,9 @@ def test_preset_tool_reloader_remove_conflicted_spares_foreign_tool(pg, emit):
             # must ONLY drop the quarantine entry — tearing the name down would
             # destroy the foreign tool that owns it.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
 
@@ -2154,7 +2173,7 @@ def test_preset_tool_reloader_remove_conflicted_spares_foreign_tool(pg, emit):
     asyncio.run(run())
 
 
-def test_preset_tool_reloader_reload_missing_row_raises(pg, emit):
+def test_preset_tool_reloader_reload_missing_row_raises(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A bogus fan-out must fail loudly — reload of a name with no store row
@@ -2165,7 +2184,7 @@ def test_preset_tool_reloader_reload_missing_row_raises(pg, emit):
     asyncio.run(run())
 
 
-def test_preset_tool_reloader_unknown_action_raises(pg, emit):
+def test_preset_tool_reloader_unknown_action_raises(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             with pytest.raises(ValueError, match="Unknown tool-reload action"):
@@ -2177,15 +2196,17 @@ def test_preset_tool_reloader_unknown_action_raises(pg, emit):
 # -- conflicted_reason -------------------------------------------------------
 
 
-def test_conflicted_reason_present_in_list_and_detail(pg, emit):
+def test_conflicted_reason_present_in_list_and_detail(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A stored preset whose name is a live base tool quarantines on rehydrate.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
 
-            rows = _data(await router.list_presets(_request("GET", "/api/presets")))
+            rows = response_data(await router.list_presets(json_request("GET", "/api/presets")))
             row = next(r for r in rows if r["name"] == "weather")
             assert row["conflicted"] is True
             assert "occupied by an existing tool" in row["conflicted_reason"]
@@ -2193,14 +2214,14 @@ def test_conflicted_reason_present_in_list_and_detail(pg, emit):
     asyncio.run(run())
 
 
-def test_conflicted_reason_null_when_healthy(pg, emit):
+def test_conflicted_reason_null_when_healthy(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
-            rows = _data(await router.list_presets(_request("GET", "/api/presets")))
+            rows = response_data(await router.list_presets(json_request("GET", "/api/presets")))
             assert rows[0]["conflicted"] is False
             assert rows[0]["conflicted_reason"] is None
-            detail = _data(await router.get_preset(_request("GET", "/api/presets/ver", name="ver")))
+            detail = response_data(await router.get_preset(json_request("GET", "/api/presets/ver", name="ver")))
             assert detail["conflicted_reason"] is None
 
     asyncio.run(run())
@@ -2208,32 +2229,35 @@ def test_conflicted_reason_null_when_healthy(pg, emit):
 
 # -- referees door -----------------------------------------------------------
 
-_COMPOSER_HOLDER = {
-    "kind": "preset",
-    "tag": "presets",
-    "name": "composer",
-    "locator": {},
-    "summary": "preset 'composer'",
-}
+
+def _composer_holder(composed: str) -> dict[str, object]:
+    return {
+        "kind": "preset",
+        "tag": "presets",
+        "name": "composer",
+        "locator": {},
+        "summary": f"preset 'composer' composes {composed!r}",
+        "owned_kind": "presets",
+    }
 
 
 def _referees_request(name: str, action: str) -> Request:
-    return _request("GET", f"/api/presets/{name}/referees", query=f"action={action}", name=name)
+    return json_request("GET", f"/api/presets/{name}/referees", query=f"action={action}", name=name)
 
 
-def test_referees_empty(pg, emit):
+def test_referees_empty(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
             for action in ("rename", "delete"):
-                data = _data(await router.preset_referees(_referees_request("ver", action)))
+                data = response_data(await router.preset_referees(_referees_request("ver", action)))
                 assert data == {"action": action, "holders": []}
 
     asyncio.run(run())
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_referees_lists_referencing_presets(pg, emit):
+def test_referees_lists_referencing_presets(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("leaf", base_tool="weather", fixed_kwargs={"units": "v"})
@@ -2241,46 +2265,50 @@ def test_referees_lists_referencing_presets(pg, emit):
             # Seeded through the GENERIC store (the referee scan reads active bodies,
             # not the live registry).
             composer = PresetBody(
-                base_tool="authorable_agent", description="d", fixed_kwargs={"tool_names": ["leaf"]}, extensions=[]
+                base_tool="plan_tool", description="d", fixed_kwargs={"plan": {"refs": ["leaf"]}}, extensions=[]
             )
-            await instance.app.versioning.store.create("preset", "composer", composer.model_dump())
-            data = _data(await router.preset_referees(_referees_request("leaf", "rename")))
-            assert data == {"action": "rename", "holders": [_COMPOSER_HOLDER]}
+            await instance.app.versioning.store.create(
+                "preset", "composer", composer.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
+            data = response_data(await router.preset_referees(_referees_request("leaf", "rename")))
+            assert data == {"action": "rename", "holders": [_composer_holder("leaf")]}
 
     asyncio.run(run())
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_referees_lists_presets_composing_a_branch_of_the_preset(pg, emit):
+def test_referees_lists_presets_composing_a_branch_of_the_preset(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("leaf", base_tool="weather", fixed_kwargs={"units": "v"}, extensions=[["exta"]])
             # A rename of ``leaf`` also renames its ``leaf_exta`` branch, so a preset composing
             # that branch as a tool is stranded by the rename exactly like one composing ``leaf``.
             composer = PresetBody(
-                base_tool="authorable_agent", description="d", fixed_kwargs={"tool_names": ["leaf_exta"]}, extensions=[]
+                base_tool="plan_tool", description="d", fixed_kwargs={"plan": {"refs": ["leaf_exta"]}}, extensions=[]
             )
-            await instance.app.versioning.store.create("preset", "composer", composer.model_dump())
-            data = _data(await router.preset_referees(_referees_request("leaf", "rename")))
-            assert data == {"action": "rename", "holders": [_COMPOSER_HOLDER]}
+            await instance.app.versioning.store.create(
+                "preset", "composer", composer.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
+            data = response_data(await router.preset_referees(_referees_request("leaf", "rename")))
+            assert data == {"action": "rename", "holders": [_composer_holder("leaf_exta")]}
 
-            rows = {r["name"]: r for r in _data(await router.list_presets(_request("GET", "/api/presets")))}
+            rows = {r["name"]: r for r in response_data(await router.list_presets(json_request("GET", "/api/presets")))}
             assert rows["leaf"]["used_by"] == ["composer"]
             assert rows["composer"]["uses"] == ["leaf"]
 
             emit.clear()
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/leaf/rename", name="leaf", body={"new_name": "renamed"})
+                json_request("POST", "/api/presets/leaf/rename", name="leaf", body={"new_name": "renamed"})
             )
             assert resp.status_code == 409
-            assert "- preset 'composer'" in _err(resp)
+            assert "- preset 'composer' composes 'leaf_exta'\n" in response_error(resp)
             assert "leaf_exta" in await instance.app.tools.get_tools()
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_referees_404_unknown(pg, emit):
+def test_referees_404_unknown(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await router.preset_referees(_referees_request("nope", "rename"))
@@ -2289,11 +2317,11 @@ def test_referees_404_unknown(pg, emit):
     asyncio.run(run())
 
 
-def test_referees_refuses_a_missing_or_unknown_action(pg, emit):
+def test_referees_refuses_a_missing_or_unknown_action(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
-            missing = await router.preset_referees(_request("GET", "/api/presets/ver/referees", name="ver"))
+            missing = await router.preset_referees(json_request("GET", "/api/presets/ver/referees", name="ver"))
             assert missing.status_code == 422
             unknown = await router.preset_referees(_referees_request("ver", "detach"))
             assert unknown.status_code == 422
@@ -2302,7 +2330,7 @@ def test_referees_refuses_a_missing_or_unknown_action(pg, emit):
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_referees_delete_lists_the_delete_vetoes_the_gate_refuses_on(pg, emit):
+def test_referees_delete_lists_the_delete_vetoes_the_gate_refuses_on(versioning_pg, emit):
     holder = ReferenceHolder(kind="fixture holder", tag="tools", name="n1", summary="item 'n1' binding references it")
 
     async def _veto(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
@@ -2313,15 +2341,41 @@ def test_referees_delete_lists_the_delete_vetoes_the_gate_refuses_on(pg, emit):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
             instance.app.tools.register_delete_referee(_veto)
             try:
-                data = _data(await router.preset_referees(_referees_request("ver", "delete")))
+                data = response_data(await router.preset_referees(_referees_request("ver", "delete")))
                 assert data == {"action": "delete", "holders": [holder.model_dump()]}
                 # The rename gather does not ask the delete vetoes.
-                assert _data(await router.preset_referees(_referees_request("ver", "rename")))["holders"] == []
-                resp = await router.delete_preset(_request("DELETE", "/api/presets/ver", name="ver"))
+                assert response_data(await router.preset_referees(_referees_request("ver", "rename")))["holders"] == []
+                resp = await router.delete_preset(json_request("DELETE", "/api/presets/ver", name="ver"))
                 assert resp.status_code == 409
-                assert json.loads(bytes(resp.body))["holders"] == data["holders"]
+                assert response_json(resp)["holders"] == data["holders"]
             finally:
                 instance.app._delete_referee_registry.reset()
+
+    asyncio.run(run())
+
+
+@pytest.mark.usefixtures("admin_caller")
+@pytest.mark.parametrize("composed", ["leaf", "leaf_exta"], ids=["the-preset", "a-branch"])
+def test_delete_is_refused_while_a_stored_preset_composes_a_name_it_removes(versioning_pg, emit, composed):
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            await _create_versioned("leaf", base_tool="weather", fixed_kwargs={"units": "v"}, extensions=[["exta"]])
+            composer = PresetBody(
+                base_tool="plan_tool", description="d", fixed_kwargs={"plan": {"refs": [composed]}}, extensions=[]
+            )
+            await instance.app.versioning.store.create(
+                "preset", "composer", composer.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
+            data = response_data(await router.preset_referees(_referees_request("leaf", "delete")))
+            assert data == {"action": "delete", "holders": [_composer_holder(composed)]}
+
+            emit.clear()
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/leaf", name="leaf"))
+            assert resp.status_code == 409
+            assert response_json(resp)["holders"] == data["holders"]
+            assert f"- preset 'composer' composes {composed!r}\n" in response_error(resp)
+            assert "leaf_exta" in await instance.app.tools.get_tools()
+            assert emit == []
 
     asyncio.run(run())
 
@@ -2330,98 +2384,106 @@ def test_referees_delete_lists_the_delete_vetoes_the_gate_refuses_on(pg, emit):
 
 
 def _validate(body: dict[str, Any]):
-    return router.validate_preset(_request("POST", "/api/presets/validate", body=body))
+    return router.validate_preset(json_request("POST", "/api/presets/validate", body=body))
 
 
-def test_validate_create_valid(pg, emit):
+def test_validate_create_valid(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            data = _data(await _validate({"name": "newp", "base_tool": "weather", "fixed_kwargs": {"units": "x"}}))
+            data = response_data(
+                await _validate({"name": "newp", "base_tool": "weather", "fixed_kwargs": {"units": "x"}})
+            )
             assert data == {"valid": True, "error": None}
             # A dry-run writes nothing.
-            assert _non_role_documents(pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_validate_create_unknown_base_tool(pg, emit):
+def test_validate_create_unknown_base_tool(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            data = _data(await _validate({"name": "newp", "base_tool": "ghost"}))
+            data = response_data(await _validate({"name": "newp", "base_tool": "ghost"}))
             assert data["valid"] is False
             assert "not a registered tool" in data["error"]
 
     asyncio.run(run())
 
 
-def test_validate_create_over_a_preset_branch_verdict(pg, emit):
+def test_validate_create_over_a_preset_branch_verdict(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("src", fixed_kwargs={"units": "v"}, extensions=[["exta"]])
-            data = _data(await _validate({"name": "onbranch", "base_tool": "src_exta"}))
+            data = response_data(await _validate({"name": "onbranch", "base_tool": "src_exta"}))
             assert data == {"valid": False, "error": "base tool 'src_exta' is derived from preset 'src'"}
 
     asyncio.run(run())
 
 
-def test_validate_create_bad_kwarg(pg, emit):
+def test_validate_create_bad_kwarg(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            data = _data(await _validate({"name": "newp", "base_tool": "weather", "fixed_kwargs": {"bogus": 1}}))
+            data = response_data(
+                await _validate({"name": "newp", "base_tool": "weather", "fixed_kwargs": {"bogus": 1}})
+            )
             assert data["valid"] is False
             assert "cannot bind" in data["error"]
 
     asyncio.run(run())
 
 
-def test_validate_create_invalid_combo(pg, emit):
+def test_validate_create_invalid_combo(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            data = _data(await _validate({"name": "newp", "base_tool": "weather", "extensions": [["ghost_ext"]]}))
+            data = response_data(
+                await _validate({"name": "newp", "base_tool": "weather", "extensions": [["ghost_ext"]]})
+            )
             assert data["valid"] is False
             assert "unknown extension" in data["error"]
 
     asyncio.run(run())
 
 
-def test_validate_create_schema_mismatch(pg, emit):
+def test_validate_create_schema_mismatch(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
-            data = _data(await _validate({"name": "newp", "base_tool": "weather", "output_schema": {"type": "string"}}))
+            data = response_data(
+                await _validate({"name": "newp", "base_tool": "weather", "output_schema": {"type": "string"}})
+            )
             assert data["valid"] is False
             assert "object schema" in data["error"]
 
     asyncio.run(run())
 
 
-def test_validate_create_name_collision(pg, emit):
+def test_validate_create_name_collision(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # ``weather`` is a live base tool — a create under that name collides.
-            data = _data(await _validate({"name": "weather", "base_tool": "echo"}))
+            data = response_data(await _validate({"name": "weather", "base_tool": "echo"}))
             assert data["valid"] is False
             assert "collides with an existing tool" in data["error"]
 
     asyncio.run(run())
 
 
-def test_validate_create_missing_base_tool_400(pg, emit):
+def test_validate_create_missing_base_tool_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await _validate({"name": "newp"})
             assert resp.status_code == 400
-            assert "base_tool" in _err(resp)
+            assert "base_tool" in response_error(resp)
 
     asyncio.run(run())
 
 
-def test_validate_create_good_state_binding_is_clean(pg, emit):
+def test_validate_create_good_state_binding_is_clean(versioning_pg, emit):
     # The validate door must not IGNORE ``state_binding``: a well-formed binding validates
     # clean, and the dry run writes nothing (no attach).
     async def run():
         async with instance.app.app_context(_manifest()):
-            data = _data(
+            data = response_data(
                 await _validate(
                     {
                         "name": "newp",
@@ -2432,18 +2494,18 @@ def test_validate_create_good_state_binding_is_clean(pg, emit):
                 )
             )
             assert data == {"valid": True, "error": None}
-            assert _non_role_documents(pg) == []
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
 
 
-def test_validate_create_bad_state_binding_is_an_invalid_verdict(pg, emit):
+def test_validate_create_bad_state_binding_is_an_invalid_verdict(versioning_pg, emit):
     # A binding the create/save door would refuse (here an un-compilable subject jq) is an
     # invalid verdict at the validate door too — not a silently-passed check.
     async def run():
         async with instance.app.app_context(_manifest()):
-            data = _data(
+            data = response_data(
                 await _validate(
                     {
                         "name": "newp",
@@ -2456,17 +2518,17 @@ def test_validate_create_bad_state_binding_is_an_invalid_verdict(pg, emit):
             )
             assert data["valid"] is False
             assert "state_binding" in data["error"]
-            assert _non_role_documents(pg) == []
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
 
-def test_validate_version_bad_state_binding_is_an_invalid_verdict(pg, emit):
+def test_validate_version_bad_state_binding_is_an_invalid_verdict(versioning_pg, emit):
     # VERSION mode threads ``state_binding`` through the same check.
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
-            data = _data(
+            data = response_data(
                 await _validate(
                     {
                         "name": "ver",
@@ -2483,44 +2545,44 @@ def test_validate_version_bad_state_binding_is_an_invalid_verdict(pg, emit):
 # -- validate door: version mode ---------------------------------------------
 
 
-def test_validate_version_valid(pg, emit):
+def test_validate_version_valid(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
-            data = _data(await _validate({"name": "ver", "fixed_kwargs": {"units": "y"}}))
+            data = response_data(await _validate({"name": "ver", "fixed_kwargs": {"units": "y"}}))
             assert data == {"valid": True, "error": None}
 
     asyncio.run(run())
 
 
-def test_validate_version_invalid_combo(pg, emit):
+def test_validate_version_invalid_combo(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", base_tool="echo")
-            data = _data(await _validate({"name": "ver", "extensions": [["ghost_ext"]]}))
+            data = response_data(await _validate({"name": "ver", "extensions": [["ghost_ext"]]}))
             assert data["valid"] is False
             assert "unknown extension" in data["error"]
 
     asyncio.run(run())
 
 
-def test_validate_version_absent_fields_carry_forward(pg, emit):
+def test_validate_version_absent_fields_carry_forward(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
             # No fields at all — everything carries forward from the active body, so
             # the draft is valid.
-            data = _data(await _validate({"name": "ver"}))
+            data = response_data(await _validate({"name": "ver"}))
             assert data == {"valid": True, "error": None}
 
     asyncio.run(run())
 
 
-def test_validate_version_provided_differing_base_tool(pg, emit):
+def test_validate_version_provided_differing_base_tool(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", base_tool="weather", fixed_kwargs={"units": "v"})
-            data = _data(await _validate({"name": "ver", "base_tool": "echo"}))
+            data = response_data(await _validate({"name": "ver", "base_tool": "echo"}))
             assert data["valid"] is False
             assert data["error"] == (
                 "base_tool differs from the preset's active base tool; a version cannot change the base tool"
@@ -2529,43 +2591,42 @@ def test_validate_version_provided_differing_base_tool(pg, emit):
     asyncio.run(run())
 
 
-def test_validate_version_differing_description_ok(pg, emit):
+def test_validate_version_differing_description_ok(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"}, description="original")
             # ``description`` IS a settable version field now — a differing non-empty
             # value is a valid version draft, not a refusal.
-            data = _data(await _validate({"name": "ver", "description": "changed"}))
+            data = response_data(await _validate({"name": "ver", "description": "changed"}))
             assert data == {"valid": True, "error": None}
 
     asyncio.run(run())
 
 
-def test_validate_version_empty_description_invalid(pg, emit):
+def test_validate_version_empty_description_invalid(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"}, description="original")
-            # An explicit empty description is an invalid version draft (mirrors the
-            # store view's non-empty gate).
-            data = _data(await _validate({"name": "ver", "description": ""}))
+            # An explicit empty description is an invalid version draft (the body rule's verdict).
+            data = response_data(await _validate({"name": "ver", "description": ""}))
             assert data["valid"] is False
             assert "description must not be empty" in data["error"]
 
     asyncio.run(run())
 
 
-def test_validate_matching_base_tool_and_description_ok(pg, emit):
+def test_validate_matching_base_tool_and_description_ok(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", base_tool="weather", fixed_kwargs={"units": "v"}, description="keep")
             # Providing the SAME base_tool / description as active is not a change.
-            data = _data(await _validate({"name": "ver", "base_tool": "weather", "description": "keep"}))
+            data = response_data(await _validate({"name": "ver", "base_tool": "weather", "description": "keep"}))
             assert data == {"valid": True, "error": None}
 
     asyncio.run(run())
 
 
-def test_validate_version_quarantined_is_invalid(pg, emit):
+def test_validate_version_quarantined_is_invalid(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             # A stored preset whose NAME is a live tool rehydrates into quarantine —
@@ -2573,11 +2634,13 @@ def test_validate_version_quarantined_is_invalid(pg, emit):
             # ``echo`` fully bindable, so the bind chain alone would say valid. The
             # version-mode door must mirror save_version's first gate and reject it.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
 
-            data = _data(await _validate({"name": "weather", "fixed_kwargs": {}}))
+            data = response_data(await _validate({"name": "weather", "fixed_kwargs": {}}))
             assert data["valid"] is False
             assert data["error"] == "preset 'weather' is conflicted and is delete-only"
 
@@ -2593,7 +2656,7 @@ def test_validate_store_less_501(monkeypatch, emit):
         async with instance.app.app_context(_manifest()):
             resp = await _validate({"name": "newp", "base_tool": "weather"})
             assert resp.status_code == 501
-            assert json.loads(bytes(resp.body))["code"] == "versioning-not-configured"
+            assert response_json(resp)["code"] == "versioning-not-configured"
 
     asyncio.run(run())
 
@@ -2601,14 +2664,15 @@ def test_validate_store_less_501(monkeypatch, emit):
 # -- version-tags door -------------------------------------------------------
 
 
-def test_set_version_tags_reflected_in_list_no_rebind(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_set_version_tags_reflected_in_list_no_rebind(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
             assert emit == ["tool"]  # only the create emitted
 
             resp = await router.set_preset_version_tags(
-                _request(
+                json_request(
                     "PUT",
                     "/api/presets/ver/versions/1/tags",
                     body={"tags": ["stable", "reviewed"]},
@@ -2617,11 +2681,13 @@ def test_set_version_tags_reflected_in_list_no_rebind(pg, emit):
                 )
             )
             assert resp.status_code == 200
-            assert _data(resp) == {"name": "ver", "version": 1, "tags": ["stable", "reviewed"]}
+            assert response_data(resp) == {"name": "ver", "version": 1, "tags": ["stable", "reviewed"]}
 
             # ``list_versions`` reflects the new tags; the body is unchanged and the
             # tool never rebound (no new emit, same baked value).
-            versions = _data(await router.list_versions(_request("GET", "/api/presets/ver/versions", name="ver")))
+            versions = response_data(
+                await router.list_versions(json_request("GET", "/api/presets/ver/versions", name="ver"))
+            )
             assert versions[0]["tags"] == ["stable", "reviewed"]
             assert emit == ["tool"]
             assert await instance.app.tools.run_tool("ver", {"city": "x"}) == {"city": "x", "units": "v"}
@@ -2629,49 +2695,51 @@ def test_set_version_tags_reflected_in_list_no_rebind(pg, emit):
     asyncio.run(run())
 
 
-def test_set_version_tags_clear(pg, emit):
+def test_set_version_tags_clear(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
             resp = await router.set_preset_version_tags(
-                _request("PUT", "/api/presets/ver/versions/1/tags", body={"tags": []}, name="ver", version="1")
+                json_request("PUT", "/api/presets/ver/versions/1/tags", body={"tags": []}, name="ver", version="1")
             )
-            assert _data(resp) == {"name": "ver", "version": 1, "tags": []}
-            versions = _data(await router.list_versions(_request("GET", "/api/presets/ver/versions", name="ver")))
+            assert response_data(resp) == {"name": "ver", "version": 1, "tags": []}
+            versions = response_data(
+                await router.list_versions(json_request("GET", "/api/presets/ver/versions", name="ver"))
+            )
             assert versions[0]["tags"] == []
 
     asyncio.run(run())
 
 
-def test_set_version_tags_404_unknown_preset(pg, emit):
+def test_set_version_tags_404_unknown_preset(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await router.set_preset_version_tags(
-                _request("PUT", "/api/presets/nope/versions/1/tags", body={"tags": []}, name="nope", version="1")
+                json_request("PUT", "/api/presets/nope/versions/1/tags", body={"tags": []}, name="nope", version="1")
             )
             assert resp.status_code == 404
 
     asyncio.run(run())
 
 
-def test_set_version_tags_404_unknown_version(pg, emit):
+def test_set_version_tags_404_unknown_version(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
             resp = await router.set_preset_version_tags(
-                _request("PUT", "/api/presets/ver/versions/99/tags", body={"tags": []}, name="ver", version="99")
+                json_request("PUT", "/api/presets/ver/versions/99/tags", body={"tags": []}, name="ver", version="99")
             )
             assert resp.status_code == 404
 
     asyncio.run(run())
 
 
-def test_set_version_tags_bad_body_400(pg, emit):
+def test_set_version_tags_bad_body_400(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("ver", fixed_kwargs={"units": "v"})
             resp = await router.set_preset_version_tags(
-                _request("PUT", "/api/presets/ver/versions/1/tags", body={"tags": "nope"}, name="ver", version="1")
+                json_request("PUT", "/api/presets/ver/versions/1/tags", body={"tags": "nope"}, name="ver", version="1")
             )
             assert resp.status_code == 400
 
@@ -2686,16 +2754,18 @@ def test_set_version_tags_bad_body_400(pg, emit):
 # the post-apply fleet, and a sibling that departed mid-write converges silently.
 
 
-def test_every_reload_door_pins_the_membership_before_it_applies(pg, emit, backend):
+def test_every_reload_door_pins_the_membership_before_it_applies(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             backend.live = {"serve-2"}
 
             await _create_versioned("wv", fixed_kwargs={"units": "v1"})
             await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"fixed_kwargs": {"units": "v2"}})
             )
-            await router.rollback_preset(_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1}))
+            await router.rollback_preset(
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+            )
 
             # create / save_version / rollback — none of them may publish with no
             # snapshot at all, which is what ``None`` would mean.
@@ -2704,18 +2774,20 @@ def test_every_reload_door_pins_the_membership_before_it_applies(pg, emit, backe
     asyncio.run(run())
 
 
-def test_every_remove_door_pins_the_membership_before_it_applies(pg, emit, backend):
+def test_every_remove_door_pins_the_membership_before_it_applies(versioning_pg, emit, backend):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             backend.expected_at_start_calls.clear()
             backend.live = {"serve-2"}
 
-            await router.delete_preset(_request("DELETE", "/api/presets/wv", name="wv"))
-            await router.delete_preset(_request("DELETE", "/api/presets/weather", name="weather"))
+            await router.delete_preset(json_request("DELETE", "/api/presets/wv", name="wv"))
+            await router.delete_preset(json_request("DELETE", "/api/presets/weather", name="weather"))
 
             # The soft-delete door and the conflicted hard-delete door alike.
             assert backend.expected_at_start_calls == [{"serve-2": 1}] * 2
@@ -2723,20 +2795,24 @@ def test_every_remove_door_pins_the_membership_before_it_applies(pg, emit, backe
     asyncio.run(run())
 
 
-def test_a_sibling_that_departs_during_a_create_is_still_owed_a_confirmation(pg, emit, backend, monkeypatch):
+def _with_the_sibling_departing(backend, call):
+    """``call`` with every live sibling departed the moment it starts."""
+
+    async def _departing(*args, **kwargs):
+        backend.live.clear()
+        return await call(*args, **kwargs)
+
+    return _departing
+
+
+def test_a_sibling_that_departs_during_a_create_is_still_owed_a_confirmation(versioning_pg, emit, backend, monkeypatch):
     async def run():
         async with instance.app.app_context(_manifest()):
             backend.live = {"serve-2"}
             mgr = instance.app.preset_manager
-            register = mgr.register
-
-            async def _departing_register(*args, **kwargs):
-                # The sibling's presence fades WHILE this worker registers — the exact
-                # window between the pre-apply snapshot and the publish-time census.
-                backend.live.clear()
-                return await register(*args, **kwargs)
-
-            monkeypatch.setattr(mgr, "register", _departing_register)
+            # The sibling's presence fades WHILE this worker registers — the exact
+            # window between the pre-apply snapshot and the publish-time census.
+            monkeypatch.setattr(mgr, "register", _with_the_sibling_departing(backend, mgr.register))
 
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
 
@@ -2749,22 +2825,16 @@ def test_a_sibling_that_departs_during_a_create_is_still_owed_a_confirmation(pg,
     asyncio.run(run())
 
 
-def test_a_sibling_that_departs_during_a_delete_is_still_owed_a_confirmation(pg, emit, backend, monkeypatch):
+def test_a_sibling_that_departs_during_a_delete_is_still_owed_a_confirmation(versioning_pg, emit, backend, monkeypatch):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("wv", fixed_kwargs={"units": "v"})
             backend.expected_at_start_calls.clear()
             backend.live = {"serve-2"}
             mgr = instance.app.preset_manager
-            remove = mgr.remove
+            monkeypatch.setattr(mgr, "remove", _with_the_sibling_departing(backend, mgr.remove))
 
-            async def _departing_remove(*args, **kwargs):
-                backend.live.clear()
-                return await remove(*args, **kwargs)
-
-            monkeypatch.setattr(mgr, "remove", _departing_remove)
-
-            resp = await router.delete_preset(_request("DELETE", "/api/presets/wv", name="wv"))
+            resp = await router.delete_preset(json_request("DELETE", "/api/presets/wv", name="wv"))
 
             assert resp.status_code == 200
             assert backend.live == set()
@@ -2773,26 +2843,20 @@ def test_a_sibling_that_departs_during_a_delete_is_still_owed_a_confirmation(pg,
     asyncio.run(run())
 
 
-def test_rename_judges_both_halves_against_one_pre_rename_snapshot(pg, emit, backend, monkeypatch):
+def test_rename_judges_both_halves_against_one_pre_rename_snapshot(versioning_pg, emit, backend, monkeypatch):
     async def run():
         async with instance.app.app_context(_manifest()):
             await _create_versioned("old", fixed_kwargs={"units": "v"})
             backend.expected_at_start_calls.clear()
             backend.live = {"serve-2"}
             mgr = instance.app.preset_manager
-            remove = mgr.remove
-
-            async def _departing_remove(*args, **kwargs):
-                backend.live.clear()
-                return await remove(*args, **kwargs)
-
-            monkeypatch.setattr(mgr, "remove", _departing_remove)
+            monkeypatch.setattr(mgr, "remove", _with_the_sibling_departing(backend, mgr.remove))
 
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
+                json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
             )
 
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             # The reload and the remove are two halves of ONE rename, so both are judged
             # against the fleet as it stood before the rename began. Re-censusing between
             # them would judge the remove against a membership the reload already aged —
@@ -2802,7 +2866,7 @@ def test_rename_judges_both_halves_against_one_pre_rename_snapshot(pg, emit, bac
     asyncio.run(run())
 
 
-def test_a_failed_op_start_census_is_loud_but_never_aborts_the_fan_out(pg, emit, backend, caplog):
+def test_a_failed_op_start_census_is_loud_but_never_aborts_the_fan_out(versioning_pg, emit, backend, caplog):
     async def run():
         async with instance.app.app_context(_manifest()):
             backend.census_error = RuntimeError("census read timed out")
@@ -2819,7 +2883,7 @@ def test_a_failed_op_start_census_is_loud_but_never_aborts_the_fan_out(pg, emit,
     asyncio.run(run())
 
 
-def test_rename_expects_the_remove_from_every_worker_its_reload_reached(pg, emit, backend, monkeypatch):
+def test_rename_expects_the_remove_from_every_worker_its_reload_reached(versioning_pg, emit, backend, monkeypatch):
     """The joiner shape: S rehydrates the OLD name before the rename commits,
     announces itself ready after it, and its presence fades again while the reload
     broadcast runs.
@@ -2838,10 +2902,10 @@ def test_rename_expects_the_remove_from_every_worker_its_reload_reached(pg, emit
             backend.reload_reaches = {"serve-9"}
 
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
+                json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
             )
 
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             reload_expected, remove_expected = backend.expected_at_start_calls
             assert reload_expected == {}
             # Carried at generation 0 — below every minted life — so a reply from a
@@ -2852,7 +2916,7 @@ def test_rename_expects_the_remove_from_every_worker_its_reload_reached(pg, emit
     asyncio.run(run())
 
 
-def test_rename_keeps_the_pre_rename_generation_for_a_worker_owed_it_from_the_start(pg, emit, backend):
+def test_rename_keeps_the_pre_rename_generation_for_a_worker_owed_it_from_the_start(versioning_pg, emit, backend):
     # A worker present at the snapshot is re-admitted at its SNAPSHOT life, exactly
     # as the bus's own carry-forward does; the union must not overwrite that with a
     # later reading.
@@ -2864,10 +2928,10 @@ def test_rename_keeps_the_pre_rename_generation_for_a_worker_owed_it_from_the_st
             backend.reload_reaches = {"serve-2"}
 
             resp = await router.rename_preset(
-                _request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
+                json_request("POST", "/api/presets/old/rename", name="old", body={"new_name": "new"})
             )
 
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert backend.expected_at_start_calls == [{"serve-2": 1}, {"serve-2": 1}]
 
     asyncio.run(run())
@@ -2877,7 +2941,7 @@ _ROUTE_BINDING = {"states": [{"state": "status", "subject_expr": {"content": ".x
 _ROUTE_BINDING2 = {"states": [{"state": "alerts", "subject_expr": {"content": ".y"}}]}
 
 
-def test_create_and_save_version_thread_the_state_binding_over_http(pg, emit):
+def test_create_and_save_version_thread_the_state_binding_over_http(versioning_pg, emit):
     # The HTTP extractors must not drop ``state_binding``: create stores it, save-version
     # replaces it, an omitted key carries forward, and an explicit ``null`` clears it.
     from tai42_contract.states import StateBinding
@@ -2885,55 +2949,55 @@ def test_create_and_save_version_thread_the_state_binding_over_http(pg, emit):
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("wv", state_binding=_ROUTE_BINDING))
+                json_request("POST", "/api/presets", body=_create_body("wv", state_binding=_ROUTE_BINDING))
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             # The active spec (what the preset read + every dispatch serve) carries it — the
             # extractor threaded the body binding through the op, store write and register.
             spec = instance.app.preset_manager.get_spec("wv")
             assert spec.state_binding == StateBinding.model_validate(_ROUTE_BINDING)
 
             r2 = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": _ROUTE_BINDING2})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": _ROUTE_BINDING2})
             )
-            assert r2.status_code == 200, _err(r2)
+            assert r2.status_code == 200, response_error(r2)
             assert instance.app.preset_manager.get_spec("wv").state_binding == StateBinding.model_validate(
                 _ROUTE_BINDING2
             )
 
             # No ``state_binding`` key → carry-forward (still the second binding).
             r3 = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"description": "d2"})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"description": "d2"})
             )
-            assert r3.status_code == 200, _err(r3)
+            assert r3.status_code == 200, response_error(r3)
             assert instance.app.preset_manager.get_spec("wv").state_binding == StateBinding.model_validate(
                 _ROUTE_BINDING2
             )
 
             # Explicit ``null`` with the key present → clears the binding.
             r4 = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": None})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": None})
             )
-            assert r4.status_code == 200, _err(r4)
+            assert r4.status_code == 200, response_error(r4)
             assert instance.app.preset_manager.get_spec("wv").state_binding is None
 
     asyncio.run(run())
 
 
-def test_create_refuses_a_state_binding_naming_an_id_the_store_lacks(pg, emit, monkeypatch):
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", RecordingStorage())
+def test_create_refuses_a_state_binding_naming_an_id_the_store_lacks(versioning_pg, emit, monkeypatch):
+    monkeypatch.setattr(instance.app._storage_registry, "_provider", InMemoryBytesStorage())
     binding = {"states": [{"state": "status", "subject_expr": {"id": "jq/subject"}}]}
 
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("wv", state_binding=binding))
+                json_request("POST", "/api/presets", body=_create_body("wv", state_binding=binding))
             )
             assert resp.status_code == 400
-            assert _err(resp) == (
+            assert response_error(resp) == (
                 "invalid state_binding: stored id 'jq/subject' at states[0].subject_expr is not a stored template"
             )
-            assert _non_role_documents(pg) == []
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
@@ -2964,7 +3028,7 @@ def _patch_fake_states(monkeypatch, *, existing: set[str], attached: set[tuple[s
         if template not in existing:
             raise StateNotFoundError(f"template {template!r} does not exist")
 
-    async def attach(state, template, body, *, skip_reconcilers=False):
+    async def attach(state, template, body):
         await check_attach(state, template, body)
         attached.add((state, template))
         calls.append((state, template))
@@ -2981,7 +3045,7 @@ def _patch_fake_states(monkeypatch, *, existing: set[str], attached: set[tuple[s
     return calls
 
 
-def test_rollback_reattaches_the_target_version_binding(pg, emit, monkeypatch) -> None:
+def test_rollback_reattaches_the_target_version_binding(versioning_pg, emit, monkeypatch) -> None:
     # A rollback ACTIVATES the target version's binding, so it re-attaches the
     # binding's templates exactly as create/save do — a template detached since the version
     # was authored is restored, so the rolled-back binding is live again rather than faulting
@@ -2994,9 +3058,9 @@ def test_rollback_reattaches_the_target_version_binding(pg, emit, monkeypatch) -
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={}, state_binding=_TEMPLATED_BINDING)
             assert ("status", "t1") in attached  # create attached it
             r2 = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": None})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": None})
             )
-            assert r2.status_code == 200, _err(r2)  # v2 clears the binding, becomes active
+            assert r2.status_code == 200, response_error(r2)  # v2 clears the binding, becomes active
 
             # The template is detached out from under the historical version.
             attached.discard(("status", "t1"))
@@ -3004,9 +3068,9 @@ def test_rollback_reattaches_the_target_version_binding(pg, emit, monkeypatch) -
             emit.clear()
 
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             # The rollback re-attached the detached template.
             assert ("status", "t1") in attached
             assert ("status", "t1") in calls
@@ -3016,7 +3080,7 @@ def test_rollback_reattaches_the_target_version_binding(pg, emit, monkeypatch) -
     asyncio.run(run())
 
 
-def test_rollback_refuses_when_target_binding_template_is_gone(pg, emit, monkeypatch) -> None:
+def test_rollback_refuses_when_target_binding_template_is_gone(versioning_pg, emit, monkeypatch) -> None:
     # A rollback to a version whose binding names a template whose DEFINITION is gone cannot
     # re-attach it — a loud 404 naming the absent template that re-points nothing, never a
     # bricked preset that faults at every run.
@@ -3028,9 +3092,9 @@ def test_rollback_refuses_when_target_binding_template_is_gone(pg, emit, monkeyp
 
             await _create_versioned("wv", base_tool="echo", fixed_kwargs={}, state_binding=_TEMPLATED_BINDING)
             r2 = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": None})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": None})
             )
-            assert r2.status_code == 200, _err(r2)
+            assert r2.status_code == 200, response_error(r2)
 
             # The template definition is deleted (and its attachment gone) after v2.
             attached.discard(("status", "t1"))
@@ -3038,10 +3102,10 @@ def test_rollback_refuses_when_target_binding_template_is_gone(pg, emit, monkeyp
             emit.clear()
 
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
             )
-            assert resp.status_code == 404, _err(resp)
-            assert _err(resp) == "invalid state_binding: template 't1' does not exist"
+            assert resp.status_code == 404, response_error(resp)
+            assert response_error(resp) == "invalid state_binding: template 't1' does not exist"
             # Nothing committed: the active version is unchanged and no emit fired.
             record = await instance.app.presets.store.get_preset("wv")
             assert record.active_version == 2
@@ -3082,7 +3146,7 @@ def _patch_binding_seams(monkeypatch, *, attach_error=None, validate_error=None)
     return calls
 
 
-def test_create_with_a_binding_naming_an_undeclared_state_is_not_found(pg, emit, monkeypatch) -> None:
+def test_create_with_a_binding_naming_an_undeclared_state_is_not_found(versioning_pg, emit, monkeypatch) -> None:
     from tai42_contract.states.errors import StateNotFoundError
 
     _patch_binding_seams(monkeypatch, attach_error=StateNotFoundError("state 'ghost' is not declared"))
@@ -3090,17 +3154,19 @@ def test_create_with_a_binding_naming_an_undeclared_state_is_not_found(pg, emit,
     async def run():
         async with instance.app.app_context(_manifest()):
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("wv", state_binding=_GHOST_BINDING))
+                json_request("POST", "/api/presets", body=_create_body("wv", state_binding=_GHOST_BINDING))
             )
-            assert resp.status_code == 404, _err(resp)
-            assert _err(resp) == "invalid state_binding: state 'ghost' is not declared"
-            assert _non_role_documents(pg) == []
+            assert resp.status_code == 404, response_error(resp)
+            assert response_error(resp) == "invalid state_binding: state 'ghost' is not declared"
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("fault_class", ["StatesError", "StatesNotConfiguredError"])
-def test_a_store_fault_at_each_preset_write_door_is_never_a_client_error(pg, emit, monkeypatch, fault_class) -> None:
+def test_a_store_fault_at_each_preset_write_door_is_never_a_client_error(
+    versioning_pg, emit, monkeypatch, fault_class
+) -> None:
     from tai42_contract.states import errors as states_errors
 
     fault = getattr(states_errors, fault_class)("store down")
@@ -3114,15 +3180,15 @@ def test_a_store_fault_at_each_preset_write_door_is_never_a_client_error(pg, emi
 
             with pytest.raises(type(fault), match="store down"):
                 await router.create_preset(
-                    _request("POST", "/api/presets", body=_create_body("other", state_binding=_ROUTE_BINDING))
+                    json_request("POST", "/api/presets", body=_create_body("other", state_binding=_ROUTE_BINDING))
                 )
             with pytest.raises(type(fault), match="store down"):
                 await router.save_version(
-                    _request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": _GHOST_BINDING})
+                    json_request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": _GHOST_BINDING})
                 )
             with pytest.raises(type(fault), match="store down"):
                 await router.rollback_preset(
-                    _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                    json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
                 )
             record = await instance.app.presets.store.get_preset("wv")
             assert record.active_version == 1
@@ -3131,7 +3197,9 @@ def test_a_store_fault_at_each_preset_write_door_is_never_a_client_error(pg, emi
 
 
 @pytest.mark.parametrize("fault_class", ["StatesError", "StatesNotConfiguredError"])
-def test_a_store_fault_at_the_dry_run_is_never_an_invalid_verdict(pg, emit, monkeypatch, fault_class) -> None:
+def test_a_store_fault_at_the_dry_run_is_never_an_invalid_verdict(
+    versioning_pg, emit, monkeypatch, fault_class
+) -> None:
     from tai42_contract.states import errors as states_errors
 
     fault = getattr(states_errors, fault_class)("store down")
@@ -3145,12 +3213,14 @@ def test_a_store_fault_at_the_dry_run_is_never_an_invalid_verdict(pg, emit, monk
     asyncio.run(run())
 
 
-def test_the_dry_run_validates_the_binding_and_never_attaches(pg, emit, monkeypatch) -> None:
+def test_the_dry_run_validates_the_binding_and_never_attaches(versioning_pg, emit, monkeypatch) -> None:
     calls = _patch_binding_seams(monkeypatch)
 
     async def run():
         async with instance.app.app_context(_manifest()):
-            data = _data(await _validate({"name": "newp", "base_tool": "weather", "state_binding": _GHOST_BINDING}))
+            data = response_data(
+                await _validate({"name": "newp", "base_tool": "weather", "state_binding": _GHOST_BINDING})
+            )
             assert data == {"valid": True, "error": None}
             assert calls["attach"] == []
             assert len(calls["validate"]) == 1
@@ -3158,40 +3228,44 @@ def test_the_dry_run_validates_the_binding_and_never_attaches(pg, emit, monkeypa
     asyncio.run(run())
 
 
-def test_a_dry_run_binding_refusal_is_an_invalid_state_binding_verdict(pg, emit, monkeypatch) -> None:
+def test_a_dry_run_binding_refusal_is_an_invalid_state_binding_verdict(versioning_pg, emit, monkeypatch) -> None:
     from tai42_contract.states.errors import StateNotFoundError
 
     _patch_binding_seams(monkeypatch, validate_error=StateNotFoundError("state 'ghost' is not declared"))
 
     async def run():
         async with instance.app.app_context(_manifest()):
-            data = _data(await _validate({"name": "newp", "base_tool": "weather", "state_binding": _GHOST_BINDING}))
+            data = response_data(
+                await _validate({"name": "newp", "base_tool": "weather", "state_binding": _GHOST_BINDING})
+            )
             assert data == {"valid": False, "error": "invalid state_binding: state 'ghost' is not declared"}
 
     asyncio.run(run())
 
 
-def test_a_document_rule_refusal_answers_its_own_text_never_the_binding_prefix(pg, emit, monkeypatch) -> None:
+def test_a_document_rule_refusal_answers_its_own_text_never_the_binding_prefix(
+    versioning_pg, emit, monkeypatch
+) -> None:
     from tai42_skeleton.presets import definition
     from tai42_skeleton.presets.definition import PresetDefinitionError
 
-    async def _refuse(body, *, name) -> None:
+    async def _refuse(body, *, name, rendered, description_given) -> None:
         raise PresetDefinitionError("probe body refusal")
 
     monkeypatch.setattr(definition, "_check_document", _refuse)
 
     async def run():
         async with instance.app.app_context(_manifest()):
-            resp = await router.create_preset(_request("POST", "/api/presets", body=_create_body("wv")))
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=_create_body("wv")))
             assert resp.status_code == 400
-            assert _err(resp) == "probe body refusal"
-            data = _data(await _validate({"name": "newp", "base_tool": "weather"}))
+            assert response_error(resp) == "probe body refusal"
+            data = response_data(await _validate({"name": "newp", "base_tool": "weather"}))
             assert data == {"valid": False, "error": "probe body refusal"}
 
     asyncio.run(run())
 
 
-def test_a_save_version_carrying_the_binding_forward_attaches_nothing(pg, emit, monkeypatch) -> None:
+def test_a_save_version_carrying_the_binding_forward_attaches_nothing(versioning_pg, emit, monkeypatch) -> None:
     calls = _patch_binding_seams(monkeypatch)
 
     async def run():
@@ -3199,14 +3273,14 @@ def test_a_save_version_carrying_the_binding_forward_attaches_nothing(pg, emit, 
             await _create_versioned("wv", state_binding=_ROUTE_BINDING)
             assert len(calls["attach"]) == 1
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"description": "d2"})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"description": "d2"})
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert len(calls["attach"]) == 1
             resp = await router.save_version(
-                _request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": _GHOST_BINDING})
+                json_request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": _GHOST_BINDING})
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert len(calls["attach"]) == 2
 
     asyncio.run(run())
@@ -3219,17 +3293,11 @@ def _wire_backup_onto(pg: FakeVersioningPg, monkeypatch) -> None:
     """Point the versioned-document backup's SQL at the SAME in-memory tables the preset store reads."""
     import tai42_skeleton.versioning.backup as versioning_backup
 
-    from ..versioning.test_backup import _FakeVersioningBackupPg
-
-    backup_pg = _FakeVersioningBackupPg()
+    backup_pg = FakeVersioningBackupPg()
     backup_pg.documents = pg.documents
     backup_pg.versions = pg.versions
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield backup_pg
-
-    monkeypatch.setattr(versioning_backup, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(versioning_backup, "client_ctx", client_ctx_yielding(backup_pg))
 
 
 def _preset_document(doc_id: int, name: str, body: dict[str, Any]) -> tuple[dict, dict]:
@@ -3241,6 +3309,7 @@ def _preset_document(doc_id: int, name: str, body: dict[str, Any]) -> tuple[dict
         "active_version": 1,
         "is_active": True,
         "created_at": created_at,
+        "ownership": DEPLOYMENT_PRESET_FIELDS,
     }
     version = {"id": doc_id, "document_id": doc_id, "version": 1, "body": body, "tags": [], "created_at": created_at}
     return document, version
@@ -3251,11 +3320,11 @@ def _restore_payload(*entries: tuple[int, str, dict[str, Any]]) -> dict[str, lis
     return {"documents": [d for d, _ in pairs], "versions": [v for _, v in pairs]}
 
 
-def test_a_preset_restore_never_runs_a_live_registry_rule(pg, emit, monkeypatch) -> None:
+def test_a_preset_restore_never_runs_a_live_registry_rule(versioning_pg, emit, monkeypatch) -> None:
     from tai42_skeleton.operations.presets.authoring import _dry_run_bind_error
     from tai42_skeleton.versioning.backup import import_versioned_documents
 
-    _wire_backup_onto(pg, monkeypatch)
+    _wire_backup_onto(versioning_pg, monkeypatch)
     payload = _restore_payload(
         (9001, "probe-base", {"base_tool": "weather", "description": "d"}),
         (9002, "probe-chained", {"base_tool": "probe-base", "description": "d"}),
@@ -3281,10 +3350,10 @@ def test_a_preset_restore_never_runs_a_live_registry_rule(pg, emit, monkeypatch)
 
             # The doors keep refusing the body the restore stored.
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("probe-later-copy", base_tool="later-tool"))
+                json_request("POST", "/api/presets", body=_create_body("probe-later-copy", base_tool="later-tool"))
             )
             assert resp.status_code == 400
-            assert _err(resp) == "base tool 'later-tool' is not a registered tool"
+            assert response_error(resp) == "base tool 'later-tool' is not a registered tool"
             bind_error = await _dry_run_bind_error("later-tool", {}, name="probe-later", description="d", extensions=[])
             assert bind_error is not None
             assert bind_error.startswith("preset 'probe-later' cannot bind: ")
@@ -3292,10 +3361,12 @@ def test_a_preset_restore_never_runs_a_live_registry_rule(pg, emit, monkeypatch)
     asyncio.run(run())
 
 
-def test_a_preset_restore_refuses_a_body_failing_a_document_rule_with_the_door_text(pg, emit, monkeypatch) -> None:
+def test_a_preset_restore_refuses_a_body_failing_a_document_rule_with_the_door_text(
+    versioning_pg, emit, monkeypatch
+) -> None:
     from tai42_skeleton.versioning.backup import import_versioned_documents
 
-    _wire_backup_onto(pg, monkeypatch)
+    _wire_backup_onto(versioning_pg, monkeypatch)
     bad_schema = {"base_tool": "weather", "description": "d", "output_schema": {"type": "string"}}
     payload = _restore_payload(
         (9011, "probe-schema", bad_schema),
@@ -3309,20 +3380,49 @@ def test_a_preset_restore_refuses_a_body_failing_a_document_rule_with_the_door_t
             assert report.errors == [f"preset 'probe-schema': {door_text}"]
             assert (report.created, report.skipped) == (1, 1)
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("probe-schema", output_schema={"type": "string"}))
+                json_request(
+                    "POST", "/api/presets", body=_create_body("probe-schema", output_schema={"type": "string"})
+                )
             )
             assert resp.status_code == 400
-            assert _err(resp) == door_text
+            assert response_error(resp) == door_text
 
     asyncio.run(run())
 
 
-def test_a_preset_restore_attaches_its_binding_and_refuses_a_bad_one_per_document(pg, emit, monkeypatch) -> None:
+def test_a_preset_restore_refuses_a_row_with_no_or_an_invalid_ownership_record_per_row(
+    versioning_pg, emit, monkeypatch
+) -> None:
+    from tai42_skeleton.versioning.backup import import_versioned_documents
+
+    _wire_backup_onto(versioning_pg, monkeypatch)
+    body = {"base_tool": "weather", "description": "d"}
+    payload = _restore_payload((9031, "probe-none", body), (9032, "probe-shared", body), (9033, "probe-good", body))
+    payload["documents"][0]["ownership"] = None
+    payload["documents"][1]["ownership"] = {"owner": "alice", "visibility": "shared"}
+
+    async def run():
+        async with instance.app.app_context(_manifest()):
+            report = await import_versioned_documents(payload)
+            assert (report.created, report.skipped) == (1, 2)
+            assert report.errors[0] == "preset 'probe-none': stored preset 'probe-none' carries no ownership record"
+            assert report.errors[1].startswith("preset 'probe-shared': ")
+            assert "shared_with" in report.errors[1]
+            assert {d["name"] for d in non_boot_documents(versioning_pg)} == {"probe-good"}
+            rows = response_data(await router.list_presets(json_request("GET", "/api/presets")))
+            assert [row["name"] for row in rows] == ["probe-good"]
+
+    asyncio.run(run())
+
+
+def test_a_preset_restore_attaches_its_binding_and_refuses_a_bad_one_per_document(
+    versioning_pg, emit, monkeypatch
+) -> None:
     from tai42_contract.states.errors import StateNotFoundError
 
     from tai42_skeleton.versioning.backup import import_versioned_documents
 
-    _wire_backup_onto(pg, monkeypatch)
+    _wire_backup_onto(versioning_pg, monkeypatch)
     calls = _patch_binding_seams(
         monkeypatch,
         attach_error=lambda b: (
@@ -3340,21 +3440,21 @@ def test_a_preset_restore_attaches_its_binding_and_refuses_a_bad_one_per_documen
             assert report.errors == ["preset 'probe-bad': state 'ghost' is not declared"]
             assert (report.created, report.skipped) == (1, 1)
             assert [b.states[0].state for b, _holder in calls["restore"]] == ["ghost", "status"]
-            assert {d["name"] for d in _non_role_documents(pg)} == {"probe-good"}
+            assert {d["name"] for d in non_boot_documents(versioning_pg)} == {"probe-good"}
 
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("fault_class", ["StatesError", "StatesNotConfiguredError"])
 def test_a_store_fault_during_a_preset_restore_fails_the_section_and_skips_nothing(
-    pg, emit, monkeypatch, fault_class
+    versioning_pg, emit, monkeypatch, fault_class
 ) -> None:
     from tai42_contract.states import errors as states_errors
 
     from tai42_skeleton.routers.backup import import_backup
 
     fault = getattr(states_errors, fault_class)("store down")
-    _wire_backup_onto(pg, monkeypatch)
+    _wire_backup_onto(versioning_pg, monkeypatch)
     calls = _patch_binding_seams(monkeypatch, attach_error=fault)
     payload = _restore_payload(
         (9031, "probe-bound", {"base_tool": "weather", "description": "d", "state_binding": _ROUTE_BINDING}),
@@ -3366,16 +3466,18 @@ def test_a_store_fault_during_a_preset_restore_fails_the_section_and_skips_nothi
         # The handler is called below the HTTP edge a request runs under.
         async with instance.app.app_context(_manifest()), stand_in_edge():
             resp = await import_backup(
-                _request("POST", "/api/backup/import", body={"document": document, "sections": ["versioned_documents"]})
+                json_request(
+                    "POST", "/api/backup/import", body={"document": document, "sections": ["versioned_documents"]}
+                )
             )
-            assert resp.status_code == 200, _err(resp)
-            data = _data(resp)
+            assert resp.status_code == 200, response_error(resp)
+            data = response_data(resp)
             assert data["ok"] is False
             section = data["sections"]["versioned_documents"]
             assert section["errors"] == ["store down"]
             assert (section["created"], section["updated"], section["skipped"]) == (0, 0, 0)
             assert len(calls["restore"]) == 1
-            assert _non_role_documents(pg) == []
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
@@ -3386,11 +3488,13 @@ def test_a_store_fault_during_a_preset_restore_fails_the_section_and_skips_nothi
 # these pin that each door's write and its failure run inside the region.
 
 
-def test_a_create_whose_name_claim_fails_raises_inside_its_binding_save_region(pg, emit, monkeypatch) -> None:
+def test_a_create_whose_name_claim_fails_raises_inside_its_binding_save_region(
+    versioning_pg, emit, monkeypatch
+) -> None:
     from tai42_skeleton.operations.errors import ConflictError
     from tai42_skeleton.operations.presets import create
 
-    async def _claim_conflicts(name, body, tags):
+    async def _claim_conflicts(name, body, tags, ownership_scope):
         raise ConflictError(f"preset {name!r} already exists")
 
     monkeypatch.setattr(create, "_claim_preset_name", _claim_conflicts)
@@ -3399,9 +3503,9 @@ def test_a_create_whose_name_claim_fails_raises_inside_its_binding_save_region(p
         async with instance.app.app_context(_manifest()):
             calls = _patch_binding_seams(monkeypatch)
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_create_body("wv", state_binding=_ROUTE_BINDING))
+                json_request("POST", "/api/presets", body=_create_body("wv", state_binding=_ROUTE_BINDING))
             )
-            assert resp.status_code == 409, _err(resp)
+            assert resp.status_code == 409, response_error(resp)
             assert len(calls["attach"]) == 1
             assert [exc is not None for exc in calls["exits"]] == [True]
 
@@ -3409,7 +3513,7 @@ def test_a_create_whose_name_claim_fails_raises_inside_its_binding_save_region(p
 
 
 def test_a_save_version_whose_reload_fails_re_points_and_raises_inside_its_binding_save_region(
-    pg, emit, monkeypatch
+    versioning_pg, emit, monkeypatch
 ) -> None:
     async def run():
         async with instance.app.app_context(_manifest()):
@@ -3422,7 +3526,7 @@ def test_a_save_version_whose_reload_fails_re_points_and_raises_inside_its_bindi
             monkeypatch.setattr(instance.app.preset_manager, "reload", _boom)
             with pytest.raises(TaiValidationError):
                 await router.save_version(
-                    _request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": _ROUTE_BINDING})
+                    json_request("POST", "/api/presets/wv/versions", name="wv", body={"state_binding": _ROUTE_BINDING})
                 )
             assert [type(exc) for exc in calls["exits"]] == [TaiValidationError]
             record = await instance.app.presets.store.get_preset("wv")
@@ -3431,7 +3535,7 @@ def test_a_save_version_whose_reload_fails_re_points_and_raises_inside_its_bindi
     asyncio.run(run())
 
 
-def test_a_rollback_whose_reload_fails_raises_inside_its_binding_save_region(pg, emit, monkeypatch) -> None:
+def test_a_rollback_whose_reload_fails_raises_inside_its_binding_save_region(versioning_pg, emit, monkeypatch) -> None:
     async def run():
         async with instance.app.app_context(_manifest()):
             calls = _patch_binding_seams(monkeypatch)
@@ -3445,7 +3549,7 @@ def test_a_rollback_whose_reload_fails_raises_inside_its_binding_save_region(pg,
             monkeypatch.setattr(instance.app.preset_manager, "reload", _boom)
             with pytest.raises(TaiValidationError):
                 await router.rollback_preset(
-                    _request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
+                    json_request("POST", "/api/presets/wv/rollback", name="wv", body={"version": 1})
                 )
             assert [type(exc) for exc in calls["exits"]] == [type(None), TaiValidationError]
 
@@ -3456,47 +3560,49 @@ def test_a_rollback_whose_reload_fails_raises_inside_its_binding_save_region(pg,
 
 
 _UNREADABLE = {
-    "error": "stored preset 'bad': fixed_kwargs.tool_names must be a list of tool names",
+    "error": "stored preset 'bad': plan must be an object; got str",
     "code": "stored-preset-unreadable",
     "preset": "bad",
 }
 
 
-def test_a_malformed_stored_body_is_a_500_naming_the_row_until_it_is_deleted(pg, emit, monkeypatch) -> None:
+def test_a_malformed_stored_body_is_a_500_naming_the_row_until_it_is_deleted(versioning_pg, emit, monkeypatch) -> None:
     async def run():
         async with instance.app.app_context(_manifest()):
             attached: set[tuple[str, str]] = set()
             calls = _patch_fake_states(monkeypatch, existing={"t1"}, attached=attached)
             await _create_versioned("ok")
-            body = PresetBody(
-                base_tool="authorable_agent", description="d", fixed_kwargs={"tool_names": "x"}, extensions=[]
+            body = PresetBody(base_tool="plan_tool", description="d", fixed_kwargs={"plan": "x"}, extensions=[])
+            await instance.app.versioning.store.create(
+                "preset", "bad", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
             )
-            await instance.app.versioning.store.create("preset", "bad", body.model_dump())
 
             for resp in (
-                await router.list_presets(_request("GET", "/api/presets")),
-                await router.get_preset(_request("GET", "/api/presets/bad", name="bad")),
+                await router.list_presets(json_request("GET", "/api/presets")),
+                await router.get_preset(json_request("GET", "/api/presets/bad", name="bad")),
                 await router.preset_referees(_referees_request("ok", "rename")),
             ):
                 assert resp.status_code == 500
-                assert json.loads(bytes(resp.body)) == _UNREADABLE
+                assert response_json(resp) == _UNREADABLE
             assert (await router.preset_referees(_referees_request("bad", "delete"))).status_code == 200
 
             create_q = _create_body("q", base_tool="echo", state_binding=_TEMPLATED_BINDING)
             for _ in range(2):
-                resp = await router.create_preset(_request("POST", "/api/presets", body=create_q))
+                resp = await router.create_preset(json_request("POST", "/api/presets", body=create_q))
                 assert resp.status_code == 500
-                assert json.loads(bytes(resp.body)) == _UNREADABLE
+                assert response_json(resp) == _UNREADABLE
             with pytest.raises(PresetNotFoundError):
                 await instance.app.presets.store.get_preset("q")
             assert calls == []
             assert attached == set()
 
-            assert (await router.delete_preset(_request("DELETE", "/api/presets/bad", name="bad"))).status_code == 200
-            assert (await router.list_presets(_request("GET", "/api/presets"))).status_code == 200
-            resp = await router.create_preset(_request("POST", "/api/presets", body=create_q))
-            assert resp.status_code == 200, _err(resp)
-            assert _data(resp)["name"] == "q"
+            assert (
+                await router.delete_preset(json_request("DELETE", "/api/presets/bad", name="bad"))
+            ).status_code == 200
+            assert (await router.list_presets(json_request("GET", "/api/presets"))).status_code == 200
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=create_q))
+            assert resp.status_code == 200, response_error(resp)
+            assert response_data(resp)["name"] == "q"
             assert calls == [("status", "t1")]
 
     asyncio.run(run())
@@ -3543,34 +3649,36 @@ def _mapped_body(name: str, **over: Any) -> dict[str, Any]:
 
 
 async def _create_mapped(name: str, **over: Any) -> None:
-    resp = await router.create_preset(_request("POST", "/api/presets", body=_mapped_body(name, **over)))
-    assert resp.status_code == 200, _err(resp)
+    resp = await router.create_preset(json_request("POST", "/api/presets", body=_mapped_body(name, **over)))
+    assert resp.status_code == 200, response_error(resp)
 
 
 async def _save(name: str, body: dict[str, Any]):
-    return await router.save_version(_request("POST", f"/api/presets/{name}/versions", name=name, body=body))
+    return await router.save_version(json_request("POST", f"/api/presets/{name}/versions", name=name, body=body))
 
 
-def test_create_with_maps_binds_the_mapped_tool_and_answers_them(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_create_with_maps_binds_the_mapped_tool_and_answers_them(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
-            resp = await router.create_preset(_request("POST", "/api/presets", body=_mapped_body("m")))
-            assert resp.status_code == 200, _err(resp)
-            data = _data(resp)
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=_mapped_body("m")))
+            assert resp.status_code == 200, response_error(resp)
+            data = response_data(resp)
             assert (data["input_map"], data["output_map"]) == (_INPUT_MAP, "ascii_upcase")
 
             assert await instance.app.tools.run_tool("m", {"place": "xy"}) == "XY:NONE:T1"
             active = await instance.app.presets.store.get_active_body("m")
             assert (active.input_map, active.output_map) == (_INPUT_MAP, "ascii_upcase")
-            detail = _data(await router.get_preset(_request("GET", "/api/presets/m", name="m")))
+            detail = response_data(await router.get_preset(json_request("GET", "/api/presets/m", name="m")))
             assert (detail["input_map"], detail["output_map"]) == (_INPUT_MAP, "ascii_upcase")
-            rows = _data(await router.list_presets(_request("GET", "/api/presets")))
+            rows = response_data(await router.list_presets(json_request("GET", "/api/presets")))
             assert [(r["input_map"], r["output_map"]) for r in rows] == [(_INPUT_MAP, "ascii_upcase")]
 
     asyncio.run(run())
 
 
-def test_a_mapped_preset_needs_no_input_schema_support_from_its_base(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_a_mapped_preset_needs_no_input_schema_support_from_its_base(versioning_pg, emit):
     # ``echo`` registers no input-schema support: the input map builds its whole argument object.
     text_schema = {
         "type": "object",
@@ -3583,16 +3691,16 @@ def test_a_mapped_preset_needs_no_input_schema_support_from_its_base(pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             draft = {key: value for key, value in body.items() if key != "description"}
-            assert _data(await _validate(draft)) == {"valid": True, "error": None}
-            resp = await router.create_preset(_request("POST", "/api/presets", body=body))
-            assert resp.status_code == 200, _err(resp)
+            assert response_data(await _validate(draft)) == {"valid": True, "error": None}
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=body))
+            assert resp.status_code == 200, response_error(resp)
             assert await instance.app.tools.run_tool("m", {"words": "hi"}) == "hi"
             resp = await _save("m", {"input_schema": text_schema, "input_map": "{text: (.words + .words)}"})
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert await instance.app.tools.run_tool("m", {"words": "hi"}) == "hihi"
             resp = await _save("m", {"input_map": None})
             assert resp.status_code == 400
-            assert _err(resp) == (
+            assert response_error(resp) == (
                 "preset 'm' cannot bind: base tool 'echo' does not accept a preset input_schema "
                 "(no PresetInputSchemaSupport is registered for it)"
             )
@@ -3600,91 +3708,97 @@ def test_a_mapped_preset_needs_no_input_schema_support_from_its_base(pg, emit):
     asyncio.run(run())
 
 
-def test_create_takes_a_map_as_a_templated_text_object(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_create_takes_a_map_as_a_templated_text_object(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_mapped_body("m", output_map={"content": "ascii_downcase"}))
+                json_request("POST", "/api/presets", body=_mapped_body("m", output_map={"content": "ascii_downcase"}))
             )
-            assert resp.status_code == 200, _err(resp)
-            assert _data(resp)["output_map"]["content"] == "ascii_downcase"
+            assert resp.status_code == 200, response_error(resp)
+            assert response_data(resp)["output_map"]["content"] == "ascii_downcase"
             assert await instance.app.tools.run_tool("m", {"place": "XY"}) == "xy:none:t1"
 
     asyncio.run(run())
 
 
-def test_create_answers_with_a_templated_text_schema_as_its_object(pg, emit):
+def test_create_answers_with_a_templated_text_schema_as_its_object(versioning_pg, emit):
     content = json.dumps({"type": "object", "properties": {"v": {"type": "string"}}})
 
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             resp = await router.create_preset(
-                _request(
+                json_request(
                     "POST",
                     "/api/presets",
                     body=_mapped_body("m", output_map="{v: .}", output_schema={"content": content}),
                 )
             )
-            assert resp.status_code == 200, _err(resp)
-            assert _data(resp)["output_schema"]["content"] == content
-            detail = _data(await router.get_preset(_request("GET", "/api/presets/m", name="m")))
+            assert resp.status_code == 200, response_error(resp)
+            assert response_data(resp)["output_schema"]["content"] == content
+            detail = response_data(await router.get_preset(json_request("GET", "/api/presets/m", name="m")))
             assert detail["output_schema"]["content"] == content
 
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("field", ["input_map", "output_map"])
-def test_a_map_that_is_neither_text_nor_a_templated_text_is_a_400_naming_the_field(pg, emit, field):
+def test_a_map_that_is_neither_text_nor_a_templated_text_is_a_400_naming_the_field(versioning_pg, emit, field):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
-            resp = await router.create_preset(_request("POST", "/api/presets", body=_mapped_body("m", **{field: 5})))
+            resp = await router.create_preset(
+                json_request("POST", "/api/presets", body=_mapped_body("m", **{field: 5}))
+            )
             assert resp.status_code == 400
-            assert _err(resp) == f"'{field}' must be a jq program string or a stored-body reference"
-            assert _non_role_documents(pg) == []
+            assert response_error(resp) == f"'{field}' must be a jq program string or a stored-body reference"
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
 
-def test_create_refuses_an_input_map_without_an_input_schema(pg, emit):
+def test_create_refuses_an_input_map_without_an_input_schema(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             resp = await router.create_preset(
-                _request("POST", "/api/presets", body=_mapped_body("m", input_schema=_OMIT))
+                json_request("POST", "/api/presets", body=_mapped_body("m", input_schema=_OMIT))
             )
             assert resp.status_code == 400
-            assert _err(resp) == _PAIRING
-            assert _non_role_documents(pg) == []
+            assert response_error(resp) == _PAIRING
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("field", ["input_map", "output_map"])
-def test_create_refuses_a_map_that_does_not_compile(pg, emit, field):
+def test_create_refuses_a_map_that_does_not_compile(versioning_pg, emit, field):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
-            resp = await router.create_preset(_request("POST", "/api/presets", body=_mapped_body("m", **{field: "{"})))
+            resp = await router.create_preset(
+                json_request("POST", "/api/presets", body=_mapped_body("m", **{field: "{"}))
+            )
             assert resp.status_code == 400
-            assert _err(resp).startswith(f"{field} is refused: ")
-            assert _non_role_documents(pg) == []
+            assert response_error(resp).startswith(f"{field} is refused: ")
+            assert non_boot_documents(versioning_pg) == []
 
     asyncio.run(run())
 
 
-def test_save_version_carries_clears_and_sets_the_maps(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_save_version_carries_clears_and_sets_the_maps(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             store = instance.app.presets.store
             await _create_mapped("m")
 
             resp = await _save("m", {"description": "d2"})
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             active = await store.get_active_body("m")
             assert (active.input_map, active.output_map) == (_INPUT_MAP, "ascii_upcase")
             assert await instance.app.tools.run_tool("m", {"place": "xy"}) == "XY:NONE:T1"
 
             resp = await _save("m", {"output_map": None})
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             active = await store.get_active_body("m")
             assert (active.input_map, active.output_map) == (_INPUT_MAP, None)
             assert await instance.app.tools.run_tool("m", {"place": "xy"}) == "xy:None:t1"
@@ -3692,45 +3806,46 @@ def test_save_version_carries_clears_and_sets_the_maps(pg, emit):
             resp = await _save(
                 "m", {"input_map": "{payload: {where: (.place + .place)}}", "output_map": "ascii_upcase"}
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert await instance.app.tools.run_tool("m", {"place": "xy"}) == "XYXY:NONE:T1"
             assert (await store.get_preset("m")).active_version == 4
 
     asyncio.run(run())
 
 
-def test_save_version_judges_a_map_against_the_carried_input_schema(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_save_version_judges_a_map_against_the_carried_input_schema(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             await _create_mapped("m", input_map=_OMIT, output_map=_OMIT)
 
             # The input schema carries forward, so the new input map pairs with it.
             resp = await _save("m", {"input_map": _INPUT_MAP})
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert await instance.app.tools.run_tool("m", {"place": "xy"}) == "xy:None:t1"
 
             # Clearing the schema under the carried input map is the pairing refusal; nothing is saved.
             resp = await _save("m", {"input_schema": None})
             assert resp.status_code == 400
-            assert _err(resp) == _PAIRING
+            assert response_error(resp) == _PAIRING
             assert (await instance.app.presets.store.get_preset("m")).active_version == 2
 
     asyncio.run(run())
 
 
-def test_save_version_refuses_a_map_that_does_not_compile(pg, emit):
+def test_save_version_refuses_a_map_that_does_not_compile(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             await _create_mapped("m")
             resp = await _save("m", {"output_map": "{"})
             assert resp.status_code == 400
-            assert _err(resp).startswith("output_map is refused: ")
+            assert response_error(resp).startswith("output_map is refused: ")
             assert (await instance.app.presets.store.get_preset("m")).active_version == 1
 
     asyncio.run(run())
 
 
-def test_save_version_refuses_a_map_over_the_compiled_cache_bound_as_bad_input(pg, emit, monkeypatch):
+def test_save_version_refuses_a_map_over_the_compiled_cache_bound_as_bad_input(versioning_pg, emit, monkeypatch):
     # A pool whose worker starts with a 1 KiB compiled cache stands in for the process's own.
     monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", "1024")
     reset_all_settings()
@@ -3743,8 +3858,8 @@ def test_save_version_refuses_a_map_over_the_compiled_cache_bound_as_bad_input(p
             await _create_mapped("m")
             resp = await _save("m", {"output_map": '"' + "x" * 4096 + '"'})
             assert resp.status_code == 400
-            assert _err(resp).startswith("output_map is refused: jq program source is ")
-            assert "over JQ_COMPILED_CACHE_SOURCE_BYTES=1024" in _err(resp)
+            assert response_error(resp).startswith("output_map is refused: jq program source is ")
+            assert "over JQ_COMPILED_CACHE_SOURCE_BYTES=1024" in response_error(resp)
             assert (await instance.app.presets.store.get_preset("m")).active_version == 1
 
     try:
@@ -3753,13 +3868,13 @@ def test_save_version_refuses_a_map_over_the_compiled_cache_bound_as_bad_input(p
         pool.stop()
 
 
-def test_the_save_version_emptiness_refusal_names_the_maps(pg, emit):
+def test_the_save_version_emptiness_refusal_names_the_maps(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             await _create_mapped("m")
             resp = await _save("m", {})
             assert resp.status_code == 400
-            assert _err(resp) == (
+            assert response_error(resp) == (
                 "body must provide at least one of 'fixed_kwargs', 'extensions', 'output_schema', "
                 "'input_schema', 'input_map', 'output_map', 'description', 'state_binding'"
             )
@@ -3767,7 +3882,8 @@ def test_the_save_version_emptiness_refusal_names_the_maps(pg, emit):
     asyncio.run(run())
 
 
-def test_rollback_restores_the_target_versions_maps(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_rollback_restores_the_target_versions_maps(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             await _create_mapped("m")
@@ -3775,42 +3891,45 @@ def test_rollback_restores_the_target_versions_maps(pg, emit):
             assert await instance.app.tools.run_tool("m", {"place": "xy"}) == "xy:None:t1"
 
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/m/rollback", name="m", body={"version": 1})
+                json_request("POST", "/api/presets/m/rollback", name="m", body={"version": 1})
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert await instance.app.tools.run_tool("m", {"place": "xy"}) == "XY:NONE:T1"
 
     asyncio.run(run())
 
 
-def test_validate_judges_the_maps_in_both_modes(pg, emit):
+def test_validate_judges_the_maps_in_both_modes(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             draft = {key: value for key, value in _mapped_body("newm").items() if key != "description"}
-            assert _data(await _validate(draft)) == {"valid": True, "error": None}
+            assert response_data(await _validate(draft)) == {"valid": True, "error": None}
             unpaired = {key: value for key, value in draft.items() if key != "input_schema"}
-            assert _data(await _validate(unpaired)) == {"valid": False, "error": _PAIRING}
+            assert response_data(await _validate(unpaired)) == {"valid": False, "error": _PAIRING}
 
             await _create_mapped("m")
-            assert _data(await _validate({"name": "m", "output_map": "ascii_downcase"})) == {
+            assert response_data(await _validate({"name": "m", "output_map": "ascii_downcase"})) == {
                 "valid": True,
                 "error": None,
             }
             # The input map carries forward, so clearing the schema is the pairing verdict.
-            assert _data(await _validate({"name": "m", "input_schema": None})) == {"valid": False, "error": _PAIRING}
-            verdict = _data(await _validate({"name": "m", "output_map": "{"}))
+            assert response_data(await _validate({"name": "m", "input_schema": None})) == {
+                "valid": False,
+                "error": _PAIRING,
+            }
+            verdict = response_data(await _validate({"name": "m", "output_map": "{"}))
             assert verdict["valid"] is False
             assert verdict["error"].startswith("output_map is refused: ")
-            assert _non_role_documents(pg)[0]["name"] == "m"
-            assert len(_non_role_documents(pg)) == 1
+            assert non_boot_documents(versioning_pg)[0]["name"] == "m"
+            assert len(non_boot_documents(versioning_pg)) == 1
 
     asyncio.run(run())
 
 
-def test_a_preset_restore_refuses_an_input_map_without_an_input_schema(pg, emit, monkeypatch) -> None:
+def test_a_preset_restore_refuses_an_input_map_without_an_input_schema(versioning_pg, emit, monkeypatch) -> None:
     from tai42_skeleton.versioning.backup import import_versioned_documents
 
-    _wire_backup_onto(pg, monkeypatch)
+    _wire_backup_onto(versioning_pg, monkeypatch)
     unpaired = {
         "base_tool": "payload_echo",
         "description": "d",
@@ -3870,46 +3989,49 @@ def _branched_body(name: str, input_schema: dict[str, Any], **over: Any) -> dict
 
 
 @pytest.mark.parametrize(("schema", "reason"), _UNPRESENTABLE)
-def test_create_refuses_an_input_schema_its_extensions_cannot_present(pg, emit, schema, reason):
+def test_create_refuses_an_input_schema_its_extensions_cannot_present(versioning_pg, emit, schema, reason):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
-            resp = await router.create_preset(_request("POST", "/api/presets", body=_branched_body("b", schema)))
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=_branched_body("b", schema)))
             assert resp.status_code == 400
-            assert _err(resp) == _UNPRESENTABLE_PREFIX + reason
-            assert _non_role_documents(pg) == []
+            assert response_error(resp) == _UNPRESENTABLE_PREFIX + reason
+            assert non_boot_documents(versioning_pg) == []
             assert emit == []
 
-            verdict = _data(await _validate(_branched_body("b", schema)))
+            verdict = response_data(await _validate(_branched_body("b", schema)))
             assert verdict == {"valid": False, "error": _UNPRESENTABLE_PREFIX + reason}
 
     asyncio.run(run())
 
 
-def test_an_open_input_schema_without_extensions_still_creates(pg, emit):
+@pytest.mark.usefixtures("as_the_platform")
+def test_an_open_input_schema_without_extensions_still_creates(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             body = _branched_body("open", _OPEN_SCHEMA)
             del body["extensions"]
-            resp = await router.create_preset(_request("POST", "/api/presets", body=body))
-            assert resp.status_code == 200, _err(resp)
+            resp = await router.create_preset(json_request("POST", "/api/presets", body=body))
+            assert resp.status_code == 200, response_error(resp)
             assert await instance.app.tools.run_tool("open", {"where": "xy"}) == "xy:3:t1"
 
     asyncio.run(run())
 
 
-def test_save_version_refuses_extensions_over_an_input_schema_they_cannot_present(pg, emit):
+def test_save_version_refuses_extensions_over_an_input_schema_they_cannot_present(versioning_pg, emit):
     reason = _UNPRESENTABLE_PREFIX + _UNPRESENTABLE[0][1]
 
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             closed = _branched_body("b", _PRESENTABLE_SCHEMA)
             del closed["extensions"]
-            assert (await router.create_preset(_request("POST", "/api/presets", body=closed))).status_code == 200
+            assert (await router.create_preset(json_request("POST", "/api/presets", body=closed))).status_code == 200
 
             resp = await _save("b", {"extensions": [["exta"]], "input_schema": _OPEN_SCHEMA})
             assert resp.status_code == 400
-            assert _err(resp) == reason
-            assert _data(await _validate({"name": "b", "extensions": [["exta"]], "input_schema": _OPEN_SCHEMA})) == {
+            assert response_error(resp) == reason
+            assert response_data(
+                await _validate({"name": "b", "extensions": [["exta"]], "input_schema": _OPEN_SCHEMA})
+            ) == {
                 "valid": False,
                 "error": reason,
             }
@@ -3918,38 +4040,43 @@ def test_save_version_refuses_extensions_over_an_input_schema_they_cannot_presen
             assert (await _save("b", {"input_schema": _OPEN_SCHEMA})).status_code == 200
             resp = await _save("b", {"extensions": [["exta"]]})
             assert resp.status_code == 400
-            assert _err(resp) == reason
-            assert _data(await _validate({"name": "b", "extensions": [["exta"]]})) == {"valid": False, "error": reason}
+            assert response_error(resp) == reason
+            assert response_data(await _validate({"name": "b", "extensions": [["exta"]]})) == {
+                "valid": False,
+                "error": reason,
+            }
             assert (await instance.app.presets.store.get_preset("b")).active_version == 2
 
     asyncio.run(run())
 
 
-def test_rollback_refuses_a_version_whose_input_schema_its_extensions_cannot_present(pg, emit):
+def test_rollback_refuses_a_version_whose_input_schema_its_extensions_cannot_present(versioning_pg, emit):
     async def run():
         async with instance.app.app_context(_maps_manifest()):
             store = instance.app.presets.store
             body = _branched_body("b", _OPEN_SCHEMA)
             del body["extensions"]
-            assert (await router.create_preset(_request("POST", "/api/presets", body=body))).status_code == 200
+            assert (await router.create_preset(json_request("POST", "/api/presets", body=body))).status_code == 200
             # A version written past the doors (as a restored history holds one), then the active one re-pointed.
             await store.save_version("b", extensions=[["exta"]])
             await store.rollback("b", 1)
 
             resp = await router.rollback_preset(
-                _request("POST", "/api/presets/b/rollback", name="b", body={"version": 2})
+                json_request("POST", "/api/presets/b/rollback", name="b", body={"version": 2})
             )
             assert resp.status_code == 400
-            assert _err(resp) == _UNPRESENTABLE_PREFIX + _UNPRESENTABLE[0][1]
+            assert response_error(resp) == _UNPRESENTABLE_PREFIX + _UNPRESENTABLE[0][1]
             assert (await store.get_preset("b")).active_version == 1
 
     asyncio.run(run())
 
 
-def test_a_preset_restore_refuses_extensions_over_an_input_schema_they_cannot_present(pg, emit, monkeypatch) -> None:
+def test_a_preset_restore_refuses_extensions_over_an_input_schema_they_cannot_present(
+    versioning_pg, emit, monkeypatch
+) -> None:
     from tai42_skeleton.versioning.backup import import_versioned_documents
 
-    _wire_backup_onto(pg, monkeypatch)
+    _wire_backup_onto(versioning_pg, monkeypatch)
     body = {
         "base_tool": "payload_echo",
         "description": "d",

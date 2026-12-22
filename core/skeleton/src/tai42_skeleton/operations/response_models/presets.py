@@ -11,18 +11,18 @@ from typing import Any
 
 from pydantic import BaseModel, RootModel
 from tai42_contract.app.responses import FanoutSummary
-from tai42_contract.presets import PresetInputMap, PresetOutputMap
+from tai42_contract.presets import PresetInputMap, PresetOutputMap, PresetOwnership
 from tai42_contract.template import TemplatedText
 from tai42_contract.versioning.models import DocumentVersion
 
 
-class PresetRecordView(BaseModel):
-    """A preset's record row.
+class PresetRecordView(PresetOwnership):
+    """A preset's record row: its ownership fields, its identity and its active body.
 
     ``extensions`` is the ordered extension combos; ``conflicted`` marks a quarantined record with its
-    ``conflicted_reason`` (``null`` when clean); ``uses`` / ``used_by`` are the sorted other presets this
-    body composes and that compose it. ``input_map`` / ``output_map`` are the stored jq programs (inline
-    text or a stored-body reference), ``null`` when unset.
+    ``conflicted_reason`` (``null`` when clean); ``uses`` / ``used_by`` are the sorted other presets in the
+    caller's reach that this body composes and that compose it. ``input_map`` / ``output_map`` are the
+    stored jq programs (inline text or a stored-body reference), ``null`` when unset.
     """
 
     name: str

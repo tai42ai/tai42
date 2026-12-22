@@ -18,14 +18,10 @@ import pytest
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.operations import interactions as ops
 
-from ._continuation_support import (
-    RecordingHooks,
-    async_req,
-    configure_interactions_store,
-    drain,
-    make_captured,
-    make_wired,
-)
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.hooks_manager import RecordingHooksManager
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import async_req, await_continuation_tasks, make_captured, make_wired
 
 _ABANDONED = "interactions_ask_expiry_abandoned"
 
@@ -51,12 +47,12 @@ def captured(monkeypatch):
 def hooks(monkeypatch):
     from tai42_skeleton.hooks import cache as hooks_cache
 
-    recording = RecordingHooks()
+    recording = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: recording)
     return recording
 
 
-def _abandoned(hooks: RecordingHooks) -> list[dict]:
+def _abandoned(hooks: RecordingHooksManager) -> list[dict]:
     return [event.payload for event in hooks.events if event.topic == _ABANDONED]
 
 
@@ -85,7 +81,7 @@ async def test_a_due_member_whose_park_lapsed_is_surfaced_once_and_reconciled(wi
     await wired.fake.zadd(wired.store.pending_expiry_key, {"lapsed-a": expiry_ms, "lapsed-b": expiry_ms + 1})
 
     assert await reaper_module.reap_expired_parks_once() == 0
-    await drain()
+    await await_continuation_tasks()
 
     expected_at = datetime.fromtimestamp(expiry_ms / 1000, UTC)
     assert _abandoned(hooks) == [
@@ -141,6 +137,9 @@ async def test_an_expiry_kill_that_finds_the_park_gone_surfaces_it_in_the_same_p
     assert len(_abandon_errors(caplog)) == 1
     assert await wired.store.due_expiries(wired.fake, datetime.now(UTC)) == []
     assert await wired.fake.hgetall(wired.store.kill_due_key("k1")) == {}
+    # The abandoned member stands in its run's index, and the machinery holds nothing of it.
+    assert await wired.store.run_members(wired.fake, "rd-k1") == ["k1"]
+    assert await wired.store.open_run_members(wired.fake, "rd-k1") == []
 
 
 async def test_an_expiry_claim_that_finds_the_park_gone_surfaces_it_in_the_same_pass(
@@ -154,7 +153,7 @@ async def test_an_expiry_claim_that_finds_the_park_gone_surfaces_it_in_the_same_
     _lapse_after_reading(monkeypatch, wired, "r1")
 
     assert await reaper_module.reap_expired_parks_once() == 0
-    await drain()
+    await await_continuation_tasks()
 
     assert captured == []
     assert [payload["interaction_id"] for payload in _abandoned(hooks)] == ["r1"]
@@ -173,13 +172,14 @@ async def test_an_expiry_claim_that_loses_to_an_answer_stays_quiet(wired, captur
     async def _get_state(r, iid):
         state = await real_get_state(r, iid)
         # A human answer claims the park after the reaper read it pending.
-        assert await ops.answer_interaction(iid, "human") == {"interaction_id": iid, "status": "answered"}
+        with bound_caller_identity("answerer-x", is_admin=True):
+            assert await ops.answer_interaction(iid, "human") == {"interaction_id": iid, "status": "answered"}
         return state
 
     monkeypatch.setattr(wired.store, "get_state", _get_state)
 
     assert await reaper_module.reap_expired_parks_once() == 0
-    await drain()
+    await await_continuation_tasks()
 
     assert [call["answer"] for call in captured] == ["human"]
     assert _abandoned(hooks) == []

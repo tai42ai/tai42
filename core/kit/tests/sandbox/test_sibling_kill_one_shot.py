@@ -11,8 +11,10 @@ import anyio
 import pytest
 from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError, SandboxStreamChunk
 
+from tai42_kit.sandbox.exec_bounds import OneShotOutput
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE, KillOutcome, KillResult
-from tai42_kit.sandbox.sibling_kill_one_shot import OneShotOutput, run_one_shot
+from tai42_kit.sandbox.sibling_kill_one_shot import run_one_shot
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 
 _EXEC_ID = "exec-1"
 _EXIT_CODE = 3
@@ -34,8 +36,11 @@ class _Exec:
         kill_error: BaseException | None = None,
         kill_seconds: float = 0.0,
         read_error_after_kill: BaseException | None = None,
+        max_bytes: int = 1 << 40,
+        kill_exit_code: int | None = None,
     ) -> None:
-        self.output = OneShotOutput()
+        self.output = OneShotOutput(max_bytes=max_bytes)
+        self._kill_exit_code = kill_exit_code
         self.stream: asyncio.Queue[SandboxStreamChunk | None] = asyncio.Queue()
         self._tail = tail or []
         self._held = held
@@ -66,7 +71,7 @@ class _Exec:
             raise self._kill_error
         if not (self._held or self._stays_open):
             self.stream.put_nowait(None)
-        return KillResult(KillOutcome.SIGNALLED, output_held=self._held)
+        return KillResult(KillOutcome.SIGNALLED, exit_code=self._kill_exit_code, output_held=self._held)
 
     def call(self, *, timeout_seconds: float = 0.05, grace_seconds: float = 5.0) -> Coroutine[Any, Any, int]:
         return run_one_shot(
@@ -89,7 +94,7 @@ def _chunk(stream: str, size: int) -> SandboxStreamChunk:
 
 
 def test_the_output_keeps_what_is_added_and_counts_it_after_it_stops_keeping() -> None:
-    output = OneShotOutput()
+    output = OneShotOutput(max_bytes=1 << 40)
     output.add(SandboxStreamChunk(stream="stdout", data=b"out"))
     output.add(SandboxStreamChunk(stream="stderr", data=b"err"))
     assert (bytes(output.stdout), bytes(output.stderr)) == (b"out", b"err")
@@ -100,12 +105,51 @@ def test_the_output_keeps_what_is_added_and_counts_it_after_it_stops_keeping() -
     assert (output.stdout_len, output.stderr_len) == (7, 3)
 
 
+def test_the_output_keeps_to_its_bound_in_arrival_order_and_counts_the_rest_dropped() -> None:
+    output = OneShotOutput(max_bytes=5)
+    output.add(SandboxStreamChunk(stream="stdout", data=b"abc"))
+    assert not output.bound_passed.is_set()
+    output.add(SandboxStreamChunk(stream="stderr", data=b"defg"))
+    output.add(SandboxStreamChunk(stream="stdout", data=b"hi"))
+    assert output.bound_passed.is_set()
+    result = output.result(0)
+    assert (result.stdout, result.stderr) == ("abc", "de")
+    assert (result.output_truncated, result.output_bytes_dropped) == (True, 4)
+
+
+async def test_a_run_past_its_bound_is_killed_and_returns_the_status_its_read_ended_with() -> None:
+    exec_ = _Exec(max_bytes=4)
+    exec_.stream.put_nowait(_chunk("stdout", 10))
+
+    assert await asyncio.wait_for(exec_.call(timeout_seconds=30), WAIT_TIMEOUT_S) == _EXIT_CODE
+    assert exec_.kills == 1
+    result = exec_.output.result(_EXIT_CODE)
+    assert (len(result.stdout), result.output_truncated, result.output_bytes_dropped) == (4, True, 6)
+
+
+async def test_a_run_past_its_bound_whose_read_stays_open_returns_the_status_the_kill_read() -> None:
+    exec_ = _Exec(max_bytes=4, stays_open=True, kill_exit_code=137)
+    exec_.stream.put_nowait(_chunk("stdout", 10))
+
+    assert await asyncio.wait_for(exec_.call(timeout_seconds=30, grace_seconds=0.1), WAIT_TIMEOUT_S) == 137
+    assert exec_.read_cut
+
+
+async def test_a_run_past_its_bound_with_no_status_known_raises_and_never_invents_one() -> None:
+    exec_ = _Exec(max_bytes=4, held=True)
+    exec_.stream.put_nowait(_chunk("stdout", 10))
+
+    with pytest.raises(SandboxError, match="its exit status could not be read") as raised:
+        await asyncio.wait_for(exec_.call(timeout_seconds=30), WAIT_TIMEOUT_S)
+    assert raised.value.__notes__ == [OUTPUT_HELD_NOTE]
+
+
 async def test_a_run_that_ends_in_time_returns_its_result_without_a_kill() -> None:
     exec_ = _Exec()
     exec_.stream.put_nowait(_chunk("stdout", 4))
     exec_.stream.put_nowait(None)
 
-    assert await asyncio.wait_for(exec_.call(timeout_seconds=5), 5) == _EXIT_CODE
+    assert await asyncio.wait_for(exec_.call(timeout_seconds=5), WAIT_TIMEOUT_S) == _EXIT_CODE
     assert exec_.kills == 0
     assert bytes(exec_.output.stdout) == b"xxxx"
 
@@ -126,7 +170,7 @@ async def test_a_run_that_fails_in_time_is_killed_and_raises_its_error() -> None
         timeout_error=lambda: AssertionError("no timeout"),
     )
     with pytest.raises(SandboxError, match="engine error"):
-        await asyncio.wait_for(call, 5)
+        await asyncio.wait_for(call, WAIT_TIMEOUT_S)
     assert exec_.kills == 1
 
 
@@ -147,7 +191,7 @@ async def test_a_run_that_fails_before_its_exec_started_raises_its_error_without
         exec_started=lambda exc: False,
     )
     with pytest.raises(SandboxError, match="never started"):
-        await asyncio.wait_for(call, 5)
+        await asyncio.wait_for(call, WAIT_TIMEOUT_S)
     assert exec_.kills == 0
 
 
@@ -156,7 +200,7 @@ async def test_a_timeout_counts_the_output_that_reached_the_read_until_the_strea
     exec_.stream.put_nowait(_chunk("stdout", 5))
 
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(exec_.call(), 5)
+        await asyncio.wait_for(exec_.call(), WAIT_TIMEOUT_S)
     assert (raised.value.stdout_len, raised.value.stderr_len) == (305, 7)
     assert getattr(raised.value, "__notes__", []) == []
     assert not exec_.read_cut
@@ -170,7 +214,7 @@ async def test_a_timeout_whose_output_a_process_still_holds_cuts_the_read_and_no
     exec_ = _Exec(tail=[_chunk("stdout", 300)], held=True)
 
     with caplog.at_level(logging.WARNING, logger="tai42_kit"), pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(exec_.call(grace_seconds=30), 5)
+        await asyncio.wait_for(exec_.call(grace_seconds=30), WAIT_TIMEOUT_S)
     assert raised.value.__notes__ == [OUTPUT_HELD_NOTE]
     assert exec_.read_cut
     assert raised.value.stdout_len <= 300
@@ -180,7 +224,7 @@ async def test_a_timeout_whose_kill_fails_cuts_the_read_and_notes_the_kill() -> 
     exec_ = _Exec(kill_error=SandboxError("kill: Operation not permitted"))
 
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(exec_.call(grace_seconds=30), 5)
+        await asyncio.wait_for(exec_.call(grace_seconds=30), WAIT_TIMEOUT_S)
     assert raised.value.__notes__ == ["the kill of the sandbox exec also failed: kill: Operation not permitted"]
     assert exec_.read_cut
 
@@ -189,7 +233,7 @@ async def test_a_timeout_whose_stream_stays_open_past_the_grace_notes_the_count_
     exec_ = _Exec(tail=[_chunk("stdout", 300)], stays_open=True)
 
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(exec_.call(grace_seconds=0.1), 5)
+        await asyncio.wait_for(exec_.call(grace_seconds=0.1), WAIT_TIMEOUT_S)
     assert (raised.value.stdout_len, raised.value.stderr_len) == (300, 0)
     assert raised.value.__notes__ == [
         "the timeout's count may miss output: the read of the sandbox exec did not end within 0.1s of the kill"
@@ -202,7 +246,7 @@ async def test_a_timeout_whose_read_fails_after_the_kill_notes_it_and_raises_fro
     exec_ = _Exec(read_error_after_kill=failure)
 
     with pytest.raises(SandboxExecTimeoutError) as raised:
-        await asyncio.wait_for(exec_.call(), 5)
+        await asyncio.wait_for(exec_.call(), WAIT_TIMEOUT_S)
     assert raised.value.__notes__ == [
         "the timeout's count may miss output: the read of the sandbox exec failed after the kill: no exit code"
     ]
@@ -231,6 +275,7 @@ async def test_a_call_cancelled_by_an_anyio_scope_still_kills_the_exec() -> None
     assert exec_.kills == 1
 
 
+@in_virtual_time
 async def test_a_call_cancelled_during_its_timeout_kill_waits_for_the_kill_and_raises_from_the_timeout() -> None:
     exec_ = _Exec(kill_seconds=0.1, stays_open=True)
     call = asyncio.ensure_future(exec_.call(timeout_seconds=0.02))

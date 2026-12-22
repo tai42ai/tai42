@@ -9,7 +9,7 @@ past its budget. A job that arrives while a config reload re-imports waits for i
 fresh meanwhile. A beat the worker embeds (``-B``) reports into its own file, which the worker
 reads, also while it waits for the RedBeat lock another beat holds.
 
-Point ``TAI_TEST_CELERY_BROKER`` at a Redis broker to run it (see the live worker harness module).
+An ``integration`` test on the live Redis broker ``TAI_TEST_CELERY_BROKER`` names; selected without it, it fails.
 """
 
 from __future__ import annotations
@@ -32,7 +32,7 @@ from tai42_kit.liveness import LivenessFile, backend_liveness_settings, check_li
 
 from tai42_backend_celery.core import embedded_beat, liveness_step
 
-from ._live_redis_worker import _BROKER, _app_on, _live_marks, _Relay, _result
+from ._live_redis_worker import _app_on, _live_marks, _Relay, _result
 
 pytestmark = _live_marks()
 
@@ -74,8 +74,10 @@ def _assert_alive_for(path: Path, seconds: float) -> None:
         time.sleep(0.05)
 
 
-def test_the_file_stays_fresh_while_the_worker_runs(monkeypatch, run_worker, liveness_path: Path) -> None:
-    app = _start(monkeypatch, run_worker, _BROKER, liveness_path)
+def test_the_file_stays_fresh_while_the_worker_runs(
+    live_broker: str, monkeypatch, run_worker, liveness_path: Path
+) -> None:
+    app = _start(monkeypatch, run_worker, live_broker, liveness_path)
     assert _result(app, timeout=30) == 5
     _until(lambda: _alive(liveness_path), "a fresh liveness file")
 
@@ -83,9 +85,9 @@ def test_the_file_stays_fresh_while_the_worker_runs(monkeypatch, run_worker, liv
 
 
 def test_the_file_turns_stale_without_the_broker_and_fresh_after_the_reconnect(
-    monkeypatch, run_worker, liveness_path: Path
+    live_broker: str, monkeypatch, run_worker, liveness_path: Path
 ) -> None:
-    upstream = urlsplit(_BROKER)
+    upstream = urlsplit(live_broker)
     with _Relay((upstream.hostname or "localhost", upstream.port or 6379)) as relay:
         relay.open()
         try:
@@ -105,8 +107,10 @@ def test_the_file_turns_stale_without_the_broker_and_fresh_after_the_reconnect(
             relay.close()
 
 
-def test_a_solo_job_longer_than_the_horizon_keeps_the_file_fresh(monkeypatch, run_worker, liveness_path: Path) -> None:
-    app = _start(monkeypatch, run_worker, _BROKER, liveness_path)
+def test_a_solo_job_longer_than_the_horizon_keeps_the_file_fresh(
+    live_broker: str, monkeypatch, run_worker, liveness_path: Path
+) -> None:
+    app = _start(monkeypatch, run_worker, live_broker, liveness_path)
     assert _result(app, timeout=30) == 5
     _until(lambda: _alive(liveness_path), "a fresh liveness file")
 
@@ -117,9 +121,9 @@ def test_a_solo_job_longer_than_the_horizon_keeps_the_file_fresh(monkeypatch, ru
 
 
 def test_a_solo_job_past_its_budget_turns_the_file_stale_until_it_ends(
-    monkeypatch, run_worker, liveness_path: Path
+    live_broker: str, monkeypatch, run_worker, liveness_path: Path
 ) -> None:
-    app = _start(monkeypatch, run_worker, _BROKER, liveness_path, task_timeout=1.0)
+    app = _start(monkeypatch, run_worker, live_broker, liveness_path, task_timeout=1.0)
     assert _result(app, timeout=30) == 5
     _until(lambda: _alive(liveness_path), "a fresh liveness file")
 
@@ -132,9 +136,9 @@ def test_a_solo_job_past_its_budget_turns_the_file_stale_until_it_ends(
 
 
 def test_a_threads_worker_reads_stale_once_one_job_runs_past_its_budget(
-    monkeypatch, run_worker, liveness_path: Path
+    live_broker: str, monkeypatch, run_worker, liveness_path: Path
 ) -> None:
-    app = _start(monkeypatch, run_worker, _BROKER, liveness_path, task_timeout=1.0, pool="threads", concurrency=2)
+    app = _start(monkeypatch, run_worker, live_broker, liveness_path, task_timeout=1.0, pool="threads", concurrency=2)
     assert _result(app, timeout=30) == 5
     _until(lambda: _alive(liveness_path), "a fresh liveness file")
 
@@ -147,9 +151,9 @@ def test_a_threads_worker_reads_stale_once_one_job_runs_past_its_budget(
 
 
 def test_a_job_that_arrives_during_a_reimport_is_deferred_and_the_file_stays_fresh(
-    monkeypatch, run_worker, liveness_path: Path
+    live_broker: str, monkeypatch, run_worker, liveness_path: Path
 ) -> None:
-    app = _start(monkeypatch, run_worker, _BROKER, liveness_path)
+    app = _start(monkeypatch, run_worker, live_broker, liveness_path)
     assert _result(app, timeout=30) == 5
     _until(lambda: _alive(liveness_path), "a fresh liveness file")
     held, release = threading.Event(), threading.Event()
@@ -174,16 +178,16 @@ def test_a_job_that_arrives_during_a_reimport_is_deferred_and_the_file_stays_fre
 
 
 def test_an_embedded_beat_reports_into_its_own_file_which_the_worker_reads(
-    monkeypatch, run_worker, liveness_path: Path
+    live_broker: str, monkeypatch, run_worker, liveness_path: Path
 ) -> None:
     monkeypatch.setenv("TAI_BACKEND_LIVENESS_INTERVAL", str(_INTERVAL))
     monkeypatch.setenv("TAI_BACKEND_LIVENESS_GRACE", str(_GRACE))
     backend_liveness_settings.cache_clear()
     settings = backend_liveness_settings()
     beat_path = embedded_beat.embedded_beat_path(settings)
-    app = _app_on(monkeypatch, _BROKER)
+    app = _app_on(monkeypatch, live_broker)
     embedded_beat.register(app, settings)
-    app.conf.redbeat_redis_url = _BROKER
+    app.conf.redbeat_redis_url = live_broker
     app.conf.redbeat_key_prefix = f"tai42-live-redbeat-{uuid.uuid4().hex}:"
     # RedBeat sleeps at most this long between ticks with nothing scheduled, so it is the beat's promise.
     app.conf.beat_max_loop_interval = 1
@@ -211,21 +215,23 @@ def test_an_embedded_beat_reports_into_its_own_file_which_the_worker_reads(
     assert not beat_path.exists()
 
 
-def test_a_second_beat_waiting_on_the_lock_keeps_its_file_fresh(monkeypatch, run_worker, liveness_path: Path) -> None:
+def test_a_second_beat_waiting_on_the_lock_keeps_its_file_fresh(
+    live_broker: str, monkeypatch, run_worker, liveness_path: Path
+) -> None:
     monkeypatch.setenv("TAI_BACKEND_LIVENESS_INTERVAL", str(_INTERVAL))
     monkeypatch.setenv("TAI_BACKEND_LIVENESS_GRACE", str(_GRACE))
     backend_liveness_settings.cache_clear()
     settings = backend_liveness_settings()
     beat_path = embedded_beat.embedded_beat_path(settings)
-    app = _app_on(monkeypatch, _BROKER)
+    app = _app_on(monkeypatch, live_broker)
     embedded_beat.register(app, settings)
     prefix = f"tai42-live-redbeat-{uuid.uuid4().hex}:"
     lock_key = f"{prefix}lock"
-    app.conf.redbeat_redis_url = _BROKER
+    app.conf.redbeat_redis_url = live_broker
     app.conf.redbeat_key_prefix = prefix
     app.conf.redbeat_lock_key = lock_key
     app.conf.beat_max_loop_interval = 1
-    client = redis.Redis.from_url(_BROKER)
+    client = redis.Redis.from_url(live_broker)
     client.set(lock_key, "another beat", ex=300)
     try:
         liveness_step.register(app, LivenessFile(liveness_path, _INTERVAL).report, task_timeout=300)
@@ -249,7 +255,7 @@ def test_a_second_beat_waiting_on_the_lock_keeps_its_file_fresh(monkeypatch, run
 
 
 def test_a_worker_stopped_before_its_consumer_starts_reaps_its_embedded_beat_and_removes_its_file(
-    monkeypatch, run_worker, liveness_path: Path
+    live_broker: str, monkeypatch, run_worker, liveness_path: Path
 ) -> None:
     """With the broker down at boot the consumer never starts, while the embedded beat already ticks.
 
@@ -281,7 +287,7 @@ def test_a_worker_stopped_before_its_consumer_starts_reaps_its_embedded_beat_and
     try:
         app = _app_on(monkeypatch, f"redis://127.0.0.1:{silent.getsockname()[1]}/0")
         embedded_beat.register(app, settings)
-        app.conf.redbeat_redis_url = _BROKER
+        app.conf.redbeat_redis_url = live_broker
         app.conf.redbeat_key_prefix = f"tai42-live-redbeat-{uuid.uuid4().hex}:"
         app.conf.beat_max_loop_interval = 1
         liveness_step.register(app, LivenessFile(liveness_path, _INTERVAL).report, task_timeout=300)

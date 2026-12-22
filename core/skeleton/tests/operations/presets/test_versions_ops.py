@@ -19,7 +19,7 @@ from .conftest import _create, _manifest
 # -- save_version: schema branch + store errors ------------------------------
 
 
-def test_save_version_schema_error_400(pg) -> None:
+def test_save_version_schema_error_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("s", fixed_kwargs={"units": "v"})
@@ -36,29 +36,7 @@ def test_save_version_schema_error_400(pg) -> None:
     asyncio.run(run())
 
 
-def test_save_version_store_value_error_400(pg, monkeypatch) -> None:
-    async def run() -> None:
-        async with instance.app.app_context(_manifest()):
-            await _create("s", fixed_kwargs={"units": "v"})
-
-            async def boom(self, *a, **k):
-                raise ValueError("bad version payload")
-
-            monkeypatch.setattr(type(instance.app.presets.store), "save_version", boom)
-            with pytest.raises(preset_ops.BadRequestError, match="bad version payload"):
-                await preset_ops.save_version(
-                    name="s",
-                    fixed_kwargs={"units": "z"},
-                    extensions=None,
-                    output_schema=None,
-                    output_schema_provided=False,
-                    description=None,
-                )
-
-    asyncio.run(run())
-
-
-def test_save_version_store_not_found_404(pg, monkeypatch) -> None:
+def test_save_version_store_not_found_404(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("s", fixed_kwargs={"units": "v"})
@@ -83,7 +61,7 @@ def test_save_version_store_not_found_404(pg, monkeypatch) -> None:
 # -- rollback: target-body schema branch -------------------------------------
 
 
-def test_rollback_target_schema_error_400(pg, monkeypatch) -> None:
+def test_rollback_target_schema_error_400(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("r", fixed_kwargs={"units": "v"})
@@ -113,7 +91,7 @@ def test_rollback_target_schema_error_400(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_rollback_target_bind_error_400(pg, monkeypatch) -> None:
+def test_rollback_target_bind_error_400(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("rb", fixed_kwargs={"units": "v"})
@@ -137,7 +115,7 @@ def test_rollback_target_bind_error_400(pg, monkeypatch) -> None:
 # -- version tags: bad version + store-less 501 ------------------------------
 
 
-def test_set_version_tags_non_int_version_400(pg) -> None:
+def test_set_version_tags_non_int_version_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             with pytest.raises(preset_ops.BadRequestError, match="version must be an integer"):
@@ -163,12 +141,12 @@ def test_set_version_tags_store_less_501(monkeypatch) -> None:
 # -- per-base-tool write validator (save / rollback legs) --------------------
 
 
-def test_save_version_rejected_by_write_validator_400(pg) -> None:
+def test_save_version_rejected_by_write_validator_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             issues: list[str] = []
 
-            async def validator(body):
+            async def validator(name, body):
                 return list(issues)
 
             instance.app.presets.register_write_validator("weather", validator)
@@ -188,7 +166,7 @@ def test_save_version_rejected_by_write_validator_400(pg) -> None:
     asyncio.run(run())
 
 
-def test_save_version_write_validator_sees_the_state_binding(pg) -> None:
+def test_save_version_write_validator_sees_the_state_binding(versioning_pg) -> None:
     # The save-version write validator must judge the SAME body create's does — the active
     # binding carried forward included. Otherwise a base tool whose validator inspects the
     # binding blesses a version-save that create would 400 (or the reverse).
@@ -210,7 +188,7 @@ def test_save_version_write_validator_sees_the_state_binding(pg) -> None:
 
             seen: dict[str, object] = {}
 
-            async def validator(body):
+            async def validator(name, body):
                 seen["state_binding"] = body.state_binding
                 return []
 
@@ -230,12 +208,12 @@ def test_save_version_write_validator_sees_the_state_binding(pg) -> None:
     asyncio.run(run())
 
 
-def test_rollback_rejected_by_write_validator_400(pg) -> None:
+def test_rollback_rejected_by_write_validator_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             issues: list[str] = []
 
-            async def validator(body):
+            async def validator(name, body):
                 return list(issues)
 
             instance.app.presets.register_write_validator("weather", validator)
@@ -252,5 +230,102 @@ def test_rollback_rejected_by_write_validator_400(pg) -> None:
             with pytest.raises(preset_ops.BadRequestError) as exc_info:
                 await preset_ops.rollback_preset(name="w", version=1)
             assert exc_info.value.message == "rollback rejected"
+
+    asyncio.run(run())
+
+
+def test_save_version_refuses_an_empty_combo_by_the_body_rule(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("s", fixed_kwargs={"units": "v"})
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await preset_ops.save_version(
+                    name="s",
+                    fixed_kwargs=None,
+                    extensions=[["exta"], []],
+                    output_schema=None,
+                    output_schema_provided=False,
+                    description=None,
+                )
+            assert caught.value.message == (
+                "invalid preset body: extensions.1: Value error, an extension combo must not be empty; "
+                "a combo names at least one extension"
+            )
+            assert "input_value=" not in caught.value.message
+
+    asyncio.run(run())
+
+
+def test_save_version_refuses_an_explicit_blank_description_by_the_body_rule(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("s", fixed_kwargs={"units": "v"})
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await preset_ops.save_version(
+                    name="s",
+                    fixed_kwargs=None,
+                    extensions=None,
+                    output_schema=None,
+                    output_schema_provided=False,
+                    description="",
+                )
+            assert caught.value.message == "a preset description must not be empty"
+            assert (await instance.app.presets.store.get_preset("s")).active_version == 1
+
+    asyncio.run(run())
+
+
+def test_rollback_refuses_a_stored_version_with_a_blank_description_by_the_body_rule(
+    versioning_pg, monkeypatch
+) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            await _create("r", fixed_kwargs={"units": "v"})
+            await preset_ops.save_version(
+                name="r",
+                fixed_kwargs={"units": "w"},
+                extensions=None,
+                output_schema=None,
+                output_schema_provided=False,
+                description=None,
+            )
+
+            real_get_version = instance.app.presets.store.get_version
+
+            async def blank(self, name, version):
+                row = await real_get_version(name, version)
+                return SimpleNamespace(body={**row.body, "description": ""})
+
+            monkeypatch.setattr(type(instance.app.presets.store), "get_version", blank)
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await preset_ops.rollback_preset(name="r", version=1)
+            assert caught.value.message == "a preset description must not be empty"
+            assert (await instance.app.presets.store.get_preset("r")).active_version == 2
+
+    asyncio.run(run())
+
+
+def test_every_write_door_names_the_preset_to_its_write_validator(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            seen: list[tuple[str, object]] = []
+
+            async def validator(name, body):
+                seen.append((name, body.fixed_kwargs["units"]))
+                return []
+
+            instance.app.presets.register_write_validator("weather", validator)
+            await preset_ops.validate_preset(name="w", base_tool="weather", fixed_kwargs={"units": "draft"})
+            await _create("w", fixed_kwargs={"units": "v"})
+            await preset_ops.save_version(
+                name="w",
+                fixed_kwargs={"units": "z"},
+                extensions=None,
+                output_schema=None,
+                output_schema_provided=False,
+                description=None,
+            )
+            await preset_ops.rollback_preset(name="w", version=1)
+            assert seen == [("w", "draft"), ("w", "v"), ("w", "z"), ("w", "v")]
 
     asyncio.run(run())

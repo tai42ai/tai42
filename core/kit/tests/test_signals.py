@@ -20,6 +20,7 @@ import threading
 import pytest
 
 from tai42_kit.signals import STOP_SIGNALS, SignalChain, signal_chain
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 
 def _sigterm_installed() -> bool:
@@ -155,12 +156,12 @@ async def test_add_propagates_an_install_failure() -> None:
     real_add = loop.add_signal_handler
 
     def _refuse(sig, callback, *args):
-        raise NotImplementedError("signal handling unsupported here")
+        raise RuntimeError("signal handling refused here")
 
     chain = SignalChain()
     loop.add_signal_handler = _refuse  # pyright: ignore[reportAttributeAccessIssue]
     try:
-        with pytest.raises(NotImplementedError, match="unsupported"):
+        with pytest.raises(RuntimeError, match="refused here"):
             chain.add(signal.SIGTERM, lambda: None, name="drain")
     finally:
         loop.add_signal_handler = real_add  # pyright: ignore[reportAttributeAccessIssue]
@@ -225,7 +226,7 @@ async def test_add_from_a_second_live_loop_raises() -> None:
     thread = threading.Thread(target=_other_loop, name="second-loop")
     thread.start()
     try:
-        await asyncio.to_thread(thread.join)
+        await poll_until(lambda: not thread.is_alive())
     finally:
         sub.cancel()
 
@@ -316,7 +317,7 @@ async def test_a_release_hands_the_signals_their_default_dispositions_and_takes_
         # Reinstalled: a real delivery reaches the subscriber again.
         assert signal.getsignal(signal.SIGINT) is not signal.default_int_handler
         os.kill(os.getpid(), signal.SIGINT)
-        await asyncio.wait_for(fired.wait(), timeout=5)
+        await asyncio.wait_for(fired.wait(), timeout=WAIT_TIMEOUT_S)
     finally:
         sub.cancel()
 

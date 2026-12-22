@@ -9,6 +9,7 @@ errors are all exercised against controlled responses.
 
 from __future__ import annotations
 
+import json
 import re
 from collections.abc import Callable, Iterable
 from typing import Any
@@ -21,6 +22,13 @@ from tai42_cli.client import ApiClient
 from tai42_cli.context import AppContext
 
 Handler = Callable[[httpx.Request], httpx.Response]
+
+#: Bodies a download spoils when it decodes them, strips their escapes or ends them with a line break.
+DOWNLOAD_BODIES = {
+    "not UTF-8": b"\x89PNG\r\n\x1a\n\x00\xff\xfe\n",
+    "an ANSI sequence": b"a \x1b[31mred\x1b[0m\n\x07end\n",
+    "no final line break": b"one\ntwo",
+}
 
 # CSI sequences (colour/style) Click's rich formatter emits when the runner
 # forces colour; stripping them lets content assertions read the visible text.
@@ -45,12 +53,19 @@ def visible(text: str) -> str:
     return " ".join(_BOX_CHARS.sub(" ", strip_ansi(text)).split())
 
 
-# Force a wide, plain terminal for every invoke: Typer/rich renders its error and help
-# panels through a rich Console that, off a real tty, folds a long option name mid-token at
-# whatever narrow width it detects (empty COLUMNS collapses to a handful of columns in CI),
-# so a substring assert like ``"--params-file" in output`` breaks. COLUMNS pins the width
-# wide enough that no option wraps; NO_COLOR and TERM keep the output free of ANSI styling.
-_PLAIN_WIDE_TERM = {"COLUMNS": "200", "NO_COLOR": "1", "TERM": "dumb"}
+def table_cell(output: str, column: str) -> str:
+    """The cell of ``column`` in a rendered table's first record, read by the separator
+    line's dash runs so an empty cell keeps every later column in place."""
+    header, separator, first, *_ = output.splitlines()
+    spans = {header[m.start() : m.end()].strip(): m.span() for m in re.finditer(r"-+", separator)}
+    start, end = spans[column]
+    return first[start:end].strip()
+
+
+def field_table(output: str) -> dict[str, str]:
+    """The field/value table as a mapping."""
+    _header, _separator, *rows = output.splitlines()
+    return {field: value.strip() for field, _, value in (row.partition(" ") for row in rows)}
 
 
 def data_response(payload: Any, status_code: int = 200) -> httpx.Response:
@@ -65,10 +80,20 @@ def error_response(message: str, status_code: int) -> httpx.Response:
 
 def sse_response(frames: Iterable[Any], *, content_type: str = "text/event-stream") -> httpx.Response:
     """An SSE response whose ``data:`` frames carry the JSON-encoded ``frames``."""
-    import json
-
     body = "".join(f"data: {json.dumps(frame)}\n\n" for frame in frames)
     return httpx.Response(200, headers={"content-type": content_type}, content=body.encode())
+
+
+def serve_through(monkeypatch, handler: Handler) -> None:
+    """Point every client the ``tai`` app opens at a fake server built from ``handler``."""
+    transport = httpx.MockTransport(handler)
+
+    def _client(self: AppContext, *, anonymous: bool = False) -> ApiClient:
+        return ApiClient(self.server_url, None if anonymous else self.api_key, transport=transport)
+
+    monkeypatch.setattr(AppContext, "client", _client)
+    monkeypatch.setenv("TAI_API_KEY", "test-key")
+    monkeypatch.setenv("TAI_SERVER_URL", "http://testserver")
 
 
 def run_cli(
@@ -86,13 +111,6 @@ def run_cli(
     leaves the process. ``stdin`` feeds the command's standard input for the
     stdin-sourced flags.
     """
-    transport = httpx.MockTransport(handler)
-
-    def _client(self: AppContext, *, anonymous: bool = False) -> ApiClient:
-        return ApiClient(self.server_url, None if anonymous else self.api_key, transport=transport)
-
-    monkeypatch.setattr(AppContext, "client", _client)
-    monkeypatch.setenv("TAI_API_KEY", "test-key")
-    monkeypatch.setenv("TAI_SERVER_URL", "http://testserver")
+    serve_through(monkeypatch, handler)
     full_args = (["--json"] if json_output else []) + args
-    return CliRunner().invoke(app_module.app, full_args, input=stdin, env=_PLAIN_WIDE_TERM)
+    return CliRunner().invoke(app_module.app, full_args, input=stdin)

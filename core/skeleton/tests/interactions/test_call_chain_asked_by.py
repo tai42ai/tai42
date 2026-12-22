@@ -27,6 +27,8 @@ from tai42_contract.tools import current_call_chain, tool_call_frame
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
 
+from tests._fakes.run_kind import declares_no_run_kind
+
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions.ask.park import AsyncParkBinding
@@ -35,7 +37,10 @@ from tai42_skeleton.interactions.ask.timing import DeadlineWindow
 from tai42_skeleton.interactions.store import ContinuationDue, records
 from tai42_skeleton.tools.dispatch_scope import dispatch_scope
 
-from ._continuation_support import configure_interactions_store, drain, make_captured, make_wired
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import await_continuation_tasks, make_captured, make_wired
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 
 @pytest.fixture(autouse=True)
@@ -76,7 +81,7 @@ def test_build_request_records_the_chain_without_the_ask_frame() -> None:
             sensitive=False,
             channel=None,
             recipient=None,
-            audience=None,
+            addressee=None,
             stored_media=None,
             park_binding=AsyncParkBinding(),
             mode="sync",
@@ -102,7 +107,7 @@ def test_build_request_outside_any_frame_records_an_empty_chain() -> None:
         sensitive=False,
         channel=None,
         recipient=None,
-        audience=None,
+        addressee=None,
         stored_media=None,
         park_binding=AsyncParkBinding(),
         mode="sync",
@@ -123,10 +128,10 @@ async def test_dispatch_scope_forwards_continues_chain_to_the_frame() -> None:
             preset_manager=SimpleNamespace(is_registered=lambda _key: False, active_version=lambda _key: None)
         ),
     )
-    async with dispatch_scope(fake_app, "resume_tool", continues_chain=["main", "sub"]):
+    async with dispatch_scope(fake_app, "resume_tool", run_kind=declares_no_run_kind, continues_chain=["main", "sub"]):
         assert current_call_chain() == ("main", "sub")
     # Without the keyword the frame PUSHES ``key``.
-    async with dispatch_scope(fake_app, "plain_tool"):
+    async with dispatch_scope(fake_app, "plain_tool", run_kind=declares_no_run_kind):
         assert current_call_chain() == ("plain_tool",)
     assert current_call_chain() == ()
 
@@ -135,17 +140,9 @@ async def test_run_continuation_passes_the_chain_as_continues_chain(monkeypatch)
     # The detached resume re-enters through ``run_tool`` with the parked run's chain as
     # ``continues_chain`` — so the resumed run restores that chain and the continuation
     # tool's own name is not pushed.
-    from contextlib import asynccontextmanager
-
     from tai42_contract.app import tai42_app
 
     seen: dict[str, object] = {}
-
-    @asynccontextmanager
-    async def _fake_bind(identity, *, bound_fingerprint=""):
-        yield
-
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
 
     class _Tools:
         async def run_tool(self, key, arguments, *, offload_sync=False, continues_chain=None):
@@ -156,13 +153,11 @@ async def test_run_continuation_passes_the_chain_as_continues_chain(monkeypatch)
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=_Tools()))
 
     await continuation_module._run_continuation(
-        "id-1",
-        None,
         "resume_tool",
         "iid-1",
         {"a": 1},
-        None,
         ("main", "sub"),
+        answered_by="alice",
         reply_to_medium_message_id=None,
         params=None,
     )
@@ -195,7 +190,7 @@ async def test_dispatch_continuation_forwards_request_asked_by(wired, captured):
             interaction_id=request.interaction_id, answer="go", answered_by="u-1", answered_at=datetime.now(UTC)
         ),
     )
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["park_asked_by"] == ["main", "sub"]
 
@@ -208,11 +203,13 @@ async def test_redeliver_continuation_forwards_due_asked_by(wired, captured):
         identity="svc-key",
         fingerprint="fp-1",
         answer="go",
+        answered_by="alice",
         attempts=1,
+        deadline_ms=0,
         asked_by=["main", "sub"],
     )
     continuation_dispatch_module.redeliver_continuation(wired.store, due)
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["park_asked_by"] == ["main", "sub"]
 
@@ -244,7 +241,7 @@ async def test_dispatch_continuation_forwards_request_caller_ask_landing(wired, 
             interaction_id=request.interaction_id, answer="go", answered_by="u-1", answered_at=datetime.now(UTC)
         ),
     )
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["caller_ask_landing"] == CallerAskLanding(can_land=True, label="chat")
 
@@ -257,11 +254,13 @@ async def test_redeliver_continuation_forwards_due_caller_ask_landing(wired, cap
         identity="svc-key",
         fingerprint="fp-1",
         answer="go",
+        answered_by="alice",
         attempts=1,
+        deadline_ms=0,
         caller_ask_landing=CallerAskLanding(can_land=True, label="chat"),
     )
     continuation_dispatch_module.redeliver_continuation(wired.store, due)
-    await drain()
+    await await_continuation_tasks()
     assert len(captured) == 1
     assert captured[0]["caller_ask_landing"] == CallerAskLanding(can_land=True, label="chat")
 
@@ -269,11 +268,13 @@ async def test_redeliver_continuation_forwards_due_caller_ask_landing(wired, cap
 def test_continuation_due_mapping_carries_caller_ask_landing_only_when_present() -> None:
     landing = CallerAskLanding(can_land=True, label="chat").model_dump_json()
     with_landing = records._continuation_due_mapping(
-        "resume_tool", "svc-key", "fp-1", "go", None, None, None, None, landing
+        "resume_tool", "svc-key", "fp-1", "go", None, None, None, None, landing, answered_by="alice", deadline_ms=0
     )
     assert with_landing["caller_ask_landing"] == landing
     # An omitted landing adds no field (the record stays minimal).
-    without = records._continuation_due_mapping("resume_tool", "svc-key", "fp-1", "go")
+    without = records._continuation_due_mapping(
+        "resume_tool", "svc-key", "fp-1", "go", answered_by="alice", deadline_ms=0
+    )
     assert "caller_ask_landing" not in without
 
 
@@ -295,17 +296,32 @@ def test_async_request_round_trips_caller_ask_landing_on_the_model() -> None:
 
 
 def test_continuation_due_mapping_carries_asked_by_only_when_present() -> None:
-    with_chain = records._continuation_due_mapping("resume_tool", "svc-key", "fp-1", "go", None, ["main", "sub"])
+    with_chain = records._continuation_due_mapping(
+        "resume_tool", "svc-key", "fp-1", "go", None, ["main", "sub"], answered_by="alice", deadline_ms=0
+    )
     assert json.loads(with_chain["asked_by"]) == ["main", "sub"]
     # An empty / omitted chain adds no field (the record stays minimal).
-    without = records._continuation_due_mapping("resume_tool", "svc-key", "fp-1", "go")
+    without = records._continuation_due_mapping(
+        "resume_tool", "svc-key", "fp-1", "go", answered_by="alice", deadline_ms=0
+    )
     assert "asked_by" not in without
-    empty = records._continuation_due_mapping("resume_tool", "svc-key", "fp-1", "go", None, [])
+    empty = records._continuation_due_mapping(
+        "resume_tool", "svc-key", "fp-1", "go", None, [], answered_by="alice", deadline_ms=0
+    )
     assert "asked_by" not in empty
 
 
 def test_continuation_due_defaults_to_an_empty_chain() -> None:
-    due = ContinuationDue(interaction_id="x", tool="t", identity="i", fingerprint="f", answer=None, attempts=0)
+    due = ContinuationDue(
+        interaction_id="x",
+        tool="t",
+        identity="i",
+        fingerprint="f",
+        answered_by="alice",
+        answer=None,
+        attempts=0,
+        deadline_ms=0,
+    )
     assert due.asked_by == []
 
 

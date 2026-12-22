@@ -9,12 +9,18 @@ fabricated default (except ``storage_info``, which answers ``present: false``).
 
 Every id or path input is a canonical store key, checked by the shared key guard
 (``checked_store_key``) INSIDE the operation, so the MCP tool edge and the CLI get the
-same ``400`` as the HTTP route; a write or delete key is also refused under the jq library's
-place (``writable_store_key``). Every operation that passes a path to the provider also
-maps the provider's boundary ``ValueError`` to a ``400``, never a ``500``.
+same ``400`` as the HTTP route; a mutating operation's key (``writable_store_key``) is also refused
+on or under a place of the store its own doors alone write, the installed skills' ``.tai42-skills``.
+Every operation that passes a path to the provider also maps the provider's boundary
+``ValueError`` to a ``400``, never a ``500``.
 
-``list_resources`` is the op behind ``GET /api/storage/resources``; it leaves out every
-key under a prefix marked unlisted (the objects stay reachable by id). ``read_resource``
+Every object these ops reach is a stored file, an owned kind named by its ``resource_id``
+(:mod:`tai42_skeleton.storage.ownership`), the template door's uploads among them: an upload of a
+new id is a create, owned by the acting principal and private; an upload over a stored file is
+its owner's edit, a delete its owner's act; a stat, a read and a download are reads of the file,
+served to its owner while it is disabled and refused to a sharee; an object with no ownership
+record is no stored file. ``list_resources`` is the op behind ``GET /api/storage/resources``; it
+answers the stored files in the caller's reach. ``read_resource``
 answers one object as a text, document or binary entry through the shared stored-entry
 reader (``tai42_skeleton.storage.entries``). The write/delete ops
 (``upload_resource``, ``delete_resource``, ``delete_dir``) mutate the store, so they
@@ -22,20 +28,23 @@ are ``destructive``.
 
 **Fleet eviction:** the store these ops write is the one the template manager renders
 from, and every worker holds per-id render state (compiled templates, ids storage
-answered "not found" for). Each write goes through the template manager, which applies it
-on this worker with its template eviction, then is broadcast as the ``evict_template``
-fleet op (``prefix`` for a directory delete), so every worker's next render sees the write.
-An unconfirmed worker is logged loudly by the broadcast.
+answered "not found" for). Each write or delete is made by the process that serves it, whether
+or not it is a bus member, evicting that process's render state with it, then broadcast as the
+``evict_template`` fleet op (``prefix`` for a directory delete), so every worker's next render
+sees the write. An unconfirmed worker is logged loudly by the broadcast.
 """
 
 from __future__ import annotations
 
 import base64
 from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING
+from contextlib import AbstractAsyncContextManager, nullcontext
+from typing import Any
 from urllib.parse import quote
 
 from pydantic import BaseModel
+from tai42_contract.doors import DoorDeclaration
+from tai42_contract.ownership import OwnershipAct, RecordOutOfReachError
 from tai42_contract.storage import StoragePathConflictError
 
 from tai42_skeleton.app import instance
@@ -48,7 +57,15 @@ from tai42_skeleton.operations import (
     OperationFailedError,
     operation,
 )
-from tai42_skeleton.operations._broadcast import broadcast
+from tai42_skeleton.operations._broadcast import broadcast_after_change
+from tai42_skeleton.operations.ownership_acts import (
+    OWNER_ACT_ERRORS,
+    USE_ERRORS,
+    SharedRecordView,
+    ShareRequest,
+    ShareWith,
+    share_record,
+)
 from tai42_skeleton.operations.response_models.storage import (
     DirDeleted,
     ResourceDeleted,
@@ -62,11 +79,36 @@ from tai42_skeleton.operations.storage_provider import require_storage_provider,
 from tai42_skeleton.operations.store_keys import checked_store_key, writable_store_key
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.storage.entries import read_stored_entry
-from tai42_skeleton.storage.listing import listed_keys
+from tai42_skeleton.storage.ownership import (
+    FILE_FEATURE,
+    FILE_KIND,
+    StoredFileOwnership,
+    reached_file,
+    stored_file_ownership,
+)
+from tai42_skeleton.storage.stored_files import (
+    StoredFileRecordsRemovalError,
+    delete_stored_file,
+    delete_stored_files,
+    path_conflict_refusal,
+    replace_stored_file_record,
+    store_refusal_as_bad_request,
+    stored_files_in_reach,
+    stored_files_under,
+    write_stored_file,
+)
+from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template.errors import NoStorageProviderError, PartialDirectoryDeleteError
 
-if TYPE_CHECKING:
-    from tai42_skeleton.template.resource_manager import ResourceManager
+#: The storage family's door: both storage routers serve this operation.
+API_STORAGE_DOOR = DoorDeclaration(
+    name="api:storage",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page="storage",
+    owner=__name__,
+)
 
 _SURFACE_ROUTERS = (
     ("storage", "tai42_skeleton.routers.storage"),
@@ -78,27 +120,14 @@ class StorageUpload(BaseModel):
     """A storage upload: exactly one of ``content_text`` or ``content_base64`` supplies the content for ``id``.
 
     ``content_text`` is stored verbatim; ``content_base64`` is decoded to bytes.
-    An existing id is overwritten — provider passthrough semantics.
+    An id already a stored file is its owner's edit; an id held by an object that is no stored
+    file is refused, as is an id under the platform's reserved prefix. A key it does not declare —
+    an ownership field the platform writes among them — is refused.
     """
 
     id: str
     content_text: str | None = None
     content_base64: str | None = None
-
-
-async def _write_then_evict(resource_id: str, write: Callable[[], Awaitable[None]]) -> None:
-    """Apply one store write to ``resource_id`` here and on every worker, dropping its render state.
-
-    The write runs as this worker's local apply followed by the template eviction of the
-    id; a failed write raises before anything is evicted or broadcast.
-    """
-    manager = instance.app.storage.resource_manager
-
-    async def _apply() -> None:
-        await write()
-        manager.evict_compiled(resource_id)
-
-    await broadcast(EvictTemplate(op="evict_template", path=resource_id), None, _apply)
 
 
 def _upload_write(
@@ -171,21 +200,28 @@ async def storage_info() -> dict:
     response_model=ResourceList,
 )
 async def list_resources() -> dict:
-    """List the sorted resource ids from the active storage provider, without unlisted prefixes."""
-    provider = require_storage_provider()
-    return {"resources": listed_keys(sorted(await provider.list()))}
+    """List the stored files in the caller's reach, sorted by id.
+
+    Each row is the file's id and its ownership fields. The caller's reach is its own files,
+    and the enabled ones shared with it while its role reads storage.
+    """
+    require_storage_provider()
+    return {
+        "resources": [{"id": key, **record.model_dump(mode="json")} for key, record in await stored_files_in_reach()]
+    }
 
 
 @operation(
     summary="Stat a storage resource",
     tags=["storage"],
-    errors=[BadRequestError, NotFoundError, NoStorageProviderError, NotSupportedError],
+    errors=[BadRequestError, NotFoundError, NoStorageProviderError, NotSupportedError, *USE_ERRORS],
     response_model=ResourceStat,
 )
 async def stat_resource(resource_id: str) -> dict:
-    """Return the resource's inferred content type; a missing object is a ``404``."""
+    """Return the stored file's inferred content type, a read of the file; a missing object is a ``404``."""
     checked_store_key(resource_id)
     provider = require_storage_provider()
+    await reached_file(resource_id, OwnershipAct.READ)
     try:
         stat = await provider.stat(resource_id)
     except FileNotFoundError as exc:
@@ -199,7 +235,7 @@ async def stat_resource(resource_id: str) -> dict:
 @operation(
     summary="Read a stored object as a text, document or binary entry",
     tags=["storage"],
-    errors=[BadRequestError, NotFoundError, NoStorageProviderError, NotSupportedError],
+    errors=[BadRequestError, NotFoundError, NoStorageProviderError, NotSupportedError, *USE_ERRORS],
     response_model=StoredEntry,
 )
 async def read_resource(resource_id: str) -> dict:
@@ -208,7 +244,9 @@ async def read_resource(resource_id: str) -> dict:
     The kind and the content are the shared content classifier's. A binary object is
     classified from its size and at most two detection windows, never read whole. A
     refused text or document (over the size cap, not UTF-8, an extractor's failure) is
-    a ``400``; a missing object a ``404``; no provider, or no ``files`` extra, a ``501``.
+    a ``400``; a missing object a ``404``; no provider, or no ``files`` extra, a ``501``. A read
+    of the stored file: served to its owner while it is disabled, refused to a sharee
+    (``409 file <id> is disabled``), a ``404`` out of the caller's reach.
     """
     return await read_stored_entry(resource_id)
 
@@ -217,7 +255,14 @@ async def read_resource(resource_id: str) -> dict:
     summary="Upload a storage resource",
     tags=["storage"],
     destructive=True,
-    errors=[BadRequestError, ConflictError, NoStorageProviderError, NotSupportedError, OperationFailedError],
+    errors=[
+        BadRequestError,
+        ConflictError,
+        NoStorageProviderError,
+        NotSupportedError,
+        OperationFailedError,
+        *OWNER_ACT_ERRORS,
+    ],
     request_model=StorageUpload,
     response_model=ResourceStored,
 )
@@ -226,16 +271,24 @@ async def upload_resource(
     content_text: str | None = None,
     content_base64: str | None = None,
 ) -> dict:
-    """Store text OR base64-decoded bytes under ``resource_id`` (overwrite on reuse).
+    """Store text OR base64-decoded bytes under ``resource_id``: a create, or the owner's edit.
 
     The type/shape validation the tool schema cannot express — a non-empty ``id``,
     exactly one content field, and each field's type — is enforced here so the MCP
     tool edge carries it too; the HTTP route's extractor passes the raw body through
-    to the same checks. The stored id's render state is evicted fleet-wide. A stored
-    object that uses the text and refuses the new content (a state template whose program
-    body is the text or includes it at any depth, when the jq compile check refuses the content there)
-    refuses the write with a ``409`` naming it and why, storing nothing; a holder that
-    cannot be read fails it with a ``500``.
+    to the same checks. The stored id's render state is evicted fleet-wide. A new id is a
+    create, owned by the acting principal and private; an id already a stored file is its
+    owner's edit, which writes the object and leaves the record as it is; an id held by an object
+    that is no stored file is a ``409``, writing nothing, as is the edit of a file shared with
+    everyone that a deployment-wide configuration names (``file <id> cannot be edited — held by:``).
+    An id under the platform's reserved prefix or the jq library's place is a ``400``, writing
+    nothing. A stored object that uses the text and refuses the new content (a state template whose
+    program body the writer reaches is the text or includes it at any depth, when the jq compile
+    check refuses the content there) refuses the write with a ``409`` naming it and why, storing
+    nothing; a holder that cannot be read fails it with a ``500``. The write runs under the owner's
+    standing read; a create claims the record before its object and leaves none when the object
+    write fails. A record's key the provider refuses is a ``500``, the object removed, nothing
+    stored, the refusal in the log.
     """
     if not isinstance(resource_id, str) or not resource_id:
         raise BadRequestError("body must contain a non-empty string 'id'")
@@ -253,23 +306,23 @@ async def upload_resource(
     write = _upload_write(manager, resource_id, content_text, content_base64)
     try:
         async with template_door():
-            await broadcast(EvictTemplate(op="evict_template", path=resource_id), None, write)
+            await broadcast_after_change(
+                EvictTemplate(op="evict_template", path=resource_id),
+                lambda: write_stored_file(
+                    resource_id, write, lambda: manager.delete_object(resource_id, standing=nullcontext())
+                ),
+            )
     except StoragePathConflictError as exc:
         # An id cannot be both a file and a directory that still holds objects; the
-        # provider names the objects in the way. Surfaced as a 409, not a 500.
-        raise ConflictError(
-            f"cannot store {resource_id!r}: objects exist under that path: {exc.conflicts_summary()}; delete them first"
-        ) from exc
-    except ValueError as exc:
-        # A provider-reported boundary/validation error (e.g. content a text-only
-        # provider cannot store) is a client error, surfaced as 400 rather than 500.
-        raise BadRequestError(str(exc)) from exc
+        # provider names the ids in the way, beneath the id or a file above it.
+        raise path_conflict_refusal("store", resource_id, exc) from exc
     return {"id": resource_id, "stored": True}
 
 
 @operation(
     summary="Delete a storage resource",
     tags=["storage"],
+    destructive=True,
     errors=[
         BadRequestError,
         ConflictError,
@@ -277,22 +330,32 @@ async def upload_resource(
         NoStorageProviderError,
         NotSupportedError,
         OperationFailedError,
+        *OWNER_ACT_ERRORS,
     ],
     response_model=ResourceDeleted,
 )
 async def delete_resource(resource_id: str) -> dict:
-    """Remove one object from the store; its render state is evicted fleet-wide.
+    """Remove one stored file, its owner's act; its render state is evicted fleet-wide.
 
-    An object a stored object still names is refused with a ``409`` naming its holders.
+    An object a stored object still names is refused with a ``409`` naming its holders. The
+    file's ownership record goes with it; an object already absent is deleted with it. A file
+    whose record is not as this delete read it when it acts — gone, or changed since — refuses
+    the delete with a ``409`` naming it, nothing deleted. A delete whose object is gone but whose
+    record's removal failed still fans the eviction out, then answers a ``500`` whose body is the
+    masked error envelope; the record stays and a retry deletes it.
     """
     writable_store_key(resource_id)
     require_storage_provider()
     manager = instance.app.storage.resource_manager
     try:
         async with template_door():
-            await _write_then_evict(resource_id, lambda: manager.delete_object(resource_id))
-    except FileNotFoundError as exc:
-        raise NotFoundError(f"resource {resource_id!r} not found") from exc
+            await broadcast_after_change(
+                EvictTemplate(op="evict_template", path=resource_id),
+                lambda: delete_stored_file(
+                    resource_id, lambda standing: manager.delete_template(resource_id, standing=standing)
+                ),
+                publish_on_failure=(StoredFileRecordsRemovalError,),
+            )
     except ValueError as exc:
         # A provider-reported boundary violation is a client error (400), never a 500.
         raise BadRequestError(str(exc)) from exc
@@ -302,6 +365,7 @@ async def delete_resource(resource_id: str) -> dict:
 @operation(
     summary="Delete a storage directory",
     tags=["storage"],
+    destructive=True,
     errors=[
         BadRequestError,
         ConflictError,
@@ -309,6 +373,7 @@ async def delete_resource(resource_id: str) -> dict:
         NoStorageProviderError,
         NotSupportedError,
         OperationFailedError,
+        *OWNER_ACT_ERRORS,
     ],
     response_model=DirDeleted,
 )
@@ -319,24 +384,94 @@ async def delete_dir(dir_path: str) -> dict:
     begins — a missing directory (``404``), a rejected path (``400``), an object under it a
     stored object names (``409``), a holder that cannot be read (``500``) or a referee's own
     error, with its own status — broadcasts nothing. A failure once deletion may have begun
-    leaves the store partially changed, so the eviction still fans out before the error
-    propagates (a ``FleetBroadcastError`` carrying the fleet report).
+    leaves the store partially changed, so the eviction still fans out, then the delete answers a
+    ``500`` whose body is the masked error envelope; each record the failure left stays and a
+    retry deletes what is left.
+
+    The directory's stored files are the caller's own under it, read from the records, each
+    deleted as its owner's act; a file under it the caller may not delete is left as it is, and a
+    directory holding none of the caller's files is a ``404``. Exactly those objects and their
+    ownership records are deleted, on the records the listing read. A file whose record is not as
+    this delete read it when it acts — gone, or changed since — refuses the delete with a ``409``
+    naming it, nothing deleted.
     """
     writable_store_key(dir_path)
     require_storage_provider()
-    manager = instance.app.storage.resource_manager
-
-    try:
-        async with template_door():
-            await broadcast(
-                EvictTemplate(op="evict_template", path=dir_path, prefix=True),
-                None,
-                lambda: manager.delete_template_dir(dir_path),
-                publish_on_local_failure=(PartialDirectoryDeleteError,),
-            )
-    except FileNotFoundError as exc:
-        raise NotFoundError(f"directory {dir_path!r} not found") from exc
-    except ValueError as exc:
-        # A provider-reported boundary violation is a client error (400), never a 500.
-        raise BadRequestError(str(exc)) from exc
+    await delete_stored_dir(dir_path, instance.app.storage.resource_manager)
     return {"dir": dir_path, "deleted": True}
+
+
+async def delete_stored_dir(dir_path: str, manager: ResourceManager) -> dict[str, Any]:
+    """Delete the caller's stored files under ``dir_path`` with the directory's eviction; answer the fleet report.
+
+    The directory delete both families serve; the store's failure phases are
+    ``manager``'s :meth:`~tai42_skeleton.template.resource_manager.ResourceManager.delete_template_dir`'s.
+    The store's refusal of the directory, a ``ValueError``, is a ``400`` in its words, nothing deleted.
+    """
+    files = await stored_files_under(dir_path)
+    resource_ids = [resource_id for resource_id, _ in files]
+
+    async def delete_objects(standing: AbstractAsyncContextManager[None]) -> None:
+        async with store_refusal_as_bad_request():
+            await manager.delete_template_dir(dir_path, resource_ids, standing=standing)
+
+    async with template_door():
+        _, report = await broadcast_after_change(
+            EvictTemplate(op="evict_template", path=dir_path, prefix=True),
+            lambda: delete_stored_files(files, delete_objects),
+            publish_on_failure=(PartialDirectoryDeleteError, StoredFileRecordsRemovalError),
+        )
+    return report
+
+
+async def _share_file(resource_id: str, share_with: ShareWith | None) -> SharedRecordView:
+    writable_store_key(resource_id)
+    as_read: list[StoredFileOwnership] = []
+
+    async def read() -> StoredFileOwnership:
+        ownership = await stored_file_ownership().get(resource_id)
+        if ownership is None:
+            raise RecordOutOfReachError(FILE_KIND, resource_id)
+        as_read.append(ownership)
+        return ownership
+
+    async def write(updated: StoredFileOwnership) -> None:
+        await replace_stored_file_record(
+            resource_id, as_read[-1], updated, act="unshare" if share_with is None else "share"
+        )
+
+    return await share_record(FILE_KIND, resource_id, share_with, feature=FILE_FEATURE, read=read, write=write)
+
+
+@operation(
+    summary="Share a stored file",
+    tags=["storage"],
+    errors=[BadRequestError, ConflictError, NoStorageProviderError, NotSupportedError, *OWNER_ACT_ERRORS],
+    request_model=ShareRequest,
+    response_model=SharedRecordView,
+)
+async def share_resource(resource_id: str, share_with: ShareWith) -> SharedRecordView:
+    """Share the stored file ``resource_id`` with the principals named, or with ``*``, its owner's act.
+
+    A file whose record is not as this share read it when it writes — gone, or changed since — is a
+    ``409`` naming it, nothing written; so is a share with named principals of a file shared with
+    everyone that a deployment-wide configuration names (``file <id> cannot be shared with named
+    principals — held by:``).
+    """
+    return await _share_file(resource_id, share_with)
+
+
+@operation(
+    summary="Unshare a stored file",
+    tags=["storage"],
+    errors=[BadRequestError, ConflictError, NoStorageProviderError, NotSupportedError, *OWNER_ACT_ERRORS],
+    response_model=SharedRecordView,
+)
+async def unshare_resource(resource_id: str) -> SharedRecordView:
+    """Return the stored file ``resource_id`` to private, its owner's act.
+
+    A file whose record is not as this unshare read it when it writes — gone, or changed since — is
+    a ``409`` naming it, nothing written; so is the unshare of a file shared with everyone that a
+    deployment-wide configuration names (``file <id> cannot be unshared — held by:``).
+    """
+    return await _share_file(resource_id, None)

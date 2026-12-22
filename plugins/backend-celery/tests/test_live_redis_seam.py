@@ -10,9 +10,7 @@ connection error. Through a relay that closes a new connection before its handsh
 answered, a result backend command and a broker channel's opening PING still succeed
 under the seam's retry.
 
-Point ``TAI_TEST_CELERY_BROKER`` at a Redis broker to run it; once set, an unreachable
-broker fails the module instead of skipping it. Unset, it probes
-``redis://localhost:6399/0`` and skips when nothing answers there.
+An ``integration`` test on the live Redis broker ``TAI_TEST_CELERY_BROKER`` names; selected without it, it fails.
 """
 
 from __future__ import annotations
@@ -33,7 +31,7 @@ from celery import states
 from tai42_backend_celery.core.redis_seam import KitRedisBackend, KitRedisTransport
 from tai42_backend_celery.core.settings import celery_settings
 
-from ._live_redis_worker import _BROKER, _app_on, _DropsFirstHandshake, _live_marks, _Relay, _result
+from ._live_redis_worker import _app_on, _DropsFirstHandshake, _live_marks, _Relay, _result
 
 pytestmark = _live_marks()
 
@@ -47,8 +45,8 @@ class _Records(logging.Handler):
         self.messages.append(record.getMessage())
 
 
-def test_a_task_round_trips_over_the_kit_backend_and_transport(monkeypatch, run_worker) -> None:
-    app = _app_on(monkeypatch, _BROKER)
+def test_a_task_round_trips_over_the_kit_backend_and_transport(live_broker: str, monkeypatch, run_worker) -> None:
+    app = _app_on(monkeypatch, live_broker)
     run_worker(app)
 
     assert _result(app, timeout=30) == 5
@@ -61,8 +59,10 @@ def test_a_task_round_trips_over_the_kit_backend_and_transport(monkeypatch, run_
         assert pool_kwargs["retry"]._label == "CELERY_BROKER_URL"
 
 
-def test_a_redis_restart_under_a_waiting_worker_is_recovered_by_celerys_loop(monkeypatch, run_worker) -> None:
-    upstream = urlsplit(_BROKER)
+def test_a_redis_restart_under_a_waiting_worker_is_recovered_by_celerys_loop(
+    live_broker: str, monkeypatch, run_worker
+) -> None:
+    upstream = urlsplit(live_broker)
     records = _Records()
     consumer_logger = logging.getLogger("celery.worker.consumer.consumer")
     consumer_logger.addHandler(records)
@@ -100,14 +100,14 @@ def _drop_fanout_links(url: str) -> int:
         direct.close()
 
 
-def test_a_worker_whose_fanout_link_drops_keeps_consuming_tasks(monkeypatch, run_worker) -> None:
+def test_a_worker_whose_fanout_link_drops_keeps_consuming_tasks(live_broker: str, monkeypatch, run_worker) -> None:
     # Only the LISTEN connection drops. kombu takes that socket off its event loop and
     # counts on the error reaching celery, whose consumer restart registers it again.
-    app = _app_on(monkeypatch, _BROKER)
+    app = _app_on(monkeypatch, live_broker)
     run_worker(app)
     assert _result(app, timeout=30) == 5
 
-    assert _drop_fanout_links(_BROKER) >= 1
+    assert _drop_fanout_links(live_broker) >= 1
 
     assert _result(app, timeout=30) == 5
 
@@ -126,15 +126,17 @@ def _drop_every_other_client(url: str) -> int:
         direct.close()
 
 
-def test_a_control_reply_read_that_drops_raises_and_the_next_call_reconnects(monkeypatch, run_worker) -> None:
+def test_a_control_reply_read_that_drops_raises_and_the_next_call_reconnects(
+    live_broker: str, monkeypatch, run_worker
+) -> None:
     # A control reply read is polled by kombu, so the broker retry never reconnects it.
-    app = _app_on(monkeypatch, _BROKER)
+    app = _app_on(monkeypatch, live_broker)
     run_worker(app)
     assert _result(app, timeout=30) == 5
     inspect = app.control.inspect(timeout=5)
     assert inspect.ping()
 
-    assert _drop_every_other_client(_BROKER) >= 1
+    assert _drop_every_other_client(live_broker) >= 1
 
     with pytest.raises(redis.ConnectionError):
         inspect.ping()
@@ -144,9 +146,11 @@ def test_a_control_reply_read_that_drops_raises_and_the_next_call_reconnects(mon
 
 
 @contextlib.contextmanager
-def _relayed_app(monkeypatch: pytest.MonkeyPatch, *, result_retry_attempts: int) -> Iterator[tuple[Any, _Relay]]:
+def _relayed_app(
+    broker_url: str, monkeypatch: pytest.MonkeyPatch, *, result_retry_attempts: int
+) -> Iterator[tuple[Any, _Relay]]:
     """A plugin app on the broker through a relay the test controls; closed at exit."""
-    upstream = urlsplit(_BROKER)
+    upstream = urlsplit(broker_url)
     with _Relay((upstream.hostname or "localhost", upstream.port or 6379)) as relay:
         relay.open()
         app = _app_on(
@@ -217,9 +221,9 @@ def _wait_on_the_pubsub(direct: Any, result: Any) -> tuple[threading.Thread, dic
     return waiter, outcome
 
 
-def test_a_result_written_while_the_consumer_reconnects_is_delivered(monkeypatch) -> None:
-    direct = redis.Redis.from_url(_BROKER)
-    with _relayed_app(monkeypatch, result_retry_attempts=30) as (app, relay):
+def test_a_result_written_while_the_consumer_reconnects_is_delivered(live_broker: str, monkeypatch) -> None:
+    direct = redis.Redis.from_url(live_broker)
+    with _relayed_app(live_broker, monkeypatch, result_retry_attempts=30) as (app, relay):
         task_id = uuid.uuid4().hex
         key = app.backend.get_key_for_task(task_id)
         waiter, outcome = _wait_on_the_pubsub(direct, app.AsyncResult(task_id))
@@ -236,9 +240,9 @@ def test_a_result_written_while_the_consumer_reconnects_is_delivered(monkeypatch
     direct.close()
 
 
-def test_a_reconnect_past_its_retry_raises_the_connection_error(monkeypatch) -> None:
-    direct = redis.Redis.from_url(_BROKER)
-    with _relayed_app(monkeypatch, result_retry_attempts=2) as (app, relay):
+def test_a_reconnect_past_its_retry_raises_the_connection_error(live_broker: str, monkeypatch) -> None:
+    direct = redis.Redis.from_url(live_broker)
+    with _relayed_app(live_broker, monkeypatch, result_retry_attempts=2) as (app, relay):
         waiter, outcome = _wait_on_the_pubsub(direct, app.AsyncResult(uuid.uuid4().hex))
 
         relay.close()
@@ -268,9 +272,9 @@ def _fail_a_wait(direct: Any, app: Any, relay: _Relay, task_id: str) -> Any:
     return result
 
 
-def test_a_wait_after_a_failed_reconnect_subscribes_its_already_pending_task(monkeypatch) -> None:
-    direct = redis.Redis.from_url(_BROKER)
-    with _relayed_app(monkeypatch, result_retry_attempts=0) as (app, relay):
+def test_a_wait_after_a_failed_reconnect_subscribes_its_already_pending_task(live_broker: str, monkeypatch) -> None:
+    direct = redis.Redis.from_url(live_broker)
+    with _relayed_app(live_broker, monkeypatch, result_retry_attempts=0) as (app, relay):
         task_id = uuid.uuid4().hex
         pending = _fail_a_wait(direct, app, relay, task_id)
 
@@ -285,9 +289,9 @@ def test_a_wait_after_a_failed_reconnect_subscribes_its_already_pending_task(mon
     direct.close()
 
 
-def test_a_new_wait_after_a_failed_reconnect_resubscribes_every_pending_task(monkeypatch) -> None:
-    direct = redis.Redis.from_url(_BROKER)
-    with _relayed_app(monkeypatch, result_retry_attempts=0) as (app, relay):
+def test_a_new_wait_after_a_failed_reconnect_resubscribes_every_pending_task(live_broker: str, monkeypatch) -> None:
+    direct = redis.Redis.from_url(live_broker)
+    with _relayed_app(live_broker, monkeypatch, result_retry_attempts=0) as (app, relay):
         pending_id, new_id = uuid.uuid4().hex, uuid.uuid4().hex
         pending = _fail_a_wait(direct, app, relay, pending_id)
 
@@ -304,9 +308,11 @@ def test_a_new_wait_after_a_failed_reconnect_resubscribes_every_pending_task(mon
     direct.close()
 
 
-def test_a_wait_after_a_failed_reconnect_catches_up_a_result_stored_in_the_outage(monkeypatch) -> None:
-    direct = redis.Redis.from_url(_BROKER)
-    with _relayed_app(monkeypatch, result_retry_attempts=0) as (app, relay):
+def test_a_wait_after_a_failed_reconnect_catches_up_a_result_stored_in_the_outage(
+    live_broker: str, monkeypatch
+) -> None:
+    direct = redis.Redis.from_url(live_broker)
+    with _relayed_app(live_broker, monkeypatch, result_retry_attempts=0) as (app, relay):
         pending_id, new_id = uuid.uuid4().hex, uuid.uuid4().hex
         pending = _fail_a_wait(direct, app, relay, pending_id)
         meta = {**app.backend._get_result_meta(5, states.SUCCESS, None, None), "task_id": pending_id}
@@ -324,9 +330,9 @@ def test_a_wait_after_a_failed_reconnect_catches_up_a_result_stored_in_the_outag
     direct.close()
 
 
-def test_a_pubsub_rebuilt_with_nothing_awaited_still_catches_up_after_a_drop(monkeypatch) -> None:
-    direct = redis.Redis.from_url(_BROKER)
-    with _relayed_app(monkeypatch, result_retry_attempts=30) as (app, relay):
+def test_a_pubsub_rebuilt_with_nothing_awaited_still_catches_up_after_a_drop(live_broker: str, monkeypatch) -> None:
+    direct = redis.Redis.from_url(live_broker)
+    with _relayed_app(live_broker, monkeypatch, result_retry_attempts=30) as (app, relay):
         consumer = app.backend.result_consumer
         # A connection error with no task awaited rebuilds the pub/sub with nothing to subscribe.
         with consumer.reconnect_on_error():
@@ -349,11 +355,11 @@ def test_a_pubsub_rebuilt_with_nothing_awaited_still_catches_up_after_a_drop(mon
 
 
 def test_a_catch_up_that_fails_after_the_reconnect_ends_the_wait_on_the_result_backend_budget(
-    monkeypatch, caplog
+    live_broker: str, monkeypatch, caplog
 ) -> None:
     budget = 3
-    direct = redis.Redis.from_url(_BROKER)
-    with _relayed_app(monkeypatch, result_retry_attempts=budget) as (app, relay):
+    direct = redis.Redis.from_url(live_broker)
+    with _relayed_app(live_broker, monkeypatch, result_retry_attempts=budget) as (app, relay):
         consumer = app.backend.result_consumer
         catch_up = consumer.catch_up
         catch_ups: list[None] = []
@@ -385,9 +391,9 @@ def test_a_catch_up_that_fails_after_the_reconnect_ends_the_wait_on_the_result_b
 
 
 @contextlib.contextmanager
-def _handshake_dropping_relay() -> Iterator[tuple[_DropsFirstHandshake, str]]:
+def _handshake_dropping_relay(broker_url: str) -> Iterator[tuple[_DropsFirstHandshake, str]]:
     """A relay to the broker whose first connection drops before its handshake, and its URL; closed at exit."""
-    upstream = urlsplit(_BROKER)
+    upstream = urlsplit(broker_url)
     with _DropsFirstHandshake((upstream.hostname or "localhost", upstream.port or 6379)) as relay:
         relay.open()
         try:
@@ -397,8 +403,10 @@ def _handshake_dropping_relay() -> Iterator[tuple[_DropsFirstHandshake, str]]:
             celery_settings.cache_clear()
 
 
-def test_a_result_backend_command_whose_new_connection_drops_in_its_handshake_is_retried(monkeypatch) -> None:
-    with _handshake_dropping_relay() as (relay, url):
+def test_a_result_backend_command_whose_new_connection_drops_in_its_handshake_is_retried(
+    live_broker: str, monkeypatch
+) -> None:
+    with _handshake_dropping_relay(live_broker) as (relay, url):
         app = _app_on(monkeypatch, url, result_retry_attempts=30)
         try:
             assert app.backend.client.get(f"tai42-live-seam-absent-{uuid.uuid4().hex}") is None
@@ -408,8 +416,8 @@ def test_a_result_backend_command_whose_new_connection_drops_in_its_handshake_is
     assert relay.dropped_first == 1
 
 
-def test_a_broker_channel_whose_new_connection_drops_in_its_handshake_opens(monkeypatch) -> None:
-    with _handshake_dropping_relay() as (relay, url):
+def test_a_broker_channel_whose_new_connection_drops_in_its_handshake_opens(live_broker: str, monkeypatch) -> None:
+    with _handshake_dropping_relay(live_broker) as (relay, url):
         app = _app_on(monkeypatch, url)
         connection = app.connection_for_write()
         transport = connection.transport

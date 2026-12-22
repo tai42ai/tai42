@@ -53,7 +53,9 @@ async def settle_resumed_turn_writes(park_turn: str | None, drive_context: State
     if drive_context is None or drive_context.turn_id is None:
         await finish_outcome_writes_unmade(park_turn)
     elif drive_context.turn_id != park_turn:
-        await rekey_outcome_writes(park_turn, drive_context.turn_id, subject_keys_of(drive_context.candidates))
+        await rekey_outcome_writes(
+            park_turn, drive_context.turn_id, subject_keys_of(drive_context.addressed_subjects())
+        )
 
 
 async def park_turn_writes(park_context: StateContext | None, interaction_id: str) -> None:

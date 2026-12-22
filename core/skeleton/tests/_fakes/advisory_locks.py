@@ -46,7 +46,9 @@ class _FakeLockConn:
     async def execute(self, sql: str, params: tuple = ()) -> None:
         if "pg_advisory_xact_lock" not in sql:
             raise AssertionError(f"unexpected SQL on the advisory-lock connection: {sql!r}")
-        self._held.append(await self._locks.acquire(tuple(params)))
+        namespace, keys = params
+        for key in keys:
+            self._held.append(await self._locks.acquire((namespace, key)))
 
     def release_all(self) -> None:
         while self._held:

@@ -19,6 +19,7 @@ __all__ = [
     "CrossOwnerRouteCollisionError",
     "DeclaredRouteMetadata",
     "EpochRouteAuditError",
+    "RouteDoorError",
     "RouteMetadata",
     "RouteOwner",
 ]
@@ -29,6 +30,15 @@ class CrossOwnerRouteCollisionError(RuntimeError):
 
     Raised to kill silent registry shadowing by construction — one owner per route, enforced at
     registration.
+    """
+
+
+class RouteDoorError(ValueError):
+    """A route registration naming a door the registry does not hold, or one its publicness contradicts.
+
+    A public route under a ``caller`` door binds nobody; an authenticated route under a ``public``
+    door demands a credential its door never reads. Raised at registration, naming the route and
+    the door.
     """
 
 
@@ -87,6 +97,8 @@ class RouteMetadata:
     additional_success_statuses: tuple[int, ...]
     success_media_types: dict[str, tuple[str, ...]]
     action: RouteAction
+    # The registry name of the door the route is entered through.
+    door: str
     # Whether this route is a caller SELF-SERVICE surface: a non-admin editor/viewer may
     # invoke it even under an otherwise admin-gated prefix. The seeded editor/viewer
     # base-tier jq carves in every route declaring this (see
@@ -109,6 +121,9 @@ class RouteMetadata:
     # read). It is the only way a WRITE-method door documents the query it reads.
     query_model: type[BaseModel] | None = None
     destructive: bool = False
+    # Whether the route answers the ``503`` of a change that landed whose completion is owed
+    # (``CompletionOwedError``'s own body), published as landed, not retriable.
+    answers_completion_owed: bool = False
     # A surface served by a MOUNTED ASGI app (an MCP transport, the sub-MCP mount),
     # recorded by :meth:`RouteRegistry.record_mounted` so the registry describes the
     # WHOLE served surface. It is not a handler route: it carries no feature tags and
@@ -136,6 +151,11 @@ class RouteMetadata:
     # route, because every other route is matched by Starlette on the decoded path and
     # authz must never reason on a different form than the router.
     raw_path_matched: bool = False
+    # Whether the serving router holds this route out of the control-plane path spaces, so a
+    # path under a control-plane prefix is never served by it (the Studio SPA catch-all, see
+    # :meth:`RouteRegistry.mark_control_plane_excluded` and ``HttpSurface.use_spa_fallback_route``).
+    # Every table that attributes a request to a route reads the same exclusion.
+    control_plane_excluded: bool = False
     # The justification a route with no ``{"data": <model>}`` JSON body declares in
     # place of a ``response_model`` (mutually exclusive with it — see
     # :meth:`RouteRegistry.record`). The emitter surfaces it on the None-branch success
@@ -155,6 +175,12 @@ class RouteMetadata:
     # matched route — both the up-front Content-Length reject and the running-total guard — instead of
     # the global default; ``None`` = the global default applies.
     max_body_bytes: int | None = None
+    # The media types the request body is published under, mirrored from the route's
+    # :attr:`DeclaredRouteMetadata.request_media_types`; ``None`` = ``application/json``.
+    request_media_types: tuple[str, ...] | None = None
+    # The ``413`` text ``BodyLimitMiddleware`` answers past ``max_body_bytes``, mirrored from the route's
+    # :attr:`DeclaredRouteMetadata.max_body_refusal`; ``None`` = the middleware's own text.
+    max_body_refusal: str | None = None
     # A per-route override of the rate-limit family the door charges, mirrored from the route's
     # :attr:`DeclaredRouteMetadata.rate_limit_family`. ``RateLimitMiddleware`` charges it over the
     # path-derived family, so a door whose cost class differs from its path-siblings keeps a disjoint

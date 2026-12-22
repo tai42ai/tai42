@@ -1,6 +1,6 @@
 """Facet forwarding: each ``tai42_contract.app`` facet is a thin view
 that forwards to its feature's impl collaborator (``ToolBinding``,
-``AgentBinding``, ``BackendHolder``, the extension registry, ``HttpSurface``) or
+``BackendHolder``, the extension registry, ``HttpSurface``) or
 to the app's remaining private members. These assert every facet method and
 property delegates to the right target with the right arguments.
 """
@@ -16,11 +16,11 @@ from tai42_contract.app import DeclaredRouteMetadata
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.presets import PresetBody
 from tai42_contract.storage import ObjectStat, Storage
+from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.monitoring
 from tai42_skeleton.app.facets import (
     AdminFacet,
-    AgentsFacet,
     BackendsFacet,
     BackupFacet,
     ConfigFacet,
@@ -60,7 +60,6 @@ class _Storage(Storage):
     async def list(self, directory: str | None = None) -> list[str]: ...
     async def upload(self, path: str, content: str) -> None: ...
     async def delete(self, path: str) -> None: ...
-    async def delete_dir(self, path: str) -> None: ...
     async def stat(self, path: str) -> ObjectStat: ...
     async def load_range(self, path: str, start: int, length: int) -> bytes: ...
 
@@ -133,20 +132,6 @@ async def test_tools_facet_async_forwarding():
     app._tool_binding.run_tool.assert_awaited_once_with(
         "k", {"x": 1}, offload_sync=False, continues_chain=None, extras=None
     )
-
-
-# -- AgentsFacet --------------------------------------------------------------
-
-
-def test_agents_facet_forwarding():
-    app = _app()
-    f = AgentsFacet(app)
-    assert f.agent("n", {"agents"}, {"tai42/crash_resume": True}) is app._agent_binding.agent.return_value
-    app._agent_binding.agent.assert_called_once_with("n", {"agents"}, {"tai42/crash_resume": True})
-    assert f.get_agent("n") is app._agent_binding.get_agent.return_value
-    app._agent_binding.get_agent.assert_called_once_with("n")
-    assert f.all_agents() is app._agent_binding.all_agents.return_value
-    app._agent_binding.all_agents.assert_called_once_with()
 
 
 # -- WebhookVerifiers / Backup / Versioning / Presets facets ------------------
@@ -408,88 +393,65 @@ def test_connectors_facet_forwarding():
     assert f.token_store == "ts"
 
 
-async def test_connectors_facet_resolve_connection_auth_forwarding():
+async def test_connectors_facet_forwards_the_three_resolvers():
     app = _app()
-    app._resolve_connection_auth = AsyncMock(return_value="resolved")
+    app._resolve_connection = AsyncMock(return_value="own")
+    app._resolve_shared_connection = AsyncMock(return_value="shared")
+    app._resolve_named_connection = AsyncMock(return_value="named")
     f = ConnectorsFacet(app)
-    assert await f.resolve_connection_auth("conn", "prov", "sub") == "resolved"
-    app._resolve_connection_auth.assert_awaited_once_with("conn", "prov", "sub")
+    assert await f.resolve_connection("acme", "user:alice", "c1") == "own"
+    app._resolve_connection.assert_awaited_once_with("acme", "user:alice", "c1")
+    assert await f.resolve_shared_connection("ACME_CONNECTION", "c2") == "shared"
+    app._resolve_shared_connection.assert_awaited_once_with("ACME_CONNECTION", "c2")
+    assert await f.resolve_named_connection("c3", "user:alice") == "named"
+    app._resolve_named_connection.assert_awaited_once_with("c3", "user:alice")
 
 
-# -- TaiMCP._resolve_connection_auth (the real facade body) -------------------
-# The forwarding test above mocks the method; these exercise the ACTUAL body. It
-# reads only its arguments and module-level collaborators (never ``self``), so an
-# unbound call with a stand-in ``self`` drives the real implementation.
+# -- TaiMCP's resolver bodies (the real facade bodies) ---------------------------
+# The forwarding test above mocks the methods; these exercise the ACTUAL bodies, which read only
+# their arguments and the resolver module (never ``self``), so an unbound call with a stand-in
+# ``self`` drives the real implementation.
 
 
-async def test_resolve_connection_auth_body_fails_close_before_resolution_without_identity(monkeypatch):
-    # Fail-close chokepoint: with no execution identity bound the body refuses
-    # BEFORE any resolution, so an identity-less door never gets a token injected.
-    import tai42_skeleton.authz.execution_identity as exec_id_mod
+@pytest.mark.parametrize(
+    ("body", "resolver", "args"),
+    [
+        ("_resolve_connection", "resolve_connection", ("acme", "user:alice", None)),
+        ("_resolve_shared_connection", "resolve_shared_connection", ("ACME_CONNECTION", "c2")),
+        ("_resolve_named_connection", "resolve_named_connection", ("c3", "user:alice")),
+    ],
+)
+async def test_each_body_hands_its_arguments_to_its_resolver(monkeypatch, body, resolver, args):
     import tai42_skeleton.connectors.runtime.resolver as resolver_mod
     from tai42_skeleton.app.server import TaiMCP
 
-    monkeypatch.setattr(exec_id_mod, "get_execution_identity", lambda: None)
+    seen: list[tuple] = []
 
-    async def _must_not_resolve(*args: object, **kwargs: object) -> object:
-        raise AssertionError("resolution must not run before the identity fail-close")
+    async def _resolve(*given: object) -> str:
+        seen.append(given)
+        return "resolved"
 
-    monkeypatch.setattr(resolver_mod, "resolve_managed_auth", _must_not_resolve)
+    monkeypatch.setattr(resolver_mod, resolver, _resolve)
+    assert await getattr(TaiMCP, body)(cast("TaiMCP", MagicMock()), *args) == "resolved"
+    assert seen == [args]
 
-    with pytest.raises(RuntimeError, match="no execution identity"):
-        await TaiMCP._resolve_connection_auth(cast("TaiMCP", MagicMock()), "conn", "prov", "sub")
 
+async def test_the_shared_body_fails_closed_before_any_lookup_without_identity(monkeypatch):
+    # Fail-close chokepoint: with no execution identity bound the shared resolver refuses BEFORE any
+    # lookup, so an identity-less door never receives the deployment's credential.
+    from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
 
-async def test_resolve_connection_auth_body_maps_managed_auth_wrapping_every_channel_in_secretstr(monkeypatch):
-    # Under a bound identity a resolved ManagedAuth maps to a ResolvedConnectionAuth
-    # with the OAuth access_token plus every static env/headers channel value wrapped
-    # in SecretStr; resolution runs with refresh allowed.
-    from pydantic import SecretStr
-
-    import tai42_skeleton.authz.execution_identity as exec_id_mod
     import tai42_skeleton.connectors.runtime.resolver as resolver_mod
     from tai42_skeleton.app.server import TaiMCP
-    from tai42_skeleton.authz.identity import CallerIdentity
-    from tai42_skeleton.connectors.runtime.resolver import ManagedAuth
 
-    monkeypatch.setattr(exec_id_mod, "get_execution_identity", lambda: CallerIdentity(user_id="svc"))
+    monkeypatch.setattr(resolver_mod, "get_execution_identity", lambda: None)
 
-    captured: dict[str, object] = {}
+    async def _must_not_load(*args: object, **kwargs: object) -> object:
+        raise AssertionError("no lookup runs before the identity fail-close")
 
-    async def _resolve(connection_id: str, provider_id: str, sub_service: str, *, allow_refresh: bool) -> ManagedAuth:
-        captured["args"] = (connection_id, provider_id, sub_service, allow_refresh)
-        return ManagedAuth(access_token="tok", env={"E": "e-val"}, headers={"H": "h-val"})
-
-    monkeypatch.setattr(resolver_mod, "resolve_managed_auth", _resolve)
-
-    result = await TaiMCP._resolve_connection_auth(cast("TaiMCP", MagicMock()), "conn", "prov", "sub")
-    assert result is not None
-    assert isinstance(result.access_token, SecretStr)
-    assert result.access_token.get_secret_value() == "tok"
-    assert isinstance(result.env["E"], SecretStr)
-    assert result.env["E"].get_secret_value() == "e-val"
-    assert isinstance(result.headers["H"], SecretStr)
-    assert result.headers["H"].get_secret_value() == "h-val"
-    assert captured["args"] == ("conn", "prov", "sub", True)
-
-
-async def test_resolve_connection_auth_body_returns_none_for_a_no_inject_connection(monkeypatch):
-    # A no-inject connection resolves (under the bound identity) to no ManagedAuth;
-    # the body maps that None straight through to None (inject nothing).
-    import tai42_skeleton.authz.execution_identity as exec_id_mod
-    import tai42_skeleton.connectors.runtime.resolver as resolver_mod
-    from tai42_skeleton.app.server import TaiMCP
-    from tai42_skeleton.authz.identity import CallerIdentity
-
-    monkeypatch.setattr(exec_id_mod, "get_execution_identity", lambda: CallerIdentity(user_id="svc"))
-
-    async def _resolve(*args: object, **kwargs: object) -> None:
-        return None
-
-    monkeypatch.setattr(resolver_mod, "resolve_managed_auth", _resolve)
-
-    result = await TaiMCP._resolve_connection_auth(cast("TaiMCP", MagicMock()), "conn", "prov", "sub")
-    assert result is None
+    monkeypatch.setattr(resolver_mod, "load_record_with_blob", _must_not_load)
+    with pytest.raises(ConnectionRefusedByResolverError, match="no execution identity bound"):
+        await TaiMCP._resolve_shared_connection(cast("TaiMCP", MagicMock()), "ACME_CONNECTION", "c2")
 
 
 # -- SandboxesFacet -----------------------------------------------------------
@@ -538,7 +500,14 @@ def test_http_facet_forwarding():
     assert f.middleware(cls=None, opt=1) is app._http_surface.middleware.return_value
     app._http_surface.middleware.assert_called_once_with(None, opt=1)
     route_result = f.custom_route(
-        "/p", ["GET"], name="n", include_in_schema=False, summary="P", tags=["t"], response_model=None
+        "/p",
+        ["GET"],
+        name="n",
+        include_in_schema=False,
+        summary="P",
+        tags=["t"],
+        response_model=None,
+        door=TEST_ROUTES_DOOR.name,
     )
     assert route_result is app._http_surface.custom_route.return_value
     app._http_surface.custom_route.assert_called_once_with(
@@ -546,6 +515,7 @@ def test_http_facet_forwarding():
         ["GET"],
         "n",
         False,
+        door=TEST_ROUTES_DOOR.name,
         summary="P",
         tags=["t"],
         response_model=None,
@@ -574,7 +544,16 @@ def test_http_facet_forwards_the_query_model():
 
     app = _app()
     f = HttpFacet(app)
-    f.custom_route("/p", ["DELETE"], summary="P", tags=["t"], response_model=None, action="write", query_model=_Query)
+    f.custom_route(
+        "/p",
+        ["DELETE"],
+        summary="P",
+        tags=["t"],
+        response_model=None,
+        action="write",
+        query_model=_Query,
+        door=TEST_ROUTES_DOOR.name,
+    )
     _, kwargs = app._http_surface.custom_route.call_args
     assert kwargs["query_model"] is _Query
 
@@ -586,7 +565,16 @@ def test_http_facet_forwards_declared():
     app = _app()
     f = HttpFacet(app)
     declared = DeclaredRouteMetadata(reload_gated=True, reads_body=True, error_statuses=(400, 401), success_status=201)
-    f.custom_route("/p", ["POST"], summary="P", tags=["t"], response_model=None, action="write", declared=declared)
+    f.custom_route(
+        "/p",
+        ["POST"],
+        summary="P",
+        tags=["t"],
+        response_model=None,
+        action="write",
+        declared=declared,
+        door=TEST_ROUTES_DOOR.name,
+    )
     _, kwargs = app._http_surface.custom_route.call_args
     assert kwargs["declared"] is declared
 
@@ -601,7 +589,16 @@ def test_http_facet_forwards_enveloped():
 
     app = _app()
     f = HttpFacet(app)
-    f.custom_route("/p", ["POST"], summary="P", tags=["t"], response_model=_Body, action="write", enveloped=False)
+    f.custom_route(
+        "/p",
+        ["POST"],
+        summary="P",
+        tags=["t"],
+        response_model=_Body,
+        action="write",
+        enveloped=False,
+        door=TEST_ROUTES_DOOR.name,
+    )
     _, kwargs = app._http_surface.custom_route.call_args
     assert kwargs["enveloped"] is False
 
@@ -741,15 +738,13 @@ async def test_states_facet_forwarding():
     assert await f.apply("s", "subj", [], op_id="o", origin="orig") == "apply-result"  # type: ignore[arg-type]
     svc.apply.assert_awaited_once_with("s", "subj", [], op_id="o", origin="orig")
     assert await f.attach("s", "m", "body") == "attach-result"  # type: ignore[arg-type]
-    svc.attach.assert_awaited_once_with("s", "m", "body", origin=None, skip_reconcilers=False)
+    svc.attach.assert_awaited_once_with("s", "m", "body", origin=None)
 
     assert (
         await f.update_attachment_declarations("s", "m", {"n": 1}, options={"x": 2})
         == "update_attachment_declarations-result"
     )  # type: ignore[arg-type]
-    svc.update_attachment_declarations.assert_awaited_once_with(
-        "s", "m", {"n": 1}, options={"x": 2}, skip_reconcilers=False
-    )
+    svc.update_attachment_declarations.assert_awaited_once_with("s", "m", {"n": 1}, options={"x": 2})
 
     # the register/context seams are sync forwards
     f.register_attach_validator("v")  # type: ignore[arg-type]

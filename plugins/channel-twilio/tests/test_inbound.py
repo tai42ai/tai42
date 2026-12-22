@@ -23,6 +23,7 @@ from tai42_contract.interactions import (
     MediaTooLargeError,
     MediaTypeNotAllowedError,
 )
+from tai42_kit.clients.testing import queued_response
 from tai42_kit.net import MediaFetchError, UrlGuardError
 
 import tai42_channel_twilio.inbound
@@ -34,7 +35,7 @@ from .conftest import (
     build_request,
     compute_signature,
     make_delivery,
-    response,
+    post_route_handler,
     signed_request,
 )
 
@@ -43,7 +44,6 @@ pytestmark = pytest.mark.usefixtures("twilio_env")
 # The absolute URL Twilio delivers to and signs over (the mount base resolves to
 # this at the default). The registered route is the relative ``/inbound`` beneath it.
 _PATH = "/api/channels/twilio/inbound"
-_ROUTE = "/inbound"
 _TWILIO = "+15550000001"
 _HUMAN = "+15550000002"
 _CALLBACK = "https://app.example/api/interactions/callback/ticket-1"
@@ -54,16 +54,6 @@ def _pairs(**overrides: str) -> list[tuple[str, str]]:
     form = {"MessageSid": "SM777", "To": _TWILIO, "From": _HUMAN, "Body": "yes please"}
     form.update(overrides)
     return list(form.items())
-
-
-@pytest.fixture
-def handler(stub_app) -> Callable[..., Awaitable[Response]]:
-    routes = [route for route in stub_app.http.routes if route.path == _ROUTE]
-    assert len(routes) == 1
-    route = routes[0]
-    assert route.methods == ["POST"]
-    assert route.authed is None
-    return route.handler
 
 
 async def _seed_pending(callback_url: str = _CALLBACK) -> None:
@@ -124,7 +114,7 @@ async def test_public_url_reconstructed_from_forwarded_headers(handler, fake_red
     # The ASGI scope says http://app-internal:8000, the forwarded headers say
     # https://public.example — the signature over the PUBLIC url must validate.
     await _seed_pending()
-    fake_httpx.responses.append(response(200))
+    fake_httpx.responses.append(queued_response(200))
 
     result = await handler(signed_request(_pairs(), proto="https", host="public.example"))
 
@@ -134,7 +124,7 @@ async def test_public_url_reconstructed_from_forwarded_headers(handler, fake_red
 async def test_duplicate_form_keys_validate(handler, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A dict-collapsing implementation would drop one MediaUrl0 pair and 401 here.
     await _seed_pending()
-    fake_httpx.responses.append(response(200))
+    fake_httpx.responses.append(queued_response(200))
     pairs = [*_pairs(), ("MediaUrl0", "https://a.example/1"), ("MediaUrl0", "https://b.example/2")]
 
     result = await handler(signed_request(pairs))
@@ -144,7 +134,7 @@ async def test_duplicate_form_keys_validate(handler, fake_redis: FakeRedis, fake
 
 async def test_query_string_is_part_of_the_signed_url(handler, fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     await _seed_pending()
-    fake_httpx.responses.append(response(200))
+    fake_httpx.responses.append(queued_response(200))
 
     result = await handler(signed_request(_pairs(), query="x=1"))
     assert result.status_code == 204
@@ -160,7 +150,7 @@ async def test_fallback_to_request_scheme_and_host_without_proxy_headers(
 ):
     # No X-Forwarded-* headers: the signed URL is the request's own scheme + Host.
     await _seed_pending()
-    fake_httpx.responses.append(response(200))
+    fake_httpx.responses.append(queued_response(200))
 
     def strip_forwarded(headers: dict[str, str]) -> None:
         del headers["x-forwarded-proto"]
@@ -362,31 +352,55 @@ async def test_a_redelivered_blank_inbound_sends_no_second_notice(handler, stub_
     assert len(stub_app.conversations.rejected_calls) == 1
 
 
-async def test_two_overlapping_deliveries_of_one_blank_inbound_send_one_notice(
+def _park(target: Any, name: str, monkeypatch: pytest.MonkeyPatch) -> tuple[asyncio.Event, asyncio.Event]:
+    """Hold the first call of ``target.name`` until the test resumes it; returns (entered, resume)."""
+    entered, resume = asyncio.Event(), asyncio.Event()
+    original = getattr(target, name)
+
+    async def parked(*args: Any, **kwargs: Any) -> Any:
+        if not entered.is_set():
+            entered.set()
+            await resume.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(target, name, parked)
+    return entered, resume
+
+
+async def test_a_blank_inbound_redelivered_while_the_first_is_handled_is_refused_503_and_notified_once(
     handler, stub_app, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ):
-    # Twilio may redeliver a webhook while the first delivery is still sending its notice:
-    # the MessageSid is claimed before any side effect, so the overlapping copy sends nothing.
-    gate = asyncio.Event()
-    sent: list[dict[str, Any]] = []
+    entered, resume = _park(stub_app.conversations, "notify_inbound_rejected", monkeypatch)
 
-    async def slow_notice(**kwargs: Any) -> None:
-        sent.append(kwargs)
-        await gate.wait()
+    first = asyncio.ensure_future(handler(signed_request(_pairs(Body=""))))
+    await entered.wait()
+    second = await handler(signed_request(_pairs(Body="")))
+    resume.set()
 
-    monkeypatch.setattr(stub_app.conversations, "notify_inbound_rejected", slow_notice)
+    assert second.status_code == 503
+    assert (await first).status_code == 204
+    assert len(stub_app.conversations.rejected_calls) == 1
+    third = await handler(signed_request(_pairs(Body="")))
+    assert third.status_code == 204
+    assert len(stub_app.conversations.rejected_calls) == 1
 
-    async def open_gate() -> None:
-        for _ in range(50):
-            await asyncio.sleep(0)
-        gate.set()
 
-    first, second, _ = await asyncio.gather(
-        handler(signed_request(_pairs(Body=""))), handler(signed_request(_pairs(Body=""))), open_gate()
-    )
+async def test_a_reply_redelivered_while_the_first_is_handled_is_refused_503_and_never_reaches_the_ladder_twice(
+    handler, channels, stub_app, fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
+):
+    # A second pass would find the ask already released by the first and bridge the answer as a new turn.
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    entered, resume = _park(channels, "handle_inbound_answer", monkeypatch)
 
-    assert (first.status_code, second.status_code) == (204, 204)
-    assert len(sent) == 1
+    first = asyncio.ensure_future(handler(signed_request(_pairs())))
+    await entered.wait()
+    second = await handler(signed_request(_pairs()))
+    resume.set()
+
+    assert second.status_code == 503
+    assert (await first).status_code == 204
+    assert len(channels.inbound_calls) == 1
+    assert stub_app.conversations.accept_calls == []
 
 
 _LOCATION = {"Body": "", "NumMedia": "0", "Latitude": "37.78", "Longitude": "-122.39"}
@@ -1037,7 +1051,7 @@ async def test_signature_failure_short_circuits_before_bridge(
 
 async def test_dedupe_hit_short_circuits_before_bridge(handler, stub_app, channels, fake_redis: FakeRedis):
     # Regression: an already-seen MessageSid short-circuits before the ladder and bridge.
-    fake_redis.store[_SEEN_KEY] = "1"
+    fake_redis.store[_SEEN_KEY] = "done"
 
     result = await handler(signed_request(_pairs()))
 
@@ -1113,12 +1127,7 @@ _STATUS_ROUTE = "/status"
 
 @pytest.fixture
 def status_handler(stub_app) -> Callable[..., Awaitable[Response]]:
-    routes = [route for route in stub_app.http.routes if route.path == _STATUS_ROUTE]
-    assert len(routes) == 1
-    route = routes[0]
-    assert route.methods == ["POST"]
-    assert route.authed is None
-    return route.handler
+    return post_route_handler(stub_app, _STATUS_ROUTE)
 
 
 def _status_pairs(status: str, sid: str = "SM777") -> list[tuple[str, str]]:
@@ -1188,37 +1197,37 @@ async def test_status_send_hit_posts_receipt_no_untracked_log(
 
 async def test_receipt_while_pending_delivery_is_acked_not_5xx(status_handler, stub_app):
     # A status callback whose record is still pending_delivery (the send loop published the
-    # outbound reverse index but has not reached mark_provisional): the seam PARKS the receipt
+    # outbound reverse index but has not reached mark_provisional): the seam RECORDS the receipt
     # and returns without raising, so the door acks 204 — never a 5xx that would have Twilio
-    # redeliver. The receipt is asserted through the record: its pending_receipt is staged to
-    # the terminal target while it stays pending_delivery.
-    stub_app.conversations.records["SM777"] = SimpleNamespace(delivery_status="pending_delivery", pending_receipt=None)
+    # redeliver. The receipt is asserted through the record: its receipts hold it under the
+    # message's id while it stays pending_delivery.
+    stub_app.conversations.records["SM777"] = SimpleNamespace(delivery_status="pending_delivery", receipts={})
 
     result = await status_handler(signed_request(_status_pairs("delivered"), path=_STATUS_PATH))
 
     assert result.status_code == 204
     record = stub_app.conversations.records["SM777"]
     assert record.delivery_status == "pending_delivery"
-    assert record.pending_receipt == "delivered"
+    assert record.receipts == {"SM777": "delivered"}
 
 
 async def test_receipt_after_provisional_applies_terminal(status_handler, stub_app):
     # The same door with a record that already reached provisional: the seam applies the
     # terminal in place (the existing handling) and the door still acks 204.
-    stub_app.conversations.records["SM777"] = SimpleNamespace(delivery_status="provisional", pending_receipt=None)
+    stub_app.conversations.records["SM777"] = SimpleNamespace(delivery_status="provisional", receipts={})
 
     result = await status_handler(signed_request(_status_pairs("delivered"), path=_STATUS_PATH))
 
     assert result.status_code == 204
     record = stub_app.conversations.records["SM777"]
     assert record.delivery_status == "delivered"
-    assert record.pending_receipt is None
+    assert record.receipts == {"SM777": "delivered"}
 
 
 async def test_receipt_conflicting_terminal_is_acked(status_handler, stub_app):
     # A receipt that conflicts with an already-terminal record is a benign no-op the seam logs
     # and returns from; the door still acks 204 and the record is left as it stands.
-    stub_app.conversations.records["SM777"] = SimpleNamespace(delivery_status="delivered", pending_receipt=None)
+    stub_app.conversations.records["SM777"] = SimpleNamespace(delivery_status="delivered", receipts={})
 
     result = await status_handler(signed_request(_status_pairs("failed"), path=_STATUS_PATH))
 
@@ -1257,7 +1266,10 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(
     from tai42_channel_twilio import inbound as inbound_module
 
     def _dropped() -> float:
-        return REGISTRY.get_sample_value("tai_entry_params_dropped_total", {"door": "twilio", "unit": "set"}) or 0.0
+        return (
+            REGISTRY.get_sample_value("tai_entry_params_dropped_total", {"door": "channel:twilio", "unit": "set"})
+            or 0.0
+        )
 
     monkeypatch.setattr(inbound_module, "build_inbound_media_params", lambda **_: {f"k{i}": "v" for i in range(17)})
     before = _dropped()
@@ -1278,7 +1290,7 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(
     assert accept["text"] == "see this"
     assert accept["params"] is None
     assert _dropped() == before + 1
-    assert [r for r in caplog.records if "twilio entry params dropped" in r.getMessage()]
+    assert [r for r in caplog.records if "channel:twilio entry params dropped" in r.getMessage()]
 
 
 # --- the quoted message's id ----------------------------------------------------------------------

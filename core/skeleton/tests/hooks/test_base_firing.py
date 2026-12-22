@@ -30,11 +30,13 @@ async def test_on_event_fires_tool_with_merged_expr_and_kwargs(hook_runs, make_a
     hook_runs.use(manager)
     await manager.register(
         HookParams(
+            owner="k-fire",
             name="forward",
             topic="events",
-            tool="forward_tool",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="forward_tool",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             condition=TemplatedText(content='.status == "ready"'),
             start_expr=TemplatedText(content="{id: .id}"),
             tool_kwargs={"extra": 1},
@@ -53,11 +55,13 @@ async def test_on_event_without_expr_uses_tool_kwargs_only(hook_runs, make_app):
     hook_runs.use(manager)
     await manager.register(
         HookParams(
+            owner="k-fire",
             name="noexpr",
             topic="t",
-            tool="noop",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="noop",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             tool_kwargs={"k": "v"},
         )
     )
@@ -74,11 +78,13 @@ async def test_on_event_skips_hook_when_condition_false(hook_runs, make_app):
     hook_runs.use(manager)
     await manager.register(
         HookParams(
+            owner="k-fire",
             name="cond",
             topic="t",
-            tool="noop",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="noop",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             condition=TemplatedText(content='.status == "ready"'),
         )
     )
@@ -99,11 +105,13 @@ async def test_on_event_condition_error_is_isolated_and_logged_loudly(hook_runs,
     # Compiles at register time, raises at evaluation (string -> number).
     await manager.register(
         HookParams(
+            owner="k-fire",
             name="bad-runtime",
             topic="t",
-            tool="noop",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="noop",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             condition=TemplatedText(content=".x | tonumber"),
         )
     )
@@ -125,16 +133,26 @@ async def test_on_event_one_bad_condition_does_not_halt_the_other_hooks(hook_run
     hook_runs.use(manager)
     await manager.register(
         HookParams(
+            owner="k-fire",
             name="bad",
             topic="t",
-            tool="never",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="never",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             condition=TemplatedText(content=".x | tonumber"),
         )
     )
     await manager.register(
-        HookParams(name="good", topic="t", tool="ok", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(
+            owner="k-fire",
+            name="good",
+            topic="t",
+            target_kind="tool",
+            target_name="ok",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+        )
     )
 
     with caplog.at_level(logging.ERROR):
@@ -184,7 +202,13 @@ async def test_on_event_bounds_fanout_at_max_workers(hook_runs, make_app):
     for name in ("a", "b", "c", "d"):
         await manager.register(
             HookParams(
-                name=name, topic="t", tool=f"tool_{name}", execution_key="k-fire", execution_key_fingerprint="fp-fire"
+                owner="k-fire",
+                name=name,
+                topic="t",
+                target_kind="tool",
+                target_name=f"tool_{name}",
+                runs_as="k-fire",
+                runs_as_fingerprint="fp-fire",
             )
         )
 
@@ -209,20 +233,24 @@ async def test_semaphore_bounds_total_across_concurrent_events(hook_runs, make_a
     for name in ("a", "b"):
         await manager.register(
             HookParams(
+                owner="k-fire",
                 name=f"t1-{name}",
                 topic="t1",
-                tool=f"tool_t1_{name}",
-                execution_key="k-fire",
-                execution_key_fingerprint="fp-fire",
+                target_kind="tool",
+                target_name=f"tool_t1_{name}",
+                runs_as="k-fire",
+                runs_as_fingerprint="fp-fire",
             )
         )
         await manager.register(
             HookParams(
+                owner="k-fire",
                 name=f"t2-{name}",
                 topic="t2",
-                tool=f"tool_t2_{name}",
-                execution_key="k-fire",
-                execution_key_fingerprint="fp-fire",
+                target_kind="tool",
+                target_name=f"tool_t2_{name}",
+                runs_as="k-fire",
+                runs_as_fingerprint="fp-fire",
             )
         )
 
@@ -243,10 +271,26 @@ async def test_on_event_isolates_a_failing_hook(hook_runs, make_app, caplog):
     manager = InMemoryHooksManager(_settings())
     hook_runs.use(manager)
     await manager.register(
-        HookParams(name="bad", topic="t", tool="boom", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(
+            owner="k-fire",
+            name="bad",
+            topic="t",
+            target_kind="tool",
+            target_name="boom",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+        )
     )
     await manager.register(
-        HookParams(name="good", topic="t", tool="ok", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(
+            owner="k-fire",
+            name="good",
+            topic="t",
+            target_kind="tool",
+            target_name="ok",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+        )
     )
 
     with caplog.at_level(logging.ERROR):
@@ -266,11 +310,13 @@ async def test_condition_rendered_via_template_id(hook_runs, make_app):
     hook_runs.use(manager)
     await manager.register(
         HookParams(
+            owner="k-fire",
             name="byid",
             topic="t",
-            tool="noop",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="noop",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             condition=TemplatedText(id="cond-tmpl"),
         )
     )
@@ -285,31 +331,45 @@ async def test_condition_rendered_via_template_id(hook_runs, make_app):
     assert app.tools.runs == []
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_validate_jq_accepts_valid_expr_and_condition():
     await BaseHooksManager.validate_jq_fields(
         HookParams(
+            owner="k-fire",
             name="ok",
             topic="t",
-            tool="noop",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="noop",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             condition=TemplatedText(content=".a"),
             start_expr=TemplatedText(content=".b"),
         )
     )
     # Nothing to validate when both inline fields are absent.
     await BaseHooksManager.validate_jq_fields(
-        HookParams(name="ok2", topic="t", tool="noop", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(
+            owner="k-fire",
+            name="ok2",
+            topic="t",
+            target_kind="tool",
+            target_name="noop",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+        )
     )
 
 
+@pytest.mark.usefixtures("process_app_bound")
 async def test_validate_jq_rejects_bad_expr():
     bad = HookParams(
+        owner="k-fire",
         name="bad",
         topic="t",
-        tool="noop",
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        target_kind="tool",
+        target_name="noop",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         start_expr=TemplatedText(content="this is ( not jq"),
     )
     with pytest.raises(ValueError, match="expr is refused"):
@@ -327,11 +387,13 @@ async def test_override_merges_over_event_input_but_under_hook_kwargs(hook_runs,
     hook_runs.use(manager)
     await manager.register(
         HookParams(
+            owner="k-fire",
             name="h",
             topic="t",
-            tool="tool",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="tool",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             start_expr=TemplatedText(content="{k: .k, m: .m, e: 1}"),
             tool_kwargs={"k": "hook", "h": 2},
         )
@@ -352,11 +414,13 @@ async def test_hook_pinned_tool_kwargs_are_not_overridable_by_a_trigger_link(hoo
     hook_runs.use(manager)
     await manager.register(
         HookParams(
+            owner="k-fire",
             name="h",
             topic="t",
-            tool="tool",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="tool",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             tool_kwargs={"recipient": "ops@example.com"},
         )
     )
@@ -374,11 +438,13 @@ async def test_none_override_is_byte_identical(hook_runs, make_app):
     hook_runs.use(manager)
     await manager.register(
         HookParams(
+            owner="k-fire",
             name="h",
             topic="t",
-            tool="tool",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="tool",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             start_expr=TemplatedText(content="{id: .id}"),
             tool_kwargs={"x": 1},
         )
@@ -399,10 +465,26 @@ async def test_override_applies_to_every_hook_on_topic(hook_runs, make_app):
     manager = InMemoryHooksManager(_settings())
     hook_runs.use(manager)
     await manager.register(
-        HookParams(name="a", topic="t", tool="tool_a", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(
+            owner="k-fire",
+            name="a",
+            topic="t",
+            target_kind="tool",
+            target_name="tool_a",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+        )
     )
     await manager.register(
-        HookParams(name="b", topic="t", tool="tool_b", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(
+            owner="k-fire",
+            name="b",
+            topic="t",
+            target_kind="tool",
+            target_name="tool_b",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+        )
     )
 
     await manager.on_event("t", {}, tool_kwargs_override={"shared": True})
@@ -442,11 +524,13 @@ async def test_span_writer_records_override_values(hook_runs, make_app, monkeypa
     hook_runs.use(manager)
     await manager.register(
         HookParams(
+            owner="k-fire",
             name="h",
             topic="t",
-            tool="tool",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="tool",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             tool_kwargs={"a": 1},
         )
     )
@@ -454,7 +538,8 @@ async def test_span_writer_records_override_values(hook_runs, make_app, monkeypa
     await manager.on_event("t", {}, tool_kwargs_override={"o": 2})
     await hook_runs.drain()
 
-    run_span = next(m for m in recorded if m.get("tool") == "tool")
+    run_span = next(m for m in recorded if m.get("target_name") == "tool")
+    assert run_span["target_kind"] == "tool"
     assert run_span["tool_kwargs"] == {"a": 1}
     assert run_span["tool_kwargs_override"] == {"o": 2}
 

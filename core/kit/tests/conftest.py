@@ -1,17 +1,24 @@
-"""Isolate the whole suite from the developer machine's ambient settings env.
+"""Fixtures the whole suite shares: isolation from the developer machine's ambient settings env, a private
+fork gate, the root logger restored after a test that sets logging up, and a bound backend liveness file.
 
 ``TaiBaseSettings`` reads both process env vars and a ``.env`` in the current
 working directory, and ``.env.example`` invites developers to create one with
 ``LLM_MODEL=`` / ``REDIS_URL=`` / ``PG_HOST=`` etc. Any such export or a populated
 repo-root ``.env`` would flip the default-asserting settings tests (in
-``tests/settings`` and ``tests/llm``, which assert the built-in defaults). This
-autouse fixture gives every test a clean slate regardless of the host.
+``tests/settings`` and ``tests/llm``, which assert the built-in defaults). The
+autouse ``_isolate_settings_env`` gives every test a clean slate regardless of the host.
 """
 
+import logging
 import os
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
+
+from tai42_kit.fork_gate import ForkGate
+from tai42_kit.liveness.testing import liveness_file_at
+from tai42_kit.unix_socket_testing import unix_socket_dir_at
 
 # Env-var prefixes every kit settings group reads. ``LLM_`` also covers
 # ``LLM_PROVIDER_``; ``CONTEXT_`` covers ``CONTEXT_OVERFLOW_`` and
@@ -33,6 +40,7 @@ _SETTINGS_ENV_PREFIXES = (
     "JQ_",
     "TAI_URL_GUARD_",
     "TAI_BACKEND_LIVENESS_",
+    "TAI_SANDBOX_",
     "COMPUTE_",
     # The shared connection namespace the Postgres/Redis settings fall back to;
     # an ambient ``TAI_DEFAULT_*`` would resolve a connection the default-asserting
@@ -60,6 +68,44 @@ _SETTINGS_ENV_NAMES = (
     "TASK_TIMEOUT",
     "TOOL_NAME_ARG",
 )
+
+
+@pytest.fixture
+def gate() -> Iterator[ForkGate]:
+    """A private gate per test — the module singleton is process-wide state.
+
+    A guard a test installs stays registered with the interpreter's fork hooks (they
+    cannot be undone), so the fixture drops it: the hooks of an unguarded gate do nothing.
+    """
+    private = ForkGate()
+    with private.without_fork_guard():
+        yield private
+
+
+@pytest.fixture
+def root_logger_restored() -> Iterator[logging.Logger]:
+    """Snapshot the root logger; setup_logging (force=True) replaces its handlers."""
+    root = logging.getLogger()
+    level, handlers = root.level, root.handlers[:]
+    try:
+        yield root
+    finally:
+        root.handlers[:] = handlers
+        root.setLevel(level)
+
+
+@pytest.fixture
+def liveness_path(tmp_path: Path) -> Iterator[Path]:
+    """The backend liveness file bound for the test, inside the test's own directory."""
+    with liveness_file_at(tmp_path / "liveness") as path:
+        yield path
+
+
+@pytest.fixture
+def uds_dir(tmp_path: Path) -> Iterator[Path]:
+    """The test's ``tmp_path`` as a CWD-relative directory to bind unix sockets in."""
+    with unix_socket_dir_at(tmp_path) as directory:
+        yield directory
 
 
 @pytest.fixture(autouse=True)

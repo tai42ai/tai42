@@ -11,7 +11,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.channels import Channel, CorrelationStore, InboundAnswerResult, InboundBridge
-from tai42_contract.conversations import DeliveryReceipt
+from tai42_contract.conversations import DeliveryReceipt, channel_door
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
+
+from tai42_skeleton.app.mount_map import current_mount_binding
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
@@ -27,8 +31,28 @@ class ChannelsFacet:
         self._app = app
 
     def register(self, name: str, channel: Channel) -> None:
-        """Register ``channel`` under ``name``."""
+        """Register ``channel`` under ``name`` and declare its door, ``channel:<name>`` (:meth:`declare_door`)."""
+        self.declare_door(name, type(channel).__module__)
         return self._app._channel_registry.register(name, channel)
+
+    def declare_door(self, name: str, module: str) -> None:
+        """Declare channel ``name``'s door — the one declaration every channel's door takes.
+
+        A message on a channel route is a record door's fire, its turn writing an input or
+        dispatching a tool. The owner is the plugin the active mount binding names, else the top-level
+        package of ``module``, so every module of one channel plugin declares the same door.
+        """
+        binding = current_mount_binding()
+        register_door(
+            DoorDeclaration(
+                name=channel_door(name),
+                identity="record",
+                thread="session",
+                may_start=("tool-run", "model-call"),
+                studio_page="conversations",
+                owner=binding.owner_ref if binding is not None else module.partition(".")[0],
+            )
+        )
 
     def get(self, name: str) -> Channel:
         """Return the channel registered under ``name``."""

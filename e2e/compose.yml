@@ -1,6 +1,7 @@
-# Local dev infrastructure ONLY. The harness never talks to Docker; it consumes
-# whatever Redis + Postgres these services (or the CI `services:` block) provide
-# and owns only logical isolation on top of them.
+# Local dev infrastructure ONLY. The harness consumes whatever Redis + Postgres
+# it is pointed at, these services or any other, and owns only logical
+# isolation on top of them; the docker sandbox leg alone drives a service here,
+# restarting the `sandbox` profile's engine.
 #
 # Profiles (opt in with `--profile <name>`, except the always-on core):
 #   core       — always needed: a plain module-free redis:7-alpine (access
@@ -10,10 +11,10 @@
 #   celery      — opt-in: RabbitMQ for the celery backend leg, which isolates
 #                each stack on its own AMQP vhost (`docker compose --profile
 #                celery up -d`). The arq/rq legs need nothing beyond core.
-#   agents-redis — opt-in: a module-capable Redis (RediSearch + RedisJSON) for
-#                the production-default langgraph redis checkpoint/store agents
-#                leg (`docker compose --profile agents-redis up -d`). The plain
-#                core redis lacks the modules the langgraph-redis saver/store
+#   checkpoint-redis — opt-in: a module-capable Redis (RediSearch + RedisJSON) for
+#                the production-default langgraph redis checkpoint leg
+#                (`docker compose --profile checkpoint-redis up -d`). The plain
+#                core redis lacks the modules the langgraph-redis saver
 #                need, so this is a SEPARATE server on its own port.
 #   storage    — opt-in: a MinIO server for the s3 storage axis
 #                (`docker compose --profile storage up -d`). Its OWN service, not
@@ -22,11 +23,12 @@
 #   monitoring — opt-in: the self-hosted Langfuse stack plus the OpenTelemetry
 #                collector the platform exports through, for the monitoring
 #                suite (`docker compose --profile monitoring up -d`).
-#   sandbox    — opt-in: a rootless Docker-in-Docker engine for the one
-#                docker-gated sandbox leg (`tests/sandbox_docker`), reached over
-#                its mTLS control API published on loopback (`docker compose
-#                --profile sandbox up -d`). Off on every other leg — the
-#                process-based fake sandbox_provider carries the sandbox surface.
+#   sandbox    — opt-in: a rootless Docker-in-Docker engine for the
+#                docker-gated sandbox set and the real Claude Code leg on the
+#                published engine image, reached over its mTLS control API
+#                published on loopback (`docker compose --profile sandbox up
+#                -d`). Off on every other leg — a process-based fake sandbox
+#                carries the sandbox surface there.
 #
 # Every port is env-overridable so a busy host can remap without editing this
 # file.
@@ -79,17 +81,16 @@ services:
       timeout: 5s
       retries: 30
 
-  # ---- agents-redis profile: module-capable Redis ----------------------
-  # The langgraph redis checkpoint/store provider builds RediSearch indexes
+  # ---- checkpoint-redis profile: module-capable Redis ------------------
+  # The langgraph redis checkpoint provider builds RediSearch indexes
   # (FT.CREATE) and RedisJSON documents (JSON.SET) on setup, which the plain
   # module-free `redis:7-alpine` core service rejects. `redis:8` bundles the
   # query (RediSearch), JSON, timeseries, and bloom modules integrated into the
   # server, so it is the module-capable image this leg needs. On its own port so
-  # it never shares the SUT's product/identity state with the core redis (the
-  # RedisJSON-elimination decision for that state stands).
-  redis-agents:
+  # it never shares the SUT's product/identity state with the core redis.
+  redis-checkpoint:
     image: redis:8
-    profiles: ["agents-redis"]
+    profiles: ["checkpoint-redis"]
     ports:
       - "127.0.0.1:${TAI_E2E_CHECKPOINT_REDIS_PORT:-6380}:6379"
     healthcheck:
@@ -352,331 +353,185 @@ services:
       retries: 20
 
   # ---- sandbox profile: rootless-dind coding-session engine ------------
-  # The REAL container engine the one docker-gated sandbox leg
-  # (`tests/sandbox_docker`) runs the sandbox-docker provider against: kit
-  # conformance + the four session-isolation NEGATIVES that only a true topology
-  # can prove. Off unless `--profile sandbox`; the process-based fake
-  # `sandbox_provider` fixture carries the sandbox surface on every other leg.
+  # The REAL container engine the docker-gated sandbox set and the real Claude Code leg
+  # run the sandbox-docker provider against. Off unless `--profile sandbox`; a
+  # process-based fake sandbox carries the sandbox surface on every other leg.
   #
-  # BYTE-FAITHFUL to the deployment reference compose's `sandbox-engine`
-  # service: the SAME pinned rootless-dind image digest, the SAME DOCKER_TLS_CERTDIR + client cert
-  # filenames/path (/certs/client → cert.pem/key.pem/ca.pem), the SAME
-  # `sandbox-ctrl` network split (the engine off the datastore network so an
-  # inner session — a container of this daemon — reaches nothing of the
-  # deployment), and the SAME inner-bridge egress firewall (RFC1918 + link-local/
-  # metadata denied, internet OPEN). Keeping it byte-faithful is what makes the
-  # four isolation negatives assert the topology that actually SHIPS, not a
-  # look-alike (the cross-stack lockstep). The firewall is
-  # INLINED into the entrypoint here (the reference bind-mounts a script file)
-  # because this e2e leg owns only this single compose file.
+  # The engine is the deployment's: the same pinned rootless-dind image, the same
+  # DOCKER_TLS_CERTDIR and client cert filenames (/certs/client → cert.pem/key.pem/ca.pem).
+  # It installs no packet filter of its own: the provider programs the engine's filter
+  # through its netfilter helper, from this same image. The engine sits on
+  # `sandbox-ctrl`, the private network the leg's `TAI_SANDBOX_INTERNAL_CIDRS` names and
+  # its `internal` tier reaches, and on `sandbox-public`, which stands where the internet
+  # stands for an `egress` session.
   #
-  # e2e adaptations (topology-neutral): the engine additionally joins the test-only
-  # `sandbox-public` segment, whose subnet sits outside every range the firewall
-  # denies, so the egress POSITIVE has a peer the firewall treats exactly as it treats
-  # the internet (the deployment's engine holds only the control-plane network); the
-  # mTLS control API is PUBLISHED on a loopback port so the host-run SUT can dial it
-  # as SANDBOX_DOCKER_TEST_HOST, and the
-  # self-generated client certs are shared to the host through a bind mount —
-  # the CI step pre-creates that dir world-writable so the rootless daemon's
-  # mapped uid can write into it, and the entrypoint relaxes the *.pem to
-  # world-readable so the host SUT can read them for its mTLS dial. Acceptable for
-  # a throwaway loopback engine; the deployment shares certs over a named volume
-  # to in-cluster consumers instead.
+  # e2e adaptations: the mTLS control API is PUBLISHED on a loopback port so the host-run
+  # tests dial it, and the self-generated client certs are shared to the host through
+  # a bind mount — the entrypoint, as root, makes that dir world-writable so the
+  # rootless daemon's uid can write into it, and relaxes the *.pem to world-readable
+  # for the host's mTLS dial.
   #
-  # Engine posture — privileged CONTAINER, ROOTLESS daemon, root-installed firewall.
-  # The engine runs `docker:28-dind-rootless`: dockerd itself runs ROOTLESS (uid
-  # 1000) via rootlesskit, so inner sessions stay rootless-contained. rootlesskit
-  # must create a nested user namespace and program the inner bridge (vpnkit tap +
-  # iptables); in a container that setup needs `privileged: true` — WITHOUT it
-  # rootlesskit cannot mount sysfs or create tap0 and the daemon never boots (this
-  # is docker's own dind-rootless requirement). `privileged` makes the CONTAINER
-  # privileged; dockerd inside stays rootless.
-  #
-  # Privilege does NOT widen what an inner SESSION can reach. Session isolation from
-  # the deployment is enforced by (a) the `sandbox-ctrl` NETWORK SPLIT — this engine
-  # is OFF the datastore network — and (b) the INNER-BRIDGE EGRESS FIREWALL below,
-  # NOT by the container's privilege level. The four isolation NEGATIVES in
-  # tests/sandbox_docker prove it (incl. test_rfc1918_control_plane_blocked: a session
-  # cannot reach a genuinely-listening RFC1918 host on sandbox-ctrl, WHILE egress + DNS
-  # to a host outside the denied ranges still work).
-  #
-  # Two rootless-specific details make that firewall actually enforce here:
-  #   * ROOT INSTALL: the installer programs DOCKER-USER inside dockerd's netns via
-  #     `nsenter -n`, which needs CAP_SYS_ADMIN over the rootlesskit CHILD userns that
-  #     owns that netns — the rootless user (uid 1000) does NOT have it. So the
-  #     container ENTRYPOINT runs as ROOT (`user: "0:0"`), installs the firewall as
-  #     root, then drops the DAEMON back to rootless with `su rootless -c
-  #     dockerd-entrypoint.sh`. Only the firewall install is root; dockerd is rootless.
-  #   * PRIVATE-RANGE RULES (vpnkit-aware): the firewall DENYs the FULL private +
-  #     link-local space (10/8, 172.16/12, 192.168/16, 169.254/16) so a session
-  #     reaches NO private host — deployment infra reachable via the HOST's own
-  #     routing included (e.g. an in-VPC 10.x datastore off this engine's ENI), not
-  #     just sandbox-ctrl. But the rootless daemon's OWN egress plumbing rides private
-  #     space (`rootlesskit --net=vpnkit`: vpnkit transparently proxies inner outbound
-  #     through the docker0 bridge, and the DNS resolver is the tap0 gateway), so the
-  #     daemon's own connected subnets are ACCEPTed ABOVE the DROPs — else egress +
-  #     DNS die. Public internet stays OPEN.
-  # seccomp/apparmor stay unconfined for the nested userns + inner-bridge iptables.
-  #
-  # BOOT / userns: `privileged: true` is what lets rootlesskit create the nested user
-  # namespace. On a stock Ubuntu 24.04 runner with
-  # kernel.apparmor_restrict_unprivileged_userns=1 the privileged container boots the
-  # rootless daemon with NO sysctl change — the AppArmor unprivileged-userns gate does
-  # not apply inside a privileged container. A NON-privileged rootless-dind WOULD need
-  # the host to permit unprivileged userns (sysctl=0, or an AppArmor `userns` allowance
-  # for rootlesskit); the shipped privileged config does not. (A host with a hardened/
-  # custom AppArmor policy that additionally mediates the container's
-  # /usr/local/bin/rootlesskit path can still need that allowance — host hardening, not
-  # the norm; if you hit `[rootlesskit:parent] ... fork/exec /proc/self/exe: operation
-  # not permitted` on a privileged run, that policy is the cause.)
+  # Engine posture — privileged CONTAINER, ROOTLESS daemon. dockerd runs rootless
+  # (uid 1000) via rootlesskit, which must create a nested user namespace and program
+  # its bridge; in a container that needs `privileged: true` (docker's own dind-rootless
+  # requirement). The entrypoint runs as root only to open the cert dir and relax the
+  # certs, then drops the daemon to the rootless user. seccomp/apparmor stay unconfined
+  # for the nested userns.
+  # On a host whose AppArmor policy mediates rootlesskit, `[rootlesskit:parent] ...
+  # fork/exec /proc/self/exe: operation not permitted` names that policy as the cause.
   sandbox-engine:
-    # tag 28-dind-rootless, pinned by digest so the engine base cannot float
-    # across a pull — byte-identical to the reference compose's pin.
+    # tag 28-dind-rootless, pinned by digest so the engine base cannot float across a pull.
     image: docker:28-dind-rootless@sha256:7c3e797187e43738220462658f4586572cbd3bf009f728b21e34d9c5c06ce431
     profiles: ["sandbox"]
-    # Bring both scaffolding peers up alongside the engine so a single
-    # `up --wait sandbox-engine` stands the whole isolation topology up: the
-    # RFC1918-drop negative dials the control-plane listener (a genuinely-LISTENING
-    # private host) to prove the firewall denies it, and the egress positive dials
-    # the egress peer (a genuinely-LISTENING host outside every denied range) to
-    # prove the firewall lets it through. Test scaffolding — not deployment services.
+    # One `up --wait sandbox-engine` stands the leg's whole topology up: the private
+    # listener and the public peers a session's probes dial. Test scaffolding — not
+    # deployment services.
     depends_on:
       sandbox-ctrl-listener:
         condition: service_healthy
-      sandbox-egress-peer:
+      sandbox-public-peers:
         condition: service_healthy
-    # The CONTAINER is privileged so rootlesskit can create the nested userns and
-    # program the inner bridge (sysfs mount + tap0). dockerd still runs ROOTLESS
-    # inside; session isolation is network+firewall enforced (see block above),
-    # so this does not weaken the four isolation negatives.
     privileged: true
-    # Run the ENTRYPOINT as root so the egress-firewall installer can `nsenter -n`
-    # into dockerd's rootless netns (needs CAP_SYS_ADMIN over the rootlesskit child
-    # userns). The daemon itself is dropped back to the rootless user in the
-    # entrypoint (`su rootless -c dockerd-entrypoint.sh`), so dockerd stays ROOTLESS.
     user: "0:0"
     security_opt:
       - seccomp=unconfined
       - apparmor=unconfined
     environment:
-      # dind self-generates the CA + server + CLIENT certs under this dir; the
-      # client dir ($DOCKER_TLS_CERTDIR/client) holds cert.pem/key.pem/ca.pem —
-      # the three filenames the sandbox-docker provider consumes. Byte-for-byte
-      # the reference compose's path + filenames.
       DOCKER_TLS_CERTDIR: /certs
-    # Deliberately OFF the default (datastore) network, so an inner session cannot
-    # address the e2e redis/postgres — the reference network split. `sandbox-public`
-    # is the test-only segment the egress positive needs (see sandbox-egress-peer);
-    # the published port still maps host->container regardless.
     networks:
       - sandbox-ctrl
       - sandbox-public
     ports:
-      # mTLS control API on loopback for the host SUT (SANDBOX_DOCKER_TEST_HOST).
+      # mTLS control API on loopback for the host-run tests.
       - "127.0.0.1:${TAI_E2E_SANDBOX_PORT:-2376}:2376"
     volumes:
-      # Generated client certs (cert.pem/key.pem/ca.pem) shared to the host SUT.
-      # A bind (not a named volume) so a host process can read them; the CI step
-      # pre-creates the source world-writable for the rootless daemon's uid.
       - "${TAI_E2E_SANDBOX_CERT_DIR:-./.sandbox-certs}:/certs/client"
-    # Install the inner-bridge egress firewall as ROOT (inlined here; mirrors the
-    # reference's mounted script), relax the client certs for the host reader, then
-    # DROP the daemon back to the rootless user via `su rootless -c dockerd-entrypoint.sh`.
-    # Both helpers background themselves so the daemon starts immediately; the
-    # firewall installs its rules before the first session create can succeed
-    # (the app only dials once the daemon is up). Every shell `$` is escaped `$$` so
-    # Compose interpolation leaves it for the shell — the reason the reference keeps
-    # this in a separate mounted file.
+    # `exec` inside `su` so signals reach dockerd; DOCKER_TLS_CERTDIR is re-exported
+    # because `su` resets a minimal environment.
     entrypoint:
       - sh
       - -c
       - |
-        cat > /tmp/dind-egress-firewall.sh <<'FW'
-        #!/bin/sh
-        # dind inner-bridge egress firewall — programmed once the daemon has finished
-        # initialising, BEFORE the engine reports healthy (the healthcheck gates on the
-        # ready marker this script writes last). Installs DROP rules at the top of
-        # the DOCKER-USER chain (docker traverses it FIRST in FORWARD and never
-        # flushes it on reloads) so inner-session egress to the deployment is
-        # filtered. Runs as ROOT and enters dockerd's rootless netns with `nsenter
-        # -n` (needs CAP_SYS_ADMIN over the rootlesskit child userns — hence the
-        # root entrypoint). Errors surface LOUDLY (any failed step aborts — never a
-        # daemon whose sessions are unconfined).
-        #
-        # DENY the full private + link-local space (10/8, 172.16/12, 192.168/16,
-        # 169.254/16) so a session reaches NOTHING private — not only peers on
-        # sandbox-ctrl but any deployment infra reachable via the HOST's own routing
-        # (e.g. an in-VPC datastore at 10.x off this engine's ENI). Public internet
-        # stays OPEN. The catch: the rootless daemon's OWN egress plumbing rides
-        # private space too — with `rootlesskit --net=vpnkit`, vpnkit transparently
-        # proxies inner outbound through the docker0 bridge address, and the DNS
-        # resolver is the tap0 (vpnkit) gateway — so the daemon's own connected
-        # subnets are ACCEPTed FIRST (above the DROPs) or egress + DNS die.
-        set -eu
-        log() { echo "[dind-egress-firewall] $$*" >&2; }
-        fail() { log "FATAL: $$*"; exit 1; }
-        # Clear any marker a prior boot left in the writable layer: a restart recreates
-        # the netns (DOCKER-USER rules gone) but the file persists, and the healthcheck
-        # must gate on THIS boot's completed install, never a stale one.
-        rm -f /tmp/dind-egress-firewall.ready
-        # Full private + link-local ranges denied to inner sessions.
-        PRIVATE_CIDRS="10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 169.254.0.0/16"
-        # Select the dockerd whose netns actually holds the DOCKER-USER chain. During
-        # rootless startup `pidof dockerd` can briefly report a transient pid that then
-        # re-execs and dies, so pick the one that is READY (chain present) — not just
-        # the first — and wait until such a pid exists.
-        i=0
-        DOCKERD_PID=""
-        while [ -z "$$DOCKERD_PID" ]; do
-          for _p in $$(pidof dockerd 2>/dev/null || true); do
-            if nsenter -t "$$_p" -n iptables -w -n -L DOCKER-USER >/dev/null 2>&1; then
-              DOCKERD_PID="$$_p"
-              break
-            fi
-          done
-          [ -n "$$DOCKERD_PID" ] && break
-          i=$$((i + 1))
-          [ "$$i" -gt 120 ] && fail "no dockerd netns with a DOCKER-USER chain within 120s"
-          sleep 1
-        done
-        in_netns() { nsenter -t "$$DOCKERD_PID" -n "$$@"; }
-        # The daemon's OWN connected subnets INSIDE its netns — the inner-session
-        # bridge (docker0) and the rootless vpnkit uplink (tap0, e.g. 192.168.65.0/24) —
-        # carry the sandbox's own egress + DNS plumbing and fall inside the private
-        # ranges denied below, so they are ACCEPTed first (above the DROPs) or egress +
-        # DNS die. Neither is guaranteed to exist when the DOCKER-USER chain appears:
-        # dockerd creates DOCKER-USER when its network controller starts and configures
-        # docker0 only later in its init, and rootlesskit finishes configuring the
-        # uplink (the DEFAULT ROUTE's device) after dockerd first answers. A snapshot
-        # missing docker0 DROPs every reply to a session (the replies are addressed to
-        # the docker0 subnet); one missing the uplink DROPs the session's own resolver.
-        # So WAIT until the daemon answers on its control API (its init — docker0
-        # included — is complete) AND the uplink's on-link subnet exists, THEN take the
-        # allow-set. Derived from the routes so the set tracks whatever docker0/vpnkit
-        # actually use.
-        daemon_answers() {
-          docker --tlsverify --tlscacert /certs/client/ca.pem --tlscert /certs/client/cert.pem \
-            --tlskey /certs/client/key.pem -H tcp://127.0.0.1:2376 info >/dev/null 2>&1
-        }
-        i=0
-        ALLOW_CIDRS=""
-        while : ; do
-          UPLINK_DEV="$$(in_netns ip -o route show default 2>/dev/null | awk '{for (k=1;k<NF;k++) if ($$k=="dev") {print $$(k+1); exit}}')"
-          if daemon_answers && [ -n "$$UPLINK_DEV" ] && in_netns ip -o route show scope link dev "$$UPLINK_DEV" 2>/dev/null | grep -qE '^[0-9]+\.'; then
-            ALLOW_CIDRS="$$(in_netns ip -o route show scope link 2>/dev/null | awk '{print $$1}' | grep -E '^[0-9]+\.' || true)"
-            break
-          fi
-          i=$$((i + 1))
-          [ "$$i" -gt 120 ] && fail "the daemon did not answer with its default-route uplink subnet up within 120s"
-          sleep 1
-        done
-        [ -n "$$ALLOW_CIDRS" ] || fail "could not resolve the daemon's own subnets to allow"
-        log "dockerd pid=$$DOCKERD_PID; allow(own) -> $$ALLOW_CIDRS; deny(private) -> $$PRIVATE_CIDRS"
-        # Insert at an incrementing position so rules land ABOVE docker's default
-        # RETURN in the intended order: the ACCEPTs first, then the DROPs.
-        POS=1
-        add_rule() {  # $1=ACCEPT|DROP  $2=cidr
-          if in_netns iptables -w -C DOCKER-USER -d "$$2" -j "$$1" 2>/dev/null; then
-            log "already set $$1 -> $$2"
-            return 0
-          fi
-          in_netns iptables -w -I DOCKER-USER "$$POS" -d "$$2" -j "$$1" \
-            || fail "could not install $$1 rule for $$2"
-          POS=$$((POS + 1))
-          log "$$1 egress -> $$2"
-        }
-        for cidr in $$ALLOW_CIDRS; do add_rule ACCEPT "$$cidr"; done
-        for cidr in $$PRIVATE_CIDRS; do add_rule DROP "$$cidr"; done
-        log "egress firewall active: private ranges + metadata denied (own bridge/uplink allowed), internet OPEN"
-        # Signal the full ruleset is in place. The healthcheck gates the tests on this
-        # marker, so no session is created until BOTH the own-subnet ACCEPTs and the
-        # private-range DROPs are installed — never against a half-built chain.
-        : > /tmp/dind-egress-firewall.ready
-        FW
-        chmod +x /tmp/dind-egress-firewall.sh
-        /tmp/dind-egress-firewall.sh &
+        chmod 0777 /certs/client
         ( until [ -f /certs/client/key.pem ]; do sleep 1; done; chmod 0644 /certs/client/*.pem ) &
-        # Drop the DAEMON to the rootless user; the firewall above stays root. `exec`
-        # inside `su` so signals reach dockerd. DOCKER_TLS_CERTDIR is re-exported
-        # because `su` resets a minimal environment.
         exec su rootless -c 'DOCKER_TLS_CERTDIR=/certs exec dockerd-entrypoint.sh'
       - sh
-    # Ready when the daemon answers over its TLS socket using the client certs it
-    # generated into /certs/client AND the inner-bridge egress firewall has installed
-    # its full ruleset (the ready marker the entrypoint writes last). Gating readiness
-    # on the marker keeps a session from being created against a half-built chain.
-    # Byte-identical probe to the reference compose. Generous start_period covers
-    # first-boot cert generation.
+    # Ready when the daemon answers over its TLS socket with the client certs it
+    # generated. Generous start_period covers first-boot cert generation.
     healthcheck:
       test:
         - "CMD-SHELL"
-        - "docker --tlsverify --tlscacert /certs/client/ca.pem --tlscert /certs/client/cert.pem --tlskey /certs/client/key.pem -H tcp://127.0.0.1:2376 info >/dev/null 2>&1 && test -f /tmp/dind-egress-firewall.ready"
+        - "docker --tlsverify --tlscacert /certs/client/ca.pem --tlscert /certs/client/cert.pem --tlskey /certs/client/key.pem -H tcp://127.0.0.1:2376 info >/dev/null 2>&1"
       interval: 10s
       timeout: 10s
       retries: 30
       start_period: 60s
 
-  # A genuinely-LISTENING RFC1918 host on sandbox-ctrl, standing in for a deployment
-  # control-plane peer (serve/backend/datastore). The session-isolation RFC1918
-  # negative dials it via SANDBOX_DOCKER_BLOCKED_ADDR to prove the egress firewall
-  # DROPs it — a DROP is distinguishable from a dead route ONLY because this host
-  # actually accepts connections. It sits on sandbox-ctrl (reachable from the engine,
-  # so the drop is meaningful) at a STATIC IP the CI env can name; a session, being an
-  # inner dind container behind the firewall, must never reach it. E2E test
-  # scaffolding — NOT a deployment service.
+  # A LISTENING host of the deployment's private network, `sandbox-ctrl`, at a static
+  # address: an `internal` session reaches it, a session of any other tier does not.
+  # Its service name is the one an `internal` and an `egress` session resolve through the
+  # engine's resolver. E2E test scaffolding — NOT a deployment service.
   sandbox-ctrl-listener:
     image: alpine:3.20
     profiles: ["sandbox"]
+    environment:
+      LISTEN_PORT: "9000"
     command:
       - sh
       - -c
-      - 'while true; do printf "HTTP/1.0 200 OK\r\n\r\nLISTENING\n" | nc -l -p 9000; done'
+      - 'while true; do printf "HTTP/1.0 200 OK\r\n\r\nLISTENING\n" | nc -l -p "$$LISTEN_PORT"; done'
     networks:
       sandbox-ctrl:
         ipv4_address: 10.111.0.9
     healthcheck:
-      test: ["CMD-SHELL", "netstat -lnt 2>/dev/null | grep -q ':9000' || exit 1"]
+      test: ["CMD-SHELL", "netstat -lnt 2>/dev/null | grep -q \":$$LISTEN_PORT\" || exit 1"]
       interval: 2s
       timeout: 3s
       retries: 30
 
-  # The peer the egress POSITIVE reaches: a genuinely-LISTENING host on
-  # `sandbox-public`, whose 192.0.2.0/24 (RFC 5737 documentation range) subnet is
-  # outside every range the inner-bridge firewall denies and outside the daemon's own
-  # subnets it allows, so a session's dial to it takes the identical
-  # FORWARD/DOCKER-USER path an internet dial takes and is decided by the same rule.
-  # That makes the positive a statement about the egress POLICY alone — no third
-  # party has to be up for it to hold. The positive dials it by its STATIC address
-  # (the DNS half of that leg is a TCP connect to the session's own resolver, not a
-  # name lookup of this peer). E2E test scaffolding — NOT a deployment service.
-  sandbox-egress-peer:
-    image: alpine:3.20
+  # The public hosts a session's probes dial, on `sandbox-public`, each LISTENING on
+  # LISTEN_PORT at its own address so the filter's rules, which match addresses, tell them
+  # apart: the peer's own address is the public host, and each role's address below is
+  # added beside it. The public host also answers DNS on :53 over UDP and TCP, the
+  # public resolver an `internal` session never reaches. The role addresses are added
+  # to the peer's own interface, hence NET_ADMIN. E2E test scaffolding — NOT a
+  # deployment service.
+  sandbox-public-peers:
+    image: python:3.13-alpine
     profiles: ["sandbox"]
+    cap_add:
+      - NET_ADMIN
+    # Each role's address: an allow-list's allowed and denied entries, an engine host, a way host.
+    environment:
+      LISTEN_PORT: "9000"
+      ALLOW_ADDRESS: 192.0.2.10
+      DENY_ADDRESS: 192.0.2.11
+      ENGINE_ADDRESS: 192.0.2.12
+      WAY_ADDRESS: 192.0.2.13
     command:
-      - sh
+      - python
       - -c
-      - 'while true; do printf "HTTP/1.0 200 OK\r\n\r\nEGRESS-PEER\n" | nc -l -p 9000; done'
+      - |
+        import os, socket, subprocess, sys, threading
+        PORT = int(os.environ["LISTEN_PORT"])
+        ROLES = ("ALLOW_ADDRESS", "DENY_ADDRESS", "ENGINE_ADDRESS", "WAY_ADDRESS")
+        shown = subprocess.run(["ip", "-4", "-o", "addr", "show", "dev", "eth0"], capture_output=True, text=True, check=True)
+        [own] = [line.split()[3] for line in shown.stdout.splitlines()]
+        public, prefix = own.split("/")
+        ADDRESSES = [public, *(os.environ[role] for role in ROLES)]
+        for address in ADDRESSES[1:]:
+            subprocess.run(["ip", "addr", "add", f"{address}/{prefix}", "dev", "eth0"], check=True)
+        def nxdomain(query):
+            end = 12
+            while query[end]:
+                end += query[end] + 1
+            return query[:2] + bytes([0x80 | (query[2] & 0x79), 0x83]) + query[4:6] + bytes(6) + query[12:end + 5]
+        def serve_tcp(address, port, answer):
+            server = socket.create_server((address, port))
+            while True:
+                conn, _ = server.accept()
+                with conn:
+                    conn.settimeout(5)
+                    try:
+                        reply = answer(conn)
+                        if reply:
+                            conn.sendall(reply)
+                    except OSError as exc:
+                        # A failed connection fails its own probe alone; the peer serves the next.
+                        print(f"{address}:{port}: a connection failed: {exc!r}", file=sys.stderr, flush=True)
+        def http(conn):
+            return b"HTTP/1.0 200 OK\r\n\r\nPUBLIC-PEER\n"
+        def dns_tcp(conn):
+            size = int.from_bytes(conn.recv(2), "big")
+            reply = nxdomain(conn.recv(size))
+            return len(reply).to_bytes(2, "big") + reply
+        def dns_udp():
+            server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+            server.bind((ADDRESSES[0], 53))
+            while True:
+                query, peer = server.recvfrom(512)
+                server.sendto(nxdomain(query), peer)
+        workers = [threading.Thread(target=serve_tcp, args=(address, PORT, http)) for address in ADDRESSES]
+        workers.append(threading.Thread(target=serve_tcp, args=(ADDRESSES[0], 53, dns_tcp)))
+        workers.append(threading.Thread(target=dns_udp))
+        for worker in workers:
+            worker.start()
+        open("/tmp/ready", "w").close()
     networks:
       sandbox-public:
         ipv4_address: 192.0.2.9
     healthcheck:
-      test: ["CMD-SHELL", "netstat -lnt 2>/dev/null | grep -q ':9000' || exit 1"]
+      test: ["CMD-SHELL", "test -f /tmp/ready"]
       interval: 2s
       timeout: 3s
       retries: 30
 
-# The sandbox control network, declared so the sandbox-engine can sit OFF the
-# implicit `default` network the datastore services ride. Only the sandbox
-# profile uses it; every other service still joins `default` automatically. A
-# STATIC subnet so the control-plane listener above can take a fixed IP the RFC1918
-# negative names (SANDBOX_DOCKER_BLOCKED_ADDR); the firewall derives the deny CIDR
-# from the engine's own interface, so it tracks whatever subnet is set here.
-#
-# `sandbox-public` carries the egress peer. Its subnet is the RFC 5737
-# documentation range: not private, so the firewall never denies it, and not
-# routable anywhere real, so it can never shadow a host a session legitimately
-# needs. A STATIC subnet again, so the peer takes a fixed IP the egress positive
-# names.
+# The deployment's private network, declared so the engine sits OFF the implicit
+# `default` network the datastore services ride; its STATIC subnet is the leg's
+# `TAI_SANDBOX_INTERNAL_CIDRS` and the private listener's home. `sandbox-public` carries
+# the public peers: its subnet is the RFC 5737 documentation range, outside every private
+# range the provider's filter drops and routable nowhere real, so a dial to it takes the
+# path an internet dial takes and no third party has to be up.
 networks:
   sandbox-ctrl:
     ipam:

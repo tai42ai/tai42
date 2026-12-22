@@ -18,14 +18,13 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import TemplateValidationError
 from tai42_contract.states.models import AttachBody
+from tai42_kit.time_testing import poll_until_blocking
 
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 
-from .fake_service_store import _STATE, FakeStatesStore, _FakeApp, _template_doc
+from .fake_service_store import _STATE, _template_doc
 
 _FRAGMENT: dict[str, Any] = {"type": "object", "properties": {"count": {"$parameter": "cap"}}}
 
@@ -52,15 +51,8 @@ def hits() -> Iterator[tuple[str, list[str]]]:
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}", asked
     server.shutdown()
-    thread.join()
+    poll_until_blocking(lambda: not thread.is_alive())
     server.server_close()
-
-
-@pytest.fixture
-def svc(monkeypatch: pytest.MonkeyPatch) -> Iterator[StatesService]:
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    with tai42_app.bound(_FakeApp()):
-        yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
 
 
 def _parameter_doc(schema: dict[str, Any]) -> Any:

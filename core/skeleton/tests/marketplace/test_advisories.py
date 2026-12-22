@@ -21,6 +21,7 @@ from tai42_skeleton.marketplace.errors import (
     RegistryResponseError,
     RegistryUnreachableError,
 )
+from tai42_skeleton.marketplace.resolve import ADDRESS_SOURCE
 from tai42_skeleton.marketplace.settings import marketplace_settings
 from tai42_skeleton.marketplace.store import InstallRecord
 
@@ -119,6 +120,17 @@ async def test_refresh_skips_a_vanished_listing_with_warning(
     # The vanished ref is skipped (WARNING names it); the other ref's advisory lands.
     assert [a["summary"] for a in state.advisories] == ["live adv"]
     assert any("tai42/gone" in r.getMessage() for r in caplog.records)
+
+
+async def test_refresh_asks_no_registry_about_an_address_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    # An install from an address has no registry listing to hold advisories.
+    address_row = InstallRecord(ref="srv", version="0", source=ADDRESS_SOURCE, spec={}, installed_at=datetime.now(UTC))
+    live_rows = [{"affected_versions": "<2.0", "withdrawn_at": None, "severity": "low", "summary": "live adv"}]
+    registry = _FakeRegistry({"tai42/live": live_rows})
+    _wire(monkeypatch, _FakeStore([address_row, _record("tai42/live", "1.0.0")]), registry)
+    state = await refresh()
+    assert registry.calls == ["tai42/live"]
+    assert [a["summary"] for a in state.advisories] == ["live adv"]
 
 
 async def test_refresh_transport_failure_propagates(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -19,7 +19,9 @@ from tai42_cli.commands._common import (
     app_context,
     covers,
     emit_result,
-    read_document,
+    read_json_document,
+    read_migration,
+    read_text_file,
     seg,
 )
 
@@ -50,19 +52,13 @@ def put_state_template(
     ctx: typer.Context,
     name: Annotated[str, typer.Argument(help="The template name.")],
     data: Annotated[str | None, typer.Option("--data", help="The template document JSON.")] = None,
-    file: Annotated[
-        Path | None,
-        typer.Option(
-            "--file", help="A file holding the template document JSON.", exists=True, dir_okay=False, readable=True
-        ),
-    ] = None,
+    file: Annotated[Path | None, typer.Option("--file", help="A file holding the template document JSON.")] = None,
     jq: Annotated[
         Path | None,
         typer.Option(
             "--jq",
             help="The template's jq file: the defs its jq programs call by name. Without it the "
             "template carries no jq file (a replace removes the one it had).",
-            exists=True,
             dir_okay=False,
             readable=True,
         ),
@@ -74,19 +70,16 @@ def put_state_template(
             "--migration",
             help="A file holding the jq program that rewrites the template's part of every record "
             "of every state it is attached to.",
-            exists=True,
-            dir_okay=False,
-            readable=True,
         ),
     ] = None,
 ) -> None:
     """Create or replace a state-template document and its jq file, migrating records with ``--migration``."""
     ctx_obj = app_context(ctx)
-    body: dict[str, Any] = {"document": read_document(data, file)}
+    body: dict[str, Any] = {"document": read_json_document(data, file)}
     if jq is not None:
-        body["jq"] = jq.read_text(encoding="utf-8")
+        body["jq"] = read_text_file(jq, param_hint="--jq")
     if migration is not None:
-        body["migration"] = {"program": migration.read_text(encoding="utf-8")}
+        body["migration"] = read_migration(migration)
     params = {"replace": "true"} if replace else None
     with ctx_obj.client() as client:
         emit_result(ctx_obj, client.put(f"/api/state-templates/{seg(name)}", json=body, params=params))

@@ -1,6 +1,7 @@
-"""The builtin interactions tools: the ``ask`` shim and the generic parked-run tools.
+"""The builtin interactions tools: the ``ask`` shim, the answer door's tool face and the generic parked-run tools.
 
-The parked-run tools are ``list_parked`` / ``resume_parked`` / ``cancel_parked``.
+The parked-run tools are ``list_parked`` / ``resume_parked`` / ``cancel_parked``. ``interaction_answer`` is the
+answer door's one operation called under the run's bound identity, its gates and texts the door's.
 
 ``ask`` lets an agent pause mid-run to ask a human a question — in ``mode="sync"`` it blocks
 until the answer (or a timeout) returns; in ``mode="async"`` it PARKS, returning a
@@ -17,6 +18,8 @@ from tai42_contract.interactions import AnswerMismatchPolicy, AskAnswer, Suspend
 from tai42_contract.tools import TOOL_META_PAUSES
 
 from tai42_skeleton.interactions import ask as _ask
+from tai42_skeleton.operations.interactions import answer_interaction
+from tai42_skeleton.tools.tool_errors import refusals_as_tool_errors
 
 # A sync ask returns the ``AskAnswer`` JSON ``{answer, reply_to, params}``, the object a parked
 # ask's driver hands back too, so the tool declares that object's schema. An async ask's park
@@ -98,10 +101,10 @@ async def ask(
             operator allowlist and refuses an unlisted address. Omit to use
             the channel's operator-configured default recipient. Requires
             ``channel`` — an address is meaningless without one.
-        audience: The identity (user_id) this question is addressed to; a
-            restricted identity sees/answers only questions addressed to it.
-            Leave unset for an operator/broadcast question. Distinct from
-            ``recipient``, which is a channel delivery address, not an identity.
+        audience: The principal this question is addressed to. Left unset, a
+            non-administrator's question is addressed to their own principal and
+            an administrator's to the administrators. Distinct from
+            ``recipient``, which is a channel delivery address, not a principal.
         media: Optional display-only images and links shown WITH the question in
             the Studio inbox; each item is an object
             ``{"kind": "image"|"link", "url": ..., "caption": ...?}``. For an
@@ -197,10 +200,10 @@ async def ask(
         InteractionLimitError: Too many questions are already open (the
             ``max_concurrent`` guard tripped).
         ValueError: The ``answer_format``, its argument combination, the
-            ``channel`` combination, or the ``audience`` (blank) is invalid.
-        CrossIdentityAudienceError: A restricted caller addressed an ``audience``
-            other than its own identity — a loud cross-identity authorization
-            denial (the write-side mirror of the answer door's 403).
+            ``channel`` combination, or the ``audience`` (blank, or naming no
+            principal: ``audience <id> names no principal``) is invalid.
+        AudienceOutsidePersonError: A non-administrator addressed a principal
+            outside their own person.
         RuntimeError: An ``external`` question (or one bound to a ``channel``)
             was asked without ``TAI_PUBLIC_BASE_URL`` configured.
     """
@@ -233,6 +236,24 @@ async def ask(
     if isinstance(result, SuspendedInteraction):
         return result
     return result.model_dump(mode="json")
+
+
+@tai42_app.tools.tool(tags={"interactions"}, tier="write")
+async def interaction_answer(interaction_id: str, answer: Any) -> dict[str, Any]:
+    """Answer a pending question addressed to you, as its card or its answer route answers it.
+
+    The answer is the value as given: a ``free`` question's answer is the structured value itself. A question the
+    person completes at a link is not answered here. A refusal leaves the question as it was.
+
+    Args:
+        interaction_id: The question to answer (a session read's ``ask``, or a pending question's id).
+        answer: The answer, in the question's format.
+
+    Returns:
+        ``{interaction_id, status}``, the answer door's answer.
+    """
+    with refusals_as_tool_errors():
+        return await answer_interaction(interaction_id, answer)
 
 
 @tai42_app.tools.tool(tags={"interactions"})

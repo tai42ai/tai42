@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import subprocess
-import sys
 from types import SimpleNamespace
 
 import pytest
@@ -20,6 +18,7 @@ from tai42_skeleton.conversations.thread_ids import (
     person_id_of,
     person_thread_id,
     route_thread_id,
+    thread_address,
 )
 
 
@@ -71,18 +70,6 @@ def test_parse_round_trips_the_builders() -> None:
 )
 def test_person_id_of(thread_id: str, person: str | None) -> None:
     assert person_id_of(thread_id) == person
-
-
-@pytest.mark.parametrize(
-    "first",
-    ["tai42_skeleton.agent.binding", "tai42_skeleton.conversations"],
-)
-def test_the_grammar_imports_without_a_cycle_in_either_order(first: str) -> None:
-    second = (
-        "tai42_skeleton.conversations" if first == "tai42_skeleton.agent.binding" else "tai42_skeleton.agent.binding"
-    )
-    code = f"import {first}; import {second}; import tai42_skeleton.conversations.thread_ids"
-    subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True, timeout=120)
 
 
 def _person(*address_routes: list[str]) -> SimpleNamespace:
@@ -137,3 +124,10 @@ async def test_newest_person_thread_record_is_none_when_only_send_records_remain
 
 async def test_newest_person_thread_record_is_none_for_an_empty_thread() -> None:
     assert await newest_person_thread_record(_Store([]), _person(["a"]), "bridge:@person:p") is None  # type: ignore[arg-type]
+
+
+def test_a_thread_s_address_is_its_client_address_or_its_person_s_mark() -> None:
+    assert thread_address("bridge:line:+15550002222") == "+15550002222"
+    assert thread_address("bridge:@person:p1") == "@person:p1"
+    with pytest.raises(ThreadIdError):
+        thread_address("not-a-thread")

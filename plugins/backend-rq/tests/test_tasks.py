@@ -9,37 +9,38 @@ import pytest
 from rq.job import JobStatus
 from tai42_contract.interactions import SuspendedInteraction
 from tai42_kit.backend import CallbackSchema
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.utils.schedule_subject import (
-    SCHEDULE_EXECUTION_FINGERPRINT_ARG,
-    SCHEDULE_EXECUTION_KEY_ARG,
-    SCHEDULE_SUBJECT_ARG,
+    FORWARDED_STATE_CONTEXT_ARG,
+    SCHEDULE_RUNS_AS_ARG,
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG,
 )
-from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
 
 from tai42_backend_rq import tasks
 from tai42_backend_rq.settings import rq_settings
 
-from .conftest import failed_job, finished_job, finished_job_result_gone, job_in, make_client_ctx
+from .conftest import failed_job, finished_job, finished_job_result_gone, job_in, perform_tool_job
 
-_SUBJECT = {"target_kind": "tool", "target_name": "assistant", "kind": "person", "key": "p-1"}
-_FORWARDED = {
-    SCHEDULE_SUBJECT_ARG: _SUBJECT,
-    SCHEDULE_EXECUTION_KEY_ARG: "svc",
-    SCHEDULE_EXECUTION_FINGERPRINT_ARG: "fp-1",
+_CONTEXT = {
+    "door": "api",
+    "candidates": {"target_kind": "tool", "target_name": "assistant", "by_kind": {"person": "p-1"}},
+    "thread": None,
 }
-
-# The secret-read capability the enqueue path carries onto every callback spec.
-_CARRIED = {WORKER_SECRET_CAPABILITY_ARG: False}
+_FORWARDED = {
+    FORWARDED_STATE_CONTEXT_ARG: _CONTEXT,
+    SCHEDULE_RUNS_AS_ARG: "svc",
+    SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1",
+}
 
 
 # --- tool_execution ----------------------------------------------------------
 
 
-async def test_tool_execution_dispatches_the_tool(app):
+def test_tool_execution_dispatches_the_tool(app):
     app.tools.run_result = {"out": 1}
 
     arg_name = rq_settings().tool_name_arg
-    result = await tasks.tool_execution(**{arg_name: "my_tool", WORKER_SECRET_CAPABILITY_ARG: False, "x": 5})
+    result = perform_tool_job(**{arg_name: "my_tool", "x": 5})
 
     assert result == {"out": 1}
     assert app.tools.run_calls == [("my_tool", {"x": 5})]
@@ -58,12 +59,19 @@ def test_enqueue_serializer_refuses_secret_value_payload():
     assert "tok-4242-xyzzy" not in str(excinfo.value)
 
 
-async def test_tool_execution_raises_the_tool_s_error(app):
+def test_tool_execution_raises_the_tool_s_error(app):
     app.tools.run_error = RuntimeError("tool blew up")
 
     arg_name = rq_settings().tool_name_arg
     with pytest.raises(RuntimeError, match="tool blew up"):
-        await tasks.tool_execution(**{arg_name: "my_tool", WORKER_SECRET_CAPABILITY_ARG: False})
+        perform_tool_job(**{arg_name: "my_tool"})
+
+
+def test_tool_execution_called_with_no_job_current_raises(app):
+    arg_name = rq_settings().tool_name_arg
+    with pytest.raises(RuntimeError, match="no job is current"):
+        tasks.tool_execution(**{arg_name: "my_tool"}).close()
+    assert app.tools.run_calls == []
 
 
 # --- callback_job ------------------------------------------------------------
@@ -73,12 +81,12 @@ async def test_tool_execution_raises_the_tool_s_error(app):
 def conn(monkeypatch: pytest.MonkeyPatch) -> fakeredis.FakeRedis:
     """The Redis the callback job leases, holding the primary jobs the tests put there."""
     redis = fakeredis.FakeRedis(server=fakeredis.FakeServer())
-    monkeypatch.setattr(tasks, "client_ctx", make_client_ctx(redis))
+    monkeypatch.setattr(tasks, "client_ctx", client_ctx_yielding(redis))
     return redis
 
 
 def _callback() -> CallbackSchema:
-    return CallbackSchema(tool="t", carried_kwargs=_CARRIED)
+    return CallbackSchema(tool="t")
 
 
 async def test_callback_job_runs_callback_on_success(conn, monkeypatch):
@@ -91,7 +99,7 @@ async def test_callback_job_runs_callback_on_success(conn, monkeypatch):
 
     monkeypatch.setattr(tasks, "callback_execution", fake_callback_execution)
 
-    callback = CallbackSchema(tool="next_tool", carried_kwargs=_CARRIED)
+    callback = CallbackSchema(tool="next_tool")
     assert await tasks.callback_job(job.id, callback) == "chained"
     assert seen == [({"n": 3}, callback)]
 
@@ -151,9 +159,9 @@ async def test_callback_job_that_asks_parks_under_the_forwarded_identity(app, co
     sentinel = SuspendedInteraction(interaction_id="i-1", caller_interaction_ids=["i-1"])
     app.interactions.park_sentinel = sentinel
 
-    out = await tasks.callback_job(job.id, CallbackSchema(tool="follow", carried_kwargs={**_FORWARDED, **_CARRIED}))
+    out = await tasks.callback_job(job.id, CallbackSchema(tool="follow", carried_kwargs=dict(_FORWARDED)))
 
     assert out is sentinel
-    assert app.interactions.binds == [("svc", "fp-1")]
+    assert app.interactions.binds == [("continuation", "svc", "fp-1")]
     assert app.interactions.visit_calls[0].receives_outcome is False
-    assert app.interactions.visit_calls[0].context.door == "schedule"
+    assert app.interactions.visit_calls[0].context.door == "continuation"

@@ -21,6 +21,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 from tai42_contract.manifest import ApiToolsConfig
+from tai42_kit.time_testing import wait_reached
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import WorkerBus
@@ -51,7 +53,7 @@ class _Tools:
     def __init__(self) -> None:
         self.registered: dict[str, Callable[..., Any]] = {}
 
-    def tool(self, *, force, name, tags, annotations):  # type: ignore[no-untyped-def]
+    def tool(self, *, force, name, tags, annotations, meta, tool_refs):  # type: ignore[no-untyped-def]
         def decorator(func):  # type: ignore[no-untyped-def]
             self.registered[name] = func
             return func
@@ -67,7 +69,7 @@ def _project(reg: OperationRegistry, name: str) -> Callable[..., Any]:
 
     app = _App()
     app.tools = tools  # type: ignore[attr-defined]
-    project_operations(app, ApiToolsConfig(include=[name]), registry=reg)
+    project_operations(app, ApiToolsConfig(include=[name]), registry=reg, routes=routes_serving_every_operation_of(reg))
     return tools.registered[name]
 
 
@@ -243,7 +245,7 @@ async def test_a_cancelled_call_abandons_the_exit_and_releases_its_hold(
         return {"status": "ok"}
 
     call = asyncio.create_task(_project(reg, "stalled_op")())
-    await started.wait()
+    await wait_reached(started, "the call's start")
     with caplog.at_level(logging.ERROR):
         call.cancel()
         with pytest.raises(asyncio.CancelledError):

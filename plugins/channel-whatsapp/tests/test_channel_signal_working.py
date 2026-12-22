@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError
+from tai42_kit.clients.testing import queued_response
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
 
-from .conftest import PHONE_NUMBER_ID, WA_ID, FakeHttpx, FakeRedis, response
+from .conftest import PHONE_NUMBER_ID, WA_ID, FakeHttpx, FakeRedis
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")
 
@@ -61,6 +62,6 @@ async def test_signal_working_without_a_medium_message_id_is_a_no_op(fake_redis:
 
 async def test_signal_working_rejection_raises_channel_delivery_error(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A send failure raises ChannelDeliveryError for the loop to log and count.
-    fake_httpx.typing_response = response(500, text="messages endpoint down")
+    fake_httpx.typing_response = queued_response(500, text="messages endpoint down")
     with pytest.raises(ChannelDeliveryError):
         await WhatsAppChannel().signal_working(recipient=WA_ID, medium_message_id="wamid.IN")

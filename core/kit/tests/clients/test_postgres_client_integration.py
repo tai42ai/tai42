@@ -5,24 +5,21 @@ lets a pooled caller ride out a connection the server dropped (killed here with
 
 The pooled client's ``check=AsyncConnectionPool.check_connection`` is what makes
 the reconnect real — a dead connection is discarded and replaced on checkout
-instead of handed to the caller. There is no fake here. It is OPT-IN: set
+instead of handed to the caller. There is no fake here. It needs a live backend: set
 ``TAI42_KIT_REAL_PG=1`` and point the ``TAI_DATABASE_DEFAULT_PG_*`` env at a live
-Postgres. Without the opt-in the test SKIPS VISIBLY with a clear reason (never a
-silent skip)."""
+Postgres. Selected without them, the test fails."""
 
 from __future__ import annotations
 
 import json
-import os
 import uuid
-from typing import Any
-
-import pytest
-
-pytest.importorskip("psycopg_pool")
+from typing import Any, LiteralString
 
 import psycopg
+import pytest
 from psycopg import pq, sql
+from psycopg.errors import LockNotAvailable, QueryCanceled
+from tai42_contract.errors import ClientDisconnectedError
 
 from tai42_kit.backend import PrivateLoop
 from tai42_kit.clients import advance_client_epoch, client_ctx, drain_epoch
@@ -32,19 +29,14 @@ from tai42_kit.clients.impl.postgres_json import configure_platform_json, platfo
 from tai42_kit.clients.settings import PostgresConnectionSettings
 from tai42_kit.db import database_settings
 
-pytestmark = pytest.mark.integration
+from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
 
-_OPT_IN_ENV = "TAI42_KIT_REAL_PG"
+pytestmark = pytest.mark.integration
 
 
 @pytest.fixture
 def real_pg_settings() -> PostgresConnectionSettings:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres kit client test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs real pool "
-            "checkout/reconnect semantics — no fake)"
-        )
+    require_real_pg("real pool checkout/reconnect semantics")
     # The connection identity comes from the kit's own settings under the DEFAULT
     # database prefix (TAI_DATABASE_DEFAULT_PG_*).
     return database_settings("default")
@@ -113,6 +105,49 @@ async def test_pool_reconnects_after_backend_terminated(
     await drain_epoch(retired, 5.0)
 
 
+async def _run_in_a_lease(settings: PostgresConnectionSettings, *statements: LiteralString) -> None:
+    async with PostgresClient().current(**settings.client_kwargs()) as pool, pool.connection() as conn:
+        for statement in statements:
+            await conn.execute(statement)
+
+
+@pytest.mark.parametrize(
+    ("bound", "waits", "refused"),
+    [
+        ("SET LOCAL lock_timeout = '50ms'", "SELECT pg_advisory_xact_lock(168934)", LockNotAvailable),
+        ("SET LOCAL statement_timeout = '50ms'", "SELECT pg_sleep(30)", QueryCanceled),
+    ],
+    ids=["lock_timeout", "statement_timeout"],
+)
+async def test_an_error_the_server_answers_reaches_its_caller_and_leaves_the_other_holders_their_pool(
+    real_pg_settings: PostgresConnectionSettings,
+    bound: LiteralString,
+    waits: LiteralString,
+    refused: type[psycopg.Error],
+) -> None:
+    async with PostgresClient().current(**real_pg_settings.client_kwargs()) as pool, pool.connection() as holder:
+        await holder.execute("SELECT pg_advisory_xact_lock(168934)")
+        with pytest.raises(refused):
+            await _run_in_a_lease(real_pg_settings, bound, waits)
+        assert not pool.closed
+        assert await _fetch_one(holder, "SELECT 1") == 1
+        assert await _scalar(pool, "SELECT 2") == 2
+    await drain_epoch(advance_client_epoch(), 5.0)
+
+
+async def test_a_backend_terminated_under_a_statement_evicts_the_pool(
+    real_pg_settings: PostgresConnectionSettings,
+) -> None:
+    async with PostgresClient().current(**real_pg_settings.client_kwargs()) as pool:
+        with pytest.raises(ClientDisconnectedError):
+            await _run_in_a_lease(real_pg_settings, "SELECT pg_terminate_backend(pg_backend_pid())")
+        assert pool.closed
+    async with PostgresClient().current(**real_pg_settings.client_kwargs()) as fresh:
+        assert fresh is not pool
+        assert await _scalar(fresh, "SELECT 1") == 1
+    await drain_epoch(advance_client_epoch(), 5.0)
+
+
 def _jsonb_loads(conn: Any) -> Any:
     """The loads function the connection's binary and text jsonb loaders call."""
     oid = conn.adapters.types["jsonb"].oid
@@ -145,7 +180,6 @@ async def test_a_pinned_connection_uses_the_platform_loader(real_pg_settings: Po
 
 
 async def test_the_checkpoint_pool_keeps_the_library_loader(real_pg_settings: PostgresConnectionSettings) -> None:
-    pytest.importorskip("langgraph.checkpoint.postgres.aio")
     from tai42_kit.llm.checkpoint.checkpoint import create_checkpoint_resource
 
     resource, closer = await create_checkpoint_resource("postgres", real_pg_settings.pg_dsn)

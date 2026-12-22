@@ -1,8 +1,9 @@
 """The inbound-media retention reaper — the SOLE deleter of an ingested blob + its metadata.
 
 A run-until-cancelled loop that walks the durable ``media-meta:expiry`` index for every ``media_id``
-past its horizon (a PENDING upload never bound to a message, past ``pending_ttl_seconds``; a BOUND
-record past the flat record horizon) and, per member, deletes the blob, then the metadata hash, then
+past its horizon (a PENDING upload no record owns, past its last claim's or its upload's
+``pending_ttl_seconds``, removed only where no claiming record names it; a BOUND record past its
+record's horizon) and, per member, deletes the blob, then the metadata hash, then
 the expiry member — in THAT order, so a crash mid-delete is re-driven on the next pass and never leaves
 an orphan. The blob path is a pure function of the ``media_id`` (``inbound_media_blob_path``), so the
 reaper derives it from the durable index member alone and needs NO metadata hash read — a member whose
@@ -23,12 +24,19 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
+from tai42_contract.states import StateContext
+
+from tai42_skeleton.app.lifecycle.lifespan import SYSTEM_DOOR
+from tai42_skeleton.authz.execution import bind_internal_identity
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore, inbound_media_blob_path
 from tai42_skeleton.hooks.platform_events import emit_platform_event
+from tai42_skeleton.interactions.media_claims import settle_written_claims
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
+from tai42_skeleton.states.context import state_context
 
 if TYPE_CHECKING:
     from tai42_skeleton.template import ResourceManager
@@ -50,14 +58,34 @@ async def _reap_one_media(manager: ResourceManager, store: InboundMediaMetaStore
     is still dropped. Any OTHER exception from the blob delete (a held blob's
     :class:`~tai42_skeleton.template.errors.StoredObjectHeldError` among them)
     propagates to the per-member guard, which keeps the member for the next pass — the blob delete
-    precedes the record delete, so the member is never removed while its blob may still exist.
+    precedes the record delete, so the member is never removed while its blob may still exist. The blob is
+    no stored file and the pass no request's write, so the delete is made under no owner's standing.
     """
     storage_path = inbound_media_blob_path(media_id)
     try:
-        await manager.delete_object(storage_path)
+        await manager.delete_object(storage_path, standing=nullcontext())
     except FileNotFoundError:
         logger.warning("media retention reaper: blob %s already absent; dropping its metadata record", storage_path)
     await store.delete(media_id)
+
+
+async def _reap_due_media_member(manager: ResourceManager, store: InboundMediaMetaStore, media_id: str) -> bool:
+    """Reap one due member, a pending one only where no claiming record names it; whether it was reaped.
+
+    A pending media's claiming records are asked first and the media settled to the first that names it; where none
+    does it is removed only if its horizon is still the one read before they were asked.
+    """
+    score = await store.score(media_id)
+    if score is None:
+        return False
+    meta = await store.get(media_id)
+    if meta is not None and meta.pending and not meta.retiring:
+        if await settle_written_claims(meta):
+            return False
+        if not await store.retire(media_id, read_score=score):
+            return False
+    await _reap_one_media(manager, store, media_id)
+    return True
 
 
 async def reap_expired_media_once() -> int:
@@ -67,7 +95,17 @@ async def reap_expired_media_once() -> int:
     blob provider is registered (nothing to delete through). The index read is outside the per-member
     guard, so a scan-level fault propagates; a per-member delete fault is logged + evented and its member
     kept for the next pass.
+
+    The pass runs under the ``system`` door — a job the platform starts for itself — as the
+    platform-internal principal, with no subject and no actor, so every write it reaches (the blob
+    delete's held check) carries that door and every check it meets admits it.
     """
+    async with bind_internal_identity():
+        with state_context(StateContext(door=SYSTEM_DOOR.name, candidates=None, thread=None, actor=None)):
+            return await _reap_due_media()
+
+
+async def _reap_due_media() -> int:
     manager = get_conversations_manager()
     if not manager.durable:
         return 0
@@ -84,8 +122,8 @@ async def reap_expired_media_once() -> int:
         # Guard each member: one member whose blob delete deterministically faults must not abort the
         # whole pass and strand the others. Log loudly, event it, keep it for the next pass, continue.
         try:
-            await _reap_one_media(resource_manager, store, media_id)
-            reaped += 1
+            if await _reap_due_media_member(resource_manager, store, media_id):
+                reaped += 1
         except Exception:
             logger.error(
                 "media retention reaper failed deleting media %s; leaving it in the index for the next pass",

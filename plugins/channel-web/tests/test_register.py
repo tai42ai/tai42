@@ -11,8 +11,11 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
+import pytest
+import tai42_kit.doors
 import yaml
 from tai42_contract.channels import Channel
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.plugins import PluginSpec
 
 import tai42_channel_web
@@ -42,10 +45,12 @@ def _freshly_registered(stub_app) -> Iterator[list]:
     never leaks a second, non-identical copy of its handler classes into a later test."""
     saved_modules = {name: sys.modules.get(name) for name in _ROUTE_MODULES}
     saved_channels = dict(stub_app.channels.registered)
+    saved_declared_doors = list(stub_app.channels.declared_doors)
     saved_routes = list(stub_app.http.routes)
     for name in saved_modules:
         sys.modules.pop(name, None)
     stub_app.channels.registered.clear()
+    stub_app.channels.declared_doors.clear()
     stub_app.http.routes.clear()
     try:
         importlib.import_module("tai42_channel_web.register")
@@ -56,6 +61,7 @@ def _freshly_registered(stub_app) -> Iterator[list]:
                 sys.modules[name] = module
         stub_app.channels.registered.clear()
         stub_app.channels.registered.update(saved_channels)
+        stub_app.channels.declared_doors[:] = saved_declared_doors
         stub_app.http.routes[:] = saved_routes
 
 
@@ -111,6 +117,71 @@ def test_importing_register_registers_channel_and_routes(stub_app):
         }
 
 
+def test_each_route_registers_under_the_door_of_its_caller(stub_app):
+    # The visitor's chat routes are entered by the channel's outside party; the entry-gate and
+    # words management routes by a platform caller.
+    with _freshly_registered(stub_app) as routes:
+        doors = {(route.path, method): route.door for route in routes for method in route.methods}
+    visitor = {
+        ("/chat/{identity}", "GET"),
+        ("/assets/{file}", "GET"),
+        ("/messages", "POST"),
+        ("/uploads", "POST"),
+        ("/stream", "GET"),
+        ("/questions/{interaction_id}/answer", "POST"),
+        ("/questions/{interaction_id}/react", "POST"),
+        ("/forms/{token}", "POST"),
+        ("/session/rotate", "POST"),
+    }
+    managed = {
+        ("/gates/{identity}", "GET"),
+        ("/gates/{identity}", "PUT"),
+        ("/gates/{identity}/codes", "POST"),
+        ("/gates/{identity}/codes/{code_id}", "DELETE"),
+        ("/words/{identity}", "GET"),
+        ("/words/{identity}", "PUT"),
+        ("/words/{identity}", "DELETE"),
+    }
+    assert doors == dict.fromkeys(visitor, "channel:web") | dict.fromkeys(managed, "plugin:tai42/channel-web")
+
+
+def test_every_visitor_route_module_declares_the_channel_door(stub_app):
+    with _freshly_registered(stub_app):
+        declared = sorted(stub_app.channels.declared_doors)
+    assert declared == [
+        ("web", "tai42_channel_web.routes.answer_routes"),
+        ("web", "tai42_channel_web.routes.message_routes"),
+        ("web", "tai42_channel_web.routes.page_routes"),
+        ("web", "tai42_channel_web.routes.reaction_routes"),
+        ("web", "tai42_channel_web.routes.session_routes"),
+        ("web", "tai42_channel_web.routes.stream_routes"),
+        ("web", "tai42_channel_web.routes.upload_routes"),
+    ]
+
+
+@pytest.mark.parametrize("module", ["tai42_channel_web.routes.gate_routes", "tai42_channel_web.routes.words_routes"])
+def test_each_management_route_module_declares_the_plugin_door(stub_app, monkeypatch, module):
+    declared: list[DoorDeclaration] = []
+    monkeypatch.setattr(tai42_kit.doors, "register_door", declared.append)
+    monkeypatch.setattr(stub_app.http, "routes", [])
+    parent, _, child = module.rpartition(".")
+    monkeypatch.setattr(sys.modules[parent], child, sys.modules[module])
+    monkeypatch.delitem(sys.modules, module)
+
+    importlib.import_module(module)
+
+    assert declared == [
+        DoorDeclaration(
+            name="plugin:tai42/channel-web",
+            identity="caller",
+            thread="none",
+            may_start=(),
+            studio_page=None,
+            owner="tai42/channel-web",
+        )
+    ]
+
+
 def test_the_registered_channel_declares_an_identity_hint(stub_app):
     with _freshly_registered(stub_app):
         hint = getattr(stub_app.channels.registered["web"], "identity_hint", None)
@@ -120,9 +191,9 @@ def test_the_registered_channel_declares_an_identity_hint(stub_app):
 
 def test_registered_routes_match_the_plugin_spec_declarations(stub_app):
     # The runtime refuses to mount a route the item's ``tai-plugin.yml`` block does not
-    # declare and resolves each door's auth from the declared ``public`` flag alone, so
+    # declare and resolves each route's auth from the declared ``public`` flag alone, so
     # the registered rows and the declared rows must agree exactly, public flag included
-    # (a public door passes no action-class; an authed door declares one).
+    # (a public route passes no action-class; an authed route declares one).
     spec = PluginSpec.model_validate(yaml.safe_load(_ROOT_SPEC.read_text(encoding="utf-8")))
     item = next(item for item in spec.provides if item.name == "web")
     assert item.routes is not None

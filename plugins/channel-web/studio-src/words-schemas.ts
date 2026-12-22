@@ -67,6 +67,22 @@ export const TRANSPORT_MEMBERS = [
     label: 'Already answered',
     description: 'The question was already answered (409).',
   },
+  {
+    name: 'question_closed',
+    label: 'Question closed',
+    description: 'The question was withdrawn (409).',
+  },
+  {
+    name: 'question_expired',
+    label: 'Question expired',
+    description: "The question's deadline passed before the answer landed (409).",
+  },
+  {
+    name: 'question_gone',
+    label: 'Question gone',
+    description:
+      "No pending question answers to the id for this visitor (404): unknown, ended, or another conversation's.",
+  },
   { name: 'busy', label: 'Busy', description: 'The assistant is shedding load (HTTP 429 or 503).' },
   {
     name: 'not_switched_on',
@@ -90,11 +106,6 @@ export const TRANSPORT_MEMBERS = [
     description: 'An attachment can no longer be sent with the message.',
   },
   {
-    name: 'attachment_already_sent',
-    label: 'Attachment already sent',
-    description: 'An attachment was already sent with another message.',
-  },
-  {
     name: 'entry_refused',
     label: 'Entry refused',
     description: "A new conversation was refused by the route's entry gate.",
@@ -109,7 +120,7 @@ export const TRANSPORT_MEMBERS = [
     name: 'answer_retries_spent',
     label: 'Answer retries spent',
     description:
-      'An answer was refused and the question can no longer be answered, when the send set no sentence. Token: {reason}.',
+      "The question's answers were refused or lost as often as a visitor may re-answer it; this answer was not forwarded. Drawn when the send set no sentence.",
   },
   {
     name: 'subject_message',

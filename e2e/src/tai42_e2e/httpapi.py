@@ -9,9 +9,12 @@ for those."""
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json as _json
 import socket as _socket
 import time as _time
+from collections.abc import AsyncGenerator
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -94,6 +97,84 @@ class ApiClient:
     def with_token(self, auth_token: str) -> ApiClient:
         """A sibling client for the same base URL authenticating as another key."""
         return ApiClient(self._base_url, auth_token=auth_token, timeout=self._timeout)
+
+    def at(self, base_url: str) -> ApiClient:
+        """A sibling client for another base URL authenticating as the same key."""
+        sibling = ApiClient(base_url, timeout=self._timeout)
+        sibling._headers = dict(self._headers)
+        return sibling
+
+    async def _sse_lines(self, path: str, headers: dict[str, str] | None) -> AsyncGenerator[str]:
+        """Each line of an SSE stream as it arrives. A non-``200`` answer raises :class:`ApiError` with its body."""
+        merged = {**self._headers, **(headers or {})}
+        async with (
+            httpx.AsyncClient(base_url=self._base_url, timeout=self._timeout) as client,
+            client.stream("GET", path, headers=merged) as response,
+        ):
+            if response.status_code != 200:
+                await response.aread()
+                raise ApiError(f"GET {path} -> {response.status_code}; body: {response.text}")
+            async for line in response.aiter_lines():
+                yield line
+
+    async def sse_until_idle(self, path: str, *, headers: dict[str, str] | None = None) -> str:
+        """The body of an SSE stream read up to its first ``: keepalive`` comment — its replay, the stream gone idle.
+
+        A non-``200`` answer raises :class:`ApiError` with its body.
+        """
+        lines: list[str] = []
+        async with contextlib.aclosing(self._sse_lines(path, headers)) as stream:
+            async for line in stream:
+                if line.startswith(": keepalive"):
+                    break
+                lines.append(line)
+        return "\n".join(lines)
+
+    async def sse_until_event(
+        self,
+        path: str,
+        event: str,
+        *,
+        headers: dict[str, str] | None = None,
+        reading: asyncio.Event | None = None,
+    ) -> str:
+        """The body of an SSE stream read up to the first frame whose ``event`` is ``event``, that frame included.
+
+        ``reading`` is set once the first frame arrived. A non-``200`` answer raises :class:`ApiError` with its body.
+        """
+        lines: list[str] = []
+        async with contextlib.aclosing(self._sse_lines(path, headers)) as stream:
+            async for line in stream:
+                lines.append(line)
+                if not line.startswith("data: "):
+                    continue
+                if reading is not None:
+                    reading.set()
+                if _json.loads(line[len("data: ") :]).get("event") == event:
+                    break
+        return "\n".join(lines)
+
+    async def sse_data(self, path: str, *, headers: dict[str, str] | None = None) -> AsyncGenerator[dict[str, Any]]:
+        """The JSON of each ``data:`` line of an SSE stream as it arrives, until the stream ends.
+
+        A non-``200`` answer raises :class:`ApiError` with its body.
+        """
+        async with contextlib.aclosing(self._sse_lines(path, headers)) as stream:
+            async for line in stream:
+                if line.startswith("data: "):
+                    yield _json.loads(line[len("data: ") :])
+
+    @contextlib.asynccontextmanager
+    async def post_stream(
+        self, path: str, *, json: Any, headers: dict[str, str] | None = None, timeout: float | None = None
+    ) -> AsyncGenerator[httpx.Response]:
+        """POST ``json`` to ``path`` and yield the response unread, to be read as it streams; closed on exit."""
+        merged = {**self._headers, **(headers or {})}
+        async with (
+            httpx.AsyncClient(base_url=self._base_url, timeout=timeout or self._timeout) as client,
+            client.stream("POST", path, json=json, headers=merged) as response,
+        ):
+            yield response
 
     async def request_raw(
         self,
@@ -290,3 +371,17 @@ class ApiClient:
             retry_on_reloading=retry_on_reloading,
             ready_deadline=ready_deadline,
         )
+
+
+async def refusal_of(
+    api: ApiClient,
+    method: str,
+    path: str,
+    *,
+    json: Any = None,
+    content: bytes | None = None,
+    headers: dict[str, str] | None = None,
+) -> tuple[int, str]:
+    """The status and the error the API answers a request with."""
+    answer = await api.request_raw(method, path, json=json, content=content, headers=headers)
+    return answer.status_code, answer.json()["error"]

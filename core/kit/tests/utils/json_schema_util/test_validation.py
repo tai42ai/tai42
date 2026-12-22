@@ -12,6 +12,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
 
+from tai42_kit.time_testing import poll_until_blocking
 from tai42_kit.utils.data.json_schema_util import (
     InvalidJsonSchemaError,
     JsonSchemaValidationError,
@@ -125,7 +126,7 @@ def schema_server():
     thread.start()
     yield f"http://127.0.0.1:{server.server_port}", asked
     server.shutdown()
-    thread.join()
+    poll_until_blocking(lambda: not thread.is_alive())
     server.server_close()
 
 
@@ -333,6 +334,32 @@ def test_redacted_mode_still_refuses_a_broken_schema_first() -> None:
 
 def test_redacted_mode_passes_a_conforming_instance() -> None:
     assert validate_against_json_schema({"label": "ok"}, _LABELLED, redact_value=True) is None
+
+
+_LINKED: dict = {
+    "type": "object",
+    "properties": {"next": {"anyOf": [{"$ref": "#"}, {"type": "null"}]}},
+}
+
+
+def _linked(nodes: int) -> dict:
+    value: dict = {}
+    for _ in range(nodes - 1):
+        value = {"next": value}
+    return value
+
+
+def test_a_schema_that_refers_to_itself_follows_an_everyday_depth() -> None:
+    assert validate_against_json_schema(_linked(50), _LINKED) is None
+
+
+@pytest.mark.parametrize("redact_value", [False, True])
+def test_an_instance_the_check_cannot_follow_to_its_end_is_refused_by_name(redact_value: bool) -> None:
+    with pytest.raises(JsonSchemaValidationError) as caught:
+        validate_against_json_schema(_linked(600), _LINKED, redact_value=redact_value)
+    assert str(caught.value) == "value nests too deeply to check against the schema"
+    assert caught.value.json_path == "$"
+    assert caught.value.offending_value is None
 
 
 @pytest.fixture

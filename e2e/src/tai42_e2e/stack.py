@@ -22,19 +22,24 @@ config/resource/infra descriptions live in :mod:`~tai42_e2e.topology`."""
 
 from __future__ import annotations
 
+import asyncio
 import shutil
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 import yaml
+from tai42_contract.sandbox import SandboxError
 
 from tai42_e2e import child_env, diagnostics, port_ownership, ports, readiness, restarts, spawning
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.mcp import McpClient, mcp_read_timeout
 from tai42_e2e.metrics import Scrape, scrape
 from tai42_e2e.supervisor import RespawnSupervisor
-from tai42_e2e.topology import Infra, StackConfig, StackResources, Topology, _ProcSpec
+from tai42_e2e.topology import Infra, StackConfig, StackResources, Topology, _ProcSpec, release_stack_resources
 from tai42_e2e.waiting import wait_for
+from tai42_e2e_fixtures.sandbox_compute_processes import end_processes_under
+from tai42_e2e_fixtures.sandbox_disks import ROOT_SETTING
 
 if TYPE_CHECKING:
     from collections.abc import Collection, Mapping
@@ -178,13 +183,18 @@ class TaiStack:
         self.supervisor.stop()
         errors: list[str] = []
         errors.extend(self._reap_processes())
+        errors.extend(self._reap_sandbox_processes())
         errors.extend(self._release_ports())
-        errors.extend(self._release_infra())
+        errors.extend(release_stack_resources(self.infra, self.resources))
         errors.extend(self._reap_relays())
 
         self.procs.clear()
         if not self.infra.settings.keep_stacks:
-            shutil.rmtree(self.root, ignore_errors=True)
+            errors.extend(remove_tree(Path(self.root)))
+            # The fake sandbox's disks lie outside the stack's own directory.
+            sandbox_root = self.config.env.get(ROOT_SETTING)
+            if sandbox_root is not None:
+                errors.extend(remove_tree(Path(sandbox_root)))
         if errors:
             raise RuntimeError("stack teardown found leaks:\n  " + "\n  ".join(errors))
 
@@ -200,6 +210,20 @@ class TaiStack:
                 errors.append(f"process {handle.name} still running after SIGKILL (leak)")
         return errors
 
+    def _reap_sandbox_processes(self) -> list[str]:
+        """End every process of the fake sandbox's computes of this stack, which outlive its workers and end with it,
+        and name as a leak each whose compute was gone: no compute's end reached it."""
+        root = self.config.env.get(ROOT_SETTING)
+        if root is None:
+            return []
+        # The teardown may run under a test's event loop: the end runs on a loop of its own thread.
+        try:
+            with ThreadPoolExecutor(max_workers=1) as ending:
+                ended = ending.submit(lambda: asyncio.run(end_processes_under(Path(root).resolve()))).result()
+        except SandboxError as exc:
+            return [f"fake sandbox processes: {exc}"]
+        return [process.describe_leak() for process in ended]
+
     def _release_ports(self) -> list[str]:
         """Assert every allocated port was released. A SIGKILL closes the listen socket
         asynchronously (uvicorn workers hold the shared fd and die a beat after the
@@ -211,27 +235,6 @@ class TaiStack:
             except TimeoutError:
                 errors.append(f"port {port} still bound after teardown (leak)")
             ports.release_port(port)
-        return errors
-
-    def _release_infra(self) -> list[str]:
-        """Drop the stack DB, release the Redis index(es), and reap the broker lease
-        (a leaked vhost is a teardown error, same as a leaked database)."""
-        errors: list[str] = []
-        try:
-            self.infra.pg.drop_stack_db(self.resources.pg_db)
-        except Exception as exc:
-            errors.append(f"drop database {self.resources.pg_db}: {exc!r}")
-        self.infra.redis.release_db(self.resources.redis_idx)
-        if self.resources.checkpoint_redis_idx is not None:
-            if self.infra.checkpoint_redis is None:
-                errors.append("stack holds a checkpoint Redis DB but infra.checkpoint_redis is None (leak)")
-            else:
-                self.infra.checkpoint_redis.release_db(self.resources.checkpoint_redis_idx)
-        if self.resources.broker_lease is not None:
-            try:
-                self.resources.broker_lease.release()
-            except Exception as exc:
-                errors.append(f"release broker vhost {self.resources.broker_lease.vhost}: {exc!r}")
         return errors
 
     def _reap_relays(self) -> list[str]:
@@ -374,9 +377,32 @@ class TaiStack:
             raise RuntimeError(f"kill({name!r}) is unsupported on a supervised stack; the supervisor would respawn it")
         self.procs[name].kill_now()
 
+    def freeze(self, name: str) -> None:
+        """Stop one process where it stands without ending it (a worker stalled past its lease); :meth:`thaw`
+        lets it go on."""
+        self.procs[name].freeze()
+
+    def thaw(self, name: str) -> None:
+        """Let a process :meth:`freeze` stopped go on from where it stood."""
+        self.procs[name].thaw()
+
     def attach_relay(self, relay: TcpRelay) -> None:
         """Register a per-stack TCP relay for teardown reap + leak-check. The
         infra-outage tests front the stack's Redis/PG with a relay so a test can
         sever the connection mid-run; attaching it here means teardown stops it
         and asserts it left nothing listening (like a leaked port)."""
         self._relays.append(relay)
+
+
+def remove_tree(path: Path) -> list[str]:
+    """Remove the directory ``path`` whole, and name each entry that could not be removed; a directory no run made
+    (a stack whose fake sandbox made no disk) is nothing to remove."""
+    failures: list[str] = []
+
+    def failed(_function: object, failed_path: str | Path, error: BaseException) -> None:
+        if Path(failed_path) == path and isinstance(error, FileNotFoundError):
+            return
+        failures.append(f"remove {failed_path}: {error!r}")
+
+    shutil.rmtree(path, onexc=failed)
+    return failures

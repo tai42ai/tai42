@@ -2,7 +2,7 @@
 lease their own live AMQP vhost, and every vhost dies with its own stack (a
 leaked vhost is a teardown RuntimeError, symmetric to a leaked Postgres db).
 
-Skips on the Redis-broker backends (arq/rq): they ride the shared Redis and
+Left out of the run on the Redis-broker backends (arq/rq): they ride the shared Redis and
 lease no broker, so there is no per-stack broker resource to isolate."""
 
 from __future__ import annotations
@@ -24,14 +24,12 @@ pytestmark = pytest.mark.needs(
 )
 
 
+@pytest.mark.variants(
+    backend=("celery",), reason="the backend rides the shared Redis and leases no per-stack broker vhost to isolate"
+)
 def test_concurrent_stacks_get_isolated_vhosts_that_die_with_them(
     fresh_stack: Callable[..., TaiStack], infra: Infra
 ) -> None:
-    if infra.variants.backend.name != "celery":
-        pytest.skip(
-            f"{infra.variants.backend.name}: rides the shared Redis and leases no broker, "
-            "so there is no per-stack broker vhost to isolate"
-        )
 
     admin = RabbitAdmin(infra.settings.rabbitmq_management_url, timeout=infra.settings.boot_timeout)
 

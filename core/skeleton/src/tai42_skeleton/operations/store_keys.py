@@ -2,10 +2,24 @@
 
 from __future__ import annotations
 
+from typing import Final
+
 from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 
-from tai42_skeleton.jq_library import LIBRARY_DIR_ID
+from tai42_skeleton.marketplace.skill_files import INSTALLED_SKILLS_DIR_ID
 from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.storage.own_door_places import OwnDoorPlace
+
+_OWN_DOOR_PLACES: Final = (
+    OwnDoorPlace(
+        INSTALLED_SKILLS_DIR_ID,
+        "the installed skills' place",
+        (
+            "POST /api/marketplace/install, /update, /upgrade-all, /uninstall"
+            " and the storage section of POST /api/backup/import"
+        ),
+    ),
+)
 
 
 def checked_store_key(key: object) -> str:
@@ -17,14 +31,13 @@ def checked_store_key(key: object) -> str:
 
 
 def writable_store_key(key: object) -> str:
-    """Return ``key`` when a general store door may write or delete it; otherwise raise ``BadRequestError``.
+    """Return ``key`` when a door's mutating act may write it; otherwise raise ``BadRequestError``.
 
-    The key is a canonical store key outside the jq library's place, which only the jq library's own doors write.
+    The key is canonical (:func:`checked_store_key`) and neither on nor under a place where
+    stored files live but only that place's own doors write.
     """
     checked = checked_store_key(key)
-    if checked == LIBRARY_DIR_ID or checked.startswith(f"{LIBRARY_DIR_ID}/"):
-        raise BadRequestError(
-            f"{checked!r} is under the jq library's place {LIBRARY_DIR_ID!r}, which is written only through "
-            "PUT /api/jq-library/files and PUT /api/state-templates/{name}"
-        )
+    for place in _OWN_DOOR_PLACES:
+        if place.holds(checked):
+            raise BadRequestError(place.refusal(checked))
     return checked

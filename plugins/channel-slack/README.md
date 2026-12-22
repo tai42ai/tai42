@@ -81,6 +81,7 @@ without a requested recipient goes to the operator default.
 | `CHANNEL_SLACK_DEFAULT_RECIPIENT` | channel/DM id (`C…`/`D…`) used when the caller requests none |
 | `CHANNEL_SLACK_REDIS_URL` | correlation store, e.g. `redis://redis:6379/0` |
 | `CHANNEL_SLACK_HTTP_TIMEOUT_SECONDS` | outbound HTTP budget, default `30` |
+| `CHANNEL_SLACK_DEDUPE_TTL` | handled-`event_id` replay-guard window, seconds, default `172800` |
 
 All credential/target fields default to unset, so importing the package never
 demands configuration; a delivery or inbound event against an unconfigured
@@ -129,7 +130,7 @@ All links: https://docs.slack.dev
    plain link instead — the human answers through the callback door directly,
    and no correlation state exists. For `form` questions the message carries a
    **Fill form** button; before it is sent, a form record (`{callback_url,
-   schema, question, timeout_at}`) is stored in Redis under
+   interaction_id, ttl_deadline, schema, question, ...}`) is stored in Redis under
    `channel:slack:form:{interaction_id}` with TTL = the remaining budget
    (released if the send fails).
 4. **`form` questions.** The button click reaches the interactivity door
@@ -144,14 +145,16 @@ All links: https://docs.slack.dev
 5. The human replies in the thread. The Slack Events API POSTs the event to
    `POST /api/channels/slack/inbound`, which reads a bounded body, verifies
    the `X-Slack-Signature` v0 HMAC over the raw bytes (constant-time,
-   ±300 s replay window, fail-closed), dedupes on `event_id`, matches the
+   ±300 s replay window, fail-closed), claims the `event_id` (an event already
+   handled is acked as a duplicate; one still being handled by an earlier delivery
+   is answered `503`, so Slack retries it after that delivery), matches the
    reply's `thread_ts` against the correlation store, and forwards
    `{"answer": "<typed text>"}` to the stored callback URL. A thread reply that
    matches no pending question bridges into the conversation instead. A message
    whose text is blank is not bridged and gets the one `unreadable` notice; a blank
    reply to a pending question leaves it open. A message shared with no comment
    (blank text carrying attachments) gets the one `unsupported_type` notice instead.
-6. The public callback door validates the answer against the question's stored
+6. The public callback route validates the answer against the question's stored
    format and records it; the blocked `ask` returns it.
 
 ### Replies
@@ -315,15 +318,15 @@ unanswered question through its own timeout.
 ```bash
 uv venv --python 3.13
 uv pip install --no-sources --group dev --editable .
-uv run --no-sync pytest --cov --cov-report=term-missing
+uv run --no-sync pytest -m "not integration" --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright
 ```
 
 The live integration suite (`pytest -m integration`) posts a real message to
-the configured workspace; it skips cleanly when the `CHANNEL_SLACK_*`
-credentials are absent.
+the configured workspace; without a `CHANNEL_SLACK_*` credential it needs, a
+test fails naming the variable.
 
 Deferred by design: Socket Mode inbound (needs a managed background task —
 platform scope; webhook mode needs exactly the public URL the external

@@ -14,6 +14,7 @@ from tai42_cli import boot_env
 
 import tai42_skeleton.cli.mcp_app as mcp_app
 import tai42_skeleton.cli.serve as serve
+from tai42_skeleton.authz.execution import IdentityBindError
 from tai42_skeleton.settings import cache as settings_cache
 
 # The ``tai42_skeleton.config`` package exports the ``config_mode`` function under the
@@ -50,6 +51,18 @@ def test_cli_forwards_parsed_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
     assert captured["port"] == 9001
     assert captured["workers"] == 2
     assert captured["uvicorn_kwargs"]["timeout_keep_alive"] == 5
+
+
+def test_cli_answers_a_refused_identity_bind_with_its_text_and_a_failed_exit(monkeypatch: pytest.MonkeyPatch) -> None:
+    def refused(**_kwargs: object) -> int:
+        raise IdentityBindError(door="mcp", cause="its principal is disabled")
+
+    monkeypatch.setattr(mcp_app, "run_mcp_app", refused)
+
+    result = CliRunner().invoke(serve.cli, ["--manifest-path", "m.yaml", "--transport", "stdio"])
+
+    assert result.exit_code == 1
+    assert "Error: the mcp door's identity cannot be bound: its principal is disabled" in result.output
 
 
 def test_cli_holds_no_launch_settings_while_the_server_runs(monkeypatch: pytest.MonkeyPatch) -> None:

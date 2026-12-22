@@ -50,7 +50,7 @@ are read from their own namespace alone.
 | `CELERY_BROKER_RETRY_ON_TIMEOUT` | `false` | A Redis broker: with `…_RETRY_ATTEMPTS` at `0`, retries a timed-out command once at once. |
 | `CELERY_BROKER_SOCKET_TIMEOUT` | unset | A Redis broker: seconds a command may wait on its socket; kombu's default when unset. |
 | `CELERY_BROKER_SOCKET_CONNECT_TIMEOUT` | unset | A Redis broker: seconds a connect may take; kombu's default when unset. |
-| `CELERY_BEAT_MAX_LOOP_INTERVAL` | `60` | Maximum seconds between beat ticks. |
+| `CELERY_BEAT_MAX_LOOP_INTERVAL` | `60` | Maximum seconds between beat ticks. A schedule made for, or moved to, a time nearer than the beat's current sleep can run up to this much late. |
 | `CELERY_WORKER_CONCURRENCY` | `1` | Prefork pool size. |
 | `CELERY_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the longest a task may run on the worker, and how long a synchronous dispatch waits for a result. The run is cut shortly before it, to [handle its own failure](/concepts/backends#the-job-budget). |
 | `CELERY_MANIFEST_KEY` | `MANIFEST_KEY` | Env var the live manifest JSON is written into for prefork inheritance. |
@@ -240,7 +240,7 @@ The process that ran the jobs shuts their work down once, whenever Celery runs i
 warm stop: on `prefork` in each child as it exits, and on `solo`, `threads`,
 `gevent` and `eventlet` in the worker process once the pool has stopped. It closes
 the jobs' own event loops with the kit resources bound to them (pooled clients,
-checkpoint savers, stores) and lets the host's loop go (on a green pool, the loop
+checkpoint savers) and lets the host's loop go (on a green pool, the loop
 the jobs ran on; it and its resources are released at the host's stop), then
 flushes buffered spans. A stop Celery takes as a cold stop, or a child
 killed at the hard time limit, may cut the step short or skip it.
@@ -340,6 +340,9 @@ processes, so that is deliberate.
   name its producer used — so a change to either converges through a process
   recycle rather than in place: the recycled process exits and the deployment's
   supervisor starts it again.
+- A running worker or beat keeps the addresses its app was built on at boot, so
+  a change to `CELERY_BROKER_URL`, `CELERY_RESULT_BACKEND` or
+  `CELERY_REDBEAT_REDIS_URL` converges through a process recycle too.
 - On macOS, prefer the `solo` or `threads` pool — forking around the system
   resolver deadlocks.
 - `backend_list_failed_tasks` raises `UnsupportedBackendTool`: Celery keeps no
@@ -370,8 +373,12 @@ processes, so that is deliberate.
   `gevent` pool cancels the job's work at it; on every in-process pool a job
   still running a tick past the budget stops the worker's liveness reports (see
   [Liveness](#liveness)).
+- Entries the beat keeps for itself, Celery's `celery.backend_cleanup` and those of a
+  `beat_schedule` setting, fire as Celery fires them; the schedule tools neither list
+  nor change them, and refuse a new schedule of such a name.
 - Schedules use the contract's typed cadence; this backend honours an interval's
-  `relative` flag and stores schedules in RedBeat's own format.
+  `relative` flag and stores schedules in RedBeat's own format. A schedule name
+  starting with `:` is refused: RedBeat keeps its own keys under such names.
 
 ## See also
 

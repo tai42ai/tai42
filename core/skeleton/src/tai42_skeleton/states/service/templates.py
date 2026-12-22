@@ -20,7 +20,6 @@ from functools import partial
 from typing import Any
 
 from psycopg import AsyncConnection
-from pydantic import ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import (
     SchemaValidationError,
@@ -49,9 +48,8 @@ from tai42_kit.states.templates import (
     effective_parameters,
     validate_template,
 )
-from tai42_kit.template.references import assert_templates_stored
 from tai42_kit.utils.data.jq_errors import JqProgramError
-from tai42_kit.utils.render import resolve_schema_body
+from tai42_kit.utils.render import SchemaBodyError, resolve_schema_body
 
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.outbox.drain import drain_state
@@ -60,18 +58,13 @@ from tai42_skeleton.states.service.catalog import TemplateEntry
 from tai42_skeleton.states.service.migration import ProgramBinding, check_migration_program
 from tai42_skeleton.states.service.rendered import RenderedEntry, rendered_digest
 from tai42_skeleton.states.service.rows import _SCHEMA_BODY_ADAPTER, _resolve_state_schema
+from tai42_skeleton.storage.references import assert_templates_usable
+from tai42_skeleton.template.errors import NOT_UTF8_CONTENT
+from tai42_skeleton.template.out_of_reach import judged_at_use
 from tai42_skeleton.template.settings import template_cache_settings
 
 #: The ``version`` a rendered candidate (a document not stored) carries.
 CANDIDATE_VERSION = "candidate"
-
-
-def _document(body: dict[str, Any]) -> StateTemplateDocument:
-    """A stored template body as its typed document; a body the model refuses is a loud template error."""
-    try:
-        return StateTemplateDocument.model_validate(body)
-    except ValidationError as exc:
-        raise TemplateValidationError(str(exc)) from exc
 
 
 @dataclass(frozen=True)
@@ -183,8 +176,9 @@ class _TemplateMixin(_StatesServiceBase):
         return await self._template_at(name, entry.version, entry.body)
 
     async def list_templates(self) -> list[StateTemplateDocument]:
+        """A stored body the model refuses is a fault: the parse's ``ValidationError`` propagates."""
         self._ensure_available()
-        return [_document(row["body"]) for row in await self._store.list_templates()]
+        return [StateTemplateDocument.model_validate(row["body"]) for row in await self._store.list_templates()]
 
     async def list_templates_catalog(self) -> list[dict[str, Any]]:
         """The template-catalog projection the ``GET /api/state-templates`` list serves.
@@ -192,13 +186,14 @@ class _TemplateMixin(_StatesServiceBase):
         Each stored document plus ``attached_to`` (the number of states the template is
         attached on) and ``shipped_default`` (true when the template carries a seed
         ``shipped_hash`` — an unedited shipped default). The attach counts are one query
-        over every template.
+        over every template. A stored body the model refuses is a fault: the parse's
+        ``ValidationError`` propagates.
         """
         self._ensure_available()
         counts = await self._store.attached_template_counts()
         catalog: list[dict[str, Any]] = []
         for row in await self._store.list_templates():
-            document = _document(row["body"]).model_dump()
+            document = StateTemplateDocument.model_validate(row["body"]).model_dump()
             document["attached_to"] = counts.get(row["name"], 0)
             document["shipped_default"] = row["shipped_hash"] is not None
             catalog.append(document)
@@ -210,39 +205,35 @@ class _TemplateMixin(_StatesServiceBase):
         if entry is None:
             return None
         await self._template_at(name, entry.version, entry.body)  # loud on a corrupt stored body
-        return _document(entry.body)
+        return StateTemplateDocument.model_validate(entry.body)
 
     async def program_body_refusals(
         self,
         template_id: str,
-        content: str | bytes,
+        text: str | None,
         *,
         templates: Mapping[str, StateTemplateDocument],
-        texts: Mapping[str, str],
+        standing_in: Mapping[str, str],
     ) -> list[ProgramBodyRefusal]:
-        """Every state template that refuses ``content`` stored at ``template_id``, by name.
+        """Every template of ``templates`` that refuses ``text`` as the new text stored at ``template_id``, by name.
 
-        Judged on the store as the write leaves it: ``templates`` take the place of the stored
-        templates of their names, and ``texts`` the place of the stored texts at their ids, with
-        ``content`` at ``template_id``. A template is judged when one of its program bodies reads
-        ``template_id``: as the body itself, or as an ``{% include %}``/``{% extends %}``/
-        ``{% import %}`` target at any depth. It is compiled as its save compiles it
-        (:func:`compile_programs`), every body rendered with those texts in place; a compile
-        refusal is that template's refusal. Content that is not UTF-8 text is refused by every such
-        template. A stored template, or a text a body reads, that cannot be read raises.
+        Judged on the store as the write leaves it: ``templates`` are the state templates as the
+        write leaves them, and each text of ``standing_in`` takes the place of the stored text at
+        its id, ``text`` at ``template_id`` among them; ``text`` is ``None`` when the new content is
+        not UTF-8 text. A template is judged when one of its program bodies reads ``template_id``:
+        as the body itself, or as an ``{% include %}``/``{% extends %}``/``{% import %}`` target at
+        any depth. It is compiled as its save compiles it (:func:`compile_programs`) by the acting
+        principal, every body rendered with those texts in place; a compile refusal is that
+        template's refusal. A body that meets a stored text out of the acting principal's reach is
+        not judged by this write (:func:`judged_at_use`): it is judged where it renders, as its
+        user. Content that is not UTF-8 text is refused by every such template. A text a body reads
+        that cannot be read raises.
         """
         self._ensure_available()
         manager = tai42_app.storage.resource_manager
-        candidates = {row["name"]: _document(row["body"]) for row in await self._store.list_templates()}
-        candidates.update(templates)
-        try:
-            text = content if isinstance(content, str) else content.decode("utf-8")
-        except UnicodeDecodeError:
-            text = None
-        standing_in = {**texts, template_id: text} if text is not None else dict(texts)
         holders: list[tuple[StateTemplateDocument, tuple[str, ...]]] = []
-        for name in sorted(candidates):
-            document = candidates[name]
+        for name in sorted(templates):
+            document = templates[name]
             sites = tuple(
                 [
                     site
@@ -253,10 +244,7 @@ class _TemplateMixin(_StatesServiceBase):
             if sites:
                 holders.append((document, sites))
         if text is None:
-            return [
-                ProgramBodyRefusal(document.name, sites, "the new content is not UTF-8 text")
-                for document, sites in holders
-            ]
+            return [ProgramBodyRefusal(document.name, sites, NOT_UTF8_CONTENT) for document, sites in holders]
 
         async def render(body: TemplatedText) -> str:
             return await manager.render_standing_in(body, standing_in)
@@ -266,6 +254,8 @@ class _TemplateMixin(_StatesServiceBase):
             try:
                 await compile_programs(document, render)
             except TemplateValidationError as exc:
+                if judged_at_use(exc):
+                    continue
                 refusals.append(ProgramBodyRefusal(document.name, sites, str(exc)))
         return refusals
 
@@ -279,11 +269,7 @@ class _TemplateMixin(_StatesServiceBase):
         document carrying the ORIGINAL union fragment, so a read serves a by-id reference back unchanged.
         Every id the document names that the store lacks raises :class:`TemplateValidationError` first.
         """
-        from tai42_skeleton.app import instance
-
-        await assert_templates_stored(
-            instance.app.storage.provider, state_template_template_refs(doc), TemplateValidationError
-        )
+        await assert_templates_usable(state_template_template_refs(doc), TemplateValidationError)
         body = doc.model_dump(by_alias=True)
         resolved_body, _by_id = await self._resolve_template_body(doc.name, body)
         template = validate_template(resolved_body)
@@ -294,9 +280,11 @@ class _TemplateMixin(_StatesServiceBase):
         """The state store's jq library referee: one line per stored template a library write breaks.
 
         Called with the written library pinned as the current one, every stored template's programs compile again
-        as its save compiled them, except the templates whose own jq file the write names: the door that names a
-        template's file installs or removes that template's document in the same write. A template whose program the
-        jq compile check refuses is one line naming it and its first refused program; any other failure raises.
+        as its save compiled them, by the acting principal, except the templates whose own jq file the write names:
+        the door that names a template's file installs or removes that template's document in the same write. A
+        template whose program the jq compile check refuses is one line naming it and its first refused program; a
+        template whose body or by-id ``schema`` fragment meets a stored text out of the acting principal's reach is not
+        judged by this write (:func:`judged_at_use`), but where it renders, as its user; any other failure raises.
         ``[]`` when the states feature is off.
         """
         from tai42_skeleton.jq_library import template_name
@@ -314,7 +302,9 @@ class _TemplateMixin(_StatesServiceBase):
                 resolved_body, _by_id = await self._resolve_template_body(name, body)
                 template = validate_template(resolved_body)
                 await compile_programs(template, tai42_app.storage.resource_manager.render_templated_text)
-            except TemplateValidationError as exc:
+            except (TemplateValidationError, SchemaBodyError) as exc:
+                if judged_at_use(exc):
+                    continue
                 if not isinstance(exc.__cause__, JqProgramError):
                     raise
                 broken.append(f"state template {name!r}: {exc}")

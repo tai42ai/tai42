@@ -6,7 +6,7 @@ and no default Postgres, so every DB-backed feature is genuinely unconfigured.
 This one module pins the entire doctrine against it: collection reads answer
 200-empty, mutations refuse 501 with a machine-readable ``<feature>-not-configured``
 code, named-entity reads 404 with a body byte-identical to a genuine miss, the
-public callback doors stay a uniform 404 (no OFF oracle), the SSE stream refuses
+public callback routes stay a uniform 404 (no OFF oracle), the SSE stream refuses
 501 before any body byte, ``/ready`` is 200 with an empty checks map, ``kinds``
 carries an ``off`` row per gated feature, and the boot log names the OFF state with
 exactly one rate-limit WARNING and the skip INFO lines.
@@ -77,9 +77,8 @@ async def test_collection_reads_answer_200_empty(off_stack: TaiStack) -> None:
     assert await api.get("/api/interactions") == {
         "items": [],
         "total": 0,
-        "page": 1,
         "page_size": 50,
-        "next_page": None,
+        "next_cursor": None,
         "truncated": False,
     }
 
@@ -91,9 +90,9 @@ async def test_collection_reads_answer_200_empty(off_stack: TaiStack) -> None:
     # tool-metadata overlay.
     assert await api.get("/api/tool-meta") == {"folders": [], "meta": []}
 
-    # connectors connections + the (store-independent) provider catalog.
-    assert await api.get("/api/connectors/connections") == {"items": [], "total": 0, "unhealthy": 0}
-    assert await api.get("/api/connectors/providers") == {"providers": [], "categories": []}
+    # connections + the (store-independent) directory of installed services with a connector.
+    assert await api.get("/api/connections") == {"items": [], "total": 0, "unhealthy": 0}
+    assert await api.get("/api/connections/connectors") == {"connectors": [], "categories": []}
 
     # presets list degrades to empty, never 501.
     assert await api.get("/api/presets") == []
@@ -134,13 +133,9 @@ async def test_mutations_refuse_501_with_named_code(off_stack: TaiStack) -> None
     await _assert_501_code(off_stack, "POST", "/api/marketplace/update", _MARKETPLACE_CODE, json={"ref": "acme/thing"})
     await _assert_501_code(off_stack, "POST", "/api/marketplace/upgrade-all", _MARKETPLACE_CODE, json={})
 
-    # connectors start.
+    # connections start.
     await _assert_501_code(
-        off_stack,
-        "POST",
-        "/api/connectors/connections/start",
-        _CONNECTORS_CODE,
-        json={"provider_id": "ghost", "alias": "a", "enabled_sub_services": ["svc"]},
+        off_stack, "POST", "/api/connections/start", _CONNECTORS_CODE, json={"connector_id": "ghost"}
     )
 
     # preset write (versioning code — 501, not 503).
@@ -174,20 +169,14 @@ async def test_named_reads_are_404_miss_identical(off_stack: TaiStack) -> None:
         off_stack, "POST", "/api/interactions/ghost/answer", "Interaction not found", json={"answer": "x"}
     )
 
-    # connectors get / delete / reconnect / sub-services — one miss string.
-    await _assert_404_body(off_stack, "GET", "/api/connectors/connections/ghost", "connection not found")
-    await _assert_404_body(off_stack, "DELETE", "/api/connectors/connections/ghost", "connection not found")
+    # connections get / delete / reconnect / sub-services — one miss string.
+    await _assert_404_body(off_stack, "GET", "/api/connections/ghost", "connection not found")
+    await _assert_404_body(off_stack, "DELETE", "/api/connections/ghost", "connection not found")
+    await _assert_404_body(off_stack, "POST", "/api/connections/ghost/reconnect", "connection not found", json={})
     await _assert_404_body(
         off_stack,
-        "POST",
-        "/api/connectors/connections/ghost/reconnect",
-        "connection not found",
-        json={"enabled_sub_services": ["svc"]},
-    )
-    await _assert_404_body(
-        off_stack,
-        "PATCH",
-        "/api/connectors/connections/ghost/sub-services",
+        "PUT",
+        "/api/connections/ghost/sub-services",
         "connection not found",
         json={"enabled_sub_services": ["svc"]},
     )
@@ -202,7 +191,7 @@ async def test_named_reads_are_404_miss_identical(off_stack: TaiStack) -> None:
     await _assert_404_body(off_stack, "DELETE", "/api/tool-meta/folders/ghost", "folder 'ghost' not found")
 
 
-# ---- public doors: uniform 404, no OFF oracle ---------------------------
+# ---- public routes: uniform 404, no OFF oracle --------------------------
 
 
 async def test_interactions_callback_doors_are_uniform_404(off_stack: TaiStack) -> None:
@@ -221,7 +210,7 @@ async def test_interactions_callback_doors_are_uniform_404(off_stack: TaiStack) 
 
 async def test_interactions_media_door_is_uniform_404(off_stack: TaiStack) -> None:
     # The served-media door answers the SAME 404 as a miss (a well-formed id that is not
-    # stored), never a 501 that would out the OFF state on this unauthenticated door.
+    # stored), never a 501 that would out the OFF state on this unauthenticated route.
     resp = await _raw(off_stack, "GET", "/api/interactions/media/" + "a" * 43)
     assert resp.status_code == 404, resp.text
     assert resp.json() == {"error": "not found"}

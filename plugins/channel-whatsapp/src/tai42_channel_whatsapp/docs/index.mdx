@@ -59,8 +59,8 @@ not the display number:
 
 ```bash
 tai conversations create chat-line \
-  --door channel --target-name chat --execution-key chat-bot \
-  --channel whatsapp --identity 109999888877776
+  --door channel:whatsapp --target-name chat --runs-as chat-bot \
+  --identity 109999888877776
 ```
 
 In Studio, pick whatsapp as the route's Channel; the Our identity field then shows this hint.
@@ -290,11 +290,11 @@ this plugin's own *the form could not be processed* line, and the ask times out.
 in is refused at deliver.
 
 One question is open per participant at a time: a second ask to the same participant
-is refused while the first is pending. When the platform withdraws the open question
-(a cancel, a route's `cancel_expr`, or an erase of its thread, route or person), the
-channel releases the participant at once and sends them nothing, so the next ask goes
-out straight away. The withdrawn form stays in the chat; a late reply to it arrives as
-a new inbound turn.
+is refused while the first is pending. When the open question ends anywhere but in the
+chat (answered elsewhere, expired, or withdrawn by a cancel, a route's `cancel_expr`, or
+an erase of its thread, route or person), the channel releases the participant at once
+and sends them nothing, so the next ask goes out straight away. The form stays in the
+chat; a late reply to it arrives as a new inbound turn.
 
 ## Inbound entry parameters
 
@@ -327,7 +327,7 @@ the whole set at most 2048 bytes). Because Meta redelivers a failed webhook, thi
 **drops** rather than refuses: an over-cap value is dropped on its own, an over-bound set is
 dropped whole, and the participant's message still bridges. Every drop is logged at
 `WARNING` (naming the door and the bound, never a value) and counted on
-`tai_entry_params_dropped_total{door="whatsapp"}`.
+`tai_entry_params_dropped_total{door="channel:whatsapp"}`.
 
 Participant **media**, **location**, **contacts**, and **reactions** all bridge as
 turns. An inbound **location** additionally lands as a typed `LocationElement` on
@@ -338,8 +338,10 @@ the turn (not a param).
 A message sent as a reply to an earlier one carries Meta's `context.id`, the `wamid` of
 the message it quotes. The channel hands that id to the platform beside the message (never
 as an entry parameter), and the platform resolves it against the conversation's own records
-into a typed `reply_to` (`{message_id, status, text}`): a `tool` target reads it in its
-payload, an `agent` target through `start_expr`. An interactive tap (a reply button or a
+into a typed `reply_to` (`{message_id, status, text}`) on the turn's payload, which a route's
+`start_expr` reads on every target kind; with no `start_expr`, an `agent` or `session`
+target's session reads the default input — the turn's messages and the thread's missed lines as
+`unseen` — and no `reply_to`. An interactive tap (a reply button or a
 list row), a template quick-reply and a completed Flow carry the `context.id` of the message
 that held the buttons or the Flow, so each is a reply to that message.
 
@@ -370,7 +372,7 @@ If the bytes cannot be received, the participant is told once and the media is n
 
 When a caption rode with a rejected media, the caption still bridges as a text-only turn so
 the message is never lost. A **transient** fetch fault (a `5xx`, a timeout, or a torn read)
-is not rejected: the webhook returns non-2xx, Meta redelivers, and the per-message dedupe
+is not rejected: the webhook returns non-2xx, Meta redelivers, and the per-message claim
 guards against a double turn.
 
 Params ride only on the bridge path — a tap or quick-reply that **answers** a
@@ -388,7 +390,9 @@ participant message whose text is blank (a reply button or list row with a blank
 a text with no body, a quick-reply with no text) is not bridged, with or without a
 question pending (the question stays open): it gets the one `unreadable` reply ("That
 message could not be read. Please send it again.") and a rejection event of kind `text`,
-`button`, or `button_reply`/`list_reply`. Each reply is sent once, deduped per message.
+`button`, or `button_reply`/`list_reply`. Each reply is sent once, deduped per message. A redelivery of a message already
+handled is acknowledged; one that arrives while the first delivery of its `wamid` is still
+being handled is answered `503`, so Meta retries it once that delivery has finished or failed.
 
 ## The 24-hour window and templates
 
@@ -402,7 +406,7 @@ tai conversations failed
 ```
 
 The channel tracks that window per pair (`phone_number_id`, `wa_id`) and reports
-it on every bridged turn as `turn.reply_window` (`{state, closes_at}`), so a
+it on every turn of a tool-targeted route as `turn.reply_window` (`{state, closes_at}`), so a
 route's `start_expr`, `reply_expr` or tool can choose a template before Meta
 refuses a freeform reply:
 
@@ -418,7 +422,7 @@ refuses a freeform reply:
 
 The window lives in the channel's Redis (`CHANNEL_WHATSAPP_REDIS_URL`), one key
 per pair that expires when the window closes. There is no setting: the 24 hours
-are Meta's rule. The state is read once per turn, so a turn that runs past
+are Meta's rule. The state is read once per tool turn, so a turn that runs past
 `closes_at` may still see `open`; Meta's 131047 rejection stays the final check.
 
 A **pre-approved template** is the one message delivered outside the window. Send

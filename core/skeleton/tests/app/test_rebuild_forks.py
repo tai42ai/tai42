@@ -11,60 +11,36 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
-import os
-import time
-from collections.abc import Iterator
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.app import epoch_retire
 from tai42_skeleton.app.epoch import Epoch, _outside_any_request
 
-pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
-
-# A guarded fork that waited on its own rebuild would take this long; one that does not, milliseconds.
-_GUARD_WAIT = 30.0
-_PROMPT = 3.0
+from .._fork_timing import fork_and_time, forks_guarded
 
 _request_scope: contextvars.ContextVar[str | None] = contextvars.ContextVar("request_scope", default=None)
 
 
-@pytest.fixture
-def guarded() -> Iterator[None]:
-    """Guard the process's forks for one test; the fork hooks stay registered but do nothing after it."""
-    fork_gate.guard_forks(timeout=_GUARD_WAIT)
-    yield
-    fork_gate._fork_hooks.guard = None
-
-
-def _fork_and_time() -> float:
-    started = time.monotonic()
-    pid = os.fork()
-    if pid == 0:  # pragma: no cover - runs in the child
-        os._exit(0)
-    _, status = os.waitpid(pid, 0)
-    assert os.waitstatus_to_exitcode(status) == 0
-    return time.monotonic() - started
-
-
-@pytest.mark.usefixtures("guarded")
+@pytest.mark.usefixtures(forks_guarded.__name__)
 async def test_a_fork_in_the_serving_app_step_does_not_wait_on_its_rebuild(caplog: pytest.LogCaptureFixture) -> None:
     _request_scope.set("the driving request")
 
     async def step() -> float:
         assert _request_scope.get() is None
-        return _fork_and_time()
+        return fork_and_time()
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
-        async with fork_gate.exclusive_async(timeout=_PROMPT):
+        async with fork_gate.exclusive_async(timeout=WAIT_TIMEOUT_S):
             waited = await _outside_any_request(step)
 
-    assert waited < _PROMPT
+    assert waited < WAIT_TIMEOUT_S
     assert "could not enter" not in caplog.text
 
 
-@pytest.mark.usefixtures("guarded")
+@pytest.mark.usefixtures(forks_guarded.__name__)
 async def test_a_fork_in_the_deferred_retire_tail_does_not_wait_on_its_rebuild(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -73,7 +49,7 @@ async def test_a_fork_in_the_deferred_retire_tail_does_not_wait_on_its_rebuild(
 
     async def tail(old: Epoch, retired: int, budget: float) -> None:
         assert _request_scope.get() is None
-        forked.append(_fork_and_time())
+        forked.append(fork_and_time())
 
     async def no_pool_drain(epoch: int, deadline: float) -> None:
         return None
@@ -86,13 +62,13 @@ async def test_a_fork_in_the_deferred_retire_tail_does_not_wait_on_its_rebuild(
     old.driving_tasks.add(driver)
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
-        async with fork_gate.exclusive_async(timeout=_PROMPT):
+        async with fork_gate.exclusive_async(timeout=WAIT_TIMEOUT_S):
             await epoch_retire.retire_epoch(old, 7, 1.0)
             (deferred,) = epoch_retire.deferred_retires()
             await deferred
 
     (waited,) = forked
-    assert waited < _PROMPT
+    assert waited < WAIT_TIMEOUT_S
     assert "could not enter" not in caplog.text
 
 
@@ -103,18 +79,18 @@ async def test_a_task_the_serving_app_step_starts_is_not_the_work_of_the_job_tha
     later = asyncio.Event()
 
     async def outlives() -> int:
-        await later.wait()
-        async with fork_gate.job_span_async(timeout=_PROMPT):
+        await park_until(later)
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             return fork_gate.live_spans
 
     async def step() -> asyncio.Task[int]:
         return asyncio.create_task(outlives())
 
-    async with fork_gate.job_span_async(timeout=_PROMPT):
-        async with fork_gate.exclusive_async(timeout=_PROMPT):
+    async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
+        async with fork_gate.exclusive_async(timeout=WAIT_TIMEOUT_S):
             task = await _outside_any_request(step)
         later.set()
-        assert await asyncio.wait_for(task, _PROMPT) == 2
+        assert await asyncio.wait_for(task, WAIT_TIMEOUT_S) == 2
 
 
 async def test_the_deferred_retire_tail_of_a_rebuild_a_job_drove_is_not_that_jobs_work(
@@ -126,10 +102,10 @@ async def test_the_deferred_retire_tail_of_a_rebuild_a_job_drove_is_not_that_job
     seen: dict[str, int] = {}
 
     async def tail(old: Epoch, retired: int, budget: float) -> None:
-        await later.wait()
-        async with fork_gate.parked_span(timeout=_PROMPT):
+        await park_until(later)
+        async with fork_gate.parked_span(timeout=WAIT_TIMEOUT_S):
             seen["parked"] = fork_gate.live_spans
-        async with fork_gate.job_span_async(timeout=_PROMPT):
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             seen["own span"] = fork_gate.live_spans
 
     async def no_pool_drain(epoch: int, deadline: float) -> None:
@@ -142,11 +118,11 @@ async def test_the_deferred_retire_tail_of_a_rebuild_a_job_drove_is_not_that_job
     assert driver is not None
     old.driving_tasks.add(driver)
 
-    async with fork_gate.job_span_async(timeout=_PROMPT):
-        async with fork_gate.exclusive_async(timeout=_PROMPT):
+    async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
+        async with fork_gate.exclusive_async(timeout=WAIT_TIMEOUT_S):
             await epoch_retire.retire_epoch(old, 8, 1.0)
             (deferred,) = epoch_retire.deferred_retires()
         later.set()
-        await asyncio.wait_for(deferred, _PROMPT)
+        await asyncio.wait_for(deferred, WAIT_TIMEOUT_S)
 
     assert seen == {"parked": 1, "own span": 2}

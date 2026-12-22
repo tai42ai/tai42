@@ -1,4 +1,4 @@
-"""The platform's own state-consumer listers (hooks / schedules / agents).
+"""The platform's own state-consumer listers (hooks / schedules / presets).
 
 Each family's matcher is pinned as a pure function (registry data in, rows out): a match,
 a non-match, and — for schedules — the no-backend ``unavailable`` row. The lister wiring
@@ -11,21 +11,24 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
-from tai42_contract.backend import IntervalCadence, ScheduleRecord
+from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
 from tai42_contract.hooks import HookParams, HookSubject
 from tai42_contract.presets import PresetBody
+from tai42_contract.states.errors import DeclarationInUseError
 from tai42_contract.states.models import StateSubject
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.operations import NotSupportedError
 from tai42_skeleton.states import consumers as consumers_mod
 from tai42_skeleton.states.consumers import (
-    agent_consumer_rows,
     hook_consumer_rows,
     preset_consumer_rows,
     schedule_consumer_rows,
     schedules_lister,
 )
+from tai42_skeleton.states.service import StatesService
+
+from .fake_service_store import _STATE
 
 
 def _hook(name: str, *, subject_kind: str | None) -> HookParams:
@@ -35,11 +38,13 @@ def _hook(name: str, *, subject_kind: str | None) -> HookParams:
         else HookSubject(target_kind="agent", target_name="a", kind=subject_kind, key_expr=TemplatedText(content=".id"))
     )
     return HookParams(
+        owner="k-1",
         name=name,
         topic="alerts",
-        tool="notify",
-        execution_key="k-1",
-        execution_key_fingerprint="fp-1",
+        target_kind="tool",
+        target_name="notify",
+        runs_as="k-1",
+        runs_as_fingerprint="fp-1",
         subject=subject,
     )
 
@@ -67,7 +72,15 @@ def _schedule_record(name: str, subject: StateSubject | None) -> ScheduleRecord:
     kwargs: dict = {"to": "x"}
     if subject is not None:
         kwargs[SCHEDULE_SUBJECT_ARG] = subject.model_dump()
-    return ScheduleRecord(name=name, tool="send", kwargs=kwargs, cadence=IntervalCadence(every=60), enabled=True)
+    return ScheduleRecord(
+        name=name,
+        target_kind="tool",
+        target_name="send",
+        kwargs=kwargs,
+        cadence=IntervalCadence(every=60),
+        paused=False,
+        ownership=ScheduleOwnership(owner="deployment", visibility="private", enabled=True, shared_with=None),
+    )
 
 
 def test_schedule_rows_match_a_declared_subject_kind() -> None:
@@ -104,57 +117,31 @@ def test_schedules_lister_returns_a_muted_row_with_no_backend(monkeypatch: pytes
     assert rows[0].name is None
 
 
-def test_agent_rows_match_an_agent_that_binds_a_state_builtin() -> None:
-    agents = {
-        "writer": SimpleNamespace(tool_names=["state_read", "echo"]),
-        "reader": SimpleNamespace(tool_names=["echo", "search"]),
-    }
-    rows = agent_consumer_rows(agents)  # type: ignore[arg-type]
-    assert [(r.kind, r.name, r.detail) for r in rows] == [("agent", "writer", "uses state_read")]
-    link = rows[0].link
-    assert link is not None
-    assert link.token == "agents"
+def _saved_call(**fixed_kwargs: object) -> PresetBody:
+    return PresetBody(base_tool="model_call", description="d", fixed_kwargs=fixed_kwargs)
 
 
-def test_agent_rows_skip_an_agent_that_declares_no_fixed_tool_set() -> None:
-    # An agent that resolves its tools per call declares ``tool_names = None`` (the contract default),
-    # so it binds no state tool statically — no row.
-    agents = {
-        "writer": SimpleNamespace(tool_names=["state_read", "echo"]),
-        "per-call": SimpleNamespace(tool_names=None),
-    }
-    rows = agent_consumer_rows(agents)  # type: ignore[arg-type]
-    assert [(r.kind, r.name, r.detail) for r in rows] == [("agent", "writer", "uses state_read")]
-
-
-def _preset(base_tool: str, tool_names: object) -> PresetBody:
-    fixed_kwargs: dict = {} if tool_names is None else {"tool_names": tool_names}
-    return PresetBody(base_tool=base_tool, description="d", fixed_kwargs=fixed_kwargs)
-
-
-def test_preset_rows_match_a_preset_that_bakes_a_state_builtin() -> None:
+def test_preset_rows_match_a_saved_model_call_that_names_a_state_builtin() -> None:
+    inline = {"name": "note", "description": "d", "base_tool": "state_append"}
     bodies = {
-        "assistant": _preset("run_agent", ["state_merge", "echo", "state_read"]),
-        "reader": _preset("run_agent", ["echo", "search"]),
+        "assistant": _saved_call(tools=["state_merge", "echo", "state_read"], presets=[inline]),
+        "reader": _saved_call(tools=["echo", "search"]),
     }
     rows = preset_consumer_rows(bodies)
     # Only the state builtins land in the detail, sorted; the non-state preset drops out.
-    assert [(r.kind, r.name, r.detail) for r in rows] == [("preset", "assistant", "binds state_merge, state_read")]
+    assert [(r.kind, r.name, r.detail) for r in rows] == [
+        ("preset", "assistant", "binds state_append, state_merge, state_read")
+    ]
     link = rows[0].link
     assert link is not None
     assert link.token == "presets"
 
 
-def test_preset_rows_skip_a_preset_naming_a_non_state_tool() -> None:
-    assert preset_consumer_rows({"reader": _preset("run_agent", ["echo", "search"])}) == []
-
-
-def test_preset_rows_skip_a_preset_with_no_baked_tool_names() -> None:
-    # A preset that bakes no ``tool_names`` (a non-agent base, or an agent left to resolve
-    # its tools at run time) binds no state tool statically — no row.
+def test_preset_rows_skip_a_saved_model_call_that_names_no_tool() -> None:
     bodies = {
-        "no-kwargs": _preset("run_agent", None),
-        "not-a-list": _preset("run_agent", "state_read"),
+        "no-tools": _saved_call(),
+        "a-pattern": _saved_call(tools=["state_*"]),
+        "all": _saved_call(tools="all-readable"),
     }
     assert preset_consumer_rows(bodies) == []
 
@@ -176,7 +163,7 @@ def _fake_app(monkeypatch: pytest.MonkeyPatch, *, kinds: set[str] | None, **face
         return None if kinds is None else SimpleNamespace(subject_kinds=kinds)
 
     app = SimpleNamespace(states=SimpleNamespace(get_declaration=_get_declaration), **facets)
-    monkeypatch.setattr(consumers_mod.instance, "app", app)
+    monkeypatch.setattr(consumers_mod.instance, "_app", app)
     return app
 
 
@@ -226,28 +213,72 @@ def test_schedules_lister_empty_for_undeclared_state(monkeypatch: pytest.MonkeyP
     assert _run(consumers_mod.schedules_lister("alerts")) == []
 
 
-def test_agents_lister_matches_state_tool_binders(monkeypatch: pytest.MonkeyPatch) -> None:
-    _fake_app(
+def _stored_presets_app(monkeypatch: pytest.MonkeyPatch, bodies: dict[str, PresetBody]) -> SimpleNamespace:
+    """A fake app storing ``bodies`` as the active and registered presets."""
+
+    async def _bodies():
+        return bodies
+
+    return _fake_app(
         monkeypatch,
         kinds={"thread"},
-        agents=SimpleNamespace(all_agents=lambda: {"writer": SimpleNamespace(tool_names=["state_read"])}),
+        presets=SimpleNamespace(list_active_bodies=_bodies),
+        preset_manager=SimpleNamespace(is_registered=bodies.__contains__, get_spec=bodies.__getitem__),
     )
-    rows = _run(consumers_mod.agents_lister("alerts"))
-    assert [r.name for r in rows] == ["writer"]
 
 
-def test_agents_lister_empty_for_undeclared_state(monkeypatch: pytest.MonkeyPatch) -> None:
-    _fake_app(monkeypatch, kinds=None)
-    assert _run(consumers_mod.agents_lister("alerts")) == []
-
-
-def test_presets_lister_reads_active_bodies_when_store_configured(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _bodies():
-        return {"assistant": _preset("run_agent", ["state_merge"])}
-
-    _fake_app(monkeypatch, kinds={"thread"}, presets=SimpleNamespace(list_active_bodies=_bodies))
+def test_presets_lister_reads_the_saved_model_calls_among_the_active_bodies(monkeypatch: pytest.MonkeyPatch) -> None:
+    bodies = {
+        "assistant": _saved_call(tools=["state_merge"]),
+        "bundle": PresetBody(base_tool="bundler", description="d", fixed_kwargs={"tools": ["state_merge"]}),
+        "baked": PresetBody(base_tool="assistant", description="d", fixed_kwargs={"tools": ["state_read"]}),
+    }
+    _stored_presets_app(monkeypatch, bodies)
     rows = _run(consumers_mod.presets_lister("alerts"))
-    assert [r.name for r in rows] == ["assistant"]
+    assert [(r.name, r.detail) for r in rows] == [("assistant", "binds state_merge"), ("baked", "binds state_read")]
+
+
+def test_presets_lister_reads_no_body_over_a_preset_with_an_authored_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    authored = PresetBody(
+        base_tool="model_call",
+        description="d",
+        input_schema={"type": "object", "properties": {"tools": {"type": "string"}}},
+        input_map="{prompt: .tools}",
+    )
+    bodies = {
+        "routed": authored,
+        "bad-shape": PresetBody(base_tool="routed", description="d", fixed_kwargs={"tools": "abc"}),
+        "other-meaning": PresetBody(base_tool="routed", description="d", fixed_kwargs={"tools": ["state_merge"]}),
+    }
+    _stored_presets_app(monkeypatch, bodies)
+    assert _run(consumers_mod.presets_lister("alerts")) == []
+
+
+def test_presets_lister_reads_no_body_over_an_extension_branch_of_the_model_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bodies = {
+        "branched": PresetBody(base_tool="model_call_exta", description="d", fixed_kwargs={"tools": ["state_merge"]})
+    }
+    _stored_presets_app(monkeypatch, bodies)
+    assert _run(consumers_mod.presets_lister("alerts")) == []
+
+
+def test_a_state_delete_is_refused_while_a_saved_model_call_names_a_state_builtin(
+    monkeypatch: pytest.MonkeyPatch, unbound_svc: StatesService
+) -> None:
+    bodies = {"assistant": _saved_call(tools=["state_merge"]), "matcher": _saved_call(tools=["state_*"])}
+    app = _stored_presets_app(monkeypatch, bodies)
+    app.states = unbound_svc
+    _run(unbound_svc.put_declaration(_STATE))
+    unbound_svc.register_consumer_lister("preset", consumers_mod.presets_lister)
+    with pytest.raises(DeclarationInUseError, match="preset:assistant") as caught:
+        _run(unbound_svc.delete_declaration("alerts"))
+    assert "matcher" not in str(caught.value)
+    del bodies["assistant"]
+    # A pattern names no one tool, so the saved model call holding only a pattern holds nothing.
+    _run(unbound_svc.delete_declaration("alerts"))
+    assert _run(unbound_svc.get_declaration("alerts")) is None
 
 
 def test_presets_lister_empty_when_no_preset_is_stored(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -263,13 +294,13 @@ def test_presets_lister_empty_for_undeclared_state(monkeypatch: pytest.MonkeyPat
     assert _run(consumers_mod.presets_lister("alerts")) == []
 
 
-def test_register_platform_consumer_listers_arms_all_four(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_register_platform_consumer_listers_arms_all_three(monkeypatch: pytest.MonkeyPatch) -> None:
     registered: dict[str, object] = {}
     app = SimpleNamespace(
         states=SimpleNamespace(register_consumer_lister=lambda kind, lister: registered.__setitem__(kind, lister))
     )
-    monkeypatch.setattr(consumers_mod.instance, "app", app)
+    monkeypatch.setattr(consumers_mod.instance, "_app", app)
     consumers_mod.register_platform_consumer_listers()
-    assert set(registered) == {"hook", "schedule", "agent", "preset"}
+    assert set(registered) == {"hook", "schedule", "preset"}
     assert registered["hook"] is consumers_mod.hooks_lister
     assert registered["preset"] is consumers_mod.presets_lister

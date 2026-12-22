@@ -19,6 +19,8 @@ surfaced on the action's result model, the only place it is ever shown.
 
 from __future__ import annotations
 
+import logging
+from functools import partial
 from typing import TYPE_CHECKING, cast
 
 from pydantic import BaseModel, Field
@@ -29,7 +31,9 @@ from tai42_contract.accounts.errors import (
     MemberActionBadRequestError,
     MemberActionConflictError,
     MemberActionNotFoundError,
+    PrincipalEndRefusedError,
 )
+from tai42_contract.errors import CompletionOwedError
 from tai42_contract.template import TemplatedText
 
 from tai42_accounts_postgres import service
@@ -37,6 +41,8 @@ from tai42_accounts_postgres.stores import EmailTakenError
 
 if TYPE_CHECKING:
     from tai42_contract.accounts import AccountsAdminServices, AccountsProviderSettings
+
+logger = logging.getLogger(__name__)
 
 # This provider's own member-action ids. The platform maps each to an opaque catalog key
 # and never parses it; they are this plugin's private vocabulary.
@@ -147,7 +153,7 @@ async def invoke(
     if action_id == RESEND_INVITE:
         return await _resend_invite(target)
     if action_id == CANCEL_INVITE:
-        return await _remove_user(settings, target)
+        return await _cancel_invite(settings, target)
     if action_id == UPDATE_MEMBER:
         return await _update_member(settings, target, cast("UpdateMemberInput", payload))
     if action_id == REMOVE_MEMBER:
@@ -159,13 +165,24 @@ async def _invite_user(settings: AccountsProviderSettings, payload: InviteUserIn
     """Create a human principal with a NULL-password login and a one-time invite.
 
     Create the principal (its row and role) through the injected admin services, create its
-    password-less login row, then mint the invite. A failure after the principal exists
-    compensates — any invite and the login row are dropped and the principal removed — so an
-    invite stays re-runnable and never leaves a policy-less or login-less account.
+    password-less login row, then mint the invite. A create that owes its completion, and any failure
+    of the login row or the mint, compensates — any invite and the login row are dropped and the
+    principal removed — so an invite stays re-runnable and leaves no login-less account. An undo that
+    fails raises, what it did not reach standing.
     """
     email = service.normalize_email(payload.email)
     admin = settings.admin
     user_id = service.new_user_id()
+
+    async def _cleanup() -> None:
+        await service.invites_store().delete_for_user(user_id)
+        await service.users_store().delete(user_id)
+        # remove_policy deletes the principal row and its policy (and revokes owned keys).
+        try:
+            await admin.remove_policy(user_id)
+        except CompletionOwedError as exc:
+            # The principal is gone, so the undo holds without what the platform still owes of it.
+            logger.warning("accounts-postgres: the invite of %s was undone; %s", user_id, exc)
 
     try:
         await admin.create_principal(
@@ -178,21 +195,16 @@ async def _invite_user(settings: AccountsProviderSettings, payload: InviteUserIn
     except KeyError as exc:
         # Unknown role name; create_principal wrote nothing.
         raise MemberActionBadRequestError(f"unknown role: {payload.role!r}") from exc
-
-    async def _cleanup() -> None:
-        await service.invites_store().delete_for_user(user_id)
-        await service.users_store().delete(user_id)
-        # remove_policy deletes the principal row and its policy (and revokes owned keys).
-        await admin.remove_policy(user_id)
+    except CompletionOwedError as exc:
+        await _cleanup()
+        raise RuntimeError(f"the invite was undone: {exc}") from exc
 
     try:
         await service.users_store().create_login(user_id, email, password_hash=None)
+        raw_invite = await service.mint_invite(user_id)
     except EmailTakenError as exc:
         await _cleanup()
         raise MemberActionConflictError("email already registered") from exc
-
-    try:
-        raw_invite = await service.mint_invite(user_id)
     except Exception:
         await _cleanup()
         raise
@@ -208,14 +220,26 @@ async def _resend_invite(target: str | None) -> InviteLinkResult:
     """
     if target is None:
         raise MemberActionBadRequestError("sending a login link requires a target invitation")
-    existing = await service.users_store().get_by_user_id(target)
+    await _require_no_password(target)
+    raw_invite = await service.mint_invite(target)
+    return InviteLinkResult(invite_token=raw_invite, login_path=service.invite_login_path(raw_invite))
+
+
+async def _cancel_invite(settings: AccountsProviderSettings, target: str | None) -> NoResult:
+    """Remove the invited person; a conflict once a password is set, for they are a member then."""
+    if target is None:
+        raise MemberActionBadRequestError("cancelling an invitation requires a target invitation")
+    await _require_no_password(target)
+    return await _remove_user(settings, target)
+
+
+async def _require_no_password(user_id: str) -> None:
+    """Refuse an invitation's action on a person who is gone or has set a password."""
+    existing = await service.users_store().get_by_user_id(user_id)
     if existing is None:
         raise MemberActionNotFoundError("user not found")
     if existing["password_hash"] is not None:
         raise MemberActionConflictError("user already has a password")
-
-    raw_invite = await service.mint_invite(target)
-    return InviteLinkResult(invite_token=raw_invite, login_path=service.invite_login_path(raw_invite))
 
 
 async def _update_member(
@@ -223,10 +247,17 @@ async def _update_member(
 ) -> NoResult:
     """Change a member's role and/or disabled state.
 
-    The current role is the one the member's principal holds. A role change and a disable
-    go through the admin services, which refuse the last enabled admin (a conflict). A
-    disable kills credentials first: the principal is disabled, then the sessions are
-    deleted, then the plugin's own row is marked; a re-enable reverses it (marker last).
+    A role change goes through the admin services, which refuse the last enabled admin (a conflict).
+    A role named is written every time, the one the principal holds too, so the same change sent again
+    finishes what an earlier one still owed. A request naming
+    ``disabled`` disables or enables through the platform's seam every time, with this plugin's
+    credential steps as the seam's credential write, run under the platform's guard with the
+    principal's change: a disable deletes the member's sessions and marks its row, an enable
+    clears the row's mark. A disable's refusal by the guard (the last enabled admin, an end that
+    holds things nobody can receive) is a conflict with the guard's text, nothing written; a
+    change that landed owing its completion raises it after the credential steps ran. A role change
+    that landed owing its completion ends the request there, the disabled state not written, and the
+    error says so.
     """
     if target is None:
         raise MemberActionBadRequestError("changing a member requires a target member")
@@ -236,46 +267,63 @@ async def _update_member(
         raise MemberActionNotFoundError("user not found")
     admin = settings.admin
 
-    if payload.role is not None and payload.role != await _current_role(admin, target):
-        try:
-            await admin.apply_role(target, payload.role)
-        except LastAdminError as exc:
-            raise MemberActionConflictError(str(exc)) from exc
-        except KeyError as exc:
-            # Unknown role name; ``apply_role`` wrote nothing.
-            raise MemberActionBadRequestError(f"unknown role: {payload.role!r}") from exc
+    await _require_principal(admin, target)
+    if payload.role is not None:
+        await _change_role(admin, target, payload.role, disabled_too=payload.disabled is not None)
 
-    if payload.disabled is not None and payload.disabled != existing["disabled"]:
+    if payload.disabled is not None:
         if payload.disabled:
             try:
-                await admin.set_user_disabled(target, True)
-            except LastAdminError as exc:
+                await admin.set_user_disabled(target, True, credential_write=partial(_credential_disabled, target))
+            except (LastAdminError, PrincipalEndRefusedError) as exc:
                 raise MemberActionConflictError(str(exc)) from exc
-            await service.sessions_store().delete_for_user(target)
-            await store.set_disabled(target, True)
         else:
-            await store.set_disabled(target, False)
-            await admin.set_user_disabled(target, False)
+            await admin.set_user_disabled(target, False, credential_write=partial(store.set_disabled, target, False))
 
     return NoResult()
 
 
-async def _current_role(admin: AccountsAdminServices, user_id: str) -> str | None:
-    """The role ``user_id``'s principal holds, or raise when the user has no principal."""
-    roles = await admin.principal_roles([user_id])
-    if user_id not in roles:
-        raise RuntimeError(f"accounts user {user_id!r} has no access-control principal")
-    return roles[user_id]
+async def _change_role(admin: AccountsAdminServices, user_id: str, role: str, *, disabled_too: bool) -> None:
+    """Give ``user_id`` role ``role``, the platform's refusals raised as member-action errors.
+
+    A change that landed owing its completion raises it; where the request names ``disabled`` too,
+    raised from it is one that says the disabled state was left as it was.
+    """
+    try:
+        await admin.apply_role(user_id, role)
+    except LastAdminError as exc:
+        raise MemberActionConflictError(str(exc)) from exc
+    except KeyError as exc:
+        # Unknown role name; ``apply_role`` wrote nothing.
+        raise MemberActionBadRequestError(f"unknown role: {role!r}") from exc
+    except CompletionOwedError as exc:
+        if not disabled_too:
+            raise
+        raise CompletionOwedError("the member's role was changed", "its disabled state is left as it was", exc) from exc
+
+
+async def _credential_disabled(user_id: str) -> None:
+    """Delete ``user_id``'s sessions, then mark its row disabled."""
+    await service.sessions_store().delete_for_user(user_id)
+    await service.users_store().set_disabled(user_id, True)
+
+
+async def _require_principal(admin: AccountsAdminServices, user_id: str) -> None:
+    """Refuse, as a conflict, to change a user with no principal: only its removal is left."""
+    if user_id not in await admin.principal_roles([user_id]):
+        raise MemberActionConflictError("this user's principal is gone, so there is nothing to change; remove the user")
 
 
 async def _remove_user(settings: AccountsProviderSettings, target: str | None) -> NoResult:
-    """Delete a member or cancel an invitation.
+    """Delete a person, member or invited.
 
     The principal's policy goes first through the admin services (revoking owned keys),
-    which refuse the last enabled admin (a conflict, nothing removed); then the sessions,
-    the invites and the row. A mid-way failure leaves a re-deletable user, never an
-    orphaned live credential: a re-run finds the principal already removed and completes
-    the remaining steps.
+    which refuse the last enabled admin and an end that holds things nobody can receive (each a
+    conflict, nothing removed); then the person's
+    per-person settings override, the sessions, the invites and the row. These steps run whether
+    the platform's removal completed or still owes its completion, which is raised again after
+    them. A mid-way failure leaves a re-deletable user, never an orphaned live credential: a re-run
+    finds the principal already removed and completes the remaining steps.
     """
     if target is None:
         raise MemberActionBadRequestError("removing a member requires a target member")
@@ -289,9 +337,18 @@ async def _remove_user(settings: AccountsProviderSettings, target: str | None) -
     if target in await admin.principal_roles([target]):
         try:
             await admin.remove_policy(target)
-        except LastAdminError as exc:
+        except (LastAdminError, PrincipalEndRefusedError) as exc:
             raise MemberActionConflictError(str(exc)) from exc
-    await service.sessions_store().delete_for_user(target)
-    await service.invites_store().delete_for_user(target)
-    await store.delete(target)
+        except CompletionOwedError:
+            await _member_rows_removed(admin, target)
+            raise
+    await _member_rows_removed(admin, target)
     return NoResult()
+
+
+async def _member_rows_removed(admin: AccountsAdminServices, user_id: str) -> None:
+    """Remove ``user_id``'s per-person settings override, sessions, invites and row, in that order."""
+    await admin.remove_person_limits(user_id)
+    await service.sessions_store().delete_for_user(user_id)
+    await service.invites_store().delete_for_user(user_id)
+    await service.users_store().delete(user_id)

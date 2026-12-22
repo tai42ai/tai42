@@ -24,12 +24,14 @@ from tai42_contract.access_control import (
     set_request_secret_capability,
 )
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import MissingDoorContextError
 from tai42_contract.interactions import RunTerminalFailed
 from tai42_contract.secrets import mask_secrets
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.utils.detached_util import mark_detached_run, reset_detached_run
 
 import tai42_skeleton.operations.tool_runs as _pkg
+from tai42_skeleton.access_control.user import acting_key, acting_principal
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.authz.execution_identity import (
     get_execution_identity,
@@ -40,9 +42,12 @@ from tai42_skeleton.interactions.origin import reset_interaction_origin, set_int
 from tai42_skeleton.interactions.terminal_failure import FAILED_TERMINAL_MESSAGE, failed_outcome_detail
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
-from tai42_skeleton.states.context import current_state_context
+from tai42_skeleton.runs.recorded_values import error_text
+from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.tools.attribution import get_run_attribution, reset_run_attribution, set_run_attribution
-from tai42_skeleton.tools.run_value import ToolResultEncodingError, find_lone_surrogate
+from tai42_skeleton.tools.run_admission import detached_submit_run
+from tai42_skeleton.tools.run_value import ToolResultEncodingError, find_unencodable_place
+from tai42_skeleton.utils.finite_json import finite_json
 
 from .models import _DEFAULT_CANCEL_REASON, _FAILED, _PARKED, _SUCCEEDED
 from .store import ToolRunStore
@@ -52,7 +57,7 @@ if TYPE_CHECKING:
 
     from tai42_contract.interactions import VisitOutcome
     from tai42_contract.monitoring import RunAttribution
-    from tai42_contract.states import StateSubject
+    from tai42_contract.states import StateContext
 
     from tai42_skeleton.authz.identity import CallerIdentity
 
@@ -181,16 +186,14 @@ class _SupervisedRunContext:
       the caller bound none: an unauthenticated submit, or a rebuild that carried no authority);
     * ``secret_capable`` — whether the run may read host secrets (the ``action=secret`` fence),
       the capability the spawning caller carried;
-    * ``run_attribution`` — the attribution the run's trace is tagged with (``None`` when none);
-    * ``acting`` — the ``(user_id, restricted)`` the run records as its principal, the value the
-      spawning caller resolved (:func:`request_identity`), so the run is attributed to the acting
-      key rather than to whatever principal happens to be ambient at dispatch time.
+    * ``run_attribution`` — the attribution the run's trace is tagged with (``None`` when none).
+
+    The principal and key the run records are the rebound execution identity's.
     """
 
     execution_identity: CallerIdentity | None
     secret_capable: bool
     run_attribution: RunAttribution | None
-    acting: tuple[str | None, str | None]
 
     @classmethod
     def capture(cls) -> _SupervisedRunContext:
@@ -199,7 +202,6 @@ class _SupervisedRunContext:
             execution_identity=get_execution_identity(),
             secret_capable=caller_may_read_secrets(),
             run_attribution=get_run_attribution(),
-            acting=_pkg.request_identity(),
         )
 
     @contextmanager
@@ -221,25 +223,36 @@ class _SupervisedRunContext:
             reset_execution_identity(identity_token)
 
 
-def _spawn_supervisor(
-    run_id: str, tool_name: str, arguments: dict[str, Any], subject: StateSubject | None = None
-) -> None:
+async def _run_submitted(tool_name: str, arguments: dict[str, Any], extras: Mapping[str, Any]) -> Any:
+    """Dispatch a background submit's tool as the submit's detached run, which its door starts as ``tool-submit``."""
+    with detached_submit_run():
+        return await tai42_app.tools.run_tool(tool_name, arguments, offload_sync=True, extras=extras)
+
+
+def _spawn_supervisor(run_id: str, tool_name: str, arguments: dict[str, Any], submit_context: StateContext) -> None:
     """Detach the task that runs ``tool_name`` and persists its outcome, as a fresh root of execution.
 
     The task is a NEW root: it runs in a fresh context (:func:`spawn_root_task`) and inherits none
     of the submitting caller's ambient run scope. The facts the run acts under are captured HERE, in
     the submitting caller's context, and passed as ``acting_context`` so :func:`_supervise` can
     rebind them for the dispatch it makes long after the submitting fire released its binding — the
-    bound execution identity that authorizes the dispatch, whether that identity may read secrets,
-    the run attribution its trace carries, and the acting ``(user_id, restricted)`` it records as its
-    principal (see :class:`_SupervisedRunContext`).
+    bound execution identity that authorizes the dispatch and that the run records as its principal
+    and key, whether that identity may read secrets, and the run attribution its trace carries (see
+    :class:`_SupervisedRunContext`).
 
-    ``subject`` is the submit door's named subject: the detached run runs under its
-    ``door="api"`` :class:`StateContext`, so a tool that async-parks indexes the park
-    under that subject and a later run on the same subject finds and resumes it.
+    ``submit_context`` is the submit door's :class:`StateContext` — its door, its named subject
+    (``None`` when it named none) and its caller: the detached run runs under it, so a tool that
+    async-parks indexes the park under that subject and a later run on the same subject finds and
+    resumes it.
     """
     task = spawn_root_task(
-        _supervise(run_id, tool_name, arguments, subject=subject, acting_context=_SupervisedRunContext.capture())
+        _supervise(
+            run_id,
+            tool_name,
+            arguments,
+            submit_context=submit_context,
+            acting_context=_SupervisedRunContext.capture(),
+        )
     )
     _enroll_supervisor(task)
     task.add_done_callback(lambda t: _on_supervisor_done(t, run_id, tool_name))
@@ -288,11 +301,12 @@ async def _refresh_liveness_loop(r: Any, store: ToolRunStore, run_id: str, liven
         await asyncio.sleep(cadence)
 
 
-def _visit_terminal_fields(outcome: VisitOutcome, resumed: list[str]) -> dict[str, str]:
+def _visit_terminal_fields(tool_name: str, outcome: VisitOutcome, resumed: list[str]) -> dict[str, str]:
     """The terminal record of a run whose visit returned: ``succeeded`` with its result, else ``parked``.
 
     Both carry their value with wrapped secrets masked to the placeholder (a background run has no
-    live-caller door to reveal them to).
+    live-caller door to reveal them to). A value holding a non-finite float, which JSON cannot carry,
+    raises :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError`.
     """
     if outcome.kind in ("result", "none"):
         status, value = _SUCCEEDED, outcome.result
@@ -301,30 +315,48 @@ def _visit_terminal_fields(outcome: VisitOutcome, resumed: list[str]) -> dict[st
     return {
         "status": status,
         "finished_at": _pkg._now().isoformat(),
-        "result": json.dumps(mask_secrets(value)),
+        "result": finite_json(mask_secrets(value), f"the result of tool {tool_name!r}"),
         "resumed_interactions": json.dumps(resumed),
     }
+
+
+def _outcome_json(tool_name: str, outcome: object) -> str:
+    """The failed ``outcome`` of ``tool_name`` as JSON; raises where the outcome cannot be stored or read back."""
+    # Asked first: its refusal names the place.
+    offending_path = find_unencodable_place(outcome)
+    if offending_path is not None:
+        raise ToolResultEncodingError(tool_name, offending_path)
+    return finite_json(outcome, f"the outcome of tool {tool_name!r}")
 
 
 def _failed_terminal_fields(tool_name: str, outcome: object, resumed: list[str]) -> dict[str, str]:
     """The terminal record of a run that raised ``RunTerminalFailed`` carrying ``outcome``.
 
     ``status: failed``, the plain :data:`FAILED_TERMINAL_MESSAGE` under ``error`` and ``outcome`` stored
-    whole as JSON. An outcome holding a lone UTF-16 surrogate (the one residual a JSON encode rejects)
-    records the named ``ToolResultEncodingError`` text under ``error`` and no ``outcome``.
+    whole as JSON. Anything that keeps the outcome from being stored records why under ``error`` and no
+    ``outcome``: a lone UTF-16 surrogate or a nesting past the deepest answer the named
+    ``ToolResultEncodingError`` text, a non-finite float the
+    :class:`~tai42_skeleton.utils.finite_json.NonFiniteNumberError` text, any other raise its own text.
     """
     fields = {
         "status": _FAILED,
         "finished_at": _pkg._now().isoformat(),
         "resumed_interactions": json.dumps(resumed),
     }
-    offending_path = find_lone_surrogate(outcome)
-    if offending_path is not None:
-        fields["error"] = str(ToolResultEncodingError(tool_name, offending_path))
+    try:
+        fields["outcome"] = _outcome_json(tool_name, outcome)
+    except Exception as exc:
+        fields["error"] = error_text(exc)
     else:
         fields["error"] = FAILED_TERMINAL_MESSAGE
-        fields["outcome"] = json.dumps(outcome)
     return fields
+
+
+def _required_submit_context(submit_context: StateContext | None) -> StateContext:
+    """The submit door's context a background run deposits; a submit run with none is refused."""
+    if submit_context is None:
+        raise MissingDoorContextError("a background tool-run submit")
+    return submit_context
 
 
 async def _supervise(
@@ -334,7 +366,7 @@ async def _supervise(
     *,
     acting_context: _SupervisedRunContext,
     propagate_failure: bool = False,
-    subject: StateSubject | None = None,
+    submit_context: StateContext | None = None,
     extras: Mapping[str, Any] | None = None,
 ) -> None:
     """Run ``tool_name`` and persist its terminal record, refreshing liveness while it runs.
@@ -351,20 +383,14 @@ async def _supervise(
     to propagate to, so a recorded failure is the whole outcome (a re-raise would only reach
     the done-callback's generic task-failure log).
 
-    ``subject`` (set on the submit-door path) deposits the ``door="api"``
-    :class:`StateContext` around the run, so the tool's async park indexes under the caller's
-    named subject; the inline ``run_recorded`` path passes none, running under the fire door's
-    own already-deposited context.
+    ``submit_context`` (set on the submit-door path) is deposited around the run, so the tool's
+    async park indexes under the caller's named subject; the inline ``run_recorded`` path passes
+    none, running under the fire door's own already-deposited context.
     """
-    from tai42_skeleton.states.api_context import api_state_context
-
     # The run reads its settings through the cached accessor at each use and keeps only what it
     # derives from them: it is a root task that can outlive the generation that admitted it, so a
     # settings instance bound here would hold that generation's configuration for the whole run.
     store = ToolRunStore(_pkg.tool_runs_settings().key_prefix)
-    # The run's accountable principal is the acting ``(user_id, restricted)`` the spawning caller
-    # resolved; ``actor`` is the ``actor`` on the subject context a park records.
-    actor, _restricted = acting_context.acting
     # Rebind the run-acting facts the spawning caller captured (the bound execution identity the
     # dispatch authorizes as, its secret-read capability, and the run attribution) for the whole
     # run: a background submit's task inherited none of them (fresh root), an inline fire re-binds
@@ -392,9 +418,10 @@ async def _supervise(
                             # Both inline callers reach this branch, and neither opens a second visit
                             # here: the hook/trigger fire runs INSIDE the hook door's OWN visit (that
                             # visit's start IS this run), and the crash-resume re-drive replays a
-                            # recorded fire under the SAME state context that fire ran under, deposited
-                            # around this call by the reconciler. A visit here would nest a visit inside
-                            # a visit — the already-deposited ambient context owns the run. Run the tool
+                            # lost background submit under the SAME state context that submit ran under,
+                            # as its detached run, both deposited around this call by the reconciler. A
+                            # visit here would nest a visit inside a visit — the already-deposited ambient
+                            # context owns the run. Run the tool
                             # under that context and normalise the raw return the SAME way the visit
                             # does, so the record carries the one park-answer shape both direct doors
                             # return.
@@ -404,20 +431,28 @@ async def _supervise(
                             outcome = await tai42_app.interactions.normalise_started(result)
                         else:
                             # The background-submit path starts through the shared visit under the
-                            # caller's ``door="api"`` subject context, so an async park of the run
-                            # indexes under the named subject and the terminal record carries the same
-                            # park answer the sync door returns.
-                            with api_state_context(subject, actor):
+                            # submit door's context, so an async park of the run indexes under the
+                            # named subject and the terminal record carries the same park answer the
+                            # sync door returns.
+                            with state_context(_required_submit_context(submit_context)):
                                 outcome = await tai42_app.interactions.visit(
                                     target_name=tool_name,
                                     cancel=[],
                                     resume=[],
-                                    start=lambda started_extras: tai42_app.tools.run_tool(
-                                        tool_name, arguments, offload_sync=True, extras=started_extras
-                                    ),
+                                    start=lambda started_extras: _run_submitted(tool_name, arguments, started_extras),
                                     extras=extras or {},
                                     receives_outcome=False,
                                 )
+                        # ONE terminal-record shaping over the VisitOutcome. A ``result``/``none``
+                        # terminal SUCCEEDED — its wrapped secrets masked to the placeholder before
+                        # they land in the durable record (a background run has no live-caller door
+                        # to reveal them to). An ``asks``/``parked`` terminal did NOT succeed: its
+                        # answer is delivered out of band by the run's own resumer, so it terminates
+                        # PARKED carrying the shared run answer (``kind`` ``asks`` or ``parked``) —
+                        # the SAME shape a poller reads off the sync door, so a caller-ask park is
+                        # answerable through ``resume_parked``. A value JSON cannot carry raises here
+                        # and is recorded as the run's failure below.
+                        fields = _visit_terminal_fields(tool_name, outcome, resumed)
                     except asyncio.CancelledError as cancel:
                         # A drain (process shutdown OR an epoch retire) cancelled this run
                         # mid-flight. Record it as ``failed`` through the same one-way CAS the
@@ -465,19 +500,9 @@ async def _supervise(
                         fields = {
                             "status": _FAILED,
                             "finished_at": _pkg._now().isoformat(),
-                            "error": str(exc),
+                            "error": error_text(exc),
                             "resumed_interactions": json.dumps(resumed),
                         }
-                    else:
-                        # ONE terminal-record shaping over the VisitOutcome. A ``result``/``none``
-                        # terminal SUCCEEDED — its wrapped secrets masked to the placeholder before
-                        # they land in the durable record (a background run has no live-caller door
-                        # to reveal them to). An ``asks``/``parked`` terminal did NOT succeed: its
-                        # answer is delivered out of band by the run's own resumer, so it terminates
-                        # PARKED carrying the shared run answer (``kind`` ``asks`` or ``parked``) —
-                        # the SAME shape a poller reads off the sync door, so a caller-ask park is
-                        # answerable through ``resume_parked``.
-                        fields = _visit_terminal_fields(outcome, resumed)
                     # Gate the terminal write on the record still being ``running`` so it
                     # can never overwrite a ``lost`` a reader already wrote (one-way lost).
                     persisted = await store.mark_terminal_if_running(
@@ -531,7 +556,7 @@ async def run_recorded(
     Writes the SAME running -> succeeded/failed lifecycle a background submit
     writes — so a hook- or trigger-dispatched fire is listable via ``GET /api/tool-runs``
     and gettable by run id exactly as a submitted run, attributed to and indexed under the
-    fire's execution key.
+    fire's runs_as key.
 
     Store OFF (no tool-run Redis configured): the tool still runs, unrecorded — the same
     OFF semantics as the rest of the tool-run surface, no error and no warning.
@@ -559,10 +584,8 @@ async def run_recorded(
         return
 
     store = ToolRunStore(_pkg.tool_runs_settings().key_prefix)
-    # The owning identity is the fire's own bound key — request_identity reads it from the
-    # bound execution identity — so the record is attributed and per-identity indexed
-    # exactly as a restricted submit's is.
-    user_id, _restricted = _pkg.request_identity()
+    # The record's principal and key are the fire's own bound identity's, so the record is
+    # attributed and per-identity indexed exactly as a submit's is.
     # Create the detached record through the ONE shared seam both detached-record doors call:
     # it reads the generic crash-resume flag off the tool's registration meta and stores the
     # re-drive inputs (arguments, door extras, and — for a crash-resume run — the fire's ambient
@@ -573,7 +596,8 @@ async def run_recorded(
             r,
             store,
             tool_name,
-            user_id=user_id,
+            principal=acting_principal(),
+            key=acting_key(),
             arguments=arguments,
             extras=extras,
             state_context=current_state_context(),

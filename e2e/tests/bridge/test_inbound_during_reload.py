@@ -13,19 +13,21 @@ it: the window is closed by the test, never by the clock.
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import secrets
 from collections.abc import Callable
 from urllib.parse import urlencode
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.httpapi import _is_reloading
 from tai42_e2e.manifests import BRIDGE_TWILIO_FROM
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.probe_records import wait_decoded_records
+from tai42_e2e.recorded_sends import wait_one_send
+from tai42_e2e.tool_runs import run_result
 from tai42_e2e.waiting import wait_for_async
 
-from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_probe_record, wait_twilio_send
+from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound
 
 # One fan-out reload has been measured at 13.6-25.9 s under load. The bound on one awaited fan-out
 # reload is the derived 150 s (the 30 s bus apply timeout plus a 120 s boot-scale build), more than
@@ -47,19 +49,8 @@ pytestmark = [
         "topology:replicas",
         "mutable",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio"),
-        reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio"),
 ]
-
-
-async def _cancel_and_join(task: asyncio.Task) -> None:
-    if task.done():
-        return
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError, Exception):
-        await task
 
 
 # The module fixture's boot (<= 120 s) plus one awaited fan-out reload (<= 150 s, the lock wait runs
@@ -81,7 +72,7 @@ async def test_a_channel_inbound_during_a_reload_is_refused_and_its_redelivery_r
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_extras_probe",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr=f'{{marker: "{marker}"}}',
@@ -94,15 +85,11 @@ async def test_a_channel_inbound_during_a_reload_is_refused_and_its_redelivery_r
     # Hold a request open on B. Its ``started`` record proves the request was admitted on B while
     # B's gate was free, so a later 503 on B is the forced reload, not the boot-time self-resync.
     hold = asyncio.create_task(
-        api_b.post(
-            "/api/run-tool",
-            json={"tool_name": "e2e_hold_until_released", "arguments": {"key": hold_key}},
-            timeout=_FLEET_WRITE_TIMEOUT_SECONDS,
-        )
+        run_result(api_b, "e2e_hold_until_released", {"key": hold_key}, timeout=_FLEET_WRITE_TIMEOUT_SECONDS)
     )
     reload_task: asyncio.Task | None = None
     try:
-        await wait_probe_record(bridge, hold_key, deadline=30.0)
+        await wait_decoded_records(bridge.stack, hold_key, deadline=30.0)
 
         # Force the reload through A; B's reload is bus-driven and drains the held request.
         reload_task = asyncio.create_task(
@@ -137,8 +124,8 @@ async def test_a_channel_inbound_during_a_reload_is_refused_and_its_redelivery_r
 
         # Release the hold; B's retire drains it and the fleet reload completes.
         stack.infra.redis.release(hold_key)
-        answer = await hold
-        assert answer["result"] == "released", answer
+        released = await hold
+        assert released == "released", released
         written = await reload_task
         fanout = written["fanout"]
         assert fanout["mode"] == "fleet", fanout
@@ -155,9 +142,9 @@ async def test_a_channel_inbound_during_a_reload_is_refused_and_its_redelivery_r
         # The vendor's redelivery of the SAME signed message runs the turn once.
         redelivered = await post_inbound(stack, TWILIO_INBOUND_PATH, inbound, port=stack.port_b)
         assert redelivered.status_code == 204, redelivered.text
-        records = await wait_probe_record(bridge, f"extras:{marker}")
+        records = await wait_decoded_records(bridge.stack, f"extras:{marker}")
         assert len(records) == 1, records
-        await wait_twilio_send(bridge.fake_twilio, reply)
+        await wait_one_send(bridge.fake_twilio, reply)
 
         async def answered() -> list | None:
             threads = await api_b.get(f"/api/conversations/{route_name}/threads")
@@ -171,6 +158,6 @@ async def test_a_channel_inbound_during_a_reload_is_refused_and_its_redelivery_r
         assert len(items) == 1, items
     finally:
         stack.infra.redis.release(hold_key)
-        await _cancel_and_join(hold)
+        await cancel_and_wait(hold)
         if reload_task is not None:
-            await _cancel_and_join(reload_task)
+            await cancel_and_wait(reload_task)

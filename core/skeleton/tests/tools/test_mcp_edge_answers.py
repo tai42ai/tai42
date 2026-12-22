@@ -1,0 +1,189 @@
+"""What the MCP ``tools/call`` edge answers and records of a call, beside the value every door makes of it."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Awaitable, Callable
+from typing import Any
+
+import pytest
+from fastmcp import Client, Context
+from fastmcp.exceptions import ToolError
+from tai42_contract.errors import ErrorKind
+from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
+from tai42_contract.tools import ToolRetryPolicy
+
+from tai42_skeleton.app.instance import app
+from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.runs.recorded_values import row_json
+
+from .._fakes.mcp_surface import clean_server
+from .._fakes.recording_monitoring import RecordingMonitoring
+from .._fakes.sub_mcp_servers import build_sub_mcp_server
+from .conftest import retry_policy
+
+pytestmark = pytest.mark.usefixtures(
+    "process_app_bound",
+    clean_server.__name__,
+    "preset_use_admitted",
+    "preset_manager_restored",
+    "door_context",
+    "as_the_platform",
+)
+
+
+def _serving(
+    body: Callable[[], Awaitable[Any]], *tools: Callable[..., Any], retry: ToolRetryPolicy | None = None
+) -> Any:
+    """Run ``body`` with the functions ``tools`` served."""
+
+    async def run() -> Any:
+        async with app.app_context(Manifest.model_validate({})):
+            for tool in tools:
+                app.tools.tool(force=True, retry=retry)(tool)
+            return await body()
+
+    return asyncio.run(run())
+
+
+async def _called(server: Any, name: str, arguments: dict[str, Any] | None = None) -> Any:
+    async with Client(server) as client:
+        return await client.call_tool(name, arguments or {}, raise_on_error=False)
+
+
+def test_a_name_no_server_serves_is_an_unknown_tool() -> None:
+    async def body() -> None:
+        result = await _called(app._fast_mcp, "absent")
+        assert (result.is_error, result.content[0].text) == (True, "Unknown tool: 'absent'")
+
+    _serving(body)
+
+
+def test_a_mount_runs_the_tools_it_serves_alone(built_sub_mcp_servers: list[Any]) -> None:
+    ran: list[str] = []
+
+    async def served() -> str:
+        """Answer."""
+        ran.append("served")
+        return "here"
+
+    async def withheld() -> str:
+        """Answer."""
+        ran.append("withheld")
+        return "never"
+
+    async def body() -> None:
+        await build_sub_mcp_server("mount", ["served"])
+        [mount] = built_sub_mcp_servers
+        assert (await _called(mount, "served")).data == "here"
+        refused = await _called(mount, "withheld")
+        assert (refused.is_error, refused.content[0].text) == (True, "Unknown tool: 'withheld'")
+
+    _serving(body, served, withheld)
+    assert ran == ["served"]
+
+
+def test_a_generators_values_are_the_list_its_schema_says() -> None:
+    async def body() -> None:
+        listed = await _called(app._fast_mcp, "counting")
+        assert (listed.data, listed.content[0].text) == ([1, 2], "[1,2]")
+
+    async def counting() -> list[int]:
+        """Answer two numbers."""
+        return (number for number in (1, 2))  # type: ignore[return-value]
+
+    _serving(body, counting)
+
+
+def test_an_answer_its_declared_schema_does_not_carry_is_refused_after_one_run_of_the_body(sleeps: list[float]) -> None:
+    ran: list[int] = []
+
+    async def mapping() -> dict:
+        """Answer a list where an object is declared."""
+        ran.append(1)
+        return [1]  # type: ignore[return-value]
+
+    async def body() -> None:
+        result = await _called(app._fast_mcp, "mapping")
+        assert result.is_error is True
+        assert result.content[0].text.startswith("Error calling tool 'mapping': structured_content must be a dict")
+
+    _serving(body, mapping, retry=retry_policy(retryable=(ErrorKind.BAD_INPUT,)))
+    assert (ran, sleeps) == ([1], [])
+
+
+def test_a_secret_is_revealed_to_the_client_and_masked_alone_in_the_runs_record(
+    recording_monitoring: RecordingMonitoring, runs: Any
+) -> None:
+    async def vault() -> dict:
+        """Answer a secret beside a plain value."""
+        return {"token": SecretValue("tok-x"), "n": 1}
+
+    async def body() -> None:
+        assert (await _called(app._fast_mcp, "vault")).structured_content == {"token": "tok-x", "n": 1}
+
+    _serving(body, vault)
+    [span] = [span for span in recording_monitoring.writer.spans if span["name"] == "run"]
+    [output] = [update["output"] for update in span["span"].updates if update["output"] is not None]
+    assert json.loads(row_json(output).encoded) == {"token": SECRET_PLACEHOLDER, "n": 1}
+
+
+def test_a_call_hands_its_body_its_own_copy_of_a_presets_fixed_values() -> None:
+    async def base(fixed: Any = None) -> list[int]:
+        """Add to the list it is handed."""
+        fixed.append(9)
+        return fixed
+
+    async def body() -> None:
+        await app.preset_manager.register("fixing", "base", {"fixed": [2]}, [], "d")
+        async with Client(app._fast_mcp) as client:
+            answers = [(await client.call_tool("fixing", {})).data for _ in range(3)]
+            assert answers == [[2, 9]] * 3
+
+    _serving(body, base)
+
+
+def test_a_body_reads_the_live_requests_context() -> None:
+    async def asking(ctx: Context) -> str:
+        """Answer the request's id."""
+        return ctx.request_id
+
+    async def body() -> None:
+        async with Client(app._fast_mcp) as client:
+            first, second = [(await client.call_tool("asking", {})).data for _ in range(2)]
+            assert first != second
+
+    _serving(body, asking)
+
+
+def _one_tool_kit() -> Any:
+    """A toolkit factory; the refusal comes before it is read."""
+    raise AssertionError("a refused toolkit is not read")
+
+
+@pytest.mark.parametrize("option", [{"timeout": 1.0}, {"run_in_thread": False}], ids=["timeout", "thread"])
+def test_an_option_no_run_of_a_tool_reads_is_refused_at_its_registration(option: dict[str, Any]) -> None:
+    async def body() -> None:
+        def plain() -> str:
+            """Answer."""
+            return "x"
+
+        with pytest.raises(TypeError, match=next(iter(option))):
+            app.tools.tool(force=True, **option)(plain)
+        with pytest.raises(TypeError, match=next(iter(option))):
+            app.tools.toolkit(**option)(_one_tool_kit)
+
+    _serving(body)
+
+
+def test_a_tool_errors_words_reach_the_client_as_they_are() -> None:
+    async def refusing() -> str:
+        """Refuse."""
+        raise ToolError("not today")
+
+    async def body() -> None:
+        result = await _called(app._fast_mcp, "refusing")
+        assert (result.is_error, result.content[0].text) == (True, "not today")
+
+    _serving(body, refusing)

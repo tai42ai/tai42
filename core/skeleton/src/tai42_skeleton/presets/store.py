@@ -6,16 +6,12 @@ A thin typed wrapper over the generic
 fixed_kwargs, extensions}``). It holds NO SQL of its own — all persistence
 is the generic store. Its jobs are:
 
-* **body validation/reshaping** — an empty INNER extension combo (``[[]]`` or any
-  ``[]`` member) is REJECTED loudly; the empty OUTER list ``[]`` is a valid value
-  (no extensions on create, an explicit clear on a version save). The
-  ``description`` is validated non-empty on create and on every version save
-  (explicit or carried), and every stored body read back is validated the same way
-  (:func:`stored_preset_body`), so no preset tool carries an empty docstring;
+* **body reshaping** — the empty OUTER extensions list ``[]`` is a valid
+  value (no extensions on create, an explicit clear on a version save);
 * **carry-forward on a version save** — a version body is always the FULL
   :class:`PresetBody`, so ``base_tool`` is ALWAYS carried forward from the active
   version; ``description`` carries forward on ``None`` and is set by an explicit
-  non-empty string; and each of ``fixed_kwargs``, ``extensions`` is carried forward
+  string; and each of ``fixed_kwargs``, ``extensions`` is carried forward
   wherever its argument was not provided (``None``); an explicitly provided value —
   including a clearing ``[]`` — wins. The new body never DROPS a field;
 * **error mapping** — the generic store's errors become the preset error types
@@ -35,9 +31,8 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Sequence
 from typing import Any
 
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.manifest import ExtensionElement
-from tai42_contract.presets import CARRY_FORWARD, CarryForward, PresetBody, PresetStore
+from tai42_contract.presets import CARRY_FORWARD, CarryForward, PresetBody, PresetOwnership, PresetSpec, PresetStore
 from tai42_contract.presets.errors import (
     PresetExistsError,
     PresetNameConflictError,
@@ -59,32 +54,19 @@ _KIND = "preset"
 # a clearing ``[]`` / ``{}`` — is a deliberate value, never "not provided".
 
 
-def _validate_extensions(extensions: Sequence[Sequence[ExtensionElement]]) -> None:
-    """Reject an empty INNER combo.
+def stored_preset_body(raw: Any) -> PresetBody:
+    """A stored preset body, parsed by its model."""
+    return PresetBody.model_validate(raw)
 
-    The empty OUTER list is valid (no extensions); an empty member combo (``[[]]`` or any
-    ``[]``) is never a legal value.
+
+def stored_preset_ownership(record: DocumentRecord) -> PresetOwnership:
+    """The ownership record a stored preset document carries.
+
+    A document with none, or one that does not parse, raises ``ValueError``.
     """
-    for combo in extensions:
-        if not combo:
-            raise ValueError("preset extensions must not contain an empty combo")
-
-
-def _require_description(description: str) -> None:
-    """Reject a blank preset description; it is the bound tool's LLM-facing docstring."""
-    if not description.strip():
-        raise ValueError("preset description must not be empty; supply a description")
-
-
-def stored_preset_body(name: str, raw: Any) -> PresetBody:
-    """Parse the stored body of preset ``name``, validated as a created body is.
-
-    A body that does not parse, or whose ``description`` is blank, raises ``ValueError``.
-    """
-    body = PresetBody.model_validate(raw)
-    if not body.description.strip():
-        raise ValueError(f"stored preset {name!r} has an empty description")
-    return body
+    if record.ownership is None:
+        raise ValueError(f"stored preset {record.name!r} carries no ownership record")
+    return PresetOwnership.model_validate(record.ownership)
 
 
 class PresetStoreView(PresetStore):
@@ -111,10 +93,12 @@ class PresetStoreView(PresetStore):
         output_map: TemplatedText | str | None = None,
         state_binding: StateBinding | None = None,
         tags: list[str] | None = None,
+        ownership: PresetOwnership,
     ) -> DocumentRecord:
-        """Create a preset from ``spec`` and its extension combos; raises on a name collision."""
-        _validate_extensions(extensions)
-        _require_description(spec.description)
+        """Create a preset from ``spec`` and its extension combos, owned as ``ownership`` says.
+
+        Raises on a name collision.
+        """
         if self._name_conflicts is not None and await self._name_conflicts(spec.name):
             raise PresetNameConflictError(spec.name)
         body = PresetBody(
@@ -132,7 +116,9 @@ class PresetStoreView(PresetStore):
         # first version (the seed applier) leaves no untagged window; ``None`` is the
         # door's untagged create.
         try:
-            return await self._store.create(_KIND, spec.name, body.model_dump(), tags=tags)
+            return await self._store.create(
+                _KIND, spec.name, body.model_dump(), tags=tags, ownership=ownership.model_dump(mode="json")
+            )
         except DocumentExistsError as exc:
             raise PresetExistsError(spec.name) from exc
 
@@ -153,16 +139,14 @@ class PresetStoreView(PresetStore):
         """Save a new preset version, carrying unset fields forward from the active version."""
         active = await self._active_body(name)
         new_extensions = active.extensions if extensions is None else extensions
-        _validate_extensions(new_extensions)
         new_output_schema = active.output_schema if isinstance(output_schema, CarryForward) else output_schema
         new_input_schema = active.input_schema if isinstance(input_schema, CarryForward) else input_schema
         new_input_map = active.input_map if isinstance(input_map, CarryForward) else input_map
         new_output_map = active.output_map if isinstance(output_map, CarryForward) else output_map
         new_state_binding = active.state_binding if isinstance(state_binding, CarryForward) else state_binding
         # ``description`` is editable per version: None carries the active value
-        # forward, an explicit string sets it; an explicit "" is rejected.
+        # forward, an explicit string sets it.
         new_description = active.description if description is None else description
-        _require_description(new_description)
         new_body = PresetBody(
             base_tool=active.base_tool,
             description=new_description,
@@ -190,6 +174,21 @@ class PresetStoreView(PresetStore):
         """The record for preset ``name``; raises :class:`PresetNotFoundError` when unknown."""
         try:
             return await self._store.get(_KIND, name)
+        except DocumentNotFoundError as exc:
+            raise PresetNotFoundError(name) from exc
+
+    async def preset_ownership(self, name: str) -> PresetOwnership:
+        """The ownership record of preset ``name``; raises :class:`PresetNotFoundError` when unknown."""
+        return stored_preset_ownership(await self.get_preset(name))
+
+    async def list_preset_ownership(self) -> list[tuple[str, PresetOwnership]]:
+        """Every active preset's name and ownership record, in name order."""
+        return [(record.name, stored_preset_ownership(record)) for record in await self.list_presets()]
+
+    async def set_preset_ownership(self, name: str, ownership: PresetOwnership) -> None:
+        """Replace preset ``name``'s ownership record; raises :class:`PresetNotFoundError` when unknown."""
+        try:
+            await self._store.set_ownership(_KIND, name, ownership.model_dump(mode="json"))
         except DocumentNotFoundError as exc:
             raise PresetNotFoundError(name) from exc
 
@@ -258,7 +257,7 @@ class PresetStoreView(PresetStore):
             raw = await self._store.get_active_body(_KIND, name)
         except DocumentNotFoundError as exc:
             raise PresetNotFoundError(name) from exc
-        return stored_preset_body(name, raw)
+        return stored_preset_body(raw)
 
 
 def preset_store(*, name_conflicts: Callable[[str], Awaitable[bool]] | None = None) -> PresetStoreView:

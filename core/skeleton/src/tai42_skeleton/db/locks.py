@@ -21,8 +21,9 @@ Constraints the code cannot show:
 from __future__ import annotations
 
 import hashlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Collection
 from contextlib import asynccontextmanager
+from typing import Any
 
 from tai42_kit.clients.impl.postgres import pinned_connection
 from tai42_kit.db import component_store_settings
@@ -40,6 +41,20 @@ def _name_lock_key(name: str) -> int:
     """
     digest = hashlib.blake2b(name.encode("utf-8"), digest_size=_INT32_BYTES).digest()
     return int.from_bytes(digest, "big", signed=True)
+
+
+async def take_name_locks_on(conn: Any, namespace: int, names: Collection[str]) -> None:
+    """Take the fleet-wide ``(namespace, name)`` advisory lock of each of ``names`` on ``conn``'s open transaction.
+
+    Held to the transaction's end. One statement takes them in key order, so two holders of
+    overlapping names never deadlock; each acquire blocks as :func:`advisory_name_lock`'s does.
+    ``conn`` is a connection, inside a transaction, of the database holding the fact the locks protect.
+    """
+    keys = sorted({_name_lock_key(name) for name in names})
+    if keys:
+        await conn.execute(
+            "SELECT count(pg_advisory_xact_lock(%s, key)) FROM unnest(%s::int4[]) AS key", (namespace, keys)
+        )
 
 
 @asynccontextmanager
@@ -64,5 +79,5 @@ async def advisory_name_lock(component: str, namespace: int, name: str) -> Async
         pinned_connection(component_store_settings(component)) as conn,
         conn.transaction(),
     ):
-        await conn.execute("SELECT pg_advisory_xact_lock(%s, %s)", (namespace, _name_lock_key(name)))
+        await take_name_locks_on(conn, namespace, (name,))
         yield

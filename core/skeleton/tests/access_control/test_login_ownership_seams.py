@@ -8,9 +8,6 @@ both and is the one the setup door hands the owner's credential to.
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-
-import pytest
 from pydantic import BaseModel
 from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider
 from tai42_contract.accounts import LoginAttachingProvider, LoginOwningProvider
@@ -18,6 +15,7 @@ from tai42_contract.accounts.models import (
     LoginAttachment,
     LoginCredential,
     MemberAction,
+    MemberEntry,
     MemberListing,
     SessionRevocation,
 )
@@ -41,6 +39,9 @@ class _RecordsOnly(LoginOwningProvider):
     async def list_members(self) -> MemberListing:  # pragma: no cover - unused
         return MemberListing(members=[], invites=[])
 
+    async def member_of(self, principal_id: str) -> MemberEntry | None:  # pragma: no cover - unused
+        return None
+
     def display_name(self) -> str:
         return "Alpha"
 
@@ -63,40 +64,29 @@ class _WithCredential(_RecordsOnly, LoginAttachingProvider):
         return LoginAttachment(attached=True)
 
 
-@pytest.fixture
-def recorded() -> Iterator[dict[str, IdentityProvider]]:
-    """The serving core's recorded auth providers, emptied for the test and restored after."""
-    from tai42_skeleton.app.instance import app
-
-    active = app._serving_core.active_auth_providers
-    saved = dict(active)
-    active.clear()
-    try:
-        yield active
-    finally:
-        active.clear()
-        active.update(saved)
-
-
-def test_a_records_only_provider_fences_delete_but_not_disable(recorded: dict[str, IdentityProvider]) -> None:
+def test_a_records_only_provider_fences_delete_but_not_disable(
+    active_auth_providers: dict[str, IdentityProvider],
+) -> None:
     records = _RecordsOnly()
-    recorded["records"] = records
+    active_auth_providers["records"] = records
     assert principals_ops._login_owning_providers() == [("records", records)]
     assert principals_ops._login_attaching_providers() == []
 
 
-def test_a_credential_provider_fences_both(recorded: dict[str, IdentityProvider]) -> None:
+def test_a_credential_provider_fences_both(active_auth_providers: dict[str, IdentityProvider]) -> None:
     records, credential = _RecordsOnly(), _WithCredential()
-    recorded["b-records"] = records
-    recorded["a-credential"] = credential
+    active_auth_providers["b-records"] = records
+    active_auth_providers["a-credential"] = credential
     assert principals_ops._login_owning_providers() == [("a-credential", credential), ("b-records", records)]
     assert principals_ops._login_attaching_providers() == [("a-credential", credential)]
 
 
-def test_the_setup_door_hands_no_credential_to_a_records_only_provider(recorded: dict[str, IdentityProvider]) -> None:
+def test_the_setup_door_hands_no_credential_to_a_records_only_provider(
+    active_auth_providers: dict[str, IdentityProvider],
+) -> None:
     # A records-only provider sorting first is not the setup door's attach target.
-    recorded["a-records"] = _RecordsOnly()
+    active_auth_providers["a-records"] = _RecordsOnly()
     assert setup_ops._active_login_attaching_provider() is None
     credential = _WithCredential()
-    recorded["b-credential"] = credential
+    active_auth_providers["b-credential"] = credential
     assert setup_ops._active_login_attaching_provider() is credential

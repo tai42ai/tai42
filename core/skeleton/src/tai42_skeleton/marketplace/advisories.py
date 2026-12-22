@@ -41,6 +41,7 @@ from tai42_kit.db import component_binding, component_store_configured, database
 from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.marketplace.client import RegistryClient
 from tai42_skeleton.marketplace.errors import ListingNotFoundError, RegistryResponseError
+from tai42_skeleton.marketplace.resolve import registry_listing
 from tai42_skeleton.marketplace.settings import marketplace_settings
 from tai42_skeleton.marketplace.store import MarketplaceInstallStore
 from tai42_skeleton.utils.tasks import cancel_and_wait
@@ -73,7 +74,8 @@ async def refresh() -> AdvisoryState:
     No installs means an empty state with no registry call — there is nothing to
     ask about. Otherwise each installed listing is queried in turn (tens at most),
     keeping only non-withdrawn advisories whose ``affected_versions`` contains the
-    installed version. A per-ref :class:`ListingNotFoundError` (that listing
+    installed version; an install from an address has no listing and is not asked
+    about. A per-ref :class:`ListingNotFoundError` (that listing
     vanished or was suspended upstream) is per-ref state: it is skipped with a
     warning naming the ref, never failing the whole refresh. A single advisory row
     with a malformed ``affected_versions`` is likewise per-row: it is skipped with
@@ -88,6 +90,8 @@ async def refresh() -> AdvisoryState:
     registry = RegistryClient()
     matched: list[dict[str, Any]] = []
     for row in installed:
+        if registry_listing(row) is None:
+            continue
         try:
             rows = await registry.advisories(listing=row.ref)
         except ListingNotFoundError:

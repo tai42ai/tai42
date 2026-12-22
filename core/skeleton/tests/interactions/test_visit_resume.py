@@ -4,7 +4,7 @@ Every resume drives the registered ``resume_tool`` face through the platform's `
 one delivery chokepoint (``drive_and_deliver``), never a fake handed the object directly. Covers:
 the resume return shapes (final / re-park / ``ResumeBuffered``), the ``receives_outcome`` delivery
 split (a live receiver takes the outcome inline vs a receiver-less resume subject-tracks it), the
-two plain-raise arms, a ``RunTerminalFailed`` FAILED delivery, that a resume continuation
+raises that leave the answer to be delivered again, a ``RunTerminalFailed`` FAILED delivery, that a resume continuation
 runs WITHOUT the door's state binding, and the undeclared-extras pre-check.
 """
 
@@ -12,45 +12,64 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Sequence
-from contextlib import asynccontextmanager, nullcontext
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
 from tai42_contract.interactions import (
     AnswerFormat,
+    CallerAskLanding,
+    ChainedResume,
+    DeferredBinding,
     InteractionRequest,
+    InteractionResponse,
     ParkRunTakenDownError,
+    ResumeBuffered,
     ResumeItem,
+    RunNoneAnswer,
+    RunParkedAnswer,
     RunTerminalFailed,
+    SuspendedInteraction,
     UndeclaredExtrasKeyError,
     VisitRequestError,
+    current_caller_ask_landing,
+    declare_caller_ask_landing,
+    declare_holder_caller_ask_landing,
+    door_caller_ask_landing,
 )
-from tai42_contract.states import StateContext, SubjectCandidates
-from tai42_kit.utils.state_context import state_context
+from tai42_contract.states import StateAttach, StateBinding, StateContext, SubjectCandidates
+from tai42_contract.states.errors import OutcomeWriteRefusedError
+from tai42_contract.template import TemplatedText
+from tai42_kit.interactions.park_index import Waiter
+from tai42_kit.time_testing import poll_until, wait_reached
 
 from tai42_skeleton.app import instance
+from tai42_skeleton.interactions import caller_questions as caller_questions_module
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
-from tai42_skeleton.interactions import park_turn_writes
+from tai42_skeleton.interactions import continuation_due, continuation_frame, park_turn_writes, run_completion
+from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
 from tai42_skeleton.interactions import reaction as reaction_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.interactions.store import ContinuationDue, InteractionStore
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.runs.chokepoint import collect_resumed_interactions
+from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.keys import subject_keys_of
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
+
+from .._fakes.mcp_surface import clean_server
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import bind_no_identity, resume_tool_app, visit_candidates, visit_state_context
+from ._neutral_driver import NeutralDriver, neutral_driver
 
 _MOD = "tests.app._fixtures.resume_tool"
-_AGENT_MOD = "tests.fixtures.extras_agent"
 
+#: How long after the drive began a record made due at once may be due: well short of the delay a claim gives it.
+_DUE_NOW_MS = 10_000
 
-def _candidates() -> SubjectCandidates:
-    return SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA"})
-
-
-def _context() -> StateContext:
-    return StateContext(door="conversation", candidates=_candidates(), actor="u-1", turn_id="t-1")
+pytestmark = pytest.mark.usefixtures(clean_server.__name__)
 
 
 def _caller_park(
@@ -63,6 +82,9 @@ def _caller_park(
     format_payload: dict | None = None,
     run_delivery_id: str | None = None,
     expiry_at: datetime | None = None,
+    caller_ask_landing: CallerAskLanding | None = None,
+    chain_keys: Sequence[str] = (),
+    owner: str = "resume_tool",
 ) -> InteractionRequest:
     now = datetime.now(UTC)
     expiry = expiry_at or now + timedelta(minutes=60)
@@ -77,29 +99,32 @@ def _caller_park(
         timeout_at=expiry,
         mode="async",
         to=to,  # type: ignore[arg-type]
-        continuation_tool="resume_tool",
+        chain_keys=list(chain_keys),
+        continuation_tool=owner,
         continuation_identity="svc-key",
-        continuation_state_context=_context(),
+        continuation_state_context=visit_state_context(),
         expiry_at=expiry,
         run_delivery_id=run_delivery_id,
+        caller_ask_landing=caller_ask_landing,
     )
 
 
 @pytest.fixture(autouse=True)
 def _wired(monkeypatch, fake_redis, fake_client_ctx):
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     settings = InteractionsSettings()
     monkeypatch.setattr(visit_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(caller_questions_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(visit_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(visit_module, "interactions_store_configured", lambda: True)
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(continuation_due, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(continuation_due, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
 
-    @asynccontextmanager
-    async def _fake_bind(identity, *, bound_fingerprint=""):
-        yield
-
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
     return settings
 
 
@@ -108,52 +133,11 @@ def store(_wired) -> InteractionStore:
     return InteractionStore(_wired.key_prefix)
 
 
-async def _clear_server() -> None:
-    provider = instance.app._fast_mcp.local_provider
-    for tool in list(await provider.list_tools()):
-        remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    asyncio.run(_clear_server())
-    yield
-    asyncio.run(_clear_server())
-
-
 @asynccontextmanager
-async def _app():
-    await _clear_server()
+async def _app_under_no_context():
+    """Serve the resume tool fixture outside any state context."""
     async with instance.app.app_context(Manifest.model_validate({"tools": [{"title": "resume", "module": _MOD}]})):
-        with state_context(_context()):
-            yield
-
-
-@asynccontextmanager
-async def _app_under(ctx: StateContext | None):
-    """The tool app of :func:`_app` but with the ambient state context set to ``ctx`` (none when ``None``).
-
-    Lets a resume run under a subject that differs from the one a park was stored under.
-    """
-    await _clear_server()
-    async with instance.app.app_context(Manifest.model_validate({"tools": [{"title": "resume", "module": _MOD}]})):
-        with state_context(ctx) if ctx is not None else nullcontext():
-            yield
-
-
-@asynccontextmanager
-async def _agent_app():
-    """A tool app that ALSO registers the ``extras_agent`` agent, for the agent-target extras check."""
-    await _clear_server()
-    manifest = Manifest.model_validate(
-        {
-            "tools": [{"title": "resume", "module": _MOD}],
-            "agents": [{"title": "agents", "module": _AGENT_MOD, "include": ["extras_agent"]}],
-        }
-    )
-    async with instance.app.app_context(manifest):
-        with state_context(_context()):
-            yield
+        yield
 
 
 async def _due_present(store: InteractionStore, fake_redis, iid: str) -> bool:
@@ -161,12 +145,88 @@ async def _due_present(store: InteractionStore, fake_redis, iid: str) -> bool:
     return bool(raw)
 
 
+# --- the caller-ask landing a resumed run is judged under ------------------------------
+
+_STORED_CANNOT_LAND = CallerAskLanding(can_land=False, label="chat")
+_RESUMER_DOOR_LANDS = CallerAskLanding(can_land=True, label="resumer")
+
+
+@pytest.fixture
+def landings_seen(monkeypatch) -> list[tuple[CallerAskLanding | None, CallerAskLanding | None]]:
+    """Each resumed run's caller-ask landings as its continuation runs: ``(in force, the door's)``."""
+    seen: list[tuple[CallerAskLanding | None, CallerAskLanding | None]] = []
+    run = continuation_module._run_continuation
+
+    async def _run(*args, **kwargs):
+        seen.append((current_caller_ask_landing(), door_caller_ask_landing()))
+        return await run(*args, **kwargs)
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _run)
+    return seen
+
+
+async def _resume_for_landing(store, fake_redis, *, receives_outcome: bool) -> None:
+    await store.add(
+        fake_redis,
+        _caller_park(store, "i1", run_delivery_id="rid-1", caller_ask_landing=_STORED_CANNOT_LAND),
+        idle_ttl=86400,
+        to="caller",
+    )
+    await visit_module.visit(
+        target_name="t",
+        cancel=[],
+        resume=[ResumeItem(id="i1", payload={"value": 1})],
+        start=None,
+        extras={},
+        receives_outcome=receives_outcome,
+    )
+
+
+async def test_a_resumer_that_waits_judges_the_resumed_run_by_its_doors_declaration(store, fake_redis, landings_seen):
+    async with resume_tool_app():
+        with declare_caller_ask_landing(_RESUMER_DOOR_LANDS):
+            await _resume_for_landing(store, fake_redis, receives_outcome=True)
+    # Judged by the resumer's declaration; the stored door's stays the run's own, for what it parks.
+    assert landings_seen == [(_RESUMER_DOOR_LANDS, _STORED_CANNOT_LAND)]
+
+
+async def test_a_resumer_that_waits_under_a_holder_judges_the_resumed_run_by_the_holders(
+    store, fake_redis, landings_seen
+):
+    holder = CallerAskLanding(can_land=True, label="holder")
+    async with resume_tool_app():
+        with (
+            declare_caller_ask_landing(CallerAskLanding(can_land=False, label="resumer")),
+            declare_holder_caller_ask_landing(holder),
+        ):
+            await _resume_for_landing(store, fake_redis, receives_outcome=True)
+    assert landings_seen == [(holder, _STORED_CANNOT_LAND)]
+
+
+async def test_a_resumer_that_waits_under_no_declaration_makes_no_claim_over_the_stored(
+    store, fake_redis, landings_seen
+):
+    async with resume_tool_app():
+        await _resume_for_landing(store, fake_redis, receives_outcome=True)
+    assert landings_seen == [(None, _STORED_CANNOT_LAND)]
+
+
+async def test_a_resume_nobody_waits_for_is_judged_by_the_stored_declaration(
+    store, fake_redis, rekeys, unmade, landings_seen
+):
+    no_turn = StateContext(door="api:tools", candidates=visit_candidates(), thread=None, actor="u-2")
+    async with resume_tool_app(no_turn):
+        with declare_caller_ask_landing(_RESUMER_DOOR_LANDS):
+            await _resume_for_landing(store, fake_redis, receives_outcome=False)
+    assert landings_seen == [(_STORED_CANNOT_LAND, _STORED_CANNOT_LAND)]
+
+
 # --- the resume return shapes (receives_outcome=True, a live inline receiver) -----------
 
 
 async def test_inline_resume_returns_final(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 42})], start=None, extras={}
         )
@@ -180,7 +240,7 @@ async def test_inline_resume_returns_final(store, fake_redis):
 async def test_inline_resume_returns_a_null_final_as_a_result(store, fake_redis):
     # A null run value is the run's result, never the out-of-band "none".
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"kind": "null"})], start=None, extras={}
         )
@@ -192,16 +252,39 @@ async def test_inline_resume_returns_a_null_final_as_a_result(store, fake_redis)
 
 async def test_a_caller_resume_hands_the_continuation_no_quote_and_no_params(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 7})], start=None, extras={}
         )
     assert outcome.result["ask_result_received"] == {"answer": {"value": 7}, "reply_to": None, "params": None}
 
 
+async def test_an_inline_resume_runs_as_the_parks_run_under_the_continuation_door(store, fake_redis, monkeypatch):
+    # With no database the drive opens no runs-index row, so its context names no run.
+    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
+    # The resumer enters under its own door, subject, actor and turn; the continuation runs under the
+    # park's captured context, its door ``continuation`` and its turn the resumer's.
+    resumer = StateContext(
+        door="api:tools",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA", "thread": "tB"}),
+        thread=None,
+        actor="u-2",
+        turn_id="t-2",
+    )
+    await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
+    async with resume_tool_app(resumer):
+        outcome = await visit_module.visit(
+            target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
+        )
+    resumed = visit_state_context().model_copy(
+        update={"door": continuation_frame.CONTINUATION_DOOR.name, "turn_id": "t-2"}
+    )
+    assert outcome.result["state_context_received"] == resumed.model_dump(mode="json")
+
+
 async def test_inline_resume_reparks_user_only(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -211,7 +294,7 @@ async def test_inline_resume_reparks_user_only(store, fake_redis):
         )
     assert outcome.action == "resumed"
     assert outcome.kind == "parked"
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_id == "u9"
 
 
@@ -222,7 +305,7 @@ async def test_inline_resume_returns_buffered_partitions_by_to(store, fake_redis
     await store.add(
         fake_redis, _caller_park(store, "r2", gid="g1", to="user", fmt=AnswerFormat.TEXT), idle_ttl=86400, to="user"
     )
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -248,7 +331,7 @@ async def test_inline_resume_buffered_sentinels_carry_the_latest_open_deadline(s
         idle_ttl=86400,
         to="user",
     )
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -271,7 +354,7 @@ async def test_inline_resume_buffered_user_only_sentinel_carries_the_latest_dead
             idle_ttl=86400,
             to="user",
         )
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -280,9 +363,159 @@ async def test_inline_resume_buffered_user_only_sentinel_carries_the_latest_dead
             extras={},
         )
     assert outcome.kind == "parked"
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.interaction_ids == ["u1", "u2"]
     assert outcome.suspended.expiry_at == now + timedelta(minutes=90)
+
+
+async def test_inline_resume_buffered_names_a_sibling_whose_own_resume_already_ended(store, fake_redis):
+    await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
+    await store.add(fake_redis, _caller_park(store, "u1", to="user", fmt=AnswerFormat.TEXT), idle_ttl=86400, to="user")
+    answered = InteractionResponse(interaction_id="u1", answer="yes", answered_by="p-1", answered_at=datetime.now(UTC))
+    assert await store.record_answer(
+        fake_redis, answered, "g1", 60, continuation_horizon=86400, continuation_first_attempt_at_ms=0
+    )
+    await store.clear_continuation_due(fake_redis, "u1")
+    async with resume_tool_app():
+        outcome = await visit_module.visit(
+            target_name="t",
+            cancel=[],
+            resume=[ResumeItem(id="i1", payload={"kind": "buffered", "remaining": ["u1"]})],
+            start=None,
+            extras={},
+        )
+    assert outcome.kind == "parked"
+    assert isinstance(outcome.suspended, SuspendedInteraction)
+    assert outcome.suspended.interaction_ids == ["u1"]
+    assert outcome.suspended.resume_owner == "resume_tool"
+
+
+_CHAINED = "tai42:chained-park:held"
+
+
+async def _buffered(store, fake_redis, *remaining: str, **reported: str) -> SuspendedInteraction:
+    """The sentinel of a resume that left ``remaining`` open and ``reported`` what its driver keeps of the step."""
+    await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
+    payload = {"kind": "buffered", "remaining": list(remaining), **reported}
+    async with resume_tool_app():
+        outcome = await visit_module.visit(
+            target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload=payload)], start=None, extras={}
+        )
+    assert isinstance(outcome.suspended, SuspendedInteraction)
+    assert outcome.suspended.interaction_ids == list(remaining)
+    return outcome.suspended
+
+
+async def test_a_step_that_waits_with_nothing_to_answer_now_is_told_so_with_its_deadline(store, fake_redis):
+    reported = datetime.now(UTC) + timedelta(hours=3)
+    await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
+    payload = {"kind": "buffered", "remaining": [], "owner": "held_resume", "expiry_at": reported.isoformat()}
+
+    async with resume_tool_app():
+        outcome = await visit_module.visit(
+            target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload=payload)], start=None, extras={}
+        )
+
+    waits = ResumeBuffered(resume_owner="held_resume", expiry_at=reported)
+    assert (outcome.kind, outcome.suspended, outcome.asks) == ("parked", waits, [])
+    answer = visit_module.run_answer(outcome)
+    assert answer == RunParkedAnswer(suspended=waits)
+    assert RunParkedAnswer.model_validate_json(answer.model_dump_json()) == answer
+
+
+async def test_a_resume_that_has_no_end_to_deliver_comes_to_nothing(store, fake_redis):
+    await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
+    async with resume_tool_app():
+        outcome = await visit_module.visit(
+            target_name="t",
+            cancel=[],
+            resume=[ResumeItem(id="i1", payload={"kind": "handed_off"})],
+            start=None,
+            extras={},
+            receives_outcome=False,
+        )
+    assert (outcome.action, outcome.kind, outcome.suspended) == ("resumed", "none", None)
+    assert visit_module.run_answer(outcome) == RunNoneAnswer()
+
+
+@pytest.mark.parametrize("to", ["caller", "user"])
+@pytest.mark.parametrize(("hours", "latest"), [(1, "reported"), (5, "stored")])
+async def test_a_step_left_with_a_question_too_stands_to_the_later_deadline_under_the_reported_owner(
+    store, fake_redis, to: str, hours: int, latest: str
+):
+    reported, stored = datetime.now(UTC) + timedelta(hours=3), datetime.now(UTC) + timedelta(hours=hours)
+    asked = _caller_park(store, "q1", to=to, fmt=AnswerFormat.TEXT, expiry_at=stored)
+    await store.add(fake_redis, asked, idle_ttl=86400, to=to)
+
+    sentinel = await _buffered(store, fake_redis, "q1", owner="held_resume", expiry_at=reported.isoformat())
+
+    assert sentinel.resume_owner == "held_resume"
+    assert sentinel.expiry_at == {"reported": reported, "stored": stored}[latest]
+
+
+async def test_a_step_whose_driver_reports_nothing_stands_as_its_open_question_is_stored(store, fake_redis):
+    stored = datetime.now(UTC) + timedelta(hours=2)
+    asked = _caller_park(store, "q1", to="user", fmt=AnswerFormat.TEXT, expiry_at=stored)
+    await store.add(fake_redis, asked, idle_ttl=86400, to="user")
+
+    sentinel = await _buffered(store, fake_redis, "q1")
+
+    assert (sentinel.resume_owner, sentinel.expiry_at) == ("resume_tool", stored)
+
+
+async def _ask_behind(store, fake_redis, iid: str, *chain_keys: str, to: str = "caller", **asked) -> None:
+    """Store the question ``iid`` of a run nested under ``chain_keys``."""
+    asked = {"gid": "nested", "fmt": AnswerFormat.TEXT, "owner": "nested_resume", **asked}
+    await store.add(fake_redis, _caller_park(store, iid, to=to, chain_keys=chain_keys, **asked), idle_ttl=86400, to=to)
+
+
+async def _parked_behind(driver: NeutralDriver, chained: str, *waits_on: str, hands_on: tuple[str, ...] = ()) -> None:
+    """Park on ``driver`` the step of the call made under ``chained``, which waits on ``waits_on``."""
+    await driver.index.persist(
+        thread_id=chained,
+        step=chained,
+        entries={member: {"run": chained} for member in waits_on},
+        expected=dict.fromkeys(waits_on),
+        deadlines=dict.fromkeys(waits_on),
+        entry_ttl=dict.fromkeys(waits_on, 1000),
+        barrier_ttl=2000,
+        waiter=Waiter(ChainedResume("held_deliver", chained, ()), None),
+        under=chained,
+        hands_on=hands_on,
+    )
+
+
+@pytest.mark.usefixtures("park_drivers_isolated")
+@pytest.mark.parametrize("handed", [True, False], ids=["sent up at each level", "kept by the deeper holder"])
+async def test_a_question_of_a_deeper_run_is_the_callers_where_every_run_on_its_way_hands_it_on(
+    store, fake_redis, handed: bool
+):
+    deep = "tai42:chained-park:deep"
+    held, deeper = neutral_driver("held_resume"), neutral_driver("nested_resume", namespace="nested:park")
+    await _parked_behind(held, "tai42:chained-park:outer", "i1", "q1", _CHAINED, hands_on=(_CHAINED,))
+    await _parked_behind(held, _CHAINED, "person", deep, hands_on=(deep,) if handed else ())
+    await _parked_behind(deeper, deep, "deep")
+    await _ask_behind(store, fake_redis, "deep", "tai42:chained-park:outer", _CHAINED, deep)
+    await _ask_behind(store, fake_redis, "person", _CHAINED, to="user")
+    await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
+    await store.add(fake_redis, _caller_park(store, "q1", to="user", fmt=AnswerFormat.TEXT), idle_ttl=86400, to="user")
+
+    async with resume_tool_app():
+        outcome = await visit_module.visit(
+            target_name="t",
+            cancel=[],
+            resume=[ResumeItem(id="i1", payload={"kind": "buffered", "remaining": ["q1", "person", "deep"]})],
+            start=None,
+            extras={},
+        )
+
+    assert outcome.kind == ("asks" if handed else "parked")
+    assert [asked.id for asked in outcome.asks] == (["deep"] if handed else [])
+    assert isinstance(outcome.suspended, SuspendedInteraction)
+    assert outcome.suspended.interaction_id == "q1"
+    assert outcome.suspended.interaction_ids == ["q1", "person", "deep"]
+    assert outcome.suspended.caller_interaction_ids == (["deep"] if handed else [])
+    assert outcome.suspended.resume_owner == "resume_tool"
 
 
 async def test_inline_resume_reparks_a_new_caller_ask(store, fake_redis):
@@ -291,7 +524,7 @@ async def test_inline_resume_reparks_a_new_caller_ask(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
     # The new caller ask the resumed run re-asks, parked on the same run subject.
     await store.add(fake_redis, _caller_park(store, "c2", gid="g1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -303,7 +536,7 @@ async def test_inline_resume_reparks_a_new_caller_ask(store, fake_redis):
     assert outcome.kind == "asks"
     assert [entry.id for entry in outcome.asks] == ["c2"]
     assert outcome.asks[0].to == "caller"
-    assert outcome.suspended is not None
+    assert isinstance(outcome.suspended, SuspendedInteraction)
     assert outcome.suspended.caller_interaction_ids == ["c2"]
 
 
@@ -315,10 +548,12 @@ async def test_inline_resume_repark_entries_read_where_the_resume_stored_them(st
     # re-park's FULL entries — read where the resume stored them, not off the resumer's ambient
     # subject.
     b_candidates = SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA", "thread": "tB"})
-    b_context = StateContext(door="conversation", candidates=b_candidates, actor="u-2", turn_id="t-2")
+    b_context = StateContext(
+        door="api:conversations-messages", candidates=b_candidates, thread=None, actor="u-2", turn_id="t-2"
+    )
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
     await store.add(fake_redis, _caller_park(store, "c2", gid="g1"), idle_ttl=86400, to="caller")
-    async with _app_under(b_context):
+    async with resume_tool_app(b_context):
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -336,7 +571,7 @@ async def test_cancel_one_and_resume_another_in_one_visit(store, fake_redis):
     # ``i2``'s continuation to a final — the cancel and the resume act on DIFFERENT ids of the run.
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
     await store.add(fake_redis, _caller_park(store, "i2", gid="g1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=["i1"],
@@ -348,19 +583,38 @@ async def test_cancel_one_and_resume_another_in_one_visit(store, fake_redis):
     assert outcome.cancelled == ["i1"]
     assert outcome.kind == "result"
     assert outcome.result["value"] == 5
-    parked = {entry["id"] for entry in await store.list_parked_for(fake_redis, _candidates())}
+    parked = {entry["id"] for entry in await store.list_parked_for(fake_redis, visit_candidates())}
     assert "i1" not in parked  # torn down
     assert "i2" not in parked  # resolved
 
 
 async def test_resume_continuation_runs_without_the_door_binding(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
         )
     # The continuation dispatch carried NO door state binding (the binding is a START-only deposit).
     assert outcome.result["door_binding_present"] is False
+
+
+async def test_a_live_resume_applies_the_updates_of_the_binding_under_the_run_it_names(store, fake_redis, monkeypatch):
+    binding = StateBinding(states=[StateAttach(state="status", subject_expr=TemplatedText(content=".thread_id"))])
+    applied = []
+
+    async def _apply(_app, *applied_over, idempotency_scope):
+        applied.append((*applied_over, idempotency_scope))
+
+    monkeypatch.setattr(run_completion, "apply_binding_updates", _apply)
+    deferred = DeferredBinding(binding=binding, run_input={"x": 1}, door_id="door-1", run_delivery_id="rd-asker")
+    park = _caller_park(store, "i1", run_delivery_id="rd-answerer").model_copy(update={"deferred_binding": deferred})
+    await store.add(fake_redis, park, idle_ttl=86400, to="caller")
+    async with resume_tool_app():
+        outcome = await visit_module.visit(
+            target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
+        )
+
+    assert applied == [(binding, {"x": 1}, outcome.result, "door-1", "rd-asker")]
 
 
 # --- the effective (hidden-field-dropped) FORM answer ----------------------------------
@@ -383,7 +637,7 @@ async def test_form_resume_records_and_delivers_the_effective_answer(store, fake
         idle_ttl=86400,
         to="caller",
     )
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -397,6 +651,7 @@ async def test_form_resume_records_and_delivers_the_effective_answer(store, fake
     delivered = await store.wait_for_reply(fake_redis, store.reply_key("i1"), timeout_seconds=1, grace_seconds=5)
     assert delivered is not None
     assert delivered.answer == {"mode": "b"}
+    assert delivered.answered_by == "system:caller"
 
 
 # --- the resumed-interaction record note -----------------------------------------------
@@ -406,7 +661,7 @@ async def test_a_resumed_id_is_noted_on_the_ambient_record(store, fake_redis):
     # A successfully claimed and driven resume appends its interaction id to the ambient
     # run record's resumed-interaction collector.
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         with collect_resumed_interactions() as resumed:
             await visit_module.visit(
                 target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
@@ -455,9 +710,10 @@ def driven_turns(monkeypatch) -> list[str | None]:
     turns: list[str | None] = []
     run = continuation_module._run_continuation
 
-    async def _run(identity, fingerprint, tool, interaction_id, answer, drive_context, *args, **kwargs):
+    async def _run(*args, **kwargs):
+        drive_context = current_state_context()
         turns.append(drive_context.turn_id if drive_context is not None else None)
-        return await run(identity, fingerprint, tool, interaction_id, answer, drive_context, *args, **kwargs)
+        return await run(*args, **kwargs)
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _run)
     return turns
@@ -482,25 +738,23 @@ async def _redeliver(store: InteractionStore, fake_redis, iid: str) -> None:
     due = await store.claim_continuation_retry(fake_redis, iid, datetime.now(UTC) + timedelta(days=1), 1000, 10000)
     assert isinstance(due, ContinuationDue)
     continuation_dispatch_module.redeliver_continuation(store, due)
-    for _ in range(50):
-        tasks = {t for t in continuation_dispatch_module._CONTINUATION_TASKS if not t.done()}
-        if not tasks:
-            break
-        await asyncio.wait(tasks, timeout=0.1)
+    await poll_until(lambda: all(task.done() for task in continuation_dispatch_module._CONTINUATION_TASKS))
     await asyncio.sleep(0)
 
 
 async def test_a_resume_from_another_turn_moves_the_park_turns_held_writes_to_it(
     store, fake_redis, rekeys, unmade, driven_turns, due_at_settle
 ):
-    resumer = StateContext(door="conversation", candidates=_candidates(), actor="u-2", turn_id="t-2")
+    resumer = StateContext(
+        door="api:conversations-messages", candidates=visit_candidates(), thread=None, actor="u-2", turn_id="t-2"
+    )
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app_under(resumer):
+    async with resume_tool_app(resumer):
         outcome = await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
         )
     assert outcome.kind == "result"
-    assert rekeys == [("t-1", "t-2", subject_keys_of(_candidates()))]
+    assert rekeys == [("t-1", "t-2", subject_keys_of(visit_candidates()))]
     assert unmade == []
     assert driven_turns == ["t-2"]
     # The move follows the clear of the due record, which names the park's context as the re-drive.
@@ -509,7 +763,7 @@ async def test_a_resume_from_another_turn_moves_the_park_turns_held_writes_to_it
 
 async def test_a_resume_from_the_park_turn_itself_moves_nothing(store, fake_redis, rekeys, unmade, driven_turns):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
         )
@@ -524,9 +778,9 @@ async def test_a_resume_from_outside_a_turn_finishes_the_park_turns_held_writes_
     # The resumed run's reply lands no conversation record, so it never has a delivery status:
     # what the park turn held for its reply is finished unmade once the due record is cleared, and
     # the drive holds nothing under a turn that never lands.
-    no_turn = StateContext(door="api", candidates=_candidates(), actor="u-2")
+    no_turn = StateContext(door="api:tools", candidates=visit_candidates(), thread=None, actor="u-2")
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app_under(no_turn):
+    async with resume_tool_app(no_turn):
         await visit_module.visit(
             target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
         )
@@ -542,10 +796,8 @@ async def test_a_resume_under_no_state_context_finishes_the_park_turn_and_drives
     # A live receiver resuming with no state context of its own: no record lands under the park turn,
     # so what it held is finished unmade, and the drive holds nothing under a turn that never lands.
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app_under(None):
-        await visit_module._resume_one(
-            store, None, None, ResumeItem(id="i1", payload={"value": 1}), True, {"value": 1}, None
-        )
+    async with _app_under_no_context():
+        await visit_module._resume_one(store, None, ResumeItem(id="i1", payload={"value": 1}), True, {"value": 1}, None)
     assert rekeys == []
     assert unmade == ["t-1"]
     assert driven_turns == [None]
@@ -557,9 +809,9 @@ async def test_a_receiverless_turnless_resume_leaves_the_park_turns_writes_to_it
 ):
     # Without a receiver the run's own delivery lands its reply under the park turn, whose landing
     # settles what it held: nothing is moved or finished, and the drive holds under that same turn.
-    no_turn = StateContext(door="api", candidates=_candidates(), actor="u-2")
+    no_turn = StateContext(door="api:tools", candidates=visit_candidates(), thread=None, actor="u-2")
     await store.add(fake_redis, _caller_park(store, "i1", run_delivery_id="rid-1"), idle_ttl=86400, to="caller")
-    async with _app_under(no_turn):
+    async with resume_tool_app(no_turn):
         await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -573,13 +825,15 @@ async def test_a_receiverless_turnless_resume_leaves_the_park_turns_writes_to_it
     assert driven_turns == ["t-1"]
 
 
-async def test_a_hook_resume_drives_under_the_parks_own_context(store, fake_redis, rekeys, unmade):
+async def test_a_hook_resume_drives_under_the_parks_own_context(store, fake_redis, monkeypatch, rekeys, unmade):
+    # With no database the drive opens no runs-index row, so its context names no run.
+    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
     # A hook door resumes under its own door and no turn; the run's reply is its own delivery under
-    # the park turn, so the drive holds its outcome writes there under the park's conversation door,
-    # and a re-park records the park's own context.
-    hook = StateContext(door="hook", candidates=_candidates(), actor=None)
+    # the park turn, so the drive holds its outcome writes on that turn, under the ``continuation``
+    # door, and a re-park records that same context.
+    hook = StateContext(door="hook", candidates=visit_candidates(), thread=None, actor=None)
     await store.add(fake_redis, _caller_park(store, "i1", run_delivery_id="rid-1"), idle_ttl=86400, to="caller")
-    async with _app_under(hook):
+    async with resume_tool_app(hook):
         await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -590,10 +844,11 @@ async def test_a_hook_resume_drives_under_the_parks_own_context(store, fake_redi
         )
     assert rekeys == []
     assert unmade == []
-    (finished,) = [e for e in await store.list_parked_for(fake_redis, _candidates()) if e["status"] == "finished"]
+    (finished,) = [e for e in await store.list_parked_for(fake_redis, visit_candidates()) if e["status"] == "finished"]
     assert finished["result"]["held_turn"] == "t-1"
-    assert finished["result"]["held_door"] == "conversation"
-    assert finished["result"]["repark_context"] == _context().model_dump(mode="json")
+    assert finished["result"]["held_door"] == continuation_frame.CONTINUATION_DOOR.name
+    resumed = visit_state_context().model_copy(update={"door": continuation_frame.CONTINUATION_DOOR.name})
+    assert finished["result"]["repark_context"] == resumed.model_dump(mode="json")
 
 
 async def test_a_failed_move_after_the_due_is_cleared_raises_to_the_receiver(
@@ -606,9 +861,11 @@ async def test_a_failed_move_after_the_due_is_cleared_raises_to_the_receiver(
         raise ConnectionError("states store down")
 
     monkeypatch.setattr(park_turn_writes, "rekey_outcome_writes", _rekey)
-    resumer = StateContext(door="conversation", candidates=_candidates(), actor="u-2", turn_id="t-2")
+    resumer = StateContext(
+        door="api:conversations-messages", candidates=visit_candidates(), thread=None, actor="u-2", turn_id="t-2"
+    )
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app_under(resumer):
+    async with resume_tool_app(resumer):
         with pytest.raises(ConnectionError, match="states store down"):
             await visit_module.visit(
                 target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
@@ -618,17 +875,12 @@ async def test_a_failed_move_after_the_due_is_cleared_raises_to_the_receiver(
     assert not await _due_present(store, fake_redis, "i1")
 
 
-@pytest.mark.parametrize(
-    "resumer",
-    [
-        StateContext(door="conversation", candidates=_candidates(), actor="u-2", turn_id="t-2"),
-        StateContext(door="api", candidates=_candidates(), actor="u-2"),
-    ],
-    ids=["another-turn", "no-turn"],
-)
 async def test_a_live_resume_whose_due_clear_fails_leaves_the_park_turns_writes_to_the_reaper(
-    store, fake_redis, monkeypatch, rekeys, unmade, resumer
+    store, fake_redis, monkeypatch, rekeys, unmade
 ):
+    resumer = StateContext(
+        door="api:conversations-messages", candidates=visit_candidates(), thread=None, actor="u-2", turn_id="t-2"
+    )
     # The due record still names the park's own context as the run's re-drive, so the park turn's
     # held writes stay where that re-drive's reply lands: under the park turn.
     _fail_due_clear_once(monkeypatch)
@@ -639,7 +891,7 @@ async def test_a_live_resume_whose_due_clear_fails_leaves_the_park_turns_writes_
         to="caller",
         run_delivery_id="rid-1",
     )
-    async with _app_under(resumer):
+    async with resume_tool_app(resumer):
         with pytest.raises(ConnectionError, match="interactions store down"):
             await visit_module.visit(
                 target_name="t",
@@ -654,21 +906,59 @@ async def test_a_live_resume_whose_due_clear_fails_leaves_the_park_turns_writes_
 
         await _redeliver(store, fake_redis, "i1")
 
-    (finished,) = [e for e in await store.list_parked_for(fake_redis, _candidates()) if e["status"] == "finished"]
+    (finished,) = [e for e in await store.list_parked_for(fake_redis, visit_candidates()) if e["status"] == "finished"]
     assert finished["result"]["held_turn"] == "t-1"
-    assert finished["result"]["held_door"] == "conversation"
+    assert finished["result"]["held_door"] == continuation_frame.CONTINUATION_DOOR.name
     assert rekeys == []
     assert unmade == []
+    assert not await _due_present(store, fake_redis, "i1")
+
+
+async def test_a_live_resume_that_raises_leaves_its_record_due_now_and_the_park_turns_writes_to_the_reaper(
+    store, fake_redis, rekeys, unmade
+):
+    # The resumer has no turn, so the run's write on the reply's outcome raises inside the drive: the end is not
+    # recorded, the receiver reads the raise, and the record is made due at once for a delivery with no receiver.
+    resumer = StateContext(door="api:tools", candidates=visit_candidates(), thread=None, actor="u-2")
+    await store.add(
+        fake_redis,
+        _caller_park(store, "i1", run_delivery_id="rid-1"),
+        idle_ttl=86400,
+        to="caller",
+        run_delivery_id="rid-1",
+    )
+    async with resume_tool_app(resumer):
+        before = int(datetime.now(UTC).timestamp() * 1000)
+        with pytest.raises(OutcomeWriteRefusedError):
+            await visit_module.visit(
+                target_name="t",
+                cancel=[],
+                resume=[ResumeItem(id="i1", payload={"kind": "outcome_context"})],
+                start=None,
+                extras={},
+            )
+        assert rekeys == []
+        assert unmade == []
+        assert await _due_present(store, fake_redis, "i1")
+        assert await fake_redis.zscore(store.continuation_due_index_key, "i1") <= before + _DUE_NOW_MS
+
+        await _redeliver(store, fake_redis, "i1")
+
+    (finished,) = [e for e in await store.list_parked_for(fake_redis, visit_candidates()) if e["status"] == "finished"]
+    assert finished["result"]["held_turn"] == "t-1"
+    assert rekeys == []
     assert not await _due_present(store, fake_redis, "i1")
 
 
 async def test_a_live_repark_moves_the_park_turns_held_writes_after_the_due_is_cleared(
     store, fake_redis, rekeys, unmade, due_at_settle
 ):
-    resumer = StateContext(door="conversation", candidates=_candidates(), actor="u-2", turn_id="t-2")
+    resumer = StateContext(
+        door="api:conversations-messages", candidates=visit_candidates(), thread=None, actor="u-2", turn_id="t-2"
+    )
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
     await store.add(fake_redis, _caller_park(store, "c2", gid="g1"), idle_ttl=86400, to="caller")
-    async with _app_under(resumer):
+    async with resume_tool_app(resumer):
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -677,18 +967,19 @@ async def test_a_live_repark_moves_the_park_turns_held_writes_after_the_due_is_c
             extras={},
         )
     assert outcome.kind == "asks"
-    assert rekeys == [("t-1", "t-2", subject_keys_of(_candidates()))]
+    assert rekeys == [("t-1", "t-2", subject_keys_of(visit_candidates()))]
     assert unmade == []
     assert due_at_settle == [False]
 
 
-async def test_a_live_raise_moves_the_park_turns_held_writes_after_the_due_is_cleared(
-    store, fake_redis, rekeys, unmade, due_at_settle
+async def test_a_live_raise_keeps_the_park_turns_held_writes_for_the_delivery_made_due_now(
+    store, fake_redis, rekeys, unmade
 ):
-    # The resumer's turn lands an error record, which finishes what it then holds unmade.
-    resumer = StateContext(door="conversation", candidates=_candidates(), actor="u-2", turn_id="t-2")
+    resumer = StateContext(
+        door="api:conversations-messages", candidates=visit_candidates(), thread=None, actor="u-2", turn_id="t-2"
+    )
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app_under(resumer):
+    async with resume_tool_app(resumer):
         with pytest.raises(RuntimeError, match="resume drive blew up"):
             await visit_module.visit(
                 target_name="t",
@@ -697,18 +988,19 @@ async def test_a_live_raise_moves_the_park_turns_held_writes_after_the_due_is_cl
                 start=None,
                 extras={},
             )
-    assert rekeys == [("t-1", "t-2", subject_keys_of(_candidates()))]
+    assert rekeys == []
     assert unmade == []
-    assert due_at_settle == [False]
-    assert not await _due_present(store, fake_redis, "i1")
+    assert await _due_present(store, fake_redis, "i1")
 
 
 async def test_a_live_failed_terminal_moves_the_park_turns_held_writes_after_the_due_is_cleared(
     store, fake_redis, rekeys, unmade, due_at_settle
 ):
-    resumer = StateContext(door="conversation", candidates=_candidates(), actor="u-2", turn_id="t-2")
+    resumer = StateContext(
+        door="api:conversations-messages", candidates=visit_candidates(), thread=None, actor="u-2", turn_id="t-2"
+    )
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app_under(resumer):
+    async with resume_tool_app(resumer):
         with pytest.raises(RunTerminalFailed):
             await visit_module.visit(
                 target_name="t",
@@ -717,7 +1009,7 @@ async def test_a_live_failed_terminal_moves_the_park_turns_held_writes_after_the
                 start=None,
                 extras={},
             )
-    assert rekeys == [("t-1", "t-2", subject_keys_of(_candidates()))]
+    assert rekeys == [("t-1", "t-2", subject_keys_of(visit_candidates()))]
     assert unmade == []
     assert due_at_settle == [False]
     assert not await _due_present(store, fake_redis, "i1")
@@ -733,15 +1025,17 @@ async def test_a_live_drive_of_a_run_taken_down_mid_drive_settles_after_the_due_
         raise ParkRunTakenDownError("resume of 'i1' refused: its run was taken down")
 
     monkeypatch.setattr(continuation_module, "_run_continuation", _taken_down_mid_drive)
-    resumer = StateContext(door="conversation", candidates=_candidates(), actor="u-2", turn_id="t-2")
+    resumer = StateContext(
+        door="api:conversations-messages", candidates=visit_candidates(), thread=None, actor="u-2", turn_id="t-2"
+    )
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app_under(resumer):
+    async with resume_tool_app(resumer):
         with pytest.raises(ParkRunTakenDownError):
             await visit_module.visit(
                 target_name="t", cancel=[], resume=[ResumeItem(id="i1", payload={"value": 1})], start=None, extras={}
             )
     assert unmade == ["t-1"]
-    assert rekeys == [("t-1", "t-2", subject_keys_of(_candidates()))]
+    assert rekeys == [("t-1", "t-2", subject_keys_of(visit_candidates()))]
     assert due_at_settle == [True, False]
     assert not await _due_present(store, fake_redis, "i1")
 
@@ -753,7 +1047,7 @@ async def test_receiverless_resume_subject_tracks_the_terminal(store, fake_redis
     # A hook/schedule resume of a caller ask: no live receiver, so the chokepoint subject-tracks
     # the terminal (no address on the run) rather than returning it inline.
     await store.add(fake_redis, _caller_park(store, "i1", run_delivery_id="rid-1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -765,19 +1059,20 @@ async def test_receiverless_resume_subject_tracks_the_terminal(store, fake_redis
     assert outcome.action == "resumed"
     assert outcome.kind == "none"  # nothing returned inline
     # The terminal waits on the subject under the run's completion id, for the next caller run to take.
-    entries = await store.list_parked_for(fake_redis, _candidates())
+    entries = await store.list_parked_for(fake_redis, visit_candidates())
     finished = [e for e in entries if e["status"] == "finished"]
     assert len(finished) == 1
     assert finished[0]["result"]["value"] == 7
     assert finished[0]["result"]["status"] == "success"
 
 
-# --- the two plain-raise arms ---------------------------------------------------
+# --- a raise that leaves the answer to be delivered again -----------------------
 
 
-async def test_plain_raise_with_receiver_clears_due_and_propagates(store, fake_redis):
+async def test_plain_raise_with_receiver_makes_the_record_due_now_and_propagates(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1"), idle_ttl=86400, to="caller")
-    async with _app():
+    before = int(datetime.now(UTC).timestamp() * 1000)
+    async with resume_tool_app():
         with pytest.raises(RuntimeError, match="resume drive blew up"):
             await visit_module.visit(
                 target_name="t",
@@ -786,12 +1081,49 @@ async def test_plain_raise_with_receiver_clears_due_and_propagates(store, fake_r
                 start=None,
                 extras={},
             )
-    assert not await _due_present(store, fake_redis, "i1")  # a live receiver owns the failure: due cleared
+    # The receiver reads the raise; the end was not recorded, so the answer is delivered again with no receiver.
+    assert await _due_present(store, fake_redis, "i1")
+    assert await fake_redis.zscore(store.continuation_due_index_key, "i1") <= before + _DUE_NOW_MS
 
 
-async def test_plain_raise_receiverless_keeps_due_for_the_reaper(store, fake_redis):
+@pytest.mark.parametrize("receives_outcome", [True, False], ids=["receiver", "receiver-less"])
+async def test_a_cancelled_drives_record_is_due_now_with_a_receiver_alone_and_the_cancel_goes_on(
+    store, fake_redis, monkeypatch, receives_outcome: bool
+):
     await store.add(fake_redis, _caller_park(store, "i1", run_delivery_id="rid-1"), idle_ttl=86400, to="caller")
-    async with _app():
+    driving = asyncio.Event()
+
+    async def _held(*_arguments: Any, **_named: Any) -> Any:
+        driving.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(continuation_module, "_run_continuation", _held)
+    before = int(datetime.now(UTC).timestamp() * 1000)
+    async with resume_tool_app():
+        visiting = asyncio.create_task(
+            visit_module.visit(
+                target_name="t",
+                cancel=[],
+                resume=[ResumeItem(id="i1", payload="go")],
+                start=None,
+                extras={},
+                receives_outcome=receives_outcome,
+            )
+        )
+        await wait_reached(driving, "the resume's drive")
+        visiting.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await visiting
+
+    assert await _due_present(store, fake_redis, "i1")
+    due_at = await fake_redis.zscore(store.continuation_due_index_key, "i1")
+    assert (due_at <= before + _DUE_NOW_MS) is receives_outcome
+
+
+async def test_a_plain_raise_with_no_receiver_leaves_the_record_at_its_own_time_and_propagates(store, fake_redis):
+    await store.add(fake_redis, _caller_park(store, "i1", run_delivery_id="rid-1"), idle_ttl=86400, to="caller")
+    before = int(datetime.now(UTC).timestamp() * 1000)
+    async with resume_tool_app():
         with pytest.raises(RuntimeError, match="resume drive blew up"):
             await visit_module.visit(
                 target_name="t",
@@ -801,12 +1133,13 @@ async def test_plain_raise_receiverless_keeps_due_for_the_reaper(store, fake_red
                 extras={},
                 receives_outcome=False,
             )
-    assert await _due_present(store, fake_redis, "i1")  # no receiver: the record is KEPT so the reaper redelivers
+    assert await _due_present(store, fake_redis, "i1")
+    assert await fake_redis.zscore(store.continuation_due_index_key, "i1") > before + _DUE_NOW_MS
 
 
 async def test_park_resume_failed_delivers_failed(store, fake_redis):
     await store.add(fake_redis, _caller_park(store, "i1", run_delivery_id="rid-1"), idle_ttl=86400, to="caller")
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],
@@ -818,7 +1151,7 @@ async def test_park_resume_failed_delivers_failed(store, fake_redis):
     assert outcome.action == "resumed"
     # A failed terminal is subject-tracked FAILED and the due record is cleared (no redelivery).
     assert not await _due_present(store, fake_redis, "i1")
-    entries = await store.list_parked_for(fake_redis, _candidates())
+    entries = await store.list_parked_for(fake_redis, visit_candidates())
     failed = [e for e in entries if e["status"] == "failed"]
     assert len(failed) == 1
 
@@ -830,7 +1163,7 @@ async def test_undeclared_extras_key_raises_before_start(store):
     async def _start(extras):
         raise AssertionError("start must not run when an extras key is undeclared")
 
-    async with _app():
+    async with resume_tool_app():
         with pytest.raises(UndeclaredExtrasKeyError):
             await visit_module.visit(
                 target_name="extras_target", cancel=[], resume=[], start=_start, extras={"undeclared": 1}
@@ -841,35 +1174,9 @@ async def test_declared_extras_key_is_accepted(store):
     async def _start(extras):
         return dict(extras)
 
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="extras_target", cancel=[], resume=[], start=_start, extras={"declared": 5}
-        )
-    assert outcome.kind == "result"
-    assert outcome.result == {"declared": 5}
-
-
-async def test_agent_target_undeclared_extras_key_raises_before_start(store):
-    # An AGENT target declares its keys through its ``extras_keys`` class attribute; an undeclared
-    # key is refused by the same pre-check, before the start runs.
-    async def _start(extras):
-        raise AssertionError("start must not run when an agent extras key is undeclared")
-
-    async with _agent_app():
-        with pytest.raises(UndeclaredExtrasKeyError):
-            await visit_module.visit(
-                target_name="extras_agent", cancel=[], resume=[], start=_start, extras={"undeclared": 1}
-            )
-
-
-async def test_agent_target_declared_extras_key_is_accepted(store):
-    # The key the agent declares through ``extras_keys`` passes the pre-check and the start runs.
-    async def _start(extras):
-        return dict(extras)
-
-    async with _agent_app():
-        outcome = await visit_module.visit(
-            target_name="extras_agent", cancel=[], resume=[], start=_start, extras={"declared": 5}
         )
     assert outcome.kind == "result"
     assert outcome.result == {"declared": 5}
@@ -904,7 +1211,7 @@ def _reacting_caller_park(store: InteractionStore, iid: str, *, reactions: dict,
         to="caller",
         continuation_tool="resume_tool",
         continuation_identity="svc-key",
-        continuation_state_context=_context(),
+        continuation_state_context=visit_state_context(),
         expiry_at=expiry,
         reaction_tool="react_tool",
     )
@@ -933,7 +1240,7 @@ async def test_caller_resume_submitted_rejection_refuses_the_visit(store, fake_r
         idle_ttl=86400,
         to="caller",
     )
-    async with _app():
+    async with resume_tool_app():
         with pytest.raises(VisitRequestError) as exc:
             await visit_module.visit(
                 target_name="t",
@@ -964,7 +1271,7 @@ async def test_caller_resume_submitted_clean_resolves(store, fake_redis, fake_cl
         idle_ttl=86400,
         to="caller",
     )
-    async with _app():
+    async with resume_tool_app():
         outcome = await visit_module.visit(
             target_name="t",
             cancel=[],

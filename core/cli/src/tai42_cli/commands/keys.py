@@ -124,7 +124,7 @@ def edit_key(
     omitting the flag entirely.
 
     De-scoping this key (or its owner) also NARROWS what every hook and trigger link
-    bound to it as its ``execution_key`` may call at its next fire — see ``tai hooks
+    bound to it as its ``runs_as`` may call at its next fire — see ``tai hooks
     list`` for which records bind it.
 
     Example: ``tai keys edit alice --scope read --scope write``
@@ -187,7 +187,7 @@ def delete_key(ctx: typer.Context, user: Annotated[str, typer.Argument(help="The
     """Revoke a key (immediate: the next request fails to auth).
 
     Revoking also STOPS every hook and trigger link bound to this key as its
-    ``execution_key`` — their next fire is refused. Run ``tai hooks list`` and
+    ``runs_as`` — their next fire is refused. Run ``tai hooks list`` and
     ``tai hooks trigger-links`` first to see which records bind it.
 
     Example: ``tai keys delete alice``

@@ -16,20 +16,16 @@ from typing import Any, cast
 import pytest
 from tai42_kit.backend import private_loop
 from tai42_kit.backend.private_loop import Task
+from tai42_kit.backend.testing import sleep_then
 
 from tai42_backend_celery.core.task_loops import PrivateLoops
-
-
-async def _sleep_then(seconds: float, value: object = None) -> object:
-    await asyncio.sleep(seconds)
-    return value
 
 
 def test_a_private_loop_runs_a_job_and_serves_the_next(loop_releases) -> None:
     loops = PrivateLoops()
 
-    assert loops.run(_sleep_then(0, 1)) == 1
-    assert loops.run(_sleep_then(0, 2)) == 2
+    assert loops.run(sleep_then(0, 1)) == 1
+    assert loops.run(sleep_then(0, 2)) == 2
 
     assert loops.count == 1
     loops.close()
@@ -139,7 +135,7 @@ def test_a_job_for_which_no_loop_could_be_taken_closes_its_coroutine(stub_app, m
         raise OSError(errno.EMFILE, "Too many open files")
 
     monkeypatch.setattr(asyncio, "new_event_loop", _no_loop)
-    unrun = _sleep_then(0, 1)
+    unrun = sleep_then(0, 1)
 
     with pytest.raises(OSError, match="Too many open files"):
         PrivateLoops().run(unrun)
@@ -230,14 +226,14 @@ def test_a_private_loop_that_fails_on_every_run_fails_its_job_at_once_and_is_ret
     assert isinstance(raised, OSError), f"the job never ended: {raised!r}"
     assert raised.errno == errno.EBADF
     assert loops.count == 0
-    assert loops.run(_sleep_then(0, "ok")) == "ok"
+    assert loops.run(sleep_then(0, "ok")) == "ok"
     loops.close()
 
 
 def test_a_private_job_run_inside_another_job_s_loop_retires_the_inner_loop(stub_app) -> None:
     """The inner job takes a loop of its own, which cannot run while the outer one does: it raises and is retired."""
     loops = PrivateLoops()
-    inner = _sleep_then(0, "inner")
+    inner = sleep_then(0, "inner")
 
     async def _runs_a_job_inside() -> tuple[BaseException | None, bool]:
         try:

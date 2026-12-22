@@ -13,6 +13,7 @@ from __future__ import annotations
 import pytest
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata, RouteRegistry, load_api_routes
 
@@ -45,6 +46,7 @@ def test_declared_metadata_populates_the_record() -> None:
             error_statuses=(400, 401, 503),
             success_status=202,
         ),
+        door=TEST_ROUTES_DOOR.name,
     )
     (meta,) = registry.routes()
     assert meta.reload_gated is True
@@ -69,6 +71,7 @@ def test_undeclared_route_records_trivial_defaults() -> None:
         request_model=None,
         response_model=None,
         no_body_reason="test fixture: response body not under test",
+        door=TEST_ROUTES_DOOR.name,
     )
     (meta,) = registry.routes()
     assert meta.reload_gated is False
@@ -100,6 +103,7 @@ def _record_declaring(registry: RouteRegistry, *, holds_writer_exit: bool, answe
             error_statuses=(400, 401),
             success_status=200,
         ),
+        door=TEST_ROUTES_DOOR.name,
     )
 
 
@@ -145,6 +149,7 @@ def test_docstring_becomes_description() -> None:
         request_model=None,
         response_model=None,
         no_body_reason="test fixture: response body not under test",
+        door=TEST_ROUTES_DOOR.name,
     )
     (meta,) = registry.routes()
     assert meta.description == "A plain read."
@@ -177,6 +182,7 @@ def _record_media(
         response_model=_Body,
         enveloped=enveloped,
         success_media_types=media,
+        door=TEST_ROUTES_DOOR.name,
     )
 
 
@@ -232,6 +238,7 @@ def test_missing_summary_is_rejected_loudly() -> None:
             authed=True,
             request_model=None,
             response_model=None,
+            door=TEST_ROUTES_DOOR.name,
         )
 
 
@@ -248,6 +255,7 @@ def test_missing_tags_is_rejected_loudly() -> None:
             authed=True,
             request_model=None,
             response_model=None,
+            door=TEST_ROUTES_DOOR.name,
         )
 
 
@@ -255,7 +263,7 @@ def test_missing_tags_is_rejected_loudly() -> None:
 
 
 def test_version_moves_on_every_record() -> None:
-    # A consumer that derives a table from the registry (the rate limiter's public-door
+    # A consumer that derives a table from the registry (the rate limiter's public-route
     # coverage) memoizes against this number: it must move on EVERY record, including a
     # reload re-recording the same metadata, or that consumer keeps matching requests
     # against the previous deployment's doors.
@@ -274,6 +282,7 @@ def test_version_moves_on_every_record() -> None:
             request_model=None,
             response_model=None,
             no_body_reason="test fixture: response body not under test",
+            door=TEST_ROUTES_DOOR.name,
         )
     assert registry.version == start + 2
 
@@ -294,6 +303,7 @@ def test_version_does_not_move_on_a_refused_record() -> None:
             authed=True,
             request_model=None,
             response_model=None,
+            door=TEST_ROUTES_DOOR.name,
         )
     assert registry.version == start
 

@@ -10,22 +10,22 @@ The authed CRUD doors the operator and Studio drive over the routing table.
   replace a route from a door-discriminated route create body. An ``api`` row's minted
   ``callback_secret`` (present only when the row declares a ``callback_url``) is returned
   ONCE here and never again. Binding the route's
-  ``execution_key`` is a pass-role decision the operation takes before any write.
+  ``runs_as`` key is a pass-role decision the operation takes before any write.
 - ``DELETE /api/conversations/{route_name}`` (AUTHED) — delete a route by name; an
   unknown name is a loud 404.
-- ``GET /api/conversations/{route_name}/threads`` (AUTHED, admin) — the route's threads,
-  newest activity first, paged by ``?page=``/``?pageSize=`` and optionally filtered by
-  ``?status=`` (a delivery-status the summary must match) and ``?address=`` (a substring of
-  the thread-id client-address suffix). A filter is a bounded post-scan, so the envelope
-  carries ``truncated``.
-- ``GET /api/conversations/{route_name}/messages/search?q=`` (AUTHED, admin) — every record
-  on the route whose inbound text or answer contains ``q``, across all its threads, paged the
-  same way. A bounded scan, so the envelope carries ``truncated``.
-- ``GET /api/conversations/{route_name}/transcript?thread_id=`` (AUTHED) — one thread's
-  transcript, paged the same way, ordered by ``?order=asc|desc`` and optionally filtered by
-  ``?q=`` (a bounded scan over the record text, so the envelope carries ``truncated``). The
-  thread id is a query value because it holds a percent-encoded principal that no path
-  spelling round-trips.
+- ``GET /api/conversations/{route_name}/threads`` (AUTHED, the route's readers) — the
+  route's threads, newest activity first, paged by ``?cursor=``/``?page_size=`` and
+  optionally filtered by ``?status=`` (a delivery-status the summary must match) and
+  ``?address=`` (a substring of the thread-id client-address suffix). A filter is a bounded
+  post-scan, so the envelope carries ``truncated``.
+- ``GET /api/conversations/{route_name}/messages/search?q=`` (AUTHED, the route's readers) —
+  every record on the route whose inbound text or answer contains ``q``, across all its
+  threads, paged the same way. A bounded scan, so the envelope carries ``truncated``.
+- ``GET /api/conversations/{route_name}/transcript?thread_id=`` (AUTHED, the route's readers
+  and an api thread's own principal) — one thread's transcript, paged the same way, ordered
+  by ``?order=asc|desc`` and optionally filtered by ``?q=`` (a bounded scan over the record
+  text, so the envelope carries ``truncated``). The thread id is a query value because it
+  holds a percent-encoded principal that no path spelling round-trips.
 - ``DELETE /api/conversations/{route_name}/thread?thread_id=`` (AUTHED) — forget one
   thread: its agent checkpoint, its answer records and its thread indexes. Forgetting is
   absolute — a valid id on its own route always succeeds, ``removed=0`` when nothing is
@@ -43,8 +43,8 @@ The authed CRUD doors the operator and Studio drive over the routing table.
   ``{thread_id, text, address, media?, options?}``; returns ``{message_id, thread_id}``. The
   ``thread_id`` and ``address`` ride the body because the id holds a percent-encoded
   principal; ``media``/``options`` are OPTIONAL richer-send forms delivered with the text.
-- ``GET /api/conversations/{route_name}/thread/mode?thread_id=`` (AUTHED) — read a thread's
-  control mode and its source (``thread`` override or ``route`` default).
+- ``GET /api/conversations/{route_name}/thread/mode?thread_id=`` (AUTHED, the route's readers)
+  — read a thread's control mode and its source (``thread`` override or ``route`` default).
 - ``PUT /api/conversations/{route_name}/thread/mode`` (AUTHED) — set a thread's mode override
   from a ``{thread_id, mode}`` body.
 
@@ -70,31 +70,25 @@ with the read-one route door.
 Also here: the two authed turn-submission doors (message + event). Importing this package
 registers every route.
 Thin adapters over ``tai42_skeleton.operations.conversations`` — no routing logic here.
-``get_current_user_id`` is homed at this package alias so a test's patch here is the single
+``acting_principal`` is homed at this package alias so a test's patch here is the single
 seam the submission doors read through at call time.
 """
 
 from __future__ import annotations
 
-from tai42_contract.access_control import get_current_user_id
+from tai42_skeleton.access_control.user import acting_principal
 
 from .extractors import (
-    _extract_message_search_query,
-    _extract_page_window,
-    _extract_paging,
     _extract_person_locale_body,
     _extract_route_create,
     _extract_target_config,
-    _extract_thread_delete_query,
     _extract_thread_message,
     _extract_thread_mode_body,
     _extract_thread_mode_query,
-    _extract_transcript_query,
 )
 from .routes import (
     _delete_conversation_person_op,
     _delete_conversation_thread_op,
-    _list_conversation_threads_op,
     _set_conversation_config_op,
     create_conversation_route,
     delete_conversation_config,
@@ -116,6 +110,8 @@ from .routes import (
     set_conversation_config,
     set_conversation_person_locale,
     set_conversation_thread_mode,
+    share_conversation_route,
+    unshare_conversation_route,
 )
 from .submissions import ConversationTurnAck, send_conversation_event, send_conversation_message
 
@@ -123,19 +119,14 @@ __all__ = [
     "ConversationTurnAck",
     "_delete_conversation_person_op",
     "_delete_conversation_thread_op",
-    "_extract_message_search_query",
-    "_extract_page_window",
-    "_extract_paging",
     "_extract_person_locale_body",
     "_extract_route_create",
     "_extract_target_config",
-    "_extract_thread_delete_query",
     "_extract_thread_message",
     "_extract_thread_mode_body",
     "_extract_thread_mode_query",
-    "_extract_transcript_query",
-    "_list_conversation_threads_op",
     "_set_conversation_config_op",
+    "acting_principal",
     "create_conversation_route",
     "delete_conversation_config",
     "delete_conversation_person",
@@ -147,7 +138,6 @@ __all__ = [
     "get_conversation_route",
     "get_conversation_thread",
     "get_conversation_thread_mode",
-    "get_current_user_id",
     "list_conversation_configs",
     "list_conversation_routes",
     "list_conversation_threads",
@@ -159,4 +149,6 @@ __all__ = [
     "set_conversation_config",
     "set_conversation_person_locale",
     "set_conversation_thread_mode",
+    "share_conversation_route",
+    "unshare_conversation_route",
 ]

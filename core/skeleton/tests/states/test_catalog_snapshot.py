@@ -15,6 +15,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import ValueValidationError
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateSubject, StateTemplateDocument, WriteOrigin
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until_blocking
 
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
@@ -24,6 +25,8 @@ from tai42_skeleton.states.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
 from .fake_service_store import _FakeApp
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 _ORIGIN = WriteOrigin(consumer="probe")
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
@@ -37,7 +40,7 @@ def _decl(description: str = "") -> StateDeclaration:
 
 
 @pytest.fixture
-def services(pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch):
+def services(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     with tai42_app.bound(_FakeApp()):
         yield StatesService(store=PostgresStatesStore()), StatesService(store=PostgresStatesStore())
@@ -48,19 +51,19 @@ def _statements(pg: FakeStatesPg, since: int) -> list[str]:
 
 
 async def test_a_hit_serves_from_one_version_probe(
-    services: tuple[StatesService, StatesService], pg: FakeStatesPg
+    services: tuple[StatesService, StatesService], states_pg: FakeStatesPg
 ) -> None:
     a, _b = services
     await a.put_declaration(_decl())
     await a.get_declaration("alerts")
-    mark = len(pg.executed)
+    mark = len(states_pg.executed)
     served = await a.get_declaration("alerts")
     assert served is not None
-    assert _statements(pg, mark) == ["SELECT version FROM state_declarations WHERE name = %s"]
-    mark = len(pg.executed)
+    assert _statements(states_pg, mark) == ["SELECT version FROM state_declarations WHERE name = %s"]
+    mark = len(states_pg.executed)
     await a.served_declaration("alerts")
     await a.list_attachments("alerts")
-    assert _statements(pg, mark) == ["SELECT version FROM state_declarations WHERE name = %s"] * 2
+    assert _statements(states_pg, mark) == ["SELECT version FROM state_declarations WHERE name = %s"] * 2
 
 
 async def test_a_remote_write_is_seen_on_the_next_call(services: tuple[StatesService, StatesService]) -> None:
@@ -200,7 +203,7 @@ async def test_a_read_overtaken_by_a_newer_read_serves_the_version_it_read(
         row = await real_get(name)
         calls["n"] += 1
         if calls["n"] == 1:
-            await gate.wait()
+            await park_until(gate)
         return row
 
     monkeypatch.setattr(a._store, "get_template", slow_first_get)
@@ -242,12 +245,14 @@ async def test_a_mutated_served_copy_leaves_the_snapshot_unchanged(
     assert "mutated" not in (await a.served_declaration("alerts"))["schema"]
 
 
-async def test_one_validator_per_version(services: tuple[StatesService, StatesService], pg: FakeStatesPg) -> None:
+async def test_one_validator_per_version(
+    services: tuple[StatesService, StatesService], states_pg: FakeStatesPg
+) -> None:
     a, _b = services
     await a.put_declaration(_decl())
     store = a._store
     catalog = a._catalog
-    version = pg.declarations["alerts"]["version"]
+    version = states_pg.declarations["alerts"]["version"]
     _v, _kinds, first = await store.read_apply_context("alerts", catalog=catalog)
     await a.replace("alerts", _SUBJECT, {"n": 1}, origin=_ORIGIN)
     await a.replace("alerts", _SUBJECT, {"n": 2}, origin=_ORIGIN)
@@ -257,12 +262,14 @@ async def test_one_validator_per_version(services: tuple[StatesService, StatesSe
     assert catalog.state_at("alerts", version).validator is first.validator  # type: ignore[union-attr]
     await store.upsert_declaration("alerts", "", _SCHEMA, ["thread"], "thread", None)
     await a.replace("alerts", _SUBJECT, {"n": 3}, origin=_ORIGIN)
-    bumped = catalog.state_at("alerts", pg.declarations["alerts"]["version"])
+    bumped = catalog.state_at("alerts", states_pg.declarations["alerts"]["version"])
     assert bumped is not None
     assert bumped.validator is not first.validator
 
 
-def test_one_validator_serves_two_threads(services: tuple[StatesService, StatesService], pg: FakeStatesPg) -> None:
+def test_one_validator_serves_two_threads(
+    services: tuple[StatesService, StatesService], states_pg: FakeStatesPg
+) -> None:
     a, _b = services
     asyncio.run(a.put_declaration(_decl()))
     _v, _kinds, entry = asyncio.run(a._store.read_apply_context("alerts", catalog=a._catalog))
@@ -278,13 +285,12 @@ def test_one_validator_serves_two_threads(services: tuple[StatesService, StatesS
     threads = [threading.Thread(target=validate, args=(i,)) for i in range(2)]
     for t in threads:
         t.start()
-    for t in threads:
-        t.join()
+    poll_until_blocking(lambda: not any(t.is_alive() for t in threads))
     assert errors == []
 
 
 def test_two_threads_with_their_own_loops_racing_a_miss(
-    services: tuple[StatesService, StatesService], pg: FakeStatesPg
+    services: tuple[StatesService, StatesService], states_pg: FakeStatesPg
 ) -> None:
     a, _b = services
     asyncio.run(a.put_declaration(_decl()))
@@ -292,20 +298,19 @@ def test_two_threads_with_their_own_loops_racing_a_miss(
     served: list[Any] = []
 
     def read() -> None:
-        barrier.wait()
+        barrier.wait(WAIT_TIMEOUT_S)
         served.append(asyncio.run(a.get_declaration("alerts")))
 
     threads = [threading.Thread(target=read) for _ in range(2)]
     for t in threads:
         t.start()
-    for t in threads:
-        t.join()
+    poll_until_blocking(lambda: not any(t.is_alive() for t in threads))
     assert [d.name for d in served] == ["alerts", "alerts"]
-    assert a._catalog.state_at("alerts", pg.declarations["alerts"]["version"]) is not None
+    assert a._catalog.state_at("alerts", states_pg.declarations["alerts"]["version"]) is not None
 
 
 async def test_the_higher_version_wins_on_insert(
-    services: tuple[StatesService, StatesService], pg: FakeStatesPg
+    services: tuple[StatesService, StatesService], states_pg: FakeStatesPg
 ) -> None:
     a, _b = services
     await a.put_declaration(_decl())
@@ -319,7 +324,7 @@ async def test_the_higher_version_wins_on_insert(
 
 
 async def test_a_failed_validator_build_leaves_no_entry(
-    services: tuple[StatesService, StatesService], pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
+    services: tuple[StatesService, StatesService], states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     a, _b = services
     await a.put_declaration(_decl())
@@ -342,12 +347,12 @@ async def test_a_failed_validator_build_leaves_no_entry(
 
 
 async def test_a_record_read_takes_one_narrow_declaration_row(
-    services: tuple[StatesService, StatesService], pg: FakeStatesPg
+    services: tuple[StatesService, StatesService], states_pg: FakeStatesPg
 ) -> None:
     a, _b = services
     await a.put_declaration(_decl())
     await a.replace("alerts", _SUBJECT, {"n": 1}, origin=_ORIGIN)
-    mark = len(pg.executed)
+    mark = len(states_pg.executed)
     await a.read("alerts", _SUBJECT)
-    decl_reads = [sql for sql in _statements(pg, mark) if "FROM state_declarations" in sql]
+    decl_reads = [sql for sql in _statements(states_pg, mark) if "FROM state_declarations" in sql]
     assert decl_reads == ["SELECT version, subject_kinds, default_subject_kind FROM state_declarations WHERE name = %s"]

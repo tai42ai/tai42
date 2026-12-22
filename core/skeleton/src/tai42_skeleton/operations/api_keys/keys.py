@@ -11,6 +11,7 @@ import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import api_key_lifecycle, management
 from tai42_skeleton.access_control.claim_links import ClaimLinkError
 from tai42_skeleton.access_control.claim_links import create_claim_link as _create_claim_link
+from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -46,7 +47,7 @@ async def list_tokens_payload() -> list[dict[str, Any]]:
     caller = await _pkg.resolve_caller()
     payload = await management.get_all_existing_tokens_payload()
     if not caller.is_admin:
-        payload = [p for p in payload if owner_of(p.get("policy_data")) == caller.caller_id]
+        payload = [p for p in payload if owner_of(p.get("policy_data")) == caller.principal]
     # Attach each key's PRINCIPAL (its owner) so the listing shows who a key belongs to.
     principals = {p["user_id"]: p for p in await management.list_principals()}
     for row in payload:
@@ -102,7 +103,7 @@ async def create_api_key(
     elif owner_user_id is None:
         # Admin: default to the admin's OWN principal (the owner behind an admin key, else
         # the admin session's own id); an admin may also name a service principal.
-        owner_user_id = caller.owner_claim or caller.caller_id
+        owner_user_id = caller.principal
 
     if owner_user_id is None:
         # Unreachable with the gate on: ``resolve_caller`` binds a caller id (it raises
@@ -143,6 +144,10 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
     drops an authorization ``condition`` or ``policy_data`` gate. ``updates`` is the sparse set of present
     fields (a single dict rather than flattened params, so "field absent" stays distinct from "field is
     ``null``" — the partial-edit semantics a flat signature cannot express).
+
+    Every refusal comes before the first write, but one. The policy is saved first, then its history, and
+    the description last, on the key's identity record: a record lost in between is a 409 that says the
+    rest was saved. After a server error, the same edit sent again completes it.
     """
     # OFF: access control disabled → refuse the edit with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
@@ -153,25 +158,40 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
     # check needs it).
     await ownership._authorize_key_edit(caller, user_id, updates)
 
-    updated = await _edit_key_policy(user_id, **updates)
+    policy_updates = {field: value for field, value in updates.items() if field != "description"}
+    if "description" in updates:
+        if not isinstance(updates["description"], str) or not updates["description"]:
+            raise BadRequestError("description must be a non-empty string")
+        # Read outside the ``try``: a fault of the identity store is no fault of the request.
+        state = await management.api_key_state(user_id)
+        try:
+            api_key_lifecycle.refuse_undescribable(user_id, state)
+        except ValueError as exc:
+            raise BadRequestError(str(exc)) from exc
+    updated = await _edit_key_policy(user_id, **policy_updates)
     # Store-first: the edit has landed in the enforced store (which invalidated the policy
     # cache) and returned the exact committed body; record it as a new PG version (see
     # ``_record_policy_version``).
     await _pkg._record_policy_version(user_id, updated)
+    if "description" in updates and not await api_key_lifecycle.write_key_description(user_id, updates["description"]):
+        raise ConflictError(
+            f"user id {user_id!r} lost its identity record while the edit ran: the description is not saved, "
+            "the rest of the edit was; send the edit again to see what the key takes now"
+        )
     return {"user_id": user_id, "updated": True}
 
 
 async def _edit_key_policy(user_id: str, **updates: Any) -> dict[str, Any]:
     """Write a partial key edit to the enforced store; return the committed body.
 
-    An unknown scope is a 400, an edit that would leave no enabled admin principal a 409, and
-    an unprovisioned ``user_id`` a 404.
+    An unknown scope is a 400, an edit that would leave no enabled admin principal or make the
+    deployment's own principal an admin a 409, and an unprovisioned ``user_id`` a 404.
     """
     try:
         updated = await api_key_lifecycle.edit_user_payload(user_id=user_id, **updates)
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    except LastAdminError as exc:
+    except (LastAdminError, DeploymentPrincipalAdminError) as exc:
         raise ConflictError(str(exc)) from exc
     if not updated:
         raise NotFoundError(f"user not found: {user_id!r}")
@@ -212,13 +232,14 @@ async def modify_api_key_scopes(
     if not add and not remove:
         raise BadRequestError("nothing to change: provide scopes to add or remove")
     caller = await _pkg.resolve_caller()
+    ownership.refuse_owned_key_grant_change(caller)
     stored_body = await management.get_policy_body(user_id)
     if stored_body is None:
         raise NotFoundError(f"user not found: {user_id!r}")
     if not caller.is_admin:
-        # A non-admin may edit only a key it owns, and may only ADD scopes ⊆ its own
+        # A non-admin account may edit only a key it owns, and may only ADD scopes ⊆ its own
         # (removing scopes never widens authority, so it carries no subset gate).
-        if owner_of(stored_body.get("policy_data")) != caller.caller_id:
+        if owner_of(stored_body.get("policy_data")) != caller.principal:
             raise ForbiddenError("you may only edit API keys you own")
         ownership._check_scope_subset(caller, add)
     stored_scopes = list(stored_body.get("scopes") or [])
@@ -241,6 +262,7 @@ async def modify_api_key_scopes(
 @operation(
     summary="Revoke an api key",
     tags=["access-control"],
+    destructive=True,
     errors=[BadRequestError, ForbiddenError, NotFoundError, NotSupportedError],
     response_model=RevokeAck,
 )
@@ -305,7 +327,7 @@ async def create_claim_link(api_key: str, ttl_seconds: int | None) -> dict[str, 
             api_key=api_key,
             caller_id=caller.caller_id,
             caller_is_admin=caller.is_admin,
-            caller_owner_claim=caller.owner_claim,
+            caller_principal=caller.principal,
             ttl_seconds=ttl_seconds,
         )
     except ClaimLinkError as exc:

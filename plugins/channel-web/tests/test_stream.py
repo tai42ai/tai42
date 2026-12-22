@@ -23,12 +23,10 @@ from tai42_channel_web.store import connection, transcript
 from tai42_channel_web.store.transcript import append_message
 from tai42_channel_web.stream import StreamLimitError, check_stream_admission, stream_transcript
 
-from .conftest import IDENTITY, VISITOR_ID, FakeRedis
+from .conftest import IDENTITY, TRANSCRIPT_KEY, VISITOR_ID, WORKING_KEY, FakeRedis
 
 pytestmark = pytest.mark.usefixtures("web_env")
 
-_TRANSCRIPT_KEY = f"channel:web:transcript:{IDENTITY}:{VISITOR_ID}"
-_WORKING_KEY = f"channel:web:working:{IDENTITY}:{VISITOR_ID}"
 _BACKLOG_DONE = "event: chat.backlog_done\ndata: {}\n\n"
 
 
@@ -104,7 +102,7 @@ async def test_backlog_emits_a_placeholder_for_a_malformed_entry(
     await append_message(IDENTITY, VISITOR_ID, "in", "one")
     # A stored entry the generator cannot render is replayed as a dedicated
     # placeholder frame, in place, rather than a silent gap in the history.
-    fake_redis.streams[_TRANSCRIPT_KEY].append(("999-0", {"garbage": "x"}))
+    fake_redis.streams[TRANSCRIPT_KEY].append(("999-0", {"garbage": "x"}))
 
     with caplog.at_level("WARNING"):
         frames = await _collect(_open_stream(_DisconnectedRequest(), web_settings()))
@@ -133,7 +131,7 @@ async def test_tail_emits_a_placeholder_for_a_malformed_entry(fake_redis: FakeRe
         async for frame in _open_stream(_AliveRequest(alive=1), web_settings()):
             frames.append(frame)
             if frame == _BACKLOG_DONE:
-                fake_redis.streams[_TRANSCRIPT_KEY] = [("1-0", {"garbage": "x"})]
+                fake_redis.streams[TRANSCRIPT_KEY] = [("1-0", {"garbage": "x"})]
     assert _event(frames[-1]) == "chat.unavailable"
     assert _data(frames[-1])["id"] == "1-0"
     assert any("malformed" in r.message for r in caplog.records)
@@ -175,8 +173,8 @@ async def test_one_read_emits_both_streams_in_entry_id_order(fake_redis: FakeRed
     async for frame in _open_stream(_AliveRequest(alive=1), web_settings()):
         frames.append(frame)
         if frame == _BACKLOG_DONE:
-            fake_redis.streams[_TRANSCRIPT_KEY] = [("3-0", _message_fields("a")), ("5-0", _message_fields("b"))]
-            fake_redis.streams[_WORKING_KEY] = [("5-0", {"active": "0", "ttl": "10.0"})]
+            fake_redis.streams[TRANSCRIPT_KEY] = [("3-0", _message_fields("a")), ("5-0", _message_fields("b"))]
+            fake_redis.streams[WORKING_KEY] = [("5-0", {"active": "0", "ttl": "10.0"})]
 
     tail = frames[frames.index(_BACKLOG_DONE) + 1 :]
     assert [(_event(frame), _data(frame)["id"]) for frame in tail] == [
@@ -189,7 +187,7 @@ async def test_one_read_emits_both_streams_in_entry_id_order(fake_redis: FakeRed
 async def test_a_malformed_working_entry_is_logged_and_not_emitted(
     fake_redis: FakeRedis, caplog: pytest.LogCaptureFixture
 ):
-    fake_redis.streams[_WORKING_KEY] = [("1-0", {"active": "maybe"})]
+    fake_redis.streams[WORKING_KEY] = [("1-0", {"active": "maybe"})]
 
     with caplog.at_level("WARNING"):
         frames = await _collect(_open_stream(_AliveRequest(alive=1), web_settings()))

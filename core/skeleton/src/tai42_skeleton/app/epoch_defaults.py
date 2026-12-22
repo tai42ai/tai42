@@ -75,23 +75,11 @@ async def default_build_serving_app(epoch: Epoch) -> ASGIApp:
     return EpochAdmissionApp(inner, epoch)
 
 
-async def default_establish_background_loops() -> None:
-    """Re-establish the swapped-in generation's loop-affine background loops on the serving loop.
+async def default_run_post_swap_handlers() -> None:
+    """Run the swapped-in generation's post-swap handlers on the serving loop.
 
-    Covers the advisories poll and the conversations delivery sweep, registering
-    each with the now-current epoch so it retires with the generation. The
-    per-epoch handlers run while the generation is still being built, before the
-    retire cancels the previous generation's loops, so these are (re)started here
-    instead. Loud but
-    non-fatal on a single establisher's failure — the fresh epoch already serves.
+    Loud but non-fatal on a single handler's failure — the fresh epoch already serves.
     """
     from tai42_skeleton.app import instance
 
     await instance.app._run_post_swap_handlers(raise_on_error=False)
-
-
-async def default_bring_credentials_up_to_date() -> None:
-    """The live app's credentials step: one reload probe budget, raising nothing, idle with no live refresh owner."""
-    from tai42_skeleton.app import instance
-
-    await instance.app._bring_listed_credentials_up_to_date()

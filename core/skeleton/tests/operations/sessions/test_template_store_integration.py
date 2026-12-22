@@ -1,0 +1,81 @@
+"""A REAL Postgres exercise of the agent templates' store view: a version's stored body, its ownership, the reads.
+
+Needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres.
+"""
+
+from __future__ import annotations
+
+import uuid
+from collections.abc import AsyncIterator
+
+import pytest
+from tai42_contract.sessions import AgentTemplateBody, AgentTemplateOwnership
+from tai42_kit.db import apply_migrations
+from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
+
+from tai42_skeleton.db import skeleton_entry
+from tai42_skeleton.sessions.template_store import AgentTemplateStore, agent_template_store
+
+from ..._env_gated_tiers import require_real_pg
+
+pytestmark = pytest.mark.integration
+
+
+@pytest.fixture
+async def store() -> AsyncIterator[tuple[AgentTemplateStore, str]]:
+    require_real_pg("the template store's table")
+    reset_all_settings()
+    await apply_migrations([skeleton_entry()])
+    token = uuid.uuid4().hex[:12]
+    yield agent_template_store(), token
+    await execute_store_sql(
+        "DELETE FROM versioned_document_versions WHERE document_id IN "
+        "(SELECT id FROM versioned_documents WHERE kind = 'agent' AND name LIKE %s)",
+        (f"%{token}%",),
+    )
+    await execute_store_sql("DELETE FROM versioned_documents WHERE kind = 'agent' AND name LIKE %s", (f"%{token}%",))
+
+
+async def test_a_version_stores_the_fields_it_was_given_and_reads_back_whole(
+    store: tuple[AgentTemplateStore, str],
+) -> None:
+    templates, token = store
+    name = f"tpl-{token}"
+    body = AgentTemplateBody(kind="neutral", instructions="be brief", tools=["docs_*"], kind_settings={"depth": 2})
+    await templates.create(name, body, AgentTemplateOwnership(owner="p-1"))
+    (version,) = await templates.versions(name)
+    assert "network" not in version.body
+    assert version.body["tools"] == ["docs_*"]
+    assert await templates.active(name) == (1, body)
+    assert (await templates.ownership(name)).owner == "p-1"
+
+
+async def test_the_one_list_s_two_reads_answer_every_template(store: tuple[AgentTemplateStore, str]) -> None:
+    templates, token = store
+    names = [f"tpl-{token}-a", f"tpl-{token}-b"]
+    for name in names:
+        await templates.create(
+            name, AgentTemplateBody(kind="neutral", instructions=""), AgentTemplateOwnership(owner="p-2")
+        )
+    await templates.save_version(names[0], AgentTemplateBody(kind="other", instructions="second"))
+    await templates.rollback(names[0], 1)
+    active = await templates.list_active()
+    assert (active[names[0]][0], active[names[0]][1].kind) == (1, "neutral")
+    assert active[names[1]][0] == 1
+    owners = dict(await templates.list_ownership())
+    assert {owners[name].owner for name in names} == {"p-2"}
+
+
+async def test_the_count_is_the_owners_templates_alone(store: tuple[AgentTemplateStore, str]) -> None:
+    templates, token = store
+    owner, other = f"p-{token}-1", f"p-{token}-2"
+    for name, by in [("a", owner), ("b", owner), ("c", other)]:
+        await templates.create(
+            f"tpl-{token}-{name}", AgentTemplateBody(kind="neutral", instructions=""), AgentTemplateOwnership(owner=by)
+        )
+    await templates.save_version(f"tpl-{token}-a", AgentTemplateBody(kind="neutral", instructions="second"))
+    await templates.soft_delete(f"tpl-{token}-b")
+    assert await templates.count_owned([owner]) == 1
+    assert await templates.count_owned([owner, other]) == 2
+    assert await templates.count_owned([]) == 0

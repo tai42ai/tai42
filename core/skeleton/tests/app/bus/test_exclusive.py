@@ -12,11 +12,14 @@ import threading
 import time
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, poll_until_blocking, wait_reached
 
-from tai42_skeleton.app.bus import WorkerBus
+from tai42_skeleton.app.bus import WorkerBus, exclusive
 from tai42_skeleton.app.bus.exclusive import process_exclusive
 from tai42_skeleton.app.bus_settings import BusSettings
 from tai42_skeleton.utils.redis_lease import LeaseWaitExpiredError
+
+from ..._fakes.lock_seeing_its_waiters import LockSeeingItsWaiters
 
 
 def test_two_holders_on_two_event_loops_never_overlap() -> None:
@@ -40,8 +43,7 @@ def test_two_holders_on_two_event_loops_never_overlap() -> None:
     threads = [threading.Thread(target=asyncio.run, args=(hold(),)) for _ in range(2)]
     for thread in threads:
         thread.start()
-    for thread in threads:
-        thread.join(timeout=30)
+    poll_until_blocking(lambda: not any(thread.is_alive() for thread in threads))
 
     assert most_inside == 1
 
@@ -56,32 +58,33 @@ async def test_a_wait_past_the_bound_raises_naming_the_lock(monkeypatch: pytest.
                 pass
 
 
-async def test_a_waiter_cancelled_mid_wait_does_not_strand_the_lock() -> None:
+async def test_a_waiter_cancelled_mid_wait_does_not_strand_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    lock = LockSeeingItsWaiters()
+    monkeypatch.setitem(exclusive._process_locks, "test-cancel", lock)
     entered = asyncio.Event()
     release = asyncio.Event()
 
     async def holder() -> None:
         async with process_exclusive("test-cancel", wait_seconds=5):
             entered.set()
-            await release.wait()
+            await park_until(release)
 
     async def waiter() -> None:
         async with process_exclusive("test-cancel", wait_seconds=5):
             pass
 
     holding = asyncio.create_task(holder())
-    await entered.wait()
+    await wait_reached(entered, "the holder's take")
     waiting = asyncio.create_task(waiter())
-    await asyncio.sleep(0.05)
+    await poll_until(lambda: bool(lock.waiting))
     waiting.cancel()
     with pytest.raises(asyncio.CancelledError):
         await waiting
     release.set()
     await holding
 
-    async with asyncio.timeout(2):
-        async with process_exclusive("test-cancel", wait_seconds=1):
-            pass
+    async with process_exclusive("test-cancel", wait_seconds=WAIT_TIMEOUT_S):
+        pass
 
 
 def test_a_lock_refresh_not_below_the_lease_is_refused() -> None:

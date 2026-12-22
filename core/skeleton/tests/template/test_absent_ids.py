@@ -1,6 +1,6 @@
 """Absent template ids: an id storage answered "not found" for — a locale variant, a bare id or an
 include target — is not read again until an eviction seam drops it or its TTL passes; a storage
-error is never remembered. All storage is an in-memory ``Storage`` double counting its reads."""
+error is never remembered. All storage is an in-memory ``Storage`` double logging its reads."""
 
 from __future__ import annotations
 
@@ -8,59 +8,30 @@ import pytest
 from tai42_contract.template import TemplateNotFoundError
 from tai42_kit.settings import reset_all_settings
 
-from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
-from .._fakes.template_holders import app_held_templates, app_write_refused_by
-from ._manager_fixtures import _InMemoryStorage
+from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from ._manager_fixtures import _InMemoryStorage, _manager
 
 
-class _CountingStorage(_InMemoryStorage):
-    """In-memory storage counting every read, optionally failing reads of one id."""
-
-    def __init__(self, items: dict[str, str] | None = None) -> None:
-        super().__init__(items)
-        self.reads: list[str] = []
-        self.broken: set[str] = set()
-
-    async def load(self, path: str) -> str:
-        self.reads.append(path)
-        if path in self.broken:
-            raise ConnectionError(f"storage unreachable for {path}")
-        return await super().load(path)
-
-
-def _counting_manager(items: dict[str, str]) -> tuple[ResourceManager, _CountingStorage]:
-    storage = _CountingStorage(items)
-    registry = StorageRegistry()
-
-    @registry.register_storage
-    class Provider(_CountingStorage):
-        def __new__(cls) -> _CountingStorage:  # type: ignore[misc]
-            return storage
-
-    return ResourceManager(
-        registry.provider,
-        on_evicted=lambda _eviction: None,
-        held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
-    ), storage
+def _app_manager(items: dict[str, str]) -> tuple[ResourceManager, _InMemoryStorage]:
+    return _manager(items, app_held_templates, app_write_referee, held_through_store=app_held_through_store)
 
 
 async def test_a_locale_render_reads_the_absent_variants_once_then_never() -> None:
-    manager, storage = _counting_manager({"welcome": "default"})
+    manager, storage = _app_manager({"welcome": "default"})
 
     assert await manager.render_by_id("welcome", locale="he-IL") == "default"
-    assert storage.reads == ["welcome@he-IL", "welcome@he", "welcome"]
-    storage.reads.clear()
+    assert storage.calls == [("load", "welcome@he-IL"), ("load", "welcome@he"), ("load", "welcome")]
+    storage.calls.clear()
 
     for _ in range(3):
         assert await manager.render_by_id("welcome", locale="he-IL") == "default"
-    assert storage.reads == []
+    assert storage.calls == []
 
 
 async def test_uploading_an_absent_variant_makes_the_next_render_use_it() -> None:
-    manager, _storage = _counting_manager({"welcome": "default"})
+    manager, _storage = _app_manager({"welcome": "default"})
     assert await manager.render_by_id("welcome", locale="he") == "default"
 
     await manager.upload_template("welcome@he", "shalom")
@@ -69,7 +40,7 @@ async def test_uploading_an_absent_variant_makes_the_next_render_use_it() -> Non
 
 
 async def test_a_bus_eviction_of_an_absent_variant_makes_the_next_render_use_it() -> None:
-    manager, storage = _counting_manager({"welcome": "default"})
+    manager, storage = _app_manager({"welcome": "default"})
     assert await manager.render_by_id("welcome", locale="he") == "default"
 
     # Another worker stored the variant and broadcast the eviction this worker applies.
@@ -80,7 +51,7 @@ async def test_a_bus_eviction_of_an_absent_variant_makes_the_next_render_use_it(
 
 
 async def test_a_directory_eviction_and_a_cache_clear_forget_absent_ids() -> None:
-    manager, storage = _counting_manager({"dir/welcome": "default", "other": "x"})
+    manager, storage = _app_manager({"dir/welcome": "default", "other": "x"})
     assert await manager.render_by_id("dir/welcome", locale="he") == "default"
     assert await manager.render_by_id("other", locale="he") == "x"
 
@@ -95,35 +66,35 @@ async def test_a_directory_eviction_and_a_cache_clear_forget_absent_ids() -> Non
 
 
 async def test_an_absent_bare_id_raises_each_time_without_a_read() -> None:
-    manager, storage = _counting_manager({})
+    manager, storage = _app_manager({})
 
     for _ in range(2):
         with pytest.raises(TemplateNotFoundError, match="missing"):
             await manager.render_by_id("missing")
-    assert storage.reads == ["missing"]
+    assert storage.calls == [("load", "missing")]
 
 
 async def test_an_absent_include_target_is_read_once() -> None:
-    manager, storage = _counting_manager({"page": "a{% include 'part' ignore missing %}b"})
+    manager, storage = _app_manager({"page": "a{% include 'part' ignore missing %}b"})
 
     assert await manager.render_by_id("page") == "ab"
     manager.evict_compiled("page")  # recompile the page; the include target stays absent
-    storage.reads.clear()
+    storage.calls.clear()
     assert await manager.render_by_id("page") == "ab"
 
-    assert storage.reads == ["page"]
+    assert storage.calls == [("load", "page")]
 
 
 async def test_a_storage_error_is_raised_each_time_and_never_recorded() -> None:
-    manager, storage = _counting_manager({"welcome": "default"})
-    storage.broken.add("welcome@he")
+    manager, storage = _app_manager({"welcome": "default"})
+    storage.failures["welcome@he"] = ConnectionError("storage unreachable")
 
     for _ in range(2):
         with pytest.raises(ConnectionError):
             await manager.render_by_id("welcome", locale="he")
-    assert storage.reads.count("welcome@he") == 2
+    assert storage.calls.count(("load", "welcome@he")) == 2
 
-    storage.broken.clear()
+    storage.failures.clear()
     assert await manager.render_by_id("welcome", locale="he") == "default"
 
 
@@ -134,7 +105,7 @@ async def test_the_absent_cache_honours_the_ttl(monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setenv("TEMPLATE_CACHE_TTL", "30")
     reset_all_settings()
     monkeypatch.setattr(absent_ids_module.time, "monotonic", lambda: clock["now"])
-    manager, storage = _counting_manager({"welcome": "default"})
+    manager, storage = _app_manager({"welcome": "default"})
     assert await manager.render_by_id("welcome", locale="he") == "default"
 
     storage.items["welcome@he"] = "shalom"  # created directly in the backend, outside the platform
@@ -149,27 +120,27 @@ async def test_the_absent_cache_honours_the_ttl(monkeypatch: pytest.MonkeyPatch)
 async def test_the_absent_cache_is_bounded_by_the_max_size(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TEMPLATE_CACHE_MAX_SIZE", "2")
     reset_all_settings()
-    manager, storage = _counting_manager({})
+    manager, storage = _app_manager({})
 
     for name in ("a", "b", "c"):  # "a" is the oldest and is pushed out by "c"
         with pytest.raises(TemplateNotFoundError):
             await manager.render_by_id(name)
-    storage.reads.clear()
+    storage.calls.clear()
     for name in ("b", "c", "a"):
         with pytest.raises(TemplateNotFoundError):
             await manager.render_by_id(name)
 
-    assert storage.reads == ["a"]
+    assert storage.calls == [("load", "a")]
     reset_all_settings()
 
 
 async def test_with_caching_off_every_render_reads_storage(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TEMPLATE_CACHE_TTL", "0")
     reset_all_settings()
-    manager, storage = _counting_manager({"welcome": "default"})
+    manager, storage = _app_manager({"welcome": "default"})
 
     await manager.render_by_id("welcome", locale="he")
     await manager.render_by_id("welcome", locale="he")
 
-    assert storage.reads.count("welcome@he") == 2
+    assert storage.calls.count(("load", "welcome@he")) == 2
     reset_all_settings()

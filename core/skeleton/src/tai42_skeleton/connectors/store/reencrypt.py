@@ -21,8 +21,6 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from cryptography.exceptions import InvalidTag
-
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.store import client_store
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore, client_aad
@@ -128,7 +126,7 @@ async def _converge_client_row(store: ConnectorClientStore, client_row_id: str, 
             plaintext, under_current = crypto.decrypt_reporting_key(current_blob, aad=aad)
         except crypto.ConnectorEncryptionConfigError:
             raise
-        except (InvalidTag, ValueError, TypeError):
+        except (crypto.ConnectorBlobUnreadableError, ValueError, TypeError):
             logger.warning("connectors: re-encrypt sweep cannot decrypt client row %r", client_row_id, exc_info=True)
             return "failed", retries
         if under_current:
@@ -166,7 +164,7 @@ async def _converge_row(
         except crypto.ConnectorEncryptionConfigError:
             # Missing/malformed KEK is not a per-blob fault — it fails every row. Abort loudly.
             raise
-        except (InvalidTag, ValueError, TypeError):
+        except (crypto.ConnectorBlobUnreadableError, ValueError, TypeError):
             # No ring key opens this blob (or it is malformed): a true per-row failure,
             # surfaced in the report, never swallowed.
             logger.warning("connectors: re-encrypt sweep cannot decrypt %r", connection_id, exc_info=True)

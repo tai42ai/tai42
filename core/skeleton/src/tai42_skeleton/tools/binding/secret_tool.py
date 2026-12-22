@@ -1,39 +1,47 @@
 """The FastMCP tool subclass that reveals wrapped secrets (and re-emits the suspended-interaction marker)."""
 
 import inspect
+import json
 from collections.abc import Callable
 from typing import Any
 
 import mcp.types
 from fastmcp.decorators import get_fastmcp_meta
-from fastmcp.tools.base import ToolResult
+from fastmcp.tools.base import ToolResult, _convert_to_single_content_block
 from fastmcp.tools.function_tool import FunctionTool
 from makefun import create_function
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
-from tai42_contract.secrets import contains_secrets, mask_secrets, unwrap_secrets
-from tai42_kit.interactions.park_marker import resume_buffered_marker, suspended_interaction_marker
+from tai42_contract.interactions import ResumeBuffered, ResumeHandedOff, SuspendedInteraction
+from tai42_contract.secrets import unwrap_secrets
+from tai42_kit.interactions.park_marker import (
+    resume_buffered_marker,
+    resume_handed_off_marker,
+    suspended_interaction_marker,
+)
+from tai42_kit.media import holds_media_content
 from tai42_kit.utils.data import makefun_func_name
 
 from tai42_skeleton.tools.binding.schema import _parse_tool_function, _refuse_var_positional, _resolved_signature
-from tai42_skeleton.tools.reveal_gate import inprocess_reveal_gate, note_secret_reveal
+from tai42_skeleton.tools.run_value import tool_result_structured_value
+
+
+def _carries_value(block: mcp.types.ContentBlock, value: Any) -> bool:
+    """Whether ``block`` is a text block whose text is ``value`` or parses as JSON to it."""
+    if not isinstance(block, mcp.types.TextContent):
+        return False
+    if block.text == value:
+        return True
+    try:
+        return json.loads(block.text) == value
+    except ValueError:
+        return False
 
 
 class _SecretRevealingTool(FunctionTool):
     """A FastMCP tool that reveals wrapped secrets in its return before the MCP ``tools/call`` result is serialized.
 
-    ``convert_result`` has three present-tense modes, keyed on the in-process
-    reveal gate:
-
-    * gate unarmed (a genuine MCP ``tools/call`` — main server, sub-MCP, a direct
-      tool OR a preset reached FastMCP→``TransformedTool.run``) — REVEAL: the live
-      caller gets the real value.
-    * gate armed, the return carries a secret (an in-process preset dispatch whose
-      forwarding fn re-entered this parent ``run``) — stow the RAW wrapper-bearing
-      value on the gate and return a ToolResult of only the placeholder, so the
-      dispatch hands its caller the wrapper intact while the ToolResult that flows
-      back through the transform carries no leak and cannot crash on serialize.
-    * gate armed, no secret — pass the value through unchanged, so a non-secret
-      preset keeps the exact ``_tool_result_value`` path with zero drift.
+    A returned ``ToolResult`` that is no error, has structured content and holds a media block is led by a
+    text block of its structured value where no text block carries that value, so the media's reader reads
+    the structured value beside it.
 
     The reveal must land here, before FastMCP's own serialization (which has no
     secret-aware step: ``ToolResult`` would drop a ``SecretValue`` — structured
@@ -85,38 +93,21 @@ class _SecretRevealingTool(FunctionTool):
                 structured_content=raw_value.structuredContent,
                 is_error=True,
             )
-        gate = inprocess_reveal_gate.get()
-        if gate is not None:
-            if isinstance(raw_value, (SuspendedInteraction, ResumeBuffered)):
-                # An async ask through a preset parks the caller and returns a
-                # ``SuspendedInteraction`` sentinel; a resume through a preset that leaves sibling
-                # asks of the same step still open returns a ``ResumeBuffered``. FastMCP's
-                # serialization would FLATTEN either pydantic model into ``structured_content`` (a
-                # plain dict), so the dispatch's type-based park recognition fails and the run
-                # proceeds as if the value were a terminal result — a silent lost-park. Stow it RAW
-                # so the in-process dispatch returns the object intact, exactly as the direct-run
-                # seam preserves it; the ToolResult built below is never returned.
-                gate.park = raw_value
-                gate.has_park = True
-                return super().convert_result(raw_value)
-            if contains_secrets(raw_value):
-                gate.payload = raw_value
-                gate.has_payload = True
-                return super().convert_result(mask_secrets(raw_value))
-            return super().convert_result(raw_value)
+        if isinstance(raw_value, ToolResult):
+            return self._led_by_its_structured_value(raw_value)
         if isinstance(raw_value, SuspendedInteraction):
-            # Unarmed MCP edge: an async ask through this tool (or a preset over it)
+            # An async ask through this tool (or a preset over it)
             # parked the caller and returned this sentinel. FastMCP's own serialization
             # would FLATTEN the pydantic model into ``structured_content`` (its plain
             # fields), dropping the reserved marker key a dispatch edge recognizes a park
             # by — so the park would record ``success``. Emit the same reserved marker the
             # in-graph seam commits, as the result's ``structured_content``, so
-            # ``DispatchScopeMiddleware`` records the park by its interaction id at this
+            # ``McpToolEdgeMiddleware`` records the park by its interaction id at this
             # edge exactly as the in-process seam records it by the sentinel's TYPE. Built
             # as the ToolResult's structured content directly (never routed through the
             # tool's output_schema) since the marker is a control signal, not the tool's
             # declared output — it must ride the wire top-level, unwrapped, whatever the
-            # base tool's return schema. ``DispatchScopeMiddleware`` advertises it beside the
+            # base tool's return schema. ``McpToolEdgeMiddleware`` advertises it beside the
             # declared output schema of every tool that can pause, so an MCP client's schema
             # validation accepts it.
             marker = suspended_interaction_marker(
@@ -128,14 +119,24 @@ class _SecretRevealingTool(FunctionTool):
             )
             return ToolResult(structured_content=marker)
         if isinstance(raw_value, ResumeBuffered):
-            # Unarmed MCP edge: a resume that left sibling asks open returned this partial.
+            # A resume that left sibling asks open returned this partial.
             # Flattened to its plain fields it would read as a terminal result, so it rides the
             # wire as its own reserved marker, emitted and advertised exactly as the
             # suspended-interaction marker above.
             return ToolResult(structured_content=resume_buffered_marker(raw_value.remaining_ids))
-        if contains_secrets(raw_value):
-            # Unarmed MCP edge: this reveal exposes a secret into ``structured_content``.
-            # Flag it so the preset output-schema guard redacts any validation failure
-            # rather than let the plaintext ride the raised error into fastmcp's logs.
-            note_secret_reveal()
+        if isinstance(raw_value, ResumeHandedOff):
+            return ToolResult(structured_content=resume_handed_off_marker())
         return super().convert_result(unwrap_secrets(raw_value))
+
+    def _led_by_its_structured_value(self, result: ToolResult) -> ToolResult:
+        """``result`` led by a text block of its structured value where it holds a media and no text carries it.
+
+        The text block is written as FastMCP writes a returned value as content, by this tool's serializer.
+        """
+        if result.is_error or result.structured_content is None or not holds_media_content(result.content):
+            return result
+        value = tool_result_structured_value(result)
+        if any(_carries_value(block, value) for block in result.content):
+            return result
+        lead = _convert_to_single_content_block(value, self.serializer)
+        return result.model_copy(update={"content": [lead, *result.content]})

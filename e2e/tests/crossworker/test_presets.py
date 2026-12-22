@@ -6,12 +6,12 @@ backend worker gets the fan-out."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_calls import backend_preset_text, preset_text, serves_preset_text
 
 pytestmark = pytest.mark.needs("probe-tools", "mutable", "topology:replicas")
 
@@ -20,32 +20,6 @@ pytestmark = pytest.mark.needs("probe-tools", "mutable", "topology:replicas")
 # names it ``timed_out`` past the bus apply timeout, and under load the rebuild ends within
 # the 60 s the harness gives one reload POST (writes measured at 16-42 s under load).
 _SIBLING_RELOAD_S = 60.0
-
-
-def _tool_text(result: Any) -> str:
-    """Return a tool call's scalar payload as text.
-
-    A tool that declares structured output surfaces its value on ``data``; the
-    generic ``run_tool_sync_task`` door has no static output schema, so a scalar
-    payload arrives as plain text content instead. Read whichever the call
-    produced so both the direct-tool and backend-door paths compare equal."""
-    if result.data is not None:
-        return str(result.data)
-    if result.structured_content is not None:
-        return str(result.structured_content)
-    return "".join(getattr(block, "text", "") for block in (result.content or []))
-
-
-async def _call_preset(stack: TaiStack, port: int, name: str) -> str:
-    async with stack.mcp(port=port) as mcp:
-        result = await mcp.call_tool(name, {})
-    return _tool_text(result)
-
-
-async def _backend_call(stack: TaiStack, name: str) -> str:
-    async with stack.mcp() as mcp:
-        result = await mcp.call_tool("run_tool_sync_task", {"tool_name": name, "arguments": {}})
-    return _tool_text(result)
 
 
 # The module stack boot inside this test's timer (120) + the preset create (10 gate poll + 60) +
@@ -104,36 +78,34 @@ async def test_preset_created_on_a_visible_on_b_and_rebinds_on_reload(
 
     # Store read is coherent on B immediately; A's live binding works immediately.
     assert (await api_b.get(f"/api/presets/{name}"))["name"] == name
-    assert await _call_preset(replicas_stack, replicas_stack.port_a, name) == baked
+    assert await preset_text(replicas_stack, replicas_stack.port_a, name) == baked
 
     # B's live binding follows only after B's own reload.
     await api_b.request("POST", "/api/config/env", json={"env": {}}, ready_deadline=_SIBLING_RELOAD_S)
 
-    async def b_serves_baked() -> bool:
-        async with replicas_stack.mcp(port=replicas_stack.port_b) as mcp:
-            if name not in await mcp.tool_names():
-                return False
-        return await _call_preset(replicas_stack, replicas_stack.port_b, name) == baked
-
-    await wait_for_async(b_serves_baked, deadline=5.0, message="B never rebound the preset after its reload")
+    await wait_for_async(
+        lambda: serves_preset_text(replicas_stack, replicas_stack.port_b, name, baked),
+        deadline=5.0,
+        message="B never rebound the preset after its reload",
+    )
 
     # New version on B: the mutating worker serves it immediately; the backend
     # worker got the reload_tool fan-out.
     new_payload = uniq("payload")
     await api_b.post(f"/api/presets/{name}/versions", json={"fixed_kwargs": {"payload": new_payload}})
-    assert await _call_preset(replicas_stack, replicas_stack.port_b, name) == new_payload
+    assert await preset_text(replicas_stack, replicas_stack.port_b, name) == new_payload
 
     async def backend_sees_new() -> bool:
-        return await _backend_call(replicas_stack, name) == new_payload
+        return await backend_preset_text(replicas_stack, name) == new_payload
 
     await wait_for_async(backend_sees_new, deadline=5.0, message="backend worker never saw the new preset version")
 
     # Rollback on B to the original version: the mutating worker (B) serves the
     # old baked value immediately, and the backend worker gets the fan-out.
     await api_b.post(f"/api/presets/{name}/rollback", json={"version": original_version})
-    assert await _call_preset(replicas_stack, replicas_stack.port_b, name) == baked
+    assert await preset_text(replicas_stack, replicas_stack.port_b, name) == baked
 
     async def backend_sees_old() -> bool:
-        return await _backend_call(replicas_stack, name) == baked
+        return await backend_preset_text(replicas_stack, name) == baked
 
     await wait_for_async(backend_sees_old, deadline=5.0, message="backend worker never saw the rolled-back preset")

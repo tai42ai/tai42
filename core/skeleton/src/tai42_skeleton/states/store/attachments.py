@@ -11,7 +11,7 @@ from typing import Any, Final
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json, Jsonb
 from tai42_contract.states.errors import StateNotFoundError
 from tai42_kit.clients.impl.postgres import read_connection
 
@@ -106,7 +106,7 @@ class _AttachmentStore(_StoreBase):
                 "VALUES (%s, %s, %s, %s, %s, now()) "
                 "ON CONFLICT (state, template) DO UPDATE SET path = EXCLUDED.path, "
                 "parameters = EXCLUDED.parameters, declarations = EXCLUDED.declarations, updated_at = now()",
-                (state, template, Jsonb(path), Jsonb(parameters), Jsonb(declarations)),
+                (state, template, Jsonb(path), Json(parameters), Json(declarations)),
             )
 
     async def update_attachment_declarations(
@@ -116,7 +116,7 @@ class _AttachmentStore(_StoreBase):
         async with self._write_cursor(conn) as cur:
             await cur.execute(
                 "UPDATE state_attachments SET declarations = %s, updated_at = now() WHERE state = %s AND template = %s",
-                (Jsonb(declarations), state, template),
+                (Json(declarations), state, template),
             )
             _refuse_unattached(cur, state, template)
 
@@ -130,7 +130,7 @@ class _AttachmentStore(_StoreBase):
         async with self._write_cursor(conn) as cur:
             await cur.execute(
                 "UPDATE state_attachments SET parameters = %s, updated_at = now() WHERE state = %s AND template = %s",
-                (Jsonb(parameters), state, template),
+                (Json(parameters), state, template),
             )
             _refuse_unattached(cur, state, template)
 

@@ -1,30 +1,59 @@
 """The session-lifecycle checks of the sandbox conformance suite.
 
 Each check drives a live :class:`~tai42_kit.sandbox.base.ManagedSandbox` through one part of a
-session's life every consumer relies on: file transfer, workspace-path resolution, the
-consumer-label round-trip, ``touch``'s keep-alive, a persistent workspace surviving its session's
-reap and an ephemeral one dying with it, the TTL reap and an idempotent ``destroy_session``, and
-the loud rejection of a spec the provider cannot honor.
+session's life every consumer relies on: the facets offered, file transfer, workspace-path resolution, the
+consumer-label round-trip, ``touch``'s keep-alive, a persistent session's disks surviving its
+reap and an ephemeral one's one disk dying with it, the TTL reap and an idempotent ``destroy_session``, the
+loud rejection of a spec the provider cannot honor, and two sessions executing at once, each in
+its own workspace.
 """
 
 from __future__ import annotations
 
-from tai42_contract.sandbox import SandboxError, SandboxSessionNotFoundError, SandboxSpecRejectedError
+import asyncio
+from datetime import timedelta
+
+from tai42_contract.sandbox import (
+    SandboxError,
+    SandboxFileNotFoundError,
+    SandboxIsADirectoryError,
+    SandboxSessionNotFoundError,
+    SandboxSpecRejectedError,
+)
 
 from tai42_kit.sandbox.base import ManagedSandbox
-from tai42_kit.sandbox.conformance_harness import SandboxConformanceConfig, conformance_spec
+from tai42_kit.sandbox.conformance_harness import (
+    SandboxConformanceConfig,
+    conformance_spec,
+    expect_file_as_put,
+    make_symbolic_link,
+    moved_clock,
+    peer_of,
+    persistent_spec,
+    runtime_of,
+)
+from tai42_kit.sandbox.conformance_key import drop_key, expect_home_file, write_home_file
+from tai42_kit.sandbox.kit_session import KitSandboxSession
 
 
 async def check_file_transfer(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """``put_file`` / ``get_file`` round-trip a workspace-relative path.
+    """``put_file`` / ``get_file`` round-trip a workspace-relative path, and a symbolic link to it reads its bytes.
 
-    A miss raises a typed :class:`SandboxError`.
+    A miss raises a typed :class:`SandboxError`, and a path under a file, or at a symbolic link whose
+    target lies under a file, is a miss (:class:`SandboxFileNotFoundError`); a
+    directory read as a file raises :class:`SandboxIsADirectoryError`. Through a symbolic link to a
+    directory on the path, a get reads the directory's file and a put writes into the directory.
     """
     session = await sandbox.create_session(conformance_spec(config))
     try:
         await session.put_file("note.txt", b"conf-bytes")
-        if await session.get_file("note.txt") != b"conf-bytes":
-            raise AssertionError
+        await expect_file_as_put(
+            session, "note.txt", b"conf-bytes", "a file put into the workspace did not come back as it was put"
+        )
+        await make_symbolic_link(session, "note.txt", "link.txt")
+        await expect_file_as_put(
+            session, "link.txt", b"conf-bytes", "get_file of a symbolic link did not read what it resolves to"
+        )
 
         try:
             await session.get_file("absent.txt")
@@ -32,8 +61,42 @@ async def check_file_transfer(sandbox: ManagedSandbox, config: SandboxConformanc
             pass
         else:
             raise AssertionError("get_file on a miss did not raise a typed SandboxError")
+
+        await session.put_file("afile", b"x")
+        await _get_refusal(session, "afile/inner.txt", SandboxFileNotFoundError, "a path under a file")
+        await make_symbolic_link(session, "afile/inner.txt", "dlink")
+        await _get_refusal(session, "dlink", SandboxFileNotFoundError, "a link whose target lies under a file")
+
+        await session.put_file("held/b.txt", b"b")
+        await _get_refusal(session, "held", SandboxIsADirectoryError, "a directory")
+
+        await make_symbolic_link(session, "held", "heldlink")
+        await expect_file_as_put(
+            session,
+            "heldlink/b.txt",
+            b"b",
+            "get_file through a symbolic link on the path did not read what it resolves to",
+        )
+        await session.put_file("heldlink/c.txt", b"c")
+        await expect_file_as_put(
+            session,
+            "held/c.txt",
+            b"c",
+            "put_file through a symbolic link on the path did not write what it resolves to",
+        )
     finally:
         await session.destroy()
+
+
+async def _get_refusal[E: SandboxError](session: KitSandboxSession, path: str, refusal: type[E], what: str) -> E:
+    """The refusal ``get_file`` of ``path``, which is ``what``, raises: asserted to be of the class ``refusal``."""
+    try:
+        await session.get_file(path)
+    except refusal as refused:
+        return refused
+    except SandboxError as exc:
+        raise AssertionError(f"get_file of {what} raised {type(exc).__name__}, not {refusal.__name__}") from exc
+    raise AssertionError(f"get_file of {what} did not raise {refusal.__name__}")
 
 
 async def check_workspace_path(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
@@ -83,43 +146,52 @@ async def check_touch_extends(sandbox: ManagedSandbox, config: SandboxConformanc
         before = (await session.info()).expires_at
         await session.touch()
         after = (await session.info()).expires_at
-        if after < before:
+        if before is None or after is None or after < before:
             raise AssertionError("touch did not extend expires_at")
     finally:
         await session.destroy()
 
 
+async def check_capabilities(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """The provider offers, on every worker, the facets its config says it supports."""
+    for worker in (sandbox, peer_of(config)):
+        offered = await worker.capabilities()
+        if offered != config.supports:
+            raise AssertionError(f"the provider offers {offered!r}, not what its config supports: {config.supports!r}")
+
+
 async def check_persistent_survives_reap(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
-    """A persistent workspace survives its session's reap; an ephemeral one dies with it."""
-    persistent_key = "conf-persist"
-    first = await sandbox.create_session(
-        conformance_spec(config, workspace_key=persistent_key, durability="persistent")
-    )
-    await first.put_file("kept.txt", b"survives")
-    await _expire_and_reap(sandbox, first.id)
-
-    second = await sandbox.create_session(
-        conformance_spec(config, workspace_key=persistent_key, durability="persistent")
-    )
+    """A persistent session's reap is its sleep: the next create wakes it over its workspace and its home."""
+    key = "conf-persist"
+    spec = persistent_spec(config, key)
     try:
-        if await second.get_file("kept.txt") != b"survives":
-            raise AssertionError("a persistent workspace did not survive reap")
+        first = await sandbox.create_session(spec)
+        await first.put_file("kept.txt", b"survives")
+        await write_home_file(await runtime_of(first), "survives")
+        await _expire_and_reap(sandbox, first.id)
+        reaped = await sandbox.session_ledger.read_row(first.id)
+        if reaped is None or reaped.state != "asleep":
+            raise AssertionError(f"a persistent session's reap did not leave it asleep: {reaped}")
+        woken = await sandbox.create_session(spec)
+        if woken.id != first.id:
+            raise AssertionError("the create after a persistent session's reap did not wake it")
+        await expect_file_as_put(woken, "kept.txt", b"survives", "a persistent workspace did not survive reap")
+        await expect_home_file(await runtime_of(woken), "survives", "a persistent home did not survive reap")
     finally:
-        await second.destroy()
+        await drop_key(sandbox, key)
 
-    ephemeral_key = "conf-ephemeral"
-    scratch = await sandbox.create_session(
-        conformance_spec(config, workspace_key=ephemeral_key, durability="ephemeral")
-    )
+
+async def check_ephemeral_dies_with_its_session(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """An ephemeral session's one disk, its workspace, dies at its reap."""
+    spec = conformance_spec(config, workspace_key="conf-ephemeral")
+    scratch = await sandbox.create_session(spec)
     await scratch.put_file("gone.txt", b"scratch")
     await _expire_and_reap(sandbox, scratch.id)
 
-    replacement = await sandbox.create_session(
-        conformance_spec(config, workspace_key=ephemeral_key, durability="ephemeral")
-    )
+    replacement = await sandbox.create_session(spec)
     try:
         await replacement.get_file("gone.txt")
-    except SandboxError:
+    except SandboxFileNotFoundError:
         pass
     else:
         raise AssertionError("an ephemeral workspace outlived its session")
@@ -154,12 +226,32 @@ async def check_spec_rejection(sandbox: ManagedSandbox, config: SandboxConforman
         raise AssertionError(f"a spec the provider cannot honor was not rejected: {spec.workspace_key!r}")
 
 
-async def _expire_and_reap(sandbox: ManagedSandbox, session_id: str) -> list[str]:
-    """Force ``session_id`` past its deadline and reap.
+async def check_two_sessions_at_once(sandbox: ManagedSandbox, config: SandboxConformanceConfig) -> None:
+    """Two sessions execute at once, each in its own workspace."""
+    first, second = await asyncio.gather(
+        sandbox.create_session(conformance_spec(config, workspace_key="conf-two-a")),
+        sandbox.create_session(conformance_spec(config, workspace_key="conf-two-b")),
+    )
+    try:
+        await asyncio.gather(first.put_file("own.txt", b"a"), second.put_file("own.txt", b"b"))
+        results = await asyncio.gather(
+            first.exec(["sleep", "0.2"], timeout_seconds=30), second.exec(["sleep", "0.2"], timeout_seconds=30)
+        )
+        if any(result.exit_code != 0 for result in results):
+            raise AssertionError("two sessions executing at once did not both run")
+        shared = "two sessions at once shared a workspace"
+        await expect_file_as_put(first, "own.txt", b"a", shared)
+        await expect_file_as_put(second, "own.txt", b"b", shared)
+    finally:
+        await first.destroy()
+        await second.destroy()
 
-    Drives the kit's own ledger ``expires_at`` back (uniform across every ``ManagedSandbox``
-    provider) so the suite need not wait out a wall-clock ttl.
-    """
-    record = sandbox._ledger[session_id]
-    record.expires_at = record.created_at
-    return await sandbox.reap()
+
+async def _expire_and_reap(sandbox: ManagedSandbox, session_id: str) -> list[str]:
+    """Reap with the kit's clock moved past ``session_id``'s ``expires_at``, so the suite need not wait out a ttl."""
+    info = await sandbox.get_session(session_id)
+    expires_at = (await info.info()).expires_at
+    if expires_at is None:
+        raise AssertionError(f"session {session_id} has no TTL to expire")
+    with moved_clock(sandbox, expires_at + timedelta(seconds=1)):
+        return await sandbox.reap()

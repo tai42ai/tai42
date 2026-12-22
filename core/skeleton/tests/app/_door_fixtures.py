@@ -17,7 +17,8 @@ from tai42_contract.access_control.identity import AuthIdentity, IdentityProvide
 from tai42_kit.access_control import registry
 from tai42_kit.settings import reset_all_settings
 
-from .._helpers import set_public_base_url
+from .._deployment_settings import set_public_base_url
+from .._identity_provider import keep_identity_provider_registered
 
 ISSUER = "https://issuer.example/realm"
 STATIC_TOKEN = "door-static-token"
@@ -47,8 +48,8 @@ class DeclaringTokenProvider(IdentityProvider):
 
 
 def register_declaring_provider(provider: DeclaringTokenProvider) -> None:
-    """Register ``provider`` (one shared instance) in the committed identity registry."""
-    registry._PROVIDERS._generation.committed()[PROVIDER_NAME] = lambda _settings: provider
+    """Register ``provider`` (one shared instance) in the identity registry."""
+    registry.register_identity_provider(PROVIDER_NAME, lambda _settings: provider)
 
 
 @contextmanager
@@ -74,14 +75,4 @@ def fresh_serving_core(monkeypatch: pytest.MonkeyPatch) -> None:
 
 def install_declaring_provider(monkeypatch: pytest.MonkeyPatch, provider: DeclaringTokenProvider) -> None:
     """Register ``provider`` for a full boot: re-registered after every identity-registry reset the boot runs."""
-    import tai42_skeleton.app.lifecycle as lifecycle
-
-    reset = lifecycle.reset_identity_registry
-
-    def _reset_then_register() -> None:
-        reset()
-        if PROVIDER_NAME not in registry.iter_identity_provider_names_staged():
-            registry.register_identity_provider(PROVIDER_NAME, lambda _settings: provider)
-
-    monkeypatch.setattr(lifecycle, "reset_identity_registry", _reset_then_register)
-    register_declaring_provider(provider)
+    keep_identity_provider_registered(monkeypatch, PROVIDER_NAME, lambda _settings: provider)

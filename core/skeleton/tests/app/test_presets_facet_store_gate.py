@@ -7,7 +7,6 @@ is opened; a configured store that cannot be read raises through every reader.
 from __future__ import annotations
 
 import logging
-from contextlib import asynccontextmanager
 
 import pytest
 
@@ -15,15 +14,14 @@ import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance, template_detach_referees
 from tai42_skeleton.states import consumers as consumers_mod
 
+from .._fakes.client_ctx import client_ctx_raising
+
 
 @pytest.fixture
 def no_skeleton_database(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
 
-    @asynccontextmanager
-    async def forbid_client_ctx(client_cls, settings=None, **kwargs):
-        raise AssertionError("versioned store opened with no skeleton database")
-        yield  # pragma: no cover - unreachable, satisfies the context-manager protocol
+    forbid_client_ctx = client_ctx_raising(AssertionError, "versioned store opened with no skeleton database")
 
     monkeypatch.setattr(store_module, "client_ctx", forbid_client_ctx)
 
@@ -32,12 +30,7 @@ def no_skeleton_database(monkeypatch: pytest.MonkeyPatch) -> None:
 def unreadable_store(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
 
-    @asynccontextmanager
-    async def refusing_client_ctx(client_cls, settings=None, **kwargs):
-        raise ConnectionRefusedError("connection refused")
-        yield  # pragma: no cover - unreachable, satisfies the context-manager protocol
-
-    monkeypatch.setattr(store_module, "client_ctx", refusing_client_ctx)
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_raising(ConnectionRefusedError, "connection refused"))
 
 
 async def test_population_reads_answer_empty_with_no_skeleton_database(no_skeleton_database) -> None:

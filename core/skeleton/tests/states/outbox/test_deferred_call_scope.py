@@ -15,14 +15,19 @@ from typing import Any
 import pytest
 from tai42_contract.states.errors import StatePendingSaveFailedError
 from tai42_contract.states.models import StateContext, SubjectCandidates
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.outbox.drain import current_applying_save, outbox_apply_scope, run_entry_drain
 from tai42_skeleton.states.outbox.keys import subject_key
 
+from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, set_states_env
 
-pytestmark = pytest.mark.integration
+pytestmark = [
+    pytest.mark.integration,
+    REAL_POSTGRES_FIXTURES,
+]
 
 
 def _set(field: str, value: Any) -> dict[str, Any]:
@@ -31,7 +36,9 @@ def _set(field: str, value: Any) -> dict[str, Any]:
 
 def _ctx(key: str) -> StateContext:
     return StateContext(
-        door="api", candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": key})
+        door="api:tools",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": key}),
+        thread=None,
     )
 
 
@@ -103,8 +110,11 @@ async def test_a_child_of_a_deferred_call_applies_and_waits_for_a_newer_unrelate
     finished: list[str | None] = []
 
     async def _finish_newer_calls() -> None:
-        while await bed.status(newer) != "calls":
-            await asyncio.sleep(0.02)
+
+        async def at_its_calls() -> bool:
+            return await bed.status(newer) == "calls"
+
+        await poll_until(at_its_calls)
         await execute("DELETE FROM state_outbox WHERE id = %s", (newer,))
 
     async def _child() -> None:
@@ -143,14 +153,16 @@ async def test_a_child_of_a_deferred_call_skips_a_save_whose_chain_ends_at_it(
     set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
     saving = await _running_save(bed, "A")
     multi = StateContext(
-        door="api",
+        door="api:tools",
         candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "A", "x": "D"}),
+        thread=None,
     )
     with state_context(multi):
         await bed.enqueue(calls=(("echo", {}),))  # Q on A and D: waits on ``saving`` directly
     chain = StateContext(
-        door="api",
+        door="api:tools",
         candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "C", "x": "D"}),
+        thread=None,
     )
     with state_context(chain):
         r = await bed.enqueue(calls=(("echo", {}),))  # R on C and D: its blocker Q waits on ``saving``
@@ -179,14 +191,14 @@ async def test_a_task_that_outlives_its_deferred_call_ignores_the_inherited_scop
 
     async def _outliving_child() -> None:
         started.set()
-        await release.wait()
+        await park_until(release)
         with _door("A"):
             async with run_entry_drain():
                 seen.append(await bed.status(newer))
 
     with outbox_apply_scope(saving, frozenset({_key("A")}), "me"):
         child = asyncio.create_task(_outliving_child())
-        await started.wait()
+        await wait_reached(started, "the outliving child's start")
     assert current_applying_save() is None  # the scope ended with the call
     finisher = None
     if lapse == "deleted":

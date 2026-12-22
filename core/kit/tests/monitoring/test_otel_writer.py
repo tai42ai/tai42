@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextvars
 import logging
 import os
+import subprocess
+import sys
 import weakref
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -35,7 +37,9 @@ from tai42_contract.secrets import SecretValue
 from tai42_kit.monitoring import payload_ref
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.otel import attributes as attr
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
+from .._nested_values import nested  # noqa: TID252 shared across the suite's packages
 from .conftest import BlockingExporter, ReusableExporter, attrs, decoded, finished, only
 
 _TRACE = "0af7651916cd43dd8448eb211c80319c"
@@ -160,8 +164,8 @@ def test_promoted_metadata_keys_are_own_attributes(writer: OtelWriter, exporter:
     )
     span.end()
     a = attrs(only(writer, exporter))
-    assert a[STEP_ROLE_METADATA_KEY] == "grouping"
-    assert a[TIMING_METADATA_KEY] == "absent"
+    assert a[STEP_ROLE_METADATA_KEY] == '"grouping"'
+    assert a[TIMING_METADATA_KEY] == '"absent"'
     assert orjson.loads(a[attr.METADATA]) == {"k": 1}
 
 
@@ -288,6 +292,34 @@ def test_unencodable_field_is_marked_counted_and_the_span_still_recorded(
     assert writer.export_health().records_failed == 1
     assert "Opaque" in (writer.export_health().last_error or "")
     assert "could not encode" in caplog.text
+
+
+_UNREADABLE_ENUM = """
+import enum
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from tai42_kit.monitoring.otel import OtelWriter
+
+class Unreadable(enum.Enum):
+    MEMBER = 1
+
+    @property
+    def value(self):
+        raise ValueError("no value")
+
+print(OtelWriter(exporter=InMemorySpanExporter()).encode_field([Unreadable.MEMBER], "n"))
+"""
+
+
+def test_a_value_whose_own_code_raises_is_marked_and_the_process_lives():
+    done = subprocess.run([sys.executable, "-c", _UNREADABLE_ENUM], capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout) == (0, '{"$tai42_unencodable":"list"}\n')
+    assert "no value" in done.stderr
+
+
+def test_a_value_nested_too_deep_is_marked_and_counted(writer: OtelWriter):
+    assert writer.encode_field(nested(248), "n") == '{"$tai42_unencodable":"list"}'
+    assert writer.export_health().records_failed == 1
+    assert "nested more than 247 levels deep" in (writer.export_health().last_error or "")
 
 
 def test_hand_built_marker_in_user_data_is_refused_loudly(writer: OtelWriter, exporter: InMemorySpanExporter):
@@ -752,7 +784,7 @@ def _queue_drop_writer(monkeypatch: pytest.MonkeyPatch) -> tuple[OtelWriter, Blo
     exporter = BlockingExporter()
     w = OtelWriter(exporter=exporter)
     w.open_span(name="first", kind=SpanKind.CHAIN).end()
-    assert exporter.entered.wait(5)
+    assert exporter.entered.wait(WAIT_TIMEOUT_S)
     for i in range(10):
         w.open_span(name=f"s{i}", kind=SpanKind.CHAIN).end()
     return w, exporter

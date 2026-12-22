@@ -11,8 +11,10 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field, field_validator, model_validator
 
+from tai42_contract.access_control.models import PrincipalKind
 from tai42_contract.interactions.caller_ask_landing import CallerAskLanding
 from tai42_contract.interactions.continuation import DeliveryAddress
+from tai42_contract.interactions.models.deferred_binding import DeferredBinding
 from tai42_contract.interactions.models.form_dates import check_form_date_rules
 from tai42_contract.interactions.models.form_reactions import FormReactions
 from tai42_contract.interactions.models.formats import AnswerFormat, AnswerMismatchPolicy
@@ -28,7 +30,7 @@ from tai42_contract.interactions.models.forms import (
 from tai42_contract.interactions.models.media import MediaItem, check_media_list
 from tai42_contract.interactions.models.wording import Wording, check_wording_for_ask
 from tai42_contract.preset_stages import PresetParkStages
-from tai42_contract.states import StateBinding, StateContext
+from tai42_contract.states import StateContext
 
 # Cap on the question text stored verbatim into the interaction state hash and the
 # per-group stream — a prompt authored by a server tool, so a few KB is generous.
@@ -161,8 +163,8 @@ def check_format_payload(answer_format: AnswerFormat, payload: dict[str, Any] | 
     elif answer_format is AnswerFormat.FREE:
         _check_free_payload(payload)
     # Admit each ``wording`` member only on a send the format draws its control or sentence on —
-    # the one admission table, shared with the delivery frame. FREE is a caller-only inter-run shape
-    # with no human surface, so it carries no wording (refused above as an extra key).
+    # the one admission table, shared with the delivery frame. FREE draws no platform text, so it
+    # carries no wording (refused above as an extra key).
     if wording is not None and answer_format is not AnswerFormat.FREE:
         check_wording_for_ask(
             wording,
@@ -172,14 +174,23 @@ def check_format_payload(answer_format: AnswerFormat, payload: dict[str, Any] | 
         )
 
 
-def check_addressing(*, to: str, mode: str, question: str, payload: dict[str, Any] | None, answer_format: str) -> None:
+def check_addressing(
+    *,
+    to: str,
+    mode: str,
+    question: str,
+    payload: dict[str, Any] | None,
+    answer_format: str,
+    session: str | None,
+) -> None:
     """Reject every bad ``to`` addressing combination — the one rule the model validator and the ask door share.
 
     A ``caller`` ask parks the asking run and is resolved by another run out of band, so it cannot
-    block synchronously and needs either a question or a payload. A ``user`` ask has no resolving
-    run, so ``payload`` and the unconstrained ``free`` format (a caller-only inter-run shape) are
-    both refused. Each violated rule raises ``ValueError`` loudly, so neither a durable record nor an
-    ask call can ever hold an invalid addressing combination.
+    block synchronously and needs either a question or a payload. A ``user`` ask of a run that is
+    no session has no resolving run, so ``payload`` and the unconstrained ``free`` format are both
+    refused; a session's ask (``session`` set) is resolved by the session's owner on the answer
+    door, so it admits both. Each violated rule raises ``ValueError`` loudly, so neither a durable
+    record nor an ask call can ever hold an invalid addressing combination.
     """
     if to == "caller":
         if mode != "async":
@@ -190,15 +201,19 @@ def check_addressing(*, to: str, mode: str, question: str, payload: dict[str, An
             # A caller ask with no question text carries its intent in ``payload``; both empty leaves
             # the resolving run nothing to act on.
             raise ValueError("to='caller' requires a question or a payload")
+    elif session is not None:
+        if not question and payload is None:
+            # A structured ask's payload is its question; both empty leaves the owner nothing to read.
+            raise ValueError("a session's ask requires a question or a payload")
     else:
         if payload is not None:
-            # ``payload`` is the caller-ask channel to another run; a user ask has no resolving run
-            # to hand it to.
-            raise ValueError("payload is only valid with to='caller'")
+            # ``payload`` is the caller-ask channel to another run; a user ask of a run that is no
+            # session has no resolving run to hand it to.
+            raise ValueError("payload is only valid with to='caller' or on a session's ask")
         if answer_format == "free":
-            # FREE is the unconstrained inter-run answer shape; a human answer door renders a typed
-            # surface (text/confirm/select/form/external), never free JSON.
-            raise ValueError("answer_format 'free' is only valid with to='caller'")
+            # FREE is the unconstrained structured answer; outside a session a human answer door
+            # renders a typed surface (text/confirm/select/form/external), never free JSON.
+            raise ValueError("answer_format 'free' is only valid with to='caller' or on a session's ask")
 
 
 class InteractionRequest(BaseModel):
@@ -216,9 +231,9 @@ class InteractionRequest(BaseModel):
     # async (a sync one is refused) and its every question field is shape-checked but no
     # delivery/notification is performed.
     to: Literal["user", "caller"] = "user"
-    # A structured payload a ``caller`` ask hands to the resolving run in place of (or
-    # beside) the question text. Forbidden on a ``user`` ask; when given, ``question``
-    # may be empty. None for a plain question.
+    # A structured payload a ``caller`` ask hands to the resolving run, or a session's ask hands
+    # its owner, in place of (or beside) the question text. Forbidden on a ``user`` ask of a run
+    # that is no session; when given, ``question`` may be empty. None for a plain question.
     payload: dict[str, Any] | None = None
     # What the expiry reaper does when a parked ask's deadline lapses unanswered.
     # ``kill`` (the default) tears the whole run chain down; ``resume`` resumes the
@@ -265,12 +280,21 @@ class InteractionRequest(BaseModel):
     # attributes a pending question and lets programmatic answering bind it to
     # the originating run. A set value is a non-blank string.
     origin: str | None = None
-    # Identity (a user_id) the interaction is scoped to: a restricted caller sees
-    # and answers only questions addressed to its own identity. This is the
-    # isolation axis, distinct from ``channel``/``reply_to`` delivery addressing
-    # — it is a who, not a where. None means the question is unaddressed
-    # (an operator/broadcast question every unrestricted caller may see).
+    # The principal the question is addressed to; the write clamp decides it by
+    # the asker's role (unset: a non-administrator's ask addresses their own
+    # principal, an administrator's none). This is the isolation axis, distinct
+    # from ``channel``/``reply_to`` delivery addressing — it is a who, not a where.
     audience: str | None = None
+    # The kind of the principal ``audience`` names, resolved by the write clamp from that
+    # principal's row at the write; None exactly where ``audience`` is.
+    audience_kind: PrincipalKind | None = None
+    # The minted key the raising run was bound as, stamped from its bound identity and never taken
+    # from a caller; None for a run bound as an account. A restricted key reads the asks whose
+    # ``key`` it is.
+    key: str | None = None
+    # The session whose ask this is, stamped from the raising run; None for an ask of a run that
+    # is no session.
+    session: str | None = None
     # Display-only media shown WITH the question: images and links the human sees when
     # reading it. It never becomes part of the answer. It renders in the inbox AND, on a
     # channel-delivered ask, is forwarded on ``ChannelDelivery.media`` to the channel plugin
@@ -288,9 +312,9 @@ class InteractionRequest(BaseModel):
     # question expires — resolved through the platform tool registry, carrying no
     # resuming-driver state.
     continuation_tool: str | None = None
-    # async only: the execution key (an api-key ``user_id``) the continuation runs
-    # AS — rebound at answer time, never the answerer's identity. Same string
-    # representation as ``execution_key`` elsewhere in the contract.
+    # async only: the ``user_id`` of the identity bound when the run parked (a minted
+    # key's or an account's) the continuation runs AS — rebound with its captured
+    # fingerprint at answer time, never the answerer's identity.
     continuation_identity: str | None = None
     # The ambient state context the ORIGINAL turn deposited, carried verbatim across
     # the park so the resumed run's state writes complete their provenance from the
@@ -328,31 +352,20 @@ class InteractionRequest(BaseModel):
     # that STARTED the run bound as its completion, captured from the ambient run-delivery
     # context at park time. A PER-RUN fact: every ask of the run (``to="user"`` and
     # ``to="caller"``, nested included) stores the SAME address, so whichever ask drives
-    # the run to its single terminal delivers the outcome to the run's address once. None
+    # the run to its end delivers the outcome to the run's address. None
     # when the run started at a receiver-less door (a hook, schedule, background job, or
     # direct run) — then the outcome falls to the subject rung.
     delivery: DeliveryAddress | None = None
-    # The RUN's single delivery identity (a uuid4 minted once at the outermost run start),
-    # shared by every ask, sibling branch and re-park of the run so its one terminal
-    # delivers exactly once. Captured with ``delivery`` at park time. None for a sync ask
-    # (never parked); an async park always carries it (the persist raises without one).
+    # The delivery identity in force where the run asked: the run's own, a uuid4 minted once at
+    # the outermost run start, or that of the run that answered it live and waits for it. A nested
+    # run asks under the id of the run that started it. An end is delivered under this id unless
+    # its driver names the run it is the end of. Captured with ``delivery`` at park time. None for
+    # a sync ask (never parked); an async park always carries it (the persist raises without one).
     run_delivery_id: str | None = None
-    # The door's MERGED state binding (the door's own binding merged with the dispatched
-    # preset's), captured at park time so the deferred binding UPDATES apply once at the run's
-    # real terminal output rather than being dropped on the pause. A PER-RUN snapshot like the
-    # delivery address: every ask of the run carries the same one. None when the run started
-    # under no state binding. Applied at the terminal, keyed on the run's delivery identity so a
-    # redelivery applies once.
-    deferred_binding: StateBinding | None = None
-    # The run input the merged binding saw at the outermost dispatch (after the binding's own
-    # injections ran), captured at park time so the deferred update jqs evaluate ``$input`` over
-    # the same input the live apply would. None when the run carried no state binding. May hold
-    # person data; it leaves with the park record a person erase tears down.
-    run_input: dict[str, Any] | None = None
-    # The dispatched door/definition id the merged binding applied under, captured at park time so
-    # a deferred custom update writes as the same door-scoped writer the live apply would. None when
-    # the run carried no state binding.
-    door_id: str | None = None
+    # The state binding of the door that started the run, captured at park time so its UPDATES apply
+    # once at the run's real terminal output rather than being dropped on the pause. Every ask of the
+    # run carries the same one. None when the run started under no state binding.
+    deferred_binding: DeferredBinding | None = None
     # The output stages of the preset dispatches this park sits under, captured at park time and
     # applied where each preset's result reappears after the resume: the answer, the resumed
     # drive's terminal, or a chained run's terminal. None when the park sits under no preset stage.
@@ -411,6 +424,12 @@ class InteractionRequest(BaseModel):
         return value.astimezone(UTC)
 
     @model_validator(mode="after")
+    def _check_audience_kind(self) -> InteractionRequest:
+        if (self.audience is None) != (self.audience_kind is None):
+            raise ValueError("audience_kind is set exactly when audience is")
+        return self
+
+    @model_validator(mode="after")
     def _check_payload(self) -> InteractionRequest:
         check_format_payload(self.answer_format, self.format_payload, durable=True)
         return self
@@ -424,6 +443,7 @@ class InteractionRequest(BaseModel):
             question=self.question,
             payload=self.payload,
             answer_format=self.answer_format,
+            session=self.session,
         )
         return self
 

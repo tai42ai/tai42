@@ -48,18 +48,19 @@ CREATE TABLE IF NOT EXISTS accounts_sessions (
 CREATE INDEX IF NOT EXISTS accounts_sessions_user_id_idx ON accounts_sessions (user_id);
 
 -- ------------------------------------------------------------
--- Invites — one pending invite per user
+-- Invites — one row per invited user, the last invite minted
 -- ------------------------------------------------------------
 -- Invite tokens are `tai-inv-<token_urlsafe>` stored ONLY as their SHA-256 hash.
 -- Consumption is atomic (a single UPDATE sets `consumed_at` under a TTL guard),
--- so an invite is single-use by row semantics, not by read-then-write. Expired /
--- consumed rows are garbage-collected opportunistically on invite creation.
+-- so an invite is single-use by row semantics, not by read-then-write. A new invite
+-- replaces the user's row and removing the user deletes it; an expired one stays, listed
+-- until then.
 CREATE TABLE IF NOT EXISTS accounts_invites (
     id          BIGSERIAL PRIMARY KEY,
     token_hash  TEXT NOT NULL,
     user_id     TEXT NOT NULL,
     expires_at  TIMESTAMPTZ NOT NULL,
     consumed_at TIMESTAMPTZ,
-    CONSTRAINT accounts_invites_token_hash_unique UNIQUE (token_hash)
+    CONSTRAINT accounts_invites_token_hash_unique UNIQUE (token_hash),
+    CONSTRAINT accounts_invites_user_id_unique UNIQUE (user_id)
 );
-CREATE INDEX IF NOT EXISTS accounts_invites_user_id_idx ON accounts_invites (user_id);

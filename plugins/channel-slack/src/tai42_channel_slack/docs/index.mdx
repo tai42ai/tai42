@@ -27,6 +27,7 @@ connection-tuning fields) point the plugin-owned correlation store.
 | `CHANNEL_SLACK_DEFAULT_RECIPIENT` | unset | Conversation a question without a caller-requested recipient goes to; not allowlist-checked. |
 | `CHANNEL_SLACK_API_BASE_URL` | `https://slack.com/api` | Slack Web API origin. Overridable so a test stub can stand in; production leaves the default. |
 | `CHANNEL_SLACK_HTTP_TIMEOUT_SECONDS` | `30` | Wall-clock budget for one outbound HTTP call. |
+| `CHANNEL_SLACK_DEDUPE_TTL` | `172800` | Seconds a handled `event_id` stays remembered (replay guard). |
 | `CHANNEL_SLACK_REDIS_URL` | unset | Connection for the correlation store. |
 
 `CHANNEL_SLACK_BOT_USER_ID` is **required** whenever the channel is loaded. The
@@ -68,7 +69,11 @@ the whole set at most 2048 bytes). Because Slack redelivers a failed webhook, th
 **drops** rather than refuses: an over-cap value is dropped on its own, an over-bound set is
 dropped whole, and the participant's message still bridges. Every drop is logged at
 `WARNING` (naming the door and the bound, never a value) and counted on
-`tai_entry_params_dropped_total{door="slack"}`.
+`tai_entry_params_dropped_total{door="channel:slack"}`.
+
+A redelivered event already handled is acked as a duplicate; one that arrives while the
+first delivery is still being handled is answered `503`, so Slack retries it once that
+delivery has finished or failed.
 
 A fetch that fails temporarily (a Slack 5xx, a timeout, a torn download) makes the
 door answer non-2xx so Slack redelivers and the turn is ingested on the retry. A
@@ -93,8 +98,8 @@ conversation id:
 
 ```bash
 tai conversations create slack-chat \
-  --door channel --target-name chat --execution-key chat-bot \
-  --channel slack --identity U0XXXXXXX
+  --door channel:slack --target-name chat --runs-as chat-bot \
+  --identity U0XXXXXXX
 ```
 
 In Studio, pick slack as the route's Channel; the Our identity field then shows this hint.
@@ -117,9 +122,12 @@ A reply in a thread carries `thread_ts`, the `ts` of the thread's parent message
 whose `thread_ts` is its own `ts` starts the thread and quotes nothing. The channel hands the
 parent's `ts` to the platform beside the reply, on every file turn of a threaded file share
 too, and the platform resolves it against the conversation's own records into a typed
-`reply_to` (`{message_id, status, text}`): a `tool` target reads it in its payload, an `agent`
-target through `start_expr`. An option-button tap is a reply to the message holding the
-buttons. A form modal submission names no message, so it quotes none.
+`reply_to` (`{message_id, status, text}`) on the turn's payload, which a route's `start_expr`
+reads on every target kind; with no `start_expr`, an `agent` or `session` target's session
+reads the default input — the turn's messages and the thread's missed lines as `unseen` — and no
+`reply_to`. An option-button tap is a
+reply to the message holding the buttons. A form modal submission names no message, so it
+quotes none.
 
 When the reply answers a pending question, the asker receives the same `reply_to` beside the
 unchanged answer, and a tap's `reply_id` entry parameter as its `params`. A thread reply or a

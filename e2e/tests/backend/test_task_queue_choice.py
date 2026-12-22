@@ -9,7 +9,6 @@ cancel, and the scheduled listing names a ``b`` job held for later.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable, Iterator
 from typing import Any
 
@@ -20,6 +19,10 @@ from tai42_e2e import Infra, wait_for_async
 from tai42_e2e.booting import boot_stack
 from tai42_e2e.manifests import build_queue_choice_stack
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_calls import call_tool, enveloped_text, result_map
+from tai42_e2e.tool_runs import await_succeeded, submit
+
+from ._backend_support import RESULT_TIMEOUT, queue_async_task, task_result
 
 pytestmark = pytest.mark.needs("kind:backend", "probe-tools", "process", "topology")
 
@@ -38,8 +41,6 @@ _AFTER_CANCEL = {"arq": "complete", "rq": "canceled", "celery": "REVOKED"}
 
 # The worker serves a created preset within this.
 _PRESET_SERVED_DEADLINE = 15.0
-# A finished job's result is read within this.
-_RESULT_TIMEOUT = 60
 
 
 @pytest.fixture(scope="module")
@@ -49,39 +50,6 @@ def queue_choice_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -
 
 def _engine(stack: TaiStack) -> str:
     return stack.infra.variants.backend.name
-
-
-def _tool_map(result: Any) -> dict[str, Any]:
-    """The map a tool call returned, from the deserialized ``data`` or the ``{"result": …}`` envelope."""
-    if isinstance(result.data, dict):
-        return result.data
-    content = result.structured_content
-    if isinstance(content, dict) and isinstance(content.get("result"), dict):
-        return content["result"]
-    if isinstance(content, dict):
-        return content
-    raise AssertionError(f"the tool call returned no map: {result!r}")
-
-
-def _tool_text(result: Any) -> str:
-    """A tool call's scalar payload as text."""
-    if result.data is not None:
-        return str(result.data)
-    if isinstance(result.structured_content, dict) and "result" in result.structured_content:
-        return str(result.structured_content["result"])
-    return "".join(getattr(block, "text", "") for block in (result.content or []))
-
-
-async def _call(stack: TaiStack, tool: str, arguments: dict[str, Any]) -> Any:
-    async with stack.mcp() as mcp:
-        return await mcp.call_tool(tool, arguments)
-
-
-async def _send(stack: TaiStack, tool: str, arguments: dict[str, Any]) -> str:
-    """Queue ``tool``'s ``async_task`` branch and return the job id."""
-    queued = _tool_map(await _call(stack, f"{tool}_async_task", arguments))
-    assert queued["status"] == "submitted", queued
-    return str(queued["task_id"])
 
 
 def _ran_on(stack: TaiStack, info: dict[str, Any], process: str) -> bool:
@@ -98,20 +66,20 @@ def _assert_ran_on(stack: TaiStack, info: dict[str, Any], process: str) -> None:
 @pytest.mark.timeout(345)
 async def test_a_job_sent_to_a_queue_runs_on_the_worker_serving_it(queue_choice_stack: TaiStack) -> None:
     stack = queue_choice_stack
-    task_id = await _send(stack, "e2e_worker_info", {"queue": _LABEL})
+    task_id = await queue_async_task(stack, "e2e_worker_info", {"queue": _LABEL})
 
-    info = _tool_map(await _call(stack, "backend_task_result", {"task_id": task_id, "timeout": _RESULT_TIMEOUT}))
+    info = result_map(await task_result(stack, task_id))
     _assert_ran_on(stack, info, _QUEUE_WORKER)
-    status = _tool_text(await _call(stack, "backend_task_status", {"task_id": task_id}))
+    status = enveloped_text(await call_tool(stack, "backend_task_status", {"task_id": task_id}))
     assert status == _DONE[_engine(stack)]
 
 
 @pytest.mark.timeout(345)
 async def test_a_job_sent_without_a_queue_runs_on_the_settings_queue_worker(queue_choice_stack: TaiStack) -> None:
     stack = queue_choice_stack
-    task_id = await _send(stack, "e2e_worker_info", {})
+    task_id = await queue_async_task(stack, "e2e_worker_info", {})
 
-    info = _tool_map(await _call(stack, "backend_task_result", {"task_id": task_id, "timeout": _RESULT_TIMEOUT}))
+    info = result_map(await task_result(stack, task_id))
     _assert_ran_on(stack, info, "backend")
 
 
@@ -121,19 +89,9 @@ async def test_a_run_submitted_over_http_with_a_queue_runs_on_the_worker_serving
 ) -> None:
     stack = queue_choice_stack
     api = stack.api()
-    submitted = await api.post(
-        "/api/tool-runs",
-        json={"tool_name": "e2e_worker_info_sync_task", "arguments": {"queue": _LABEL}},
-        expect=202,
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(api, "e2e_worker_info_sync_task", {"queue": _LABEL})
 
-    async def succeeded() -> dict[str, Any] | None:
-        view = await api.get(f"/api/tool-runs/{run_id}")
-        assert view["status"] != "failed", view
-        return view if view["status"] == "succeeded" else None
-
-    view = await wait_for_async(succeeded, deadline=_RESULT_TIMEOUT, message=f"run {run_id} never succeeded")
+    view = await await_succeeded(api, run_id, deadline=RESULT_TIMEOUT)
     _assert_ran_on(stack, view["result"], _QUEUE_WORKER)
 
 
@@ -156,7 +114,7 @@ async def test_a_preset_fixing_the_queue_runs_on_the_worker_serving_it(
 
     async def served() -> dict[str, Any] | None:
         try:
-            return _tool_map(await _call(stack, name, {}))
+            return result_map(await call_tool(stack, name, {}))
         except ToolError as exc:
             if f"Unknown tool: '{name}'" in str(exc):
                 return None
@@ -172,23 +130,24 @@ async def test_a_job_held_for_later_on_a_queue_is_read_listed_and_cancelled_by_i
 ) -> None:
     stack = queue_choice_stack
     engine = _engine(stack)
-    task_id = await _send(stack, "e2e_slow_task", {"key": uniq("held"), "seconds": 1, "queue": _LABEL, "countdown": 30})
+    task_id = await queue_async_task(
+        stack, "e2e_slow_task", {"key": uniq("held"), "seconds": 1, "queue": _LABEL, "countdown": 30}
+    )
 
-    assert _tool_text(await _call(stack, "backend_task_status", {"task_id": task_id})) == _HELD[engine]
+    assert enveloped_text(await call_tool(stack, "backend_task_status", {"task_id": task_id})) == _HELD[engine]
 
     async def listed() -> bool:
-        scheduled = _tool_map(await _call(stack, "backend_scheduled_tasks", {}))
-        return task_id in json.dumps(scheduled)
+        return task_id in result_map(await call_tool(stack, "backend_scheduled_tasks", {}))
 
     await wait_for_async(listed, deadline=20.0, message=f"{task_id} never listed as scheduled")
 
-    cancelled = _tool_text(await _call(stack, "backend_cancel_task", {"task_id": task_id}))
+    cancelled = enveloped_text(await call_tool(stack, "backend_cancel_task", {"task_id": task_id}))
     assert cancelled == _CANCELLED[engine].format(task_id)
 
     after = _AFTER_CANCEL[engine]
 
     async def settled() -> bool:
-        return _tool_text(await _call(stack, "backend_task_status", {"task_id": task_id})) == after
+        return enveloped_text(await call_tool(stack, "backend_task_status", {"task_id": task_id})) == after
 
     await wait_for_async(settled, deadline=20.0, message=f"{task_id} never read {after!r} after the cancel")
 
@@ -197,4 +156,4 @@ async def test_a_job_held_for_later_on_a_queue_is_read_listed_and_cancelled_by_i
 async def test_a_queue_that_is_not_a_label_is_refused(queue_choice_stack: TaiStack) -> None:
     stack = queue_choice_stack
     with pytest.raises(ToolError, match="queue label 'b:x' must match"):
-        await _call(stack, "e2e_worker_info_async_task", {"queue": "b:x"})
+        await call_tool(stack, "e2e_worker_info_async_task", {"queue": "b:x"})

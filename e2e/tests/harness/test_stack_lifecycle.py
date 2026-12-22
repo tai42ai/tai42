@@ -10,19 +10,20 @@ import pytest
 
 from tai42_e2e import Infra, StackConfig, StackResources, ports
 from tai42_e2e.manifests import (
-    build_agents_redis_stack,
     build_agents_stack,
     build_auth_stack,
     build_bare_stack,
     build_channel_stack,
-    build_connectors_stack,
+    build_connections_stack,
     build_core_stack,
     build_discovered_connectors_stack,
+    build_doors_stack,
     build_embed_stack,
     build_extensions_stack,
     build_memory_stack,
     build_minimal_stack,
     build_monitoring_stack,
+    build_plugin_doors_users_stack,
     build_replicas_stack,
     build_schedule_stack,
     build_stripe_stack,
@@ -32,10 +33,11 @@ from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.variants import Variants, resolve_variants
 
-# Every ``build_*_stack`` in ``manifests``: the multiproc-env sweep below asserts the
-# no-``PROMETHEUS_MULTIPROC_DIR`` rule for EVERY profile the harness can render, so a
-# profile that leaked it could not slip past by not being listed.
-_ALL_BUILDERS: list[Callable[[StackResources, Variants], StackConfig]] = [
+from ._resources_support import UNSERVED_BROKER_URL, UNSERVED_URL, never_booted_resources
+
+# The profiles the multiproc-env sweep below renders on its one sentinel, each asserted
+# free of ``PROMETHEUS_MULTIPROC_DIR``.
+_SWEPT_BUILDERS: list[Callable[[StackResources, Variants], StackConfig]] = [
     build_minimal_stack,
     build_bare_stack,
     build_core_stack,
@@ -44,15 +46,16 @@ _ALL_BUILDERS: list[Callable[[StackResources, Variants], StackConfig]] = [
     build_schedule_stack,
     build_auth_stack,
     build_agents_stack,
-    build_agents_redis_stack,
     build_studio_stack,
-    build_connectors_stack,
+    build_connections_stack,
     build_discovered_connectors_stack,
     build_extensions_stack,
     build_memory_stack,
     build_monitoring_stack,
     build_channel_stack,
     build_stripe_stack,
+    build_doors_stack,
+    build_plugin_doors_users_stack,
 ]
 
 
@@ -88,39 +91,28 @@ async def test_a_multi_worker_serve_gets_the_worker_healthcheck_window(
 
 @pytest.mark.needs("no-stack")
 def test_harness_never_sets_multiproc_env() -> None:
-    # A sentinel carrying EVERY coordinate any profile needs — including the ones
-    # only some backends/profiles read (a broker URL for celery, the checkpoint
-    # Redis for the agents-redis profile, the Studio dist) — so the sweep renders
-    # all thirteen profiles on every backend leg rather than erroring on one.
-    sentinel = StackResources(
-        redis_idx=1,
-        redis_url="redis://127.0.0.1:6379/1",
-        probe_redis_url="redis://127.0.0.1:6379/0",
-        pg_host="127.0.0.1",
-        pg_port=5432,
-        pg_user="postgres",
-        pg_password="postgres",
-        pg_db="tai42_e2e_probe",
-        storage_root="/tmp/e2e-storage",
-        llm_base_url="http://127.0.0.1:1/v1",
+    # A sentinel carrying every coordinate a listed profile needs — including the ones
+    # only some backends or profiles read (a broker URL for celery, the Studio dist) —
+    # so the sweep renders every listed profile on every backend leg rather than
+    # erroring on one.
+    sentinel = never_booted_resources(
+        llm_base_url=f"{UNSERVED_URL}/v1",
         gh_webhook_secret="x",
         connectors_kek="k",
         connectors_state_hmac_key="h",
-        idp_base_url="http://127.0.0.1:1",
+        idp_base_url=UNSERVED_URL,
         langfuse_host="http://127.0.0.1:3000",
         langfuse_public_key="pk",
         langfuse_secret_key="sk",
-        otel_traces_endpoint="http://127.0.0.1:1/v1/traces",
-        broker_url="amqp://tai42:tai42@127.0.0.1:5672/tai42_e2e_probe",
-        checkpoint_redis_idx=1,
-        checkpoint_redis_url="redis://127.0.0.1:6380/1",
+        otel_traces_endpoint=f"{UNSERVED_URL}/v1/traces",
+        broker_url=UNSERVED_BROKER_URL,
         studio_dist_path="/tmp/e2e-studio-dist",
-        telegram_api_base_url="http://127.0.0.1:1",
-        slack_api_base_url="http://127.0.0.1:1/api",
-        twilio_api_base_url="http://127.0.0.1:1",
-        oauth_mcp_base_url="http://127.0.0.1:1",
+        telegram_api_base_url=UNSERVED_URL,
+        slack_api_base_url=f"{UNSERVED_URL}/api",
+        twilio_api_base_url=UNSERVED_URL,
+        oauth_mcp_base_url=UNSERVED_URL,
     )
     variants = resolve_variants(HarnessSettings())
-    for builder in _ALL_BUILDERS:
+    for builder in _SWEPT_BUILDERS:
         config = builder(sentinel, variants)
         assert "PROMETHEUS_MULTIPROC_DIR" not in config.env, f"{config.name} env leaks PROMETHEUS_MULTIPROC_DIR"

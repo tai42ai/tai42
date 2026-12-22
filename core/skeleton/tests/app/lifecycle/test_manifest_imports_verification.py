@@ -113,7 +113,7 @@ def test_the_first_call_refuses_a_plugins_directory_the_install_store_does_not_m
         _prepare()
 
     assert str(caught.value).startswith("plugin environment is out of date — refusing to start")
-    assert str(caught.value).endswith(". Run 'tai plugins rebuild' against this deployment, then start again")
+    assert str(caught.value).endswith(". Run 'tai marketplace rebuild' against this deployment, then start again")
     assert deployment.events == ["pg_advisory_lock_shared", "rows", "pg_advisory_unlock_shared"]
 
 

@@ -102,8 +102,8 @@ class SignalChain:
 
         Raises whatever the underlying install raises (``RuntimeError`` off the
         main thread or with no running loop, ``ValueError`` for a signal that
-        cannot be handled, ``NotImplementedError`` off POSIX): a component that
-        believes it is signal-wired and is not must find out here.
+        cannot be handled): a component that believes it is signal-wired and is
+        not must find out here.
         """
         loop = asyncio.get_running_loop()
         self._adopt(loop)

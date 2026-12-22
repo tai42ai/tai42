@@ -1664,6 +1664,28 @@ def test_a_merged_range_end_time_follows_the_start_time_when_a_field_sits_betwee
     assert _input_names(flow_json) == ["start", "start_time", "end_time", "note"]
 
 
+@pytest.mark.parametrize("paged", [False, True])
+def test_a_merged_range_whose_end_is_declared_first_draws_each_control_once(paged: bool):
+    schema = _range_schema()
+    dates = schema["properties"]
+    schema["properties"] = {
+        "before": {"type": "string", "title": "Before"},
+        "end": dates["end"],
+        "end_time": {"type": "string", "format": "time", "title": "To time", "timeOf": "end"},
+        "note": {"type": "string", "title": "Note"},
+        "start": dates["start"],
+        "start_time": {"type": "string", "format": "time", "title": "From time", "timeOf": "start"},
+        "after": {"type": "string", "title": "After"},
+    }
+    pages = None
+    if paged:
+        elements: list[dict] = [{"kind": "field", "name": name} for name in schema["properties"]]
+        elements.insert(3, {"kind": "heading", "text": "Between"})
+        pages = [{"title": "Dates", "elements": elements, "kind": "input"}]
+    flow_json, _ = build_form_flow(schema, pages)
+    assert _input_names(flow_json) == ["before", "note", "start", "start_time", "end_time", "after"]
+
+
 def test_a_timed_range_with_a_review_page_draws_and_reads_back_each_time_after_its_date():
     pages = [
         {

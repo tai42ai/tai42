@@ -16,11 +16,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.states import StateAttach, StateBinding, StateUpdate
 from tai42_contract.states.errors import (
     RegimeViolationError,
@@ -30,23 +28,27 @@ from tai42_contract.states.errors import (
 from tai42_contract.states.models import (
     AttachBody,
     StateBatchWrite,
+    StateContext,
     StateDeclaration,
     StateSubject,
     StateTemplateDocument,
+    SubjectCandidates,
     WriteOrigin,
 )
 from tai42_contract.states.unit import StateUnitClosedError
 from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.app.root_task import spawn_root_task
-from tai42_skeleton.states import service as service_mod
+from tai42_skeleton.operations.tools import API_TOOLS_DOOR
+from tai42_skeleton.states.context import state_context
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service.unit import current_state_unit
-from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.tools.state_binding import apply_binding_updates
 
 from .conftest import FakeStatesPg
-from .fake_service_store import _FakeApp
+from .fake_service_store import binding_app
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 _ORIGIN = WriteOrigin(consumer="run")
 
@@ -77,14 +79,15 @@ def _write(subject: StateSubject, ops: list[dict], *, op_id: str | None = None) 
     return StateBatchWrite(state="notes", subject=subject, ops=ops, op_id=op_id, origin=_ORIGIN)
 
 
-@pytest.fixture
-def svc(pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    with tai42_app.bound(_FakeApp()):
-        yield StatesService(store=PostgresStatesStore())
+async def _apply_as_another_writer(
+    pg_svc: StatesService, subject: StateSubject, ops: list[dict], *, op_id: str | None
+) -> None:
+    """Another writer's apply, entered through its own door (a root of execution inherits none)."""
+    with state_context(StateContext(door=API_TOOLS_DOOR.name, candidates=None, thread=None)):
+        await pg_svc.apply("notes", subject, ops, op_id=op_id, origin=_ORIGIN)
 
 
-async def test_a_root_task_does_not_inherit_the_ambient_unit(svc: StatesService) -> None:
+async def test_a_root_task_does_not_inherit_the_ambient_unit(pg_svc: StatesService) -> None:
     # A unit of work is bound to the caller's scope alone: a root of execution spawned inside
     # it (``spawn_root_task``) inherits no ambient unit, so its reads go to the store rather
     # than the caller's staging. An ordinary ``create_task`` WOULD copy the unit; the contrast
@@ -97,8 +100,8 @@ async def test_a_root_task_does_not_inherit_the_ambient_unit(svc: StatesService)
     async def _in_copied() -> None:
         seen["copied"] = current_state_unit()
 
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         assert current_state_unit() is unit
         root = spawn_root_task(_in_root())
         copied = asyncio.create_task(_in_copied())
@@ -108,160 +111,166 @@ async def test_a_root_task_does_not_inherit_the_ambient_unit(svc: StatesService)
     assert seen["copied"] is unit  # a plain copy saw the caller's unit
 
 
-async def test_stage_projects_without_writing_the_store(svc: StatesService, pg: FakeStatesPg) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_stage_projects_without_writing_the_store(pg_svc: StatesService, states_pg: FakeStatesPg) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         results = await unit.stage([_write(_subject(), [_set("n", 1)])])
         assert results[0].applied is True
         assert results[0].data == {"n": 1}
         # The staged write lands in the projection, never the store, until commit.
-        assert not pg.records
+        assert not states_pg.records
 
 
-async def test_read_your_own_writes_through_the_unit(svc: StatesService, pg: FakeStatesPg) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_read_your_own_writes_through_the_unit(pg_svc: StatesService, states_pg: FakeStatesPg) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject(), [_set("n", 5)])])
-        view = await svc.read("notes", _subject())
+        view = await pg_svc.read("notes", _subject())
         assert view is not None
         assert view.data == {"n": 5}
-        assert not pg.records  # still not committed
+        assert not states_pg.records  # still not committed
         await unit.discard()
 
 
-async def test_commit_lands_all_staged_writes_in_one_transaction(svc: StatesService, pg: FakeStatesPg) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_commit_lands_all_staged_writes_in_one_transaction(
+    pg_svc: StatesService, states_pg: FakeStatesPg
+) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject(), [_set("n", 1)])])
         await unit.stage([_write(_subject(), [_set("note", "hi")])])
         result = await unit.commit()
     assert result.outbox_id == "1"
     assert result.deferred_calls == 0
     assert [r.applied for r in result.results] == [True, True]
-    assert not pg.outbox  # applied and removed in the apply's transaction
-    view = await svc.read("notes", _subject())
+    assert not states_pg.outbox  # applied and removed in the apply's transaction
+    view = await pg_svc.read("notes", _subject())
     assert view is not None
     assert view.data == {"n": 1, "note": "hi"}
 
 
 async def test_the_write_doors_stage_into_an_open_unit_and_a_discard_writes_nothing(
-    svc: StatesService, pg: FakeStatesPg
+    pg_svc: StatesService, states_pg: FakeStatesPg
 ) -> None:
     # Every write door (apply, merge-through-apply, replace) run while a unit is the ambient unit
     # STAGES into it rather than touching the store — so a discard truly discards every one.
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
-        await svc.apply("notes", _subject("t1"), [_set("n", 1)], op_id=None, origin=_ORIGIN)
-        await svc.merge("notes", _subject("t2"), {"note": "hi"}, origin=_ORIGIN)
-        await svc.replace("notes", _subject("t3"), {"n": 3}, origin=_ORIGIN)
-        assert not pg.records  # staged in the unit, nothing in the store
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
+        await pg_svc.apply("notes", _subject("t1"), [_set("n", 1)], op_id=None, origin=_ORIGIN)
+        await pg_svc.merge("notes", _subject("t2"), {"note": "hi"}, origin=_ORIGIN)
+        await pg_svc.replace("notes", _subject("t3"), {"n": 3}, origin=_ORIGIN)
+        assert not states_pg.records  # staged in the unit, nothing in the store
         await unit.discard()
-    assert not pg.records  # the discard drops every door's write — none leaked to the store
+    assert not states_pg.records  # the discard drops every door's write — none leaked to the store
 
 
 async def test_merge_through_a_door_reads_back_its_patch_and_a_later_read_sees_it(
-    svc: StatesService, pg: FakeStatesPg
+    pg_svc: StatesService, states_pg: FakeStatesPg
 ) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         # Prime the subject's projection so the read-back is served from the unit — the bug's precondition.
-        await svc.apply("notes", _subject(), [_set("n", 1)], op_id=None, origin=_ORIGIN)
-        merged = await svc.merge("notes", _subject(), {"note": "hello"}, origin=_ORIGIN)
+        await pg_svc.apply("notes", _subject(), [_set("n", 1)], op_id=None, origin=_ORIGIN)
+        merged = await pg_svc.merge("notes", _subject(), {"note": "hello"}, origin=_ORIGIN)
         assert merged.data == {"n": 1, "note": "hello"}  # the merge returns a record carrying its own patch
-        later = await svc.read("notes", _subject())
+        later = await pg_svc.read("notes", _subject())
         assert later is not None
         assert later.data == {"n": 1, "note": "hello"}  # a later read in the same drive sees it
-        assert not pg.records
+        assert not states_pg.records
         await unit.discard()
 
 
-async def test_replace_through_a_door_reads_back_within_the_drive(svc: StatesService, pg: FakeStatesPg) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
-        await svc.apply("notes", _subject(), [_set("n", 1)], op_id=None, origin=_ORIGIN)
-        replaced = await svc.replace("notes", _subject(), {"note": "x"}, origin=_ORIGIN)
+async def test_replace_through_a_door_reads_back_within_the_drive(
+    pg_svc: StatesService, states_pg: FakeStatesPg
+) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
+        await pg_svc.apply("notes", _subject(), [_set("n", 1)], op_id=None, origin=_ORIGIN)
+        replaced = await pg_svc.replace("notes", _subject(), {"note": "x"}, origin=_ORIGIN)
         assert replaced.data == {"note": "x"}  # a whole-document replace — the earlier n is gone
-        later = await svc.read("notes", _subject())
+        later = await pg_svc.read("notes", _subject())
         assert later is not None
         assert later.data == {"note": "x"}
-        assert not pg.records
+        assert not states_pg.records
         await unit.discard()
 
 
-async def test_commit_applies_the_final_state_without_stale_replay_over_a_later_replace(svc: StatesService) -> None:
+async def test_commit_applies_the_final_state_without_stale_replay_over_a_later_replace(pg_svc: StatesService) -> None:
     # A later whole-document replace must win at commit: the earlier staged op does NOT replay on top of it
     # (the bug let the earlier op resurrect a field the later replace had wiped, with no divergence signal).
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
-        await svc.apply("notes", _subject(), [_set("n", 1)], op_id=None, origin=_ORIGIN)
-        await svc.replace("notes", _subject(), {"note": "final"}, origin=_ORIGIN)
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
+        await pg_svc.apply("notes", _subject(), [_set("n", 1)], op_id=None, origin=_ORIGIN)
+        await pg_svc.replace("notes", _subject(), {"note": "final"}, origin=_ORIGIN)
         await unit.commit()
-    view = await svc.read("notes", _subject())
+    view = await pg_svc.read("notes", _subject())
     assert view is not None
     assert view.data == {"note": "final"}  # n=1 did not replay over the later replace
 
 
-async def test_discard_drops_the_staging(svc: StatesService, pg: FakeStatesPg) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_discard_drops_the_staging(pg_svc: StatesService, states_pg: FakeStatesPg) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject(), [_set("n", 1)])])
         await unit.discard()
-    assert not pg.records
+    assert not states_pg.records
 
 
-async def test_unresolved_unit_is_discarded_at_teardown(svc: StatesService, pg: FakeStatesPg) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_unresolved_unit_is_discarded_at_teardown(pg_svc: StatesService, states_pg: FakeStatesPg) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject(), [_set("n", 1)])])
         # neither commit nor discard — teardown discards it.
-    assert not pg.records
+    assert not states_pg.records
 
 
 async def test_a_save_refused_at_apply_lands_nothing_and_holds_its_subjects(
-    svc: StatesService, pg: FakeStatesPg, caplog: pytest.LogCaptureFixture
+    pg_svc: StatesService, states_pg: FakeStatesPg, caplog: pytest.LogCaptureFixture
 ) -> None:
     # The schema narrows between stage and the apply: the save fails as a whole, nothing lands,
     # and every subject it writes is held until an operator retries or discards it.
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject("t1"), [_set("n", 1)])])
         await unit.stage([_write(_subject("t2"), [_set("n", 2)])])
         # No record yet, so the narrowing re-declare is accepted.
-        await svc.put_declaration(_decl({"type": "object", "properties": {"n": {"type": "string"}}}))
+        await pg_svc.put_declaration(_decl({"type": "object", "properties": {"n": {"type": "string"}}}))
         with caplog.at_level(logging.ERROR, logger="tai42_skeleton.states.outbox.loud"):
             result = await unit.commit()
     assert result.outbox_id == "1"
-    assert not pg.records
-    row = pg.outbox[1]
+    assert not states_pg.records
+    row = states_pg.outbox[1]
     assert row["status"] == "failed"
     assert row["failed_phase"] == "records"
     assert "ValueValidationError" in row["last_error"]
     assert "pending save 1 failed in its records phase" in caplog.text
     for key in ("t1", "t2"):
         with pytest.raises(StatePendingSaveFailedError, match="has a failed pending save 1") as raised:
-            await svc.read("notes", _subject(key))
+            await pg_svc.read("notes", _subject(key))
         assert raised.value.extra == {"save_id": "1"}
 
 
-async def test_restage_same_op_id_in_a_later_unit_answers_not_applied(svc: StatesService, pg: FakeStatesPg) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as first:
+async def test_restage_same_op_id_in_a_later_unit_answers_not_applied(
+    pg_svc: StatesService, states_pg: FakeStatesPg
+) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as first:
         await first.stage([_write(_subject(), [_set("n", 1)], op_id="op-1")])
         await first.commit()  # the first unit commits once
     # A second unit re-stages the same op_id after the first committed.
-    async with svc.open_unit() as second:
+    async with pg_svc.open_unit() as second:
         staged = await second.stage([_write(_subject(), [_set("n", 99)], op_id="op-1")])
         assert staged[0].applied is False  # the ledger already holds op-1 — provisional agrees
         result = await second.commit()
     assert result.results[0].applied is False
-    view = await svc.read("notes", _subject())
+    view = await pg_svc.read("notes", _subject())
     assert view is not None
     assert view.data == {"n": 1}  # the replay never wrote n=99
 
 
-async def test_restage_same_op_id_within_one_unit_answers_not_applied(svc: StatesService) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_restage_same_op_id_within_one_unit_answers_not_applied(pg_svc: StatesService) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         first = await unit.stage([_write(_subject(), [_set("n", 1)], op_id="dup")])
         second = await unit.stage([_write(_subject(), [_set("n", 2)], op_id="dup")])
         assert first[0].applied is True
@@ -270,9 +279,9 @@ async def test_restage_same_op_id_within_one_unit_answers_not_applied(svc: State
     assert [r.applied for r in result.results] == [True, False]
 
 
-async def test_guard_skip_is_reported_and_matches_at_commit(svc: StatesService) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_guard_skip_is_reported_and_matches_at_commit(pg_svc: StatesService) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         # The guard expects n == 5 but the base is empty, so the op guard-skips.
         staged = await unit.stage([_write(_subject(), [_set("n", 1, guard={"path": ["n"], "expected": 5})])])
         assert staged[0].skipped == [{"op": "set", "path": ["n"], "reason": "guard"}]
@@ -281,36 +290,36 @@ async def test_guard_skip_is_reported_and_matches_at_commit(svc: StatesService) 
 
 
 async def test_an_apply_whose_ledger_moved_reports_the_divergence(
-    svc: StatesService, caplog: pytest.LogCaptureFixture
+    pg_svc: StatesService, caplog: pytest.LogCaptureFixture
 ) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         staged = await unit.stage([_write(_subject(), [_set("n", 1)], op_id="k1")])
         assert staged[0].applied is True  # k1 not yet in the ledger at stage time
         # Another writer commits op_id k1 before this unit's save applies — a root of execution so
         # its write goes to the store rather than staging into this scope's unit.
-        await spawn_root_task(svc.apply("notes", _subject(), [_set("n", 9)], op_id="k1", origin=_ORIGIN))
+        await spawn_root_task(_apply_as_another_writer(pg_svc, _subject(), [_set("n", 9)], op_id="k1"))
         with caplog.at_level(logging.WARNING, logger="tai42_skeleton.states.outbox.apply"):
             result = await unit.commit()
     assert result.results[0].applied is True  # the provisional answer the run was served
     assert "pending save 1 diverged from its projection" in caplog.text
     assert "'field': 'applied', 'staged': True, 'applied': False" in caplog.text
-    view = await svc.read("notes", _subject())
+    view = await pg_svc.read("notes", _subject())
     assert view is not None
     assert view.data == {"n": 9}  # the replay found k1 in the ledger and wrote nothing
 
 
-async def test_stage_empty_ops_is_not_applied(svc: StatesService) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_stage_empty_ops_is_not_applied(pg_svc: StatesService) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         result = await unit.stage([_write(_subject(), [])])
         assert result[0].applied is False
 
 
 @pytest.mark.parametrize("close", ["commit", "discard"])
-async def test_a_closed_unit_raises_the_typed_closed_error(svc: StatesService, close: str) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_a_closed_unit_raises_the_typed_closed_error(pg_svc: StatesService, close: str) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject(), [_set("n", 1)])])
         await getattr(unit, close)()
         message = "this unit of work is already committed or discarded"
@@ -324,36 +333,36 @@ async def test_a_closed_unit_raises_the_typed_closed_error(svc: StatesService, c
             await unit.discard()
 
 
-async def test_teardown_discards_when_the_scope_raises(svc: StatesService, pg: FakeStatesPg) -> None:
-    await svc.put_declaration(_decl())
+async def test_teardown_discards_when_the_scope_raises(pg_svc: StatesService, states_pg: FakeStatesPg) -> None:
+    await pg_svc.put_declaration(_decl())
 
     async def _raising_scope() -> None:
-        async with svc.open_unit() as unit:
+        async with pg_svc.open_unit() as unit:
             await unit.stage([_write(_subject(), [_set("n", 1)])])
             raise RuntimeError("boom")
 
     with pytest.raises(RuntimeError, match="boom"):
         await _raising_scope()
-    assert not pg.records
+    assert not states_pg.records
 
 
 async def test_an_apply_whose_guard_now_skips_reports_the_divergence(
-    svc: StatesService, caplog: pytest.LogCaptureFixture
+    pg_svc: StatesService, caplog: pytest.LogCaptureFixture
 ) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         # The guard expects n absent; the empty base satisfies it, so the op applies at stage.
         staged = await unit.stage([_write(_subject(), [_set("n", 1, guard={"path": ["n"], "expected": None})])])
         assert staged[0].applied is True
         assert staged[0].skipped == []
         # Another writer sets n before this unit's save applies (a root of execution, so the write
         # lands in the store, not this scope's unit); now the guard fails and the op skips.
-        await spawn_root_task(svc.apply("notes", _subject(), [_set("n", 5)], op_id=None, origin=_ORIGIN))
+        await spawn_root_task(_apply_as_another_writer(pg_svc, _subject(), [_set("n", 5)], op_id=None))
         with caplog.at_level(logging.WARNING, logger="tai42_skeleton.states.outbox.apply"):
             result = await unit.commit()
     assert result.results[0].skipped == []
     assert "'field': 'skipped'" in caplog.text
-    view = await svc.read("notes", _subject())
+    view = await pg_svc.read("notes", _subject())
     assert view is not None
     assert view.data == {"n": 5}
 
@@ -372,11 +381,11 @@ _COMPOSING_TEMPLATE = StateTemplateDocument.model_validate(
 )
 
 
-async def test_stage_refuses_a_composing_shape_violation(svc: StatesService) -> None:
-    await svc.put_declaration(_decl({"type": "object", "properties": {"n": {"type": "integer"}}}))
-    await svc.put_template(_COMPOSING_TEMPLATE, replace=False)
-    await svc.attach("notes", "tagmod", AttachBody(path=[]))
-    async with svc.open_unit() as unit:
+async def test_stage_refuses_a_composing_shape_violation(pg_svc: StatesService) -> None:
+    await pg_svc.put_declaration(_decl({"type": "object", "properties": {"n": {"type": "integer"}}}))
+    await pg_svc.put_template(_COMPOSING_TEMPLATE, replace=False)
+    await pg_svc.attach("notes", "tagmod", AttachBody(path=[]))
+    async with pg_svc.open_unit() as unit:
         # A whole-path set over a composing path is refused at stage, exactly as an apply would be.
         with pytest.raises(RegimeViolationError, match="composing path"):
             await unit.stage([_write(_subject(), [{"op": "set", "path": ["tags"], "value": []}])])
@@ -409,39 +418,29 @@ _TEMPLATE = StateTemplateDocument.model_validate(
 )
 
 
-async def _with_template(svc: StatesService) -> None:
-    await svc.put_declaration(_decl({"type": "object", "properties": {"m": {"type": "integer"}}}))
-    await svc.put_template(_TEMPLATE, replace=False)
-    await svc.attach("notes", "summary", AttachBody(path=[]))
+async def _with_template(pg_svc: StatesService) -> None:
+    await pg_svc.put_declaration(_decl({"type": "object", "properties": {"m": {"type": "integer"}}}))
+    await pg_svc.put_template(_TEMPLATE, replace=False)
+    await pg_svc.attach("notes", "summary", AttachBody(path=[]))
 
 
-async def test_template_read_after_a_staged_update_sees_the_staged_value(svc: StatesService, pg: FakeStatesPg) -> None:
-    await _with_template(svc)
-    async with svc.open_unit() as unit:
+async def test_template_read_after_a_staged_update_sees_the_staged_value(
+    pg_svc: StatesService, states_pg: FakeStatesPg
+) -> None:
+    await _with_template(pg_svc)
+    async with pg_svc.open_unit() as unit:
         await unit.stage(
             [StateBatchWrite(state="notes", subject=_subject(), template_jq="add", input={"id": "x"}, origin=_ORIGIN)]
         )
         # The input program reads the projected record — it sees the staged ledger entry.
-        result = await svc.eval_template_jq("notes", _subject(), "count", {})
+        result = await pg_svc.eval_template_jq("notes", _subject(), "count", {})
         assert result.value == 1
-        assert not pg.records  # not committed yet
+        assert not states_pg.records  # not committed yet
         committed = await unit.commit()
     assert committed.results[0].applied is True
-    view = await svc.read("notes", _subject())
+    view = await pg_svc.read("notes", _subject())
     assert view is not None
     assert view.data == {"ledger": [{"id": "x"}]}
-
-
-class _RenderRM:
-    """The resource-manager subset the binding render seam calls: an inline slot renders to its own text."""
-
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        assert text.content is not None
-        return text.content
-
-
-def _binding_app(svc: StatesService) -> Any:
-    return SimpleNamespace(states=svc, storage=SimpleNamespace(resource_manager=_RenderRM()))
 
 
 # A subject_expr jq yielding ``_subject()`` as a full object, so no ambient context is needed.
@@ -460,38 +459,40 @@ def _n7_binding() -> StateBinding:
     )
 
 
-async def test_binding_updates_write_the_store_directly_with_no_unit_open(svc: StatesService, pg: FakeStatesPg) -> None:
-    await svc.put_declaration(_decl())
-    await apply_binding_updates(_binding_app(svc), _n7_binding(), {}, {}, door_id="d1")
-    assert pg.records  # no unit open — the write lands in the store directly
-    view = await svc.read("notes", _subject())
+async def test_binding_updates_write_the_store_directly_with_no_unit_open(
+    pg_svc: StatesService, states_pg: FakeStatesPg
+) -> None:
+    await pg_svc.put_declaration(_decl())
+    await apply_binding_updates(binding_app(pg_svc), _n7_binding(), {}, {}, door_id="d1")
+    assert states_pg.records  # no unit open — the write lands in the store directly
+    view = await pg_svc.read("notes", _subject())
     assert view is not None
     assert view.data == {"n": 7}
 
 
 async def test_binding_updates_stage_into_an_open_unit_read_back_and_a_discard_clears_them(
-    svc: StatesService, pg: FakeStatesPg
+    pg_svc: StatesService, states_pg: FakeStatesPg
 ) -> None:
     # The door/preset binding-update seam honours an open unit exactly as a plugin's own binding seam
     # does: stage into it (read-your-writes within the drive), never write around it; a discard clears it.
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
-        await apply_binding_updates(_binding_app(svc), _n7_binding(), {}, {}, door_id="d1")
-        assert not pg.records  # staged into the unit, not written around it
-        view = await svc.read("notes", _subject())
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
+        await apply_binding_updates(binding_app(pg_svc), _n7_binding(), {}, {}, door_id="d1")
+        assert not states_pg.records  # staged into the unit, not written around it
+        view = await pg_svc.read("notes", _subject())
         assert view is not None
         assert view.data == {"n": 7}  # read-your-writes within the drive
         await unit.discard()
-    assert not pg.records  # the discard cleared the staged binding write
+    assert not states_pg.records  # the discard cleared the staged binding write
 
 
-async def test_binding_updates_commit_lands_through_the_unit(svc: StatesService) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
-        await apply_binding_updates(_binding_app(svc), _n7_binding(), {}, {}, door_id="d1")
+async def test_binding_updates_commit_lands_through_the_unit(pg_svc: StatesService) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
+        await apply_binding_updates(binding_app(pg_svc), _n7_binding(), {}, {}, door_id="d1")
         result = await unit.commit()
     assert result.outbox_id is not None
-    view = await svc.read("notes", _subject())
+    view = await pg_svc.read("notes", _subject())
     assert view is not None
     assert view.data == {"n": 7}
 
@@ -528,17 +529,17 @@ def validations(monkeypatch: pytest.MonkeyPatch) -> _Counter:
 
 
 @pytest.fixture
-def cas(svc: StatesService, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
+def cas(pg_svc: StatesService, monkeypatch: pytest.MonkeyPatch) -> list[bool]:
     """Record each compare-and-set subject write's outcome (``True`` landed, ``False`` replayed)."""
     outcomes: list[bool] = []
-    real = svc._store.write_projected
+    real = pg_svc._store.write_projected
 
     async def spy(*args: Any, **kwargs: Any) -> Any:
         landed, seq = await real(*args, **kwargs)
         outcomes.append(landed)
         return landed, seq
 
-    monkeypatch.setattr(svc._store, "write_projected", spy)
+    monkeypatch.setattr(pg_svc._store, "write_projected", spy)
     return outcomes
 
 
@@ -552,9 +553,9 @@ async def _commit(unit: Any, counter: _Counter | None = None) -> Any:
             counter.committing = False
 
 
-async def test_a_refused_batch_leaves_nothing_of_itself_staged(svc: StatesService, pg: FakeStatesPg) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_a_refused_batch_leaves_nothing_of_itself_staged(pg_svc: StatesService, states_pg: FakeStatesPg) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject(), [_set("note", "kept")])])
         with pytest.raises(ValueValidationError):
             await unit.stage(
@@ -563,22 +564,22 @@ async def test_a_refused_batch_leaves_nothing_of_itself_staged(svc: StatesServic
                     _write(_subject("t2"), [_set("n", "not-an-integer")]),
                 ]
             )
-        view = await svc.read("notes", _subject())
+        view = await pg_svc.read("notes", _subject())
         assert view is not None
         assert view.data == {"note": "kept"}  # the refused batch's first item is not staged
-        assert await svc.read("notes", _subject("t2")) is None
+        assert await pg_svc.read("notes", _subject("t2")) is None
         result = await unit.commit()
     assert len(result.results) == 1
     # The refused batch's op_id was released with it: a later stage of it applies.
-    async with svc.open_unit() as later:
+    async with pg_svc.open_unit() as later:
         staged = await later.stage([_write(_subject(), [_set("n", 1)], op_id="first")])
         assert staged[0].applied is True
         await later.discard()
 
 
-async def test_stage_validates_once_per_touched_subject(svc: StatesService, validations: _Counter) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_stage_validates_once_per_touched_subject(pg_svc: StatesService, validations: _Counter) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage(
             [
                 _write(_subject("t1"), [_set("n", 1)]),
@@ -593,9 +594,9 @@ async def test_stage_validates_once_per_touched_subject(svc: StatesService, vali
         await unit.discard()
 
 
-async def test_the_refusal_names_the_state_and_subject_not_the_item(svc: StatesService) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_the_refusal_names_the_state_and_subject_not_the_item(pg_svc: StatesService) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         with pytest.raises(
             ValueValidationError,
             match=r"state 'notes' subject agent/a/thread/t1: record invalid under the state schema at \$\.n",
@@ -604,132 +605,130 @@ async def test_the_refusal_names_the_state_and_subject_not_the_item(svc: StatesS
         await unit.discard()
 
 
-async def test_a_batch_whose_final_document_is_valid_is_accepted(svc: StatesService) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_a_batch_whose_final_document_is_valid_is_accepted(pg_svc: StatesService) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         staged = await unit.stage([_write(_subject(), [_set("n", "intermediate")]), _write(_subject(), [_set("n", 2)])])
         assert staged[1].data == {"n": 2}
         await unit.commit()
-    view = await svc.read("notes", _subject())
+    view = await pg_svc.read("notes", _subject())
     assert view is not None
     assert view.data == {"n": 2}
 
 
 async def test_an_unmoved_commit_writes_the_projection_with_no_validation(
-    svc: StatesService, pg: FakeStatesPg, validations: _Counter, cas: list[bool]
+    pg_svc: StatesService, states_pg: FakeStatesPg, validations: _Counter, cas: list[bool]
 ) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject("t1"), [_set("n", 1)]), _write(_subject("t1"), [_set("note", "x")])])
         await unit.stage([_write(_subject("t2"), [_set("n", 2)])])
         result = await _commit(unit, validations)
     assert validations.commit == 0
     assert cas == [True, True]
     assert [r.applied for r in result.results] == [True, True, True]
-    view = await svc.read("notes", _subject("t1"))
+    view = await pg_svc.read("notes", _subject("t1"))
     assert view is not None
     assert view.data == {"n": 1, "note": "x"}
     # One state_writes row per item, sharing the subject's one committed seq.
-    t1_rows = [w for w in pg.writes if w["subject_key"] == "t1"]
+    t1_rows = [w for w in states_pg.writes if w["subject_key"] == "t1"]
     assert [w["paths"] for w in t1_rows] == [[["n"]], [["note"]]]
     assert len({w["seq"] for w in t1_rows}) == 1
 
 
 async def test_a_moved_base_replays_and_validates_once_per_batch(
-    svc: StatesService, pg: FakeStatesPg, validations: _Counter, cas: list[bool]
+    pg_svc: StatesService, states_pg: FakeStatesPg, validations: _Counter, cas: list[bool]
 ) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         # An intermediate document that is invalid, a final one that is valid.
         await unit.stage([_write(_subject(), [_set("n", "x")]), _write(_subject(), [_set("n", 2)])])
         await unit.stage([_write(_subject(), [_set("note", "b")])])
-        await spawn_root_task(svc.apply("notes", _subject(), [_set("note", "moved")], op_id=None, origin=_ORIGIN))
+        await spawn_root_task(_apply_as_another_writer(pg_svc, _subject(), [_set("note", "moved")], op_id=None))
         result = await _commit(unit, validations)
     assert cas == [False]
     assert validations.commit == 2  # once per (batch, subject)
     assert [r.applied for r in result.results] == [True, True, True]
-    view = await svc.read("notes", _subject())
+    view = await pg_svc.read("notes", _subject())
     assert view is not None
     assert view.data == {"n": 2, "note": "b"}
 
 
 async def test_a_version_bump_between_stage_and_commit_replays(
-    svc: StatesService, pg: FakeStatesPg, cas: list[bool]
+    pg_svc: StatesService, states_pg: FakeStatesPg, cas: list[bool]
 ) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject(), [_set("n", 1)])])
-        await svc.put_declaration(_decl({"type": "object", "properties": {"n": {"type": "integer"}, "x": {}}}))
+        await pg_svc.put_declaration(_decl({"type": "object", "properties": {"n": {"type": "integer"}, "x": {}}}))
         await unit.commit()
     assert cas == [False]
-    view = await svc.read("notes", _subject())
+    view = await pg_svc.read("notes", _subject())
     assert view is not None
     assert view.data == {"n": 1}
 
 
 async def test_an_invalid_final_document_on_replay_fails_the_save_and_lands_nothing(
-    svc: StatesService, pg: FakeStatesPg, cas: list[bool]
+    pg_svc: StatesService, states_pg: FakeStatesPg, cas: list[bool]
 ) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject("t1"), [_set("n", 1)])])
         await unit.stage([_write(_subject("t2"), [_set("n", 2)])])
-        await svc.put_declaration(_decl({"type": "object", "properties": {"n": {"type": "string"}}}))
+        await pg_svc.put_declaration(_decl({"type": "object", "properties": {"n": {"type": "string"}}}))
         await unit.commit()
-    assert not pg.records
-    assert not pg.writes
-    assert pg.outbox[1]["status"] == "failed"
-    assert "state 'notes' subject agent/a/thread/t1" in pg.outbox[1]["last_error"]
+    assert not states_pg.records
+    assert not states_pg.writes
+    assert states_pg.outbox[1]["status"] == "failed"
+    assert "state 'notes' subject agent/a/thread/t1" in states_pg.outbox[1]["last_error"]
 
 
 async def test_replayed_rows_carry_each_items_stage_time_origin(
-    svc: StatesService, pg: FakeStatesPg, cas: list[bool]
+    pg_svc: StatesService, states_pg: FakeStatesPg, cas: list[bool]
 ) -> None:
-    from tai42_contract.states.models import StateContext, SubjectCandidates
-
-    from tai42_skeleton.states.context import state_context
-
-    await svc.put_declaration(_decl())
+    await pg_svc.put_declaration(_decl())
     ctx = StateContext(
-        door="conversation",
-        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "t1"}),
+        door="api:conversations-messages",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={}),
+        thread="t1",
         actor="alice",
         turn_id="turn-1",
         inbound_id="in-1",
     )
-    async with svc.open_unit() as unit:
+    async with pg_svc.open_unit() as unit:
         with state_context(ctx):
             await unit.stage([_write(_subject(), [_set("n", 1)])])
-        await spawn_root_task(svc.apply("notes", _subject(), [_set("note", "moved")], op_id=None, origin=_ORIGIN))
+        await spawn_root_task(_apply_as_another_writer(pg_svc, _subject(), [_set("note", "moved")], op_id=None))
         await unit.commit()
     assert cas == [False]
-    replayed = [w for w in pg.writes if w["paths"] == [["n"]]]
-    assert [(w["door"], w["actor"], w["turn_id"]) for w in replayed] == [("conversation", "alice", "turn-1")]
+    replayed = [w for w in states_pg.writes if w["paths"] == [["n"]]]
+    assert [(w["door"], w["actor"], w["turn_id"]) for w in replayed] == [
+        ("api:conversations-messages", "alice", "turn-1")
+    ]
 
 
-async def test_projected_rows_carry_each_items_paths_and_origin(svc: StatesService, pg: FakeStatesPg) -> None:
-    from tai42_contract.states.models import StateContext, SubjectCandidates
-
-    from tai42_skeleton.states.context import state_context
-
-    await svc.put_declaration(_decl())
+async def test_projected_rows_carry_each_items_paths_and_origin(pg_svc: StatesService, states_pg: FakeStatesPg) -> None:
+    await pg_svc.put_declaration(_decl())
     ctx = StateContext(
         door="hook",
         candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "t1"}),
+        thread=None,
         actor="bob",
     )
-    async with svc.open_unit() as unit:
+    async with pg_svc.open_unit() as unit:
         with state_context(ctx):
             await unit.stage([_write(_subject(), [_set("n", 1)], op_id="w1"), _write(_subject(), [_set("note", "y")])])
         await unit.commit()
-    rows = [(w["paths"], w["door"], w["actor"], w["op_id"]) for w in pg.writes]
+    rows = [(w["paths"], w["door"], w["actor"], w["op_id"]) for w in states_pg.writes]
     assert rows == [([["n"]], "hook", "bob", "w1"), ([["note"]], "hook", "bob", None)]
-    assert "w1" in pg.applied_ops
+    assert "w1" in states_pg.applied_ops
 
 
-async def test_commit_writes_on_a_callers_connection_opens_no_transaction(svc: StatesService, pg: FakeStatesPg) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+async def test_commit_writes_on_a_callers_connection_opens_no_transaction(
+    pg_svc: StatesService, states_pg: FakeStatesPg
+) -> None:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject(), [_set("n", 1)])])
         staged, records = list(unit._staged), list(unit._records)
         await unit.discard()
@@ -740,42 +739,42 @@ async def test_commit_writes_on_a_callers_connection_opens_no_transaction(svc: S
     observed: dict[str, Any] = {}
 
     async def _commit_then_roll_back() -> None:
-        async with svc._store.begin() as conn:
-            before = pg.transactions
-            results = await svc._commit_writes(staged, staged=records, conn=conn)
-            observed["own_transactions"] = pg.transactions - before
+        async with pg_svc._store.begin() as conn:
+            before = states_pg.transactions
+            results = await pg_svc._commit_writes(staged, staged=records, conn=conn)
+            observed["own_transactions"] = states_pg.transactions - before
             observed["applied"] = results[0].applied
-            observed["written"] = bool(pg.records)
+            observed["written"] = bool(states_pg.records)
             raise _RollbackError
 
     with pytest.raises(_RollbackError):
         await _commit_then_roll_back()
     assert observed == {"own_transactions": 0, "applied": True, "written": True}
-    assert not pg.records  # the caller's rollback undid every write
+    assert not states_pg.records  # the caller's rollback undid every write
 
 
 async def test_a_concurrent_ledger_insert_of_a_staged_op_id_falls_back_to_replay(
-    svc: StatesService, pg: FakeStatesPg, cas: list[bool]
+    pg_svc: StatesService, states_pg: FakeStatesPg, cas: list[bool]
 ) -> None:
-    await svc.put_declaration(_decl())
-    async with svc.open_unit() as unit:
+    await pg_svc.put_declaration(_decl())
+    async with pg_svc.open_unit() as unit:
         await unit.stage([_write(_subject(), [_set("n", 1)], op_id="shared")])
         # Another writer lands the same op_id without touching this subject's record.
-        await spawn_root_task(svc.apply("notes", _subject("t9"), [_set("n", 9)], op_id="shared", origin=_ORIGIN))
+        await spawn_root_task(_apply_as_another_writer(pg_svc, _subject("t9"), [_set("n", 9)], op_id="shared"))
         result = await unit.commit()
     assert cas == [False]
     assert result.results[0].applied is True  # the provisional answer; the applier reports the divergence
-    assert await svc.read("notes", _subject()) is None
+    assert await pg_svc.read("notes", _subject()) is None
 
 
 @pytest.mark.parametrize("staged_kind", ["replace", "ops", "template_jq"])
 async def test_a_write_replayed_onto_a_recreated_state_is_admitted_by_the_new_declaration(
-    svc: StatesService, pg: FakeStatesPg, cas: list[bool], staged_kind: str
+    pg_svc: StatesService, states_pg: FakeStatesPg, cas: list[bool], staged_kind: str
 ) -> None:
     """Every staged write kind replayed after its state was deleted and re-declared with other
     subject kinds is refused by the re-declared kinds: the save fails loudly and nothing of it lands."""
-    await _with_template(svc)
-    async with svc.open_unit() as unit:
+    await _with_template(pg_svc)
+    async with pg_svc.open_unit() as unit:
         if staged_kind == "replace":
             await unit.stage_replace("notes", _subject(), {"m": 1}, _ORIGIN)
         elif staged_kind == "ops":
@@ -788,13 +787,16 @@ async def test_a_write_replayed_onto_a_recreated_state_is_admitted_by_the_new_de
                     )
                 ]
             )
-        await svc.delete_declaration("notes")
-        await svc.put_declaration(
+        await pg_svc.delete_declaration("notes")
+        await pg_svc.put_declaration(
             StateDeclaration(name="notes", schema=_SCHEMA, subject_kinds=["case"], default_subject_kind="case")
         )
         await unit.commit()
     assert cas == [False]
-    assert not pg.records
-    assert not pg.writes
-    assert pg.outbox[1]["status"] == "failed"
-    assert "SubjectRefusedError: subject kind 'thread' is not declared by state 'notes'" in pg.outbox[1]["last_error"]
+    assert not states_pg.records
+    assert not states_pg.writes
+    assert states_pg.outbox[1]["status"] == "failed"
+    assert (
+        "SubjectRefusedError: subject kind 'thread' is not declared by state 'notes'"
+        in states_pg.outbox[1]["last_error"]
+    )

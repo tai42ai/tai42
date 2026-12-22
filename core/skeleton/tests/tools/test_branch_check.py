@@ -7,8 +7,6 @@ It binds over the base the caller hands it.
 
 from __future__ import annotations
 
-import asyncio
-from collections.abc import Callable, Coroutine
 from typing import Any
 
 import pytest
@@ -18,21 +16,15 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-from .._fakes.combo_check_app import booted_check_app, clean_server, factory_calls
+from .._coroutine_running import run_within
+from .._fakes.combo_check_app import booted_check_app, factory_calls
+from .._fakes.mcp_surface import clean_server
 
 pytestmark = pytest.mark.usefixtures(clean_server.__name__)
 
 
 def _calls() -> list[str]:
     return factory_calls()
-
-
-def _booted(body: Callable[[], Coroutine[Any, Any, None]]) -> None:
-    async def run() -> None:
-        async with booted_check_app():
-            await body()
-
-    asyncio.run(run())
 
 
 async def _surface() -> tuple[set[str], dict[str, str], list[list[Any]]]:
@@ -67,7 +59,7 @@ def test_a_factory_refusal_names_the_extension():
         assert str(exc) == "extension 'refusing' on tool 'echo' cannot bind: bad label"
         assert await _surface() == before
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_the_refusing_element_of_a_stack_is_named():
@@ -79,7 +71,7 @@ def test_the_refusing_element_of_a_stack_is_named():
         )
         assert str(exc) == "extension 'refusing' on tool 'echo' cannot bind: bad label"
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_an_empty_factory_message_reads_as_its_type_name():
@@ -87,7 +79,7 @@ def test_an_empty_factory_message_reads_as_its_type_name():
         exc = _refusal("echo", [{"name": "refusing", "config": {"label": "blank"}}], await _echo())
         assert str(exc) == "extension 'refusing' on tool 'echo' cannot bind: ValueError"
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_locality_order_and_same_name_return_are_refused_in_the_binds_words():
@@ -104,7 +96,7 @@ def test_locality_order_and_same_name_return_are_refused_in_the_binds_words():
         )
         assert await _surface() == before
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_a_passing_combo_runs_each_factory_once_and_mounts_nothing():
@@ -116,7 +108,7 @@ def test_a_passing_combo_runs_each_factory_once_and_mounts_nothing():
         assert _calls() == ["labelled", "localw"]
         assert await _surface() == before
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_settings_are_checked_without_a_bound_base_and_beside_an_unregistered_extension():
@@ -131,7 +123,7 @@ def test_settings_are_checked_without_a_bound_base_and_beside_an_unregistered_ex
         app.extensions.check_combo("echo", [{"name": "refusing", "config": {"label": "x"}}, "not_loaded"], base=echo)
         assert _calls() == []
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_cardinality_is_refused_without_a_bound_base():
@@ -141,7 +133,7 @@ def test_cardinality_is_refused_without_a_bound_base():
         assert str(exc).startswith("extensions on tool 'fresh' cannot bind: Only one ")
         assert _calls() == []
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_a_given_base_is_used_in_place_of_the_served_tool():
@@ -153,7 +145,7 @@ def test_a_given_base_is_used_in_place_of_the_served_tool():
         assert str(caught.value) == "extension 'refusing' on tool 'p' cannot bind: bad label"
         assert _calls() == ["refusing"]
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_the_callers_base_is_the_only_base():
@@ -162,7 +154,7 @@ def test_the_callers_base_is_the_only_base():
         app.extensions.check_combo("echo", [{"name": "labelled", "config": {"label": "ok"}}], base=None)
         assert _calls() == []
 
-    _booted(body)
+    run_within(booted_check_app(), body)
 
 
 def test_served_bases_maps_every_served_name_to_the_tool_get_tool_returns():
@@ -173,4 +165,4 @@ def test_served_bases_maps_every_served_name_to_the_tool_get_tool_returns():
         remove_surface_tool(app._fast_mcp, "echo")
         assert "echo" not in await app.extensions.served_bases()
 
-    _booted(body)
+    run_within(booted_check_app(), body)

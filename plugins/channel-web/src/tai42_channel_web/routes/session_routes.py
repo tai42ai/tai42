@@ -7,6 +7,7 @@ from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 
+from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.routes.dtos import RotateBody, SessionRotatedResponse
 from tai42_channel_web.routes.entry_admission import _ENTRY_REFUSED_CODE, _ENTRY_REFUSED_MESSAGE, _entry_gate_outcome
 from tai42_channel_web.routes.envelope import _body_refusal, _error, _json_body, _ok
@@ -22,9 +23,12 @@ from tai42_channel_web.session import is_cross_origin, session_token
 from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.registrations import drop_session
 
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
+
 
 @tai42_app.http.custom_route(
     "/session/rotate",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Start a fresh web chat visitor session",
     tags=["channels"],
@@ -63,7 +67,7 @@ async def web_session_rotate(request: Request) -> Response:
     try:
         body = RotateBody.model_validate(raw)
     except ValidationError as exc:
-        return _error(_body_refusal(exc), 422)
+        return _error(_body_refusal(RotateBody, exc), 422)
     # A rotation mints a session, so a gated identity gates it too — same throttle then
     # code check as the page refusal. An ungated identity ignores the code.
     if await _entry_gate_outcome(request, body.identity, body.entry_code) is not None:

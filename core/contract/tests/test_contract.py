@@ -55,7 +55,6 @@ def test_runtime_purity_models_rebuild():
     ("dotted", "expected"),
     [
         ("tai42_contract.extensions.ExtensionKind", {"WRAPPER", "TRANSFORMER", "BACKEND"}),
-        ("tai42_contract.connectors.models.AuthHealthState", {"HEALTHY", "RECONNECT_REQUIRED", "REFRESH_FAILING"}),
         ("tai42_contract.monitoring.SpanKind", {"CHAIN", "EVENT", "LLM", "TOOL"}),
         ("tai42_contract.monitoring.MonitoringLevel", {"DEBUG", "DEFAULT", "WARNING", "ERROR"}),
         ("tai42_contract.monitoring.Measure", {"COUNT", "COST", "TOKENS", "LATENCY"}),
@@ -71,12 +70,11 @@ def test_enums_have_expected_members(dotted: str, expected: set[str]):
 def test_abc_contracts_are_abstract():
     # The ABC contracts must be genuinely abstract (non-instantiable, with abstract
     # methods), not bare classes.
-    from tai42_contract.agent import Agent
     from tai42_contract.backend import Backend
     from tai42_contract.connectors import ConnectorTokenStore
     from tai42_contract.storage import Storage
 
-    for abc_cls in (Agent, Backend, Storage, ConnectorTokenStore):
+    for abc_cls in (Backend, Storage, ConnectorTokenStore):
         assert getattr(abc_cls, "__abstractmethods__", frozenset[str]()), f"{abc_cls.__name__} has no abstract methods"
         with pytest.raises(TypeError):
             abc_cls()  # abstract → not instantiable  # pyright: ignore[reportAbstractUsage]

@@ -27,6 +27,7 @@ class HookRunMetrics:
     interrupted: Counter
     claim_settles: Counter
     notify_failures: Counter
+    notice_reader_lookup_failures: Counter
     sweep_errors: Counter
     runs: Gauge
 
@@ -65,6 +66,11 @@ def hook_run_metrics() -> HookRunMetrics:
                 ),
                 notify_failures=Counter(
                     "tai42_hook_runs_notify_failures", "Failed-run notifications that could not be written."
+                ),
+                notice_reader_lookup_failures=Counter(
+                    "tai42_hook_runs_notice_reader_lookup_failures",
+                    "Failed-run notifications whose hook's owner could not be read, "
+                    "whether or not the notice was then written.",
                 ),
                 sweep_errors=Counter("tai42_hook_runs_sweep_errors", "Hook-run sweep ticks that raised."),
                 runs=Gauge(

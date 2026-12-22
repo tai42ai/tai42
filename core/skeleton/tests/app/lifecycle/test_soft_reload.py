@@ -4,17 +4,15 @@ the recycle-class keys it states."""
 from __future__ import annotations
 
 import asyncio
-import contextlib
+import gc
 import logging
 import time
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any, cast
 
 import fakeredis
 import pytest
-from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.settings import bind_respawn_class_env
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app import applied_env
@@ -24,21 +22,11 @@ from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS, discarded_build_statement, mark_discarded_build
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, fleet_deployment_ownership
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from ..._fakes.bus import FakeBus
-from ..._fakes.kit_redis import KitFakeRedis
+from ..._fakes.bus import FakeBus, OutageBus
+from ..._fakes.client_ctx import client_ctx_on_server
 from ._doubles import _EnvConfig, _Mixin
-
-
-class _OutageBus(FakeBus):
-    """A bus that answers until ``down`` is set, then fails its census the way a severed bus does."""
-
-    down = False
-
-    async def census(self) -> list[Any]:
-        if self.down:
-            raise ClientDisconnectedError("bus down")
-        return await super().census()
 
 
 async def test_a_reload_while_the_bus_cannot_answer_applies_by_the_names_last_read(
@@ -50,7 +38,7 @@ async def test_a_reload_while_the_bus_cannot_answer_applies_by_the_names_last_re
         owned.append(ownership.owns("RELOAD_TEST_SIBLING_ONLY"))
 
     monkeypatch.setattr(epoch_mod, "build_and_swap_epoch", _build)
-    bus = _OutageBus(origin="serve-1", remotes=["backend-1"])
+    bus = OutageBus(origin="serve-1", remotes=["backend-1"])
     bus.rows[1].deployment_keys = ["RELOAD_TEST_SIBLING_ONLY"]
     await fleet_deployment_ownership(bus)
     bus.down = True
@@ -75,15 +63,7 @@ async def test_a_gated_reload_that_blocks_the_serving_loop_keeps_the_bus_slot(
     # subscription on that same loop keeps its slot: same name and generation, one resync.
     server = fakeredis.FakeServer()
 
-    @asynccontextmanager
-    async def fake_ctx(client_cls, settings=None, *, fresh=False, **kwargs) -> AsyncIterator[KitFakeRedis]:
-        client = KitFakeRedis(server=server, decode_responses=True)
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_module, "client_ctx", fake_ctx)
+    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(server))
     ttl = 0.6
 
     async def _blocking_build(env: dict[str, str], *, ownership: DeploymentOwnership) -> Any:
@@ -110,9 +90,12 @@ async def test_a_gated_reload_that_blocks_the_serving_loop_keeps_the_bus_slot(
     async def _on_ready() -> None:
         readies.append("ready")
 
+    # A full collection holds the GIL longer than the TTL on a large test heap and starves the heartbeat thread.
+    gc.collect()
+    gc.disable()
     subscription = asyncio.create_task(bus.subscribe(_apply, _on_ready))
     try:
-        async with asyncio.timeout(3.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while not readies:
                 await asyncio.sleep(0.01)
         before = bus.identity
@@ -132,10 +115,9 @@ async def test_a_gated_reload_that_blocks_the_serving_loop_keeps_the_bus_slot(
     finally:
         # Stopped as its process's stop does: the life outlives the subscription until it
         # leaves the census, which stops and joins its heartbeat thread.
-        subscription.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await subscription
+        await cancel_and_wait(subscription)
         await bus.leave_census()
+        gc.enable()
 
 
 class _RecycleEnvConfig:

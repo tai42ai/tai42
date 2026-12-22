@@ -21,7 +21,6 @@ from tai42_contract.monitoring import (
     MonitoringError,
     MonitoringExportHealth,
     MonitoringReader,
-    MonitoringTraceSummary,
     MonitoringWriter,
     ObservationNotFoundError,
     PayloadRefUnresolvedError,
@@ -65,6 +64,12 @@ def test_token_usage_defaults_and_frozen():
     assert usage.model_dump() == {"input_tokens": 1, "output_tokens": 2, "total_tokens": None, "cost_usd": None}
     with pytest.raises(ValidationError):
         usage.input_tokens = 3  # type: ignore[misc]
+
+
+@pytest.mark.parametrize("cost", [float("nan"), float("inf"), float("-inf")])
+def test_token_usage_refuses_a_cost_that_is_not_finite(cost: float):
+    with pytest.raises(ValidationError, match="Input should be a finite number"):
+        TokenUsage(cost_usd=cost)
 
 
 def test_export_health_starts_at_zero():
@@ -127,13 +132,6 @@ def test_record_span_takes_typed_usage():
 
 def test_reader_has_get_observation():
     assert "get_observation" in typing.get_protocol_members(MonitoringReader)
-
-
-def test_reader_declares_export_traces():
-    assert "export_traces" in typing.get_protocol_members(MonitoringReader)
-    hints = typing.get_type_hints(MonitoringReader.export_traces)
-    assert hints["max_rows"] is int
-    assert hints["return"] == list[MonitoringTraceSummary]
 
 
 def test_read_not_served_is_a_bad_input_monitoring_error():

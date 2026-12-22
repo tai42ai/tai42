@@ -1,5 +1,5 @@
 """Forged marketplace fixture artifacts and their identity: the pypi/github
-fixture-plugin wheels + tarballs, the descriptor-only (source='spec') connector
+fixture-plugin wheels + tarballs, the descriptor-only (source='spec') item
 templates, and the workspace-contract band every contract-bearing fixture is
 stamped to."""
 
@@ -59,6 +59,8 @@ ETA_PACKAGE = "tai-e2e-market-eta"
 LAMBDA_PACKAGE = "tai-e2e-market-lambda"
 MU_PACKAGE = "tai-e2e-market-mu"
 NU_PACKAGE = "tai-e2e-market-nu"
+RHO_PACKAGE = "tai-e2e-market-rho"
+SIGMA_PACKAGE = "tai-e2e-market-sigma"
 ALPHA_REF = "tai42/e2e-alpha"
 BETA_REF = "tai42/e2e-beta"
 GAMMA_REF = "tai42/e2e-gamma"
@@ -70,6 +72,8 @@ ETA_REF = "tai42/e2e-eta"
 LAMBDA_REF = "tai42/e2e-lambda"
 MU_REF = "tai42/e2e-mu"
 NU_REF = "tai42/e2e-nu"
+RHO_REF = "tai42/e2e-rho"
+SIGMA_REF = "tai42/e2e-sigma"
 
 # Lambda is the late-loaded settings fixture: its tool module defines a settings group
 # whose one field, ``LAMBDA_POOL_URL_ENV``, is recycle-class. Installing it loads that
@@ -140,6 +144,18 @@ PI_REF = "tai42/e2e-pi"
 PI_V1_VERSION = "0.1.0"
 PI_V2_VERSION = "0.2.0"
 
+# Rho is the skill fixture: one ``skill`` item whose folder holds a guide and a ``.py`` script, published at
+# ``RHO_V1_VERSION`` and ``RHO_V2_VERSION`` from two source trees (``rho``, ``rho_v2``) whose files differ, each
+# script printing its release's mark. Sigma's one ``skill`` item names a folder its package ships no file under.
+RHO_SKILL = "e2e_rho_skill"
+RHO_SKILL_FILES = ("SKILL.md", "probe.py")
+RHO_V1_VERSION = "0.1.0"
+RHO_V2_VERSION = "0.2.0"
+# The mark the first release's script prints.
+RHO_V1_MARK = "e2e-rho-skill-1"
+SIGMA_SKILL = "e2e_sigma_skill"
+SIGMA_VERSION = "0.1.0"
+
 # Zeta is the plugin-compat fixture: two published versions whose DECLARED
 # contract ranges straddle the running tai42-contract major. 0.1.0 declares the
 # wide range, which admits the running major and everything below it; 0.2.0
@@ -174,7 +190,7 @@ DELTA_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-delta"
 
 # ---- descriptor-only (source='spec') fixtures ---------------------------
 #
-# iota / kappa are yml-only connector descriptors: they ship NO package, so the forge
+# iota / kappa are yml-only ``mcp-server`` items each shipping a connector: they ship NO package, so the forge
 # builds no wheel and the registry classifies them ``source='spec'`` (the raw
 # ``tai-plugin.yml`` at the tag is the artifact, its sha256 the ingest-time integrity
 # digest). The served yml carries real values the model demands (an http(s) MCP url, a
@@ -183,19 +199,17 @@ DELTA_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-delta"
 # :func:`render_descriptor_fixture`; the github-API stub serves the rendered text at the
 # tag. The template is never published.
 
-# iota — a yml-only OAuth connector over the harness OAuth/MCP stub. Standalone repo
+# iota — a yml-only item shipping an OAuth connector over the harness OAuth/MCP stub. Standalone repo
 # (``v<version>`` tags); two versions publish, 0.2.0 adding a scope.
 IOTA_NAMESPACE = "tai42"
 IOTA_NAME = "iota"
 IOTA_REF = "tai42/iota"
-IOTA_PROVIDER_ID = "iota"
+IOTA_CONNECTOR_ID = "iota"
 IOTA_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-iota"
 IOTA_VERSION_V1 = "0.1.0"
 IOTA_VERSION_V2 = "0.2.0"
 IOTA_TAG_V1 = "v0.1.0"
 IOTA_TAG_V2 = "v0.2.0"
-IOTA_CLIENT_ID_ENV = "CONNECTORS_IOTA_CLIENT_ID"
-IOTA_CLIENT_SECRET_ENV = "CONNECTORS_IOTA_CLIENT_SECRET"
 # The single scope 0.1.0 grants and the extra scope 0.2.0 adds (the visible update delta).
 IOTA_SCOPE_V1 = "read"
 IOTA_SCOPE_V2_ADDED = "write"
@@ -216,16 +230,16 @@ IOTA_MONOREPO_SEED_TAG = "tai42-connector-iota-v0.1.0"
 IOTA_MONOREPO_VERSION = "0.2.0"
 IOTA_MONOREPO_TAG = "tai42-connector-iota-v0.2.0"
 
-# kappa — a yml-only no-auth (``kind: none``) connector launching the managed stdio MCP
-# server. One version; installs with NO env dialog, connects with user-supplied config.
+# kappa — a yml-only item shipping a connector of one ``form`` way, launching the managed stdio
+# MCP server. One version; installs with NO env dialog, connects with the values the person supplies.
 KAPPA_NAMESPACE = "tai42"
 KAPPA_NAME = "kappa"
 KAPPA_REF = "tai42/kappa"
-KAPPA_PROVIDER_ID = "kappa"
+KAPPA_CONNECTOR_ID = "kappa"
 KAPPA_REPOSITORY_URL = "https://github.com/tai42ai/tai-e2e-market-kappa"
 KAPPA_VERSION = "0.1.0"
 KAPPA_TAG = "v0.1.0"
-# The two client-supplied config fields (both target the stdio env channel). The managed
+# The ``form`` way's two fields (both placed in the stdio server's env). The managed
 # server reflects each back through ``reflect_env``.
 KAPPA_CONFIG_FIELD_REQUIRED = "kappa_alpha"
 KAPPA_CONFIG_FIELD_SECRET = "kappa_beta"
@@ -239,7 +253,8 @@ _DESCRIPTOR_TOKEN_RE = re.compile(r"\{\{([A-Z_]+)\}\}")
 class FixtureArtifacts:
     """The forged fixture artifacts a marketplace-area run needs: the pypi-sourced
     wheels (alpha 0.1.0/0.2.0, beta 0.1.0, gamma 0.1.0, epsilon 0.1.0/0.2.0,
-    theta 0.1.0, eta 0.1.0/0.2.0, lambda 0.1.0, mu 0.1.0/0.2.0, nu 0.1.0/0.2.0), the
+    theta 0.1.0, eta 0.1.0/0.2.0, lambda 0.1.0, mu 0.1.0/0.2.0, nu 0.1.0/0.2.0, rho 0.1.0/0.2.0,
+    sigma 0.1.0), the
     dependency-only library wheels the index serves beside them (etalib 1.0.0, sharedlib
     1.0.0/2.0.0) and the github-sourced delta source tarballs (0.1.0/0.2.0).
     Immutable and shareable across modules — forging is pure and the built files never
@@ -261,6 +276,9 @@ class FixtureArtifacts:
     mu_v2: BuiltWheel
     nu_v1: BuiltWheel
     nu_v2: BuiltWheel
+    rho_v1: BuiltWheel
+    rho_v2: BuiltWheel
+    sigma_v1: BuiltWheel
     etalib: IndexWheel
     sharedlib_v1: IndexWheel
     sharedlib_v2: IndexWheel
@@ -268,7 +286,7 @@ class FixtureArtifacts:
     delta_v2: BuiltTarball
 
 
-def _workspace_contract_range() -> str:
+def workspace_contract_range() -> str:
     """The tai42-contract version specifier the running tai42-skeleton declares.
 
     The fixture plugins import ``tai42_contract`` and install into the plugin layer,
@@ -303,7 +321,7 @@ def _workspace_contract_range() -> str:
 def contract_facet_probe_versions() -> tuple[str, str]:
     """A contract version INSIDE the workspace contract band and one BELOW its
     lower bound, both derived from the SAME band the forge stamps onto every
-    fixture (:func:`_workspace_contract_range`).
+    fixture (:func:`workspace_contract_range`).
 
     The forge stamps each fixture's declared contract range to the workspace band,
     so a registry ``contract=`` facet probe is window-dependent: the inside probe
@@ -315,7 +333,7 @@ def contract_facet_probe_versions() -> tuple[str, str]:
     from packaging.specifiers import SpecifierSet
     from packaging.version import Version
 
-    band = _workspace_contract_range()
+    band = workspace_contract_range()
     spec = SpecifierSet(band)
     lowers = [Version(s.version) for s in spec if s.operator in (">=", ">", "~=", "==")]
     if not lowers:
@@ -344,13 +362,13 @@ def forge_fixture_artifacts(out_dir: Path, fixtures_dir: Path | None = None) -> 
 
     Every CONTRACT-BEARING fixture's declared contract range (and its built
     ``Requires-Dist`` specifier) is stamped to the workspace's own contract band
-    (:func:`_workspace_contract_range`), so the install resolves against the
+    (:func:`workspace_contract_range`), so the install resolves against the
     environment's contract at every release-version window. The eta fixture is the
     lone exception: its one item is kind ``mcp-server``, so its spec declares no
     ``contract`` and its package depends on no tai42-contract — it is forged with NO
     contract stamp (passing a range would fail its all-mcp-server spec validation)."""
     src = _resolve_fixtures_dir(fixtures_dir)
-    contract_range = _workspace_contract_range()
+    contract_range = workspace_contract_range()
     return FixtureArtifacts(
         alpha_v1=build_fixture_wheel(src / "alpha", "0.1.0", out_dir, contract_range=contract_range),
         alpha_v2=build_fixture_wheel(src / "alpha", "0.2.0", out_dir, contract_range=contract_range),
@@ -372,6 +390,9 @@ def forge_fixture_artifacts(out_dir: Path, fixtures_dir: Path | None = None) -> 
         nu_v2=build_fixture_wheel(
             src / "nu", "0.2.0", out_dir, contract_range=contract_range, requires=(f"{SHAREDLIB_PACKAGE}>=2",)
         ),
+        rho_v1=build_fixture_wheel(src / "rho", RHO_V1_VERSION, out_dir, contract_range=contract_range),
+        rho_v2=build_fixture_wheel(src / "rho_v2", RHO_V2_VERSION, out_dir, contract_range=contract_range),
+        sigma_v1=build_fixture_wheel(src / "sigma", SIGMA_VERSION, out_dir, contract_range=contract_range),
         etalib=build_dependency_wheel(src / "etalib", ETALIB_VERSION, out_dir),
         sharedlib_v1=build_dependency_wheel(src / "sharedlib", SHAREDLIB_V1_VERSION, out_dir),
         sharedlib_v2=build_dependency_wheel(src / "sharedlib", SHAREDLIB_V2_VERSION, out_dir),
@@ -433,37 +454,20 @@ def _descriptor_docs(fixture: str, fixtures_dir: Path | None = None) -> dict[str
 
 
 def render_iota_descriptor(idp_base_url: str, version: str, *, name: str = IOTA_NAME) -> str:
-    """Render the iota OAuth-connector descriptor for ``version`` against ``idp_base_url``.
+    """Render the iota item's ``tai-plugin.yml`` for ``version`` against ``idp_base_url``.
 
     ``0.1.0`` grants the single ``read`` scope; ``0.2.0`` adds ``write`` (the visible
     update delta). ``name`` overrides the top-level plugin name for the monorepo-style
-    listing (its component tag routes to ``<namespace>-<name>``); the provider id stays
-    ``iota`` regardless. The MCP/oauth endpoints resolve to the stack's OAuth/MCP stub.
-
-    The declared ``contract`` range is stamped to the workspace's own contract band
-    (:func:`_workspace_contract_range`), exactly as the wheel forge stamps every
-    contract-bearing fixture: the registry stores the descriptor's declared range and
-    returns it at resolve, where the installer gates it against the running
-    ``tai42-contract`` — a static range would go stale the moment a release window moved
-    the workspace contract past it."""
+    listing (its component tag routes to ``<namespace>-<name>``); the item and its connector
+    stay ``iota`` regardless. The sign-in and the MCP endpoint resolve to the stack's OAuth/MCP
+    stub. An all-``mcp-server`` spec declares no ``contract`` range."""
     scope_lines = [IOTA_SCOPE_V1] if version == IOTA_VERSION_V1 else [IOTA_SCOPE_V1, IOTA_SCOPE_V2_ADDED]
     scopes = "\n".join(f"            - {scope}" for scope in scope_lines)
-    values = {
-        "IDP_BASE_URL": idp_base_url.rstrip("/"),
-        "NAME": name,
-        "VERSION": version,
-        "SCOPES": scopes,
-        "CONTRACT": _workspace_contract_range(),
-    }
+    values = {"IDP_BASE_URL": idp_base_url.rstrip("/"), "NAME": name, "VERSION": version, "SCOPES": scopes}
     return render_descriptor_fixture(_descriptor_template("iota"), values).decode("utf-8")
 
 
 def render_kappa_descriptor(python: str) -> str:
-    """Render the kappa no-auth-connector descriptor, launching the managed stdio MCP
-    server with ``python`` (the SUT interpreter that already has ``tai42_e2e_fixtures``).
-
-    The declared ``contract`` range is stamped to the workspace band
-    (:func:`_workspace_contract_range`) like :func:`render_iota_descriptor`, so the
-    installer's resolve-time contract gate tracks the running ``tai42-contract``."""
-    values = {"PYTHON": python, "CONTRACT": _workspace_contract_range()}
-    return render_descriptor_fixture(_descriptor_template("kappa"), values).decode("utf-8")
+    """Render the kappa item's ``tai-plugin.yml``, launching the managed stdio MCP server with
+    ``python`` (the SUT interpreter that already has ``tai42_e2e_fixtures``)."""
+    return render_descriptor_fixture(_descriptor_template("kappa"), {"PYTHON": python}).decode("utf-8")

@@ -13,23 +13,21 @@ from collections.abc import Awaitable, Iterator
 from typing import Any
 
 import pytest
-
-pytest.importorskip("jq")
-
 from tai42_contract.app import tai42_app
-from tai42_contract.states.models import StateTemplateDocument
 from tai42_kit.utils.data.jq_library import NO_LIBRARY
 
 import tai42_skeleton.jq_library.writes as writes_mod
 import tai42_skeleton.operations.state_templates as template_ops
 from tai42_skeleton.app import instance
-from tai42_skeleton.jq_library import library_candidate
+from tai42_skeleton.jq_library import library_candidate, library_texts
 from tai42_skeleton.operations import ValidationRejectedError
 from tai42_skeleton.operations.jq_library import put_jq_library_files
-from tai42_skeleton.states.template_install import install_templates
 from tai42_skeleton.template import NoStorageProviderError
 
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.gated_stored_files import stage_stored_file
 from .._fakes.jq_library_place import LibraryPlace, install_library_place
+from .conftest import GatedLibrary
 
 _SCHEMA = {"type": "object", "properties": {"ledger": {"type": "array", "items": {"type": "object"}}}}
 _PLAIN = {"schema": _SCHEMA}
@@ -59,7 +57,8 @@ async def _overlapped(place: LibraryPlace, *writes: Awaitable[object]) -> list[o
 
 
 async def _stored_library_verifies() -> None:
-    await library_candidate(tai42_app.storage.resource_manager, {}, instance.app.bus)
+    manager = tai42_app.storage.resource_manager
+    await library_candidate(manager, await library_texts(manager, {}), instance.app.bus)
 
 
 def _one_refused(results: list[object]) -> ValidationRejectedError:
@@ -225,10 +224,6 @@ async def test_a_replace_leaving_the_jq_file_as_stored_builds_and_referees_nothi
 # --------------------------------------------------------------------------- #
 # The files a write names, against the referees                                #
 # --------------------------------------------------------------------------- #
-def _document(name: str, body: dict[str, Any]) -> StateTemplateDocument:
-    return StateTemplateDocument.model_validate({"kind": "state-template", "name": name, **body})
-
-
 async def test_the_referees_are_asked_about_every_file_a_write_names(place: LibraryPlace) -> None:
     await template_ops.put_state_template("tee", _PLAIN, jq="def t: 1;")
     asked: list[object] = []
@@ -238,33 +233,25 @@ async def test_the_referees_are_asked_about_every_file_a_write_names(place: Libr
         return []
 
     tai42_app.storage.register_jq_library_referee(spy)
+    changes = {"jq-library/files/u.jq": "def g: 1;", "jq-library/state-templates/tee.jq": "def t: 1;"}
 
-    await install_templates(
-        place.states,
-        [(_document("tee", _PLAIN), "def t: 1;")],
-        library_files=lambda _stored: {"jq-library/files/u.jq": "def g: 1;"},
-        replace=True,
-    )
+    async with writes_mod.checked_library_write(lambda _stored: changes) as write:
+        await write.commit()
 
-    assert asked == [{"jq-library/files/u.jq": "def g: 1;", "jq-library/state-templates/tee.jq": "def t: 1;"}]
+    assert asked == [changes]
 
 
-async def test_a_template_named_with_its_stored_file_is_compiled_in_its_new_document_only(place: LibraryPlace) -> None:
+async def test_a_template_whose_file_the_write_names_is_not_compiled_against_it(place: LibraryPlace) -> None:
     place.store.items["jq-library/files/u.jq"] = "def g: 1; def h: 2;"
     await template_ops.put_state_template("tee", _calling("h > 0"), jq="def t: 1;")
 
-    await install_templates(
-        place.states,
-        [(_document("tee", _calling("g > 0")), "def t: 1;")],
-        library_files=lambda _stored: {"jq-library/files/u.jq": "def g: 1;"},
-        replace=True,
-    )
+    async with writes_mod.checked_library_write(
+        lambda _stored: {"jq-library/files/u.jq": "def g: 1;", "jq-library/state-templates/tee.jq": "def t: 2;"}
+    ) as write:
+        await write.commit()
 
     assert place.store.items["jq-library/files/u.jq"] == "def g: 1;"
-    stored = await place.states.get_template("tee")
-    assert stored is not None
-    assert stored.model_dump(mode="json", exclude_none=True)["template_jq"]["uses"]["jq"]["content"] == "g > 0"
-    await _stored_library_verifies()
+    assert place.store.items["jq-library/state-templates/tee.jq"] == "def t: 2;"
 
 
 # -- no storage provider: a stored jq file is the storage doors' 501 -----------------
@@ -285,12 +272,28 @@ async def test_without_a_storage_provider_a_template_with_a_jq_file_is_the_501(n
     assert await no_store.states_store.list_templates() == []
 
 
-async def test_without_a_storage_provider_the_library_after_a_stored_text_is_the_501(no_store: LibraryPlace) -> None:
+async def test_without_a_storage_provider_the_library_changes_storing_a_text_are_the_501(
+    no_store: LibraryPlace,
+) -> None:
     with pytest.raises(NoStorageProviderError):
-        await writes_mod.library_after(lambda _stored: {"jq-library/files/new.jq": "def new: 1;"})
+        await writes_mod.library_changes(lambda _stored: {"jq-library/files/new.jq": "def new: 1;"})
 
 
 async def test_without_a_storage_provider_a_change_storing_no_text_leaves_the_empty_library(
     no_store: LibraryPlace,
 ) -> None:
-    assert await writes_mod.library_after(lambda _stored: {"jq-library/files/base.jq": None}) is NO_LIBRARY
+    changes = await writes_mod.library_changes(lambda _stored: {"jq-library/files/base.jq": None})
+    assert await writes_mod.library_texts_after(changes) == {}
+    assert await writes_mod.library_after({}) is NO_LIBRARY
+
+
+@pytest.mark.usefixtures("door_context")
+async def test_a_library_file_whose_include_its_writer_cannot_read_is_the_422_naming_it(
+    gated_library: GatedLibrary,
+) -> None:
+    stage_stored_file(gated_library.records, "a/secret", "hidden", owner="a")
+    with bound_caller_identity("b"), pytest.raises(ValidationRejectedError) as excinfo:
+        await put_jq_library_files({"x.jq": 'def x: "{% include "a/secret" %}";'})
+    assert excinfo.value.status == 422
+    assert str(excinfo.value).startswith("jq library file 'jq-library/files/x.jq' does not render: ")
+    assert "jq-library/files/x.jq" not in gated_library.provider.items

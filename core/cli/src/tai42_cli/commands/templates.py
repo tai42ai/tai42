@@ -18,8 +18,8 @@ from tai42_cli.commands._common import (
     echo_stderr,
     emit_result,
     load_json_object_arg,
+    read_text_file,
 )
-from tai42_cli.render import strip_control
 
 app = typer.Typer(
     name="templates",
@@ -67,8 +67,7 @@ def get_template(ctx: typer.Context, template_id: Annotated[str, typer.Argument(
     emit_result(ctx_obj, data)
     schema_error = data.get("schema_error")
     if schema_error:
-        # Server text reaches the terminal stripped of control characters, as every rendered value does.
-        echo_stderr(strip_control(f"Error: {schema_error}"))
+        echo_stderr(f"Error: {schema_error}")
         raise typer.Exit(code=1)
 
 
@@ -79,15 +78,15 @@ def upload_template(
     path: Annotated[str, typer.Argument(help="Template key to write.")],
     file: Annotated[
         Path,
-        typer.Option("--file", exists=True, dir_okay=False, readable=True, help="Local file whose content to upload."),
+        typer.Option("--file", dir_okay=False, readable=True, help="Local file whose content to upload."),
     ],
 ) -> None:
-    """Upload (create or overwrite) a template from a local file.
+    """Upload a template from a local file: a create, or the owner's edit.
 
     Example: ``tai templates upload prompts/greeting.md --file greeting.md``
     """
     ctx_obj = app_context(ctx)
-    content = file.read_text(encoding="utf-8")
+    content = read_text_file(file, param_hint="--file")
     with ctx_obj.client() as client:
         data = client.post("/api/upload-template", json={"path": path, "content": content})
     emit_result(ctx_obj, data)
@@ -111,10 +110,10 @@ def delete_template(ctx: typer.Context, path: Annotated[str, typer.Argument(help
 def delete_template_dir(
     ctx: typer.Context, path: Annotated[str, typer.Argument(help="Template directory to delete.")]
 ) -> None:
-    """Delete every template under a directory.
+    """Delete the caller's templates under a directory.
 
-    A directory that matches no templates is a loud 404 (unlike ``delete``, which
-    is idempotent for an absent single key).
+    A directory holding none of the caller's templates is a loud 404, as ``delete`` is for
+    a path that names none.
 
     Example: ``tai templates delete-dir prompts/archive``
     """

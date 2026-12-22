@@ -2,38 +2,65 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 from pydantic import BaseModel
+
+from tai42_skeleton.runs.models import RunKind, RunOutcome
 
 
 class RunView(BaseModel):
-    """One platform-runs-index row.
+    """One platform-runs-index row as the caller reads it.
 
-    ``traceId`` deep-links the observability trace (``null`` when the run opened
-    none); ``interactionId`` joins a parked run with its resume row (``null`` for
-    a plain run); ``endedAt`` is ``null`` while the run is still running;
-    ``resumedInteractions`` is the parked ids this run resumed or took across its
-    span (empty when it resumed nothing).
+    Every reader of a row reads its facts: ``kind``, ``door``, ``preset``, ``outcome``, the cost
+    figures and the times. Its principal reads it whole; ``tool`` (the tool a dispatch's run
+    dispatched, ``null`` on a turn row) and the other fields only a whole read carries are absent
+    from a facts-only row. ``error`` is the failure's text on a run whose ``outcome`` is ``error``
+    (``null`` on every other), each character the index cannot hold replaced by U+FFFD. ``traceId``
+    deep-links the observability trace (``null`` when the run opened none); ``interactionId`` joins a parked
+    run with every resume row of it; ``endedAt`` is ``null`` while the run is still running; ``calls`` is
+    one entry per nested call the run made, flat at every depth, in the order they ended,
+    ``call_id`` the engine's own id of the call (``null`` where no engine made it): an entry's cost
+    holds the cost of the calls inside it, so the entries' costs are never summed;
+    ``resumedInteractions`` is the parked ids this run resumed or took across its span.
     """
 
-    runId: str
-    preset: str
+    runId: str | None = None
+    kind: RunKind
+    door: str
+    principal: str | None = None
+    key: str | None = None
+    tool: str | None = None
+    preset: str | None = None
     version: int | None = None
-    traceId: str | None = None
-    user: str | None = None
-    session: str | None = None
-    interactionId: str | None = None
-    outcome: str
+    outcome: RunOutcome
+    error: str | None = None
     startedAt: str
     endedAt: str | None = None
-    resumedInteractions: list[str]
+    costUsd: float | None = None
+    inputTokens: int | None = None
+    outputTokens: int | None = None
+    traceId: str | None = None
+    session: str | None = None
+    turn: int | None = None
+    interactionId: str | None = None
+    attempts: list[dict[str, Any]] | None = None
+    calls: list[dict[str, Any]] | None = None
+    connections: list[dict[str, Any]] | None = None
+    resumedInteractions: list[str] | None = None
+
+
+class RunsExport(BaseModel):
+    """The runs-index export as JSON: every row under the caller's scope and filters, unpaged."""
+
+    items: list[RunView]
 
 
 class RunsPage(BaseModel):
-    """One page of the platform runs index; ``nextPage`` is ``null`` on the last page."""
+    """One page of the platform runs index; ``next_cursor`` is ``null`` on the last page."""
 
     items: list[RunView]
-    page: int
-    nextPage: int | None = None
+    next_cursor: str | None
 
 
 class RunsPruneResult(BaseModel):

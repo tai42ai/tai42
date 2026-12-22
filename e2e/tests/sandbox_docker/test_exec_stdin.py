@@ -5,9 +5,7 @@ and exits. The engine then stops reading the stdin, so the write still buffered 
 the stream open: the output ends with the command's exit code within the exec's timeout, and
 the write in flight raises the closed-stream error.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``, and it skips LOUDLY when ``SANDBOX_DOCKER_TEST_HOST``
-names no engine.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations
@@ -19,7 +17,7 @@ import pytest
 from tai42_contract.sandbox import SandboxError, SandboxSessionSpec, SandboxStreamChunk, SandboxStreamExit
 from tai42_kit.sandbox.sibling_kill_handle import STDIN_STREAM_CLOSED
 
-from ._support import TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox
 
 # A stdin write far past every buffer between the provider and the command: the attach
 # connection's socket and transport buffers, and those of each proxy that forwards the engine's
@@ -31,7 +29,6 @@ _LARGE_STDIN = b"y" * (64 << 20)
 _TIMEOUT_SECONDS = 10.0
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_an_interactive_exec_whose_command_exits_under_a_large_stdin_write_ends_with_its_exit_code() -> None:
     spec = SandboxSessionSpec(
@@ -39,6 +36,7 @@ async def test_an_interactive_exec_whose_command_exits_under_a_large_stdin_write
         workspace_key="exec-stdin-unread",
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
     async with open_sandbox() as sandbox:
@@ -51,7 +49,8 @@ async def test_an_interactive_exec_whose_command_exits_under_a_large_stdin_write
                 ended, _ = await asyncio.wait({write}, timeout=_TIMEOUT_SECONDS)
             finally:
                 write.cancel()
-                await asyncio.wait({write})
+                _, pending = await asyncio.wait({write}, timeout=_TIMEOUT_SECONDS)
+                assert not pending, "the cancelled stdin write had not ended"
             assert items == [SandboxStreamChunk(stream="stdout", data=b"y"), SandboxStreamExit(exit_code=0)]
             assert write in ended, "the stdin write was still blocked after the output ended"
             with pytest.raises(SandboxError, match=f"^{re.escape(STDIN_STREAM_CLOSED)}$"):

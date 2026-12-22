@@ -16,10 +16,11 @@ from typing import Any
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until, wait_reached
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.lifecycle import state
-from tai42_skeleton.app.reload_gate import ReloadGate
+from tai42_skeleton.app.reload_gate import GateParty, ReloadGate
 
 from ..connectors.credential_path import job_loop
 
@@ -68,17 +69,19 @@ def test_a_cancelled_caller_cancels_the_body_on_the_serving_loop(serving) -> Non
 
     async def caller() -> None:
         task = asyncio.ensure_future(gate.run(body, reimports=False))
-        await asyncio.to_thread(entered.wait, 5)
+        await poll_until(entered.is_set)
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
     with job_loop() as job:
         job.run(caller())
-    assert cancelled.wait(5)
+    assert cancelled.wait(WAIT_TIMEOUT_S)
 
 
-def test_a_cancelled_caller_holds_the_lock_until_the_body_has_unwound_on_the_serving_loop(serving) -> None:
+def test_a_cancelled_caller_holds_the_lock_until_the_body_has_unwound_on_the_serving_loop(
+    serving, monkeypatch: pytest.MonkeyPatch
+) -> None:
     gate = ReloadGate()
     entered = threading.Event()
     finish_cleanup = threading.Event()
@@ -90,7 +93,7 @@ def test_a_cancelled_caller_holds_the_lock_until_the_body_has_unwound_on_the_ser
         try:
             await asyncio.Event().wait()
         finally:
-            await asyncio.to_thread(finish_cleanup.wait, 5)
+            await asyncio.to_thread(park_until_blocking, finish_cleanup)
             order.append("first unwound")
 
     async def second() -> None:
@@ -99,16 +102,27 @@ def test_a_cancelled_caller_holds_the_lock_until_the_body_has_unwound_on_the_ser
 
     async def caller() -> None:
         unwinding = asyncio.ensure_future(gate.run(first, reimports=True))
-        await asyncio.to_thread(entered.wait, 5)
+        await poll_until(entered.is_set)
+        second_parked = asyncio.Event()
+        party_wait = GateParty.wait
+
+        def _parked(self: GateParty) -> None:
+            party_wait(self)
+            second_parked.set()
+
+        monkeypatch.setattr(GateParty, "wait", _parked)
         unwinding.cancel()
         await asyncio.sleep(0)
         unwinding.cancel()
         waiting = asyncio.ensure_future(gate.run(second, reimports=False))
-        assert not await asyncio.to_thread(second_ran.wait, 0.5)
-        assert not unwinding.done()
-        assert gate.reloading
-        assert fork_gate.blocked
-        finish_cleanup.set()
+        try:
+            await wait_reached(second_parked, "the second caller's wait on the reload lock")
+            assert not second_ran.is_set()
+            assert not unwinding.done()
+            assert gate.reloading
+            assert fork_gate.blocked
+        finally:
+            finish_cleanup.set()
         with pytest.raises(asyncio.CancelledError):
             await unwinding
         await waiting
@@ -138,23 +152,24 @@ def test_a_caller_cancelled_before_the_body_starts_returns_once_the_body_is_canc
 
     def hold_serving() -> None:
         serving_held.set()
-        release_serving.wait(5)
+        park_until_blocking(release_serving)
 
     async def body() -> None:
         ran.append(True)
 
     async def caller() -> None:
         serving.call_soon_threadsafe(hold_serving)
-        await asyncio.to_thread(serving_held.wait, 5)
-        task = asyncio.ensure_future(gate.run(body, reimports=False))
-        # The body is handed to the serving loop, which is held, so it has not started.
-        assert await asyncio.to_thread(handed.wait, 5)
-        task.cancel()
-        # The caller's cancel reaches its wait for the body's end, which the held loop keeps pending.
-        for _ in range(3):
+        try:
+            await poll_until(serving_held.is_set)
+            task = asyncio.ensure_future(gate.run(body, reimports=False))
+            # The body is handed to the serving loop, which is held, so it has not started.
+            assert await asyncio.to_thread(handed.wait, WAIT_TIMEOUT_S)
+            task.cancel()
+            # The caller's cancel reaches its wait for the body's end, which the held loop keeps pending.
             await asyncio.sleep(0)
-        assert not task.done()
-        release_serving.set()
+            assert not task.done()
+        finally:
+            release_serving.set()
         with pytest.raises(asyncio.CancelledError):
             await task
 
@@ -177,7 +192,7 @@ def test_a_body_that_fails_while_unwinding_from_a_cancel_raises_its_failure_in_t
 
     async def caller() -> None:
         task = asyncio.ensure_future(gate.run(body, reimports=False))
-        await asyncio.to_thread(entered.wait, 5)
+        await poll_until(entered.is_set)
         task.cancel()
         with pytest.raises(RuntimeError, match=r"^cleanup blew up$"):
             await task
@@ -214,11 +229,11 @@ def test_a_reimporting_body_a_job_runs_passes_that_jobs_span_and_counts_as_the_r
             seen["own_work"] = fork_gate._runs_own_work()
 
     async def job_with_a_span() -> None:
-        async with fork_gate.job_span_async(timeout=5.0):
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             await gate.run(body, reimports=True)
 
     with job_loop() as job:
-        job.run(job_with_a_span(), timeout=10)
+        job.run(job_with_a_span(), timeout=WAIT_TIMEOUT_S)
     assert seen == {"loop": serving, "blocked": True, "own_work": True}
     assert not fork_gate.blocked
 

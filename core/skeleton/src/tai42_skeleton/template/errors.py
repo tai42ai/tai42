@@ -2,9 +2,9 @@
 
 A refusal the operations door answers with a status carries the contract's ``ErrorKind``
 (``__tai_error_kind__``), so a caller with no HTTP door classifies it the same way.
-:class:`NoStorageProviderError` is the one that carries its status itself: every door
-reaches storage through the resource manager or the provider lookup, not only the
-operations door, so the condition answers the same ``501`` wherever it is raised.
+:class:`NoStorageProviderError` and :class:`StoredFileHoldUnreadableError` carry their status
+themselves: every door reaches storage through the resource manager or the provider lookup, not
+only the operations door, so each condition answers the same ``501`` wherever it is raised.
 """
 
 from collections.abc import Sequence
@@ -65,6 +65,10 @@ class StoredTextRefusedError(HoldersRefusalError):
     """
 
 
+# The reason a holder of a stored text gives for refusing a new content that is not UTF-8 text.
+NOT_UTF8_CONTENT = "the new content is not UTF-8 text"
+
+
 class HolderUnreadableError(Exception):
     """A write or delete refused because a holder of what it would change could not be read.
 
@@ -80,6 +84,21 @@ class HolderUnreadableError(Exception):
         super().__init__(f"{head}: a holder could not be read ({fault_type})")
 
 
+class StoredFileHoldUnreadableError(OperationError):
+    """A stored-file delete refused in a process whose holders' readers no start armed.
+
+    What holds a stored file is read by referees a started app registers; a process that never
+    started cannot tell held from free, so nothing is deleted.
+    """
+
+    status: ClassVar[int] = 501
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UNAVAILABLE
+
+    def __init__(self) -> None:
+        """Build the error with its fixed text."""
+        super().__init__("stored files cannot be deleted here: what holds them is read only by a running server")
+
+
 class PartialDirectoryDeleteError(Exception):
     """A directory delete failed once the provider had begun deleting.
 
@@ -90,7 +109,7 @@ class PartialDirectoryDeleteError(Exception):
     def __init__(self, path: str, fault: BaseException) -> None:
         """Report the failed delete of directory ``path`` the provider raised ``fault`` for."""
         self.path = path
-        super().__init__(f"directory '{path}' delete failed after deletion began: {fault}")
+        super().__init__(f"directory '{path}' delete failed after deletion began: {type(fault).__name__}: {fault}")
 
 
 class FilesNotConfiguredError(Exception):

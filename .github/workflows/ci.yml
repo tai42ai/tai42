@@ -37,6 +37,10 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
+env:
+  # The shards each backend leg's e2e suite is split into.
+  E2E_SHARDS: 10
+
 jobs:
   # An identical tree already proven green by a pull-request run is not re-tested; the run still concludes success for the release gate.
   reuse:
@@ -62,7 +66,7 @@ jobs:
   # it forces core=true and every downstream gate on. `lane=ui-e2e` and
   # `lane=memory` invert that — every gate off and every matrix empty, so the one
   # job the lane names is the only one that runs. The dynamic `check_matrix` /
-  # `process_namespace_matrix` / `e2e_backends` outputs, plus the `run_monitoring` /
+  # `process_namespace_matrix` / `e2e_matrix` outputs, plus the `run_monitoring` /
   # `run_ui` / `run_browsers` / `run_memory` gates, are computed from these booleans so an unchanged member never runs a
   # silent green no-op.
   changes:
@@ -70,13 +74,20 @@ jobs:
     if: ${{ needs.reuse.outputs.should_skip != 'true' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # The running stack the e2e jobs drive instead of building one — an origin or the
+      # name of a file in e2e/targets, from the dispatch input or the repository
+      # variable; empty, they build their own.
+      E2E_TARGET: ${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
     outputs:
+      e2e_target: ${{ env.E2E_TARGET }}
       core: ${{ steps.assemble.outputs.core }}
       check_matrix: ${{ steps.assemble.outputs.check_matrix }}
       process_namespace_matrix: ${{ steps.assemble.outputs.process_namespace_matrix }}
+      check_skeleton: ${{ steps.assemble.outputs.check_skeleton }}
       frontend_matrix: ${{ steps.assemble.outputs.frontend_matrix }}
       run_e2e: ${{ steps.assemble.outputs.run_e2e }}
-      e2e_backends: ${{ steps.assemble.outputs.e2e_backends }}
+      e2e_matrix: ${{ steps.assemble.outputs.e2e_matrix }}
       run_monitoring: ${{ steps.assemble.outputs.run_monitoring }}
       run_ui: ${{ steps.assemble.outputs.run_ui }}
       run_browsers: ${{ steps.assemble.outputs.run_browsers }}
@@ -126,7 +137,7 @@ jobs:
             webhook-verifier-stripe: [plugins/webhook-verifier-stripe/**]
             e2e: [e2e/**]
             monitoring: [plugins/monitoring-langfuse/**, core/**, e2e/**]
-            browsers: [e2e/ui/**]
+            browsers: [e2e/ui/**, e2e/playwright-target/**, e2e/pnpm-*.yaml]
       - name: Assemble the check matrix and e2e leg set
         id: assemble
         env:
@@ -185,9 +196,10 @@ jobs:
               echo 'core=false'
               echo 'check_matrix={"include":[]}'
               echo 'process_namespace_matrix={"include":[]}'
+              echo 'check_skeleton=false'
               echo 'frontend_matrix={"include":[]}'
               echo 'run_e2e=false'
-              echo 'e2e_backends=[]'
+              echo 'e2e_matrix={"include":[]}'
               echo 'run_monitoring=false'
               echo "run_ui=$UI_LANE"
               echo "run_browsers=$lane_browsers"
@@ -207,8 +219,9 @@ jobs:
           # The release-please train PR is the tree that gets tagged and published on
           # merge, so it runs the full CHECK matrix (ruff/pyright/unit for every
           # member) rather than the lock-incidental subset its bookkeeping-only diff
-          # would otherwise select. The heavy e2e / browser lanes add no signal to a
-          # bookkeeping-only tree and are gated off it by needs_heavy below.
+          # would otherwise select. The heavy lanes (e2e, browser, module isolation)
+          # add no signal to a bookkeeping-only tree and are gated off it by
+          # needs_heavy below.
           if [ "$train_branch" = "true" ]; then
             CORE=true
           fi
@@ -217,13 +230,16 @@ jobs:
           # legs empty -> the member has no e2e trigger;
           # pytest_mode collect -> infra-bound suite; check runs collect-only
           # (imports + plugin registration, no live infra); the live pytest is
-          # the services-backed e2e job. Any other value -> full pytest with cov.
+          # the services-backed e2e job;
+          # pytest_mode offline -> the member's ``integration`` tests need an account
+          # this workflow does not hold; pytest with cov leaves them out;
+          # pytest_mode cov -> full pytest with cov.
           # process_namespace_variable non-empty -> the member carries
-          # ``process_namespace``-marked tests, and setting the variable lets them
-          # run (the process-namespace job); empty -> it carries none.
+          # ``process_namespace``-marked tests, which run in the process-namespace
+          # job with the variable set; empty -> it carries none.
           read -r -d '' TABLE <<'EOF' || true
           contract|core/contract|tai42-contract||--extra dev|arq,celery,rq|cov|
-          kit|core/kit|tai42-kit||--extra dev --extra llm --extra jq --extra uvicorn --extra redis --extra curl --extra postgres --extra langgraph-checkpoint-postgres --extra langgraph-checkpoint-sqlite --extra typesafe --extra monitoring|arq,celery,rq|cov|TAI42_KIT_PROCESS_NAMESPACE
+          kit|core/kit|tai42-kit||--extra dev --extra llm --extra jq --extra uvicorn --extra redis --extra curl --extra postgres --extra langgraph-checkpoint-postgres --extra langgraph-checkpoint-sqlite --extra typesafe --extra monitoring --extra anthropic --extra mistral --extra google --extra xai --extra ollama --extra huggingface|arq,celery,rq|cov|TAI42_KIT_PROCESS_NAMESPACE
           cli|core/cli|tai42-cli||--extra dev --extra api-gate|arq,celery,rq|cov|
           skeleton|core/skeleton|tai42-skeleton||--extra dev|arq,celery,rq|cov|
           accounts-postgres|plugins/accounts-postgres|tai42-accounts-postgres|tai42_accounts_postgres|--extra dev|arq|cov|
@@ -231,13 +247,13 @@ jobs:
           backend-arq|plugins/backend-arq|tai42-backend-arq|tai42_backend_arq||arq|cov|
           backend-celery|plugins/backend-celery|tai42-backend-celery|tai42_backend_celery||celery|cov|
           backend-rq|plugins/backend-rq|tai42-backend-rq|tai42_backend_rq||rq|cov|
-          channel-slack|plugins/channel-slack|tai42-channel-slack|tai42_channel_slack||arq|cov|
-          channel-telegram|plugins/channel-telegram|tai42-channel-telegram|tai42_channel_telegram||arq|cov|
-          channel-twilio|plugins/channel-twilio|tai42-channel-twilio|tai42_channel_twilio||arq|cov|
+          channel-slack|plugins/channel-slack|tai42-channel-slack|tai42_channel_slack||arq|offline|
+          channel-telegram|plugins/channel-telegram|tai42-channel-telegram|tai42_channel_telegram||arq|offline|
+          channel-twilio|plugins/channel-twilio|tai42-channel-twilio|tai42_channel_twilio||arq|offline|
           channel-web|plugins/channel-web|tai42-channel-web|tai42_channel_web||arq|cov|
-          channel-whatsapp|plugins/channel-whatsapp|tai42-channel-whatsapp|tai42_channel_whatsapp||arq|cov|
+          channel-whatsapp|plugins/channel-whatsapp|tai42-channel-whatsapp|tai42_channel_whatsapp||arq|offline|
           identity-redis|plugins/identity-redis|tai42-identity-redis|tai42_identity_redis|--extra dev|arq|cov|
-          monitoring-langfuse|plugins/monitoring-langfuse|tai42-monitoring-langfuse|tai42_monitoring_langfuse||arq|cov|
+          monitoring-langfuse|plugins/monitoring-langfuse|tai42-monitoring-langfuse|tai42_monitoring_langfuse||arq|offline|
           sandbox-docker|plugins/sandbox-docker|tai42-sandbox-docker|tai42_sandbox_docker||arq|cov|SANDBOX_DOCKER_PROCESS_NAMESPACE
           sandbox-local|plugins/sandbox-local|tai42-sandbox-local|tai42_sandbox_local||arq|cov|
           storage-github|plugins/storage-github|tai42-storage-github|tai42_storage_github||arq|cov|
@@ -288,6 +304,24 @@ jobs:
           else
             backends='[]'
           fi
+          # The e2e job's entries. Where the job builds its stacks: each backend leg's suite
+          # in its shards, and the sets that run on the default (arq) leg alone, each in an
+          # entry of its own so that no suite shard carries them: the variant
+          # identity/storage axes, and the sets on the sandbox engine. Against a target the
+          # stack's backend is the target's own, and the target leaves out every test it
+          # cannot serve: the suite runs once, unsharded, so no shard's selection is emptied
+          # by the target alone.
+          e2e_matrix=$(jq -c --argjson shards "$E2E_SHARDS" --arg target "$E2E_TARGET" '
+            if $target == "" then
+              [.[] as $backend | range(1; $shards + 1)
+                | {backend: $backend, sets: "suite", shard: ., splits: $shards, part: "shard-\(.)"}]
+              + if any(.[]; . == "arq") then
+                  [{backend: "arq", sets: "variant-axes", part: "variant-axes"},
+                   {backend: "arq", sets: "sandbox-engine", part: "sandbox-engine"}]
+                else [] end
+            elif length > 0 then [{backend: "arq", sets: "suite", shard: 1, splits: 1, part: "target"}]
+            else [] end
+            | {include: .}' <<<"$backends")
           # Members carrying a self-contained pnpm toolchain, gated on the same
           # per-member booleans as the python matrix.
           # frontend table: name|dir|dist — dist is the committed bundle the
@@ -307,8 +341,8 @@ jobs:
           done <<<"$FRONTEND"
           # The monitoring profile runs when its own paths (monitoring-langfuse,
           # core, or e2e) changed; the firefox+webkit browser widening runs when
-          # the ui suite (e2e/ui) changed. A manual dispatch or the weekly schedule
-          # forces both on, except that `browsers=chromium` drops the widening.
+          # the ui suite (e2e/ui and the npm package it runs on) changed. A manual
+          # dispatch or the weekly schedule forces both on, except that `browsers=chromium` drops the widening.
           run_monitoring=false
           if [ "$FORCE_FULL" = "true" ] || [ "$MONITORING" = "true" ]; then
             run_monitoring=true
@@ -317,8 +351,9 @@ jobs:
           if [ "$WIDEN" = "true" ] && { [ "$FORCE_FULL" = "true" ] || [ "$BROWSERS" = "true" ]; }; then
             run_browsers=true
           fi
-          # The heavy lanes — the e2e backend matrix and the ui-e2e browser matrix,
-          # the jobs that boot service stacks or browsers — carry the CI cost. They
+          # The heavy lanes — the e2e backend matrix, the ui-e2e browser matrix and
+          # the skeleton's module-isolation job, the jobs that boot service stacks or
+          # browsers or import every skeleton module afresh — carry the CI cost. They
           # add no signal to a commit that only carries release version bumps (and the
           # first-party ranges they derive, which change nothing the workspace installs), so
           # re-running them on every update of a release-please train (or on the
@@ -359,9 +394,11 @@ jobs:
             echo "core=$CORE"
             echo "check_matrix=$(jq -c '{include: .}' <<<"$entries")"
             echo "process_namespace_matrix=$(jq -c '{include: .}' <<<"$process_namespace")"
+            # The skeleton's test jobs follow the skeleton's own check row.
+            echo "check_skeleton=$(jq -r 'any(.[]; .dir == "core/skeleton")' <<<"$entries")"
             echo "frontend_matrix=$(jq -c '{include: .}' <<<"$frontends")"
             echo "run_e2e=$run_e2e"
-            echo "e2e_backends=$backends"
+            echo "e2e_matrix=$e2e_matrix"
             echo "run_monitoring=$run_monitoring"
             # Outside the browser lane the ui suite follows the python e2e gate.
             echo "run_ui=$run_e2e"
@@ -383,15 +420,12 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.changes.outputs.check_matrix) }}
     services:
-      # The skeleton member carries OPT-IN real-Postgres tests (TAI42_SKELETON_REAL_PG)
-      # for the states/versioning/tool_meta/backup stores whose SQL cannot be faked;
-      # they hold the skeleton's 96% coverage floor. Without a live database they skip
-      # and the floor is missed. A cheap alpine service — idle for every other member —
-      # lets the skeleton row's real-Postgres pass reach them. Empty on every CI runner
-      # image restart, so each job gets a fresh, uncontended database. The connector
-      # token store keeps a Redis cache beside its Postgres rows, so its integration
-      # tests need the Redis service too, and the Celery backend's live
-      # prefork-turnover test uses it as its broker.
+      # The kit and accounts-postgres members carry real-Postgres integration tests
+      # whose SQL cannot be faked; selected without a live database they fail. A cheap
+      # alpine service — idle for every other member — lets those rows' integration
+      # passes reach it. Empty on every CI runner image restart, so each job gets a
+      # fresh, uncontended database. The Celery and RQ backends' integration tests run
+      # their real workers on the Redis service.
       postgres:
         image: mirror.gcr.io/library/postgres:16-alpine
         env:
@@ -409,7 +443,7 @@ jobs:
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
       # The Redis checkpoint saver needs the JSON and search modules, which Redis 8 ships;
-      # the kit and skeleton integration passes run their real-Redis checkpoint suites on it.
+      # the kit's integration pass runs its real-Redis checkpoint suites on it.
       redis-modules:
         image: mirror.gcr.io/library/redis:8
         ports: ["6380:6379"]
@@ -439,93 +473,82 @@ jobs:
       - name: Pytest
         # The e2e member's suite is infra-bound; here it is collect-only (imports +
         # plugin registration, no live Redis/Postgres). Its live pytest is the
-        # services-backed e2e job. Every other member runs the full suite with cov.
-        # The skeleton, kit, and accounts-postgres members are handled by the two-pass
-        # steps below (each needs its real-Postgres integration suite for its floor).
-        # The Celery backend's live prefork-turnover test runs a real worker against
-        # the job's Redis service; with the broker named here, an unreachable broker
-        # fails that test instead of skipping it.
+        # services-backed e2e job. An ``offline`` member's ``integration`` tests need an
+        # account this workflow does not hold, so they are deselected; selected without
+        # it, they fail. Every other member runs the full suite with cov.
+        # The skeleton's tests run in the skeleton jobs; the kit and accounts-postgres
+        # members are handled by the two-pass steps below (each needs its real-Postgres
+        # integration suite for its floor).
+        # The Celery and RQ backends' ``integration`` tests run real workers against
+        # the job's Redis service, named here; selected without it, they fail. The
+        # ``process_namespace`` tests are deselected: they run in the process-namespace
+        # job, and fail, naming their variable, when selected without it.
         if: ${{ matrix.dir != 'core/skeleton' && matrix.dir != 'core/kit' && matrix.dir != 'plugins/accounts-postgres' }}
         working-directory: ${{ matrix.dir }}
         env:
           TAI_TEST_CELERY_BROKER: redis://localhost:6379/0
+          TAI_TEST_RQ_REDIS: redis://localhost:6379/15
         run: >-
-          uv run --no-sync pytest ${{ matrix.pytest_mode == 'collect' && '--collect-only -q' || '--cov --cov-report=term-missing' }}
+          uv run --no-sync pytest ${{ matrix.pytest_mode == 'collect' && '--collect-only -q' || format('-m "{0}" --cov --cov-report=term-missing', matrix.pytest_mode == 'offline' && 'not integration and not process_namespace' || 'not process_namespace') }}
       - name: Served-document schema freshness
         # The committed served-document schema bundle must describe the contract's
         # models exactly; a shape change that forgets to regenerate it reds here.
         if: ${{ matrix.dir == 'core/contract' }}
         working-directory: ${{ matrix.dir }}
         run: uv run --no-sync tai42-contract-schemas --check
-      - name: Pytest (skeleton — offline suite + real-Postgres integration suite)
-        # The states/versioning/tool_meta/backup stores are exercised against a real
-        # Postgres by the opt-in ``integration`` suite (their SQL — jsonb @>, row locks,
-        # audit triggers — cannot be faked); that coverage is what carries the 96% floor.
-        # The rest of the suite runs OFFLINE and must NOT see a configured database: a
-        # configured default database turns on DB-backed run-recording inside plain unit
-        # tests that fake no such seam, which hangs them. So the two halves run as two
-        # passes with coverage accumulated (--cov-append); the final report applies the
-        # package's fail_under against the COMBINED data. The service starts each job
-        # empty; the integration fixtures apply the shipped schema chain through the
-        # migration runner, and per-run unique ``state``/token keys keep the shared
-        # tables collision-free.
-        # The offline pass is the long half; it is distributed across worker
-        # processes with pytest-xdist (``-n auto`` = the runner's core count), and
-        # pytest-cov aggregates the workers' data so the combined floor is enforced
-        # unchanged. The integration pass stays serial: it is small and shares the one
-        # Postgres/Redis service, so worker fan-out buys nothing there.
-        if: ${{ matrix.dir == 'core/skeleton' }}
-        working-directory: ${{ matrix.dir }}
-        run: |
-          set -euo pipefail
-          uv run --no-sync pytest -m "not integration" -n auto --cov --cov-report= --cov-fail-under=0
-          TAI42_SKELETON_REAL_PG=1 \
-          TAI_DATABASE_DEFAULT_PG_HOST=localhost \
-          TAI_DATABASE_DEFAULT_PG_PASSWORD=postgres \
-          CONNECTOR_STORE_REDIS_URL=redis://localhost:6379 \
-          TAI42_SKELETON_REAL_REDIS_URL=redis://localhost:6380 \
-            uv run --no-sync pytest -m integration --cov --cov-append --cov-report=term-missing
+      - name: Install busybox
+        # The kit's sandbox tests run the commands a session image carries as busybox's applets too.
+        if: ${{ matrix.dir == 'core/kit' }}
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends busybox
       - name: Pytest (kit — offline suite + real-Postgres integration suite)
-        # The Postgres client pool, the LangGraph postgres checkpoint saver, and the
-        # LangGraph postgres store are exercised against a real Postgres, and the
-        # LangGraph Redis checkpoint saver against a real Redis 8, by the opt-in
+        # The Postgres client pool and the LangGraph postgres checkpoint saver are
+        # exercised against a real Postgres, and the LangGraph Redis checkpoint saver
+        # against a real Redis 8, by the
         # ``integration`` suite (their SQL and driver behavior cannot be faked); that
         # coverage carries part of the kit floor. The rest of the suite runs OFFLINE and
         # must NOT see a configured database. So the two halves run as two passes with
         # coverage accumulated (--cov-append); the final report applies the package's
         # fail_under against the COMBINED data. The service starts each job empty, and the
         # integration fixtures apply their schema and use per-run unique keys. The
-        # ``process_namespace`` tests run in the process-namespace job instead.
+        # ``process_namespace`` tests run in the process-namespace job instead. The
+        # integration pass runs after a red offline pass, and the step fails on either.
         if: ${{ matrix.dir == 'core/kit' }}
         working-directory: ${{ matrix.dir }}
         run: |
-          set -euo pipefail
-          uv run --no-sync pytest -m "not integration and not process_namespace" --cov --cov-report= --cov-fail-under=0
+          set -uo pipefail
+          status=0
+          uv run --no-sync pytest -m "not integration and not process_namespace" --cov --cov-report= --cov-fail-under=0 || status=$?
           TAI42_KIT_REAL_PG=1 \
           TAI_DATABASE_DEFAULT_PG_HOST=localhost \
           TAI_DATABASE_DEFAULT_PG_PASSWORD=postgres \
           TAI42_KIT_REAL_REDIS_URL=redis://localhost:6380 \
-            uv run --no-sync pytest -m integration --cov --cov-append --cov-report=term-missing
+            uv run --no-sync pytest -m integration --cov --cov-append --cov-report=term-missing || status=$?
+          exit "$status"
       - name: Pytest (accounts-postgres — offline suite + real-Postgres integration suite)
         # The stores' named-constraint split, advisory-locked bootstrap/last-admin guard,
         # session sweeping, invite consumption, and backup round-trip are exercised against
-        # a real Postgres by the opt-in ``integration`` suite (their SQL cannot be faked
+        # a real Postgres by the ``integration`` suite (their SQL cannot be faked
         # without re-implementing Postgres). The rest of the suite runs OFFLINE against the
         # scripted-cursor fakes, which alone carry the package's coverage floor. The two
         # halves run as two passes with coverage accumulated (--cov-append); the final
         # report applies the package's fail_under against the COMBINED data. The service
         # starts each job empty; the integration fixtures apply the plugin's own shipped
         # migration chain through the kit runner and TRUNCATE the account tables per test.
+        # The integration pass runs after a red offline pass, and the step fails on either.
         if: ${{ matrix.dir == 'plugins/accounts-postgres' }}
         working-directory: ${{ matrix.dir }}
         run: |
-          set -euo pipefail
-          uv run --no-sync pytest -m "not integration" --cov --cov-report= --cov-fail-under=0
+          set -uo pipefail
+          status=0
+          uv run --no-sync pytest -m "not integration" --cov --cov-report= --cov-fail-under=0 || status=$?
           TAI42_ACCOUNTS_REAL_PG=1 \
           TAI_DATABASE_DEFAULT_PG_HOST=localhost \
           TAI_DATABASE_DEFAULT_PG_DB=postgres \
           TAI_DATABASE_DEFAULT_PG_PASSWORD=postgres \
-            uv run --no-sync pytest -m integration --cov --cov-append --cov-report=term-missing
+            uv run --no-sync pytest -m integration --cov --cov-append --cov-report=term-missing || status=$?
+          exit "$status"
       - name: Packaged descriptor
         # Plugins only: the wheel is what users install, so build it from root and
         # assert the descriptor travels inside it at the import path the loader
@@ -565,12 +588,12 @@ jobs:
   # table holds only the job's steps, with an init that reaps the processes
   # reparented to it, as the exec's own container has. The tests run serially,
   # since tests sharing the one table would see each other's processes. The
-  # check matrix runs the rest of each member's suite on the runner: the kit's
-  # offline pass deselects these tests, and a plugin's unit pass skips them
-  # visibly. The scripts must hold under every shell a session image may carry
-  # as ``sh``, busybox's included, so the container installs busybox; it
-  # installs strace too, which holds a script's open of a file for the tests
-  # of what the script decides from that open.
+  # check matrix runs the rest of each member's suite on the runner and deselects
+  # these tests, which fail, naming the variable, when selected without it. The
+  # scripts must hold under every shell a session image may carry as ``sh``,
+  # busybox's included, so the container installs busybox; it installs strace
+  # too, which holds a script's open of a file for the tests of what the script
+  # decides from that open.
   process-namespace:
     needs: [reuse, changes]
     if: ${{ needs.reuse.outputs.should_skip != 'true' && fromJSON(needs.changes.outputs.process_namespace_matrix).include[0] != null }}
@@ -599,6 +622,159 @@ jobs:
         env:
           PROCESS_NAMESPACE_VARIABLE: ${{ matrix.variable }}
         run: env "$PROCESS_NAMESPACE_VARIABLE=1" uv run --no-sync pytest -m process_namespace
+
+  # The skeleton's offline suite, split by pytest-split into one shard per matrix
+  # entry (evenly by count: no durations file is kept), each shard spread over its
+  # runner's cores by pytest-xdist. It runs OFFLINE and must NOT see a configured
+  # database: a configured default database turns on DB-backed run-recording inside
+  # plain unit tests that fake no such seam, which hangs them. Each shard hands its
+  # coverage data to skeleton-coverage, which holds the floor.
+  skeleton-unit:
+    needs: [reuse, changes]
+    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.check_skeleton == 'true' }}
+    name: skeleton-unit (shard ${{ matrix.shard }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.26"
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --locked --package tai42-skeleton --extra dev
+      - name: Pytest
+        working-directory: core/skeleton
+        env:
+          COVERAGE_FILE: .coverage.unit-${{ matrix.shard }}
+        run: >-
+          uv run --no-sync pytest -m "not integration and not module_isolation" -n auto
+          --splits ${{ strategy.job-total }} --group ${{ matrix.shard }}
+          --cov --cov-report= --cov-fail-under=0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skeleton-coverage-unit-${{ matrix.shard }}
+          path: core/skeleton/.coverage.unit-${{ matrix.shard }}
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # The states/versioning/tool_meta/backup stores are exercised against a real
+  # Postgres by the skeleton's ``integration`` suite (their SQL — jsonb @>, row locks,
+  # audit triggers — cannot be faked). The service starts each job empty; the
+  # integration fixtures apply the shipped schema chain through the migration runner,
+  # and per-run unique ``state``/token keys keep the shared tables collision-free. The
+  # connector token store keeps a Redis cache beside its Postgres rows, and the Redis
+  # checkpoint saver needs the JSON and search modules Redis 8 ships. Its coverage data
+  # goes to skeleton-coverage.
+  skeleton-integration:
+    needs: [reuse, changes]
+    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.check_skeleton == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: mirror.gcr.io/library/postgres:16-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres
+          POSTGRES_DB: postgres
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 2s
+          --health-timeout 3s --health-retries 20
+      redis:
+        image: mirror.gcr.io/library/redis:7-alpine
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s
+          --health-timeout 3s --health-retries 20
+      redis-modules:
+        image: mirror.gcr.io/library/redis:8
+        ports: ["6380:6379"]
+        options: >-
+          --health-cmd "redis-cli ping" --health-interval 2s
+          --health-timeout 3s --health-retries 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.26"
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --locked --package tai42-skeleton --extra dev
+      - name: Pytest
+        working-directory: core/skeleton
+        env:
+          COVERAGE_FILE: .coverage.integration
+          TAI42_SKELETON_REAL_PG: "1"
+          TAI_DATABASE_DEFAULT_PG_HOST: localhost
+          TAI_DATABASE_DEFAULT_PG_PASSWORD: postgres
+          CONNECTOR_STORE_REDIS_URL: redis://localhost:6379
+          TAI42_SKELETON_REAL_REDIS_URL: redis://localhost:6380
+        run: uv run --no-sync pytest -m integration --cov --cov-report= --cov-fail-under=0
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: skeleton-coverage-integration
+          path: core/skeleton/.coverage.integration
+          include-hidden-files: true
+          if-no-files-found: error
+
+  # The skeleton's coverage floor (its pyproject's fail_under) is applied to the
+  # combined data of every unit shard and the integration pass: the real-Postgres
+  # stores' coverage is part of what carries it.
+  skeleton-coverage:
+    needs: [skeleton-unit, skeleton-integration]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.26"
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --locked --package tai42-skeleton --extra dev
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: skeleton-coverage-*
+          path: core/skeleton
+          merge-multiple: true
+      - name: Coverage floor
+        working-directory: core/skeleton
+        run: |
+          set -euo pipefail
+          uv run --no-sync coverage combine
+          uv run --no-sync coverage report --show-missing
+
+  # The ``module_isolation``-marked test imports every skeleton module first in a
+  # fresh process of its own, with nothing imported before it, so each module's
+  # own import order and its dependencies' own state are the ones judged. That
+  # costs minutes of CPU, so it runs on its own with TAI42_SKELETON_MODULE_ISOLATION
+  # set, and fails, naming the variable, when selected without it: the
+  # skeleton-unit shards deselect it, and it runs here, a heavy lane, gated off a
+  # release train and a bookkeeping-only diff.
+  module-isolation:
+    needs: [reuse, changes]
+    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.check_skeleton == 'true' && needs.changes.outputs.needs_heavy == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.26"
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --locked --package tai42-skeleton --extra dev
+      - name: Pytest
+        working-directory: core/skeleton
+        env:
+          TAI42_SKELETON_MODULE_ISOLATION: "1"
+        run: uv run --no-sync pytest -m module_isolation
 
   # Frontend gate for members with their own pnpm workspace. The bundle is
   # committed, so the rebuild-then-diff step is what keeps it from going stale.
@@ -654,6 +830,37 @@ jobs:
             git diff --cached --exit-code -- ${{ matrix.dist }}/
           )
 
+  # Gate for the npm package the browser suites share. Its tests run Playwright itself
+  # and no browser, against the built package. `core` is on for any change under e2e/.
+  e2e-playwright-target:
+    needs: [reuse, changes]
+    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.core == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: e2e/playwright-target
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          version: 11.9.0
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: pnpm
+          cache-dependency-path: e2e/pnpm-lock.yaml
+      - name: Install deps
+        # The package's `prepare` script builds it as the workspace installs.
+        run: pnpm install --frozen-lockfile
+      - name: Typecheck
+        run: pnpm typecheck
+      - name: Test
+        run: pnpm test
+      - name: Pack
+        # Lists what a publish would ship.
+        run: pnpm pack --dry-run
+
   fleet:
     needs: [reuse, changes]
     if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.browser_lane != 'true' }}
@@ -677,6 +884,7 @@ jobs:
         working-directory: scripts/release-please
         run: npm ci
       - name: release-please projection and minting tests
+        id: release_please_tests
         working-directory: scripts/release-please
         run: node --test
       - name: Ruff
@@ -692,9 +900,11 @@ jobs:
         # version bumps move.
         run: uv run --no-sync python scripts/range_sync.py --check
       - name: Fleet consistency
+        # Runs after red release-please tests, as its tests are independent of theirs.
+        if: ${{ !cancelled() && (success() || steps.release_please_tests.outcome == 'failure') }}
         run: uv run pytest tests scripts/tests
       - name: Plugin docs gate
-        # Every first-party plugin's in-package docs/ tree validated against the
+        # Every packaged plugin's in-package docs/ tree validated against the
         # canonical contract (kit's validate_docs) — the fleet's docs enforcement
         # point beside marketplace ingest and the generator. Runs in this job, not
         # the per-member check matrix: it imports tai42_kit (absent from a member
@@ -745,33 +955,29 @@ jobs:
       - name: Gate first-party scoped npm majors
         uses: ./.github/actions/first-party-npm-majors
 
-  # Each backend leg is split 10 ways by pytest-split using the committed
-  # per-test durations in e2e/.test_durations; unknown/new tests get the
-  # average duration. Ten shards drive the heaviest shard down to the single
-  # longest test's own runtime — the floor no split count can beat. Refresh that
-  # file from CI junit data when the shards drift out of balance.
+  # The suite's stacks are module-scoped: its shards are contiguous cuts of the
+  # collection order, so a module boots its stacks on one shard (two where a cut falls
+  # inside it), and e2e/.test_durations puts a module's boot on its first test.
   e2e:
     needs: [reuse, changes]
     if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.run_e2e == 'true' && needs.changes.outputs.needs_heavy == 'true' }}
-    name: e2e (${{ matrix.backend }}, shard ${{ matrix.shard }})
+    name: e2e (${{ matrix.backend }}, ${{ matrix.part }})
     runs-on: ubuntu-latest
     timeout-minutes: 45
     strategy:
       fail-fast: false
-      matrix:
-        backend: ${{ fromJSON(needs.changes.outputs.e2e_backends) }}
-        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+      matrix: ${{ fromJSON(needs.changes.outputs.e2e_matrix) }}
     services:
       # The services back the stacks this job builds; a run against a target builds
       # none and touches no store, so their images are empty and they do not start.
       redis:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
+        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
       postgres:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
+        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -780,14 +986,15 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U postgres" --health-interval 2s
           --health-timeout 3s --health-retries 20
-      redis-agents:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/redis:8' || '' }}
+      redis-checkpoint:
+        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/redis:8' || '' }}
         ports: ["6380:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
     env:
       TAI_E2E_REDIS_URL: redis://localhost:6379
+      TAI_E2E_CHECKPOINT_REDIS_URL: redis://localhost:6380
       TAI_E2E_PG_HOST: localhost
       TAI_E2E_PG_PASSWORD: postgres
       TAI_E2E_KEEP_STACKS: "1"
@@ -795,11 +1002,16 @@ jobs:
       TAI_E2E_IDENTITY: redis
       TAI_E2E_STORAGE: local
       TAI_E2E_FLEET: "1"
-      # The e2e target: a running stack to drive instead of building one — an origin
-      # or the name of a file in e2e/targets, from the dispatch input or the
-      # repository variable. TAI_E2E_KEY is its login key.
-      TAI_E2E_TARGET: ${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
+      # TAI_E2E_KEY is the e2e target's login key.
+      TAI_E2E_TARGET: ${{ needs.changes.outputs.e2e_target }}
       TAI_E2E_KEY: ${{ secrets.TAI_E2E_KEY }}
+      # The owner the marketplace registry is installed from: the repository variable,
+      # else this repository's own owner.
+      TAI_E2E_MARKETPLACE_OWNER: ${{ vars.TAI_E2E_REPO_OWNER || github.repository_owner }}
+      # Whether this run sees each Claude Code vendor secret, for the real legs'
+      # steps (a step's `if:` cannot read `secrets`); the values stay in that step.
+      HAS_CLAUDE_CODE_CREDENTIAL: ${{ secrets.TAI_E2E_CLAUDE_CODE_CREDENTIAL != '' }}
+      HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL: ${{ secrets.TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Pull Docker Hub images through the mirror
@@ -828,7 +1040,7 @@ jobs:
         if: steps.mp.outputs.enabled == 'true'
         env:
           MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-        run: git config --global url."https://x-access-token:${MP_TOKEN}@github.com/tai42ai/".insteadOf "https://github.com/tai42ai/"
+        run: git config --global url."https://x-access-token:${MP_TOKEN}@github.com/${TAI_E2E_MARKETPLACE_OWNER}/".insteadOf "https://github.com/${TAI_E2E_MARKETPLACE_OWNER}/"
       - name: Sync the locked venv
         # The registry is not in the lock; the marketplace suite installs it
         # out-of-band at boot from its pinned ref (the git auth above lets that
@@ -839,21 +1051,18 @@ jobs:
         working-directory: e2e
         run: scripts/compose-up.sh celery rabbitmq
       - name: Opt into the pinned celery limitation (scheduled celery leg)
-        # tests/scheduling/test_schedule_reload_limitation.py is skipped unless
-        # TAI_E2E_PIN_LIMITATIONS is set (a timing-dependent celery-prefork wedge that
-        # can hang a worker). The weekly scheduled run opts it in on the celery leg —
+        # tests/scheduling/test_schedule_reload_limitation.py is left out of the run
+        # unless TAI_E2E_PIN_LIMITATIONS is set (a timing-dependent celery-prefork wedge
+        # that can hang a worker). The weekly scheduled run opts it in on the celery leg —
         # the only backend it reproduces on — so the tracked limitation is exercised,
-        # not merely reported. PR/push legs leave it skipped.
+        # not merely reported. PR/push legs leave it out.
         if: ${{ github.event_name == 'schedule' && matrix.backend == 'celery' }}
         run: echo "TAI_E2E_PIN_LIMITATIONS=1" >> "$GITHUB_ENV"
-      - name: Point the checkpoint Redis at the module-capable service (default leg)
-        if: matrix.backend == 'arq'
-        run: echo "TAI_E2E_CHECKPOINT_REDIS_URL=redis://localhost:6380" >> "$GITHUB_ENV"
-      - name: Bring up the monitoring profile (default leg only)
-        # The langfuse observability suite is backendless, so it runs only on the
-        # default leg — and only when its own paths changed or the run is manual
-        # (the `run_monitoring` gate).
-        if: ${{ env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && needs.changes.outputs.run_monitoring == 'true' }}
+      - name: Bring up the monitoring profile (default leg's suite shards only)
+        # The langfuse observability suite is backendless and collected by the suite,
+        # so it runs only on the default leg's suite shards, and only under the
+        # `run_monitoring` gate.
+        if: ${{ env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.sets == 'suite' && needs.changes.outputs.run_monitoring == 'true' }}
         working-directory: e2e
         # Name only the langfuse services (their infra deps come via depends_on).
         # A bare `--profile monitoring up` also starts the profile-less core redis
@@ -867,92 +1076,138 @@ jobs:
         run: |
           scripts/compose-up.sh monitoring langfuse-web langfuse-worker otel-collector otel-collector-health
           echo "TAI_E2E_MONITORING=1" >> "$GITHUB_ENV"
+      - name: Ready the runner's user namespaces for the sandbox sets and the local sandbox's network (default leg)
+        # The local sandbox provider runs each session in user, network, mount and pid
+        # namespaces of its own, given a network by pasta. Ubuntu-24.04 runners ship
+        # kernel.apparmor_restrict_unprivileged_userns=1, which refuses the user
+        # namespace's id map, and no pasta; the distribution's passt (2024-02-20) answers
+        # no DNS query over TCP, so pasta is built from a pinned release. The set's probes
+        # dial listeners on host addresses: the documentation addresses 198.51.100.9-13
+        # (public) and a private one the host's resolver names sandbox-local-listener, on a
+        # dummy link. The sandbox_local set is backendless, so it runs on this leg alone.
+        # The sandbox engine's step below relies on the relaxed knob too: without it
+        # rootlesskit cannot clone() the user namespace its rootless dind daemon needs.
+        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq'
+        env:
+          PASST_RELEASE: 2026_12_04.a39d958
+        run: |
+          git clone -q --depth 1 --branch "$PASST_RELEASE" https://passt.top/passt "$RUNNER_TEMP/passt"
+          make -C "$RUNNER_TEMP/passt" passt
+          sudo install -m 0755 "$RUNNER_TEMP/passt/passt" /usr/local/bin/passt
+          sudo ln -sf passt /usr/local/bin/pasta
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          sudo ip link add sandbox-local type dummy
+          for address in 10.112.0.9 198.51.100.9 198.51.100.10 198.51.100.11 198.51.100.12 198.51.100.13; do
+            sudo ip address add "$address/32" dev sandbox-local
+          done
+          sudo ip link set sandbox-local up
+          echo "10.112.0.9 sandbox-local-listener" | sudo tee -a /etc/hosts
       - name: Run the suite
+        # The real Claude Code legs run in a step of their own, which alone holds their
+        # credentials.
+        if: matrix.sets == 'suite'
         working-directory: e2e
         run: >-
-          uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp -o log_cli=true
-          ${{ matrix.backend != 'arq' && '-m "not backendless"' || '' }}
-          --splits 10 --group ${{ matrix.shard }} --durations-path .test_durations --splitting-algorithm least_duration
+          uv run --no-sync pytest -q --timeout=120 --basetemp=stacks-tmp-suite -o log_cli=true
+          -m "${{ matrix.backend != 'arq' && 'not backendless and ' || '' }}not claude_code_real"
+          --splits ${{ matrix.splits }} --group ${{ matrix.shard }} --durations-path .test_durations --splitting-algorithm duration_based_chunks
       - name: Run the fixture identity/storage axis (default leg)
         # The second value on each of the identity and storage axes, so the plugin
         # switch itself is exercised rather than pinned to one provider. Only the
         # identity/storage-bearing suites — the other seams do not touch these axes.
-        # An explicit-path invocation, so it runs on one shard only, not per shard.
-        # The variant axes configure stacks this job builds, so these extra legs run
-        # only when it builds them.
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        id: fixture_axis
+        if: matrix.sets == 'variant-axes'
         working-directory: e2e
         env:
           TAI_E2E_IDENTITY: fixture
           TAI_E2E_STORAGE: fixture
         run: >-
-          uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp -o log_cli=true --junitxml=junit-fixture-axis.xml
+          uv run --no-sync pytest -q --timeout=120 --basetemp=stacks-tmp-fixture-axis -o log_cli=true --junitxml=junit-fixture-axis.xml
           tests/redis_semantics tests/storage tests/harness
       - name: Run the s3 storage axis (default leg)
         # Third storage-axis value: the s3 provider against a MinIO object store. A
         # `services:` block can't set MinIO's `server` command, so bring the
         # compose `storage` profile up here; the variant defaults (endpoint :9002,
         # user minio / secret miniosecret) match the compose service, so no coordinate
-        # env is needed. Only the storage suite touches this axis.
-        # An explicit-path invocation, so it runs on one shard only, not per shard.
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        # env is needed. Only the storage suite touches this axis. It runs after a red
+        # axis before it, as each axis's tests are independent of the others'.
+        id: s3_axis
+        if: >-
+          !cancelled() && matrix.sets == 'variant-axes'
+          && (success() || steps.fixture_axis.outcome == 'failure')
         working-directory: e2e
         env:
           TAI_E2E_STORAGE: s3
         run: |
           scripts/compose-up.sh storage storage-minio
-          uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-s3-storage.xml tests/storage
+          uv run --no-sync pytest -q --timeout=120 --basetemp=stacks-tmp-s3-storage --junitxml=junit-s3-storage.xml tests/storage
       - name: Run the github storage axis (default leg)
         # Fourth storage-axis value: the github provider against the in-process fake
         # GitHub REST stub (brought up by tests/storage/conftest; variant default base
-        # :9099), so no external infra. Only the storage suite touches this axis.
-        # An explicit-path invocation, so it runs on one shard only, not per shard.
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        # :9099), so no external infra. Only the storage suite touches this axis. It
+        # runs after a red axis before it, as each axis's tests are independent of the
+        # others'.
+        if: >-
+          !cancelled() && matrix.sets == 'variant-axes'
+          && (success() || steps.fixture_axis.outcome == 'failure' || steps.s3_axis.outcome == 'failure')
         working-directory: e2e
         env:
           TAI_E2E_STORAGE: github
-        run: uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-github-storage.xml tests/storage
-      - name: Run the docker sandbox isolation leg (default leg)
-        # The one docker-gated sandbox leg (tests/sandbox_docker): the real
-        # sandbox-docker provider driven against a REAL rootless-dind engine, for
-        # the kit conformance pass + the four session-isolation negatives that
-        # only a true network-split + egress-firewall + mTLS topology can prove.
-        # The process-based fake sandbox carries the sandbox surface on every
-        # other leg, so — like the isolation topology — this is backend-invariant
-        # and one leg suffices: the default (arq) leg, shard 1.
-        # The compose `sandbox` profile self-generates the dind mTLS client certs
-        # into the bind-mounted dir; it is pre-created world-writable so the
-        # rootless daemon's mapped uid can write into it (the entrypoint then
-        # relaxes the *.pem to world-readable for the host SUT's mTLS dial).
-        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.shard == 1
+        run: uv run --no-sync pytest -q --timeout=120 --basetemp=stacks-tmp-github-storage --junitxml=junit-github-storage.xml tests/storage
+      - name: Bring up the sandbox engine (default leg)
+        # The real rootless container engine the next two steps run the docker sandbox
+        # provider against.
+        if: matrix.sets == 'sandbox-engine'
         working-directory: e2e
-        env:
-          TAI_E2E_SANDBOX_DOCKER: "1"
-          # A tcp:// endpoint — the provider normalizes it to mTLS https:// itself.
-          SANDBOX_DOCKER_TEST_HOST: tcp://127.0.0.1:2376
-          # The genuinely-listening RFC1918 control-plane host on sandbox-ctrl the
-          # RFC1918-drop negative dials (the `sandbox-ctrl-listener` compose service
-          # at its static IP); without it that negative skips instead of asserting.
-          SANDBOX_DOCKER_BLOCKED_ADDR: 10.111.0.9:9000
-          # The inner engine pulls the session image itself; read it from the mirror.
-          SANDBOX_DOCKER_TEST_IMAGE: mirror.gcr.io/library/busybox:latest
         run: |
-          # Ubuntu-24.04 runners ship kernel.apparmor_restrict_unprivileged_userns=1,
-          # which blocks rootlesskit from clone()-ing the user namespace the rootless
-          # dind daemon needs — it exits(1) with "fork/exec /proc/self/exe: operation
-          # not permitted". Relax it on the runner so the engine boots; the daemon
-          # still runs fully rootless, so the isolation negatives below are unaffected.
-          # Tolerant of kernels without the knob.
-          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 2>/dev/null || true
-          mkdir -p .sandbox-certs && chmod 0777 .sandbox-certs
           scripts/compose-up.sh sandbox sandbox-engine
-          uv run --no-sync pytest -x -q --timeout=120 --basetemp=stacks-tmp --junitxml=junit-sandbox-docker.xml tests/sandbox_docker
-          docker compose --profile sandbox down -v
+          echo "TAI_E2E_SANDBOX_DOCKER=1" >> "$GITHUB_ENV"
+      - name: Run the docker sandbox leg (default leg)
+        # The docker-gated sandbox set (tests/sandbox_docker): the real
+        # sandbox-docker provider driven against a REAL rootless-dind engine, for
+        # the kit conformance pass, its network probes on the three tiers, the
+        # provider's own filter through reloads and engine restarts, and the
+        # environment image. The process-based fake sandbox carries the sandbox
+        # surface on every other leg, so this is backend-invariant and one leg
+        # suffices: the default (arq) leg.
+        id: sandbox_docker
+        if: matrix.sets == 'sandbox-engine'
+        working-directory: e2e
+        run: uv run --no-sync pytest -q --timeout=120 --basetemp=stacks-tmp-sandbox-docker --junitxml=junit-sandbox-docker.xml tests/sandbox_docker
+      - name: Run the real Claude Code legs (default leg)
+        # The tests marked claude_code_real, which the suite's step deselects: turns on
+        # the real engine, on a vendor credential only this step holds. It runs where the
+        # run sees either secret; the script runs the legs whose credential is present,
+        # the others left out of the run with their reason in pytest's summary. It runs
+        # after a red docker sandbox leg, on the engine that leg ran on.
+        if: >-
+          !cancelled() && matrix.sets == 'sandbox-engine'
+          && (success() || steps.sandbox_docker.outcome == 'failure')
+          && (env.HAS_CLAUDE_CODE_CREDENTIAL == 'true' || env.HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL == 'true')
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.TAI_E2E_CLAUDE_CODE_CREDENTIAL }}
+          OPENROUTER_API_KEY: ${{ secrets.TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL }}
+          # The published engine image the docker-provider leg runs on.
+          TAI_E2E_CLAUDE_BASE_IMAGE_REF: docker.io/tai42/tai-sandbox-claude-code:latest
+        run: uv run --no-sync python scripts/claude_code_real_legs.py
+      - name: Warn that the real Claude Code legs did not run (default leg)
+        # A run that sees neither secret (a fork's pull request) is green without them.
+        if: >-
+          !cancelled() && matrix.sets == 'sandbox-engine'
+          && (success() || steps.sandbox_docker.outcome == 'failure')
+          && env.HAS_CLAUDE_CODE_CREDENTIAL != 'true' && env.HAS_CLAUDE_CODE_GATEWAY_CREDENTIAL != 'true'
+        run: |
+          echo "::warning::the Claude Code real legs did not run: this run sees no TAI_E2E_CLAUDE_CODE_CREDENTIAL secret (the platform's Anthropic API key)"
+          echo "::warning::the Claude Code gateway leg did not run: this run sees no TAI_E2E_CLAUDE_CODE_GATEWAY_CREDENTIAL secret (the platform's OpenRouter key)"
+      - name: Stop the sandbox engine (default leg)
+        if: matrix.sets == 'sandbox-engine'
+        working-directory: e2e
+        run: docker compose --profile sandbox down -v
       - name: Upload the JUnit report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-junit-${{ matrix.backend }}-s${{ matrix.shard }}
+          name: e2e-junit-${{ matrix.backend }}-${{ matrix.part }}
           path: e2e/junit*.xml
           if-no-files-found: error
       - name: Summarize the JUnit report
@@ -962,21 +1217,20 @@ jobs:
           paths: e2e/junit*.xml
       - name: Upload diagnostics
         # Every stack a test boots is rooted in pytest's temp root, which each
-        # invocation above pins to e2e/stacks-tmp (--basetemp) and KEEP_STACKS keeps
-        # past teardown. Pytest empties that root the first time a test asks for a
-        # temp dir, so the artifact holds the stacks of the last invocation that
-        # booted one, each once (the ``<name>current`` links pytest keeps at the
-        # latest root of each name are left out): a step that fails before its
-        # first stack boots leaves the earlier invocation's stacks in place. Only
-        # the per-process logs travel: a stack's config dir carries the keys the
-        # failure report masks.
+        # invocation above pins to an e2e/stacks-tmp-<invocation> root of its own
+        # (--basetemp) and KEEP_STACKS keeps past teardown. Pytest empties a root the
+        # first time a test asks for a temp dir, so the roots are distinct: an
+        # invocation that runs after a red one leaves the red one's stacks in place.
+        # Each stack travels once (the ``<name>current`` links pytest keeps at the
+        # latest root of each name are left out), and only its per-process logs: a
+        # stack's config dir carries the keys the failure report masks.
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-diagnostics-${{ matrix.backend }}-s${{ matrix.shard }}
+          name: e2e-diagnostics-${{ matrix.backend }}-${{ matrix.part }}
           path: |
-            e2e/stacks-tmp/**/logs/
-            !e2e/stacks-tmp/*current/**
+            e2e/stacks-tmp-*/**/logs/
+            !e2e/stacks-tmp-*/*current/**
           if-no-files-found: ignore
 
   ui-e2e:
@@ -998,13 +1252,13 @@ jobs:
       # The services back the stack this job boots; with the e2e target set no stack
       # is built, so their images are empty and they do not start.
       redis:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
+        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/redis:7-alpine' || '' }}
         ports: ["6379:6379"]
         options: >-
           --health-cmd "redis-cli ping" --health-interval 2s
           --health-timeout 3s --health-retries 20
       postgres:
-        image: ${{ (inputs.e2e_target || vars.TAI_E2E_TARGET) == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
+        image: ${{ needs.changes.outputs.e2e_target == '' && 'mirror.gcr.io/library/postgres:16-alpine' || '' }}
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -1018,11 +1272,12 @@ jobs:
       TAI_E2E_PG_HOST: localhost
       TAI_E2E_PG_PASSWORD: postgres
       TAI_E2E_KEEP_STACKS: "1"
-      # The e2e target: a running stack to drive instead of building one — an origin
-      # or the name of a file in e2e/targets, from the dispatch input or the
-      # repository variable. TAI_E2E_KEY is its login key.
-      TAI_E2E_TARGET: ${{ inputs.e2e_target || vars.TAI_E2E_TARGET }}
+      # TAI_E2E_KEY is the e2e target's login key.
+      TAI_E2E_TARGET: ${{ needs.changes.outputs.e2e_target }}
       TAI_E2E_KEY: ${{ secrets.TAI_E2E_KEY }}
+      # The owner the marketplace registry is installed from: the repository variable,
+      # else this repository's own owner.
+      TAI_E2E_MARKETPLACE_OWNER: ${{ vars.TAI_E2E_REPO_OWNER || github.repository_owner }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
@@ -1033,11 +1288,11 @@ jobs:
       - run: uv python install 3.13
         if: env.TAI_E2E_TARGET == ''
       - name: Detect marketplace access
-        # The marketplace browser leg clones the PRIVATE tai-marketplace monorepo
-        # (its web/ workspace is the browse site), installs the PRIVATE
-        # tai42-marketplace registry git source, and runs under
-        # TAI_E2E_MARKETPLACE=1; all need the RELEASE_PLEASE_TOKEN secret, absent on
-        # fork PRs. Skip loudly then.
+        # The marketplace browser leg installs the PRIVATE tai42-marketplace registry
+        # git source and runs under TAI_E2E_MARKETPLACE=1; both need the
+        # RELEASE_PLEASE_TOKEN secret, absent on fork PRs. Skip loudly then. The
+        # registry's public site stays off here (TAI_E2E_MARKETPLACE_SITE): its specs
+        # run where the site itself is under test.
         id: mp
         env:
           MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
@@ -1053,7 +1308,7 @@ jobs:
         if: env.TAI_E2E_TARGET == '' && steps.mp.outputs.enabled == 'true'
         env:
           MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-        run: git config --global url."https://x-access-token:${MP_TOKEN}@github.com/tai42ai/".insteadOf "https://github.com/tai42ai/"
+        run: git config --global url."https://x-access-token:${MP_TOKEN}@github.com/${TAI_E2E_MARKETPLACE_OWNER}/".insteadOf "https://github.com/${TAI_E2E_MARKETPLACE_OWNER}/"
       - name: Sync the locked venv
         # The registry is not in the lock; the marketplace browser leg installs it
         # out-of-band at boot from its pinned ref (the git auth above lets that
@@ -1075,10 +1330,14 @@ jobs:
       - name: Clone tai-studio at the declared ref (public, no token)
         if: env.TAI_E2E_TARGET == ''
         env:
+          STUDIO_OWNER: ${{ vars.TAI_E2E_REPO_OWNER || github.repository_owner }}
           STUDIO_REF: ${{ steps.studio_ref.outputs.ref }}
         run: |
           set -euo pipefail
-          git clone --depth 1 https://github.com/tai42ai/tai-studio
+          if ! git clone --depth 1 "https://github.com/${STUDIO_OWNER}/tai-studio"; then
+            echo "::error::could not clone ${STUDIO_OWNER}/tai-studio; if that owner has none, set the repository variable TAI_E2E_REPO_OWNER to the owner of a tai-studio repository"
+            exit 1
+          fi
           if [ "$STUDIO_REF" != "main" ]; then
             # Fetch the declared ref explicitly — a branch that has since moved on,
             # or a bare sha, is not reachable from the default clone — and fail
@@ -1105,11 +1364,6 @@ jobs:
             echo ""
             echo "Browser suite ran against tai-studio \`$STUDIO_REF\` @ \`$studio_sha\`."
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Clone tai-marketplace (private, marketplace browser leg)
-        if: env.TAI_E2E_TARGET == '' && steps.mp.outputs.enabled == 'true'
-        env:
-          MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-        run: git clone --depth 1 "https://x-access-token:${MP_TOKEN}@github.com/tai42ai/tai-marketplace"
       - name: Build the Studio SPA
         uses: ./.github/actions/studio-spa
         with:
@@ -1222,7 +1476,7 @@ jobs:
         # counts, each idle wait's series, the baseline, warm-up, peak and end totals, the
         # largest child, the elapsed time).
         working-directory: e2e
-        run: uv run --no-sync pytest -x -q --basetemp=stacks-tmp -o log_cli=true -o log_cli_level=INFO --junitxml=junit-memory.xml tests/memory
+        run: uv run --no-sync pytest -q --basetemp=stacks-tmp-memory -o log_cli=true -o log_cli_level=INFO --junitxml=junit-memory.xml tests/memory
       - name: Upload the JUnit report
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1243,8 +1497,8 @@ jobs:
         with:
           name: e2e-memory-diagnostics
           path: |
-            e2e/stacks-tmp/**/logs/
-            !e2e/stacks-tmp/*current/**
+            e2e/stacks-tmp-memory/**/logs/
+            !e2e/stacks-tmp-memory/*current/**
           if-no-files-found: ignore
 
   # Behavioural gate for the release train: boot the PREVIOUSLY PUBLISHED consumer
@@ -1419,7 +1673,7 @@ jobs:
   # Single required check. Fails if any needed job failed or was cancelled;
   # skipped members do not fail it.
   ci-ok:
-    needs: [reuse, changes, check, process-namespace, plugin-frontend, fleet, stable-resolution, first-party-npm-majors, e2e, ui-e2e, e2e-memory, consumer-boot-gate, consumer-boot-gate-plan, consumer-boot-gate-first-party]
+    needs: [reuse, changes, check, process-namespace, skeleton-unit, skeleton-integration, skeleton-coverage, module-isolation, plugin-frontend, e2e-playwright-target, fleet, stable-resolution, first-party-npm-majors, e2e, ui-e2e, e2e-memory, consumer-boot-gate, consumer-boot-gate-plan, consumer-boot-gate-first-party]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15

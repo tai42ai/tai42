@@ -1,7 +1,8 @@
 """Stored program texts under a REAL :class:`ResourceManager` and a :class:`StatesService`, installed on the app.
 
 :func:`install_stored_programs` puts an in-memory provider holding the given texts behind a real
-manager whose delete and write checks are the app's own, with the platform's delete referees, and a
+manager whose delete and write checks are the app's own, with the platform's delete referees, every
+stored text a stored file of the deployment (access control off), and a
 states service over the fake states store, where the template, storage, states and backup doors read
 them. :func:`restore_backup` drives
 the backup restore of a document's sections through the real core sections.
@@ -24,18 +25,21 @@ from tai42_skeleton.states import backup as states_backup
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
+from tai42_skeleton.storage.ownership import StoredFileOwnership
 from tai42_skeleton.template import ResourceManager
 
 from ..states.fake_service_store import FakeStatesStore
-from ..template.test_template_write_doors import _Store
 from .bus import FakeBus
-from .template_holders import app_held_templates, app_write_refused_by, fresh_referees
+from .memory_storage import InMemoryBytesStorage
+from .stored_file_ownership import install_held_stored_files
+from .stored_use import EveryStoredIdUsable
+from .template_holders import app_held_templates, app_held_through_store, app_write_referee, fresh_referees
 
 
 class InstalledPrograms(SimpleNamespace):
     """What :func:`install_stored_programs` installed."""
 
-    store: _Store
+    store: InMemoryBytesStorage
     bus: FakeBus
     service: StatesService
     states_store: FakeStatesStore
@@ -43,15 +47,17 @@ class InstalledPrograms(SimpleNamespace):
 
 def install_stored_programs(monkeypatch: pytest.MonkeyPatch, texts: dict[str, str]) -> InstalledPrograms:
     """Install ``texts`` in a provider behind a real manager, and a states service over the fake store, on the app."""
-    store = _Store(texts)
+    store = InMemoryBytesStorage.of_texts(texts)
     bus = FakeBus()
     manager = ResourceManager(
         store,
         on_evicted=instance.app._fire_template_evicted,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
+        stored_uses=EveryStoredIdUsable,
     )
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
+    install_held_stored_files(monkeypatch, store)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", manager)
     monkeypatch.setattr(instance.app, "_bus", bus)
     monkeypatch.setattr(tai42_app, "_impl", instance.app)
@@ -93,16 +99,31 @@ async def restore_backup(
 
 
 def storage_rows(texts: dict[str, str]) -> dict[str, dict[str, Any]]:
-    """The storage section's payload holding ``texts`` by path."""
-    return {path: {"content_text": text, "content_type": None} for path, text in texts.items()}
+    """The storage section's payload holding ``texts`` by path, each a stored file of the deployment."""
+    ownership = StoredFileOwnership(owner="deployment").model_dump(mode="json")
+    return {path: {"content_text": text, "content_type": None, "ownership": ownership} for path, text in texts.items()}
 
 
-def jq_library_payload(
+def template_sections(
     *templates: tuple[dict[str, Any], str | None], files: dict[str, str] | None = None
 ) -> dict[str, Any]:
-    """The jq_library section's payload holding the uploaded ``files`` and each ``(document, jq)`` of ``templates``."""
+    """The ``jq_library`` and ``states`` sections' payloads.
+
+    They hold ``files`` and each ``(document, jq)`` of ``templates``.
+
+    The documents are the ``states`` section's; the uploaded files and each template's jq file the ``jq_library``
+    section's, keyed relative to the library's place.
+    """
+    library = {f"files/{key}": text for key, text in (files or {}).items()}
+    library.update({f"state-templates/{document['name']}.jq": jq for document, jq in templates if jq is not None})
     return {
-        "version": 2,
-        "files": files or {},
-        "templates": [{"document": {"kind": "state-template", **document}, "jq": jq} for document, jq in templates],
+        "jq_library": {"version": 3, "files": library},
+        "states": {
+            "version": 2,
+            "templates": [{"kind": "state-template", **document} for document, _jq in templates],
+            "declarations": [],
+            "attachments": [],
+            "aliases": [],
+            "records": [],
+        },
     }

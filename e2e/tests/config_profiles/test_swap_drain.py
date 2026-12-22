@@ -4,11 +4,9 @@ Three landed contracts of ``config/service.py::apply_replace_env`` + ``app/epoch
 
 * FAILED BUILD (the env is written LAST): a build that fails leaves the old surface serving and
   the stored env byte-for-byte unchanged (STEP 4 ``replace_env`` never ran, the client epoch
-  never advanced). The poison is an ENV value the SAVE-time validator accepts but the BUILD
-  rejects — ``ACCESS_CONTROL_CACHE_SIZE`` (a hot-class ``int``) that every build constructs
-  eagerly (``server.py::_build_serving_core`` reads ``access_control_settings()`` regardless
-  of whether the gate is enabled), so a non-integer passes ``_validate_replace`` (no
-  singleton construction) and raises a ``ValidationError`` deep in the rebuild.
+  never advanced). The poison is an ENV value no settings group refuses, so the SAVE-time
+  validator accepts it, but the BUILD rejects — ``E2E_BUILD_REFUSED``, on which the probe tools' reload
+  handler raises inside the rebuild.
 * MCP SESSION: the swap ``aclose``s the old epoch's FastMCP session manager, so a
   stateful session is retired (fresh session-id space) and the client cleanly re-initialises
   — the SAME ``McpClient`` handle transparently re-opens and serves the NEW epoch.
@@ -21,7 +19,6 @@ Validated locally against the isolated infra.
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from collections.abc import AsyncIterator, Callable
 from typing import Any
@@ -31,8 +28,11 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.mcp import McpClient
+from tai42_e2e.probe_records import record_values
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for
+from tai42_e2e_fixtures.build_refusal_names import BUILD_REFUSED_ENV
+
+from ._drain_probe_support import start_drain_probe, wait_drain_probe_done_pids
 
 pytestmark = pytest.mark.needs("probe-tools", "setting:one-worker-per-address")
 
@@ -53,11 +53,6 @@ async def _read_until(lines: AsyncIterator[str], marker: str, *, deadline: float
             raise AssertionError(f"SSE stream went silent before delivering {marker!r} ({deadline}s)") from exc
         if marker in line:
             return
-
-
-# A hot-class int settings field read at EVERY build (via _build_serving_core), so a
-# non-integer value fails the build after passing the save-time validator.
-_BUILD_POISON_VAR = "ACCESS_CONTROL_CACHE_SIZE"
 
 
 async def _settings_epoch(stack: TaiStack) -> int:
@@ -94,14 +89,18 @@ async def _snapshot_epoch_over(mcp: McpClient) -> int:
     return data["settings_epoch"]
 
 
+def _other_log_level(stored: dict[str, Any]) -> str:
+    """A valid ``TAI_LOG_LEVEL`` that differs from the one ``stored`` holds."""
+    return "DEBUG" if (stored.get("TAI_LOG_LEVEL") or "INFO").upper() != "DEBUG" else "INFO"
+
+
 async def _apply_hot_flip(stack: TaiStack, uniq: Callable[[str], str]) -> None:
     """Save + apply a profile that flips the hot ``TAI_LOG_LEVEL`` between two valid levels,
     carrying the rest of the stored env unchanged — a clean hot swap (no recycle)."""
     api = stack.api(port=stack.port_a)
     stored = (await api.get("/api/config/env"))["env"]
-    new_level = "DEBUG" if (stored.get("TAI_LOG_LEVEL") or "INFO").upper() != "DEBUG" else "INFO"
     name = uniq("swap")
-    await api.put(f"/api/config/profiles/{name}", json={"env": {**stored, "TAI_LOG_LEVEL": new_level}})
+    await api.put(f"/api/config/profiles/{name}", json={"env": {**stored, "TAI_LOG_LEVEL": _other_log_level(stored)}})
     await api.post(f"/api/config/profiles/{name}/apply", timeout=120.0)
 
 
@@ -117,16 +116,14 @@ async def test_failed_epoch_build_keeps_old_surface_and_stored_env(
     # failed build must restore os.environ, so these must be byte-for-byte identical after.
     before_effective = await _effective_settings_values(replicas_stack)
 
-    # A profile carrying a non-integer where the build expects an int. The save-time
-    # boundary validator accepts it (it never constructs AccessControlSettings); the build
-    # rejects it.
+    # A profile the save-time boundary validator accepts and the build rejects, with a hot
+    # setting flipped beside the poison: the settings values read below show the flip undone.
     name = uniq("poison")
-    profile_env = {**before_env, _BUILD_POISON_VAR: "not-an-integer"}
+    profile_env = {**before_env, "TAI_LOG_LEVEL": _other_log_level(before_env), BUILD_REFUSED_ENV: "1"}
     await api.put(f"/api/config/profiles/{name}", json={"env": profile_env})
 
     # The apply fails (the build raised); it is an error, never a 200. The exact code is
-    # secondary — a construction ValidationError is not the door's ValueError path, so it
-    # surfaces as a 5xx — what matters is that it did NOT apply.
+    # secondary: what matters is that it did NOT apply.
     resp = await api.request_raw("POST", f"/api/config/profiles/{name}/apply")
     assert resp.status_code >= 400, f"a poisoned-build apply unexpectedly succeeded: {resp.status_code} {resp.text}"
 
@@ -139,19 +136,16 @@ async def test_failed_epoch_build_keeps_old_surface_and_stored_env(
     # the poison value never reached the store.
     after_env = (await api.get("/api/config/env"))["env"]
     assert after_env == before_env, f"a failed build mutated the stored env: {before_env} -> {after_env}"
-    assert _BUILD_POISON_VAR not in after_env, f"the poison value leaked into the stored env: {after_env}"
+    assert BUILD_REFUSED_ENV not in after_env, f"the poison value leaked into the stored env: {after_env}"
 
     # os.environ RESTORED: the failed build applied the profile to os.environ before the
     # rebuild raised; ``build_and_swap_epoch`` must restore os.environ exactly, so the EFFECTIVE
-    # settings values (read off os.environ by the probe) are unchanged and the poison never
-    # stuck in the live process env.
+    # settings values (read off os.environ by the probe) are unchanged, the flipped level's
+    # among them.
     after_effective = await _effective_settings_values(replicas_stack)
     assert after_effective == before_effective, (
         f"a failed build left os.environ mutated (effective settings values changed): "
         f"{before_effective} -> {after_effective}"
-    )
-    assert after_effective.get(_BUILD_POISON_VAR) != "not-an-integer", (
-        f"the poison value is still live in os.environ after the failed build: {after_effective.get(_BUILD_POISON_VAR)}"
     )
 
 
@@ -240,24 +234,17 @@ async def test_hot_apply_does_not_lose_in_flight_backend_work(
     key = uniq("swapdrain")
     serve_pids = {origin.pid for origin in replicas_stack.census() if origin.kind == "serve"}
 
-    await api.post(
-        "/api/tool-runs",
-        json={"tool_name": "e2e_drain_probe_sync_task", "arguments": {"key": key, "seconds": 10}},
-        expect=202,
-    )
-
-    def _values() -> list[str]:
-        return [json.loads(rec)["value"] for rec in replicas_stack.records(key)]
-
-    wait_for(lambda: "started" in _values(), deadline=30.0, message="the backend job never reported it was in-flight")
-    started_pid = json.loads(replicas_stack.records(key)[0])["pid"]
+    started_pid = await start_drain_probe(replicas_stack, api, "e2e_drain_probe_sync_task", key, seconds=10)
     assert started_pid not in serve_pids, f"the job ran on a serve worker ({started_pid}), not a backend"
-    assert "done" not in _values(), "the backend job completed before the swap could land mid-flight"
+    assert "done" not in record_values(replicas_stack, key), (
+        "the backend job completed before the swap could land mid-flight"
+    )
 
     # The hot apply starts while the backend job is in-flight.
     await _apply_hot_flip(replicas_stack, uniq)
 
     # The in-flight backend work completed across the swap (not lost), from the same pid.
-    wait_for(lambda: "done" in _values(), deadline=90.0, message="the in-flight backend job was LOST across the swap")
-    done_pids = {json.loads(rec)["pid"] for rec in replicas_stack.records(key) if json.loads(rec)["value"] == "done"}
+    done_pids = wait_drain_probe_done_pids(
+        replicas_stack, key, message="the in-flight backend job was LOST across the swap"
+    )
     assert started_pid in done_pids, f"'done' came from a different pid than started ({started_pid} vs {done_pids})"

@@ -23,7 +23,10 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import reconcile as reconcile_mod
 
 from .._fakes.stored_programs import install_stored_programs
+from .._textless_errors import textless_errors
 from .fake_service_store import _STATE, _subject
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 _ORIGIN = WriteOrigin(consumer="c")
 _UPDATING = "updating the declarations of template 'ledger' on state 'alerts'"
@@ -357,6 +360,22 @@ async def test_a_pool_fault_in_a_program_is_not_the_author_s_error(
     with pytest.raises(RuntimeError, match=r"attach reconciler .* failed") as excinfo:
         await _update(svc)
     assert isinstance(excinfo.value.__cause__, ComputeWorkerLostError)
+
+
+@textless_errors
+async def test_a_program_fault_with_no_text_is_told_by_its_type(
+    svc: StatesService, monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    async def _raises(*_args: object, **_kwargs: object) -> object:
+        raise error
+
+    await _attached(svc)
+    monkeypatch.setattr(reconcile_mod, "run_jq_first", _raises)
+    with pytest.raises(RuntimeError) as failed:
+        await _update(svc)
+    assert str(failed.value) == (
+        f"attach reconciler for template 'ledger' on state 'alerts' failed: {type(error).__name__}"
+    )
 
 
 async def test_a_program_past_its_budget_is_the_author_s_refusal(

@@ -3,7 +3,9 @@
 Contributor and agent rules for this repository. Terse by design.
 
 This is one uv workspace: `core/*` (contract, kit, cli, skeleton), `plugins/*`, and
-`e2e`. Workspace siblings resolve in-tree — never from the index.
+`e2e`. Workspace siblings resolve in-tree — never from the index. `e2e/playwright-target`
+is an npm package, in the pnpm workspace `e2e/` with the browser suite `e2e/ui`; its
+checks are `pnpm typecheck` and `pnpm test` in its directory.
 
 ## Commits
 
@@ -49,11 +51,11 @@ items, no cross-repository references.
 
 ## Route target kinds
 
-A conversation route targets one of two kinds — `agent` or `tool`. Every
-route-level feature is DESIGNED for both kinds; behavior that differs by kind
-is implemented and tested for each kind. A kind asymmetry may exist only as an
-explicitly documented decision naming both kinds; an undocumented asymmetry is
-a defect. A mechanism identical for both kinds by construction needs no
+A conversation route targets one of three kinds — `agent`, `tool` or `session`.
+Every route-level feature is DESIGNED for every kind; behavior that differs by
+kind is implemented and tested for each kind. A kind asymmetry may exist only as
+an explicitly documented decision naming the kinds; an undocumented asymmetry is
+a defect. A mechanism identical for every kind by construction needs no
 per-kind duplicate test.
 
 ## Rules

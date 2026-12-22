@@ -29,15 +29,16 @@ weakened assertion:
 
 from __future__ import annotations
 
-import json
-import os
 import signal
 from collections.abc import Callable
 
 import pytest
+from tai42_kit.process_existence import process_exists
 
 from tai42_e2e import Infra, wait_for_async
+from tai42_e2e.probe_records import first_record
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import submit
 
 pytestmark = pytest.mark.needs(
     "kind:backend",
@@ -48,15 +49,6 @@ pytestmark = pytest.mark.needs(
     "setting:TASK_TIMEOUT=12",
     "setting:same-host-pids",
 )
-
-
-def _pid_alive(pid: int) -> bool:
-    """Whether a process still exists (signal 0 probes without delivering)."""
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
 
 
 # The job sleeps this long; the dispatch job budget (the worker limit and the
@@ -75,12 +67,7 @@ async def _submit_slow_run(stack: TaiStack, key: str, seconds: float) -> str:
     # A submit can meet the retriable ``reloading`` refusal while a serve worker holds its reload
     # gate: on a fresh stack for its boot resync, and after a backend restart while it reads the
     # census for the backend's join announcement. It is retried as every client retries it.
-    submitted = await stack.api().post(
-        "/api/tool-runs",
-        json={"tool_name": "e2e_slow_task_sync_task", "arguments": {"key": key, "seconds": seconds}},
-        expect=202,
-    )
-    return submitted["run_id"]
+    return await submit(stack.api(), "e2e_slow_task_sync_task", {"key": key, "seconds": seconds})
 
 
 async def test_worker_crash_mid_job_reaches_bounded_terminal_then_recovers(
@@ -98,11 +85,8 @@ async def test_worker_crash_mid_job_reaches_bounded_terminal_then_recovers(
     # In-flight IN the worker: the job RPUSHes its ``started`` marker (carrying the
     # executing process's pid) before it sleeps, so a marker on the probe channel
     # proves the job is running in a backend process, not inline in the serve one.
-    async def worker_started() -> bool:
-        return len(stack.records(key)) >= 1
-
-    await wait_for_async(worker_started, deadline=15.0, message="slow job never started in the backend worker")
-    executor_pid = int(json.loads(stack.records(key)[0])["pid"])
+    started = await first_record(stack, key, deadline=15.0, message="slow job never started in the backend worker")
+    executor_pid = int(started["pid"])
     assert await _run_status(stack, run_id) == "running"
 
     # Crash the backend worker mid-job (SIGKILL the whole process group) and prove the
@@ -120,7 +104,7 @@ async def test_worker_crash_mid_job_reaches_bounded_terminal_then_recovers(
     expected = infra.variants.backend.crashed_run_terminal
     if expected == "succeeded":
         # rq's work-horse is OUTSIDE the killed group and is still running the job.
-        assert _pid_alive(executor_pid), (
+        assert process_exists(executor_pid), (
             "rq's work-horse should have survived the master's process-group SIGKILL, but it is gone"
         )
     else:
@@ -128,7 +112,7 @@ async def test_worker_crash_mid_job_reaches_bounded_terminal_then_recovers(
         # zombie until its (now-dead) parent's reaper collects it, so wait for it to
         # actually disappear rather than racing that async reap.
         async def executor_gone() -> bool:
-            return not _pid_alive(executor_pid)
+            return not process_exists(executor_pid)
 
         await wait_for_async(
             executor_gone, deadline=15.0, message=f"the executing process {executor_pid} outlived the worker's crash"

@@ -183,7 +183,7 @@ async def upsert_tool_meta(tool_name: str, patch: dict[str, Any]) -> dict[str, A
     return record.model_dump()
 
 
-@operation(summary="Delete a tool's overlay row", tags=["tool_meta"], response_model=ToolMetaDeleted)
+@operation(summary="Delete a tool's overlay row", tags=["tool_meta"], destructive=True, response_model=ToolMetaDeleted)
 async def delete_tool_meta(tool_name: str) -> dict[str, Any]:
     """Drop the overlay row for ``tool_name``.
 
@@ -328,6 +328,7 @@ async def move_folder(folder_id: str, parent_id: str | None = None) -> dict[str,
 @operation(
     summary="Delete a folder",
     tags=["tool_meta"],
+    destructive=True,
     errors=[ConflictError, NotFoundError],
     response_model=FolderDeleted,
 )

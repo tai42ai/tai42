@@ -13,21 +13,24 @@ from typing import Any
 
 from pydantic import ValidationError
 from tai42_contract.backup import BackupSectionReport
-from tai42_contract.hooks import HookParams
+from tai42_contract.errors import OperationError
+from tai42_contract.hooks import HookParams, TopicVerifierBinding
 from tai42_contract.states.errors import StatesError
+from tai42_kit.model_refusals import refusals_text
 
-from tai42_skeleton.authz.execution import ExecutionKeyAuthorityError, ExecutionKeyScan
+from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.backup.registry import _empty_report, current_import_mode
 from tai42_skeleton.hooks import cache as hooks_cache
-from tai42_skeleton.hooks.trigger_links import (
-    TriggerLinkError,
+from tai42_skeleton.hooks.trigger_link_backup import (
     bound_hashes_by_name,
     export_trigger_links,
     restore_tombstone,
     restore_trigger_link,
 )
+from tai42_skeleton.hooks.trigger_links import TriggerLinkError
 from tai42_skeleton.tools.binding_save import is_binding_refusal
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 
 async def _export_webhooks() -> dict[str, Any]:
@@ -35,7 +38,7 @@ async def _export_webhooks() -> dict[str, Any]:
     hooks = await manager.list_hooks()
     # Envelope carries hooks + per-topic verifier bindings + trigger-link records (hashes
     # and metadata only, never a raw token). Bindings must travel with the hooks, or a
-    # verified topic restores as a public door.
+    # verified topic restores as an unverified public route.
     return {
         "hooks": [params.model_dump(mode="json") for params in hooks.values()],
         "topic_verifiers": {
@@ -63,18 +66,50 @@ def _validate_webhooks_envelope(payload: dict[str, Any]) -> tuple[list, dict, li
     return payload["hooks"], payload["topic_verifiers"], payload["trigger_links"], payload["tombstones"]
 
 
+async def _stored_hook(manager: Any, params: HookParams, previous: HookParams | None) -> str | None:
+    """Store ``params`` over ``previous``, the hook stored under its name; why it was refused, else ``None``.
+
+    The create's check of a session or agent target and of the stored input, its media claimed by the hook, runs around
+    the hook write service's restore entry: each stored template id is a stored file the records hold, the inline jq
+    compiles, a carried binding is validated and its templates attached, then the hook is stored. A refused target or
+    stored input, a refused definition (a missing stored id, a non-compiling inline jq) and a binding the states store
+    refuses are the hook's own defects; any other states error and every other type (store/transport) propagates as
+    the section's failure.
+    """
+    from tai42_skeleton.operations.record_target import record_input_written
+
+    try:
+        async with record_input_written(
+            "hook",
+            params.name,
+            params.target_kind,
+            params.target_name,
+            params.input,
+            owner=params.owner,
+            held=[] if previous is None or previous.input is None else previous.input.attachments,
+        ):
+            await manager.restore(params)
+    except (OperationError, ValueError) as exc:
+        return str(exc)
+    except StatesError as exc:
+        if not is_binding_refusal(exc):
+            raise
+        return str(exc)
+    return None
+
+
 async def _restore_hooks(
     manager: Any,
     mode: str,
     report: BackupSectionReport,
-    scan: ExecutionKeyScan,
+    scan: RunsAsScan,
     hooks: list[dict[str, Any]],
     unlocked_topics: frozenset[str] = frozenset(),
 ) -> None:
     """Restore hook records, each rejection a per-hook error.
 
-    Per hook: validate / skip-existing / unlocked-topic refuse / execution-key assert / register. Never a hook
-    without a bounded identity nor an aborted restore.
+    Per hook: validate / skip-existing / unlocked-topic refuse / runs_as assert / target and stored input check, its
+    media claimed by the hook / register. Never a hook without a bounded identity nor an aborted restore.
     """
     existing = await manager.list_hooks()
     for item in hooks:
@@ -82,7 +117,7 @@ async def _restore_hooks(
         try:
             params = HookParams.model_validate(item)
         except ValidationError as exc:
-            report.errors.append(f"hook {name!r}: {exc}")
+            report.errors.append(f"hook {name!r}: {refusals_text(HookParams, exc)}")
             report.skipped += 1
             continue
         if params.name in existing and mode == "skip":
@@ -90,39 +125,27 @@ async def _restore_hooks(
             report.details["skipped_existing"] += 1
             continue
         if params.topic in unlocked_topics:
-            # Lock absent: writing the hook would hand an unverified public door its execution key.
+            # Lock absent: writing the hook would hand an unverified public route its runs_as key.
             report.errors.append(
                 f"hook {name!r}: topic {params.topic!r} is not restored — its verifier binding failed, "
-                "which would leave this hook live on an unverified public door"
+                "which would leave this hook live on an unverified public route"
             )
             report.skipped += 1
             continue
         try:
-            # A stored hook must name a usable, token-free-evaluable execution key,
-            # asserted exactly as the register door does (pass-role half not asserted:
-            # this route is admin-only fenced).
-            await scan.assert_usable(params.execution_key, bound_fingerprint=params.execution_key_fingerprint)
-        except (ExecutionKeyAuthorityError, TokenFreeConditionError) as exc:
-            # Only these two are per-record faults; other types propagate as the section's failure.
+            # A stored hook takes the write rule and must name a usable, token-free-evaluable
+            # key under its bound fingerprint. Not asserted: that the key is the owner's (a
+            # transferred hook keeps its former owner's key, which its fire's bind refuses)
+            # and the pass-role half (this route is admin-only fenced).
+            await scan.assert_usable("hook", params.runs_as, bound_fingerprint=params.runs_as_fingerprint)
+        except (RunsAsWriteError, IdentityAuthorityError, TokenFreeConditionError) as exc:
+            # Only these are per-record faults; other types propagate as the section's failure.
             report.errors.append(f"hook {name!r}: {exc}")
             report.skipped += 1
             continue
-        try:
-            # The hook write service the register door uses: the stored template ids exist, the
-            # inline jq compiles, a carried binding is validated and its templates attached, then
-            # the hook is stored.
-            await manager.register(params)
-        except ValueError as exc:
-            # A refused definition (a missing stored id, a non-compiling inline jq) is a per-hook rejection.
-            report.errors.append(f"hook {name!r}: {exc}")
-            report.skipped += 1
-            continue
-        except StatesError as exc:
-            # A binding the states store refuses is the hook's own defect; any other states
-            # error and every other type (store/transport) propagates as the section's failure.
-            if not is_binding_refusal(exc):
-                raise
-            report.errors.append(f"hook {name!r}: {exc}")
+        refusal = await _stored_hook(manager, params, existing.get(params.name))
+        if refusal is not None:
+            report.errors.append(f"hook {name!r}: {refusal}")
             report.skipped += 1
             continue
         if params.name in existing:
@@ -155,9 +178,15 @@ async def _restore_topic_verifiers(
             report.details["skipped_existing"] += 1
             continue
         try:
-            # Validates the binding shape on write: a bad entry is a per-topic rejection.
-            await manager.set_topic_verifier(topic, binding)
+            TopicVerifierBinding.model_validate(binding)
         except ValidationError as exc:
+            report.errors.append(f"topic verifier {topic!r}: {refusals_text(TopicVerifierBinding, exc)}")
+            report.skipped += 1
+            unlocked_topics.add(topic)
+            continue
+        try:
+            await manager.set_topic_verifier(topic, binding)
+        except UnstorableJsonError as exc:
             report.errors.append(f"topic verifier {topic!r}: {exc}")
             report.skipped += 1
             unlocked_topics.add(topic)
@@ -188,11 +217,11 @@ async def _restore_trigger_links(
     trigger_links: list[Any],
     live_link_names: dict[str, str],
     unlocked_topics: set[str],
-    scan: ExecutionKeyScan,
+    scan: RunsAsScan,
 ) -> None:
     """Restore each trigger link, reporting per-item outcomes.
 
-    A link on an unlocked topic is refused (it would go back on an unverified public door).
+    A link on an unlocked topic is refused (it would go back on an unverified public route).
     """
     for item in trigger_links:
         name = item.get("name") if isinstance(item, dict) else None
@@ -207,11 +236,11 @@ async def _restore_trigger_links(
             record = item["record"]
             topic = record.get("topic") if isinstance(record, dict) else None
             if topic in unlocked_topics:
-                # Lock absent: restoring the link would put it back on a verified door.
+                # Lock absent: restoring the link would put it back into service on an unverified public route.
                 raise TriggerLinkError(  # noqa: TRY301 raised to the shared per-item handler below that records it as a per-link error and continues
                     400,
                     f"topic {topic!r} is not restored — its verifier binding failed, which would take this "
-                    "link back into service on an unverified public door",
+                    "link back into service on an unverified public route",
                 )
             outcome = await restore_trigger_link(
                 name=item["name"], token_hash=item["token_hash"], record=record, scan=scan
@@ -242,8 +271,8 @@ async def _import_webhooks(payload: dict[str, Any]) -> BackupSectionReport:
     manager = hooks_cache.get_hooks_manager()
     mode = current_import_mode()
     report = _empty_report()
-    # One scan for the whole restore: each distinct execution key is read and rendered once.
-    scan = ExecutionKeyScan()
+    # One scan for the whole restore: each distinct key is read and rendered once.
+    scan = RunsAsScan()
 
     hooks, topic_verifiers, trigger_links, tombstones = _validate_webhooks_envelope(payload)
 

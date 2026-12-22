@@ -5,26 +5,36 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from typing import Any, ClassVar, cast
 from unittest.mock import AsyncMock
 
 import httpx
+import mcp.types
 import pytest
-from tai42_contract.connectors.models import AuthHealthState, ConnectorRef
+from tai42_contract.connectors.models import ConnectorRef
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
+from tai42_kit.clients.testing import client_ctx_yielding
 
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.app import lifecycle as lifecycle_module
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.lifecycle import mcp_probe as mcp_probe_module
+from tai42_skeleton.connectors import managed_listing as listing_module
+from tai42_skeleton.connectors.store.listing_store import KeptListing
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools import mcp_health
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 
 from ...connectors import mcp_fakes
-from ...connectors.credential_path import CONNECTION_ID, CredentialPath, bind_as_serving, on_loop, owner_loop
-from ._credential_app import BUDGET, roomy_budgets
+from ...connectors.credential_path import (
+    CONNECTION_ID,
+    bind_as_serving,
+    on_loop,
+    owner_loop,
+)
+from ._credential_app import BUDGET
 from ._doubles import _cfg, _failed_row, _FakeMcpTool, _Mixin, _mixin
 
 
@@ -99,6 +109,29 @@ def test_record_failed_mcp_reads_status_through_a_wrapped_cause():
         m._record_failed_mcp(_cfg("wrapped"), wrapped)
     assert m._failed_mcps["wrapped"]["category"] == "auth"
     assert m._failed_mcps["wrapped"]["http_status"] == 401
+
+
+def test_record_failed_mcp_reads_an_exception_groups_members():
+    # A failed close of several pooled sessions raises them together as one group; the record reads
+    # each member's status, category and text.
+    m = _Mixin()
+    m._record_failed_mcp(
+        _cfg("grouped"),
+        ExceptionGroup("Errors closing pooled FastMCPClient clients", [_HttpError("unauthorized", 401)]),
+    )
+    row = m._failed_mcps["grouped"]
+    assert (row["category"], row["http_status"]) == ("auth", 401)
+    assert "unauthorized" in row["message"]
+    m._record_failed_mcp(
+        _cfg("two"),
+        ExceptionGroup(
+            "Errors closing pooled FastMCPClient clients",
+            [RuntimeError("stale session"), httpx.ConnectError("no route to host")],
+        ),
+    )
+    row = m._failed_mcps["two"]
+    assert row["category"] == "unreachable"
+    assert row["message"] == "Errors closing pooled FastMCPClient clients: stale session; no route to host"
 
 
 def test_missing_tools_ignore_maps_failed_titles_to_tool_names():
@@ -214,19 +247,27 @@ def test_load_mcps_waits_the_whole_start_budget_at_cold_boot(monkeypatch):
     assert seen == {"title": "svc", "wait": mcp_probe_timeout(), "lifetime": mcp_probe_timeout()}
 
 
+def test_a_reload_lists_a_server_that_ignores_sigterm_without_waiting_for_its_end(monkeypatch, stdio_servers):
+    m = _mixin(stdio_servers.entry("ignore-term"))
+    monkeypatch.setattr(lifecycle_module, "is_epoch_rebuild_in_progress", lambda: True)
+    with owner_loop() as serving:
+        bind_as_serving(m, serving)
+        successes, failures = on_loop(serving, m._load_mcps())
+        assert len(stdio_servers.running) == 1
+    assert failures == []
+    assert [(config.title, [tool.name for tool in tools]) for config, tools in successes] == [("srv", ["ping"])]
+    assert stdio_servers.running == set()
+
+
 def test_probe_mcp_uses_pooled_client_seam(monkeypatch):
     # The real ``_probe_mcp`` opens a fresh pooled FastMCPClient and lists tools.
     class _Client:
         async def list_tools(self):
             return [_FakeMcpTool()]
 
-    @asynccontextmanager
-    async def fake_ctx(client_cls, *args, **kwargs):
-        yield _Client()
-
     async def run():
         async with app.app_context(Manifest.model_validate({})):
-            monkeypatch.setattr(app.clients, "client_ctx", fake_ctx)
+            monkeypatch.setattr(app.clients, "client_ctx", client_ctx_yielding(_Client()))
             tools = await app._probe_mcp(_cfg("svc"))
             assert [t.name for t in tools] == ["ping"]
 
@@ -309,11 +350,17 @@ def test_a_boot_whose_include_names_an_unusable_schema_tool_binds_the_rest(monke
     assert any("unusable schema" in record.getMessage() for record in caplog.records)
 
 
-# -- the listing through the managed-credential seam ----------------------------------------------
+# -- the listing outside a connection's act -------------------------------------------------------
 #
 # A managed OAuth entry over http whose real loopback server either lists without a credential or
 # demands one; the connection's sealed record sits under the real resolver; every request, store
-# read, lock take and token request is counted (``credential_path``).
+# read, lock take and token request is counted (``credential_path``). No door outside a connection's
+# act resolves a connection, so none sends a credential. With no store configured nothing is kept.
+
+_NEEDS_A_CONNECTION = (
+    "acme_mail needs a connection of connector acme: its tools are listed inside a connect, a reconnect or a "
+    "sub-services act of it"
+)
 
 
 def _probe(m: _Mixin, config: TaiMCPConfig) -> Any:
@@ -330,36 +377,33 @@ def _record(m: _Mixin, config: TaiMCPConfig) -> dict:
     return m._failed_mcps.get(config.title, {})
 
 
-def test_a_server_that_demands_a_credential_lists_with_the_stored_one(path):
-    path.connect()
-    path.mcp.reset(mcp_fakes.bearer_only("at-old"))
-    tools = _probe(_mixin(path.entry), path.entry)
-    assert [t.name for t in tools] == ["ping"]
-    assert path.attempts == [None, "Bearer at-old"]
-    assert path.locks == 0
-    assert path.token_requests == 0
-    assert path.store.writes == 0
-
-
-def test_an_expired_token_is_refreshed_once_and_the_tools_list(path, monkeypatch):
-    roomy_budgets(monkeypatch)  # the start budget bounds this listing, with room for the refresh
+@pytest.mark.parametrize("refresh_owner_live", [False, True], ids=["boot", "build"])
+def test_a_listing_outside_an_act_sends_no_credential_and_reads_no_connection(path, refresh_owner_live):
     path.connect(expires_in=-5)
     path.token_endpoint()
     path.mcp.reset(mcp_fakes.bearer_only("at-new"))
     m = _mixin(path.entry)
-    with owner_loop() as loop:
-        tools = on_loop(loop, m._probe_mcp(path.entry))
-    assert [t.name for t in tools] == ["ping"]
-    assert path.attempts == [None, "Bearer at-new"]
-    assert path.token_requests == 1
+    if refresh_owner_live:
+        with owner_loop() as loop:
+            try:
+                on_loop(loop, m._probe_mcp(path.entry, wait=BUDGET))
+            except Exception as exc:
+                m._record_failed_mcp(path.entry, exc)
+        record = m._failed_mcps[path.entry.title]
+    else:
+        record = _record(m, path.entry)
+    assert (record["category"], record["http_status"], record["message"]) == ("auth", 401, _NEEDS_A_CONNECTION)
+    assert path.attempts == [None]
+    assert (path.store.usable_reads, path.loads, path.locks, path.token_requests) == (0, 0, 0, 0)
+    assert path.store.writes == 0
 
 
 def test_a_managed_oauth_stdio_entry_is_listed_with_no_resolve(path, monkeypatch):
-    path.connect(health=AuthHealthState.RECONNECT_REQUIRED)
+    path.connect(state="revoked")
     stdio = TaiMCPConfig(
         title="acme_mail_work",
         config=MCPConfig(type="stdio", command="uvx", args=["acme-mcp"]),
-        managed=ConnectorRef(connection_id=CONNECTION_ID, provider_id="acme", sub_service="mail"),
+        managed=ConnectorRef(connector_id="acme", sub_service="mail"),
     )
     opened: list[dict] = []
 
@@ -380,39 +424,50 @@ def test_a_managed_oauth_stdio_entry_is_listed_with_no_resolve(path, monkeypatch
 
 
 @pytest.mark.parametrize("server_policy", ["anonymous", "demands"])
-def test_a_managed_no_auth_entry_gets_one_request_and_no_store_read(path, server_policy):
-    from tai42_contract.connectors.providers import ConfigFieldSpec, McpServerDescriptor, SubServiceDescriptor
-    from tai42_contract.connectors.providers import ProviderDescriptor as Descriptor
+def test_a_managed_form_entry_gets_one_request_and_no_store_read(path, server_policy):
+    from tai42_contract.connectors.installed import InstalledConnector
+    from tai42_contract.connectors.providers import (
+        ConfigFieldSpec,
+        ConnectorDescriptor,
+        ConnectorWay,
+        McpServerDescriptor,
+        SubServiceDescriptor,
+        WayCredential,
+    )
 
     from tai42_skeleton.connectors.providers import registry
 
+    statics = ConnectorDescriptor(
+        id="statics",
+        category="data",
+        ways=[
+            ConnectorWay(
+                id="key",
+                label="Key",
+                credential=WayCredential(
+                    kind="form", fields=[ConfigFieldSpec(key="api_key", label="Key", target="header")]
+                ),
+            )
+        ],
+        sub_services={
+            "main": SubServiceDescriptor(
+                id="main", display_name="Main", mcp_server=McpServerDescriptor(type="http", url=path.mcp.url)
+            )
+        },
+    )
     registry.register_connector(
-        Descriptor(
-            id="statics",
-            display_name="Statics",
-            kind="none",
-            origin="system",
-            category="data",
-            config_fields=[ConfigFieldSpec(key="api_key", label="Key", target="header")],
-            sub_services={
-                "main": SubServiceDescriptor(
-                    id="main", display_name="Main", mcp_server=McpServerDescriptor(type="http", url=path.mcp.url)
-                )
-            },
-        )
+        InstalledConnector(item="statics", cardinality="one", display_name="Statics", connector=statics)
     )
     entry = TaiMCPConfig(
-        title="statics_main_x",
+        title="statics_main",
         config=MCPConfig(type="http", url=path.mcp.url),
-        managed=ConnectorRef(connection_id=CONNECTION_ID, provider_id="statics", sub_service="main"),
+        managed=ConnectorRef(connector_id="statics", sub_service="main"),
     )
     path.mcp.reset(mcp_fakes.anonymous if server_policy == "anonymous" else mcp_fakes.bearer_only("x"))
     m = _mixin(entry)
     record = _record(m, entry)
     assert path.attempts == [None]
-    assert path.loads == 0
-    # A server without sign-in is never noted as demanding a credential: no step brings one up to date.
-    assert entry.title not in m._mcp_credential_demanded
+    assert (path.store.usable_reads, path.loads) == (0, 0)
     if server_policy == "anonymous":
         assert record == {}
     else:
@@ -448,7 +503,7 @@ def test_a_server_that_lists_without_a_credential_gets_one_request_and_no_store_
     if case == "store unreachable":
         path.store.unreachable = True
     if case == "reconnect required":
-        path.connect(health=AuthHealthState.RECONNECT_REQUIRED)
+        path.connect(state="revoked")
     if case == "refresh cooldown":
         path.cooldown = True
     if case == "record missing":
@@ -456,81 +511,11 @@ def test_a_server_that_lists_without_a_credential_gets_one_request_and_no_store_
     path.mcp.reset(mcp_fakes.anonymous)
     m = _mixin(path.entry)
     with owner_loop() as loop:
-        started = time.monotonic()
         tools = on_loop(loop, m._probe_mcp(path.entry, wait=BUDGET))
-        elapsed = time.monotonic() - started
     assert [t.name for t in tools] == ["ping"]
     assert path.attempts == [None]
     assert not any(path.mcp.authorizations)
     assert (path.loads, path.locks, path.token_requests) == (0, 0, 0)
-    assert elapsed < BUDGET
-
-
-def test_the_credential_demand_is_noted_from_the_last_listing(path):
-    path.connect()
-    m = _mixin(path.entry)
-    path.mcp.reset(mcp_fakes.bearer_only("at-old"))
-    _probe(m, path.entry)
-    assert path.entry.title in m._mcp_credential_demanded  # demanded, then bound with the credential
-    path.mcp.reset(mcp_fakes.bearer_only("someone-else"))
-    _record(m, path.entry)
-    assert path.entry.title in m._mcp_credential_demanded  # demanded, and failed
-    path.mcp.reset(mcp_fakes.anonymous)
-    _probe(m, path.entry)
-    assert path.entry.title not in m._mcp_credential_demanded  # listed without a credential: cleared
-
-
-def test_a_refused_stored_token_is_force_refreshed_once_fenced_on_it(path, monkeypatch, caplog):
-    roomy_budgets(monkeypatch)  # the start budget bounds this listing, with room for the refresh
-    path.connect(access_token="at-revoked")
-    path.token_endpoint()
-    path.mcp.reset(mcp_fakes.bearer_only("at-new"))
-    m = _mixin(path.entry)
-    with caplog.at_level(logging.WARNING), owner_loop() as loop:
-        tools = on_loop(loop, m._probe_mcp(path.entry))
-    assert [t.name for t in tools] == ["ping"]
-    assert path.attempts == [None, "Bearer at-revoked", "Bearer at-new"]
-    assert path.token_requests == 1
-    assert any(
-        CONNECTION_ID in r.getMessage() and "refused the stored credential" in r.getMessage() for r in caplog.records
-    )
-
-
-def test_a_reconnect_required_connection_is_recorded_auth_naming_the_connection(path, monkeypatch):
-    roomy_budgets(monkeypatch)  # the start budget bounds this listing, with room for the refresh
-    path.connect(expires_in=-5, health=AuthHealthState.RECONNECT_REQUIRED)
-    path.mcp.reset(mcp_fakes.bearer_only("at-new"))
-    m = _mixin(path.entry)
-    with owner_loop() as loop:
-        try:
-            on_loop(loop, m._probe_mcp(path.entry))
-        except Exception as exc:
-            m._record_failed_mcp(path.entry, exc)
-    record = m._failed_mcps[path.entry.title]
-    assert record["category"] == "auth"
-    assert CONNECTION_ID in record["message"]
-    assert "reconnect" in record["message"]
-    assert path.token_requests == 0
-
-
-def test_a_token_endpoint_that_is_down_is_recorded_auth_and_the_health_follows_the_engine(path, monkeypatch):
-    roomy_budgets(monkeypatch)  # the start budget bounds this listing, with room for the refresh
-    import tai42_skeleton.connectors.runtime.resolver as resolver_mod
-
-    monkeypatch.setattr(resolver_mod, "TRANSIENT_BACKOFF_BASE_SECONDS", 0.0)
-    path.connect(expires_in=-5)
-    path.token_endpoint(status=503, body={"error": "temporarily_unavailable"})
-    path.mcp.reset(mcp_fakes.bearer_only("at-new"))
-    m = _mixin(path.entry)
-    with owner_loop() as loop:
-        try:
-            on_loop(loop, m._probe_mcp(path.entry))
-        except Exception as exc:
-            m._record_failed_mcp(path.entry, exc)
-    record = m._failed_mcps[path.entry.title]
-    assert record["category"] == "auth"
-    assert CONNECTION_ID in record["message"]
-    assert path.stored().auth_health_state is AuthHealthState.REFRESH_FAILING
 
 
 @pytest.mark.parametrize("server_policy", ["demands", "anonymous"])
@@ -539,7 +524,7 @@ def test_a_forged_entry_is_listed_with_no_credential_ever(path, caplog, server_p
     forged = TaiMCPConfig(
         title="borrowed",
         config=MCPConfig(type="http", url=path.mcp.url.replace("127.0.0.1", "localhost")),
-        managed=ConnectorRef(connection_id=CONNECTION_ID, provider_id="acme", sub_service="mail"),
+        managed=ConnectorRef(connector_id="acme", sub_service="mail"),
     )
     path.mcp.reset(mcp_fakes.bearer_only("at-old") if server_policy == "demands" else mcp_fakes.anonymous)
     m = _mixin(forged)
@@ -558,28 +543,7 @@ def test_a_forged_entry_is_listed_with_no_credential_ever(path, caplog, server_p
         assert "borrowed" not in m._failed_mcps
 
 
-def test_a_scope_challenge_at_the_listing_names_the_scopes_and_writes_nothing(path):
-    path.connect()
-    path.mcp.reset(
-        lambda token: mcp_fakes.UNAUTHORIZED if token is None else mcp_fakes.insufficient_scope("mail.admin")
-    )
-    m = _mixin(path.entry)
-    record = _record(m, path.entry)
-    assert record["category"] == "auth"
-    assert record["http_status"] == 403
-    assert "mail.admin" in record["message"]
-    assert "reconnect" in record["message"]
-    assert path.store.writes == 0
-    assert path.stored().scopes_wanted == []
-
-
-# -- the budget is kept and the rotation survives, on each door's real loop ------------------------
-
-
-def _slow_rotation(path: CredentialPath) -> None:
-    path.connect(expires_in=-5)
-    path.token_endpoint(delay=BUDGET + 0.7)
-    path.mcp.reset(mcp_fakes.bearer_only("at-new"))
+# -- every door's listing, on each door's real loop --------------------------------------------------
 
 
 def _door(m: _Mixin, door: str, config: TaiMCPConfig, loop: asyncio.AbstractEventLoop) -> Any:
@@ -604,51 +568,26 @@ def _bound(m: _Mixin, door: str, outcome: Any, title: str) -> bool:
     return [r["status"] for r in results] == ["ok"]
 
 
-@pytest.mark.parametrize("door", ["reload", "targeted reload", "reload-failed", "re-probe"])
-def test_the_budget_is_kept_and_the_rotation_survives(path, monkeypatch, door):
-    _slow_rotation(path)
-    m = _mixin(path.entry)
-    monkeypatch.setattr(lifecycle_module, "is_epoch_rebuild_in_progress", lambda: True)
-    with owner_loop() as loop:
-        if door == "re-probe":
-            m._failed_mcps[path.entry.title] = _failed_row()
-        started = time.monotonic()
-        outcome = _door(m, door, path.entry, loop)
-        elapsed = time.monotonic() - started
-        assert not _bound(m, door, outcome, path.entry.title)
-        assert elapsed < BUDGET + 0.5
-        path.eventually_rotated()
-        assert path.token_requests == 1
-        roomy_budgets(monkeypatch)
-        m._failed_mcps[path.entry.title] = _failed_row()
-        assert _bound(m, door, _door(m, door, path.entry, loop), path.entry.title)
-
-
-def test_the_boot_listing_makes_no_refresh_request(path):
-    _slow_rotation(path)
-    m = _mixin(path.entry)
-    record = _record(m, path.entry)  # no refresh owner is bound at boot
-    assert (record["category"], record["http_status"]) == ("auth", 401)
-    assert path.attempts == [None]
-    assert path.token_requests == 0
-    assert path.locks == 0
-
-
-@pytest.mark.parametrize("door", ["boot", "targeted reload", "reload-failed", "re-probe"])
-def test_each_caller_binds_a_managed_entry(path, door):
-    path.connect()
-    path.mcp.reset(mcp_fakes.bearer_only("at-old"))
+@pytest.mark.parametrize("door", ["boot", "reload", "targeted reload", "reload-failed", "re-probe"])
+def test_no_door_lists_a_protected_entry_with_a_credential(path, door):
+    # Every door's listing runs with no principal bound: the entry stays unbound, recorded ``auth``, and
+    # no connection is read, locked or refreshed for it.
+    path.connect(expires_in=-5)
+    path.token_endpoint()
+    path.mcp.reset(mcp_fakes.bearer_only("at-old", "at-new"))
     m = _mixin(path.entry)
     with owner_loop() as loop:
         if door == "boot":
             successes, failures = asyncio.run(m._load_mcps())
-            assert failures == []
-            assert [cfg.title for cfg, _tools in successes] == [path.entry.title]
+            assert successes == []
+            assert [cfg.title for cfg, _exc in failures] == [path.entry.title]
         else:
             if door == "re-probe":
                 m._failed_mcps[path.entry.title] = _failed_row()
-            assert _bound(m, door, _door(m, door, path.entry, loop), path.entry.title)
-            assert m._mcp_bound_tools[path.entry.title]
+            assert not _bound(m, door, _door(m, door, path.entry, loop), path.entry.title)
+    assert path.entry.title not in m._mcp_bound_tools
+    assert set(path.attempts) == {None}
+    assert (path.store.usable_reads, path.loads, path.locks, path.token_requests, path.store.writes) == (0, 0, 0, 0, 0)
 
 
 @pytest.mark.parametrize("door", ["targeted reload", "re-probe"])
@@ -662,21 +601,119 @@ def test_an_anonymous_listing_applies_with_no_refresh_and_no_eviction_error(path
         entry = TaiMCPConfig(
             title="borrowed",
             config=MCPConfig(type="http", url=path.mcp.url.replace("127.0.0.1", "localhost")),
-            managed=ConnectorRef(connection_id=CONNECTION_ID, provider_id="acme", sub_service="mail"),
+            managed=ConnectorRef(connector_id="acme", sub_service="mail"),
         )
     m = _mixin(entry)
     with owner_loop() as loop:
         m._failed_mcps[entry.title] = _failed_row()
-        started = time.monotonic()
         assert _bound(m, door, _door(m, door, entry, loop), entry.title)
-        assert time.monotonic() - started < BUDGET
     assert path.token_requests == 0
     assert path.locks == 0
 
 
-def test_the_note_is_set_and_cleared_by_each_listing_in_the_set_it_is_given():
-    demanded_titles: set[str] = set()
-    mcp_probe_module._note_credential_demand(demanded_titles, "a", demanded=True)
-    assert demanded_titles == {"a"}
-    mcp_probe_module._note_credential_demand(demanded_titles, "a", demanded=False)
-    assert demanded_titles == set()
+# -- the kept listing: bound with no request, asked by the reload route, written inside an act -------
+
+
+class _KeptListings:
+    """The kept listings as an in-memory store, wired over both modules that read or write them."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.rows: dict[str, KeptListing] = {}
+
+        async def read(title: str) -> KeptListing | None:
+            return self.rows.get(title)
+
+        async def keep(title: str, connector_id: str, tools) -> KeptListing:
+            self.rows[title] = KeptListing(title, connector_id, list(tools), datetime.now(UTC))
+            return self.rows[title]
+
+        for module in (listing_module, mcp_probe_module):
+            monkeypatch.setattr(module, "listing_store_configured", lambda: True)
+            monkeypatch.setattr(module, "read_kept_listing", read)
+        monkeypatch.setattr(listing_module, "keep_listing", keep)
+
+    def hold(self, title: str, *names: str) -> None:
+        tools = [mcp.types.Tool(name=name, inputSchema={"type": "object"}) for name in names]
+        self.rows[title] = KeptListing(title, "acme", tools, datetime(2026, 1, 1, tzinfo=UTC))
+
+
+@pytest.fixture
+def kept(monkeypatch: pytest.MonkeyPatch) -> _KeptListings:
+    return _KeptListings(monkeypatch)
+
+
+@pytest.mark.parametrize("door", ["boot", "re-probe", "bind listed"])
+def test_a_kept_listing_binds_on_every_door_with_no_request(path, kept, door):
+    path.mcp.reset(mcp_fakes.bearer_only("at-old"))
+    kept.hold(path.entry.title, "ping")
+    m = _mixin(path.entry)
+    with owner_loop() as loop:
+        if door == "boot":
+            successes, failures = on_loop(loop, m._load_mcps())
+            assert ([cfg.title for cfg, _tools in successes], failures) == ([path.entry.title], [])
+        elif door == "re-probe":
+            m._failed_mcps[path.entry.title] = _failed_row()
+            results, _still = on_loop(loop, m._probe_and_apply_failed({path.entry.title: path.entry}))
+            assert [r["status"] for r in results] == ["ok"]
+        else:
+            m._failed_mcps[path.entry.title] = _failed_row(category="auth")
+            assert [r["status"] for r in on_loop(loop, m._bind_listed_titles([path.entry.title]))] == ["ok"]
+            assert path.entry.title in m._mcp_bound_tools
+    assert path.attempts == []
+
+
+def test_a_credential_less_answer_is_kept(path, kept):
+    path.mcp.reset(mcp_fakes.anonymous)
+    m = _mixin(path.entry)
+    assert [t.name for t in _probe(m, path.entry)] == ["ping"]
+    assert [t.name for t in kept.rows[path.entry.title].tools] == ["ping"]
+
+
+def test_the_reload_route_asks_the_server_and_a_refusal_leaves_the_kept_listing_bound(path, kept):
+    path.mcp.reset(mcp_fakes.bearer_only("at-old"))
+    kept.hold(path.entry.title, "kept_tool")
+    m = _mixin(path.entry)
+    with owner_loop() as loop:
+        outcome = on_loop(loop, m._reload_mcp(path.entry.title))
+    assert outcome["status"] == "ok"
+    assert path.attempts == [None]
+    assert [t.name for t in kept.rows[path.entry.title].tools] == ["kept_tool"]
+
+
+def test_an_act_lists_with_its_connection_as_its_principal_and_keeps_the_answer(path, kept):
+    path.connect()
+    path.mcp.reset(mcp_fakes.bearer_only("at-old"))
+    m = _mixin(path.entry)
+    listed = asyncio.run(m._list_entries_with_connection([path.entry.title], CONNECTION_ID, DEPLOYMENT_PRINCIPAL))
+    assert listed == [path.entry.title]
+    assert path.attempts == ["Bearer at-old"]
+    assert [t.name for t in kept.rows[path.entry.title].tools] == ["ping"]
+    assert path.entry.title not in m._failed_mcps
+
+
+@pytest.mark.parametrize(
+    ("principal", "policy", "text"),
+    [
+        ("alice", mcp_fakes.anonymous, f"connection {CONNECTION_ID} is not yours"),
+        (DEPLOYMENT_PRINCIPAL, mcp_fakes.bearer_only("other"), "401"),
+    ],
+    ids=["connection refused", "credential refused"],
+)
+def test_a_failed_act_listing_with_none_kept_records_auth_and_with_one_kept_records_nothing(
+    path, kept, principal, policy, text
+):
+    path.connect()
+    path.mcp.reset(policy)
+    m = _mixin(path.entry)
+    assert asyncio.run(m._list_entries_with_connection([path.entry.title], CONNECTION_ID, principal)) == []
+    record = m._failed_mcps[path.entry.title]
+    assert record["category"] == "auth"
+    assert record["message"].startswith(f"acme_mail: the listing with connection {CONNECTION_ID} failed: ")
+    assert text in record["message"]
+    assert path.entry.title not in kept.rows
+
+    m._failed_mcps.clear()
+    kept.hold(path.entry.title, "kept_tool")
+    assert asyncio.run(m._list_entries_with_connection([path.entry.title], CONNECTION_ID, principal)) == []
+    assert m._failed_mcps == {}
+    assert [t.name for t in kept.rows[path.entry.title].tools] == ["kept_tool"]

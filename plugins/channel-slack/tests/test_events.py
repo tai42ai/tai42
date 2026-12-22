@@ -4,14 +4,14 @@ the test secret — the flow always crosses real verification first."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
 from typing import Any
 
 import pytest
-from tai42_contract.channels import AnswerForwardError, Correlation, InboundAnswerOutcome
+from tai42_contract.channels import AnswerForwardError, InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_contract.interactions import (
     MediaSourceReadError,
@@ -36,6 +36,7 @@ from .conftest import (
     fake_open_media_stream,
     make_ingested,
     make_request,
+    seed_correlation,
     signed_headers,
 )
 
@@ -71,14 +72,6 @@ def _reply_event(**overrides: Any) -> dict[str, Any]:
     }
     event.update(overrides)
     return event
-
-
-def _seed_correlation(fake_redis) -> None:
-    # The corr record is the contract Correlation as JSON.
-    fake_redis.store[_CORR_KEY] = Correlation(
-        callback_url=_CALLBACK, interaction_id="int-7", ttl_deadline=datetime(2999, 1, 1, tzinfo=UTC)
-    ).model_dump_json()
-    fake_redis.ttls[_CORR_KEY] = 300
 
 
 async def test_url_verification_echoes_challenge():
@@ -133,7 +126,7 @@ async def test_non_event_callback_envelope_is_ignored():
 
 
 async def test_happy_path_forwards_answer_and_drops_correlation(fake_redis, channels):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     response = await slack_inbound(_signed(_event_body(event=_reply_event())))
@@ -152,7 +145,7 @@ async def test_reply_from_allowlisted_conversation_forwards(fake_redis, channels
     # A question can be delivered to any allowlisted recipient, so a
     # correlated reply from that conversation — not only the default one — is
     # a real answer that reaches the ladder.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     event = _reply_event(channel=TEST_ALLOWED_RECIPIENT)
@@ -174,12 +167,12 @@ async def test_bridge_only_deployment_needs_no_ask_recipients(fake_redis, stub_c
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
-    assert call.client_address == TEST_DEFAULT_RECIPIENT
+    assert call["client_address"] == TEST_DEFAULT_RECIPIENT
     assert _DEDUPE_KEY in fake_redis.store  # processed: retries ack as duplicate
 
 
 async def test_duplicate_event_id_acks_without_second_forward(fake_redis, channels):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     first = await slack_inbound(_signed(_event_body(event=_reply_event())))
@@ -194,7 +187,7 @@ async def test_ladder_bridged_outcome_acks_and_drops_correlation(fake_redis, cha
     # The ladder's BRIDGED outcome (the ask is gone — it released the correlation and
     # already bridged the reply internally, under the event id dedupe key) acks 200. The
     # channel supplies the faithful bridge text and the event id.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.BRIDGED
 
     response = await slack_inbound(_signed(_event_body(event=_reply_event())))
@@ -213,7 +206,7 @@ async def test_ladder_bridged_outcome_acks_and_drops_correlation(fake_redis, cha
 async def test_bridged_then_redelivery_acks_duplicate_no_second_ladder_call(fake_redis, channels):
     # After a BRIDGED outcome, Slack redelivers the same event_id: the dedupe claim
     # short-circuits — the retry acks as a duplicate and never re-runs the ladder.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.BRIDGED
 
     first = await slack_inbound(_signed(_event_body(event=_reply_event())))
@@ -227,7 +220,7 @@ async def test_bridged_then_redelivery_acks_duplicate_no_second_ladder_call(fake
 async def test_ladder_forward_error_does_not_bridge_and_keeps_correlation(fake_redis, channels, stub_conversations):
     # A raised AnswerForwardError (5xx/transport) must NOT be converted into a bridge:
     # the ladder kept the correlation and the channel re-raises for Slack's retry.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_error = AnswerForwardError("callback forward failed: HTTP 500 from the interactions door")
 
     with pytest.raises(AnswerForwardError, match="HTTP 500"):
@@ -238,7 +231,7 @@ async def test_ladder_forward_error_does_not_bridge_and_keeps_correlation(fake_r
 
 
 async def test_door_retry_kept_keeps_correlation_and_acks_rejected(fake_redis, channels):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.RETRY_KEPT
 
     response = await slack_inbound(_signed(_event_body(event=_reply_event())))
@@ -252,7 +245,7 @@ async def test_door_bridged_kept_keeps_correlation_and_acks_bridged(fake_redis, 
     # correlation is KEPT and the reply was bridged as a digression turn) acks 200 with
     # the same "bridged" wire a released BRIDGE returns. Without the ack-map entry this
     # reachable outcome raised KeyError -> 500 -> Slack redelivery loop.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.BRIDGED_KEPT
 
     response = await slack_inbound(_signed(_event_body(event=_reply_event())))
@@ -263,7 +256,7 @@ async def test_door_bridged_kept_keeps_correlation_and_acks_bridged(fake_redis, 
 
 
 async def test_ladder_forward_error_releases_claim_then_retry_recovers(fake_redis, channels):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_error = AnswerForwardError("callback forward failed: HTTP 500 from the interactions door")
 
     with pytest.raises(AnswerForwardError, match="HTTP 500"):
@@ -279,8 +272,42 @@ async def test_ladder_forward_error_releases_claim_then_retry_recovers(fake_redi
     assert body_json(response) == {"status": "forwarded"}
 
 
+async def test_a_redelivery_during_the_first_delivery_is_refused_503_and_a_failed_first_is_reprocessed(
+    fake_redis, channels, monkeypatch
+):
+    # Slack retries an event it did not see answered within 3 s while the first delivery is still
+    # running. That retry is answered 503 (never acked), so when the first then fails and releases,
+    # Slack's next retry reprocesses the event instead of it being lost.
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
+    channels.inbound_error = AnswerForwardError("callback forward failed: HTTP 500 from the interactions door")
+    entered, resume = asyncio.Event(), asyncio.Event()
+    ladder = channels.handle_inbound_answer
+
+    async def parked_ladder(**kwargs: Any) -> Any:
+        entered.set()
+        await resume.wait()
+        return await ladder(**kwargs)
+
+    monkeypatch.setattr(channels, "handle_inbound_answer", parked_ladder)
+
+    first = asyncio.ensure_future(slack_inbound(_signed(_event_body(event=_reply_event()))))
+    await entered.wait()
+    second = await slack_inbound(_signed(_event_body(event=_reply_event())))
+    assert second.status_code == 503
+    resume.set()
+    with pytest.raises(AnswerForwardError, match="HTTP 500"):
+        await first
+    assert _DEDUPE_KEY not in fake_redis.store
+
+    channels.inbound_error = None
+    channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
+    third = await slack_inbound(_signed(_event_body(event=_reply_event())))
+    assert body_json(third) == {"status": "forwarded"}
+    assert len(channels.inbound_calls) == 2  # the failed first and the reprocessing retry; never the 503'd one
+
+
 async def test_transport_error_wrapped_by_ladder_releases_claim(fake_redis, channels):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_error = AnswerForwardError("forwarding the answer to the door failed: connect error")
 
     with pytest.raises(AnswerForwardError, match="forwarding the answer"):
@@ -294,7 +321,7 @@ async def test_transport_error_wrapped_by_ladder_releases_claim(fake_redis, chan
 async def test_a_blank_thread_reply_to_a_pending_ask_gets_one_unreadable_notice_and_leaves_the_ask(
     text, fake_redis, channels, stub_conversations
 ):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
     event = _reply_event(text=text)
     if text is None:
@@ -306,9 +333,9 @@ async def test_a_blank_thread_reply_to_a_pending_ask_gets_one_unreadable_notice_
     assert channels.inbound_calls == []  # never reached the ladder
     assert stub_conversations.accept_calls == []
     (rejected,) = stub_conversations.rejected_calls
-    assert rejected.recipient == TEST_DEFAULT_RECIPIENT
-    assert rejected.kind == "text"
-    assert rejected.reason is InboundRejectionReason.UNREADABLE
+    assert rejected["recipient"] == TEST_DEFAULT_RECIPIENT
+    assert rejected["kind"] == "text"
+    assert rejected["reason"] is InboundRejectionReason.UNREADABLE
     assert _CORR_KEY in fake_redis.store  # the ask stays open for the next reply
     assert _DEDUPE_KEY in fake_redis.store
 
@@ -333,9 +360,9 @@ async def test_a_message_shared_with_no_comment_gets_the_unsupported_type_notice
     assert body_json(response) == {"status": "ignored"}
     assert stub_conversations.accept_calls == []
     (rejected,) = stub_conversations.rejected_calls
-    assert rejected.recipient == TEST_DEFAULT_RECIPIENT
-    assert rejected.kind == "attachments"
-    assert rejected.reason is InboundRejectionReason.UNSUPPORTED_TYPE
+    assert rejected["recipient"] == TEST_DEFAULT_RECIPIENT
+    assert rejected["kind"] == "attachments"
+    assert rejected["reason"] is InboundRejectionReason.UNSUPPORTED_TYPE
 
 
 @pytest.mark.parametrize("channel", [None, "", 7])
@@ -374,7 +401,7 @@ async def test_event_callback_without_event_object_raises(fake_redis):
 async def test_non_message_traffic_is_acked_ignored_never_bridged(fake_redis, http_script, stub_conversations, event):
     # An edit or a join carries a subtype whose payload is not a participant utterance;
     # a non-message event is not text at all. Neither forwards nor bridges.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
 
     response = await slack_inbound(_signed(_event_body(event=event)))
 
@@ -400,17 +427,17 @@ async def test_me_message_bridges_like_a_plain_message(fake_redis, stub_conversa
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
-    assert call.text == "is on it"
-    assert call.client_address == TEST_DEFAULT_RECIPIENT
-    assert call.provider_message_id == "Ev001"
-    assert call.medium_message_id == "1712345679.000200"
-    assert call.params is None
+    assert call["text"] == "is on it"
+    assert call["client_address"] == TEST_DEFAULT_RECIPIENT
+    assert call["provider_message_id"] == "Ev001"
+    assert call["medium_message_id"] == "1712345679.000200"
+    assert call["params"] is None
 
 
 async def test_thread_broadcast_in_allowlisted_channel_resolves_answer(fake_redis, channels):
     # A thread reply also sent to the channel (subtype thread_broadcast) carries thread_ts:
     # inside an allowlisted recipient with a pending question it resolves the answer.
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.FORWARDED
 
     event = _reply_event(subtype="thread_broadcast", channel=TEST_ALLOWED_RECIPIENT)
@@ -430,8 +457,8 @@ async def test_thread_broadcast_without_pending_question_bridges(fake_redis, stu
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
-    assert call.text == "yes, deploy it"
-    assert call.client_address == TEST_DEFAULT_RECIPIENT
+    assert call["text"] == "yes, deploy it"
+    assert call["client_address"] == TEST_DEFAULT_RECIPIENT
 
 
 _OPEN_ATTR = "tai42_channel_slack.inbound.events.open_media_stream"
@@ -480,9 +507,9 @@ async def test_file_share_single_file_ingests_served_attachment_and_parity_param
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
-    assert call.text == "look at this"  # the caption rides the file's turn
-    assert call.provider_message_id == "Ev001-0"
-    assert call.params == {
+    assert call["text"] == "look at this"  # the caption rides the file's turn
+    assert call["provider_message_id"] == "Ev001-0"
+    assert call["params"] == {
         "media_kind": "image",
         "media_id": served.media_id,  # the served id, never the raw url_private
         "media_mime_type": "image/png",
@@ -490,8 +517,8 @@ async def test_file_share_single_file_ingests_served_attachment_and_parity_param
         "media_size": "2048",
     }
     # An image carries no filename param — MediaItem.filename is document-only.
-    assert "media_filename" not in call.params
-    (item,) = call.attachments
+    assert "media_filename" not in call["params"]
+    (item,) = call["attachments"]
     assert item is served.item
     assert item.url == served.item.url
     assert stub_conversations.rejected_calls == []
@@ -526,17 +553,17 @@ async def test_file_share_two_files_bridge_two_served_turns_with_per_item_ids(
 
     assert body_json(response) == {"status": "accepted"}
     first, second = stub_conversations.accept_calls
-    assert first.provider_message_id == "Ev001-0"
+    assert first["provider_message_id"] == "Ev001-0"
     # Both records come from the one message, so both carry its ts as the quotable id, in file order.
-    assert [call.medium_message_id for call in (first, second)] == ["1712345679.000200", "1712345679.000200"]
-    assert first.text == "two files"  # the caption rides the FIRST file only
-    assert first.params["media_kind"] == "document"
-    assert first.params["media_id"] == doc.media_id
-    assert first.attachments[0].url == doc.item.url
-    assert second.provider_message_id == "Ev001-1"
-    assert second.text == "[video]"  # every later file gets the placeholder
-    assert second.params["media_kind"] == "video"
-    assert second.attachments[0].url == video.item.url
+    assert [call["medium_message_id"] for call in (first, second)] == ["1712345679.000200", "1712345679.000200"]
+    assert first["text"] == "two files"  # the caption rides the FIRST file only
+    assert first["params"]["media_kind"] == "document"
+    assert first["params"]["media_id"] == doc.media_id
+    assert first["attachments"][0].url == doc.item.url
+    assert second["provider_message_id"] == "Ev001-1"
+    assert second["text"] == "[video]"  # every later file gets the placeholder
+    assert second["params"]["media_kind"] == "video"
+    assert second["attachments"][0].url == video.item.url
 
 
 async def test_file_share_blank_text_uses_placeholder(fake_redis, stub_conversations, stub_media, monkeypatch):
@@ -551,7 +578,7 @@ async def test_file_share_blank_text_uses_placeholder(fake_redis, stub_conversat
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
-    assert call.text == "[document: notes.pdf]"  # whitespace-only caption is not a caption
+    assert call["text"] == "[document: notes.pdf]"  # whitespace-only caption is not a caption
     assert stub_conversations.rejected_calls == []  # the files are the content: no unreadable notice
 
 
@@ -581,11 +608,11 @@ async def test_file_share_unfetchable_file_notifies_rejected_and_acks(fake_redis
     assert body_json(response) == {"status": "ignored"}
     assert stub_conversations.accept_calls == []
     (rejected,) = stub_conversations.rejected_calls
-    assert rejected.channel_id == "slack"
-    assert rejected.recipient == TEST_DEFAULT_RECIPIENT
-    assert rejected.sender_identity == TEST_BOT_USER_ID
-    assert rejected.kind == "file"
-    assert rejected.reason is InboundRejectionReason.UNSUPPORTED_TYPE
+    assert rejected["channel_id"] == "slack"
+    assert rejected["recipient"] == TEST_DEFAULT_RECIPIENT
+    assert rejected["sender_identity"] == TEST_BOT_USER_ID
+    assert rejected["kind"] == "file"
+    assert rejected["reason"] is InboundRejectionReason.UNSUPPORTED_TYPE
 
 
 async def test_file_share_named_file_without_body_notifies_could_not_receive(fake_redis, stub_conversations):
@@ -598,8 +625,8 @@ async def test_file_share_named_file_without_body_notifies_could_not_receive(fak
     assert body_json(response) == {"status": "ignored"}
     assert stub_conversations.accept_calls == []
     (rejected,) = stub_conversations.rejected_calls
-    assert rejected.kind == "document"
-    assert rejected.reason is InboundRejectionReason.COULD_NOT_RECEIVE
+    assert rejected["kind"] == "document"
+    assert rejected["reason"] is InboundRejectionReason.COULD_NOT_RECEIVE
 
 
 async def test_file_share_all_unfetchable_with_caption_bridges_caption(fake_redis, stub_conversations):
@@ -614,13 +641,13 @@ async def test_file_share_all_unfetchable_with_caption_bridges_caption(fake_redi
     assert response.status_code == 200
     assert body_json(response) == {"status": "accepted"}
     (rejected,) = stub_conversations.rejected_calls
-    assert rejected.reason is InboundRejectionReason.UNSUPPORTED_TYPE
+    assert rejected["reason"] is InboundRejectionReason.UNSUPPORTED_TYPE
     (call,) = stub_conversations.accept_calls
-    assert call.text == "just a note"
-    assert call.provider_message_id == "Ev001"
+    assert call["text"] == "just a note"
+    assert call["provider_message_id"] == "Ev001"
     # The lone file carries no mimetype -> kind FILE, mime omitted.
-    assert call.params == {"media_kind": "file"}
-    assert call.attachments is None
+    assert call["params"] == {"media_kind": "file"}
+    assert call["attachments"] is None
 
 
 async def test_file_share_all_rejected_caption_carries_first_file_kind_and_mime(fake_redis, stub_conversations):
@@ -639,11 +666,11 @@ async def test_file_share_all_rejected_caption_carries_first_file_kind_and_mime(
     assert body_json(response) == {"status": "accepted"}
     assert len(stub_conversations.rejected_calls) == 2  # one notice per rejected file
     (call,) = stub_conversations.accept_calls
-    assert call.text == "see attached"
-    assert call.provider_message_id == "Ev001"
-    assert call.medium_message_id == "1712345679.000200"
-    assert call.params == {"media_kind": "document", "media_mime_type": "application/pdf"}
-    assert call.attachments is None
+    assert call["text"] == "see attached"
+    assert call["provider_message_id"] == "Ev001"
+    assert call["medium_message_id"] == "1712345679.000200"
+    assert call["params"] == {"media_kind": "document", "media_mime_type": "application/pdf"}
+    assert call["attachments"] is None
 
 
 async def test_file_share_caption_rides_the_first_bridged_file_when_the_first_is_rejected(
@@ -681,12 +708,12 @@ async def test_file_share_caption_rides_the_first_bridged_file_when_the_first_is
 
     assert body_json(response) == {"status": "accepted"}
     (rejected,) = stub_conversations.rejected_calls  # exactly one notice (file 0)
-    assert rejected.reason is InboundRejectionReason.COULD_NOT_RECEIVE
+    assert rejected["reason"] is InboundRejectionReason.COULD_NOT_RECEIVE
     (call,) = stub_conversations.accept_calls  # file 1 bridged, the caption on its turn
-    assert call.text == "look at this"
-    assert call.provider_message_id == "Ev001-1"
-    assert call.attachments[0].url == served.item.url
-    assert call.params["media_id"] == served.media_id
+    assert call["text"] == "look at this"
+    assert call["provider_message_id"] == "Ev001-1"
+    assert call["attachments"][0].url == served.item.url
+    assert call["params"]["media_id"] == served.media_id
 
 
 async def test_file_share_permanent_fetch_fault_notifies_could_not_receive(
@@ -707,8 +734,8 @@ async def test_file_share_permanent_fetch_fault_notifies_could_not_receive(
     assert stub_media.ingest_calls == []
     assert stub_conversations.accept_calls == []
     (rejected,) = stub_conversations.rejected_calls
-    assert rejected.kind == "image"
-    assert rejected.reason is InboundRejectionReason.COULD_NOT_RECEIVE
+    assert rejected["kind"] == "image"
+    assert rejected["reason"] is InboundRejectionReason.COULD_NOT_RECEIVE
 
 
 async def test_file_share_over_cap_file_notifies_too_large(fake_redis, stub_conversations, stub_media, monkeypatch):
@@ -723,7 +750,7 @@ async def test_file_share_over_cap_file_notifies_too_large(fake_redis, stub_conv
     assert body_json(response) == {"status": "ignored"}
     assert stub_conversations.accept_calls == []
     (rejected,) = stub_conversations.rejected_calls
-    assert rejected.reason is InboundRejectionReason.TOO_LARGE
+    assert rejected["reason"] is InboundRejectionReason.TOO_LARGE
 
 
 async def test_file_share_disallowed_type_notifies_unsupported_type(
@@ -739,7 +766,7 @@ async def test_file_share_disallowed_type_notifies_unsupported_type(
 
     assert body_json(response) == {"status": "ignored"}
     (rejected,) = stub_conversations.rejected_calls
-    assert rejected.reason is InboundRejectionReason.UNSUPPORTED_TYPE
+    assert rejected["reason"] is InboundRejectionReason.UNSUPPORTED_TYPE
 
 
 async def test_file_share_store_unavailable_notifies_could_not_receive(
@@ -755,7 +782,7 @@ async def test_file_share_store_unavailable_notifies_could_not_receive(
 
     assert body_json(response) == {"status": "ignored"}
     (rejected,) = stub_conversations.rejected_calls
-    assert rejected.reason is InboundRejectionReason.COULD_NOT_RECEIVE
+    assert rejected["reason"] is InboundRejectionReason.COULD_NOT_RECEIVE
 
 
 async def test_file_share_transient_fetch_fault_raises_then_redelivery_recovers(
@@ -783,7 +810,7 @@ async def test_file_share_transient_fetch_fault_raises_then_redelivery_recovers(
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
-    assert call.attachments[0].url == served.item.url
+    assert call["attachments"][0].url == served.item.url
 
 
 async def test_file_share_torn_body_read_raises_for_redelivery(fake_redis, stub_conversations, stub_media, monkeypatch):
@@ -817,8 +844,8 @@ async def test_slack_parity_media_filename_equals_sanitised(fake_redis, stub_con
 
     assert body_json(response) == {"status": "accepted"}
     (call,) = stub_conversations.accept_calls
-    assert call.params["media_filename"] == sanitised
-    assert all(raw not in value for value in call.params.values())
+    assert call["params"]["media_filename"] == sanitised
+    assert all(raw not in value for value in call["params"].values())
     # The raw name is only ever the sanitisation INPUT the seam receives.
     assert stub_media.ingest_calls[0].filename == raw
 
@@ -837,9 +864,9 @@ async def test_slack_placeholder_label_uses_sanitised_filename(fake_redis, stub_
     await slack_inbound(_signed(_event_body(event=event)))
 
     (call,) = stub_conversations.accept_calls
-    assert call.text == f"[document: {sanitised}]"
-    assert raw not in call.text
-    assert all(raw not in value for value in call.params.values())
+    assert call["text"] == f"[document: {sanitised}]"
+    assert raw not in call["text"]
+    assert all(raw not in value for value in call["params"].values())
 
 
 async def test_file_share_rejection_not_repeated_when_a_later_file_faults_and_slack_retries(
@@ -870,4 +897,4 @@ async def test_file_share_rejection_not_repeated_when_a_later_file_faults_and_sl
     assert body_json(response) == {"status": "accepted"}
     assert len(stub_conversations.rejected_calls) == 1  # still exactly one across both passes
     # The good file is (idempotently) bridged on both passes; the rejection is not repeated.
-    assert [c.provider_message_id for c in stub_conversations.accept_calls] == ["Ev001-1", "Ev001-1"]
+    assert [c["provider_message_id"] for c in stub_conversations.accept_calls] == ["Ev001-1", "Ev001-1"]

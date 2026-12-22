@@ -5,7 +5,7 @@ the keyboard Telegram echoes with the tap and bridges it as a message from the u
 keyboard's message. The user reads the route's reply to that message, never the choice-unavailable notice.
 
 Driven over the live media-bridge stack; the channel mocks over its in-process stub, so any real
-selection breaks the stub and the module steps aside.
+selection breaks the stub and the module is left out of the run.
 """
 
 from __future__ import annotations
@@ -15,25 +15,16 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.probe_records import wait_decoded_records
 
-from ._bridge_support import (
-    TELEGRAM_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    wait_channel_send_count,
-    wait_probe_record,
-)
+from ._bridge_support import TELEGRAM_INBOUND_PATH, BridgeHarness, post_inbound, wait_channel_send_count
 from ._rejection_support import REJECTION_NOTICES, notices_to
 
 pytestmark = [
     pytest.mark.needs(
         "kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control", "store:redis"
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp", "llm")),
-        reason="the media-bridge stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
 ]
 
 
@@ -48,12 +39,12 @@ async def test_a_tap_no_live_question_holds_is_bridged_as_the_users_message_with
 
     probe, reply = uniq("tg-stale-probe"), uniq("tg-stale-reply")
     route_name = uniq("tg-stale-route").replace("_", "-")
-    execution_key = uniq("tg-stale-exec")
-    await media_bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("tg-stale-exec")
+    await media_bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await media_bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="telegram",
         our_identity=media_bridge.telegram_our_identity,
         start_expr=f'{{key: "{probe}", value: ({{message: .message, reply_to: .reply_to.message_id}} | tojson)}}',
@@ -66,7 +57,7 @@ async def test_a_tap_no_live_question_holds_is_bridged_as_the_users_message_with
         resp = await post_inbound(media_bridge.stack, TELEGRAM_INBOUND_PATH, tap, port=media_bridge.stack.port_b)
         assert resp.status_code in (200, 204), resp.text
 
-        (turn,) = await wait_probe_record(media_bridge, probe)
+        (turn,) = await wait_decoded_records(media_bridge.stack, probe)
         assert json.loads(turn["value"]) == {"message": label, "reply_to": str(message_id)}
         await wait_channel_send_count(media_bridge.fake_telegram, reply, 1)
     finally:

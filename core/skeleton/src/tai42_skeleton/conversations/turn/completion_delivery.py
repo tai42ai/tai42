@@ -1,9 +1,8 @@
-"""Resumed-answer delivery — the two park-completion tools.
+"""Resumed-answer delivery — the park-completion tool of a tool turn.
 
-A parked agent turn and a parked tool turn each deliver their deferred outcome back into
-the originating thread through a completion continuation bound around the run; these two
-tools reverse the thread and mint the resumed outcome as a record through the same outcome seam a
-live turn takes (:func:`_outcome_fields`).
+A parked tool turn delivers its deferred outcome back into the originating thread through a
+completion continuation bound around the run; this tool reverses the thread and mints the resumed
+outcome as a record through the same outcome seam a live turn takes (:func:`_outcome_fields`).
 """
 
 from __future__ import annotations
@@ -19,37 +18,25 @@ from tai42_contract.interactions import (
     validate_reply_text,
 )
 
+from tai42_skeleton.access_control.user import PLATFORM_PROVENANCE_PREFIX, acting_principal
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.delivery import spawn_delivery
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, TurnTarget
 from tai42_skeleton.conversations.person_thread import newest_person_thread_record
 from tai42_skeleton.conversations.thread_ids import BRIDGE_THREAD_PREFIX, PersonThreadId, ThreadIdError, parse_thread_id
-from tai42_skeleton.conversations.turn.agent_reply import agent_terminal_outcome
-from tai42_skeleton.conversations.turn.context import _turn_block
+from tai42_skeleton.conversations.turn.answer_media import write_answer
 from tai42_skeleton.conversations.turn.errors import CompletionDeliveryError
 from tai42_skeleton.conversations.turn.failed_turn import announce_failed_turn
-from tai42_skeleton.conversations.turn.outcome import (
-    _FailedOutcome,
-    _ResolvedOutcome,
-    _SilentOutcome,
-    _tool_error,
-)
+from tai42_skeleton.conversations.turn.outcome import _FailedOutcome, _ResolvedOutcome, _SilentOutcome
 from tai42_skeleton.conversations.turn.record import _new_record, _outcome_fields
-from tai42_skeleton.conversations.turn.reply_window import read_turn_reply_window
-from tai42_skeleton.conversations.turn.tool_turn import _reply_parts, _tool_reply
+from tai42_skeleton.conversations.turn.route_reply import _reply_parts, _tool_reply, rebuild_late_reply_turn
 from tai42_skeleton.conversations.turn.unseen import ThreadUnseen, read_unseen
+from tai42_skeleton.conversations.turn_sender import participant_sent_turn
 from tai42_skeleton.interactions.authorization import assert_delivery_authorized
 from tai42_skeleton.interactions.terminal_failure import failed_outcome_detail
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 logger = logging.getLogger("tai42_skeleton.conversations.turn")
-
-# The registered name of the hidden completion-delivery tool. The conversation door binds it
-# (``set_park_completion``) around an agent turn, carrying this turn's thread on the delivery
-# address, so an async ``ask`` may park with a path back to this thread; the platform fires it
-# with the generic contract payload (the address's context merged with ``{thread_id, result,
-# completion_id, status}``, plus ``reply`` on a failed fire whose failure carries one) and it
-# mints the outcome's record + spawns its delivery. Must equal the registered tool name.
-COMPLETION_TOOL_NAME = "conversation_deliver"
 
 # The registered name of the hidden GENERIC tool-route completion-delivery tool. The
 # conversation door binds it (``set_park_completion``) around a TOOL turn, carrying this
@@ -61,16 +48,15 @@ COMPLETION_TOOL_NAME = "conversation_deliver"
 # only the route contract.
 DELIVER_TOOL_COMPLETION_NAME = "deliver_tool_completion"
 
-# Recorded as the sending principal on a completion-delivered record — a namespaced system
-# sentinel (no operator answered by hand) that cannot collide with a looked-up user id.
-_COMPLETION_PRINCIPAL = "system:agent-resume"
+# The sending principal of a completion-delivered record: no person sent it.
+_COMPLETION_PRINCIPAL = f"{PLATFORM_PROVENANCE_PREFIX}park-resume"
 
 
 async def _parked_turn(message_id: str | None) -> ConversationRecord | None:
     """The originating intake record of the parked turn the completion binding names.
 
     ``None`` when no id was carried or the record has aged out of retention. Read for the reply's
-    ``$turn`` mapping only (:func:`_rebuilt_turn`); the completion's target is bound on the
+    ``$turn`` mapping only (:func:`_resumed_tool_parts`); the completion's target is bound on the
     completion itself, so a record past retention never costs the completion its target.
     """
     if not message_id:
@@ -79,10 +65,10 @@ async def _parked_turn(message_id: str | None) -> ConversationRecord | None:
 
 
 async def _parked_unseen(parked: ConversationRecord, target: TurnTarget) -> ThreadUnseen:
-    """The unseen of the parked turn's thread for ``target``, as of the completion.
+    """The unseen of the parked turn's thread for the tool ``target``, as of the completion.
 
     :func:`read_unseen` with no batch of its own and the parked record as the newest the completion
-    answers. A failed read raises.
+    answers: the target is handed what landed while its run was parked at its next turn. A failed read raises.
     """
     return await read_unseen(
         parked.route_name,
@@ -91,33 +77,6 @@ async def _parked_unseen(parked: ConversationRecord, target: TurnTarget) -> Thre
         skip=frozenset(),
         after=(parked.created_at, parked.message_id),
     )
-
-
-async def _rebuilt_turn(
-    parked: ConversationRecord | None,
-    route: ConversationRoute,
-    *,
-    target: TurnTarget,
-    delivery_route: ConversationRoute,
-    client_address: str,
-) -> dict[str, object] | None:
-    """Rebuild the ``$turn`` block a late reply maps against, from the turn's originating intake record.
-
-    Builds from ``parked`` (:func:`_parked_turn`) the SAME generic ``turn`` block a live tool turn
-    surfaces, so an out-of-band reply reads ``$turn`` symmetric to a live one. ``None`` without a
-    parked record — ``reply_expr`` then reads ``$turn`` as null rather than a guessed value.
-
-    ``route`` is the route the reply maps through; ``delivery_route`` and ``client_address`` are the
-    target the reply is sent to. The block's ``reply_window`` is read FRESH for that target, so a
-    long run sees the window as it stands when it replies. Its ``unseen`` is read the same way for
-    ``target``, as of the reply (:func:`_parked_unseen`), for the reply's mapping only: the target is
-    handed what landed while its run was parked at its next turn. A failed read raises to the caller.
-    """
-    if parked is None:
-        return None
-    window = await read_turn_reply_window(delivery_route.channel, delivery_route.our_identity, client_address)
-    unseen = await _parked_unseen(parked, target)
-    return _turn_block(parked, route, person=None, thread_id=parked.thread_id, reply_window=window, unseen=unseen)
 
 
 async def resolve_completion_target(thread_id: str) -> tuple[ConversationRoute, str]:
@@ -186,49 +145,26 @@ async def _resumed_tool_parts(
 ) -> list[AnswerPart] | None:
     """The ordered parts a resumed tool's successful ``result`` delivers, or ``None`` for a silent outcome.
 
-    ``$turn`` is rebuilt from the originating record ``parked`` (:func:`_rebuilt_turn`) and ``result`` maps
+    ``$turn`` is rebuilt from the originating record ``parked`` with the tool target's read of its thread
+    (:func:`rebuild_late_reply_turn`, :func:`_parked_unseen`), null without a parked record, and ``result`` maps
     through ``mapping_route``'s reply_expr with the same ordered-parts shape a live tool turn
     delivers. A failed rebuild or mapping raises; :func:`_resumed_tool_failure` is its text.
     """
-    turn = await _rebuilt_turn(
-        parked, mapping_route, target=target, delivery_route=delivery_route, client_address=client_address
-    )
+    turn = None
+    if parked is not None:
+        turn = await rebuild_late_reply_turn(
+            parked,
+            mapping_route,
+            unseen=await _parked_unseen(parked, target),
+            delivery_route=delivery_route,
+            client_address=client_address,
+        )
     return _reply_parts(await _tool_reply(mapping_route, result, turn=turn, asks=[], parked=[]))
 
 
 def _resumed_tool_failure(exc: Exception) -> str:
     """The failure text of a resumed tool result its ``$turn`` rebuild or its mapping refused."""
-    return f"mapping the resumed tool result failed: {exc!r}"
-
-
-async def _resumed_agent_outcome(
-    value: Any,
-    *,
-    route: ConversationRoute,
-    client_address: str,
-    target: TurnTarget,
-    parked: ConversationRecord | None,
-) -> _SilentOutcome | _ResolvedOutcome | _FailedOutcome:
-    """The outcome a resumed agent run's successful ``value`` maps to — the live turn's mapping.
-
-    The run's value maps through
-    :func:`~tai42_skeleton.conversations.turn.agent_reply.agent_terminal_outcome`, the same mapping the
-    live start and the live resume use. A route with a ``reply_expr`` maps against ``$turn`` rebuilt
-    from the originating record ``parked`` (:func:`_rebuilt_turn`); a failed rebuild is the turn's
-    failed outcome, as a failed mapping is.
-    """
-    turn: dict[str, object] | None = None
-    if route.reply_expr is not None:
-        try:
-            turn = await _rebuilt_turn(
-                parked, route, target=target, delivery_route=route, client_address=client_address
-            )
-        except Exception as exc:
-            logger.exception(
-                "conversations: rebuilding $turn for a resumed agent result on route %r failed", route.route_name
-            )
-            return _tool_error(f"mapping the resumed agent result failed: {exc!r}")
-    return await agent_terminal_outcome(route, value, turn=turn, parked=[])
+    return f"mapping the resumed tool result failed: {named_error_text(exc)}"
 
 
 _TerminalKind = Literal["succeeded", "withdrawn", "failed"]
@@ -328,6 +264,9 @@ async def _mint_completion(
     ``conversations_turn_failed`` event for every failure). Every record but a terminal ``silent``
     one goes to the delivery machine.
 
+    The media the answer names are claimed for the record around its write (:func:`write_answer`), as the principal the
+    completion runs as: the identity captured where the turn parked.
+
     The record carries ``turn_message_id``, the originating turn's intake record id as bound on the
     completion (``None`` for a completion bound to no turn), and ``target``, the target the parked turn
     ran, as bound on the completion: it is
@@ -350,139 +289,21 @@ async def _mint_completion(
             route.door,
             outcome,
             route,
-            inbound_kind=inbound_kind,
+            participant_sent=participant_sent_turn(inbound_kind=inbound_kind, engine_originated=False),
             target_action=None,
             target=target,
             unseen_pending=None,
         ),
     )
-    await cache.get_conversations_manager().records.create_record(record, route=route, refresh_mode=True)
+
+    async def create(minted: ConversationRecord) -> None:
+        await cache.get_conversations_manager().records.create_record(minted, route=route, refresh_mode=True)
+
+    record = await write_answer(record, route, create, principal=acting_principal())
     await announce_failed_turn(record)
     if record.delivery_status is not DeliveryStatus.SILENT:
         spawn_delivery(completion_id)
     return {"message_id": completion_id}
-
-
-async def deliver_agent_completion(
-    thread_id: str | None = None,
-    result: Any = None,
-    completion_id: str | None = None,
-    status: str | None = None,
-    message_id: str | None = None,
-    reply: str | None = None,
-    *,
-    inbound_kind: Literal["message", "event"],
-    target_name: str,
-) -> dict[str, str | None]:
-    """Deliver a resumed agent turn's FINAL answer back into its originating thread.
-
-    The completion continuation the conversation door bound around a parked agent turn: a
-    resumed run's driver fires it by name with the generic contract payload — the bound context
-    (the address's ``thread_id`` and context) merged with ``{result, completion_id, status}``
-    — when the run drives to a terminal out of band. It reverses the thread to its route +
-    address, mints the outcome as a record keyed by ``completion_id`` (:func:`_mint_completion`),
-    and hands it to the SAME delivery machine a produced answer takes — never appending to the
-    agent's memory (the resumed run already recorded the answer in its own checkpoint).
-
-    ``status`` names the terminal outcome with the shared contract vocabulary, exactly as the
-    tool-route sibling :func:`deliver_tool_completion` reads it (:func:`_terminal_kind`):
-    :data:`PARK_COMPLETION_SUCCEEDED` delivers ``result`` as the answer;
-    :data:`PARK_COMPLETION_WITHDRAWN` (the platform took the run down on purpose) delivers NOTHING
-    — no record read, no thread resolved, no mint, no send, no warning — and returns
-    ``{"message_id": None}``, the same answer on every redelivery; every other shape — the explicit
-    :data:`PARK_COMPLETION_FAILED`, an UNSTAMPED fire (``None``), and an UNRECOGNIZED value
-    alike — is a non-success terminal (an agent route carries no error mapping) recorded as an
-    ``error`` outcome carrying the run's detail and delivered as the failed turn's line
-    (:func:`failure_line`), so a failed/stopped/aborted resume is never silently dropped and
-    a fire this tool cannot read never delivers a non-success payload as if it were the answer.
-    Both fail-safe shapes are a resumer/delivery version skew, so each is warned about by
-    :func:`_announce_non_success` — that log is their only detection.
-
-    ``completion_id`` is the stable idempotency id of the resolved step: the delivery
-    record is keyed by it, so a lease-lapse re-drive that fires the completion a second time
-    with the same id finds the record already committed and is a benign no-op — the durable
-    record commit is the exactly-once point (as far as the store makes it: the record write is a
-    best-effort HSET, so this read-then-write is the caller-side dedupe, not a store-enforced
-    uniqueness constraint — two fires racing the same id can both pass the read). A successful
-    ``result`` maps exactly as the live turn maps its run's value (:func:`_resumed_agent_outcome`):
-    a blank answer, or a success fire carrying NO ``result`` at all, is the live turn's empty-answer
-    failure, so it is never a silent non-delivery. Returns ``{"message_id": completion_id}`` for
-    the minted (or already minted) record. An unresolvable thread raises
-    :class:`CompletionDeliveryError` loudly.
-
-    ``thread_id`` is defaulted only so a fire carrying NO delivery address is handled rather
-    than crashing the resumer: nothing reverses a completion id to a thread, so such a fire is a
-    LOGGED no-op returning ``{"message_id": None}``. Every binding this module makes carries the
-    address.
-
-    The two missing halves are answered differently ON PURPOSE. A missing ``completion_id``
-    RAISES: it is the idempotency key and nothing can guess a stable one, so delivering anyway
-    would risk a duplicate reply on every retry — worse for the person reading the thread than a
-    bounded retry of a malformed fire. A missing ``thread_id`` DROPS: the payload is permanently
-    unroutable, so raising would only buy an unending retry storm against a fire no attempt can
-    ever land.
-
-    ``message_id`` is the originating turn's intake record id, carried on the completion binding so
-    a ``reply_expr`` reply rebuilds ``$turn`` from that record (:func:`_rebuilt_turn`).
-    ``inbound_kind`` is who sent the originating turn, carried on the same binding: a failure of a
-    turn the participant sent (``"message"``) delivers the route's fixed text when the run gave no
-    reply, and one the participant did not send (``"event"``) delivers nothing then — its record
-    carries the error and the ERROR log names it. Required: a fire without it fails on the call.
-
-    ``target_name`` is the agent the parked turn ran, carried on the same binding: the minted record
-    carries it as its target (:func:`_mint_completion`), so the answer is that agent's own output
-    whether or not the originating record is still held. Required: a fire without it fails on the call.
-
-    ``reply`` is the participant-facing text the run's failure carried, present only on a
-    :data:`PARK_COMPLETION_FAILED` fire: it is the failed turn's line whoever sent the turn
-    (:func:`failure_line`). It is validated at entry, and a reply on any other status raises,
-    before any record read or mint (:func:`_admitted_terminal`).
-    """
-    completion_id, kind = _admitted_terminal("deliver_agent_completion", completion_id, status, reply)
-    if kind == "withdrawn":
-        # A deliberate takedown: nothing is said to the person, and nothing anchors a record.
-        return {"message_id": None}
-    existing = await cache.get_conversations_manager().records.get_record(completion_id)
-    if existing is not None:
-        # A redelivered completion for a step whose durable record already committed (a
-        # lease-lapse re-drive): the exactly-once point is passed, so this is a benign no-op.
-        # Read BEFORE the address guard, so a re-drive of an already-delivered step takes
-        # this benign path even when the second fire lost its address.
-        return {"message_id": completion_id}
-    if not thread_id:
-        # A fire whose completion binding carried no address: nothing can route it and no retry
-        # ever will, so it is dropped LOUDLY rather than raising the retriable delivery error.
-        logger.error(
-            "conversations: an agent park completion (%s) fired with no bound thread_id; it carries no delivery "
-            "address, so the resumed answer cannot be routed and is dropped",
-            completion_id,
-        )
-        return {"message_id": None}
-    route, client_address = await resolve_completion_target(thread_id)
-    target: TurnTarget = ("agent", target_name)
-    parked = await _parked_turn(message_id)
-    outcome: _ResolvedOutcome | _FailedOutcome | _SilentOutcome
-    if kind == "succeeded":
-        mapped = await _resumed_agent_outcome(
-            result, route=route, client_address=client_address, target=target, parked=parked
-        )
-        outcome = mapped
-    else:
-        # A non-success terminal: the record keeps the run's detail, and the line is the target's
-        # reply when the failure carries one, else what the turn's sender is owed — never the raw
-        # terminal detail.
-        _announce_non_success(COMPLETION_TOOL_NAME, completion_id, status)
-        outcome = _FailedOutcome(error=failed_outcome_detail(result), reply=reply)
-    return await _mint_completion(
-        route=route,
-        completion_id=completion_id,
-        turn_message_id=message_id,
-        thread_id=thread_id,
-        client_address=client_address,
-        inbound_kind=inbound_kind,
-        outcome=outcome,
-        target=target,
-    )
 
 
 async def deliver_tool_completion(
@@ -499,14 +320,13 @@ async def deliver_tool_completion(
 ) -> dict[str, str | None]:
     """Deliver a resumed TOOL route's deferred outcome back into its originating thread.
 
-    The GENERIC sibling of :func:`deliver_agent_completion`: the completion continuation the
-    conversation door binds around a parked tool turn. When the parked tool's own resumer
-    drives to a clean terminal out of band, the platform fires this by name with the bound
-    context (the originating ``route_name``, ``message_id``, ``inbound_kind`` and ``target_name``) plus
-    the address's ``thread_id`` and ``{completion_id, result, status}``. It reverses the thread to
-    its delivery address (the SAME reversal an agent completion uses — a tool turn runs under the
-    same reversible bridge thread), maps the terminal ``result`` through the ORIGINATING route's ``reply_expr`` (the
-    SAME mapping the live tool turn applied), mints the outcome as a record keyed by
+    The completion continuation the conversation door binds around a parked tool turn. When the
+    parked tool's own resumer drives to a clean terminal out of band, the platform fires this by
+    name with the bound context (the originating ``route_name``, ``message_id``, ``inbound_kind``
+    and ``target_name``) plus the address's ``thread_id`` and ``{completion_id, result, status}``. It
+    reverses the thread to its delivery address (a tool turn runs under a reversible bridge
+    thread), maps the terminal ``result`` through the ORIGINATING route's ``reply_expr`` (the SAME
+    mapping the live tool turn applied), mints the outcome as a record keyed by
     ``completion_id`` (:func:`_mint_completion`) and hands it to the SAME delivery machine a
     produced answer takes.
 
@@ -548,18 +368,16 @@ async def deliver_tool_completion(
     reverses. A vanished originating route raises :class:`CompletionDeliveryError` loudly so the
     resumer's at-least-once seam retains and retries rather than dropping the outcome.
 
-    The two halves of the fire's address are guarded differently ON PURPOSE — the same doctrine
-    :func:`deliver_agent_completion` states. A missing ``completion_id`` RAISES: it is the
-    idempotency key and nothing can guess a stable one, so delivering anyway would key every
-    key-less fire onto ONE record — the second such terminal, from an unrelated park, would read
-    the first as already delivered and vanish. A missing ``thread_id`` DROPS (logged,
-    ``{"message_id": None}``): nothing reverses a completion id to a thread, so the payload is
-    permanently unroutable and raising the retriable error would only buy an unending retry storm
-    against a fire no attempt can ever land. An unresolvable but PRESENT thread still raises —
-    that one can come back (a route can be restored), so it is the resumer's to retry.
+    The two halves of the fire's address are guarded differently ON PURPOSE. A missing ``completion_id`` RAISES: it
+    is the idempotency key and nothing can guess a stable one, so delivering anyway would key every key-less fire
+    onto ONE record — the second such terminal, from an unrelated park, would read the first as already delivered
+    and vanish. A missing ``thread_id`` DROPS (logged, ``{"message_id": None}``): nothing reverses a completion id
+    to a thread, so the payload is permanently unroutable and raising the retriable error would only buy an unending
+    retry storm against a fire no attempt can ever land. An unresolvable but PRESENT thread still raises — that one
+    can come back (a route can be restored), so it is the resumer's to retry.
 
     ``message_id`` is the originating turn's intake record id, carried on the completion binding so a
-    ``reply_expr`` rebuilds ``$turn`` from that record (:func:`_rebuilt_turn`). ``inbound_kind`` is
+    ``reply_expr`` rebuilds ``$turn`` from that record (:func:`_resumed_tool_parts`). ``inbound_kind`` is
     who sent the originating turn, carried on the same binding: a failure of a turn the participant
     sent (``"message"``) delivers the delivery route's fixed text when the run gave no reply, and
     one the participant did not send (``"event"``) delivers nothing then — its record carries the

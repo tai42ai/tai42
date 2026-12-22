@@ -10,6 +10,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
+
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.hooks.runs.loud import HOOK_RUN_FAILED_EVENT_TOPIC
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep
@@ -32,8 +34,7 @@ class _Held:
 
     def around(self, write):
         async def _held(*args, **kwargs):
-            while not self._cancelled():
-                await asyncio.sleep(0.005)
+            await poll_until(self._cancelled)
             return await write(*args, **kwargs)
 
         return _held
@@ -118,8 +119,8 @@ async def test_a_release_that_hangs_after_the_cancel_is_cancelled_after_one_more
     caplog.set_level(logging.ERROR)
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
-    await world.interactions.parked_started.wait()
-    await asyncio.wait_for(stop_hook_runs_sweep(), timeout=5)
+    await wait_reached(world.interactions.parked_started, "the parked listing")
+    await asyncio.wait_for(stop_hook_runs_sweep(), timeout=WAIT_TIMEOUT_S)
 
     assert [r for r in caplog.records if r.levelno == logging.ERROR and run_id in r.getMessage()]
     run = await get_run(manager, run_id)
@@ -138,7 +139,7 @@ async def test_a_verdict_write_that_hangs_after_the_cancel_is_cancelled_after_on
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
     await asyncio.sleep(0)
-    await asyncio.wait_for(stop_hook_runs_sweep(), timeout=5)
+    await asyncio.wait_for(stop_hook_runs_sweep(), timeout=WAIT_TIMEOUT_S)
 
     assert [r for r in caplog.records if r.levelno == logging.ERROR and run_id in r.getMessage()]
     run = await get_run(manager, run_id)
@@ -158,17 +159,17 @@ async def test_the_stop_ends_one_grace_after_its_second_cancel_when_every_store_
     stores_back = asyncio.Event()
 
     async def _hang_until_back(*args, **kwargs):
-        await stores_back.wait()
+        await park_until(stores_back)
 
     caplog.set_level(logging.ERROR)
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
-    await started.wait()
+    await wait_reached(started, "the tool's start")
     monkeypatch.setattr(ToolRunStore, "mark_terminal_if_running", _hang_until_back)
     monkeypatch.setattr(manager, "_fail_run", _hang_until_back)
     monkeypatch.setattr(manager, "_release_run", _hang_until_back)
 
     try:
-        await asyncio.wait_for(stop_hook_runs_sweep(), timeout=5)
+        await asyncio.wait_for(stop_hook_runs_sweep(), timeout=WAIT_TIMEOUT_S)
         errors = [r.getMessage() for r in caplog.records if r.levelno == logging.ERROR]
         left = [message for message in errors if "left to the lease" in message]
         assert len(left) == 1, errors

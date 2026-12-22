@@ -7,6 +7,7 @@ import logging
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.template import TemplatedText
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control.policy import PolicyEnforcer
@@ -19,12 +20,12 @@ from tai42_skeleton.access_control.standing import (
     resolve_standing,
 )
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx
+from .conftest import FakeAccessControlPg, FakeRedis
 
 
 @pytest.fixture
 def enforcer(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg) -> PolicyEnforcer:
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
     return PolicyEnforcer(AccessControlSettings())
 
 
@@ -55,6 +56,7 @@ async def test_an_unowned_principal_stands_on_its_own_policy(enforcer, pg):
         owner_policy=None,
         effective_scopes=["a", "b"],
         is_admin=False,
+        principal_is_admin=False,
     )
     assert standing.policy.scopes == ["a", "b"]
 
@@ -75,6 +77,27 @@ async def test_an_admin_owners_condition_free_key_is_admin(enforcer, pg):
     pg.add_policy("o1", scopes=["*"])
     standing = await resolve_standing(enforcer, "k1", version=0, verified_claims=None)
     assert standing.is_admin is True
+
+
+async def test_an_admin_owners_narrowed_key_is_no_admin_and_acts_for_an_administrator(enforcer, pg):
+    pg.add_policy("k1", scopes=["a"], policy_data={OWNER_USER_ID_CLAIM: "o1"})
+    pg.add_policy("o1", scopes=["*"])
+    standing = await resolve_standing(enforcer, "k1", version=0, verified_claims=None)
+    assert (standing.is_admin, standing.principal_is_admin) == (False, True)
+
+
+async def test_a_member_owners_key_acts_for_no_administrator(enforcer, pg):
+    pg.add_policy("k1", scopes=["*"], policy_data={OWNER_USER_ID_CLAIM: "o1"})
+    pg.add_policy("o1", scopes=["a"])
+    standing = await resolve_standing(enforcer, "k1", version=0, verified_claims=None)
+    assert (standing.is_admin, standing.principal_is_admin) == (False, False)
+
+
+@pytest.mark.parametrize(("scopes", "admin"), [(["*"], True), (["a"], False)])
+async def test_an_unowned_principal_s_role_is_its_own_verdict(enforcer, pg, scopes, admin):
+    pg.add_policy("u1", scopes=scopes)
+    standing = await resolve_standing(enforcer, "u1", version=0, verified_claims=None)
+    assert (standing.is_admin, standing.principal_is_admin) == (admin, admin)
 
 
 async def test_a_disabled_owner_denies_naming_the_owner(enforcer, pg):

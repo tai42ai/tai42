@@ -13,22 +13,19 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import socket
 from collections.abc import Sequence
 from typing import Any
 
-import pytest
-
-pytest.importorskip("psycopg")
-pytest.importorskip("psycopg_pool")
-
 import psycopg
+import pytest
 from pydantic import SecretStr
 from tai42_contract.errors import ClientDisconnectedError
 
 from tai42_kit.clients import PostgresConnectionOptions, PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl import postgres as pg_mod
 from tai42_kit.loop_bound import release_loop_bound_resources
+
+from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 
 _MARKER_PASSWORD = "m4rker-pw-never-logged"
 _DSN = f"postgresql://u:{_MARKER_PASSWORD}@h:5433/db"
@@ -238,7 +235,7 @@ async def test_a_dedicated_pool_on_a_dsn_retries_by_its_options(
     monkeypatch: pytest.MonkeyPatch, sleeps: list[float], pools: _Pools
 ) -> None:
     connects = _install_connects(monkeypatch, [_refused(1), _refused(2)])
-    await pg_mod.open_dedicated_pool(_DSN, role="store", options=PostgresConnectionOptions(pg_retry_attempts=2))
+    await pg_mod.open_dedicated_pool(_DSN, role="checkpoint", options=PostgresConnectionOptions(pg_retry_attempts=2))
     assert connects.calls == 3
 
 
@@ -248,13 +245,13 @@ async def test_a_dedicated_pool_on_a_dsn_without_options_tries_once_and_reads_no
     monkeypatch.setenv("PG_RETRY_ATTEMPTS", "2")
     connects = _install_connects(monkeypatch, [_refused(1)])
     with pytest.raises(psycopg.OperationalError):
-        await pg_mod.open_dedicated_pool(_DSN, role="store")
+        await pg_mod.open_dedicated_pool(_DSN, role="checkpoint")
     assert connects.calls == 1
 
 
 async def test_a_dedicated_pool_on_settings_refuses_separate_options() -> None:
     with pytest.raises(TypeError, match="options"):
-        await pg_mod.open_dedicated_pool(_settings(0), role="store", options=PostgresConnectionOptions())
+        await pg_mod.open_dedicated_pool(_settings(0), role="checkpoint", options=PostgresConnectionOptions())
 
 
 async def test_a_pinned_connection_retries(monkeypatch: pytest.MonkeyPatch, sleeps: list[float], pools: _Pools) -> None:
@@ -293,14 +290,6 @@ async def test_the_rebuild_after_an_eviction_retries(
         await release_loop_bound_resources()
 
 
-def _closed_loopback_port() -> int:
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    probe.bind(("127.0.0.1", 0))
-    port = probe.getsockname()[1]
-    probe.close()
-    return port
-
-
 async def test_a_real_refused_port_is_dialled_once_per_attempt_then_raises_with_the_note(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -313,7 +302,7 @@ async def test_a_real_refused_port_is_dialled_once_per_attempt_then_raises_with_
         return await real_connect(conninfo, **kwargs)
 
     monkeypatch.setattr(pg_mod.AsyncConnection, "connect", _counting_connect)
-    dsn = f"postgresql://u:{_MARKER_PASSWORD}@127.0.0.1:{_closed_loopback_port()}/db?connect_timeout=2"
+    dsn = f"postgresql://u:{_MARKER_PASSWORD}@127.0.0.1:{closed_loopback_port()}/db?connect_timeout=2"
     with pytest.raises(psycopg.OperationalError) as excinfo:
         await pg_mod._open_named_pool(dsn, min_size=1, max_size=1, name="refused", retry_attempts=2)
     assert calls == 3

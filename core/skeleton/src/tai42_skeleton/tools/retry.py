@@ -2,24 +2,20 @@
 
 THE SEAM
 --------
-Retry happens at the host dispatch chokepoint (``ToolBinding._dispatch_tool``),
-INSIDE the runs-index record and the attribution stamp and AFTER the
-execution-identity authorization and the tool resolution — so a retried call is
-ONE logical dispatch: one run-index row (its terminal outcome is the FINAL
-result), one authorization decision, one resolved target re-fired per attempt.
-Every consumer of the seam (composed tools, agents-as-tools, hooks, backend workers,
-direct calls) shares the behavior because they all dispatch through
-``run_tool``. A client-tool handle's ``invoke`` (an in-process agent's own tool
-call, ``get_client_tools``) sits deliberately OUTSIDE this seam: there a tool
-failure surfaces to the agent as a ``ClientToolError`` and the agent loop owns
-the recovery decision — an automatic retry would silently rewrite what the model
-observed.
+Retry happens at the ``run_tool`` seam every tool call goes through, INSIDE the
+runs-index record and the attribution stamp and AFTER the execution-identity
+authorization and the tool resolution — so a retried call is ONE logical dispatch:
+one run-index row (its terminal outcome is the FINAL result, each attempt's outcome
+recorded on it), one authorization decision, one resolved target re-fired per attempt.
+Every door shares the behavior — composed tools, hooks, backend workers, direct calls,
+the MCP ``tools/call`` edge and the client-tool handle an in-process agent invokes,
+whose tool failure reaches the agent as a ``ClientToolError`` only once the declared
+policy's attempts are spent.
 
 OPT-IN, ALLOWLIST, BOUNDED
 --------------------------
-No declared policy means ``dispatch_with_retry`` awaits the attempt once and
-adds NOTHING — no span, no sleep, no wrapper semantics — the byte-identical
-no-policy guarantee. With a policy, only an error the classification door
+No declared policy means ``dispatch_with_retry`` awaits the attempt once — no
+span, no sleep — and records its one outcome. With a policy, only an error the classification door
 admits is retried (:func:`_retry_delay`): an explicit boolean ``retryable``
 verdict on the error wins in both directions (the ``ChannelDeliveryError``
 shape), otherwise the error's :class:`~tai42_contract.errors.ErrorKind` must
@@ -63,6 +59,7 @@ from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
 from tai42_contract.tools import DEFAULT_RETRYABLE_KINDS, NEVER_RETRYABLE_KINDS, ToolRetryPolicy
 
 from tai42_skeleton.monitoring.span_metadata import _declared_retry_after, _explicit_retry_verdict, error_span_metadata
+from tai42_skeleton.runs.recorded_values import error_text
 
 logger = logging.getLogger(__name__)
 
@@ -166,7 +163,7 @@ class _AttemptSpan:
             return
         self._span.update(
             level=MonitoringLevel.ERROR,
-            status_message=str(exc),
+            status_message=error_text(exc),
             metadata=error_span_metadata(exc, retryable=retryable),
         )
 
@@ -193,31 +190,50 @@ def _attempt_span(tool_name: str, attempt: int, max_attempts: int) -> Iterator[_
         yield _AttemptSpan(span)
 
 
+def _attempt_outcome(attempt: int, exc: Exception | None, *, retried: bool = False) -> dict[str, Any]:
+    """One attempt's outcome as a run records it: its number, ``success`` or ``error`` with the error's kind."""
+    if exc is None:
+        return {"attempt": attempt, "outcome": "success"}
+    return {"attempt": attempt, "outcome": "error", "error_kind": str(error_kind(exc)), "retried": retried}
+
+
 async def dispatch_with_retry(
-    tool_name: str, policy: ToolRetryPolicy | None, attempt_fn: Callable[[], Awaitable[Any]]
+    tool_name: str,
+    policy: ToolRetryPolicy | None,
+    attempt_fn: Callable[[], Awaitable[Any]],
+    *,
+    on_attempt: Callable[[dict[str, Any]], None] | None = None,
 ) -> Any:
     """Run one logical tool dispatch under ``policy``.
 
     Fires ``attempt_fn`` up to ``max_attempts`` times, sleeping the classified backoff between
     attempts and propagating the LAST error (honest — never an earlier one replayed) when the
-    budget is spent or the failure is not admitted for retry.
+    budget is spent or the failure is not admitted for retry. ``on_attempt`` receives each
+    attempt's outcome as it ends, so a recovered call is on the run's record.
 
-    With ``policy=None`` this IS ``await attempt_fn()`` — one attempt, no span,
-    no sleep, nothing added: the no-policy byte-identical guarantee. Only an
-    ``Exception`` enters the retry decision; ``asyncio.CancelledError`` and any
-    other ``BaseException`` propagate immediately.
+    With ``policy=None`` this is one attempt, no span, no sleep. Only an ``Exception`` enters the
+    retry decision or the outcome record; ``asyncio.CancelledError`` and any other
+    ``BaseException`` propagate immediately.
     """
+    note = on_attempt if on_attempt is not None else _note_nothing
     if policy is None:
-        return await attempt_fn()
+        try:
+            result = await attempt_fn()
+        except Exception as exc:
+            note(_attempt_outcome(1, exc))
+            raise
+        note(_attempt_outcome(1, None))
+        return result
     attempt = 0
     while True:
         attempt += 1
         with _attempt_span(tool_name, attempt, policy.max_attempts) as attempt_span:
             try:
-                return await attempt_fn()
+                result = await attempt_fn()
             except Exception as exc:
                 delay = _retry_delay(exc, policy, attempt)
                 attempt_span.fail(exc, retryable=delay is not None)
+                note(_attempt_outcome(attempt, exc, retried=delay is not None))
                 if delay is None:
                     raise
                 logger.warning(
@@ -228,7 +244,14 @@ async def dispatch_with_retry(
                     delay,
                     exc_info=exc,
                 )
+            else:
+                note(_attempt_outcome(attempt, None))
+                return result
         await _sleep(delay)
+
+
+def _note_nothing(_outcome: dict[str, Any]) -> None:
+    """The outcome sink of a dispatch whose attempts no run records."""
 
 
 __all__ = ["ToolRetryRegistry", "dispatch_with_retry"]

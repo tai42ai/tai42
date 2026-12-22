@@ -26,6 +26,7 @@ import pytest
 from starlette.applications import Starlette
 from starlette.types import ASGIApp
 from tai42_contract.sub_mcp import RouteConfig
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, poll_until_blocking, wait_reached
 
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import sub_mcp_app as sub_mcp_app_module
@@ -38,7 +39,7 @@ from tai42_skeleton.app.sub_mcp_app import (
 )
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
-from ._deferred_retire_tail import DEFERRED_TAIL_BOUND_S
+from ._deferred_retire_tail import deferred_tails_finished
 
 
 class _FakeLifespan(SubAppLifespan):
@@ -274,7 +275,6 @@ async def test_a_mount_session_driving_a_reload_keeps_its_lifespan_until_it_answ
     mount, and the mount's lifespan — the transport carrying the call's reply — closes only
     after the call has answered, with the retired generation's other transports."""
     from tai42_skeleton.app import epoch as epoch_mod
-    from tai42_skeleton.app import epoch_retire as epoch_retire_mod
     from tai42_skeleton.app.instance import app
     from tai42_skeleton.app.reload_gate import reload_gate
 
@@ -314,8 +314,7 @@ async def test_a_mount_session_driving_a_reload_keeps_its_lifespan_until_it_answ
         await _driver()
 
     await admission_mod.EpochAdmissionApp(_app, boot)({"type": "http"}, None, None)  # type: ignore[arg-type]
-    async with asyncio.timeout(DEFERRED_TAIL_BOUND_S):
-        await asyncio.gather(*epoch_retire_mod._deferred_retire_tasks)
+    await deferred_tails_finished()
     assert order == ["driver answered", "mount closed"]
 
 
@@ -363,7 +362,7 @@ async def test_route_mutation_runs_on_a_backend_job_loop():
 
     thread = threading.Thread(target=on_job_loop)
     thread.start()
-    thread.join()
+    await poll_until(lambda: not thread.is_alive())
 
     assert not captured, f"route mutation raised on a backend job loop: {captured}"
     assert "b" in r.routes
@@ -495,7 +494,7 @@ async def test_unauthenticated_request_is_denied_by_the_real_resource_guard():
             return ["protected-res"]
 
     class _Authenticate:
-        # Stand in for the upstream AuthenticationMiddleware: populate an
+        # Stand in for the upstream access decision middleware: populate an
         # authenticated user + wildcard scopes ONLY when a credential is present, so
         # the real ResourceGuardMiddleware below makes the genuine allow/deny call.
         def __init__(self, app):
@@ -690,12 +689,29 @@ def _gated_tools(gate: asyncio.Event, gated_name: str):
     """A fake ``tools`` whose ``get_tool`` parks on ``gate`` for one tool name (the
     build that must be superseded), passing every other name straight through."""
 
+    tools = SimpleNamespace(parked=asyncio.Event())
+
     async def get_tool(name: str) -> str:
         if name == gated_name:
-            await gate.wait()
+            tools.parked.set()
+            await park_until(gate)
         return name
 
-    return SimpleNamespace(get_tool=get_tool)
+    tools.get_tool = get_tool
+    return tools
+
+
+class _PublishingLock(asyncio.Lock):
+    """An ``asyncio.Lock`` publishing its first contended acquire: ``waiting`` is set as a holder parks behind it."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.waiting = asyncio.Event()
+
+    async def acquire(self) -> bool:
+        if self.locked():
+            self.waiting.set()
+        return await super().acquire()
 
 
 async def test_replace_during_build_serves_newest_and_closes_stale(monkeypatch):
@@ -711,8 +727,7 @@ async def test_replace_during_build_serves_newest_and_closes_stale(monkeypatch):
     await r.bind_route("svc", ["old"], transport="http")
     build_task = asyncio.create_task(r._get_or_build_app("svc"))
     # Let the build reach the parked get_tool("old").
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
 
     # REPLACE the live slug while the build is parked.
     await r.bind_route("svc", ["new"], transport="http")
@@ -746,8 +761,7 @@ async def test_unregister_during_build_returns_none_and_closes_orphan(monkeypatc
 
     await r.bind_route("svc", ["old"], transport="http")
     build_task = asyncio.create_task(r._get_or_build_app("svc"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
 
     await r.unregister_sub_mcp_app("svc")
     gate.set()
@@ -770,8 +784,7 @@ async def test_reset_then_reregister_during_build_does_not_cache_stale(monkeypat
 
     await r.bind_route("svc", ["old"], transport="http")
     build_task = asyncio.create_task(r._get_or_build_app("svc"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
 
     r.reset()
     await r.bind_route("svc", ["new"], transport="http")
@@ -851,15 +864,14 @@ async def test_concurrent_build_waiter_returns_the_cached_app(monkeypatch):
     gate = asyncio.Event()
     r = _router()
     r._owner_loop = asyncio.get_running_loop()
+    r._build_lock = _PublishingLock()
     r._app.tools = _gated_tools(gate, "t")
 
     await r.bind_route("svc", ["t"], transport="http")
     first = asyncio.create_task(r._get_or_build_app("svc"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
     second = asyncio.create_task(r._get_or_build_app("svc"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._build_lock.waiting, "the second build parked on the build lock")
 
     gate.set()
     a, b = await asyncio.gather(first, second)
@@ -874,15 +886,14 @@ async def test_build_lock_waiter_returns_none_when_slug_unregistered(monkeypatch
     gate = asyncio.Event()
     r = _router()
     r._owner_loop = asyncio.get_running_loop()
+    r._build_lock = _PublishingLock()
     r._app.tools = _gated_tools(gate, "t")
 
     await r.bind_route("svc", ["t"], transport="http")
     first = asyncio.create_task(r._get_or_build_app("svc"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._app.tools.parked, "the first build parked in its tool listing")
     second = asyncio.create_task(r._get_or_build_app("svc"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await wait_reached(r._build_lock.waiting, "the second build parked on the build lock")
 
     await r.unregister_sub_mcp_app("svc")
     gate.set()
@@ -926,11 +937,11 @@ async def test_build_propagates_a_lifespan_enter_failure(monkeypatch):
         await r._get_or_build_app("svc")
 
 
-async def test_every_built_sub_mcp_server_carries_the_dispatch_scope_middleware(monkeypatch):
-    # Each sub-MCP mount builds its own FastMCP; the dispatch-scope middleware rides every one, so
+async def test_every_built_sub_mcp_server_carries_the_mcp_tool_edge_middleware(monkeypatch):
+    # Each sub-MCP mount builds its own FastMCP; the MCP tool edge middleware rides every one, so
     # the mount reads the park marker on ``tools/call`` and advertises it on ``tools/list`` exactly
     # as the main server does.
-    from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
+    from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
     built_apps = _install_fake_fastmcp(monkeypatch)
     r = _router()
@@ -940,8 +951,8 @@ async def test_every_built_sub_mcp_server_carries_the_dispatch_scope_middleware(
     await r.bind_route("svc", ["t"], transport="http")
     await r._get_or_build_app("svc")
 
-    assert [type(m) for m in built_apps[0].server_middleware if isinstance(m, DispatchScopeMiddleware)] == [
-        DispatchScopeMiddleware
+    assert [type(m) for m in built_apps[0].server_middleware if isinstance(m, McpToolEdgeMiddleware)] == [
+        McpToolEdgeMiddleware
     ]
 
 
@@ -989,7 +1000,9 @@ def test_a_replace_register_from_another_loop_awaits_the_close_on_the_owner_loop
     owner_thread.start()
     r._owner_loop = owner_loop
 
-    asyncio.run_coroutine_threadsafe(r.register_sub_mcp_app("svc", [], transport="stdio"), owner_loop).result(5)
+    asyncio.run_coroutine_threadsafe(r.register_sub_mcp_app("svc", [], transport="stdio"), owner_loop).result(
+        WAIT_TIMEOUT_S
+    )
     closed_on: dict[str, Any] = {}
 
     async def _record() -> None:
@@ -1007,7 +1020,7 @@ def test_a_replace_register_from_another_loop_awaits_the_close_on_the_owner_loop
         assert "Error shutting down MCP app svc" in caplog.text
     finally:
         owner_loop.call_soon_threadsafe(owner_loop.stop)
-        owner_thread.join(timeout=5.0)
+        poll_until_blocking(lambda: not owner_thread.is_alive())
         owner_loop.close()
 
 
@@ -1030,7 +1043,7 @@ def test_reset_does_not_deadlock_on_a_parked_owner_loop(caplog):
 
     owner_thread = threading.Thread(target=_run_owner, daemon=True)
     owner_thread.start()
-    owner_ready.wait()
+    poll_until_blocking(owner_ready.is_set)
     r._owner_loop = owner_loop
 
     # Register the slug on the owner loop, then record a stale stack whose close
@@ -1056,7 +1069,7 @@ def test_reset_does_not_deadlock_on_a_parked_owner_loop(caplog):
         unpark.result()
 
     owner_loop.call_soon_threadsafe(_park)
-    parked.wait()
+    poll_until_blocking(parked.is_set)
 
     # From a foreign thread, drive reset(): the stale stack's close must be SCHEDULED
     # onto the owner loop, not block-waited.
@@ -1074,22 +1087,22 @@ def test_reset_does_not_deadlock_on_a_parked_owner_loop(caplog):
     foreign_thread = threading.Thread(target=_foreign, daemon=True)
     foreign_thread.start()
 
-    assert reset_done.wait(timeout=5.0), "reset() block-waited on the parked owner loop (deadlock)"
+    assert reset_done.wait(timeout=WAIT_TIMEOUT_S), "reset() block-waited on the parked owner loop (deadlock)"
     assert "exc" not in reset_err
     # The close cannot have run yet — the owner loop is still parked.
     assert not close_ran.is_set()
 
     with caplog.at_level(logging.ERROR, logger="tai42_skeleton.app.sub_mcp_app"):
         unpark.set_result(None)  # release the owner loop
-        assert close_ran.wait(timeout=5.0)
+        assert close_ran.wait(timeout=WAIT_TIMEOUT_S)
         # Let the done-callback fire on the owner loop.
         drained = threading.Event()
         owner_loop.call_soon_threadsafe(drained.set)
-        drained.wait(timeout=5.0)
+        poll_until_blocking(drained.is_set)
 
     assert closed_on["loop"] is owner_loop  # closed on the loop that entered it
     assert "teardown boom" in caplog.text  # the failure was surfaced, not lost
 
     owner_loop.call_soon_threadsafe(owner_loop.stop)
-    owner_thread.join(timeout=5.0)
+    poll_until_blocking(lambda: not owner_thread.is_alive())
     owner_loop.close()

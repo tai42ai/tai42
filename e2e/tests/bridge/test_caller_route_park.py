@@ -14,15 +14,14 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
-from tai42_e2e import wait_for_async
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.probe_records import wait_decoded_records
+from tai42_e2e.tool_runs import await_status, submit
 from tai42_e2e.webchat import WebChatClient
 
-from ._bridge_support import BridgeHarness, wait_probe_record
+from ._bridge_support import BridgeHarness
 
 pytestmark = [
     pytest.mark.needs(
@@ -33,10 +32,6 @@ pytestmark = [
         "setting:conversations",
         "setting:seeded-access-control",
         "store:redis",
-    ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("llm"),
-        reason="scripted llm_stub is the 'llm' mock leg (bridge LLM env); the real leg runs under TAI_E2E_REAL",
     ),
 ]
 
@@ -54,8 +49,8 @@ _HOOK_RESUME_EXPR = '[$parked[] | select(.status == "asking" and .to == "caller"
 async def _open_caller_route_visitor(bridge: BridgeHarness, uniq: Callable[[str], str]) -> WebChatClient:
     identity = uniq("crp-site").replace("_", "-")
     route_name = uniq("crp-route").replace("_", "-")
-    execution_key = uniq("crp-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("crp-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     # Multichannel resolves a PERSON for the turn, so its subject carries BOTH a ``thread`` and a
     # ``person`` candidate key — the caller ask indexes under each, and the door's ``$parked`` read
     # unions the two keys, so the de-duplication that lists the one ask once is genuinely exercised.
@@ -63,7 +58,7 @@ async def _open_caller_route_visitor(bridge: BridgeHarness, uniq: Callable[[str]
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="held_route_park",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="web",
         our_identity=identity,
         start_expr="{marker: .message}",
@@ -85,7 +80,7 @@ async def test_a_route_parked_caller_ask_is_listed_once_and_resumed_by_the_door(
     marker = uniq("crp-msg")
     sent = await web.send(marker)
     assert sent.status_code == 200, sent.text
-    parked = await wait_probe_record(bridge, f"held_route_park:{marker}", deadline=20.0)
+    parked = await wait_decoded_records(bridge.stack, f"held_route_park:{marker}", deadline=20.0)
     assert len(parked) == 1, f"expected exactly one park record, got {parked!r}"
     replayed = await web.frames()
     directions = [data["direction"] for event, data in replayed if event == "chat.message"]
@@ -117,7 +112,7 @@ async def test_a_route_parked_caller_ask_resumes_from_a_direct_run_on_its_subjec
     marker = uniq("crp-dr-msg")
     sent = await web.send(marker)
     assert sent.status_code == 200, sent.text
-    parked = await wait_probe_record(bridge, f"held_route_park:{marker}", deadline=20.0)
+    parked = await wait_decoded_records(bridge.stack, f"held_route_park:{marker}", deadline=20.0)
     assert len(parked) == 1, f"expected exactly one park record, got {parked!r}"
     park = json.loads(parked[0]) if isinstance(parked[0], str) else parked[0]
     subject = park["subject"]
@@ -131,18 +126,9 @@ async def test_a_route_parked_caller_ask_resumes_from_a_direct_run_on_its_subjec
         "key": subject["by_kind"]["thread"],
     }
     api = bridge.api(port=bridge.stack.port_a, token=bridge.root_token)
-    submitted = await api.post(
-        "/api/tool-runs",
-        json={"tool_name": "caller_relay", "arguments": {"payload": "direct-answer"}, "subject": resume_subject},
-        expect=202,
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(api, "caller_relay", {"payload": "direct-answer"}, resume_subject)
 
-    async def _succeeded() -> dict[str, Any] | None:
-        view = await api.get(f"/api/tool-runs/{run_id}")
-        return view if view["status"] == "succeeded" else None
-
-    view = await wait_for_async(_succeeded, deadline=20.0, message="the direct-run resume never succeeded")
+    view = await await_status(api, run_id, "succeeded", deadline=20.0)
     outcome = view["result"]
     assert outcome["action"] == "resumed"
     assert outcome["result"]["answer"] == "direct-answer"
@@ -157,7 +143,7 @@ async def test_a_route_parked_caller_ask_resumes_from_a_hook_on_its_subject(
     marker = uniq("crp-hook-msg")
     sent = await web.send(marker)
     assert sent.status_code == 200, sent.text
-    parked = await wait_probe_record(bridge, f"held_route_park:{marker}", deadline=20.0)
+    parked = await wait_decoded_records(bridge.stack, f"held_route_park:{marker}", deadline=20.0)
     assert len(parked) == 1, f"expected exactly one park record, got {parked!r}"
     park = json.loads(parked[0]) if isinstance(parked[0], str) else parked[0]
     subject = park["subject"]
@@ -166,17 +152,18 @@ async def test_a_route_parked_caller_ask_resumes_from_a_hook_on_its_subject(
     # parked — a THIRD door. The route pinned the park's delivery binding, so the resumed answer
     # is delivered back into the route's own conversation transcript.
     topic = uniq("crp-hook-topic").replace("_", "-")
-    execution_key = uniq("crp-hook-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("crp-hook-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.api(token=bridge.root_token).post(
         "/api/hooks",
         json={
             "name": f"{topic}-resume",
             "topic": topic,
-            "tool": "e2e_echo",
+            "target_kind": "tool",
+            "target_name": "e2e_echo",
             "start_expr": {"content": "null"},
             "resume_expr": {"content": _HOOK_RESUME_EXPR},
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "subject": {
                 "target_kind": subject["target_kind"],
                 "target_name": subject["target_name"],

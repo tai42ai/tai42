@@ -3,29 +3,37 @@
 The preset validate door runs :func:`check_preset_body`, writing nothing; every preset write door
 holds :func:`preset_body_save` around its write; the versioned-document restore admits every
 document into one binding save region over the whole import. The rules judge the document (its
-name, its schemas, its state binding) against the stores a restore fills before it (templates,
-states), never against the live process registries (tools, agents, extensions, the presets'
-per-base registries): those rules stay at the doors, and a restored preset whose base the live
-registry cannot bind is quarantined by the preset rehydrate.
+description, its name, its schemas, its state binding) against the stores a restore fills before
+it (templates, states), never against the live process registries (tools, agents, extensions, the
+presets' per-base registries): those rules stay at the doors, and a restored preset whose base the
+live registry cannot bind is quarantined by the preset rehydrate.
 """
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from tai42_contract.agent import PRESET_NAME_PATTERN
-from tai42_contract.presets import PresetBody
+from pydantic import ValidationError
+from tai42_contract.presets import PresetBody, PresetOwnership
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
+from tai42_contract.tools import TemplateRef
+from tai42_contract.versioning.models import DocumentRecord
+from tai42_kit.model_refusals import refusals_text
+from tai42_kit.template.stored_names import reads_stored_text, stored_ids_named
 from tai42_kit.utils.data.json_schema_util import InvalidJsonSchemaError, check_json_schema
 from tai42_kit.utils.render import SchemaBodyError, TextBodyError, resolve_schema_body
 
-from tai42_skeleton.presets.manager import branch_input_schema_error, is_valid_preset_name
+from tai42_skeleton.presets.manager import branch_input_schema_error, preset_name_refusal
 from tai42_skeleton.presets.maps import PresetMapError, resolve_preset_maps
-from tai42_skeleton.presets.store import stored_preset_body
+from tai42_skeleton.presets.store import stored_preset_body, stored_preset_ownership
+from tai42_skeleton.storage.references import assert_templates_recorded
 from tai42_skeleton.versioning.restore_checks import RestoreChecker, register_restore_check
+
+if TYPE_CHECKING:
+    from tai42_skeleton.tools.binding_save import BindingSave
 
 # The versioned-document kind a preset is stored under.
 _PRESET_KIND = "preset"
@@ -35,13 +43,19 @@ class PresetDefinitionError(ValueError):
     """A preset body the document rules refuse; the message is the refusal a door answers with."""
 
 
+def require_preset_description(description: str) -> None:
+    """The preset description is the bound tool's LLM-facing docstring: it must not be blank."""
+    if not description.strip():
+        raise PresetDefinitionError("a preset description must not be empty")
+
+
 async def output_schema_body_error(output_schema: TemplatedText | dict[str, Any] | None) -> str | None:
     """The first violation of an ``output_schema`` judged on the body alone, or ``None`` when unset or valid.
 
     Rejects, in order: a by-id schema whose stored resource cannot be rendered or does not render
     to a JSON object (the ``TemplatedText | dict`` union is resolved the same way the bake
-    resolves it); a schema that fails the draft-2020-12 meta-schema; a non-object schema (both
-    dispatch paths require an object root).
+    resolves it); a schema that fails the draft-2020-12 meta-schema; a non-object schema (it
+    describes an MCP result's structured content, which is an object).
     """
     if output_schema is None:
         return None
@@ -79,39 +93,19 @@ async def preset_maps_body_error(
     return None
 
 
-async def _check_document(body: PresetBody, *, name: str) -> None:
-    """Run the document rules over ``body`` stored under ``name``; a refusal raises :class:`PresetDefinitionError`.
+async def check_preset_body(body: PresetBody, *, name: str, description_given: bool = True) -> None:
+    """Run the preset document's save rules over ``body`` stored under ``name``, as the writer, writing nothing.
 
-    In order: the name law, the output-schema body rules, the input-schema resolution, the map rules, then
-    whether the extensions can present the input schema.
+    In order: the non-empty description, the name law, the output-schema body rules, the
+    input-schema resolution, the map rules, whether the extensions can present the input schema,
+    then the state binding when the body carries one, validated as its save would admit it. Each
+    body a field names by stored file is rendered, the writer's use of it. The document rules raise
+    :class:`PresetDefinitionError`; the binding's own errors propagate as the binding validation
+    raises them, for the caller to classify by type. ``description_given=False`` is the
+    create-mode dry run's statement that the draft omitted ``description``: the description rule
+    is then left to the create door.
     """
-    if not is_valid_preset_name(name):
-        raise PresetDefinitionError(f"invalid preset name {name!r}: must match {PRESET_NAME_PATTERN}")
-    schema_error = await output_schema_body_error(body.output_schema)
-    if schema_error is not None:
-        raise PresetDefinitionError(schema_error)
-    try:
-        await resolve_schema_body(f"preset {name!r} input_schema", body.input_schema)
-    except SchemaBodyError as exc:
-        raise PresetDefinitionError(str(exc)) from exc
-    maps_error = await preset_maps_body_error(
-        name, body.input_map, body.output_map, has_input_schema=body.input_schema is not None
-    )
-    if maps_error is not None:
-        raise PresetDefinitionError(maps_error)
-    branch_error = await branch_input_schema_error(name, body.extensions, body.input_schema)
-    if branch_error is not None:
-        raise PresetDefinitionError(branch_error)
-
-
-async def check_preset_body(body: PresetBody, *, name: str) -> None:
-    """Run the preset document's save rules over ``body`` stored under ``name``, writing nothing.
-
-    The document rules (raising :class:`PresetDefinitionError`), then the state binding when the
-    body carries one, validated as its save would admit it; the binding's own errors propagate as
-    the binding validation raises them, for the caller to classify by type.
-    """
-    await _check_document(body, name=name)
+    await _check_document(body, name=name, rendered=lambda _value: True, description_given=description_given)
     if isinstance(body.state_binding, StateBinding):
         from tai42_skeleton.app import instance
         from tai42_skeleton.tools import binding_save
@@ -128,7 +122,7 @@ async def preset_body_save(body: PresetBody, *, name: str) -> AsyncIterator[None
     only if the body completes; a body with no binding opens no region. Errors raise as
     :func:`check_preset_body` raises them.
     """
-    await _check_document(body, name=name)
+    await _check_document(body, name=name, rendered=lambda _value: True, description_given=True)
     if not isinstance(body.state_binding, StateBinding):
         yield
         return
@@ -140,24 +134,105 @@ async def preset_body_save(body: PresetBody, *, name: str) -> AsyncIterator[None
         yield
 
 
+async def check_restored_preset_body(save: BindingSave, body: PresetBody, *, name: str) -> None:
+    """The restore's rules over ``body``: as :func:`check_preset_body`, rendering no stored file.
+
+    A restore is no principal's use of a stored file: each one a schema or a map names must be a
+    stored file the records hold, and a field that loads one, by id or by a literal or computed
+    name, has its body rules run at its use; the other fields are checked as the door checks them.
+    The binding is admitted into the import's region ``save`` as a restore's, which asks the
+    records only.
+    """
+    refs = [
+        TemplateRef(id=resource_id, site=site)
+        for site, value in (
+            ("output_schema", body.output_schema),
+            ("input_schema", body.input_schema),
+            ("input_map", body.input_map),
+            ("output_map", body.output_map),
+        )
+        for resource_id in _stored_ids(value)
+    ]
+    await assert_templates_recorded(refs, PresetDefinitionError)
+    await _check_document(body, name=name, rendered=lambda value: not _loads_stored_text(value), description_given=True)
+    if isinstance(body.state_binding, StateBinding):
+        from tai42_skeleton.tools.programs_attach_guard import preset_holder
+
+        await save.admit_restored(body.state_binding, holder=preset_holder(name))
+
+
+def _stored_ids(value: Any) -> list[str]:
+    return stored_ids_named(value) if isinstance(value, TemplatedText) else []
+
+
+def _loads_stored_text(value: Any) -> bool:
+    return isinstance(value, TemplatedText) and reads_stored_text(value)
+
+
+async def _check_document(
+    body: PresetBody, *, name: str, rendered: Callable[[Any], bool], description_given: bool
+) -> None:
+    """The document rules in order; a field ``rendered`` refuses is left to its use."""
+    if description_given:
+        require_preset_description(body.description)
+    name_refusal = preset_name_refusal(name)
+    if name_refusal is not None:
+        raise PresetDefinitionError(name_refusal)
+    await _check_field_bodies(body, name=name, rendered=rendered)
+
+
+async def _check_field_bodies(body: PresetBody, *, name: str, rendered: Callable[[Any], bool]) -> None:
+    """The schema and map rules over the fields' bodies; a field ``rendered`` refuses is left to its use."""
+    if rendered(body.output_schema):
+        schema_error = await output_schema_body_error(body.output_schema)
+        if schema_error is not None:
+            raise PresetDefinitionError(schema_error)
+    if rendered(body.input_schema):
+        try:
+            await resolve_schema_body(f"preset {name!r} input_schema", body.input_schema)
+        except SchemaBodyError as exc:
+            raise PresetDefinitionError(str(exc)) from exc
+    maps_error = await preset_maps_body_error(
+        name,
+        body.input_map if rendered(body.input_map) else None,
+        body.output_map if rendered(body.output_map) else None,
+        has_input_schema=body.input_schema is not None,
+    )
+    if maps_error is not None:
+        raise PresetDefinitionError(maps_error)
+    if rendered(body.input_schema):
+        branch_error = await branch_input_schema_error(name, body.extensions, body.input_schema)
+        if branch_error is not None:
+            raise PresetDefinitionError(branch_error)
+
+
+async def _check_restored(save: BindingSave, record: DocumentRecord, body: dict[str, Any]) -> None:
+    """One preset document's restore check: its ownership record, then :func:`check_restored_preset_body`.
+
+    A body or an ownership record the model refuses raises ``ValueError`` naming each refusal,
+    quoting no value.
+    """
+    try:
+        preset = stored_preset_body(body)
+    except ValidationError as exc:
+        raise ValueError(refusals_text(PresetBody, exc)) from exc
+    try:
+        stored_preset_ownership(record)
+    except ValidationError as exc:
+        raise ValueError(refusals_text(PresetOwnership, exc)) from exc
+    await check_restored_preset_body(save, preset, name=record.name)
+
+
 @asynccontextmanager
 async def _open_restore_check() -> AsyncIterator[RestoreChecker]:
-    """The preset kind's restore checker: one binding save region over the whole import.
-
-    Each document's active body runs the document rules, and its binding is admitted into the
-    region, which keeps the attachments only if the import commits.
-    """
+    """The preset kind's restore checker: one binding save region over the whole import."""
     from tai42_skeleton.app import instance
     from tai42_skeleton.tools import binding_save
-    from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
     async with binding_save.binding_save(instance.app) as save:
 
-        async def check(name: str, body: dict[str, Any]) -> None:
-            preset = stored_preset_body(name, body)
-            await _check_document(preset, name=name)
-            if isinstance(preset.state_binding, StateBinding):
-                await save.admit(preset.state_binding, holder=preset_holder(name))
+        async def check(record: DocumentRecord, body: dict[str, Any]) -> None:
+            await _check_restored(save, record, body)
 
         yield check
 
@@ -168,7 +243,9 @@ register_restore_check(_PRESET_KIND, _open_restore_check)
 __all__ = [
     "PresetDefinitionError",
     "check_preset_body",
+    "check_restored_preset_body",
     "output_schema_body_error",
     "preset_body_save",
     "preset_maps_body_error",
+    "require_preset_description",
 ]

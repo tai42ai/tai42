@@ -287,46 +287,55 @@ def pytest_unconfigure() -> None:
     sys.meta_path.remove(_conftest_import_scope)
 
 
-def pytest_collection_modifyitems(items: list[pytest.Item]) -> None:
-    """Skip, with the reason, each test that needs its member's package-scoped install.
+_left_out_key = pytest.StashKey[list[tuple[str, str]]]()
+
+
+def _scoped_install_reason(item: pytest.Item) -> str | None:
+    """Why a whole-repo session leaves ``item`` out, or ``None`` for a test not marked ``scoped_install``."""
+    if item.get_closest_marker("scoped_install") is None:
+        return None
+    member = _partitions.member_of(item.path)
+    if member is None:
+        raise pytest.UsageError(f"{item.nodeid}: scoped_install marks a test outside every workspace member")
+    package = _member_pyproject(member)["project"]["name"]
+    return (
+        f"needs the package-scoped install of {package} "
+        f"(uv sync --locked --package {package}, then pytest in {member.relative_to(_REPO_ROOT)}); "
+        "a whole-repo session runs in the venv holding every workspace member"
+    )
+
+
+@pytest.hookimpl(wrapper=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> Iterator[None]:
+    """Leave out of the run (deselect), with the reason, each test that needs its member's package-scoped install.
 
     A ``scoped_install`` test judges the environment its member's own
     ``uv sync --package`` builds (an import-graph walk compares every module the
     package pulls in against that package's dependency closure). A whole-repo
     session runs in the venv that holds every workspace member, so the verdict
     such a test would give here is about that venv and not about the package.
+
+    Every collected test's marker is checked first; the tests are left out once every other
+    selection of the run (``-m``, ``-k``) has run, so only those it would have run are named.
     """
-    for item in items:
-        if item.get_closest_marker("scoped_install") is None:
-            continue
-        member = _partitions.member_of(item.path)
-        if member is None:
-            raise pytest.UsageError(f"{item.nodeid}: scoped_install marks a test outside every workspace member")
-        package = _member_pyproject(member)["project"]["name"]
-        item.add_marker(
-            pytest.mark.skip(
-                reason=(
-                    f"needs the package-scoped install of {package} "
-                    f"(uv sync --locked --package {package}, then pytest in {member.relative_to(_REPO_ROOT)}); "
-                    "a whole-repo session runs in the venv holding every workspace member"
-                )
-            )
-        )
+    reasons = {item: reason for item in items if (reason := _scoped_install_reason(item)) is not None}
+    result = yield
+    left_out = [item for item in items if item in reasons]
+    config.stash[_left_out_key] = [(item.nodeid, reasons[item]) for item in left_out]
+    if left_out:
+        config.hook.pytest_deselected(items=left_out)
+        items[:] = [item for item in items if item not in reasons]
+    return result
 
 
-def pytest_terminal_summary(terminalreporter: Any) -> None:
-    """Name every test this whole-repo session skipped for needing a package-scoped install."""
-    skipped = [
-        report
-        for report in terminalreporter.stats.get("skipped", [])
-        if "scoped_install" in getattr(report, "keywords", {})
-    ]
-    if not skipped:
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter, config: pytest.Config) -> None:
+    """Name every test this whole-repo session left out for needing a package-scoped install."""
+    left_out = config.stash.get(_left_out_key, [])
+    if not left_out:
         return
-    terminalreporter.section("needs a package-scoped install, skipped in this whole-repo session", sep="=")
-    for report in skipped:
-        _, _, reason = report.longrepr
-        terminalreporter.line(f"SKIPPED {report.nodeid}: {reason.removeprefix('Skipped: ')}")
+    terminalreporter.section("needs a package-scoped install, left out of this whole-repo session", sep="=")
+    for nodeid, reason in left_out:
+        terminalreporter.line(f"{nodeid}: {reason}")
 
 
 @pytest.hookimpl(wrapper=True)

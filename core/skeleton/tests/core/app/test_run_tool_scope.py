@@ -16,9 +16,13 @@ import pytest
 
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.monitoring import get_monitoring, init_monitoring, reset_monitoring
-from tai42_skeleton.tools import binding as binding_module
 from tai42_skeleton.tools.binding import ToolBinding
 from tai42_skeleton.tools.retry import ToolRetryRegistry
+
+from ..._fakes.async_returning import async_returning
+from ..._fakes.function_tool import function_tool_running
+
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 @pytest.fixture
@@ -35,12 +39,6 @@ def recording_monitoring():
         reset_monitoring()
 
 
-def _function_tool(fn):
-    tool = MagicMock(spec=binding_module.FunctionTool)
-    tool.fn = fn
-    return tool
-
-
 class TestRunToolMonitoring:
     def test_run_tool_extracts_body_result_without_opening_a_span(self, recording_monitoring):
         writer = recording_monitoring
@@ -53,13 +51,15 @@ class TestRunToolMonitoring:
             return {"echoed": x, "doubled": x * 2}
 
         app_mock = MagicMock(spec=server_module.TaiMCP)
+        # A tool of an item that names no connector: no connection is resolved for it.
+        app_mock._manifest.connector_of_module.return_value = None
         # A mock app answers every property with a Mock; the dispatch seam must
         # see a REAL empty retry registry (no declarations), never a Mock
         # "policy" — this test proves the no-policy path opens no span.
         app_mock._tool_retry_registry = ToolRetryRegistry()
         app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
         binding = ToolBinding(app_mock)
-        binding.get_tool = _async_return(_function_tool(my_tool))
+        binding.get_tool = async_returning(function_tool_running(my_tool))
 
         result = asyncio.run(binding.run_tool("my_tool", {"x": 5}))
 
@@ -89,10 +89,12 @@ def test_run_tool_resolves_fastmcp_context_injection():
 
     function_tool = FunctionTool.from_function(ctx_tool)
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     app_mock._tool_retry_registry = ToolRetryRegistry()
     app_mock.preset_manager.is_registered.return_value = False  # a plain tool key, never a registered preset
     binding = ToolBinding(app_mock)
-    binding.get_tool = _async_return(function_tool)
+    binding.get_tool = async_returning(function_tool)
 
     server = FastMCP("ctx-test")
 
@@ -101,10 +103,3 @@ def test_run_tool_resolves_fastmcp_context_injection():
             return await binding.run_tool("ctx_tool", {"x": 5})
 
     assert asyncio.run(run()) == "x=5|ctx=Context"
-
-
-def _async_return(value):
-    async def _coro(*_args, **_kwargs):
-        return value
-
-    return _coro

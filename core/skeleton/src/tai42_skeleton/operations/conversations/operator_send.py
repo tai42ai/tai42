@@ -9,7 +9,6 @@ from __future__ import annotations
 import sys
 from typing import TYPE_CHECKING, Any
 
-from pydantic import ValidationError
 from tai42_contract.channels import ChannelTemplate, Option, OptionSection
 from tai42_contract.conversations import AnswerPart, ConversationRoute
 from tai42_contract.errors import UnavailableError
@@ -25,11 +24,12 @@ from tai42_skeleton.conversations.thread_ids import (
     route_thread_id,
 )
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import ThreadMessageAck
 
 from .backend import _require_backend, _require_route, _thread_not_found
-from .models import _OPTIONS_ADAPTER, _SECTIONS_ADAPTER, ThreadMessageSend
+from .models import ThreadMessageSend
 from .routes import _validate_route_name
 
 if TYPE_CHECKING:
@@ -41,7 +41,7 @@ if TYPE_CHECKING:
 # generation's submodules bind to their OWN package object here — a stale-but-orphaned handler
 # then still reads (and a test still patches) the same generation it was built with. This is the
 # package-alias test-double seam for ``get_conversations_manager``/``resolve_caller``/
-# ``assert_execution_key_bindable``.
+# ``assert_runs_as_bindable``.
 _pkg = sys.modules["tai42_skeleton.operations.conversations"]
 
 
@@ -188,6 +188,10 @@ async def send_conversation_thread_message(
     ``header``/``footer`` require a choice surface, ``template`` standalone) is a loud 400;
     omit them all for a plain text send.
 
+    A ``media`` or ``header`` whose url is a served reference of this deployment names a media of
+    the platform: a pending upload of the caller becomes the sent message's, and an id that is
+    unknown, expired or another's pending upload is a 400 with nothing written or sent.
+
     Allowed in either mode and it never flips the mode. Blank ``text`` is a loud 400, and a
     present-but-blank ``address`` is a 400. The thread-belongs-to-route guard is the thread
     delete's: a route-keyed id must carry the route's ``bridge:{route_name}:`` prefix (400
@@ -195,8 +199,9 @@ async def send_conversation_thread_message(
     the send target on a LINKED person's aggregated thread — it must be one of the person's
     addresses (400 otherwise); with no ``address`` the target is the thread's newest record
     that is not a send record, and a person thread with no such record and no ``address`` is a
-    400. The send writes the transcript only: the route's target reads the message at its next
-    turn, in that turn's ``turn.unseen``.
+    400. The send writes the transcript only: a tool target reads the message at its next turn,
+    in that turn's ``turn.unseen``; an agent or session target's session is handed it as an
+    ``assistant`` line before its next turn on the thread, once.
     The send takes the thread's per-thread FIFO, so it waits behind an in-flight turn and
     never interleaves it; a full queue is a loud, retriable 503. As a live-caller sync door the
     wait to acquire the slot is bounded by ``sync_door_wait_seconds``: a wait past it — behind a
@@ -213,11 +218,10 @@ async def send_conversation_thread_message(
         raise BadRequestError("thread_id must be a non-blank thread identifier")
     if not text.strip():
         raise BadRequestError("text must be a non-blank message to send")
-    # Coerce and validate the rich fields up front, so a bad value is
-    # a clean 400 here rather than a 500 from deep in the send. Constructing the AnswerPart
-    # the send will build applies every contract check (empty list/dict, over-cap, and the
-    # shared composition matrix — options XOR sections, schema excludes both, header/footer
-    # require a choice surface, template standalone) — reused, never duplicated here.
+    # Validate the rich fields up front, so a bad value is a clean 400 here rather than a 500
+    # from deep in the send. The AnswerPart the send will build applies every contract check
+    # (empty list/dict, over-cap, and the shared composition matrix — options XOR sections,
+    # schema excludes both, header/footer require a choice surface, template standalone).
     media_items: list[MediaItem] | None = None
     template_item: ChannelTemplate | None = None
     option_items: list[Option] | None = None
@@ -234,40 +238,27 @@ async def send_conversation_thread_message(
         or header is not None
         or footer is not None
     ):
-        try:
-            media_items = (
-                [item if isinstance(item, MediaItem) else MediaItem.model_validate(item) for item in media]
-                if media is not None
-                else None
-            )
-            template_item = ChannelTemplate.model_validate(template) if template is not None else None
-            # Coerce the raw option dicts into the typed discriminated union, then let AnswerPart
-            # apply the cross-field contract rules over the whole part.
-            option_items = _OPTIONS_ADAPTER.validate_python(options) if options is not None else None
-            location_item = LocationElement.model_validate(location) if location is not None else None
-            section_items = _SECTIONS_ADAPTER.validate_python(sections) if sections is not None else None
-            header_item = (
-                (header if isinstance(header, MediaItem) else MediaItem.model_validate(header))
-                if header is not None
-                else None
-            )
-            AnswerPart(
-                message=text,
-                media=media_items,
-                template=template_item,
-                options=option_items,
-                location=location_item,
-                sections=section_items,
-                header=header_item,
-                footer=footer,
-                schema=schema,
-            )
-        except (ValidationError, ValueError) as exc:
-            raise BadRequestError(f"invalid rich-send fields: {exc}") from exc
+        part = validate_body(
+            AnswerPart,
+            {
+                "message": text,
+                "media": media,
+                "template": template,
+                "options": options,
+                "location": location,
+                "sections": sections,
+                "header": header,
+                "footer": footer,
+                "schema": schema,
+            },
+            "rich-send fields",
+        )
+        media_items, template_item, option_items = part.media, part.template, part.options
+        location_item, section_items, header_item = part.location, part.sections, part.header
     manager = _require_backend()
     named_route = await _require_route(manager, route_name)
     caller = await _pkg.resolve_caller()
-    operator_principal = caller.caller_id
+    operator_principal = caller.principal
     if not (operator_principal and operator_principal.strip()):
         raise NotSupportedError(
             "an operator send needs an authenticated caller principal to attribute the message to, and this "

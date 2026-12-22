@@ -1,27 +1,32 @@
 """The shared pending-reply store.
 
 Every test runs on ``fakeredis`` (with Lua) and, as an ``integration`` case, on a real Redis: set
-``TAI42_KIT_REAL_REDIS_URL`` to any Redis. Without it the real leg skips visibly with the reason.
+``TAI42_KIT_REAL_REDIS_URL`` to any Redis. Selected without it, the real leg fails.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation, CorrelationStore
+from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
 
 from tai42_kit.clients.impl.redis import RedisConnect
 from tai42_kit.conversations.pending_reply import (
     PendingReplyExistsError,
     RedisCorrelationStore,
+    decode_correlation_record,
+    encode_correlation_record,
+    read_correlation_record,
     release_pending_reply_for,
     reply_lifetime_seconds,
+    reserve_correlation_record,
     reserve_pending_reply,
     seconds_until,
-    set_pending_reply,
 )
 
 
@@ -55,36 +60,86 @@ def test_reply_lifetime_refuses_a_spent_deadline(offset: float) -> None:
         reply_lifetime_seconds(_in(offset))
 
 
-# --- set / reserve -------------------------------------------------------------
+# --- the stored record ------------------------------------------------------------
 
 
-async def test_set_pending_reply_holds_a_free_key_only(redis: Any, key: str) -> None:
-    assert await set_pending_reply(redis, key, "first", ttl_seconds=60) is True
-    assert await set_pending_reply(redis, key, "second", ttl_seconds=60) is False
+def test_record_holds_the_correlation_fields_beside_the_extras() -> None:
+    wording = Wording.model_validate({"answer": {"rejected": "No: {reason}"}})
+    entry = _correlation().model_copy(update={"on_mismatch": AnswerMismatchPolicy.BRIDGE, "wording": wording})
 
-    assert await redis.get(key) in {"first", b"first"}
+    raw = encode_correlation_record(entry, {"schema": {"type": "object"}, "rejections": 0})
+
+    data = json.loads(raw)
+    assert data["callback_url"] == entry.callback_url
+    assert data["interaction_id"] == "int-1"
+    assert data["ttl_deadline"] == entry.ttl_deadline.isoformat().replace("+00:00", "Z")
+    assert data["on_mismatch"] == "bridge"
+    assert data["wording"] == {"answer": {"rejected": "No: {reason}"}}
+    decoded, extras = decode_correlation_record(raw)
+    assert decoded == entry
+    assert extras == {"schema": {"type": "object"}, "rejections": 0}
+
+
+def test_record_without_wording_leaves_the_field_out() -> None:
+    data = json.loads(encode_correlation_record(_correlation()))
+    assert "wording" not in data
+    assert decode_correlation_record(json.dumps(data))[0].wording is None
+
+
+def test_an_extra_reusing_a_record_field_is_refused() -> None:
+    with pytest.raises(ValueError, match="interaction_id"):
+        encode_correlation_record(_correlation(), {"interaction_id": "other"})
+
+
+# --- reserve ---------------------------------------------------------------------
+
+
+async def test_reserve_correlation_record_holds_a_free_key_only(redis: Any, key: str) -> None:
+    assert await reserve_correlation_record(redis, key, _correlation("int-1"), ttl_seconds=60) is True
+    assert await reserve_correlation_record(redis, key, _correlation("int-2"), ttl_seconds=60) is False
+
+    held = await read_correlation_record(redis, key)
+    assert held is not None
+    assert held.interaction_id == "int-1"
     assert 0 < await redis.ttl(key) <= 60
 
 
-async def test_reserve_pending_reply_holds_the_key_until_the_deadline(redis: Any, key: str) -> None:
-    await reserve_pending_reply(redis, key, "record", deadline=_in(300))
+@pytest.mark.parametrize("ttl_seconds", [0, -5])
+async def test_reserve_correlation_record_refuses_a_lifetime_that_never_expires(
+    redis: Any, key: str, ttl_seconds: int
+) -> None:
+    with pytest.raises(ValueError, match="must be positive"):
+        await reserve_correlation_record(redis, key, _correlation(), ttl_seconds=ttl_seconds)
+    assert await redis.get(key) is None
 
-    assert await redis.get(key) in {"record", b"record"}
+
+async def test_read_of_a_free_key_is_none(redis: Any, key: str) -> None:
+    assert await read_correlation_record(redis, key) is None
+
+
+async def test_reserve_pending_reply_holds_the_key_until_the_deadline(redis: Any, key: str) -> None:
+    await reserve_pending_reply(redis, key, _correlation(deadline=_in(300)), extras={"question": "q"})
+
+    held, extras = decode_correlation_record(await redis.get(key))
+    assert held.interaction_id == "int-1"
+    assert extras == {"question": "q"}
     assert 298 <= await redis.ttl(key) <= 301
 
 
 async def test_reserve_pending_reply_refuses_a_held_key(redis: Any, key: str) -> None:
-    await reserve_pending_reply(redis, key, "first", deadline=_in(300))
+    await reserve_pending_reply(redis, key, _correlation("int-1"))
 
     with pytest.raises(PendingReplyExistsError, match="already pending"):
-        await reserve_pending_reply(redis, key, "second", deadline=_in(300))
+        await reserve_pending_reply(redis, key, _correlation("int-2"))
 
-    assert await redis.get(key) in {"first", b"first"}
+    held = await read_correlation_record(redis, key)
+    assert held is not None
+    assert held.interaction_id == "int-1"
 
 
 async def test_reserve_pending_reply_refuses_a_spent_deadline_and_writes_nothing(redis: Any, key: str) -> None:
     with pytest.raises(ChannelDeliveryError, match="already passed"):
-        await reserve_pending_reply(redis, key, "record", deadline=_in(-1))
+        await reserve_pending_reply(redis, key, _correlation(deadline=_in(-1)))
 
     assert await redis.get(key) is None
 

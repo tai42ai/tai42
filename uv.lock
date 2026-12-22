@@ -51,6 +51,7 @@ dev = [
     { name = "fakeredis", extras = ["lua"], specifier = ">=2.21" },
     { name = "packaging", specifier = ">=24" },
     { name = "pytest", specifier = ">=8" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "trustme", specifier = ">=1.1" },
     { name = "uvloop", marker = "sys_platform != 'win32'", specifier = ">=0.22" },
@@ -338,14 +339,15 @@ wheels = [
 
 [[package]]
 name = "anyio"
-version = "4.14.2"
+version = "4.16.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "idna" },
+    { name = "typing-extensions", marker = "python_full_version < '3.15'" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/61/cc/a381afa6efea9f496eff839d4a6a1aed3bfafc7b3ab4b0d1b243a12573dd/anyio-4.14.2.tar.gz", hash = "sha256:cfa139f3ed1a23ee8f88a145ddb5ac7605b8bbfd8592baacd7ce3d8bb4313c7f", size = 260176, upload-time = "2026-07-12T20:29:07.082Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/a1/98/7e457a3b014976887a050561955c0b76e1e7e2d6e27b78ecef2ef80518f2/anyio-4.16.0.tar.gz", hash = "sha256:59bb03251907983d1603d27c3087ddb1e93299ea2163adcdba37899a4fb12ffb", size = 310971, upload-time = "2026-11-01T11:20:07.282Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/da/35/f2287558c17e29fafc8ef3daf819bb9834061cfa43bff8014f7df7f63bdc/anyio-4.14.2-py3-none-any.whl", hash = "sha256:9f505dda5ac9f0c8309b5e8bd445a8c2bf7246f3ce950121e45ea15bc41d1494", size = 125813, upload-time = "2026-07-12T20:29:05.763Z" },
+    { url = "https://files.pythonhosted.org/packages/a9/16/7757fb84c819accc7d7e9af5291b261e4abb8627ee040f99e7d35ef2457a/anyio-4.16.0-py3-none-any.whl", hash = "sha256:c66ae634e0b8228396b801741beb3294326d4b6102f7bba4041c0dfb58c29026", size = 134521, upload-time = "2026-11-01T11:20:05.59Z" },
 ]
 
 [[package]]
@@ -528,15 +530,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/28/a3/81d3a47c2dbfd76f185d3b894f2ad01a75096c006a2dd91f237dca182188/botocore-1.40.61.tar.gz", hash = "sha256:a2487ad69b090f9cccd64cf07c7021cd80ee9c0655ad974f87045b02f3ef52cd", size = 14393956, upload-time = "2025-10-28T19:26:46.108Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/38/c5/f6ce561004db45f0b847c2cd9b19c67c6bf348a82018a48cb718be6b58b0/botocore-1.40.61-py3-none-any.whl", hash = "sha256:17ebae412692fd4824f99cde0f08d50126dc97954008e5ba2b522eb049238aa7", size = 14055973, upload-time = "2025-10-28T19:26:42.15Z" },
-]
-
-[[package]]
-name = "bracex"
-version = "3.0.1"
-source = { registry = "https://pypi.org/simple" }
-sdist = { url = "https://files.pythonhosted.org/packages/ac/01/5f394b8bcd6e5b92f73130990960423bbb19711f906bd9fe9ea5557c667c/bracex-3.0.1.tar.gz", hash = "sha256:4e38e32392e4a4780fe15d644bfc7c8514057cfc3861e060b11814ce829c25e4", size = 44019, upload-time = "2026-07-20T13:43:00.335Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/b8/8f/6f7273a7adb8d73fc8d21ede4376a3e475e52f98435c6007f69100dec8ca/bracex-3.0.1-py3-none-any.whl", hash = "sha256:6523ad83aeb5098a4ee597cff0f964442ff74e460bd3fafaffab6a013ff2288c", size = 11940, upload-time = "2026-07-20T13:42:59.268Z" },
 ]
 
 [[package]]
@@ -771,7 +764,7 @@ wheels = [
 
 [[package]]
 name = "claude-agent-sdk"
-version = "0.2.165"
+version = "0.2.187"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "anyio" },
@@ -779,13 +772,13 @@ dependencies = [
     { name = "mcp" },
     { name = "sniffio" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/7f/45/10f00a408b480926b5e340e3507562ede1e30d4ce5b73eea9ccc3468a9e6/claude_agent_sdk-0.2.165.tar.gz", hash = "sha256:1bfa8e7a6bb36e82de9a12324c9bcfa6eebd4f96ee5890f0c656d50445240ff8", size = 365169, upload-time = "2026-10-08T18:18:49.528Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/e1/fd/72c481967f99402b63c5c31b4ecc96cdfca2faab922ddff69a214985e6ed/claude_agent_sdk-0.2.187.tar.gz", hash = "sha256:40558f133cb57286989521d6b4e89afb1fb9a853268d009716d35d7a9580ae21", size = 409303, upload-time = "2026-11-20T23:27:15.869Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/e4/a7/a7226ae5e7fa3f225d99a0acf12ee354c4af9c953661f66bbcd424e48853/claude_agent_sdk-0.2.165-py3-none-macosx_11_0_arm64.whl", hash = "sha256:7f7017bb59eaf77b9a7c7ce3b9ed2c8a397b8201c8630f011bb1b955290f06e4", size = 97973182, upload-time = "2026-10-08T18:18:56.039Z" },
-    { url = "https://files.pythonhosted.org/packages/5c/9d/1eaa82f8dbafa63a3fb26aabc088be307c4977438269cc6cb10056a32e99/claude_agent_sdk-0.2.165-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:f4b5c6f536062e3af72357b1235f05ad4513230a32a3c639341a91a607d2df1e", size = 102479136, upload-time = "2026-10-08T18:19:01.908Z" },
-    { url = "https://files.pythonhosted.org/packages/40/4a/93fe172811bcd7704c4c4776d5eed1bb1881ba440d86e0f8e5cbbec0dca9/claude_agent_sdk-0.2.165-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:46a47e1e1075a8f2b7976f6bd5aa06c5610cb322c47cdc5b728fb25d02691164", size = 107447420, upload-time = "2026-10-08T18:19:09.571Z" },
-    { url = "https://files.pythonhosted.org/packages/57/81/a0d3ff04ae7045218566b36d1c78729c3fc7550877e154697f263ac5122e/claude_agent_sdk-0.2.165-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:9dbee4bfc69f0bb27ee455afdc19d78f958540a99217d2e28831fb9b7d496f08", size = 107800988, upload-time = "2026-10-08T18:19:16.24Z" },
-    { url = "https://files.pythonhosted.org/packages/7f/d8/1685e8fc14bae5b9cbcfd6f4f6ca8b7ae8fd497a8bbf9c108978dd98620b/claude_agent_sdk-0.2.165-py3-none-win_amd64.whl", hash = "sha256:cf41dc1b1019bc7321b695d621fc94e6d8982c095cfb7d433d5c293e356a2404", size = 110401968, upload-time = "2026-10-08T18:19:24.136Z" },
+    { url = "https://files.pythonhosted.org/packages/9f/56/1646e0d59309303a04a22f9bca4552f6153f71a60132efba40daa3e9e2b5/claude_agent_sdk-0.2.187-py3-none-macosx_11_0_arm64.whl", hash = "sha256:83e3a0471f116e08f31dd2c60d5002ff3ea34943fb4cd72a0f57147d93cb97c2", size = 155918101, upload-time = "2026-11-20T23:27:21.574Z" },
+    { url = "https://files.pythonhosted.org/packages/25/c9/e2c60065b114ae9f5af428bbb752e1909a396db9dc072e0489410006295f/claude_agent_sdk-0.2.187-py3-none-macosx_11_0_x86_64.whl", hash = "sha256:dbae79ea1fc4d1ff83f7f5c9bd13ed4674b26ec60aa6ddb2bfc215887425a739", size = 163620243, upload-time = "2026-11-20T23:27:26.816Z" },
+    { url = "https://files.pythonhosted.org/packages/1b/c3/7246e569d7cedce306fb7690413995b3ce8a98c560a84fb80887c0db466f/claude_agent_sdk-0.2.187-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:3f9f9de8676779af46a0ae49a9dafb9934ea8bd9526a0cd60cc86cde787eee41", size = 166940434, upload-time = "2026-11-20T23:27:33.746Z" },
+    { url = "https://files.pythonhosted.org/packages/22/00/ae35893aecb9637fedab8568584ea7476f8363298a5dfc482f5759c14b2b/claude_agent_sdk-0.2.187-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:693132296d1ffca857b5d393e449fd138a89bd08024d9a3e519615ba4040d9c3", size = 167559200, upload-time = "2026-11-20T23:27:52.375Z" },
+    { url = "https://files.pythonhosted.org/packages/3f/ec/b966e8e5b80a52f522742a00333fbda08ce1180deec7ed05725fb873aba2/claude_agent_sdk-0.2.187-py3-none-win_amd64.whl", hash = "sha256:53e570a9b20849778cd5a8b8f53ca4881609e25e05a680da00bbc8eaf7e3ae55", size = 170064494, upload-time = "2026-11-20T23:27:57.889Z" },
 ]
 
 [[package]]
@@ -1089,25 +1082,6 @@ dependencies = [
 sdist = { url = "https://files.pythonhosted.org/packages/13/55/119aaed705f1a05cf0fde86b921f837cafd049136013f381ed1014f381d9/cyclopts-4.22.3.tar.gz", hash = "sha256:6c366f32604c23db83819a0411c0e30b398a6fcbc718191ea39f7119ce725d8e", size = 194617, upload-time = "2026-07-30T16:36:23.671Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/e4/75/2013521356f5e85a4b03ddbf5c14425be288512d431a4fa0e1e9b51c78ad/cyclopts-4.22.3-py3-none-any.whl", hash = "sha256:e03b9676c0f7495a9a7d51179222133938538984184b3a2ac50f26aab35b6970", size = 234005, upload-time = "2026-07-30T16:36:21.8Z" },
-]
-
-[[package]]
-name = "deepagents"
-version = "0.7.41"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "langchain" },
-    { name = "langchain-anthropic" },
-    { name = "langchain-core" },
-    { name = "langchain-google-genai" },
-    { name = "langgraph" },
-    { name = "langsmith" },
-    { name = "packaging" },
-    { name = "wcmatch" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/26/de/b013df9874b9b7c919c37adcd25214299acad86e524d64c8310eedeed21a/deepagents-0.7.41.tar.gz", hash = "sha256:639cd24e24968accec67f58a3378a6183818ec21923a77e6a37f7b13740cc481", size = 354808, upload-time = "2026-11-20T02:07:12.863Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/fc/cf/4322e659828ca24201f87b1a0b2a959ea9a6b804139899c5022b4124295e/deepagents-0.7.41-py3-none-any.whl", hash = "sha256:9e4d63d9061e284db1b039595707d6921e450345bf7a544e4b94367628642108", size = 386538, upload-time = "2026-11-20T02:07:11.783Z" },
 ]
 
 [[package]]
@@ -5186,6 +5160,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -5197,6 +5172,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.3" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -5209,58 +5185,40 @@ name = "tai42-agents"
 version = "18.0.13"
 source = { editable = "plugins/agents" }
 dependencies = [
-    { name = "anyio" },
-    { name = "deepagents" },
-    { name = "langchain" },
-    { name = "langchain-core" },
-    { name = "langgraph" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "tai42-contract" },
     { name = "tai42-kit" },
-    { name = "wcmatch" },
 ]
 
 [package.optional-dependencies]
 dev = [
-    { name = "fakeredis", extra = ["lua"] },
-    { name = "opentelemetry-api" },
+    { name = "claude-agent-sdk" },
+    { name = "mcp" },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
     { name = "pyyaml" },
     { name = "ruff" },
-    { name = "tai42-kit", extra = ["monitoring"] },
     { name = "tai42-skeleton" },
-]
-park = [
-    { name = "redis" },
 ]
 
 [package.metadata]
 requires-dist = [
-    { name = "anyio", specifier = ">=4.14" },
-    { name = "deepagents", specifier = ">=0.7.41" },
-    { name = "fakeredis", extras = ["lua"], marker = "extra == 'dev'", specifier = ">=2.21" },
-    { name = "langchain", specifier = ">=1.5.2" },
-    { name = "langchain-core", specifier = ">=1.2.25" },
-    { name = "langgraph", specifier = ">=1.2.12" },
-    { name = "opentelemetry-api", marker = "extra == 'dev'", specifier = ">=1.45.1" },
+    { name = "claude-agent-sdk", marker = "extra == 'dev'" },
+    { name = "mcp", marker = "extra == 'dev'", specifier = ">=1.23,<2" },
     { name = "pydantic", specifier = ">=2" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.389" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
-    { name = "redis", marker = "extra == 'park'", specifier = ">=5" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-kit", editable = "core/kit" },
-    { name = "tai42-kit", extras = ["monitoring"], marker = "extra == 'dev'", editable = "core/kit" },
     { name = "tai42-skeleton", marker = "extra == 'dev'", editable = "core/skeleton" },
-    { name = "wcmatch", specifier = ">=11.0.1" },
 ]
-provides-extras = ["park", "dev"]
+provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-backend-arq"
@@ -5284,6 +5242,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -5307,6 +5266,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -5338,6 +5298,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -5366,6 +5327,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -5376,6 +5338,7 @@ version = "13.0.2"
 source = { editable = "plugins/backend-rq" }
 dependencies = [
     { name = "click" },
+    { name = "croniter" },
     { name = "gevent" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -5393,6 +5356,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -5400,6 +5364,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "click", specifier = ">=8" },
+    { name = "croniter", specifier = "~=6.2.2" },
     { name = "gevent", specifier = "~=26.8.0" },
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
@@ -5417,6 +5382,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -5440,6 +5406,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -5460,6 +5427,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -5483,6 +5451,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -5503,6 +5472,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -5526,6 +5496,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -5546,6 +5517,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -5569,6 +5541,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -5589,6 +5562,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -5613,6 +5587,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -5634,6 +5609,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -5660,6 +5636,7 @@ dev = [
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "ruff" },
 ]
 
@@ -5672,6 +5649,7 @@ requires-dist = [
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.389" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "python-dotenv", specifier = ">=1.2" },
     { name = "pyyaml", marker = "extra == 'api-gate'", specifier = ">=6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
@@ -5695,6 +5673,7 @@ dev = [
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "ruff" },
     { name = "starlette" },
 ]
@@ -5707,6 +5686,7 @@ requires-dist = [
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.389" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "starlette", marker = "extra == 'dev'", specifier = ">=0.40" },
 ]
@@ -5782,7 +5762,7 @@ requires-dist = [
     { name = "boto3", specifier = ">=1.40,<1.41" },
     { name = "celery", specifier = ">=5.6,<6" },
     { name = "celery-pydantic", specifier = ">=1.0,<2" },
-    { name = "claude-agent-sdk", specifier = "==0.2.165" },
+    { name = "claude-agent-sdk", specifier = "==0.2.187" },
     { name = "cryptography", specifier = ">=44" },
     { name = "fastapi", specifier = ">=0.165.0" },
     { name = "fastmcp", specifier = ">=3.4.7,<4" },
@@ -5852,6 +5832,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -5862,6 +5843,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.3" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -5880,6 +5862,7 @@ dependencies = [
     { name = "fastmcp" },
     { name = "httpcore" },
     { name = "httpx" },
+    { name = "jinja2" },
     { name = "jsonschema" },
     { name = "jsonschema-specifications" },
     { name = "makefun" },
@@ -5904,7 +5887,6 @@ anthropic = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -5921,6 +5903,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "redis" },
     { name = "ruff" },
     { name = "uvloop", marker = "sys_platform != 'win32'" },
@@ -5933,7 +5916,6 @@ google = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -5945,14 +5927,12 @@ huggingface = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
     { name = "sentence-transformers" },
 ]
 jq = [
     { name = "jq" },
-    { name = "orjson" },
 ]
 jwt = [
     { name = "joserfc" },
@@ -5979,7 +5959,6 @@ langgraph-checkpoint-sqlite = [
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
     { name = "langgraph-checkpoint-sqlite" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -5990,7 +5969,6 @@ llm = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -6002,7 +5980,6 @@ mistral = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -6020,7 +5997,6 @@ ollama = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -6039,7 +6015,6 @@ typesafe = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -6054,7 +6029,6 @@ xai = [
     { name = "langgraph" },
     { name = "langgraph-checkpoint" },
     { name = "langgraph-checkpoint-redis" },
-    { name = "orjson" },
     { name = "redis" },
     { name = "redisvl" },
 ]
@@ -6062,7 +6036,7 @@ xai = [
 [package.metadata]
 requires-dist = [
     { name = "aiosqlite", marker = "extra == 'langgraph-checkpoint-sqlite'", specifier = ">=0.20" },
-    { name = "anyio", specifier = ">=4" },
+    { name = "anyio", specifier = ">=4.16" },
     { name = "cachetools", specifier = ">=7.2.8" },
     { name = "click", specifier = ">=8" },
     { name = "curl-cffi", marker = "extra == 'curl'", specifier = ">=0.16.3" },
@@ -6072,14 +6046,15 @@ requires-dist = [
     { name = "gevent", marker = "extra == 'dev'", specifier = "~=26.8.0" },
     { name = "httpcore", specifier = ">=1" },
     { name = "httpx", specifier = ">=0.28" },
+    { name = "jinja2", specifier = ">=3.1" },
     { name = "joserfc", marker = "extra == 'dev'", specifier = ">=1.7.5" },
     { name = "joserfc", marker = "extra == 'jwt'", specifier = ">=1.7.5" },
     { name = "jq", marker = "extra == 'jq'", specifier = ">=1.10" },
     { name = "jsonschema", specifier = ">=4.19.2" },
     { name = "jsonschema-specifications", specifier = ">=2023.3.6" },
-    { name = "langchain", marker = "extra == 'llm'", specifier = ">=1.3.16,<2" },
+    { name = "langchain", marker = "extra == 'llm'", specifier = ">=1.5.0,<2" },
     { name = "langchain-anthropic", marker = "extra == 'anthropic'", specifier = ">=1.7.5" },
-    { name = "langchain-core", marker = "extra == 'llm'", specifier = ">=1.6,<2" },
+    { name = "langchain-core", marker = "extra == 'llm'", specifier = ">=1.8.2,<2" },
     { name = "langchain-google-genai", marker = "extra == 'google'", specifier = ">=4.4.0" },
     { name = "langchain-huggingface", marker = "extra == 'huggingface'", specifier = ">=1.2.3" },
     { name = "langchain-mistralai", marker = "extra == 'mistral'", specifier = ">=1.1" },
@@ -6098,9 +6073,7 @@ requires-dist = [
     { name = "opentelemetry-api", marker = "extra == 'monitoring'", specifier = ">=1.45.1,<2" },
     { name = "opentelemetry-exporter-otlp-proto-http", marker = "extra == 'monitoring'", specifier = ">=1.44,<2" },
     { name = "opentelemetry-sdk", marker = "extra == 'monitoring'", specifier = ">=1.44,<2" },
-    { name = "orjson", marker = "extra == 'jq'", specifier = ">=3.11" },
     { name = "orjson", marker = "extra == 'langgraph-checkpoint-postgres'", specifier = ">=3.11.8,<4" },
-    { name = "orjson", marker = "extra == 'llm'", specifier = ">=3.11,<4" },
     { name = "orjson", marker = "extra == 'monitoring'", specifier = ">=3.11" },
     { name = "orjson", marker = "extra == 'postgres'", specifier = ">=3.11.8,<4" },
     { name = "pebble", specifier = ">=5.2.3,<6" },
@@ -6113,6 +6086,7 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.4" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "python-dotenv", specifier = ">=1.0" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "redis", marker = "extra == 'dev'", specifier = ">=5" },
@@ -6140,7 +6114,7 @@ provides-extras = ["llm", "jq", "uvicorn", "anthropic", "mistral", "google", "xa
 
 [[package]]
 name = "tai42-mcp-dynamic-postgres"
-version = "0.5.0"
+version = "0.5.11"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
@@ -6150,9 +6124,9 @@ dependencies = [
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/95/d0/0fd5782c25bd33bbc0806bd4c9d6225347e0e4b11a4e00c9a7924f3b07ba/tai42_mcp_dynamic_postgres-0.5.0.tar.gz", hash = "sha256:2cfdab99cab15615a773bceef193ebd899a9de7bf4f2cf1470da9c22ab8ceb2e", size = 36889, upload-time = "2026-08-20T22:08:25.599Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/92/55/96eeb250834804481ce4ef6b4ae54859aaaf790da8e2d85811fa55fb7774/tai42_mcp_dynamic_postgres-0.5.11.tar.gz", hash = "sha256:2444b6969dafc277a01d4df96158a8191e298adb3ede33fe365286c57f5164b9", size = 40266, upload-time = "2026-11-11T09:41:08.201Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/97/94/ff5b5992d616802f4653dc3d84fdf6434a2a5c46aba6ecc8402e6f0aaf69/tai42_mcp_dynamic_postgres-0.5.0-py3-none-any.whl", hash = "sha256:804872fe2b7a47364e3cd88500acf07bc2adf78f68bb763c63d8e916173a9943", size = 49570, upload-time = "2026-08-20T22:08:24.301Z" },
+    { url = "https://files.pythonhosted.org/packages/40/a0/7f002b14efceba1114cb9899a4d82c62f3421cfd881599b473dcc9d08333/tai42_mcp_dynamic_postgres-0.5.11-py3-none-any.whl", hash = "sha256:29137c0579ee2333eebbf51b8a4ec17c3662012a3db397cdde1753988b3d30f9", size = 54252, upload-time = "2026-11-11T09:41:07.083Z" },
 ]
 
 [[package]]
@@ -6174,6 +6148,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -6194,6 +6169,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -6207,15 +6183,17 @@ dependencies = [
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "tai42-contract" },
-    { name = "tai42-kit" },
+    { name = "tai42-kit", extra = ["redis"] },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "fakeredis", extra = ["lua"] },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
     { name = "trustme" },
@@ -6228,15 +6206,17 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "tai42-contract", editable = "core/contract" },
-    { name = "tai42-kit", editable = "core/kit" },
+    { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "fakeredis", extras = ["lua"], specifier = ">=2.21" },
     { name = "pyright", specifier = ">=1.1.389" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.4" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
     { name = "trustme", specifier = ">=1.1" },
@@ -6251,15 +6231,17 @@ dependencies = [
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "tai42-contract" },
-    { name = "tai42-kit" },
+    { name = "tai42-kit", extra = ["redis"] },
 ]
 
 [package.dev-dependencies]
 dev = [
+    { name = "fakeredis", extra = ["lua"] },
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -6269,15 +6251,17 @@ requires-dist = [
     { name = "pydantic", specifier = ">=2.12" },
     { name = "pydantic-settings", specifier = ">=2.15.0" },
     { name = "tai42-contract", editable = "core/contract" },
-    { name = "tai42-kit", editable = "core/kit" },
+    { name = "tai42-kit", extras = ["redis"], editable = "core/kit" },
 ]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "fakeredis", extras = ["lua"], specifier = ">=2.21" },
     { name = "pyright", specifier = ">=1.1.389" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -6288,6 +6272,7 @@ version = "62.0.0"
 source = { editable = "core/skeleton" }
 dependencies = [
     { name = "anyio" },
+    { name = "attrs" },
     { name = "babel" },
     { name = "cachetools" },
     { name = "click" },
@@ -6304,7 +6289,6 @@ dependencies = [
     { name = "makefun" },
     { name = "mcp" },
     { name = "openapi-spec-validator" },
-    { name = "orjson" },
     { name = "packaging" },
     { name = "pip" },
     { name = "prometheus-client" },
@@ -6344,13 +6328,16 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-split" },
+    { name = "pytest-timeout" },
     { name = "pytest-xdist" },
     { name = "python-pptx" },
     { name = "ruff" },
     { name = "striprtf" },
     { name = "tabulate" },
     { name = "tai42-identity-redis" },
-    { name = "tai42-kit", extra = ["langgraph-checkpoint-postgres", "monitoring"] },
+    { name = "tai42-kit", extra = ["langgraph-checkpoint-postgres", "langgraph-checkpoint-sqlite", "monitoring"] },
+    { name = "tai42-storage-local" },
     { name = "tai42-toolbox" },
 ]
 files = [
@@ -6374,6 +6361,7 @@ toolbox = [
 [package.metadata]
 requires-dist = [
     { name = "anyio", specifier = ">=4.14" },
+    { name = "attrs", specifier = ">=22.2" },
     { name = "babel", specifier = ">=2.18" },
     { name = "beautifulsoup4", marker = "extra == 'files'", specifier = ">=4.12" },
     { name = "cachetools", specifier = ">=7.2.8" },
@@ -6391,14 +6379,13 @@ requires-dist = [
     { name = "jinja2schema", specifier = ">=0.1.4" },
     { name = "jsonschema", specifier = ">=4" },
     { name = "langchain-community", marker = "extra == 'files'", specifier = ">=0.3" },
-    { name = "langchain-core", specifier = ">=1.2,<2" },
+    { name = "langchain-core", specifier = ">=1.8.2,<2" },
     { name = "magika", marker = "extra == 'files'", specifier = ">=0.6" },
     { name = "makefun", specifier = ">=1.16" },
     { name = "mcp", specifier = ">=1" },
     { name = "odfpy", marker = "extra == 'files'", specifier = ">=1.4" },
     { name = "openapi-spec-validator", specifier = ">=0.9" },
     { name = "openpyxl", marker = "extra == 'files'", specifier = ">=3.1" },
-    { name = "orjson", specifier = ">=3.11.8,<4" },
     { name = "packaging", specifier = ">=24" },
     { name = "pandas", marker = "extra == 'files'", specifier = ">=3.1.0" },
     { name = "pip", specifier = ">=26.3" },
@@ -6412,6 +6399,8 @@ requires-dist = [
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-asyncio", marker = "extra == 'dev'", specifier = ">=1.3" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-split", marker = "extra == 'dev'", specifier = ">=0.10" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pytest-xdist", marker = "extra == 'dev'", specifier = ">=3.6" },
     { name = "python-dotenv", specifier = ">=1.2" },
     { name = "python-pptx", marker = "extra == 'files'", specifier = ">=1" },
@@ -6427,9 +6416,11 @@ requires-dist = [
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-identity-redis", marker = "extra == 'dev'", editable = "plugins/identity-redis" },
     { name = "tai42-kit", extras = ["langgraph-checkpoint-postgres"], marker = "extra == 'dev'", editable = "core/kit" },
+    { name = "tai42-kit", extras = ["langgraph-checkpoint-sqlite"], marker = "extra == 'dev'", editable = "core/kit" },
     { name = "tai42-kit", extras = ["llm", "jq", "uvicorn", "redis", "postgres"], editable = "core/kit" },
     { name = "tai42-kit", extras = ["monitoring"], marker = "extra == 'dev'", editable = "core/kit" },
     { name = "tai42-skeleton", extras = ["toolbox", "files"], marker = "extra == 'dev'" },
+    { name = "tai42-storage-local", marker = "extra == 'dev'", editable = "plugins/storage-local" },
     { name = "tai42-toolbox", marker = "extra == 'toolbox'", editable = "plugins/toolbox" },
     { name = "typer", specifier = ">=0.27.2" },
     { name = "uvicorn", specifier = ">=0.52.4,<0.55" },
@@ -6457,6 +6448,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -6476,6 +6468,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -6497,6 +6490,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -6515,6 +6509,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -6539,6 +6534,7 @@ dev = [
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -6560,6 +6556,7 @@ dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-asyncio", specifier = ">=1.3" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -6569,6 +6566,7 @@ name = "tai42-toolbox"
 version = "7.0.14"
 source = { editable = "plugins/toolbox" }
 dependencies = [
+    { name = "fastmcp" },
     { name = "makefun" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -6589,6 +6587,7 @@ dev = [
     { name = "pysocks" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
     { name = "tai42-kit", extra = ["curl", "jq", "llm", "typesafe"] },
@@ -6615,6 +6614,7 @@ docs = [
 
 [package.metadata]
 requires-dist = [
+    { name = "fastmcp", specifier = ">=3.4.7,<4" },
     { name = "makefun", specifier = ">=1.15" },
     { name = "prometheus-client", marker = "extra == 'prometheus'", specifier = ">=0.24" },
     { name = "pydantic", specifier = ">=2.12" },
@@ -6623,6 +6623,7 @@ requires-dist = [
     { name = "pysocks", marker = "extra == 'proxy'", specifier = "~=1.7.1" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -6658,6 +6659,7 @@ dev = [
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -6669,6 +6671,7 @@ requires-dist = [
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.389" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -6692,6 +6695,7 @@ dev = [
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -6703,6 +6707,7 @@ requires-dist = [
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.389" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -6726,6 +6731,7 @@ dev = [
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -6737,6 +6743,7 @@ requires-dist = [
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.389" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -6760,6 +6767,7 @@ dev = [
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -6771,6 +6779,7 @@ requires-dist = [
     { name = "pyright", marker = "extra == 'dev'", specifier = ">=1.1.389" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8" },
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=5" },
+    { name = "pytest-timeout", marker = "extra == 'dev'", specifier = ">=2.3" },
     { name = "pyyaml", marker = "extra == 'dev'", specifier = ">=6" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.6" },
     { name = "tai42-contract", editable = "core/contract" },
@@ -6791,6 +6800,7 @@ dev = [
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -6803,6 +6813,7 @@ dev = [
     { name = "pyright", specifier = ">=1.1.389" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -6820,6 +6831,7 @@ dev = [
     { name = "pyright" },
     { name = "pytest" },
     { name = "pytest-cov" },
+    { name = "pytest-timeout" },
     { name = "pyyaml" },
     { name = "ruff" },
 ]
@@ -6832,6 +6844,7 @@ dev = [
     { name = "pyright", specifier = ">=1.1.389" },
     { name = "pytest", specifier = ">=8" },
     { name = "pytest-cov", specifier = ">=5" },
+    { name = "pytest-timeout", specifier = ">=2.3" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "ruff", specifier = ">=0.6" },
 ]
@@ -7338,18 +7351,6 @@ wheels = [
     { url = "https://files.pythonhosted.org/packages/56/fe/cb8ef3d6f929d14158fdaaad9925985b7310abc9384dcd4d82dd0016fb59/watchfiles-1.2.0-cp315-cp315-manylinux_2_31_riscv64.whl", hash = "sha256:cee9d5efd929efdac5f7e58f72b3376f676b64050a91c5b99a7094c5b2317488", size = 465096, upload-time = "2026-05-18T04:31:30.384Z" },
     { url = "https://files.pythonhosted.org/packages/25/91/80908e835e100527a9267147b08c0eee1fa6ab0ffec15edc04d1d44885f7/watchfiles-1.2.0-cp315-cp315-musllinux_1_1_aarch64.whl", hash = "sha256:b718bf356bbc15e559bd8ef41782b573b8ae0e3f177ab244b440568d7ea02cfb", size = 630638, upload-time = "2026-05-18T04:30:49.89Z" },
     { url = "https://files.pythonhosted.org/packages/46/4b/95ab2f256bb4af3cb2eb23b9317bda984ee6e0f11733a5c004a6c95b06e3/watchfiles-1.2.0-cp315-cp315-musllinux_1_1_x86_64.whl", hash = "sha256:922c0e019fe68b3ae392965a766b02a71ba1168c932cebc3733cd52c5fe5b377", size = 657684, upload-time = "2026-05-18T04:31:32.027Z" },
-]
-
-[[package]]
-name = "wcmatch"
-version = "11.0.1"
-source = { registry = "https://pypi.org/simple" }
-dependencies = [
-    { name = "bracex" },
-]
-sdist = { url = "https://files.pythonhosted.org/packages/57/43/30e407989e313677dbb9d5f045f966549a7254834571e342eaa4b55cc67b/wcmatch-11.0.1.tar.gz", hash = "sha256:1ea2b4fa678b8ca268253798d5963935df39132d47c3e241c0a0732224005e7d", size = 144662, upload-time = "2026-08-14T15:20:40.477Z" }
-wheels = [
-    { url = "https://files.pythonhosted.org/packages/ce/77/7a02b0f05b3ffcdbef9719ce3ee0b508d6a29b58e95299f1580055671db3/wcmatch-11.0.1-py3-none-any.whl", hash = "sha256:fd149ecddb9f0a88ea780017d6dde17c994e494e7f7303d4e3c9d6251f978f4b", size = 43449, upload-time = "2026-08-14T15:20:39.379Z" },
 ]
 
 [[package]]

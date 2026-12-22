@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import json
+from collections.abc import Iterator
 from types import SimpleNamespace
 from typing import Any
 
@@ -27,18 +28,30 @@ from starlette.requests import Request
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams
+from tai42_contract.storage import StoredObject
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
-from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.app import instance
-from tai42_skeleton.authz import execution as execution_module
-from tai42_skeleton.backup.registry import BackupRegistry, _empty_report
+from tai42_skeleton.app import instance, template_delete_referees
+from tai42_skeleton.backup.registry import BackupRegistry, _empty_report, defer_to_import_end
 from tai42_skeleton.backup.sections import register_core_sections
 from tai42_skeleton.routers.backup import export_backup, import_backup, list_sections
+from tai42_skeleton.storage.ownership import StoredFileOwnership
 
+from .._fakes.access_control_gate import set_access_control, set_execution_gate
 from .._fakes.bus import FakeBus
+from .._fakes.caller_reach import bound_caller
 from .._fakes.mcp_listing import no_mcp_listing
+from .._fakes.memory_storage import InMemoryBytesStorage, InMemoryTextStorage
+from .._fakes.stored_file_ownership import MemoryStoredFileOwnership, install_stored_file_ownership
+from .._fakes.stored_settings import serve_stored_settings
+from .._fakes.templated_setting import PROMPT_ENV, prompted_settings_registered
 from .._fakes.write_span import ExclusiveWriteStore
+from .._http_requests import http_request
+from .._http_responses import response_data, response_error, response_json
+from .._textless_errors import textless_errors
+from ..access_control.conftest import install_access_control_redis, install_access_control_stores
+from ..versioning._backup_pg import seed_versioned_documents, serve_fake_versioning_backup_pg
+from ._backup_request import backup_post
 
 # The door's edge settles the writer's exit its change owes; these tests drive the door below it.
 pytestmark = pytest.mark.usefixtures("writer_exit_edge")
@@ -47,30 +60,7 @@ pytestmark = pytest.mark.usefixtures("writer_exit_edge")
 
 
 def _get_req() -> Request:
-    scope = {"type": "http", "method": "GET", "path": "/", "headers": [], "query_string": b""}
-
-    async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _post_req(payload: dict) -> Request:
-    body = json.dumps(payload).encode()
-    scope = {"type": "http", "method": "POST", "path": "/", "headers": [], "query_string": b""}
-    delivered = {"done": False}
-
-    async def receive():
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
+    return http_request("GET", "/")
 
 
 def _report(*, created: int = 0, updated: int = 0, skipped: int = 0, skipped_existing: int = 0) -> dict:
@@ -138,46 +128,57 @@ class _FakeConfigManager(ExclusiveWriteStore):
 
 
 class _FakeResourceManager:
-    """The content store as the ``storage`` section reaches it: each object is its bytes and
-    the content type it was written with. ``text_only`` models a store that holds text only,
-    whose bytes write strict-decodes UTF-8 exactly as the contract's text bridge does."""
+    """The content store as the ``storage`` section reaches it, over ``provider``: by default a bytes store
+    holding each of ``templates`` as UTF-8 text typed ``text/plain; charset=utf-8``."""
 
-    def __init__(self, templates=None, *, text_only: bool = False):
-        self.objects: dict[str, tuple[bytes, str | None]] = {
-            path: (content.encode("utf-8"), "text/plain; charset=utf-8") for path, content in (templates or {}).items()
-        }
-        self.text_only = text_only
+    has_provider = True
+
+    def __init__(
+        self,
+        templates: dict[str, str] | None = None,
+        *,
+        provider: InMemoryBytesStorage | InMemoryTextStorage | None = None,
+    ) -> None:
+        if provider is None:
+            provider = InMemoryBytesStorage()
+            for path, content in (templates or {}).items():
+                provider.put(path, content.encode("utf-8"), "text/plain; charset=utf-8")
+        self.provider = provider
         self.cleared = 0
 
     def texts(self) -> dict[str, str]:
-        return {path: data.decode("utf-8") for path, (data, _) in self.objects.items()}
+        return {path: self.provider.stored_bytes(path).decode("utf-8") for path in self.provider.items}
 
     def clear_cache(self) -> None:
         # A template restore drops the compiled cache fleet-wide; the router import
         # broadcasts ``clear_template_cache`` and this local apply runs the self entry.
         self.cleared += 1
 
-    async def list_resources(self) -> list[str]:
-        return list(self.objects)
-
-    async def load_stored(self, path: str) -> tuple[bytes, str | None]:
-        return self.objects[path]
-
     async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
-        if self.text_only:
-            data.decode("utf-8")
-            content_type = None
-        self.objects[path] = (data, content_type)
+        await self.provider.upload_bytes(path, data, content_type)
 
     async def render_templated_text(self, text, locale=None) -> str:
         """The condition render, resolving a stored ``id`` against the SAME store
-        ``upload_bytes`` writes into — so a condition template that has not been
+        the restore writes into — so a condition template that has not been
         restored yet raises exactly as the real manager does."""
         if text.id is None:
             return text.content
-        if text.id not in self.objects:
+        if text.id not in self.provider.items:
             raise TemplateNotFoundError(text.id)
-        return self.objects[text.id][0].decode("utf-8")
+        return self.provider.stored_bytes(text.id).decode("utf-8")
+
+
+async def _wipe(manager: _FakeResourceManager) -> None:
+    """Delete every object of ``manager``'s store."""
+    for path in list(manager.provider.items):
+        await manager.provider.delete(path)
+
+
+def _stored(manager: _FakeResourceManager) -> dict[str, StoredObject]:
+    """Each object of ``manager``'s bytes store: its bytes and its stored type."""
+    provider = manager.provider
+    assert isinstance(provider, InMemoryBytesStorage)
+    return provider.stored_objects()
 
 
 class _FakeRouteConfig:
@@ -212,17 +213,35 @@ def _no_mount_change_listeners(monkeypatch):
     monkeypatch.setattr(sub_mcp_service, "_mount_change_listeners", [])
 
 
+class _StorageFacet:
+    """The storage facet the ``storage`` section reads: the resource manager, asked for its provider at each read."""
+
+    def __init__(self, manager: Any) -> None:
+        self.resource_manager = manager
+
+    @property
+    def provider(self) -> Any:
+        return self.resource_manager.provider
+
+
+def _storage(manager: Any) -> _StorageFacet:
+    return _StorageFacet(manager)
+
+
 @pytest.fixture
-def execution_gate_off(monkeypatch):
-    """Access control OFF for the token-free-evaluable assertion each imported hook
-    record runs, so the webhooks round-trips below read the section's own envelope
-    behavior; the execution-key rules have their own coverage."""
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+def records(monkeypatch) -> MemoryStoredFileOwnership:
+    return install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
 
 
-def _storage(manager, *, not_backed_up: frozenset[str] = frozenset()) -> SimpleNamespace:
-    """The storage facet the ``storage`` section reads: the resource manager and the not-backed-up marks."""
-    return SimpleNamespace(resource_manager=manager, not_backed_up_prefixes=lambda: not_backed_up)
+def _own_every_object(records: MemoryStoredFileOwnership, manager: _FakeResourceManager) -> None:
+    """Stage each object ``manager`` holds as a stored file of the deployment."""
+    for path in manager.provider.items:
+        records.own(path)
+
+
+def _row(**content: object) -> dict[str, object]:
+    """A ``storage`` section row: its content fields and the stored file's record."""
+    return {**content, "ownership": StoredFileOwnership(owner="deployment").model_dump(mode="json")}
 
 
 def _install(monkeypatch, *, registry=None, **facets) -> SimpleNamespace:
@@ -236,6 +255,12 @@ def _install(monkeypatch, *, registry=None, **facets) -> SimpleNamespace:
     facets.setdefault("admin", SimpleNamespace(reload_config=reload_config, served_mcp_names=no_mcp_listing))
     impl = SimpleNamespace(backup=registry or _registry(), **facets)
     monkeypatch.setattr(tai42_app, "_impl", impl)
+    if "storage" in facets:
+        # The stored file's create asks the app's provider whether a key holds an object.
+        manager = facets["storage"].resource_manager
+        monkeypatch.setattr(
+            instance.app._storage_registry, "_provider", manager.provider if manager.has_provider else None
+        )
     if "sub_app" in facets:
         # The store-first service binds through the process app's own router.
         monkeypatch.setattr(instance.build_app(), "_mcp_sub_app_router", facets["sub_app"].mcp_sub_app_router)
@@ -250,15 +275,15 @@ async def test_sections_lists_core_sections_with_secret_flags(monkeypatch):
     _install(monkeypatch)
     resp = await list_sections(_get_req())
     assert resp.status_code == 200
-    sections = _json(resp)["data"]
+    sections = response_data(resp)
     by_name = {s["name"]: s["secret"] for s in sections}
     # Exactly the registered core sections, in their replay order: ``storage`` restores right
-    # after ``env``, ``jq_library`` before ``states``, and ``states`` before every section that
-    # restores a binding.
+    # after ``manifest``, before every section naming a stored file, ``jq_library`` before ``states``,
+    # and ``states`` before every section that restores a binding.
     assert [s["name"] for s in sections] == [
         "manifest",
-        "env",
         "storage",
+        "env",
         "jq_library",
         "access_control",
         "sub_mcp",
@@ -307,11 +332,11 @@ async def test_manifest_roundtrip(monkeypatch):
     cm = _FakeConfigManager(manifest=manifest)
     _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
 
-    doc = _json(await export_backup(_post_req({"sections": ["manifest"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["manifest"]})))
     assert doc["sections"]["manifest"] == manifest
 
     cm._manifest = {}  # wipe
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["manifest"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["manifest"]})))
     assert data["ok"] is True
     section = data["sections"]["manifest"]
     # The section keeps its existing keys and GAINS the per-origin fleet report; the
@@ -331,16 +356,16 @@ async def test_an_import_on_a_leaving_worker_is_refused_whole(monkeypatch):
     manifest = {"mcp": [{"title": "x", "config": {"url": "http://x"}}]}
     cm = _FakeConfigManager(env={"SAMPLE_KEY": "1"}, manifest=manifest)
     _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
-    doc = _json(await export_backup(_post_req({"sections": ["manifest", "env"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["manifest", "env"]})))
     cm._manifest, cm._env = {}, {}  # wipe
     bus = instance.app.bus
     assert bus.decide_departure("a fleet recycle op") is None
 
-    resp = await import_backup(_post_req({"document": doc, "sections": ["manifest", "env"]}))
+    resp = await import_backup(backup_post({"document": doc, "sections": ["manifest", "env"]}))
 
     # The whole import is refused before any section runs: no 200 report, nothing restored.
     assert resp.status_code == 503
-    assert _json(resp) == {
+    assert response_json(resp) == {
         "error": "leaving — this worker is leaving (a fleet recycle op) and begins no change; retry shortly",
         "leaving": "a fleet recycle op",
     }
@@ -354,11 +379,11 @@ async def test_manifest_restore_whose_span_fails_to_release_reports_it_on_the_se
     cm.fail_exit = OSError("releasing the span failed")
     _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
     document = {"version": 1, "sections": {"manifest": manifest}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["manifest"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["manifest"]})))
     section = data["sections"]["manifest"]
     assert section["errors"] == []
     assert section["fanout"]["mode"] == "local-only"
-    assert section["span_release_error"] == "OSError: releasing the span failed"
+    assert section["span_release_error"] == "the store's write span: OSError: releasing the span failed"
     assert cm._manifest == manifest
 
 
@@ -367,11 +392,11 @@ async def test_env_restore_whose_span_fails_to_release_reports_it_on_the_section
     cm.fail_exit = OSError("releasing the span failed")
     _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
     document = {"version": 1, "sections": {"env": {"A": "1", "B": "2"}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["env"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["env"]})))
     section = data["sections"]["env"]
     assert section["errors"] == []
     assert section["fanout"]["mode"] == "local-only"
-    assert section["span_release_error"] == "OSError: releasing the span failed"
+    assert section["span_release_error"] == "the store's write span: OSError: releasing the span failed"
     assert cm._env == {"A": "1", "B": "2"}
 
 
@@ -383,10 +408,21 @@ async def test_manifest_import_invalid_document_reports_error_and_leaves_store_u
     cm = _FakeConfigManager(manifest=dict(original))
     _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
     document = {"version": 1, "sections": {"manifest": {"tools": "not-a-list"}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["manifest"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["manifest"]})))
     assert data["ok"] is False
     assert data["sections"]["manifest"]["errors"]  # the validation failure is surfaced
     assert cm._manifest == original  # store untouched
+
+
+async def test_manifest_import_schema_break_reports_the_field_path_never_the_value(monkeypatch):
+    original = {"mcp": [{"title": "keep", "config": {"url": "http://keep"}}]}
+    cm = _FakeConfigManager(manifest=dict(original))
+    _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
+    broken = {"mcp": [{"config": {"url": "http://x", "headers": {"Authorization": "s3cr3t-token"}}}]}
+    document = {"version": 1, "sections": {"manifest": broken}}
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["manifest"]})))
+    assert data["sections"]["manifest"]["errors"] == ["mcp.0.title: Field required"]
+    assert cm._manifest == original
 
 
 async def test_manifest_export_carries_preserved_env_marker_not_secret(monkeypatch):
@@ -399,7 +435,7 @@ async def test_manifest_export_carries_preserved_env_marker_not_secret(monkeypat
     )
     _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
 
-    doc = _json(await export_backup(_post_req({"sections": ["manifest"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["manifest"]})))
     section = doc["sections"]["manifest"]
     assert section == {"auth": {"token": "!ENV ${SOME_VAR}"}}
     # JSON-safe and the resolved secret is absent from the exported section.
@@ -410,11 +446,11 @@ async def test_env_roundtrip_and_created_updated_counts(monkeypatch):
     cm = _FakeConfigManager(env={"A": "1", "B": "2"})
     _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
 
-    doc = _json(await export_backup(_post_req({"sections": ["env"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["env"]})))
     assert doc["sections"]["env"] == {"A": "1", "B": "2"}
 
     cm._env = {"A": "old"}  # A pre-exists (update), B is new (create)
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["env"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["env"]})))
     assert data["ok"] is True
     section = data["sections"]["env"]
     assert {k: section[k] for k in ("created", "updated", "skipped", "errors")} == {
@@ -431,7 +467,7 @@ async def test_env_roundtrip_and_created_updated_counts(monkeypatch):
 async def test_secret_section_absent_from_export_unless_requested(monkeypatch):
     cm = _FakeConfigManager(env={"A": "1"}, manifest={"mcp": []})
     _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
-    doc = _json(await export_backup(_post_req({"sections": ["manifest"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["manifest"]})))
     assert "manifest" in doc["sections"]
     assert "env" not in doc["sections"]
 
@@ -440,28 +476,21 @@ async def test_secret_section_absent_from_export_unless_requested(monkeypatch):
 
 
 async def test_access_control_roundtrip_mints_new_keys(monkeypatch):
-    from tai42_identity_redis import redis_api_key_provider as provider_module
 
-    from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
-    from tai42_skeleton.access_control import store as store_module
+    from tai42_skeleton.access_control import api_key_lifecycle, management
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis
 
     # The POLICY store is Postgres; the identity record + live context are Redis.
     source_pg = FakeAccessControlPg()
     source_redis = FakeRedis()
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(source_pg))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(source_redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(source_redis))
-    monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(source_redis))
+    install_access_control_stores(monkeypatch, source_pg, source_redis)
     source_pg.add_principal("owner1")
     await management.add_url_to_scope("scope-a", "/api/x")
     await api_key_lifecycle.add_user_api_key("user1", "first key", ["scope-a"], owner_user_id="owner1")
 
     _install(monkeypatch)
-    doc = _json(await export_backup(_post_req({"sections": ["access_control"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["access_control"]})))
     section = doc["sections"]["access_control"]
     assert section["scopes"] == {"/api/x": "scope-a"}
     assert any(token["user_id"] == "user1" for token in section["tokens"])
@@ -469,13 +498,8 @@ async def test_access_control_roundtrip_mints_new_keys(monkeypatch):
     # Restore into a fresh (wiped) store + Redis.
     target_pg = FakeAccessControlPg()
     target_redis = FakeRedis()
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(target_pg))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(target_redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(target_redis))
-    monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(target_redis))
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["access_control"]})))["data"]
+    install_access_control_stores(monkeypatch, target_pg, target_redis)
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["access_control"]})))
     assert data["ok"] is True
     report = data["sections"]["access_control"]
     minted = report["details"]["new_api_keys"]
@@ -503,7 +527,7 @@ async def test_sub_mcp_roundtrip(monkeypatch):
     router = _FakeSubAppRouter()
     _install(monkeypatch, sub_app=SimpleNamespace(mcp_sub_app_router=router))
 
-    doc = _json(await export_backup(_post_req({"sections": ["sub_mcp"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["sub_mcp"]})))
     assert doc["sections"]["sub_mcp"] == {"slug1": {"tools": ["tool_a"], "transport": "http"}}
 
     # Restore into a FRESH (empty) store + router: the slug is not present, so the
@@ -511,7 +535,7 @@ async def test_sub_mcp_roundtrip(monkeypatch):
     fresh = sub_mcp_store.InMemorySubMcpStore()
     monkeypatch.setattr(sub_mcp_store, "_IN_MEMORY_STORE", fresh)
     router.routes = {}
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["sub_mcp"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["sub_mcp"]})))
     assert data["ok"] is True
     assert data["sections"]["sub_mcp"] == _report(created=1)
     assert router.routes["slug1"].tools == ["tool_a"]
@@ -524,16 +548,16 @@ async def test_sub_mcp_restore_bumps_the_policy_version_once_per_restored_slug(m
     # A restored mount is a reachable surface: the sub-MCP write chokepoint announces each
     # durable mount change to the listener the composition root wires, so warm capability
     # projections re-read the restored mount set.
-    from tai42_skeleton.access_control import api_key_lifecycle, policy_version
     from tai42_skeleton.access_control.settings import access_control_settings
     from tai42_skeleton.sub_mcp import service as sub_mcp_service
     from tai42_skeleton.sub_mcp import store as sub_mcp_store
 
-    from ..access_control.conftest import FakeRedis, make_client_ctx
+    from ..access_control.conftest import FakeRedis
 
+    # The policy version is bumped only with access control on.
+    set_access_control(monkeypatch, enable=True)
     redis = FakeRedis(strings={})
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
+    install_access_control_redis(monkeypatch, redis)
     monkeypatch.setattr(sub_mcp_service, "_mount_change_listeners", [])
     sub_mcp_service.on_mount_changed(instance._invalidate_policy_cache)
     monkeypatch.setattr(sub_mcp_store, "_IN_MEMORY_STORE", sub_mcp_store.InMemorySubMcpStore())
@@ -548,26 +572,19 @@ async def test_sub_mcp_restore_bumps_the_policy_version_once_per_restored_slug(m
             }
         },
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["sub_mcp"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["sub_mcp"]})))
     assert data["ok"] is True
     assert int(redis._strings[access_control_settings().policy_version_key]) == 2
 
 
 def _wire_access_control_restore(monkeypatch):
-    """A fresh fake policy store and Redis behind the access-control section; returns the Redis."""
-    from tai42_identity_redis import redis_api_key_provider as provider_module
+    """A fresh fake policy store and Redis behind the access-control section, access control on; returns the Redis."""
+    set_access_control(monkeypatch, enable=True)
 
-    from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-    from tai42_skeleton.access_control import store as store_module
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
-
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
     redis = FakeRedis(strings={})
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, FakeAccessControlPg(), redis)
     _install(monkeypatch)
     return redis
 
@@ -581,7 +598,7 @@ async def test_access_control_restore_invalidates_the_policy_cache_once(monkeypa
         "version": 1,
         "sections": {"access_control": {"scopes": {"/api/x": "scope-a", "/api/y": "scope-b"}, "tokens": {}}},
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["access_control"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["access_control"]})))
     assert data["ok"] is True
     assert await management.get_all_existing_scopes() == {"/api/x": "scope-a", "/api/y": "scope-b"}
     assert int(redis._strings[access_control_settings().policy_version_key]) == 1
@@ -596,7 +613,7 @@ async def test_access_control_restore_refuses_two_urls_with_one_canonical_route(
         "version": 1,
         "sections": {"access_control": {"scopes": {"/api/x": "scope-a", "/api//x/": "scope-b"}, "tokens": {}}},
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["access_control"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["access_control"]})))
     assert data["ok"] is False
     assert data["sections"]["access_control"]["errors"] == [
         "access_control archive maps '/api/x' and '/api//x/' to one canonical route '/api/x'; refusing to restore"
@@ -611,7 +628,7 @@ async def test_access_control_restore_refuses_an_archive_url_with_no_canonical_f
 
     _wire_access_control_restore(monkeypatch)
     document = {"version": 1, "sections": {"access_control": {"scopes": {"/api/%00x": "scope-a"}, "tokens": {}}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["access_control"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["access_control"]})))
     assert data["ok"] is False
     assert "contains a NUL, control, or backslash byte" in data["sections"]["access_control"]["errors"][0]
     assert await management.get_all_route_mappings() == {}
@@ -623,7 +640,7 @@ async def test_access_control_skip_restore_matches_a_stored_row_by_its_canonical
     _wire_access_control_restore(monkeypatch)
     await management.add_url_to_scope("scope-live", "/api/x")
     document = {"version": 1, "sections": {"access_control": {"scopes": {"/api/x/": "scope-a"}, "tokens": {}}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["access_control"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["access_control"]})))
     assert data["ok"] is True
     assert data["sections"]["access_control"]["details"]["skipped_existing"] == 1
     assert await management.get_all_route_mappings() == {"/api/x": "scope-live"}
@@ -639,11 +656,19 @@ async def test_webhooks_roundtrip(monkeypatch, execution_gate_off):
     source = InMemoryHooksManager(HooksSettings())
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: source)
     await source.register(
-        HookParams(name="h1", topic="t1", tool="mytool", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(
+            owner="deployment",
+            name="h1",
+            topic="t1",
+            target_kind="tool",
+            target_name="mytool",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
 
     _install(monkeypatch)
-    doc = _json(await export_backup(_post_req({"sections": ["webhooks"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["webhooks"]})))
     # The webhooks section is now an ENVELOPE; an in-memory deployment holds no
     # trigger links, so the trigger halves are truthfully empty.
     section = doc["sections"]["webhooks"]
@@ -653,7 +678,7 @@ async def test_webhooks_roundtrip(monkeypatch, execution_gate_off):
 
     target = InMemoryHooksManager(HooksSettings())
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: target)
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["webhooks"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["webhooks"]})))
     assert data["ok"] is True
     assert data["sections"]["webhooks"] == _report(created=1)
     assert set((await target.list_hooks()).keys()) == {"h1"}
@@ -662,26 +687,20 @@ async def test_webhooks_roundtrip(monkeypatch, execution_gate_off):
 async def test_import_restores_condition_templates_before_the_hooks_that_render_them(monkeypatch):
     """A hook bound to a key whose policy condition names a stored template by id
     restores from a document that also carries the template — the replay order is what
-    makes the execution-key scan able to render it."""
+    makes the runs_as scan able to render it."""
 
-    from tai42_skeleton.access_control import policy as policy_module
-    from tai42_skeleton.access_control import store as store_module
     from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
     from tai42_skeleton.hooks.settings import HooksSettings
 
-    from ..access_control.conftest import FakeAccessControlPg, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg
     from ..access_control.conftest import FakeRedis as FakeAccessControlRedis
-    from ..access_control.conftest import make_client_ctx as make_access_control_client_ctx
 
     pg = FakeAccessControlPg()
     # The key's condition names a stored template by id, exactly as a real host's
     # stored-template condition does.
     pg.add_policy("svc", ["a"], condition={"id": "policies/svc.j2"}, policy_data={KEY_FINGERPRINT_CLAIM: "fp-svc"})
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", make_access_control_client_ctx(FakeAccessControlRedis()))
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    install_access_control_stores(monkeypatch, pg, FakeAccessControlRedis())
+    set_execution_gate(monkeypatch, enable=True)
 
     target = InMemoryHooksManager(HooksSettings())
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: target)
@@ -691,15 +710,17 @@ async def test_import_restores_condition_templates_before_the_hooks_that_render_
     document = {
         "version": 1,
         "sections": {
-            "storage": {"policies/svc.j2": {"content_text": ".context.used < 10", "content_type": None}},
+            "storage": {"policies/svc.j2": _row(content_text=".context.used < 10", content_type=None)},
             "webhooks": {
                 "hooks": [
                     {
                         "name": "h1",
                         "topic": "t1",
-                        "tool": "mytool",
-                        "execution_key": "svc",
-                        "execution_key_fingerprint": "fp-svc",
+                        "owner": "svc",
+                        "target_kind": "tool",
+                        "target_name": "mytool",
+                        "runs_as": "svc",
+                        "runs_as_fingerprint": "fp-svc",
                     }
                 ],
                 "topic_verifiers": {},
@@ -708,7 +729,7 @@ async def test_import_restores_condition_templates_before_the_hooks_that_render_
             },
         },
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["webhooks", "storage"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["webhooks", "storage"]})))
     assert data["ok"] is True
     assert data["sections"]["webhooks"] == _report(created=1)
     assert set((await target.list_hooks()).keys()) == {"h1"}
@@ -717,17 +738,19 @@ async def test_import_restores_condition_templates_before_the_hooks_that_render_
 # -- storage round-trip ------------------------------------------------------
 
 
-async def test_storage_roundtrip(monkeypatch):
+async def test_storage_roundtrip(monkeypatch, records):
     manager = _FakeResourceManager({"greeting.j2": "hello {{ name }}"})
+    _own_every_object(records, manager)
     _install(monkeypatch, storage=_storage(manager))
 
-    doc = _json(await export_backup(_post_req({"sections": ["storage"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["storage"]})))
     assert doc["sections"]["storage"] == {
-        "greeting.j2": {"content_text": "hello {{ name }}", "content_type": "text/plain; charset=utf-8"}
+        "greeting.j2": _row(content_text="hello {{ name }}", content_type="text/plain; charset=utf-8")
     }
 
-    manager.objects = {}  # wipe
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["storage"]})))["data"]
+    await _wipe(manager)
+    records.records.clear()
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["storage"]})))
     assert data["ok"] is True
     # A restore that wrote keys drops the compiled cache fleet-wide; the section report
     # carries the eviction fan-out, as the manifest/env sections do.
@@ -737,32 +760,38 @@ async def test_storage_roundtrip(monkeypatch):
     del expected["fanout"]
     assert storage_report == expected
     assert manager.cleared == 1
-    assert manager.objects == {"greeting.j2": (b"hello {{ name }}", "text/plain; charset=utf-8")}
+    assert _stored(manager) == {
+        "greeting.j2": StoredObject(data=b"hello {{ name }}", content_type="text/plain; charset=utf-8")
+    }
 
 
 _PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01"
 
 
-async def test_storage_roundtrip_carries_a_binary_object_beside_a_text_one(monkeypatch):
+async def test_storage_roundtrip_carries_a_binary_object_beside_a_text_one(monkeypatch, records):
     # One object that is not UTF-8 text never empties the section: it travels base64-encoded
     # beside the text template and both restore byte-equal with their content types.
-    manager = _FakeResourceManager({"greeting.j2": "hello {{ name }}"})
-    manager.objects["logo.png"] = (_PNG, "image/png")
+    provider = InMemoryBytesStorage()
+    provider.put("greeting.j2", b"hello {{ name }}", "text/plain; charset=utf-8")
+    provider.put("logo.png", _PNG, "image/png")
+    manager = _FakeResourceManager(provider=provider)
+    _own_every_object(records, manager)
     _install(monkeypatch, storage=_storage(manager))
 
-    doc = _json(await export_backup(_post_req({"sections": ["storage"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["storage"]})))
     assert doc["errors"] == {}
     assert doc["sections"]["storage"] == {
-        "greeting.j2": {"content_text": "hello {{ name }}", "content_type": "text/plain; charset=utf-8"},
-        "logo.png": {"content_base64": base64.b64encode(_PNG).decode("ascii"), "content_type": "image/png"},
+        "greeting.j2": _row(content_text="hello {{ name }}", content_type="text/plain; charset=utf-8"),
+        "logo.png": _row(content_base64=base64.b64encode(_PNG).decode("ascii"), content_type="image/png"),
     }
 
-    stored = dict(manager.objects)
-    manager.objects = {}  # wipe
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["storage"]})))["data"]
+    stored = _stored(manager)
+    await _wipe(manager)
+    records.records.clear()
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["storage"]})))
     assert data["ok"] is True
     assert data["sections"]["storage"]["created"] == 2
-    assert manager.objects == stored
+    assert _stored(manager) == stored
 
 
 async def test_storage_import_malformed_entries_are_per_path_rejections(monkeypatch):
@@ -771,12 +800,12 @@ async def test_storage_import_malformed_entries_are_per_path_rejections(monkeypa
 
     entries = {
         "bare.j2": "a bare string",
-        "both.j2": {"content_text": "a", "content_base64": "YQ==", "content_type": None},
-        "badb64.bin": {"content_base64": "not base64!", "content_type": None},
-        "ok.j2": {"content_text": "fine", "content_type": "text/plain"},
+        "both.j2": _row(content_text="a", content_base64="YQ==", content_type=None),
+        "badb64.bin": _row(content_base64="not base64!", content_type=None),
+        "ok.j2": _row(content_text="fine", content_type="text/plain"),
     }
     doc = {"version": 1, "sections": {"storage": entries}}
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["storage"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["storage"]})))
     assert data["ok"] is False
     report = data["sections"]["storage"]
     assert (report["created"], report["skipped"]) == (1, 3)
@@ -785,19 +814,19 @@ async def test_storage_import_malformed_entries_are_per_path_rejections(monkeypa
         "template 'both.j2': entry must carry exactly one of content_text or content_base64",
         "template 'badb64.bin': content_base64 is not valid base64 (Only base64 data is allowed)",
     ]
-    assert manager.objects == {"ok.j2": (b"fine", "text/plain")}
+    assert _stored(manager) == {"ok.j2": StoredObject(data=b"fine", content_type="text/plain")}
 
 
 async def test_storage_import_binary_onto_a_text_only_store_is_a_per_path_rejection(monkeypatch):
-    manager = _FakeResourceManager(text_only=True)
+    manager = _FakeResourceManager(provider=InMemoryTextStorage())
     _install(monkeypatch, storage=_storage(manager))
 
     entries = {
-        "logo.png": {"content_base64": base64.b64encode(_PNG).decode("ascii"), "content_type": "image/png"},
-        "greeting.j2": {"content_text": "hello", "content_type": "text/plain"},
+        "logo.png": _row(content_base64=base64.b64encode(_PNG).decode("ascii"), content_type="image/png"),
+        "greeting.j2": _row(content_text="hello", content_type="text/plain"),
     }
     doc = {"version": 1, "sections": {"storage": entries}}
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["storage"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["storage"]})))
     assert data["ok"] is False
     report = data["sections"]["storage"]
     assert (report["created"], report["skipped"]) == (1, 1)
@@ -815,11 +844,11 @@ async def test_storage_import_skips_traversal_key(monkeypatch):
     _install(monkeypatch, storage=_storage(manager))
 
     entries = {
-        "../../evil": {"content_text": "x", "content_type": None},
-        "ok/name.j2": {"content_text": "y", "content_type": None},
+        "../../evil": _row(content_text="x", content_type=None),
+        "ok/name.j2": _row(content_text="y", content_type=None),
     }
     doc = {"version": 1, "sections": {"storage": entries}}
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["storage"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["storage"]})))
     # A per-key skip surfaces in the report (so ``ok`` is False), but the restore is
     # NOT aborted — the safe key still imports.
     assert data["ok"] is False
@@ -835,6 +864,17 @@ async def test_storage_import_skips_traversal_key(monkeypatch):
 # -- absent/failing subsystem is a section error, not a 500 ------------------
 
 
+@textless_errors
+async def test_an_export_that_raises_with_no_text_is_told_by_its_type(monkeypatch, error):
+    async def raises(name: str) -> Any:
+        raise error
+
+    sections = [SimpleNamespace(name="broken", secret=False)]
+    _install(monkeypatch, registry=SimpleNamespace(sections=lambda: sections, export_section=raises))
+    document = response_json(await export_backup(backup_post({"sections": ["broken"]})))
+    assert (document["sections"], document["errors"]) == ({}, {"broken": type(error).__name__})
+
+
 async def test_export_absent_subsystem_records_section_error_not_500(monkeypatch):
     # A section whose exporter raises (its backing subsystem is absent) is
     # recorded per-section into the document's ``errors`` and omitted from
@@ -847,25 +887,28 @@ async def test_export_absent_subsystem_records_section_error_not_500(monkeypatch
     registry.register_section("absent", _absent_exporter, lambda _payload: _empty_report())
     _install(monkeypatch, registry=registry)
 
-    resp = await export_backup(_post_req({"sections": ["absent"]}))
+    resp = await export_backup(backup_post({"sections": ["absent"]}))
     assert resp.status_code == 200
     assert resp.headers["Content-Disposition"].startswith("attachment; filename=")
-    doc = _json(resp)
+    doc = response_json(resp)
     assert "absent" not in doc["sections"]
     assert "backing subsystem is not installed" in doc["errors"]["absent"]
 
 
-def _no_provider_storage() -> SimpleNamespace:
+def _no_provider_storage() -> _StorageFacet:
     """The storage facet with a REAL resource manager and no storage provider registered (dead by default)."""
     from tai42_skeleton.template import ResourceManager
 
-    from .._fakes.template_holders import app_held_templates, app_write_refused_by
+    from .._fakes.stored_use import EveryStoredIdUsable
+    from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 
     manager = ResourceManager(
         None,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
+        stored_uses=EveryStoredIdUsable,
     )
     return _storage(manager)
 
@@ -873,18 +916,18 @@ def _no_provider_storage() -> SimpleNamespace:
 async def test_storage_export_without_a_provider_records_the_storage_message_as_the_section_error(monkeypatch):
     _install(monkeypatch, storage=_no_provider_storage())
 
-    resp = await export_backup(_post_req({"sections": ["storage"]}))
+    resp = await export_backup(backup_post({"sections": ["storage"]}))
     assert resp.status_code == 200
-    doc = _json(resp)
+    doc = response_json(resp)
     assert "storage" not in doc["sections"]
     assert doc["errors"] == {"storage": "storage needs a storage-provider plugin"}
 
 
 async def test_storage_import_without_a_provider_reports_the_storage_message(monkeypatch):
     _install(monkeypatch, storage=_no_provider_storage())
-    document = {"version": 1, "sections": {"storage": {"a.j2": {"content_text": "hi"}}}}
+    document = {"version": 1, "sections": {"storage": {"a.j2": _row(content_text="hi")}}}
 
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["storage"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["storage"]})))
     assert data["ok"] is False
     assert data["sections"]["storage"]["errors"] == ["storage needs a storage-provider plugin"]
 
@@ -893,60 +936,39 @@ async def test_storage_import_without_a_provider_reports_the_storage_message(mon
 
 
 async def test_access_control_pattern_scoped_route_round_trips(monkeypatch):
-    from tai42_identity_redis import redis_api_key_provider as provider_module
 
-    from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
-    from tai42_skeleton.access_control import store as store_module
+    from tai42_skeleton.access_control import management
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis
 
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
     source = FakeRedis()
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(source))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(source))
-    # The export enumerates tokens through the provider, so point it at the fake too.
-    monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(source))
+    install_access_control_stores(monkeypatch, FakeAccessControlPg(), source)
     await management.add_url_to_scope("scope-a", "/events/{id}", pattern=r"/events/\d+")
 
     _install(monkeypatch)
-    doc = _json(await export_backup(_post_req({"sections": ["access_control"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["access_control"]})))
     section = doc["sections"]["access_control"]
     assert section["scopes"] == {"/events/{id}": "scope-a"}
     assert section["patterns"] == {"/events/{id}": r"/events/\d+"}
 
     # Restore into a fresh (wiped) store — the dynamic pattern comes back so a
     # pattern-scoped route re-authorizes exactly as before the backup.
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
     target = FakeRedis()
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(target))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(target))
-    monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(target))
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["access_control"]})))["data"]
+    install_access_control_stores(monkeypatch, FakeAccessControlPg(), target)
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["access_control"]})))
     assert data["ok"] is True
     assert await management.get_all_existing_scopes() == {"/events/{id}": "scope-a"}
     assert await management.get_all_existing_patterns() == {"/events/{id}": r"/events/\d+"}
 
 
 async def test_access_control_public_route_round_trips(monkeypatch):
-    from tai42_identity_redis import redis_api_key_provider as provider_module
 
-    from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
-    from tai42_skeleton.access_control import store as store_module
+    from tai42_skeleton.access_control import management
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis
 
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
     source = FakeRedis()
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(source))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(source))
-    # The export enumerates tokens through the provider, so point it at the fake too.
-    monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(source))
+    install_access_control_stores(monkeypatch, FakeAccessControlPg(), source)
     from tai42_skeleton.access_control.settings import access_control_settings
 
     marker = access_control_settings().public_resource_id
@@ -954,21 +976,16 @@ async def test_access_control_public_route_round_trips(monkeypatch):
     await management.add_url_to_scope(marker, "/api/public")
 
     _install(monkeypatch)
-    doc = _json(await export_backup(_post_req({"sections": ["access_control"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["access_control"]})))
     section = doc["sections"]["access_control"]
     # The public route is carried in the backup, not dropped by the non-public filter.
     assert section["scopes"]["/api/public"] == marker
 
     # Restore into a fresh (wiped) store — the public route comes back public,
     # never silently reverting to protected.
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
     target = FakeRedis()
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(target))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(target))
-    monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(target))
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["access_control"]})))["data"]
+    install_access_control_stores(monkeypatch, FakeAccessControlPg(), target)
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["access_control"]})))
     assert data["ok"] is True
     assert await management.get_all_route_mappings() == {"/api/public": marker}
 
@@ -976,18 +993,13 @@ async def test_access_control_public_route_round_trips(monkeypatch):
 async def test_access_control_import_marker_mapping_lands_via_pin_route_public(monkeypatch):
     # A restored marker-valued mapping restores through the dedicated ``pin_route_public``
     # writer, never ``add_url_to_scope`` — the marker is a column value, not a scope.
-    from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
-    from tai42_skeleton.access_control import store as store_module
+    from tai42_skeleton.access_control import management
     from tai42_skeleton.access_control.settings import access_control_settings
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis
 
     pg = FakeAccessControlPg()
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(FakeRedis()))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
     marker = access_control_settings().public_resource_id
 
     pinned: list[tuple[str, str | None]] = []
@@ -1017,7 +1029,7 @@ async def test_access_control_import_marker_mapping_lands_via_pin_route_public(m
             }
         },
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["access_control"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["access_control"]})))
     assert data["ok"] is True
     # The public route went through pin_route_public; the protected one through add_url_to_scope.
     # The public route's dynamic pattern is forwarded into pin_route_public, not dropped.
@@ -1030,13 +1042,11 @@ async def test_access_control_import_marker_mapping_lands_via_pin_route_public(m
 
 
 async def test_access_control_import_rejects_blank_user_id(monkeypatch):
-    from tai42_skeleton.access_control import api_key_lifecycle, policy_version
 
-    from ..access_control.conftest import FakeRedis, make_client_ctx
+    from ..access_control.conftest import FakeRedis
 
     target = FakeRedis()
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(target))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(target))
+    install_access_control_redis(monkeypatch, target)
     _install(monkeypatch)
 
     document = {
@@ -1049,7 +1059,7 @@ async def test_access_control_import_rejects_blank_user_id(monkeypatch):
             }
         },
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["access_control"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["access_control"]})))
     # A corrupt token with an empty user id is a loud per-section rejection, not a
     # silent record written under a blank id.
     assert data["ok"] is False
@@ -1064,15 +1074,15 @@ async def test_access_control_import_rejects_blank_user_id(monkeypatch):
 
 async def test_export_unknown_section_is_400(monkeypatch):
     _install(monkeypatch)
-    resp = await export_backup(_post_req({"sections": ["not_a_section"]}))
+    resp = await export_backup(backup_post({"sections": ["not_a_section"]}))
     assert resp.status_code == 400
-    assert "unknown section" in _json(resp)["error"]
+    assert "unknown section" in response_error(resp)
 
 
 async def test_export_sets_attachment_content_disposition(monkeypatch):
     cm = _FakeConfigManager(manifest={"mcp": []})
     _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
-    resp = await export_backup(_post_req({"sections": ["manifest"]}))
+    resp = await export_backup(backup_post({"sections": ["manifest"]}))
     assert resp.headers["Content-Disposition"].startswith('attachment; filename="tai-backup-')
     assert resp.headers["Content-Disposition"].endswith('.json"')
 
@@ -1080,9 +1090,9 @@ async def test_export_sets_attachment_content_disposition(monkeypatch):
 async def test_import_rejects_wrong_document_version(monkeypatch):
     _install(monkeypatch)
     document = {"version": 2, "sections": {"manifest": {}}}
-    resp = await import_backup(_post_req({"document": document, "sections": ["manifest"]}))
+    resp = await import_backup(backup_post({"document": document, "sections": ["manifest"]}))
     assert resp.status_code == 400
-    assert "version" in _json(resp)["error"]
+    assert "version" in response_error(resp)
 
 
 async def test_import_ignores_unselected_section(monkeypatch):
@@ -1090,7 +1100,7 @@ async def test_import_ignores_unselected_section(monkeypatch):
     _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
     imported = {"mcp": [{"title": "y", "config": {"url": "http://y"}}]}
     document = {"version": 1, "sections": {"manifest": imported, "env": {"Z": "9"}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["manifest"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["manifest"]})))
     assert data["ok"] is True
     assert set(data["sections"]) == {"manifest"}  # env absent from the report
     assert cm._manifest == imported
@@ -1100,9 +1110,9 @@ async def test_import_ignores_unselected_section(monkeypatch):
 async def test_import_unknown_section_name_reports_error_not_400(monkeypatch):
     _install(monkeypatch)
     document = {"version": 1, "sections": {"ghost": {"anything": True}}}
-    resp = await import_backup(_post_req({"document": document, "sections": ["ghost"]}))
+    resp = await import_backup(backup_post({"document": document, "sections": ["ghost"]}))
     assert resp.status_code == 200
-    data = _json(resp)["data"]
+    data = response_data(resp)
     assert data["ok"] is False
     assert "unknown section" in data["sections"]["ghost"]["errors"][0]
 
@@ -1117,7 +1127,7 @@ async def test_import_failing_importer_reports_error_and_not_ok(monkeypatch):
     _install(monkeypatch, registry=registry)
 
     document = {"version": 1, "sections": {"boomer": {"x": 1}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["boomer"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["boomer"]})))
     assert data["ok"] is False
     assert data["sections"]["boomer"]["errors"] == ["importer exploded"]
 
@@ -1140,9 +1150,9 @@ async def test_import_replays_sections_in_registration_order(monkeypatch):
     _install(monkeypatch, registry=registry)
 
     document = {"version": 1, "sections": {"first": {}, "second": {}, "third": {}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["third", "first", "second"]})))[
-        "data"
-    ]
+    data = response_json(
+        await import_backup(backup_post({"document": document, "sections": ["third", "first", "second"]}))
+    )["data"]
     assert data["ok"] is True
     assert replayed == ["first", "second", "third"]
 
@@ -1155,7 +1165,7 @@ async def test_import_still_reports_an_unregistered_section_named_out_of_order(m
     _install(monkeypatch, registry=registry)
 
     document = {"version": 1, "sections": {"ghost": {}, "known": {}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["ghost", "known"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["ghost", "known"]})))
     assert data["ok"] is False
     assert "unknown section" in data["sections"]["ghost"]["errors"][0]
     assert data["sections"]["known"]["errors"] == []
@@ -1180,14 +1190,14 @@ async def test_plugin_section_round_trips_through_both_doors(monkeypatch):
     _install(monkeypatch, registry=registry)
 
     # The plugin section appears in the live registry listing.
-    names = {s["name"] for s in _json(await list_sections(_get_req()))["data"]}
+    names = {s["name"] for s in response_data(await list_sections(_get_req()))}
     assert "demo_plugin" in names
 
-    doc = _json(await export_backup(_post_req({"sections": ["demo_plugin"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["demo_plugin"]})))
     assert doc["sections"]["demo_plugin"] == {"value": "seeded"}
 
     store["value"] = "changed"  # wipe/mutate
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["demo_plugin"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["demo_plugin"]})))
     assert data["ok"] is True
     assert data["sections"]["demo_plugin"] == {
         "created": 0,
@@ -1211,7 +1221,7 @@ async def test_plugin_section_round_trips_through_both_doors(monkeypatch):
 async def test_export_env_absent_returns_empty(monkeypatch):
     cm = _FakeConfigManager(env=None, manifest={"mcp": []})
     _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
-    doc = _json(await export_backup(_post_req({"sections": ["env"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["env"]})))
     # No env file yet is a normal empty state — the section exports {}.
     assert doc["sections"]["env"] == {}
 
@@ -1220,7 +1230,7 @@ async def test_import_env_no_existing_counts_all_created(monkeypatch):
     cm = _FakeConfigManager(env=None)  # read_env raises FileNotFoundError
     _install(monkeypatch, config=SimpleNamespace(config_manager=cm))
     document = {"version": 1, "sections": {"env": {"A": "1", "B": "2"}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["env"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["env"]})))
     assert data["ok"] is True
     # With no existing env, every key is a create (none updated).
     section = data["sections"]["env"]
@@ -1246,9 +1256,9 @@ async def test_import_sub_mcp_existing_slug_overwrites(monkeypatch):
     router = _FakeSubAppRouter(routes={"slug1": _FakeRouteConfig(["old"], "http")})
     _install(monkeypatch, sub_app=SimpleNamespace(mcp_sub_app_router=router))
     document = {"version": 1, "sections": {"sub_mcp": {"slug1": {"tools": ["new"], "transport": "http"}}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["sub_mcp"], "mode": "overwrite"})))[
-        "data"
-    ]
+    data = response_json(
+        await import_backup(backup_post({"document": document, "sections": ["sub_mcp"], "mode": "overwrite"}))
+    )["data"]
     assert data["ok"] is True
     assert data["sections"]["sub_mcp"] == _report(updated=1)
     updated = await seeded.get_route("slug1")
@@ -1270,7 +1280,7 @@ async def test_import_sub_mcp_existing_slug_skipped_by_default(monkeypatch):
     router = _FakeSubAppRouter(routes={"slug1": _FakeRouteConfig(["old"], "http")})
     _install(monkeypatch, sub_app=SimpleNamespace(mcp_sub_app_router=router))
     document = {"version": 1, "sections": {"sub_mcp": {"slug1": {"tools": ["new"], "transport": "http"}}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["sub_mcp"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["sub_mcp"]})))
     assert data["ok"] is True
     assert data["sections"]["sub_mcp"] == _report(skipped_existing=1)
     kept = await seeded.get_route("slug1")
@@ -1299,7 +1309,7 @@ async def test_import_sub_mcp_malformed_entry_is_skipped_not_fatal(monkeypatch):
             }
         },
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["sub_mcp"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["sub_mcp"]})))
     # Per-slug errors make the overall import ``ok=False``, but they do NOT abort the
     # restore — ``good`` is still created and persisted.
     assert data["ok"] is False
@@ -1321,7 +1331,15 @@ async def test_import_webhooks_existing_name_overwrites(monkeypatch, execution_g
 
     manager = InMemoryHooksManager(HooksSettings())
     await manager.register(
-        HookParams(name="h1", topic="t1", tool="mytool", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(
+            owner="deployment",
+            name="h1",
+            topic="t1",
+            target_kind="tool",
+            target_name="mytool",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: manager)
     _install(monkeypatch)
@@ -1332,11 +1350,13 @@ async def test_import_webhooks_existing_name_overwrites(monkeypatch, execution_g
             "webhooks": {
                 "hooks": [
                     HookParams(
+                        owner="deployment",
                         name="h1",
                         topic="t2",
-                        tool="mytool",
-                        execution_key="k-fire",
-                        execution_key_fingerprint="fp-fire",
+                        target_kind="tool",
+                        target_name="mytool",
+                        runs_as=None,
+                        runs_as_fingerprint=None,
                     ).model_dump(mode="json")
                 ],
                 "topic_verifiers": {},
@@ -1345,9 +1365,9 @@ async def test_import_webhooks_existing_name_overwrites(monkeypatch, execution_g
             }
         },
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["webhooks"], "mode": "overwrite"})))[
-        "data"
-    ]
+    data = response_json(
+        await import_backup(backup_post({"document": document, "sections": ["webhooks"], "mode": "overwrite"}))
+    )["data"]
     assert data["ok"] is True
     # ``h1`` already existed and overwrite re-registers it as an update.
     assert data["sections"]["webhooks"] == _report(updated=1)
@@ -1360,7 +1380,15 @@ async def test_import_webhooks_existing_name_skipped_by_default(monkeypatch, exe
 
     manager = InMemoryHooksManager(HooksSettings())
     await manager.register(
-        HookParams(name="h1", topic="t1", tool="mytool", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(
+            owner="deployment",
+            name="h1",
+            topic="t1",
+            target_kind="tool",
+            target_name="mytool",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: manager)
     _install(monkeypatch)
@@ -1371,11 +1399,13 @@ async def test_import_webhooks_existing_name_skipped_by_default(monkeypatch, exe
             "webhooks": {
                 "hooks": [
                     HookParams(
+                        owner="deployment",
                         name="h1",
                         topic="t2",
-                        tool="mytool",
-                        execution_key="k-fire",
-                        execution_key_fingerprint="fp-fire",
+                        target_kind="tool",
+                        target_name="mytool",
+                        runs_as=None,
+                        runs_as_fingerprint=None,
                     ).model_dump(mode="json")
                 ],
                 "topic_verifiers": {},
@@ -1384,16 +1414,18 @@ async def test_import_webhooks_existing_name_skipped_by_default(monkeypatch, exe
             }
         },
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["webhooks"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["webhooks"]})))
     assert data["ok"] is True
     # ``h1`` already existed, so skip leaves it untouched (still on its original topic).
     assert data["sections"]["webhooks"] == _report(skipped_existing=1)
     assert (await manager.list_hooks())["h1"].topic == "t1"
 
 
-async def test_import_webhooks_keyless_record_makes_the_import_report_failure(monkeypatch, execution_gate_off):
-    # A keyless hook is refused PER RECORD; any per-record error forces ok=false, and
-    # the record beside it still imports.
+async def test_import_webhooks_keyed_record_with_access_control_off_makes_the_import_report_failure(
+    monkeypatch, execution_gate_off
+):
+    # With access control off a hook naming a key is refused PER RECORD; any per-record error
+    # forces ok=false, and the keyless record beside it still imports.
     from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
     from tai42_skeleton.hooks.settings import HooksSettings
 
@@ -1406,14 +1438,22 @@ async def test_import_webhooks_keyless_record_makes_the_import_report_failure(mo
         "sections": {
             "webhooks": {
                 "hooks": [
-                    {"name": "keyless", "topic": "t1", "tool": "mytool"},
                     HookParams(
-                        name="bound",
+                        owner="k-fire",
+                        name="keyed",
                         topic="t1",
-                        tool="mytool",
-                        execution_key="k-fire",
-                        execution_key_fingerprint="fp-fire",
+                        target_kind="tool",
+                        target_name="mytool",
+                        runs_as="k-fire",
+                        runs_as_fingerprint="fp-fire",
                     ).model_dump(mode="json"),
+                    {
+                        "name": "keyless",
+                        "topic": "t1",
+                        "owner": "deployment",
+                        "target_kind": "tool",
+                        "target_name": "mytool",
+                    },
                 ],
                 "topic_verifiers": {},
                 "trigger_links": [],
@@ -1421,13 +1461,13 @@ async def test_import_webhooks_keyless_record_makes_the_import_report_failure(mo
             }
         },
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["webhooks"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["webhooks"]})))
     assert data["ok"] is False
     section = data["sections"]["webhooks"]
     assert section["created"] == 1
     assert section["skipped"] == 1
-    assert any("keyless" in err and "execution_key" in err for err in section["errors"])
-    assert set(await manager.list_hooks()) == {"bound"}
+    assert section["errors"] == ["hook 'keyed': runs_as names a key the owner does not hold"]
+    assert set(await manager.list_hooks()) == {"keyless"}
 
 
 async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_import(monkeypatch, execution_gate_off):
@@ -1438,7 +1478,10 @@ async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_i
 
     manager = InMemoryHooksManager(HooksSettings())
     monkeypatch.setattr("tai42_skeleton.hooks.cache.get_hooks_manager", lambda: manager)
-    _install(monkeypatch)
+    # The hook write renders each inline expression before it compiles it, as the fire does.
+    from tai42_skeleton.app import instance
+
+    _install(monkeypatch, storage=instance.app.storage)
 
     document = {
         "version": 1,
@@ -1446,26 +1489,32 @@ async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_i
             "webhooks": {
                 "hooks": [
                     HookParams(
+                        owner="deployment",
                         name="first",
                         topic="t1",
-                        tool="mytool",
-                        execution_key="k-fire",
-                        execution_key_fingerprint="fp-fire",
+                        target_kind="tool",
+                        target_name="mytool",
+                        runs_as=None,
+                        runs_as_fingerprint=None,
                     ).model_dump(mode="json"),
                     HookParams(
+                        owner="deployment",
                         name="broken",
                         topic="t1",
-                        tool="mytool",
-                        execution_key="k-fire",
-                        execution_key_fingerprint="fp-fire",
+                        target_kind="tool",
+                        target_name="mytool",
+                        runs_as=None,
+                        runs_as_fingerprint=None,
                         condition=TemplatedText(content=".foo | ("),
                     ).model_dump(mode="json"),
                     HookParams(
+                        owner="deployment",
                         name="last",
                         topic="t1",
-                        tool="mytool",
-                        execution_key="k-fire",
-                        execution_key_fingerprint="fp-fire",
+                        target_kind="tool",
+                        target_name="mytool",
+                        runs_as=None,
+                        runs_as_fingerprint=None,
                     ).model_dump(mode="json"),
                 ],
                 "topic_verifiers": {},
@@ -1474,7 +1523,7 @@ async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_i
             }
         },
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["webhooks"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["webhooks"]})))
     assert data["ok"] is False
     section = data["sections"]["webhooks"]
     assert section["created"] == 2
@@ -1483,13 +1532,14 @@ async def test_import_webhooks_uncompilable_jq_record_is_per_record_not_a_torn_i
     assert set(await manager.list_hooks()) == {"first", "last"}
 
 
-async def test_import_storage_existing_path_overwrites(monkeypatch):
+async def test_import_storage_existing_path_overwrites(monkeypatch, records):
     manager = _FakeResourceManager({"greeting.j2": "old"})
+    _own_every_object(records, manager)
     _install(monkeypatch, storage=_storage(manager))
-    document = {"version": 1, "sections": {"storage": {"greeting.j2": {"content_text": "new", "content_type": None}}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["storage"], "mode": "overwrite"})))[
-        "data"
-    ]
+    document = {"version": 1, "sections": {"storage": {"greeting.j2": _row(content_text="new", content_type=None)}}}
+    data = response_json(
+        await import_backup(backup_post({"document": document, "sections": ["storage"], "mode": "overwrite"}))
+    )["data"]
     assert data["ok"] is True
     # The path already existed; overwrite replaces its content as an update, and the
     # store mutation drops the compiled cache fleet-wide (fan-out on the report).
@@ -1502,29 +1552,138 @@ async def test_import_storage_existing_path_overwrites(monkeypatch):
     assert manager.texts() == {"greeting.j2": "new"}
 
 
-async def test_import_storage_existing_path_skipped_by_default(monkeypatch):
+async def test_import_storage_existing_path_skipped_by_default(monkeypatch, records):
     manager = _FakeResourceManager({"greeting.j2": "old"})
+    _own_every_object(records, manager)
     _install(monkeypatch, storage=_storage(manager))
-    document = {"version": 1, "sections": {"storage": {"greeting.j2": {"content_text": "new", "content_type": None}}}}
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["storage"]})))["data"]
+    document = {"version": 1, "sections": {"storage": {"greeting.j2": _row(content_text="new", content_type=None)}}}
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["storage"]})))
     assert data["ok"] is True
     # Under skip the existing template is left untouched, counted as a clean skip.
     assert data["sections"]["storage"] == _report(skipped_existing=1)
     assert manager.texts() == {"greeting.j2": "old"}
 
 
+# -- a storage row lowering a file's sharing: decided after every other section ----------------
+
+_EVERYONE_SHARED = StoredFileOwnership(owner="deployment", visibility="shared", shared_with="*")
+
+
+@pytest.fixture
+def stored_env(monkeypatch) -> Iterator[dict[str, str]]:
+    """The settings the hold reads, as stored; no policy or role store; an admin restores."""
+    with prompted_settings_registered():
+        store = serve_stored_settings(monkeypatch)
+        monkeypatch.setattr(template_delete_referees, "_skeleton_store_configured", lambda: False)
+        with bound_caller(monkeypatch, admin=True):
+            yield store.env
+
+
+def _shared_file(monkeypatch, records: MemoryStoredFileOwnership, *, registry=None) -> _FakeResourceManager:
+    manager = _FakeResourceManager({"greeting.j2": "live"})
+    records.records["greeting.j2"] = _EVERYONE_SHARED
+    _install(monkeypatch, registry=registry, storage=_storage(manager))
+    return manager
+
+
+_UNSHARING_DOCUMENT = {
+    "version": 1,
+    "sections": {"storage": {"greeting.j2": _row(content_text="new", content_type=None)}},
+}
+
+_HELD_ROW = (
+    "template 'greeting.j2': file greeting.j2 cannot be unshared — held by:\n"
+    f"- setting '{PROMPT_ENV}' names 'greeting.j2' at prompt\n"
+    "change those configurations first"
+)
+
+
+async def test_a_lowering_storage_row_is_decided_against_what_every_later_section_lands(
+    monkeypatch, records, stored_env
+):
+    async def _names_the_file(_payload: Any) -> dict[str, Any]:
+        stored_env[PROMPT_ENV] = json.dumps({"id": "greeting.j2"})
+        return {"created": 1}
+
+    registry = _registry()
+    registry.register_section("naming", dict, _names_the_file)
+    manager = _shared_file(monkeypatch, records, registry=registry)
+    document = {"version": 1, "sections": {**_UNSHARING_DOCUMENT["sections"], "naming": {}}}
+
+    data = response_data(
+        await import_backup(backup_post({"document": document, "sections": ["storage", "naming"], "mode": "overwrite"}))
+    )
+
+    assert data["ok"] is False
+    assert data["sections"]["storage"] == {**_report(skipped=1), "errors": [_HELD_ROW]}
+    assert manager.texts() == {"greeting.j2": "live"}
+    assert records.records["greeting.j2"] == _EVERYONE_SHARED
+    assert manager.cleared == 0
+
+
+async def test_a_stored_setting_holds_a_lowering_storage_row_with_no_configuration_section_selected(
+    monkeypatch, records, stored_env
+):
+    stored_env[PROMPT_ENV] = json.dumps({"id": "greeting.j2"})
+    manager = _shared_file(monkeypatch, records)
+
+    data = response_data(
+        await import_backup(
+            backup_post({"document": _UNSHARING_DOCUMENT, "sections": ["storage"], "mode": "overwrite"})
+        )
+    )
+
+    assert data["ok"] is False
+    assert data["sections"]["storage"]["errors"] == [_HELD_ROW]
+    assert manager.texts() == {"greeting.j2": "live"}
+
+
+@pytest.mark.usefixtures("stored_env")
+async def test_a_lowering_storage_row_nothing_names_restores_at_the_end_and_its_eviction_fans_out(monkeypatch, records):
+    manager = _shared_file(monkeypatch, records)
+
+    data = response_data(
+        await import_backup(
+            backup_post({"document": _UNSHARING_DOCUMENT, "sections": ["storage"], "mode": "overwrite"})
+        )
+    )
+
+    assert data["ok"] is True
+    storage_report = data["sections"]["storage"]
+    assert storage_report.pop("fanout")["mode"] == "local-only"
+    expected = _report(updated=1)
+    del expected["fanout"]
+    assert storage_report == expected
+    assert manager.cleared == 1
+    assert manager.texts() == {"greeting.j2": "new"}
+    assert records.records["greeting.j2"] == StoredFileOwnership(owner="deployment")
+
+
+async def test_a_deferred_part_that_raises_is_its_section_s_error_and_its_first_part_stands(monkeypatch):
+    async def _fails(_report: Any) -> None:
+        raise RuntimeError("the deferred part failed")
+
+    async def _first_part(_payload: Any) -> dict[str, Any]:
+        defer_to_import_end("parted", _fails)
+        return {"created": 2}
+
+    registry = BackupRegistry()
+    registry.register_section("parted", dict, _first_part)
+    _install(monkeypatch, registry=registry)
+    document = {"version": 1, "sections": {"parted": {}}}
+
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["parted"]})))
+
+    assert data["ok"] is False
+    assert data["sections"]["parted"]["created"] == 2
+    assert data["sections"]["parted"]["errors"] == ["the deferred part failed"]
+
+
 async def test_import_access_control_scope_failure_is_per_token_skip(monkeypatch):
-    from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-    from tai42_skeleton.access_control import store as store_module
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis
 
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
-    target = FakeRedis()
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(target))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(target))
+    install_access_control_stores(monkeypatch, FakeAccessControlPg(), FakeRedis())
     _install(monkeypatch)
 
     # A token referencing a scope that was never provisioned: ``add_user_api_key``
@@ -1540,7 +1699,7 @@ async def test_import_access_control_scope_failure_is_per_token_skip(monkeypatch
             }
         },
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["access_control"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["access_control"]})))
     assert data["ok"] is False
     report = data["sections"]["access_control"]
     assert report["skipped"] == 1
@@ -1552,21 +1711,14 @@ async def test_import_access_control_scope_failure_is_per_token_skip(monkeypatch
 async def test_import_access_control_existing_token_is_clean_skip(monkeypatch):
     # A live key (identity record AND policy row present) is a CLEAN skip
     # (``skipped_existing``), never a re-mint and never an error — the live key stands.
-    from tai42_identity_redis import redis_api_key_provider as provider_module
 
-    from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-    from tai42_skeleton.access_control import store as store_module
+    from tai42_skeleton.access_control import api_key_lifecycle
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis
 
     pg = FakeAccessControlPg()
     redis = FakeRedis()
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
     # Provision a genuine live key: both storage homes populated.
     pg.add_principal("owner1")
     await api_key_lifecycle.add_user_api_key("u1", "d", ["*"], owner_user_id="owner1")
@@ -1583,7 +1735,7 @@ async def test_import_access_control_existing_token_is_clean_skip(monkeypatch):
             }
         },
     }
-    data = _json(await import_backup(_post_req({"document": document, "sections": ["access_control"]})))["data"]
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["access_control"]})))
     assert data["ok"] is True  # a clean skip is not an error
     report = data["sections"]["access_control"]
     assert report["details"]["skipped_existing"] == 1
@@ -1599,21 +1751,14 @@ async def test_import_access_control_existing_token_not_reminted_under_overwrite
     # A live key is skip-only under EVERY mode: even with mode "overwrite" an already
     # provisioned user id is a CLEAN skip, never a re-mint. Unlike the scope/route/hook
     # branches, the token branch does not consult mode — the live key stands.
-    from tai42_identity_redis import redis_api_key_provider as provider_module
 
-    from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-    from tai42_skeleton.access_control import store as store_module
+    from tai42_skeleton.access_control import api_key_lifecycle
 
-    from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+    from ..access_control.conftest import FakeAccessControlPg, FakeRedis
 
     pg = FakeAccessControlPg()
     redis = FakeRedis()
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
     # Provision a genuine live key: both storage homes populated.
     pg.add_principal("owner1")
     await api_key_lifecycle.add_user_api_key("u1", "d", ["*"], owner_user_id="owner1")
@@ -1630,9 +1775,9 @@ async def test_import_access_control_existing_token_not_reminted_under_overwrite
             }
         },
     }
-    data = _json(
-        await import_backup(_post_req({"document": document, "sections": ["access_control"], "mode": "overwrite"}))
-    )["data"]
+    data = response_data(
+        await import_backup(backup_post({"document": document, "sections": ["access_control"], "mode": "overwrite"}))
+    )
     assert data["ok"] is True  # a clean skip is not an error, even under overwrite
     report = data["sections"]["access_control"]
     assert report["details"]["skipped_existing"] >= 1
@@ -1644,40 +1789,18 @@ async def test_import_access_control_existing_token_not_reminted_under_overwrite
 
 
 async def test_versioned_documents_section_round_trips_through_router(monkeypatch):
-    from contextlib import asynccontextmanager
-
-    from tai42_kit.clients.impl.postgres import PostgresClient
-
-    import tai42_skeleton.versioning.backup as versioning_backup
-
-    # The versioned-store backup resolves its Postgres through the registry; the fake
-    # transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    from ..versioning.test_backup import _FakeVersioningBackupPg, _seed
-
-    def _ctx_for(fake):
-        @asynccontextmanager
-        async def _ctx(client_cls, settings=None, **kwargs):
-            assert client_cls is PostgresClient
-            yield fake
-
-        return _ctx
-
-    source = _FakeVersioningBackupPg()
-    _seed(source)
-    monkeypatch.setattr(versioning_backup, "client_ctx", _ctx_for(source))
+    seed_versioned_documents(serve_fake_versioning_backup_pg(monkeypatch))
     _install(monkeypatch)
 
     # Export the whole kind-agnostic store through the section exporter.
-    doc = _json(await export_backup(_post_req({"sections": ["versioned_documents"]})))
+    doc = response_json(await export_backup(backup_post({"sections": ["versioned_documents"]})))
     section = doc["sections"]["versioned_documents"]
     assert {d["name"] for d in section["documents"]} == {"wv", "guard"}
     assert len(section["versions"]) == 6
 
     # Restore the exported payload into a fresh store through the section importer.
-    target = _FakeVersioningBackupPg()
-    monkeypatch.setattr(versioning_backup, "client_ctx", _ctx_for(target))
-    data = _json(await import_backup(_post_req({"document": doc, "sections": ["versioned_documents"]})))["data"]
+    target = serve_fake_versioning_backup_pg(monkeypatch)
+    data = response_data(await import_backup(backup_post({"document": doc, "sections": ["versioned_documents"]})))
     assert data["ok"] is True
     assert data["sections"]["versioned_documents"]["created"] == 3
     assert {d["name"] for d in target.documents} == {"wv", "guard"}

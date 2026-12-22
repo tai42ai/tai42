@@ -10,20 +10,26 @@ from __future__ import annotations
 
 import asyncio
 import copy
-from contextlib import asynccontextmanager, nullcontext
+from collections.abc import Iterator
+from contextlib import asynccontextmanager, contextmanager, nullcontext
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any
 
+import pytest
 from tai42_contract.conversations import ConversationTargetKind
 from tai42_contract.states.errors import StateNotFoundError
 from tai42_contract.states.models import StateDeclaration, StateSubject, StateTemplateDocument, WriteOrigin
-from tai42_contract.template import TemplatedText
+from tai42_kit.states.apply import apply_ops as apply_path_ops
+from tai42_kit.states.apply import partition_guarded
 from tai42_kit.states.record_validation import validate_document
 
-from tai42_skeleton.states.paths import apply_ops
 from tai42_skeleton.states.store import _traced_paths, stamp_trace, trace_stamp
-from tai42_skeleton.states.store.schema_change import ChangedDeclaration, HeldUnderLock
+from tai42_skeleton.states.store.held_saves import HeldUnderLock
+from tai42_skeleton.states.store.schema_change import ChangedDeclaration
 from tai42_skeleton.states.store.trace import _refuse_composing_shape
+
+from .._fakes.template_renderer import FakeTemplateRenderer
 
 _ORIGIN = WriteOrigin(consumer="c")
 
@@ -189,8 +195,8 @@ class FakeStatesStore:
             for state, _tk, _tn, sk, _key in self.records:
                 if state == name:
                     per_kind[sk] = per_kind.get(sk, 0) + 1
-            held = HeldUnderLock(saves=list(held_saves), records=[], written_since=[])
-            await decide(existing, per_kind, held, self._stored_records(name))
+            held = HeldUnderLock(saves=list(held_saves), records=[], uncounted=[])
+            await decide(existing, per_kind, held, self.stream_state_records(joined, name))
             await write_row(joined)
             self.declarations[name]["effective_schema"] = effective_schema
             self._bump(name)
@@ -198,7 +204,7 @@ class FakeStatesStore:
             migrated = None
             if migration is not None and existing is not None:
                 migrated = 0
-                async for row in self._stored_records(name):
+                async for row in self.stream_state_records(joined, name):
                     key = (name, row["target_kind"], row["target_name"], row["subject_kind"], row["subject_key"])
                     self.records[key] = await migration.migrate(row)
                     self.applied_origins.append(migration.origin)
@@ -222,9 +228,9 @@ class FakeStatesStore:
     async def list_migrations(self, state):
         return copy.deepcopy(self.migrations.get(state, []))
 
-    async def _stored_records(self, name):
-        for (state, target_kind, target_name, kind, key), data in list(self.records.items()):
-            if state == name:
+    async def stream_state_records(self, conn, state):
+        for (name, target_kind, target_name, kind, key), data in sorted(self.records.items(), key=lambda kv: kv[0]):
+            if name == state:
                 yield {
                     "target_kind": target_kind,
                     "target_name": target_name,
@@ -260,11 +266,11 @@ class FakeStatesStore:
             counts[template] = counts.get(template, 0) + 1
         return counts
 
-    async def writes(self, state, subject, *, limit, cursor):
+    async def writes(self, state, subject, *, limit, before):
         rows = list(
             self.write_rows.get((state, subject.target_kind, subject.target_name, subject.kind, subject.key), [])
         )
-        start = 0 if cursor is None else next((i for i, r in enumerate(rows) if r["id"] < int(cursor)), len(rows))
+        start = 0 if before is None else next((i for i, r in enumerate(rows) if r["id"] < before), len(rows))
         return copy.deepcopy(rows[start : start + limit])
 
     async def upsert_template(self, name, body, shipped_hash, *, conn=None):
@@ -363,15 +369,19 @@ class FakeStatesStore:
             for (s, _template), m in self.attachments.items()
             if s == state and m["template"] in self.templates
         ]
+        key = (state, subject.target_kind, subject.target_name, subject.kind, subject.key)
+        current = self.records.get(key)
+        applied_ops, guarded_skipped = partition_guarded(current or {}, ops)
+        if not applied_ops:
+            return (True, current, None if current is None else 1.0, guarded_skipped)
         traced = _traced_paths(attach_rows)
         if traced:
-            stamp_trace(ops, traced, trace_stamp(origin))
-        key = (state, subject.target_kind, subject.target_name, subject.kind, subject.key)
-        doc = apply_ops(self.records.get(key, {}), ops)
+            stamp_trace(applied_ops, traced, trace_stamp(origin))
+        doc = apply_path_ops(current or {}, applied_ops)
         if validate:
             validate_document(entry.validator, doc)
         self.records[key] = doc
-        return (True, doc, 1.0, [])
+        return (True, doc, 1.0, guarded_skipped)
 
     async def restore_records(self, state, rows, *, origin, catalog, admit_persons_in_txn, overwrite):
         _decl, entry = await self._entry(catalog, state)
@@ -467,9 +477,8 @@ class FakeStatesStore:
         ]
         return rows[:limit]
 
-    async def prune_expired(self, default, *, held_record_keys=()):
+    async def prune_expired(self, default):
         self.prune_default = default
-        self.prune_held_record_keys = list(held_record_keys)
         return {"alerts": 2} if self.records else {}
 
     # the pending-save outbox: always empty
@@ -515,32 +524,57 @@ def _template_doc(name="tpl", **over) -> StateTemplateDocument:
     return StateTemplateDocument.model_validate(body)
 
 
-class _FakeResourceManager:
-    """Renders a declarations check or a schema body: inline ``content`` verbatim, or a stored
-    ``id`` from ``_CHECK_RESOURCES`` — an unmapped id is the loud not-found the real manager
-    raises."""
-
-    epoch = 1
-    generation = 0
-    cache_enabled = True
-
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        if text.id is not None:
-            from tai42_contract.template import TemplateNotFoundError
-
-            if text.id not in _CHECK_RESOURCES:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return _CHECK_RESOURCES[text.id]
-        assert text.content is not None
-        return text.content
-
-
 class _FakeStorage:
-    resource_manager = _FakeResourceManager()
     provider = None
+
+    def __init__(self) -> None:
+        self.resource_manager = FakeTemplateRenderer(_CHECK_RESOURCES)
 
 
 class _FakeApp:
-    storage = _FakeStorage()
+    def __init__(self) -> None:
+        self.storage = _FakeStorage()
+
+
+def binding_app(svc: Any) -> Any:
+    """The app a state binding's render seam reaches: ``svc`` as its states, inline slots rendered to themselves."""
+    return SimpleNamespace(states=svc, storage=SimpleNamespace(resource_manager=FakeTemplateRenderer()))
+
+
+def serve_only_the_known_person(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve a person store where only ``known`` resolves, to target ``agent/a``; every other id is unknown."""
+
+    class _FakePersonStore:
+        async def get_by_id(self, person_id: str, *, include_erasing: bool = False) -> object:
+            if person_id == "known":
+                return SimpleNamespace(person_id="known", target_kind="agent", target_name="a")
+            return None
+
+        async def is_erasing(self, person_id: str) -> bool:
+            return False
+
+    from tai42_skeleton.conversations import cache as cache_module
+    from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
+    from tai42_skeleton.conversations.settings import ConversationsSettings
+
+    manager = RedisConversationsManager(ConversationsSettings())
+    manager.persons = _FakePersonStore()  # type: ignore[assignment]  # the accessor serves the double
+    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
+
+
+@contextmanager
+def counted_begins(store: Any) -> Iterator[list[None]]:
+    """Each transaction ``store`` opens inside the block appends one entry to the answered list; the
+    block's end gives ``store`` its own ``begin`` back."""
+    begins: list[None] = []
+    original = store.begin
+
+    def _counting_begin():
+        begins.append(None)
+        return original()
+
+    store.begin = _counting_begin
+    try:
+        yield begins
+    finally:
+        store.begin = original

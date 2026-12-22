@@ -97,7 +97,7 @@ Meta itself fences. **Freeform** sends (questions, replies, media) reach any
 requested `wa_id` — Meta's own 24-hour customer-service window is the fence, so a
 send to a number outside it is rejected by Meta (error 131047) and raises. The
 channel tracks that window per `(phone_number_id, wa_id)` pair from each client
-message's Meta `timestamp` and reports it on every bridged turn as
+message's Meta `timestamp` and reports it on every turn of a tool-targeted route as
 `turn.reply_window` (`open` until `closes_at`, or `closed`), so a route can pick a
 template before Meta refuses a freeform reply; 131047 stays the final check.
 **Template** sends are the one send Meta delivers cold, so they keep an operator
@@ -403,7 +403,7 @@ beside the unchanged answer; the answer arm sends no entry parameters, so the as
 > `attachments` entry (a `MediaItem` at the served URL) and the parity `media_*` params
 > off that one ingest. A **transient** fetch fault (a `5xx`, a timeout, a torn read)
 > raises so the webhook `5xx`s and Meta redelivers (idempotent through the per-`wamid`
-> dedupe); a **permanent** fault rejects with a participant notice — `too_large` (over
+> claim); a **permanent** fault rejects with a participant notice — `too_large` (over
 > the operator's per-kind cap), `unsupported_type` (the sniffed content is not on its
 > allowlist), or `could_not_receive` (the media is gone, the URL is guarded, or no store
 > is configured) — and, when a caption rode with it, bridges the caption as a text-only
@@ -436,7 +436,10 @@ the one `unsupported_type` notice, like an unknown message type; a participant m
 whose text is blank (a reply with a blank title, a text with no body, a quick-reply
 with no text) is not bridged and gets the one `unreadable` notice, with or without a
 question pending (the question stays open); its rejection event names the kind `text`,
-`button`, or `button_reply`/`list_reply`. Each notice is sent once per `wamid`.
+`button`, or `button_reply`/`list_reply`. Each notice is sent once per `wamid`. A
+redelivery of a message already handled is acknowledged; one that arrives while the first
+delivery of its `wamid` is still being handled is answered `503`, so Meta retries it once
+that delivery has finished or failed.
 
 ## Delivery statuses
 
@@ -444,9 +447,9 @@ WhatsApp reports delivery asynchronously: a send returns `2xx` with a `wamid`, a
 a later `statuses` webhook carries `sent`/`delivered`/`read`/`failed`. The same
 `POST` endpoint records those receipts through the interactions facet — `failed`
 (e.g. a message outside the 24-hour session window, error 131047) marks the
-answer failed loudly; `delivered` confirms it, and so does `read` (Meta sends no
-`delivered` for a message read at once); `sent` only means Meta's servers took the
-message and is ignored.
+answer failed loudly; `delivered` for every message of the answer confirms it, and
+`read` counts as `delivered` (Meta sends no `delivered` for a message read at once);
+`sent` only means Meta's servers took the message and is ignored.
 
 Meta does not keep the order of a series of sends, so the channel declares that it
 confirms delivery by receipt: the platform holds the next send to the same participant
@@ -493,7 +496,7 @@ status is acknowledged, never retried.
 | Limit | Consequence |
 |---|---|
 | One pending question per `(phone_number_id, wa_id)` pair | A second concurrent `ask` over this channel fails loudly with `PendingReplyExistsError` while the first is unanswered/unexpired. The pair is released at once when the platform withdraws the first question (a cancel, a route's `cancel_expr`, or an erase of its thread, route or person); nothing is sent to the participant |
-| Freeform sends need the 24h window | A freeform send (question, reply, media) outside the human's 24-hour session window is rejected by Meta (error 131047), synchronously as a delivery error or asynchronously as a `failed` status. A template is the only send Meta accepts outside the window. The reported `turn.reply_window` is read once per turn, so a turn that runs past `closes_at` may still see `open`; a client message whose `timestamp` is missing or unreadable opens no window and logs a warning |
+| Freeform sends need the 24h window | A freeform send (question, reply, media) outside the human's 24-hour session window is rejected by Meta (error 131047), synchronously as a delivery error or asynchronously as a `failed` status. A template is the only send Meta accepts outside the window. The reported `turn.reply_window` is read once per tool turn, so a turn that runs past `closes_at` may still see `open`; a client message whose `timestamp` is missing or unreadable opens no window and logs a warning |
 | Single send attempt per part | A transient Cloud API outage fails the send instead of retrying (no idempotency key → a blind retry risks double-messaging). A multi-part media send that fails on the Nth part raises naming the wamids already delivered |
 | Form schema is a flat object subset | A `form` ask's answer schema is a top-level `object` whose properties are `string`, `string`+`enum`, an **array of strings** (a multiple-choice field), `boolean`, `integer`, or `number`. The platform enforces this subset at ask-time, so nested objects, arrays of non-strings, and `oneOf`/`anyOf` are refused before the question is stored; the Flow mapping refuses them defensively too, and additionally rejects a property named `flow_token` — Meta reserves that key on the Flow response, so a field of that name is unanswerable on this channel. An **endpoint-driven** form additionally reserves the property names `tai42_event`, `tai42_field`, and `tai42_page` (its data-exchange event markers) any name spelled like another field's screen-data carrier (`<field>__init`, `__ds`, `__err`, `__invalid`, `__required`, `__val`, `__min`, `__max`, `__unavailable`, `__days`) or like a form-line carrier (`tai42_error_line`, `tai42_update_failed`), and any name spelled like a display slot's screen-data key (`slot_<slot>`), and refuses a form where a per-case control's name (`<field>__<value>`) is spelled like a property, another field's control, a marker, a carrier or a slot key, or is drawn by two fields |
 | Template audio header unsupported | A `ChannelTemplate` maps `header_media` (image/video/document), `body_parameters`, and quick-reply/url `buttons` onto the template-message components. An **audio** `header_media` has no Cloud API template representation and is refused loudly (`ChannelInputError`); an audio interactive **header** on a notification is instead sent as its own message ahead of the interactive |
@@ -504,15 +507,15 @@ status is acknowledged, never retried.
 ```bash
 uv venv --python 3.13
 uv pip install --no-sources --group dev --editable .
-uv run --no-sync pytest --cov --cov-report=term-missing
+uv run --no-sync pytest -m "not integration" --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright
 ```
 
 The live integration suite (`pytest -m integration`) sends real messages via the
-WhatsApp API and runs only when the `CHANNEL_WHATSAPP_*` credentials
-are present in the environment; it skips cleanly otherwise.
+WhatsApp API with the `CHANNEL_WHATSAPP_*` credentials of the environment; without
+one it needs, a test fails naming the variable.
 
 ## License
 

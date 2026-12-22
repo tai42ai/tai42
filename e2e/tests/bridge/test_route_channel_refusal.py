@@ -9,9 +9,7 @@ declare none."""
 
 from __future__ import annotations
 
-import os
 import subprocess
-import sys
 from collections.abc import Callable
 from pathlib import Path
 
@@ -20,8 +18,8 @@ from tai42_channel_twilio import TwilioChannel
 from tai42_channel_web import WebChannel
 from tai42_channel_whatsapp import WhatsAppChannel
 
-from tai42_e2e.binaries import tai_bin
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tai_cli import run_tai
 
 pytestmark = pytest.mark.needs(
     "kind:identity",
@@ -49,13 +47,7 @@ async def _mint_key(stack: TaiStack, user_id: str) -> None:
 def _run_tai(stack: TaiStack, cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
     """Run the real ``tai`` console script against the stack, authenticated by the root token."""
     assert stack.auth_token is not None, "the bridge stack is seeded with a root token"
-    env = {
-        "PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"]),
-        "HOME": os.environ.get("HOME", str(cwd)),
-        "TAI_API_KEY": stack.auth_token,
-    }
-    argv = [tai_bin(), "--server", stack.origin(stack.port_a), *args]
-    return subprocess.run(argv, env=env, cwd=str(cwd), capture_output=True, text=True, timeout=90, check=False)
+    return run_tai(stack.origin(stack.port_a), stack.auth_token, cwd, *args, json_flag=False)
 
 
 async def test_a_route_to_an_unregistered_channel_is_refused_over_http(
@@ -71,11 +63,10 @@ async def test_a_route_to_an_unregistered_channel_is_refused_over_http(
         "POST",
         f"/api/conversations/{route}",
         json={
-            "door": "channel",
+            "door": f"channel:{ghost}",
             "target_kind": "tool",
             "target_name": _TARGET_TOOL,
-            "execution_key": exec_key,
-            "channel": ghost,
+            "runs_as": exec_key,
             "our_identity": "acme-desk",
         },
     )
@@ -101,15 +92,13 @@ async def test_a_route_to_an_unregistered_channel_is_refused_by_the_cli(
         "create",
         route,
         "--door",
-        "channel",
+        f"channel:{ghost}",
         "--target-kind",
         "tool",
         "--target-name",
         _TARGET_TOOL,
-        "--execution-key",
+        "--runs-as",
         exec_key,
-        "--channel",
-        ghost,
         "--identity",
         "acme-desk",
     )

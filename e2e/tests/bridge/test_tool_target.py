@@ -3,8 +3,7 @@
 A ``target_kind=tool`` route dispatches a registered tool per inbound message instead of
 running an agent: the message maps to the tool kwargs (``start_expr``), the tool result
 maps to the reply (``reply_expr`` or a null/string pass-through), and a reply that maps to
-null/blank sends nothing at all. No scripted LLM is involved — the tool runs directly under
-the route's execution key.
+null/blank sends nothing at all. The tool runs directly under the route's runs_as key.
 
 Silence differs by door. On the CHANNEL door a null-mapped reply is terminal ``silent`` and
 nothing is ever sent. On the API door it is a durable ``silent`` marker delivered through the
@@ -28,17 +27,11 @@ from tai42_e2e.manifests import (
     BRIDGE_TWILIO_FROM,
     BRIDGE_TWILIO_FROM_B,
 )
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.probe_records import wait_decoded_records
+from tai42_e2e.recorded_sends import wait_one_send
+from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 
-from ._bridge_support import (
-    ERROR_ANSWER_TEXT,
-    TWILIO_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    wait_probe_record,
-    wait_record_status,
-    wait_twilio_send,
-)
+from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_record_status
 
 # An https callback URL with no server behind it — the delivery POST connection-refuses, so
 # an api-door async record exhausts its (shortened) attempts and lands terminal ``failed``.
@@ -48,10 +41,7 @@ _UNREACHABLE_CALLBACK = "https://127.0.0.1:9/callback"
 pytestmark = pytest.mark.needs("kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control")
 
 
-@pytest.mark.skipif(
-    HarnessSettings().is_real("twilio"),
-    reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-)
+@pytest.mark.leg("mock", "twilio")
 @pytest.mark.needs("kind:channels:twilio", "helper:twilio", "store:redis")
 async def test_tool_target_echoes_a_reply_and_maps_null_to_silence(
     bridge: BridgeHarness, uniq: Callable[[str], str]
@@ -68,7 +58,7 @@ async def test_tool_target_echoes_a_reply_and_maps_null_to_silence(
     await bridge.create_tool_channel_route(
         route_name=route_echo,
         tool="e2e_echo",
-        execution_key=exec_echo,
+        runs_as=exec_echo,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr="{payload: .message}",
@@ -81,7 +71,7 @@ async def test_tool_target_echoes_a_reply_and_maps_null_to_silence(
     await bridge.create_tool_channel_route(
         route_name=route_silent,
         tool="e2e_record",
-        execution_key=exec_silent,
+        runs_as=exec_silent,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM_B,
         start_expr=f'{{key: "{silent_probe}", value: .message}}',
@@ -104,7 +94,7 @@ async def test_tool_target_echoes_a_reply_and_maps_null_to_silence(
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound_echo, port=port)).status_code == 204
 
     # The tool echoed the inbound message verbatim, delivered FROM the texted identity.
-    send = await wait_twilio_send(bridge.fake_twilio, marker_echo)
+    send = await wait_one_send(bridge.fake_twilio, marker_echo)
     assert send["from"] == BRIDGE_TWILIO_FROM
     assert send["to"] == BRIDGE_TWILIO_CLIENT
     assert send["body"] == marker_echo
@@ -112,7 +102,7 @@ async def test_tool_target_echoes_a_reply_and_maps_null_to_silence(
     # Barrier: the silent turn's tool ran to completion (its side effect landed). The echo
     # turn — fired after and carrying a full outbound send round-trip — has also settled, so
     # any errant send the silent turn produced would already be recorded.
-    recorded = await wait_probe_record(bridge, silent_probe)
+    recorded = await wait_decoded_records(bridge.stack, silent_probe)
     assert [entry["value"] for entry in recorded] == [marker_silent]
 
     # The silent route sent NOTHING: no outbound touching its conversation at all — not marker
@@ -139,7 +129,7 @@ async def test_api_tool_target_null_reply_answers_silent_inline(
     await bridge.create_tool_api_route(
         route_name=route,
         tool="e2e_echo",
-        execution_key=exec_key,
+        runs_as=exec_key,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr="{payload: .message}",
         reply_expr="null",
@@ -179,7 +169,7 @@ async def test_api_tool_target_null_reply_delivers_silent_marker_async(
     await bridge.create_tool_api_route(
         route_name=route,
         tool="e2e_echo",
-        execution_key=exec_key,
+        runs_as=exec_key,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr="{payload: .message}",
         reply_expr="null",
@@ -209,7 +199,7 @@ async def _api_failing_route(bridge: BridgeHarness, uniq: Callable[[str], str], 
     await bridge.create_tool_api_route(
         route_name=route,
         tool="e2e_failed_terminal_reply",
-        execution_key=exec_key,
+        runs_as=exec_key,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr=start_expr,
     )

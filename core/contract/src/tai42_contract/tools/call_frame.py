@@ -54,11 +54,11 @@ from tai42_contract.interactions.continuation import DeliveryAddress, get_park_c
 
 @dataclass(frozen=True, eq=False)
 class RunDelivery:
-    """The run's single delivery identity and the starting door's out-of-band address.
+    """The run's delivery identity and the starting door's out-of-band address.
 
     ``run_delivery_id`` is the ``uuid4`` minted once at the outermost run start,
-    shared by every nested dispatch, sibling branch, and re-park of the run so
-    its single terminal delivers once. ``delivery`` is the :class:`DeliveryAddress`
+    in force for every nested dispatch, sibling branch, and re-park of the run. The
+    run's own end is delivered under it, once. ``delivery`` is the :class:`DeliveryAddress`
     the starting door bound as the run's completion address, or ``None`` when the
     door has no receiver.
     """

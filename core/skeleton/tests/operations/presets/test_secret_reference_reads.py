@@ -14,14 +14,13 @@ value out either.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
-from typing import Any
 
 import pytest
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import presets as preset_ops
 
+from ..._fakes.projected_tools import projected_operation_tools
 from .conftest import _create, _manifest
 
 _VAR = "PRESET_READ_SECRET_VAR"
@@ -36,7 +35,7 @@ def _referenced_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv(_VAR, _RESOLVED)
 
 
-def test_http_reads_return_the_reference_verbatim(pg) -> None:
+def test_http_reads_return_the_reference_verbatim(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("ref", base_tool="echo", fixed_kwargs={"text": _MARKER})
@@ -58,7 +57,7 @@ def test_http_reads_return_the_reference_verbatim(pg) -> None:
     asyncio.run(run())
 
 
-def test_list_view_carries_no_kwargs_body(pg) -> None:
+def test_list_view_carries_no_kwargs_body(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("ref", base_tool="echo", fixed_kwargs={"text": _MARKER})
@@ -72,43 +71,23 @@ def test_list_view_carries_no_kwargs_body(pg) -> None:
     asyncio.run(run())
 
 
-class _CapturingTools:
-    """Captures the tool functions ``project_operations`` registers, keyed by name."""
-
-    def __init__(self) -> None:
-        self.captured: dict[str, Callable[..., Awaitable[Any]]] = {}
-
-    def tool(self, *, force, name, tags, annotations):
-        def register(fn):
-            self.captured[name] = fn
-            return fn
-
-        return register
-
-
-class _CapturingApp:
-    def __init__(self) -> None:
-        self.tools = _CapturingTools()
-
-
-def test_mcp_projected_reads_return_the_reference_verbatim(pg) -> None:
+def test_mcp_projected_reads_return_the_reference_verbatim(versioning_pg) -> None:
     async def run() -> None:
         from tai42_contract.manifest import ApiToolsConfig
 
-        from tai42_skeleton.operations import operation_registry, project_operations
+        from tai42_skeleton.operations import operation_registry
 
         async with instance.app.app_context(_manifest()):
             await _create("ref", base_tool="echo", fixed_kwargs={"text": _MARKER})
 
             # The MCP surface projects each read operation as a tool wrapping the SAME
             # function the HTTP door serves; project it and dispatch it directly.
-            projected = _CapturingApp()
-            project_operations(projected, ApiToolsConfig(enabled=True), registry=operation_registry)
+            projected = projected_operation_tools(operation_registry, ApiToolsConfig(enabled=True))
 
-            detail = await projected.tools.captured["get_preset"](name="ref")
+            detail = await projected["get_preset"](name="ref")
             assert detail["fixed_kwargs"] == {"text": _MARKER}
 
-            version = await projected.tools.captured["get_version"](name="ref", version="1")
+            version = await projected["get_version"](name="ref", version="1")
             assert version["body"]["fixed_kwargs"] == {"text": _MARKER}
 
             assert _RESOLVED not in repr(detail)

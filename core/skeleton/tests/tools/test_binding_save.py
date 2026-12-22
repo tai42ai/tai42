@@ -3,9 +3,9 @@
 Driven against the in-memory ``FakeStatesStore`` (no live database) through the states service
 and its facet, with the platform attach validator registered. A door's region admits its
 binding — validated, its absent declared templates attached — then the door writes its definition
-inside it; a body that raises detaches what the region attached. Tests named as design pins (the
-success path keeping its attachments, the role kind's restore opener, ``check_attach``) pin the
-design rather than a failure the region fixes.
+inside it; a body that raises detaches what the region attached. A restore's region attaches
+nothing. Tests named as design pins (the success path keeping its attachments, ``check_attach``)
+pin the design rather than a failure the region fixes.
 """
 
 from __future__ import annotations
@@ -31,9 +31,11 @@ from tai42_contract.states.errors import (
     ValueValidationError,
 )
 from tai42_contract.states.models import AttachBody, WriteOrigin
+from tai42_contract.versioning.models import DocumentRecord
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.backup import sections
+from tai42_skeleton.backup import schedules_section
 from tai42_skeleton.conversations.target_config import write_target_config
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.settings import HooksSettings
@@ -49,10 +51,10 @@ from tai42_skeleton.tools.programs_attach_guard import (
     conversation_config_holder,
     hook_holder,
     preset_holder,
-    schedule_holder,
 )
 from tai42_skeleton.versioning.restore_checks import restore_check_opener
 
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 from ..states.fake_service_store import _subject
 from ._binding_save_fixtures import (
     STATE,
@@ -254,6 +256,7 @@ async def test_a_detach_that_fails_raises_the_undo_error_from_the_write_failure(
     assert is_binding_refusal(caught.value) is False
 
 
+@pytest.mark.usefixtures("door_context")
 @pytest.mark.parametrize("value", [{"rows": [{"id": 1}]}, {}], ids=["filled", "empty"])
 async def test_an_undo_keeps_the_attachment_a_record_gained_a_value_under_and_logs_the_record(
     svc: StatesService, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, value: dict[str, Any]
@@ -336,7 +339,7 @@ async def test_an_attach_inside_the_region_re_enters_the_lock_and_another_task_w
         await asyncio.sleep(0.01)
         assert not outside.done()
         assert events.count(("enter",)) == 1
-    await asyncio.wait_for(outside, timeout=1)
+    await asyncio.wait_for(outside, WAIT_TIMEOUT_S)
     assert events == [
         ("enter",),
         ("attach", STATE.name, TEMPLATE),
@@ -368,7 +371,7 @@ async def test_a_template_replace_waits_for_a_binding_save_and_is_judged_against
         assert not replace.done()
         stored.bindings.append((hook_holder("status-hook"), saving))
     with pytest.raises(TemplateInUseError, match="hook 'status-hook' state binding injection jq on state 'alerts'"):
-        await asyncio.wait_for(replace, timeout=1)
+        await asyncio.wait_for(replace, WAIT_TIMEOUT_S)
     current = await svc.get_template(TEMPLATE)
     assert current is not None
     assert current.reads == "free"
@@ -461,9 +464,11 @@ async def test_a_hook_whose_store_fails_leaves_no_attachment(
     params = HookParams(
         name="h1",
         topic="events",
-        tool="notify",
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        target_kind="tool",
+        target_name="notify",
+        owner="k-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         state_binding=binding(templates=[TEMPLATE]),
     )
     with pytest.raises(_WriteFailedError):
@@ -493,160 +498,96 @@ async def test_a_conversation_config_whose_store_fails_leaves_no_attachment(
     assert conversation_config_holder("tool", "lookup").label() == "conversation config 'tool/lookup'"
 
 
-def _schedule_row(name: str, template: str | None = None, *, custom: str | None = None) -> dict[str, Any]:
+def _schedule_row(name: str, saved: StateBinding) -> dict[str, Any]:
     from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
 
-    saved = binding(templates=[template] if template is not None else None, custom=custom)
     return {"name": name, "kwargs": {"tool": "cleanup", SCHEDULE_STATE_BINDING_ARG: saved.model_dump()}}
 
 
-def _row_report(*, created: int = 0, skipped_existing: bool = False, error: str | None = None) -> dict[str, Any]:
-    """The backend's report over one row: written, left as stored, or refused with ``error`` (named by the tool)."""
-    return {
-        "created": created,
-        "updated": 0,
-        "skipped": int(skipped_existing or error is not None),
-        "skipped_existing": [0] if skipped_existing else [],
-        "errors": [] if error is None else [{"index": 0, "error": error}],
-    }
-
-
 class _ImportTool:
-    """The schedule import tool: answers each call from its rows' names, recording each call's row names."""
+    """The schedule import tool: records each call's row names, and the write among the store's events."""
 
-    def __init__(self, answers: dict[str, dict[str, Any] | Exception]) -> None:
-        self._answers = answers
+    def __init__(self, svc: StatesService) -> None:
+        self._svc = svc
         self.calls: list[list[str]] = []
 
     async def run_tool(self, key: str, arguments: dict[str, Any]) -> Any:
-        names = [row["name"] for row in arguments["schedules"]]
-        self.calls.append(names)
-        answer = self._answers[names[0]]
-        if isinstance(answer, Exception):
-            raise answer
-        return {**answer, "errors": [{**entry, "name": names[0]} for entry in answer["errors"]]}
-
-
-async def _restore_schedules(rows: list[dict[str, Any]], tool: _ImportTool) -> Any:
-    with tai42_app.bound(SimpleNamespace(storage=InlineStorage(), tools=tool)):
-        return await sections._import_schedules(rows)
-
-
-_S2_REFUSED = (
-    "schedule 'S2' (row 1): schedule 'S1' state binding injection jq on state 'alerts' is refused: the state "
-    f"holds the programs template(s) ['{TEMPLATE}'], read and changed only through its template's programs; "
-    "use a template_jq injection"
-)
-
-
-@pytest.mark.parametrize("verdict", ["skipped_existing", "error"])
-async def test_a_row_the_backend_does_not_write_does_not_admit_its_holders_stored_binding(
-    svc: StatesService, monkeypatch: pytest.MonkeyPatch, verdict: str
-) -> None:
-    Stored(monkeypatch, [(schedule_holder("S1"), binding(custom="injection"))])
-    await _declared(svc, (TEMPLATE, "programs"))
-    s1 = _row_report(skipped_existing=True) if verdict == "skipped_existing" else _row_report(error="bad cadence")
-    tool = _ImportTool({"S1": s1, "S2": _row_report(created=1)})
-    report = await _restore_schedules([_schedule_row("S1", TEMPLATE), _schedule_row("S2", TEMPLATE)], tool)
-    assert await _attached(svc) == []
-    own = ["schedule 'S1' (row 0): bad cadence"] if verdict == "error" else []
-    assert report.errors == [*own, _S2_REFUSED]
-    assert report.created == 0
-    assert tool.calls == [["S1"]]
-
-
-async def test_a_row_refused_only_by_a_row_the_backend_does_not_write_is_restored(
-    svc: StatesService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    Stored(monkeypatch, [(schedule_holder("S1"), binding(custom="injection"))])
-    await _declared(svc, (TEMPLATE, "programs"))
-    tool = _ImportTool({"S1": _row_report(skipped_existing=True), "S2": _row_report(created=1)})
-    report = await _restore_schedules([_schedule_row("S1", TEMPLATE), _schedule_row("S2", custom="injection")], tool)
-    assert await _attached(svc) == []
-    assert report.errors == []
-    assert report.created == 1
-    assert report.details["skipped_existing"] == 1
-    assert tool.calls == [["S1"], ["S2"]]
-
-
-@pytest.mark.parametrize("verdict", ["skipped_existing", "error"])
-async def test_a_row_the_backend_does_not_write_leaves_a_state_with_records_as_it_was(
-    svc: StatesService, monkeypatch: pytest.MonkeyPatch, verdict: str
-) -> None:
-    Stored(monkeypatch, [])
-    await _declared(svc, (TEMPLATE, "free"))
-    await svc.replace(STATE.name, _subject(), _RECORD, origin=WriteOrigin())
-    schema = await svc.effective_schema_for(STATE.name)
-    row = _row_report(skipped_existing=True) if verdict == "skipped_existing" else _row_report(error="bad cadence")
-    report = await _restore_schedules([_schedule_row("a", TEMPLATE)], _ImportTool({"a": row}))
-    assert report.errors == (["schedule 'a' (row 0): bad cadence"] if verdict == "error" else [])
-    assert await _attached(svc) == []
-    assert await svc.effective_schema_for(STATE.name) == schema
-    assert await _record(svc) == _RECORD
-    assert await svc.list_migrations(STATE.name) == []
-
-
-async def test_a_schedules_restore_keeps_only_the_written_rows_attachments(
-    svc: StatesService, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    Stored(monkeypatch, [])
-    third = "third-view"
-    await _declared(svc, (TEMPLATE, "free"), (_OTHER, "free"), (third, "free"))
-    tool = _ImportTool(
-        {
-            "a": _row_report(created=1),
-            "b": _row_report(error="unsupported schedule"),
-            "c": _row_report(skipped_existing=True),
+        fake_store(self._svc).events.append(("write",))
+        self.calls.append([row["name"] for row in arguments["schedules"]])
+        return {
+            "created": len(arguments["schedules"]),
+            "updated": 0,
+            "skipped": 0,
+            "skipped_existing": [],
+            "errors": [],
         }
-    )
-    rows = [_schedule_row("a", TEMPLATE), _schedule_row("b", _OTHER), _schedule_row("c", third)]
-    report = await _restore_schedules(rows, tool)
-    assert await _attached(svc) == [TEMPLATE]
-    assert tool.calls == [["a"], ["b"], ["c"]]
-    assert report.created == 1
-    assert report.details["skipped_existing"] == 1
-    assert report.errors == ["schedule 'b' (row 1): unsupported schedule"]
 
 
-async def test_a_schedules_restore_whose_import_raises_keeps_the_rows_written_before_it(
+@pytest.mark.usefixtures("access_control_off")
+async def test_a_schedules_restore_judges_and_writes_its_rows_in_one_region_and_attaches_nothing(
     svc: StatesService, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     Stored(monkeypatch, [])
-    await _declared(svc, (TEMPLATE, "free"), (_OTHER, "free"))
-    tool = _ImportTool({"a": _row_report(created=1), "b": ConnectionError("backend down")})
-    with pytest.raises(ConnectionError):
-        await _restore_schedules([_schedule_row("a", TEMPLATE), _schedule_row("b", _OTHER)], tool)
+    await _declared(svc, (TEMPLATE, "programs"), (_OTHER, "free"))
+    await svc.attach(STATE.name, TEMPLATE, AttachBody(path=[TEMPLATE]))
+    events = fake_store(svc).events
+    events.clear()
+    tool = _ImportTool(svc)
+    rows = [
+        _schedule_row("a", binding(templates=[TEMPLATE])),
+        _schedule_row("b", binding(custom="injection")),
+        _schedule_row("c", binding(templates=[_OTHER])),
+        _schedule_row("d", binding(custom="named")),
+    ]
+    with tai42_app.bound(SimpleNamespace(storage=InlineStorage(), tools=tool)):
+        report = await schedules_section._import_schedules(rows)
+    assert tool.calls == [["a", "d"]]
+    assert events == [("enter",), ("write",), ("exit",)]
     assert await _attached(svc) == [TEMPLATE]
-    assert tool.calls == [["a"], ["b"]]
-    assert schedule_holder("a").label() == "schedule 'a'"
+    assert (report.created, report.skipped) == (2, 2)
+    custom_slot, unattached = report.errors
+    assert custom_slot.startswith("schedule 'b' (row 1): ")
+    assert f"programs template(s) ['{TEMPLATE}']" in custom_slot
+    assert unattached == f"schedule 'c' (row 2): template '{_OTHER}' is not attached on state '{STATE.name}'"
 
 
-# -- the versioned restore checkers ---------------------------------------------------------------
-
-
-def _preset_doc(template: str) -> dict[str, Any]:
-    raw = binding(templates=[template]).model_dump(mode="json")
-    return {"base_tool": "echo", "description": "a preset", "state_binding": raw}
+# -- the preset restore checker -------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("import_fails", [False, True])
-async def test_the_preset_restore_checker_keeps_its_attachments_only_if_the_import_commits(
+async def test_the_preset_restore_checker_holds_the_lock_until_the_import_ends_and_attaches_nothing(
     svc: StatesService, monkeypatch: pytest.MonkeyPatch, import_fails: bool
 ) -> None:
     from tai42_skeleton.presets import definition
 
-    async def _document_rules_pass(body: Any, *, name: str) -> None:
+    async def _document_rules_pass(body: Any, **_rules: Any) -> None:
         return None
 
     monkeypatch.setattr(definition, "_check_document", _document_rules_pass)
     Stored(monkeypatch, [])
     await _declared(svc, (TEMPLATE, "free"))
+    await svc.attach(STATE.name, TEMPLATE, AttachBody(path=[TEMPLATE]))
+    events = fake_store(svc).events
+    events.clear()
     opener = restore_check_opener("preset")
     assert opener is not None
+    record = DocumentRecord(
+        kind="preset",
+        name="restored",
+        active_version=1,
+        created_at="2024-01-01T00:00:00+00:00",
+        ownership=DEPLOYMENT_PRESET_FIELDS,
+    )
+    body = {
+        "base_tool": "echo",
+        "description": "a preset",
+        "state_binding": binding(templates=[TEMPLATE]).model_dump(mode="json"),
+    }
 
     async def _restore() -> None:
         async with opener() as check:
-            await check("restored", _preset_doc(TEMPLATE))
+            await check(record, body)
+            events.append(("write",))
             if import_fails:
                 raise _write_failed()
 
@@ -655,17 +596,8 @@ async def test_the_preset_restore_checker_keeps_its_attachments_only_if_the_impo
             await _restore()
     else:
         await _restore()
-    assert await _attached(svc) == ([] if import_fails else [TEMPLATE])
-
-
-async def test_the_role_restore_checker_opens_on_its_check() -> None:
-    # Design pin: the role kind's checker has nothing to settle; its opener yields the check.
-    from tai42_skeleton.access_control import roles
-
-    opener = restore_check_opener("role")
-    assert opener is not None
-    async with opener() as check:
-        assert check is roles._role_restore_check
+    assert events == [("enter",), ("write",), ("exit",)]
+    assert await _attached(svc) == [TEMPLATE]
 
 
 # -- helpers --------------------------------------------------------------------------------------

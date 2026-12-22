@@ -130,6 +130,17 @@ def distribution_map() -> InstalledPackages:
     return replace(installed_packages(), quarantined=layer_exclusions())
 
 
+def distribution_map_or_refusal() -> InstalledPackages:
+    """The :func:`distribution_map` snapshot, a current layer build's missing or unreadable record refused.
+
+    That record raises :class:`CorePluginBootError` carrying the verification's own finding.
+    """
+    try:
+        return distribution_map()
+    except CurrentRecordError as exc:
+        raise CorePluginBootError(exc.finding.boot_text()) from exc
+
+
 def layer_exclusions() -> dict[str, LeftOutModule]:
     """Each module item of a plugin the current plugin layer build left out, by import path, with its distribution.
 
@@ -138,7 +149,7 @@ def layer_exclusions() -> dict[str, LeftOutModule]:
     ``TAI_PLUGINS_DIR`` is unset or the layer has no current build. A current build without its
     record, or with one that does not read, raises
     :class:`~tai42_skeleton.marketplace.errors.CurrentRecordError` carrying the verification's
-    finding, which names ``tai plugins rebuild``.
+    finding, which names ``tai marketplace rebuild``.
     """
     plugins_dir = configured_plugins_dir()
     if plugins_dir is None:
@@ -215,7 +226,7 @@ def _range_verdict(dist_name: str, specifier: SpecifierSet | None) -> CompatVerd
     return CompatVerdict(
         "incompatible",
         f"{dist_name} requires tai42-contract {specifier}, but {installed} is running — "
-        f"update the plugin to a release supporting {installed} (tai plugins update) or move the core "
+        f"update the plugin to a release supporting {installed} (tai marketplace update) or move the core "
         f"onto a contract the plugin supports",
     )
 
@@ -276,23 +287,14 @@ def refuse_incompatible(module: str, kind: str, installed: InstalledPackages | N
     the mapping is read fresh.
     """
     verdict = module_compat(module, installed)
-    refuse_incompatible_verdict(module, kind, verdict)
-    if verdict.status == "unknown":
-        logger.info("plugin compat unknown for %s module %s: %s", kind, module, verdict.reason)
-
-
-def refuse_incompatible_verdict(module: str, kind: str, verdict: CompatVerdict) -> None:
-    """Raise :class:`CorePluginBootError` for ``module`` when ``verdict`` is INCOMPATIBLE; else return.
-
-    The refusal :func:`refuse_incompatible` raises, for a caller that already holds the
-    module's verdict and reads the module's packaged spec before the module imports.
-    """
     if verdict.status == "incompatible":
         raise CorePluginBootError(
             f"{kind} plugin {module!r} is incompatible and cannot load: {verdict.reason}; "
             "a manifest-declared plugin that cannot load aborts boot — fix or update the plugin, "
             "remove it from the manifest, or point the manifest at a working one"
         )
+    if verdict.status == "unknown":
+        logger.info("plugin compat unknown for %s module %s: %s", kind, module, verdict.reason)
 
 
 @dataclass(frozen=True)

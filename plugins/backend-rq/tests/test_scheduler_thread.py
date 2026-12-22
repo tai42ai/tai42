@@ -6,8 +6,8 @@ here, and a stop joins the thread, releasing the lock and deleting the scheduler
 another thread holds as the scheduler starts delays it only until that thread lets go. A thread
 that dies is restarted by the worker's maintenance pass.
 
-The restart case runs against a real Redis and is skipped when none is reachable — set
-``TAI_TEST_RQ_REDIS`` (default ``redis://localhost:6379/15``) to run it.
+The restart case is an ``integration`` test against the live Redis ``TAI_TEST_RQ_REDIS`` names; selected without it,
+it fails.
 """
 
 from __future__ import annotations
@@ -27,16 +27,6 @@ from rq.scheduler import RQScheduler
 
 from tai42_backend_rq import worker_pools
 from tai42_backend_rq.scheduler_thread import ThreadedScheduler
-
-_REDIS_URL = os.environ.get("TAI_TEST_RQ_REDIS", "redis://localhost:6379/15")
-
-
-def _redis_reachable(url: str) -> bool:
-    try:
-        Redis.from_url(url).ping()
-    except Exception:
-        return False
-    return True
 
 
 def _no_report(*, next_within: float) -> None:
@@ -165,12 +155,12 @@ def test_a_burst_worker_enqueues_the_due_jobs_and_starts_no_thread(worker_class:
     assert not conn.exists(scheduler.key)
 
 
-@pytest.mark.skipif(not _redis_reachable(_REDIS_URL), reason=f"no Redis reachable at {_REDIS_URL}")
+@pytest.mark.integration
 @_each_pool
 def test_the_maintenance_pass_restarts_a_scheduler_thread_that_died(
-    monkeypatch: pytest.MonkeyPatch, worker_class: type[_PoolWorker]
+    monkeypatch: pytest.MonkeyPatch, worker_class: type[_PoolWorker], live_redis: str
 ) -> None:
-    conn = Redis.from_url(_REDIS_URL)
+    conn = Redis.from_url(live_redis)
     queue = Queue(f"scheduler-restart-{uuid.uuid4().hex}", connection=conn)
     lock_key = ThreadedScheduler.get_locking_key(queue.name)
     worker = worker_class([queue], connection=conn, report_progress=_no_report)

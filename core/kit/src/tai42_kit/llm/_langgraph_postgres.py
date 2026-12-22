@@ -1,8 +1,8 @@
-"""What every LangGraph Postgres component (checkpoint saver, store) requires of its connections.
+"""What the LangGraph Postgres checkpoint saver requires of its connections.
 
-The saver and the store need connections that autocommit, skip prepared statements, and yield
-dict rows; they ride as a dedicated pool's per-connection kwargs. Their ``setup()`` runs one at
-a time per database under :func:`serialised_setup`.
+The saver needs connections that autocommit, skip prepared statements, and yield dict rows;
+they ride as a dedicated pool's per-connection kwargs. Its ``setup()`` runs one at a time per
+database under :func:`serialised_setup`.
 """
 
 import asyncio

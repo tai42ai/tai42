@@ -13,24 +13,18 @@ import operator
 import os
 import signal
 import threading
-import time
-from collections.abc import Iterator
 
 import pytest
 
 from tai42_kit.compute import ComputePool, ComputePoolClient, compute_pool, stop_compute_pool
 from tai42_kit.compute import process_pool as process_pool_module
 from tai42_kit.compute.wire_sockets import wire_sockets
+from tai42_kit.time_testing import poll_until_blocking
 
 _FORK_WARNING = "ignore:This process .* is multi-threaded:DeprecationWarning"
 
 
-@pytest.fixture(autouse=True)
-def _one_worker(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    monkeypatch.setenv("COMPUTE_WORKERS", "1")
-    stop_compute_pool()  # each test starts with no pool running in the process
-    yield
-    stop_compute_pool()
+pytestmark = pytest.mark.usefixtures("pool_of_one_worker")
 
 
 def _own_pool() -> ComputePool:
@@ -79,10 +73,7 @@ def test_after_a_stop_the_next_call_starts_a_fresh_pool() -> None:
 def test_a_pool_whose_workers_died_is_replaced_on_the_next_call(caplog: pytest.LogCaptureFixture) -> None:
     broken = _own_pool()
     os.kill(asyncio.run(broken.run(os.getpid)), signal.SIGKILL)
-    deadline = time.monotonic() + 10
-    while not broken.broken:
-        assert time.monotonic() < deadline, "the library never reported the pool broken"
-        time.sleep(0.05)
+    poll_until_blocking(lambda: broken.broken)
 
     with caplog.at_level(logging.WARNING, logger="tai42_kit.compute.process_pool"):
         replacement = compute_pool()
@@ -211,13 +202,13 @@ def test_the_fork_hook_reaches_the_pool_over_the_end_the_parent_keeps_in_its_chi
 def test_a_multiprocessing_child_that_never_stops_its_pool_exits() -> None:
     process = multiprocessing.get_context("fork").Process(target=_runs_a_job_and_returns)
     process.start()
-    process.join(20)
     try:
-        assert process.exitcode == 0, f"the child did not exit within 20s (exit code {process.exitcode})"
+        poll_until_blocking(lambda: not process.is_alive())
+        assert process.exitcode == 0, f"the child exited with exit code {process.exitcode}"
     finally:
         if process.exitcode is None:
             process.kill()
-            process.join(5)
+            poll_until_blocking(lambda: not process.is_alive())
 
 
 def _runs_a_job_and_returns() -> None:  # pragma: no cover - runs in the child

@@ -10,9 +10,11 @@ from tai42_contract.states import StateSubject
 from tai42_kit.clients.impl.redis import RedisClient
 
 import tai42_skeleton.operations.tool_runs as _pkg
+from tai42_skeleton.access_control.user import acting_key, acting_principal
 from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotFoundError, NotSupportedError, operation
 from tai42_skeleton.operations.response_models.tool_runs import RunSubmitted, ToolRunListResponse, ToolRunView
 from tai42_skeleton.routers.tool_runs_settings import tool_runs_store_configured
+from tai42_skeleton.utils.finite_json import NonFiniteNumberError
 
 from . import reconcile, supervisor, views
 from .models import _NOT_CONFIGURED_CODE, _NOT_CONFIGURED_MESSAGE, _RUNNING, ToolRunsListQuery, ToolRunSubmission
@@ -45,8 +47,9 @@ async def submit_run(tool_name: str, arguments: dict[str, object], subject: Stat
     at the sync door and the MCP edge.
 
     ``subject`` names the addressed subject the detached run's async parks index under: it is
-    handed to the spawned supervisor, which deposits it as the run's ``door="api"``
-    ``StateContext`` so a park is findable and resumable by a later run on the same subject.
+    handed to the spawned supervisor, which deposits it with the door the submit entered
+    through as the run's ``StateContext`` so a park is findable and resumable by a later run on
+    the same subject.
     """
     # OFF gate — before ANY side effect (the concurrency slot, the authorize
     # decision, the registry read): with no store configured the surface is cleanly
@@ -81,63 +84,60 @@ async def submit_run(tool_name: str, arguments: dict[str, object], subject: Stat
             "retry later or raise TAI_TOOL_RUNS_MAX_CONCURRENT_RUNS"
         )
 
-    # The owning identity of this run is always the caller's own id — each key is its
-    # own island. Stamped on the record and used to build the per-identity index. An
-    # unauthenticated caller leaves it None, so only the shared index is written.
-    user_id, _restricted = _pkg.request_identity()
-    owning_identity = user_id
+    # The run's principal and the key it acts as are the bound identity's — each key its own
+    # island: stamped on the record, the key the per-key index is built on and the crash-resume
+    # re-drive rebuilds from. With no key acting only the shared index is written.
+    principal, key = acting_principal(), acting_key()
+    owning_identity, _restricted = _pkg.request_identity()
 
-    # An HTTP submit carries no execution identity, so an async-parking tool in the
-    # detached run could never rebind its continuation (a fire's submit inherits the
-    # fire's binding and is left untouched). Bind the caller's OWN key — the same
-    # rebuild the crash-resume re-drive uses, live grants and all — around the spawn so
-    # ``_spawn_supervisor`` captures it into the run's acting context; a key whose grants
-    # carry no authority binds nothing and the run has no subject context. The scope resets
-    # after the spawn, by which point the supervisor already captured the identity.
+    # The detached run inherits the execution identity the HTTP guard bound: ``_spawn_supervisor``
+    # captures it into the run's acting context.
     from tai42_contract.monitoring import RunAttribution
 
-    from tai42_skeleton.states.api_context import caller_execution_identity
     from tai42_skeleton.tools.attribution import reset_run_attribution, set_run_attribution
 
-    async with caller_execution_identity(owning_identity):
-        # Deposit the caller's identity as this run's attribution around the spawn so
-        # ``_spawn_supervisor`` captures it into the run's acting context: a runs-index row the
-        # detached dispatch registers (a preset target) is then born with a ``user_id`` rather
-        # than NULL. Reset after the spawn — already captured — exactly like the bind above.
-        attribution_token = (
-            set_run_attribution(RunAttribution(user_id=owning_identity)) if owning_identity is not None else None
-        )
+    # Deposit the caller's identity as this run's attribution around the spawn so
+    # ``_spawn_supervisor`` captures it into the run's acting context, and the detached run's
+    # trace is tagged with it. Reset after the spawn — already captured.
+    attribution_token = (
+        set_run_attribution(RunAttribution(user_id=owning_identity)) if owning_identity is not None else None
+    )
 
-        # Rebuild the detached run's subject context from the submitted ``StateSubject`` — the SAME
-        # ``door="api"`` context the supervisor deposits around the live run — so a crash-resume
-        # re-drive replays the run under that subject and its park indexes where the original's
-        # would have. A submit with no subject stores none.
-        from tai42_skeleton.states.api_context import api_state_context_value
+    # The detached run's context: the door this submit entered through, the submitted
+    # ``StateSubject`` (``None`` when it named none) and the acting principal — the SAME context the
+    # supervisor deposits around the run — so a crash-resume re-drive replays the run under it
+    # and its park indexes where the original's would have.
+    from tai42_skeleton.states.api_context import api_state_context_value, entered_door
 
-        submit_context = api_state_context_value(subject, owning_identity) if subject is not None else None
-        try:
-            async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
-                run_id = await reconcile.create_recorded_run(
-                    r,
-                    store,
-                    tool_name,
-                    user_id=owning_identity,
-                    arguments=arguments,
-                    extras=None,
-                    state_context=submit_context,
-                    crash_resume_eligible=True,
-                )
-            supervisor._spawn_supervisor(run_id, tool_name, arguments, subject)
-        except Exception:
-            # The record never became a live run (no supervisor owns the slot), so
-            # return the reserved slot here and re-raise loudly.
-            supervisor.release_active_slot()
-            raise
-        finally:
-            # Release the submit-scope attribution: the spawned supervisor already captured it
-            # into the run's acting context, and this request must not stay stamped past the submit.
-            if attribution_token is not None:
-                reset_run_attribution(attribution_token)
+    submit_context = api_state_context_value(entered_door(), subject, principal)
+
+    try:
+        async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
+            run_id = await reconcile.create_recorded_run(
+                r,
+                store,
+                tool_name,
+                principal=principal,
+                key=key,
+                arguments=arguments,
+                extras=None,
+                state_context=submit_context,
+                crash_resume_eligible=True,
+            )
+        supervisor._spawn_supervisor(run_id, tool_name, arguments, submit_context)
+    except NonFiniteNumberError as exc:
+        supervisor.release_active_slot()
+        raise BadRequestError(str(exc)) from exc
+    except Exception:
+        # The record never became a live run (no supervisor owns the slot), so
+        # return the reserved slot here and re-raise loudly.
+        supervisor.release_active_slot()
+        raise
+    finally:
+        # Release the submit-scope attribution: the spawned supervisor already captured it
+        # into the run's acting context, and this request must not stay stamped past the submit.
+        if attribution_token is not None:
+            reset_run_attribution(attribution_token)
     return {"run_id": run_id}
 
 
@@ -160,12 +160,11 @@ async def get_run(run_id: str) -> dict:
         record = await store.get_run(r, run_id)
         if record is None:
             raise NotFoundError(f"run {run_id!r} not found")
-        # A restricted caller may read only a run owned by its OWN identity. A mismatch
-        # (including a run whose ``user_id`` is absent — owned by no identity) is a
-        # loud ``403`` naming the denial, NEVER a ``404`` — the run exists under an id
-        # namespace of unguessable tokens, so an honest denial leaks nothing
-        # actionable while a ``404`` would lie about existence.
-        if restricted is not None and record.get("user_id") != restricted:
+        # A restricted key may read only a run whose ``key`` it is. A mismatch (including a
+        # run no key acted as) is a loud ``403`` naming the denial, NEVER a ``404`` — the run
+        # exists under an id namespace of unguessable tokens, so an honest denial leaks
+        # nothing actionable while a ``404`` would lie about existence.
+        if restricted is not None and record.get("key") != restricted:
             raise ForbiddenError("run belongs to another identity")
         record = await reconcile._reconcile_lost(r, store, run_id, record, _pkg.tool_runs_settings().result_ttl_seconds)
     return views._run_view(run_id, record)
@@ -197,9 +196,7 @@ async def list_tool_runs(tool_name: str) -> list[dict]:
     _user_id, restricted = _pkg.request_identity()
     entries: list[dict[str, Any]] = []
     async with _pkg.client_ctx(RedisClient, _pkg.tool_runs_settings().redis) as r:
-        run_ids = await store.recent_run_ids(
-            r, tool_name, _pkg.tool_runs_settings().recent_runs_limit, user_id=restricted
-        )
+        run_ids = await store.recent_run_ids(r, tool_name, _pkg.tool_runs_settings().recent_runs_limit, key=restricted)
         # One pipeline for every record hash — no per-id N+1 of HGETALLs.
         records = await store.get_runs(r, run_ids)
         present: list[tuple[str, dict[str, str]]] = []
@@ -209,7 +206,7 @@ async def list_tool_runs(tool_name: str) -> list[dict]:
                 # phantom from the SAME index that was read (per-identity for a
                 # restricted caller, shared otherwise) so the list doesn't carry a
                 # vanished run.
-                await store.prune_recent(r, tool_name, run_id, user_id=restricted)
+                await store.prune_recent(r, tool_name, run_id, key=restricted)
                 continue
             present.append((run_id, record))
         # One pipeline for the liveness keys of only the still-``running`` subset;

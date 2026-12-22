@@ -8,13 +8,10 @@ from __future__ import annotations
 
 import asyncio
 import uuid
-from collections.abc import AsyncIterator, Collection, Iterator, Mapping
+from collections.abc import AsyncIterator, Collection, Mapping
 from typing import Any, ClassVar, cast
 
 import pytest
-
-pytest.importorskip("langgraph")
-
 from langgraph.checkpoint.base import CheckpointTuple, empty_checkpoint
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
@@ -32,7 +29,6 @@ from tai42_kit.llm.checkpoint import (
     checkpoint_provider,
     create_saver_with_waiting,
     get_saver_from_resource,
-    providers,
     register_checkpoint_provider,
 )
 from tai42_kit.llm.checkpoint.checkpoint import _GuardedSerializer
@@ -182,7 +178,7 @@ async def test_with_sharing_off_a_write_is_the_inner_savers_own():
     assert values.calls == []
 
 
-async def test_a_stores_own_preparation_is_what_the_inner_saver_is_handed(registry):
+async def test_a_stores_own_preparation_is_what_the_inner_saver_is_handed(restored_checkpoint_providers):
     class Preparing(_Hooks):
         name: ClassVar[str] = "preparing-store"
         facts: ClassVar[CheckpointProviderFacts] = CheckpointProviderFacts(
@@ -359,19 +355,7 @@ class _Hooks(CheckpointProvider):
         return False
 
 
-@pytest.fixture
-def registry() -> Iterator[None]:
-    held = dict(providers._PROVIDERS._generation.committed())
-    instances = dict(providers._instances)
-    yield
-    committed = providers._PROVIDERS._generation.committed()
-    committed.clear()
-    committed.update(held)
-    providers._instances.clear()
-    providers._instances.update(instances)
-
-
-async def test_a_waiting_view_writes_its_values_through_its_own_value_store(registry, monkeypatch):
+async def test_a_waiting_view_writes_its_values_through_its_own_value_store(restored_checkpoint_providers, monkeypatch):
     view_values = SpyValues()
     waited: list[int] = []
 
@@ -384,6 +368,9 @@ async def test_a_waiting_view_writes_its_values_through_its_own_value_store(regi
         async def saver_with_waiting(self, resource: Any, waiting_minutes: int) -> Any:
             waited.append(waiting_minutes)
             return InMemorySaver(), view_values
+
+        async def keep_thread(self, resource: Any, thread_id: str, until: Any) -> None:
+            raise NotImplementedError
 
     register_checkpoint_provider(Keyed)
     monkeypatch.setenv("LLM_PROVIDER_CHECKPOINT_SHARED_VALUE_BYTES", str(THRESHOLD))

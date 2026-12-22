@@ -21,6 +21,12 @@ def test_reference_holder_locator_defaults_empty():
     assert ReferenceHolder(kind="hook", tag="hooks", name="h", summary="hook 'h'").locator == {}
 
 
+def test_reference_holder_is_a_record_of_no_owned_kind_unless_it_names_one():
+    assert ReferenceHolder(kind="hook", tag="hooks", name="h", summary="hook 'h'").owned_kind is None
+    holder = ReferenceHolder(kind="hook", tag="hooks", name="h", summary="hook 'h'", owned_kind="hooks")
+    assert ReferenceHolder.model_validate(holder.model_dump()).owned_kind == "hooks"
+
+
 @pytest.mark.parametrize("field", ["kind", "tag", "name", "summary"])
 def test_reference_holder_refuses_an_empty_field(field: str):
     values = {"kind": "hook", "tag": "hooks", "name": "h", "summary": "hook 'h'", field: ""}

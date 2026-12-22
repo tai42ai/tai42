@@ -1,352 +1,316 @@
-"""``ManagedSandbox`` — the shared sandbox lifecycle, written once.
+"""``ManagedSandbox`` — the kit chokepoint every provider call takes, written once.
 
-A provider implements only its runtime I/O primitives; everything host-shaped
-around them — the in-memory session ledger, TTL bookkeeping, generic
-``reap()`` / ``destroy_session()``, orphan recovery, and the session-create
-policy chokepoint — lives here so every provider enforces the operator policy
-identically and no provider carries a policy copy of its own.
+A provider implements only its runtime I/O primitives (:mod:`~tai42_kit.sandbox.provider_seam`);
+everything around them — the durable ledger and its claims (:mod:`~tai42_kit.sandbox.ledger`,
+:mod:`~tai42_kit.sandbox.claims`), the verbs at the chokepoint and the session-create policy, the
+kit session every consumer receives (:mod:`~tai42_kit.sandbox.kit_session`), the create's refusals
+(:mod:`~tai42_kit.sandbox.create_checks`) against the reach in force
+(:mod:`~tai42_kit.sandbox.reach_in_force`) and the create
+(:mod:`~tai42_kit.sandbox.session_create`), the verbs on a created row
+(:mod:`~tai42_kit.sandbox.session_lifecycle`), a persistent key's durable disks
+(:mod:`~tai42_kit.sandbox.durable_disks`), the prepared environments
+(:mod:`~tai42_kit.sandbox.prepared`) and the recovery (:mod:`~tai42_kit.sandbox.recovery`) — lives
+in the kit, so every provider holds them identically and no provider carries a copy.
 
-It lives in kit and not the skeleton because a provider may not import the
-skeleton, and not the contract because the contract carries no logic.
+It lives in kit and not the skeleton because a provider may not import the skeleton, and not
+the contract because the contract carries no logic.
 """
 
 from __future__ import annotations
 
+import contextlib
 import logging
 from abc import abstractmethod
-from dataclasses import dataclass, field
-from datetime import UTC, datetime, timedelta
+from collections.abc import Iterable, Iterator
+from datetime import UTC, datetime
+from typing import TYPE_CHECKING, final
 
 from tai42_contract.sandbox import (
+    SANDBOX_DISKS,
+    PreparedEnvironment,
+    PreparedEnvironmentRef,
     Sandbox,
-    SandboxDurability,
+    SandboxDisk,
+    SandboxError,
     SandboxPolicy,
+    SandboxResourceReading,
     SandboxSessionInfo,
     SandboxSessionNotFoundError,
     SandboxSessionSpec,
-    SandboxSpecRejectedError,
-    isolation_strength,
-    network_openness,
 )
 
-from tai42_kit.sandbox.session import ManagedSandboxSession
-from tai42_kit.sandbox.settings import SandboxDispatchSettings
+from tai42_kit.sandbox import durable_disks, recovery, session_create, session_lifecycle
+from tai42_kit.sandbox.create_checks import (
+    check_environment_offered,
+    check_isolation_offered,
+    check_offered,
+    check_reach,
+    resolve_spec,
+    resolve_way_host_addresses,
+)
+from tai42_kit.sandbox.environment_ledger import EnvironmentLedger
+from tai42_kit.sandbox.kit_session import KitSandboxSession
+from tai42_kit.sandbox.ledger import LedgerClientFactory, LedgerStore, SessionLedger, SessionRow
+from tai42_kit.sandbox.prepared import PreparedEnvironments
+from tai42_kit.sandbox.provider_seam import ProviderPrimitives
+from tai42_kit.sandbox.reach_in_force import reach_in_force
+from tai42_kit.sandbox.settings import SandboxDispatchSettings, SandboxSettings, sandbox_settings
+from tai42_kit.sandbox.verb_failures import failing_as_sandbox_error
+
+if TYPE_CHECKING:
+    from tai42_kit.sandbox.session import ManagedSandboxSession
 
 logger = logging.getLogger(__name__)
 
-# Labels stamped on every session's runtime resources so a crash-restarted
-# provider can rediscover its own orphans by querying them. The value of
-# ``LABEL_SANDBOX`` is a constant marker; the other two carry the session's
-# workspace identity and durability tier.
-LABEL_SANDBOX = "tai42.sandbox"
-LABEL_WORKSPACE = "tai42.sandbox.workspace"
-LABEL_DURABILITY = "tai42.sandbox.durability"
+
+def workspace_key_of(spec: SandboxSessionSpec) -> str:
+    """The key of a policy-resolved spec, which the kit always sets."""
+    if spec.workspace_key is None:
+        raise SandboxError("a policy-resolved sandbox spec reached the provider with no workspace_key")
+    return spec.workspace_key
 
 
-@dataclass
-class _LedgerRecord:
-    """One live session's kit-owned bookkeeping, held beside the provider's session object.
-
-    ``expires_at`` is the only mutable field (``touch`` extends it); everything else is fixed at
-    create.
-    """
-
-    session: ManagedSandboxSession
-    image: str
-    workspace_key: str
-    durability: SandboxDurability
-    ttl_seconds: int
-    labels: dict[str, str]
-    created_at: datetime
-    expires_at: datetime = field(compare=False)
+def image_of(spec: SandboxSessionSpec) -> str:
+    """The image of a spec reaching a provider that prepares no environment: the kit refuses it a spec naming one."""
+    if spec.image is None:
+        raise SandboxError("a sandbox spec reached the provider with no image")
+    return spec.image
 
 
-class ManagedSandbox(Sandbox):
+@contextlib.contextmanager
+def _reaching_the_compute_of(row: SessionRow) -> Iterator[None]:
+    """Raise a provider's failure to read the compute ``row`` records as one naming the row."""
+    try:
+        yield
+    except Exception as error:
+        raise SandboxError(f"the compute the row {row.id} records could not be reached: {error}") from error
+
+
+class ManagedSandbox(ProviderPrimitives, Sandbox):
     """Sandbox provider base implementing the whole session lifecycle once.
 
-    Owns the session ledger (keyed by id, with a ``workspace_key`` index), TTL
-    bookkeeping, generic ``reap()`` / ``destroy_session()``, orphan recovery, and
-    the KIT SESSION-CREATE POLICY CHOKEPOINT. A provider implements only
-    :meth:`_create_session_resources`, :meth:`_destroy_session_resources`, and
-    :meth:`_list_orphan_resources`, and ships a :class:`ManagedSandboxSession`
-    subclass carrying its runtime I/O.
+    A provider implements the :class:`~tai42_kit.sandbox.provider_seam.ProviderPrimitives` and
+    :meth:`dispatch_settings`, and ships a :class:`ManagedSandboxSession` subclass carrying its
+    runtime I/O.
 
-    The ledger record holds the session object :meth:`create_session` returns, and
-    :meth:`get_session` returns that same object, until :meth:`destroy_session` or
-    :meth:`reap` forgets the record — the object-lifetime promise of :class:`Sandbox`.
+    Every verb raises a failure of its own as a :class:`SandboxError`, whatever a primitive or the
+    ledger raised.
 
-    The held :class:`SandboxPolicy` is installed by the skeleton at registration
-    via :meth:`bind_policy` (the kit cannot read ``CoreSettings``); ``create_session``
-    enforces it on EVERY create, before the provider primitive runs, for every
-    consumer — there is no per-consumer policy copy.
+    The held :class:`SandboxPolicy` is installed by the skeleton at registration via
+    :meth:`bind_policy` (the kit cannot read ``CoreSettings``); ``create_session`` enforces it on
+    EVERY create, before the provider primitive runs, for every consumer, and
+    ``prepare_environment`` refuses an isolation floor the provider does not reach and hands the
+    provider the floor otherwise.
     """
 
-    def __init__(self) -> None:
-        """Start with an empty session ledger, workspace index and no bound policy."""
-        self._ledger: dict[str, _LedgerRecord] = {}
-        self._by_workspace: dict[str, set[str]] = {}
+    def __init__(
+        self, *, ledger_client: LedgerClientFactory | None = None, settings: SandboxSettings | None = None
+    ) -> None:
+        """Bind the ledger; ``ledger_client`` and ``settings`` replace the kit's pooled client and settings."""
+        self._sandbox_settings_override = settings
+        self._store = LedgerStore(settings=self.sandbox_settings, client=ledger_client)
+        self.session_ledger = SessionLedger(self._store, now=lambda: self._now())
+        self.environment_ledger = EnvironmentLedger(self._store, now=lambda: self._now())
+        self.prepared_environments = PreparedEnvironments(
+            self.environment_ledger, self.session_ledger, now=lambda: self._now()
+        )
         self._policy: SandboxPolicy | None = None
+
+    def sandbox_settings(self) -> SandboxSettings:
+        """The ``TAI_SANDBOX_`` settings in force."""
+        return self._sandbox_settings_override if self._sandbox_settings_override is not None else sandbox_settings()
 
     # -- policy binding ------------------------------------------------------
 
     def bind_policy(self, policy: SandboxPolicy) -> None:
-        """Install the resolved policy the create chokepoint enforces.
+        """Install the resolved policy the create chokepoint enforces and a prepare takes its isolation from.
 
-        Called by the skeleton at provider registration with the ONE policy it
-        resolved from its settings. The kit consumes it and never resolves a
-        policy of its own.
+        Called by the skeleton at provider registration with the ONE policy it resolved from its
+        settings. The kit consumes it and never resolves a policy of its own.
         """
         self._policy = policy
 
-    # -- create chokepoint ---------------------------------------------------
-
-    async def create_session(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        """Create a session after enforcing the held policy — the kit session-create chokepoint.
-
-        Enforced BEFORE the provider primitive runs: the ``network`` ceiling, the
-        ``isolation`` floor (an unset value inherits the floor; a set value must
-        be at-or-above it), the ``durable`` gate, and a ban on consumer labels in
-        the reserved ``tai42.sandbox`` namespace. Each violation is a LOUD
-        :class:`SandboxSpecRejectedError`, never a silent clamp or downgrade.
-        Creating with no policy bound is a LOUD programming error.
-        """
-        policy = self._require_policy()
-        effective_spec = self._enforce_policy(spec, policy)
-
-        session = await self._create_session_resources(effective_spec)
-
-        now = self._now()
-        # The ledger holds the CONSUMER's labels, not the effective set: the reserved
-        # markers ride the effective spec onto the runtime resource (so orphan recovery
-        # finds it), but info().labels must round-trip exactly what create() was given.
-        self._ledger[session.id] = _LedgerRecord(
-            session=session,
-            # Policy never rewrites image, so this is exactly the consumer request.
-            image=effective_spec.image,
-            workspace_key=effective_spec.workspace_key,
-            durability=effective_spec.durability,
-            ttl_seconds=effective_spec.ttl_seconds,
-            labels=dict(spec.labels),
-            created_at=now,
-            expires_at=now + timedelta(seconds=effective_spec.ttl_seconds),
-        )
-        self._by_workspace.setdefault(effective_spec.workspace_key, set()).add(session.id)
-        return session
-
     def _require_policy(self) -> SandboxPolicy:
         if self._policy is None:
-            # A programming error, not a spec rejection: the skeleton always binds
-            # a policy at registration, so an unbound one is a wiring fault the
-            # consumer must never mistake for its own spec being refused.
+            # A programming error, not a spec rejection: the skeleton always binds a policy at
+            # registration, so an unbound one is a wiring fault.
             raise RuntimeError(
-                "no sandbox policy is bound: create_session cannot enforce the operator policy "
+                "no sandbox policy is bound: the operator policy cannot be enforced "
                 "(the skeleton binds one at provider registration via bind_policy)"
             )
         return self._policy
 
-    def _enforce_policy(self, spec: SandboxSessionSpec, policy: SandboxPolicy) -> SandboxSessionSpec:
-        """Return the spec resolved against ``policy``, or REJECT it loudly.
+    # -- create --------------------------------------------------------------
 
-        The effective isolation is baked in and the standard labels stamped.
+    @failing_as_sandbox_error
+    async def create_session(self, spec: SandboxSessionSpec) -> KitSandboxSession:
+        """Create a session the held policy and the provider's capabilities allow: the session-create chokepoint.
+
+        The create itself, the wake among it, is :func:`~tai42_kit.sandbox.session_create.create_session`.
         """
-        if network_openness(spec.network) > network_openness(policy.egress):
-            raise SandboxSpecRejectedError(
-                f"policy refused: network {spec.network!r} is looser than the egress ceiling {policy.egress!r}"
-            )
-
-        if spec.isolation is None:
-            effective_isolation = policy.isolation
-        else:
-            if isolation_strength(spec.isolation) < isolation_strength(policy.isolation):
-                raise SandboxSpecRejectedError(
-                    f"policy refused: isolation {spec.isolation!r} is below the floor {policy.isolation!r}"
-                )
-            effective_isolation = spec.isolation
-
-        if spec.durability == "persistent" and not policy.durable:
-            raise SandboxSpecRejectedError(
-                "policy refused: a persistent session was requested while durable workspaces are disabled"
-            )
-
-        reserved = sorted(key for key in spec.labels if key.startswith(LABEL_SANDBOX))
-        if reserved:
-            raise SandboxSpecRejectedError(
-                f"policy refused: label keys {reserved} are in the reserved {LABEL_SANDBOX!r} namespace, "
-                "which is kit-owned for orphan recovery and must not be supplied by a consumer"
-            )
-
-        return spec.model_copy(
-            update={
-                "isolation": effective_isolation,
-                "labels": {**spec.labels, **self._standard_labels(spec)},
-            }
+        policy = self._require_policy()
+        resolved = resolve_spec(spec, policy)
+        reach = reach_in_force()
+        check_offered(
+            resolved,
+            await self.capabilities(),
+            egress_allow_list=reach.public_reach.is_list,
+            internal_cidrs=bool(self.sandbox_settings().internal_cidrs),
         )
+        check_reach(resolved, reach)
+        way_host_addresses = await resolve_way_host_addresses(resolved)
+        row = await session_create.create_session(self, resolved, way_host_addresses)
+        return KitSandboxSession(sandbox=self, row=row, policy=policy)
 
-    def _standard_labels(self, spec: SandboxSessionSpec) -> dict[str, str]:
-        """The infrastructure labels the provider stamps on the session's resources.
+    # -- reads ---------------------------------------------------------------
 
-        They let a crash-restart rediscover orphans. Applied to a spec already validated free of
-        reserved-namespace keys, so no consumer label can collide with them.
-        """
-        return {
-            LABEL_SANDBOX: "1",
-            LABEL_WORKSPACE: spec.workspace_key,
-            LABEL_DURABILITY: spec.durability,
-        }
-
-    # -- lookup --------------------------------------------------------------
-
-    async def get_session(self, session_id: str) -> ManagedSandboxSession:
-        """Return the live session for ``session_id``, raising when the ledger holds no such id."""
-        return self._record(session_id).session
-
-    async def list_sessions(self) -> list[SandboxSessionInfo]:
-        """Return an info snapshot of every session currently in the ledger."""
-        return [self._build_info(record) for record in self._ledger.values()]
-
-    def session_info(self, session_id: str) -> SandboxSessionInfo:
-        """Build the observable state of a live session from its ledger record.
-
-        Called by :class:`ManagedSandboxSession.info`; the ``workspace_path`` is
-        read off the provider's session property so ``info().workspace_path``
-        always equals ``session.workspace_path``.
-        """
-        return self._build_info(self._record(session_id))
-
-    def _build_info(self, record: _LedgerRecord) -> SandboxSessionInfo:
-        return SandboxSessionInfo(
-            id=record.session.id,
-            image=record.image,
-            workspace_key=record.workspace_key,
-            workspace_path=record.session.workspace_path,
-            durability=record.durability,
-            created_at=record.created_at,
-            expires_at=record.expires_at,
-            labels=dict(record.labels),
-        )
-
-    # -- TTL -----------------------------------------------------------------
-
-    def extend_session(self, session_id: str) -> None:
-        """Extend a session's ``expires_at`` by its ttl — the keep-alive turn.
-
-        Called by :class:`ManagedSandboxSession.touch`; pure kit-owned
-        bookkeeping, a provider adds nothing to TTL.
-        """
-        record = self._record(session_id)
-        record.expires_at = self._now() + timedelta(seconds=record.ttl_seconds)
-
-    async def reap(self) -> list[str]:
-        """Destroy every session past its ``expires_at`` and return the destroyed ids.
-
-        A reap tears down the session but PRESERVES a persistent workspace: the
-        provider primitive is called with ``remove_workspace=False`` (an ephemeral
-        workspace is container-local and dies with it regardless).
-        """
-        now = self._now()
-        expired = [record for record in self._ledger.values() if record.expires_at <= now]
-        for record in expired:
-            await self._destroy_session_resources(record.session, remove_workspace=False)
-            self._forget(record.session.id)
-        return [record.session.id for record in expired]
-
-    async def destroy_session(self, session_id: str) -> None:
-        """Tear a session down, workspace included. Idempotent on an already-gone session.
-
-        An explicit teardown removes the workspace too: the provider primitive is
-        called with ``remove_workspace=True``, so even a persistent workspace is
-        removed here (unlike :meth:`reap`, which preserves it).
-        """
-        record = self._ledger.get(session_id)
-        if record is None:
-            return
-        await self._destroy_session_resources(record.session, remove_workspace=True)
-        self._forget(session_id)
-
-    def _forget(self, session_id: str) -> None:
-        record = self._ledger.pop(session_id, None)
-        if record is None:
-            return
-        peers = self._by_workspace.get(record.workspace_key)
-        if peers is not None:
-            peers.discard(session_id)
-            if not peers:
-                del self._by_workspace[record.workspace_key]
-
-    def _record(self, session_id: str) -> _LedgerRecord:
-        record = self._ledger.get(session_id)
-        if record is None:
+    async def read_session(self, session_id: str) -> SessionRow:
+        """The row ``session_id``, or :class:`SandboxSessionNotFoundError`."""
+        row = await self.session_ledger.read_row(session_id)
+        if row is None:
             raise SandboxSessionNotFoundError(session_id)
-        return record
+        return row
 
-    # -- orphan recovery -----------------------------------------------------
+    async def runtime_session(self, row: SessionRow) -> ManagedSandboxSession:
+        """The runtime session of the compute the ``running`` ``row`` records."""
+        if row.provider_ref is None:
+            raise SandboxError(f"the running row {row.id} records no compute")
+        with _reaching_the_compute_of(row):
+            return await self._session(row.provider_ref, row)
 
+    @failing_as_sandbox_error
+    async def get_session(self, session_id: str) -> KitSandboxSession:
+        """The handle of the row ``session_id``, read from the ledger alone, the same on any worker."""
+        return KitSandboxSession(sandbox=self, row=await self.read_session(session_id), policy=self._require_policy())
+
+    @failing_as_sandbox_error
+    async def list_sessions(self) -> list[SandboxSessionInfo]:
+        """An info snapshot of every row of the ledger."""
+        return [await self._build_info(row) for row in await self.session_ledger.list_rows()]
+
+    @failing_as_sandbox_error
+    async def session_info(self, session_id: str) -> SandboxSessionInfo:
+        """The observable state of the row ``session_id``, and the provider's report of its compute where it reads."""
+        return await self._build_info(await self.read_session(session_id))
+
+    async def _build_info(self, row: SessionRow) -> SandboxSessionInfo:
+        cpu, memory = await self._read_compute_resources(row)
+        return SandboxSessionInfo(
+            id=row.id,
+            image=row.image,
+            cache_key=row.cache_key,
+            workspace_key=row.workspace_key,
+            workspace_path=row.workspace_path,
+            durability=row.durability,
+            state=row.state,
+            state_cause=row.state_cause,
+            state_detail=row.state_detail,
+            created_at=datetime.fromisoformat(row.created_at),
+            expires_at=row.expires_at_datetime(),
+            cpu=cpu,
+            memory=memory,
+            labels=dict(row.labels),
+        )
+
+    async def _read_compute_resources(self, row: SessionRow) -> tuple[SandboxResourceReading, SandboxResourceReading]:
+        """The cpu and the memory of the compute ``row`` records, each ``null`` with the reason where none is read."""
+        if row.state != "running":
+            unread = SandboxResourceReading(reason="no compute of the session stands")
+            return unread, unread
+        if row.provider_ref is None:
+            unread = SandboxResourceReading(reason=f"the running row {row.id} records no compute")
+            return unread, unread
+        try:
+            return await self._describe_compute(row.provider_ref)
+        except Exception as error:
+            reason = f"the compute the row {row.id} records could not be read: {type(error).__name__}: {error}"
+            logger.warning("%s", reason)
+            unread = SandboxResourceReading(reason=reason)
+            return unread, unread
+
+    # -- the verbs on a row --------------------------------------------------
+
+    @failing_as_sandbox_error
+    async def touch_session(self, session_id: str) -> None:
+        """Refresh the row's ``expires_at`` by its TTL."""
+        await session_lifecycle.touch_session(self, session_id)
+
+    @failing_as_sandbox_error
+    async def sleep_session(self, session_id: str) -> None:
+        """Stop the session's compute and keep its disks; the row becomes ``asleep``."""
+        await session_lifecycle.sleep_session(self, session_id)
+
+    @failing_as_sandbox_error
+    async def destroy_session(self, session_id: str, remove_workspace: bool = True) -> None:
+        """End the session's compute and every exec in it; with ``remove_workspace`` its disks go too."""
+        await session_lifecycle.destroy_session(self, session_id, remove_workspace)
+
+    @failing_as_sandbox_error
+    async def remove_workspace(self, workspace_key: str) -> None:
+        """Remove the kept disks of a key no row holds."""
+        await session_lifecycle.remove_workspace(self, workspace_key)
+
+    @failing_as_sandbox_error
+    async def reap(self) -> list[str]:
+        """Sleep or destroy, by its durability, every ``running`` session past its ``expires_at``; return their ids."""
+        return await session_lifecycle.reap(self)
+
+    @failing_as_sandbox_error
     async def recover_orphans(self) -> list[str]:
-        """Reconcile runtime-side resources carrying this base's labels that no live entry claims.
+        """Reconcile the rows with the objects the provider lists (:mod:`~tai42_kit.sandbox.recovery`)."""
+        return await recovery.recover_orphans(self)
 
-        These are the residue of a crashed process.
+    # -- durable disks ---------------------------------------------------------
 
-        Called once at registration. The provider lists and disposes of each
-        orphan (re-adopting or destroying it) via :meth:`_list_orphan_resources`;
-        every one is logged LOUDLY here and handed back, so a recovery is
-        auditable and never silent.
+    @final
+    async def _ensure_disks(self, workspace_key: str, spec: SandboxSessionSpec) -> None:
+        """Make the durable disks of ``workspace_key`` that do not stand (:mod:`~tai42_kit.sandbox.durable_disks`)."""
+        await durable_disks.ensure_disks(self, workspace_key, spec)
+
+    @final
+    async def _remove_disks(self, workspace_key: str, disks: Iterable[SandboxDisk] = SANDBOX_DISKS) -> None:
+        """Remove each of ``disks`` of ``workspace_key`` (:mod:`~tai42_kit.sandbox.durable_disks`)."""
+        await durable_disks.remove_disks(self, workspace_key, disks)
+
+    # -- prepared environments -------------------------------------------------
+
+    @failing_as_sandbox_error
+    async def prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
+        """Prepare ``environment`` once under its ``preparing`` claim and return its ref.
+
+        A floor the provider does not reach, or a definition its environment form does not honour, is refused
+        before anything is written.
         """
-        orphans = await self._list_orphan_resources()
-        for descriptor in orphans:
-            logger.warning("sandbox orphan reconciled at registration: %s", descriptor)
-        return orphans
+        isolation = self._require_policy().isolation
+        capabilities = await self.capabilities()
+        if capabilities.environment is not None:
+            check_isolation_offered(isolation, capabilities)
+            check_environment_offered(environment, capabilities.environment)
+        return await self.prepared_environments.prepare(self, environment, isolation=isolation)
+
+    @failing_as_sandbox_error
+    async def list_prepared_environments(self) -> list[PreparedEnvironmentRef]:
+        """The prepared environments cached and ready."""
+        return await self.prepared_environments.list_ready()
+
+    @failing_as_sandbox_error
+    async def remove_expired_prepared_environments(self) -> list[str]:
+        """The retention: remove each environment past it that no row names."""
+        return await self.prepared_environments.remove_expired(self)
 
     # -- clock ---------------------------------------------------------------
 
     def _now(self) -> datetime:
-        """The current instant TTL bookkeeping is computed against.
-
-        A seam so a test can drive reap/touch without wall-clock waits.
-        """
+        """The current instant TTL bookkeeping is computed against; a seam a test drives."""
         return datetime.now(UTC)
 
     # -- dispatch settings ---------------------------------------------------
 
     @abstractmethod
     def dispatch_settings(self) -> SandboxDispatchSettings:
-        """The provider's own settings group carrying the dispatch knobs."""
-
-    @property
-    def exec_default_timeout_seconds(self) -> float:
-        """The provider's configured default for one short exec (``exec`` itself still requires a timeout)."""
-        return self.dispatch_settings().exec_default_timeout_seconds
+        """The provider's own settings group carrying the dispatch knob."""
 
     @property
     def reap_interval_seconds(self) -> float:
         """The provider's configured reap sweep cadence."""
         return self.dispatch_settings().reap_interval_seconds
-
-    # -- provider primitives -------------------------------------------------
-
-    @abstractmethod
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
-        """Create the runtime resources for ``spec`` and return the provider's :class:`ManagedSandboxSession`.
-
-        ``spec`` arrives POLICY-RESOLVED: its ``isolation`` is the concrete
-        effective level (never ``None``) and its ``labels`` carry the standard
-        markers. The provider maps each field onto its runtime or REJECTS with
-        :class:`SandboxSpecRejectedError` what it cannot enforce — it never
-        silently downgrades.
-        """
-
-    @abstractmethod
-    async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
-        """Tear down ``session``'s runtime resources.
-
-        ``remove_workspace`` carries the persistent/ephemeral distinction: ``reap``
-        passes ``False`` (a persistent workspace survives), an explicit
-        ``destroy_session`` passes ``True`` (the workspace is removed too).
-        """
-
-    @abstractmethod
-    async def _list_orphan_resources(self) -> list[str]:
-        """List and reconcile labelled runtime resources no live session claims, returning a descriptor each.
-
-        The provider re-adopts or destroys each orphan; the returned descriptors
-        are logged by :meth:`recover_orphans` so the reconciliation is auditable.
-        """

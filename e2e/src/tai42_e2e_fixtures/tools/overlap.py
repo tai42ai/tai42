@@ -20,27 +20,16 @@ the real turn.
 from __future__ import annotations
 
 import asyncio
-import json
 import os
-from collections.abc import Awaitable
-from typing import cast
 
 from tai42_contract.app import tai42_app
 from tai42_contract.conversations import TurnSupersededError, current_conversation_turn
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.redis import RedisClient
 
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
+from tai42_e2e_fixtures.probe_record import push_probe_record
 
 # Hard ceiling on a probe hold, mirroring the other sleeping probes: a mis-scripted spec can
 # never hang the turn engine on this tool.
 _HOLD_SECONDS_MAX = 30.0
-
-
-async def _rpush(key: str, entry: dict[str, object]) -> None:
-    """RPUSH one JSON ``entry`` onto the harness probe list ``e2e:rec:{key}``."""
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as client:
-        await cast("Awaitable[int]", client.rpush(f"e2e:rec:{key}", json.dumps(entry)))
 
 
 @tai42_app.tools.tool(tags={"e2e"})
@@ -64,7 +53,9 @@ async def e2e_overlap_probe(
     async body runs inline on the event loop, so the overlap cancel watcher can cancel it, and a
     held turn is the running turn a newer message overlaps. Returns the whole ``message`` text as
     the reply (a route with no ``reply_expr`` passes it straight back)."""
-    await _rpush(key, {"message": message, "messages": messages, "superseded": superseded, "pid": os.getpid()})
+    await push_probe_record(
+        key, {"message": message, "messages": messages, "superseded": superseded, "pid": os.getpid()}
+    )
     if hold_seconds > 0:
         await asyncio.sleep(min(hold_seconds, _HOLD_SECONDS_MAX))  # noqa: TID251 — the held turn under test, bounded above
     return message
@@ -84,7 +75,7 @@ async def e2e_overlap_yield(
     :class:`~tai42_contract.conversations.ConversationTurnRef` the platform deposits around the
     turn, RPUSHes an ``entered`` barrier onto ``e2e:rec:{key}:entered`` (so a spec posts the
     overlapping message only once this turn is genuinely running and has already gathered), then
-    polls ``tai42_app.conversations.pending_messages(thread_id, after=lead_id)`` until a newer
+    polls ``tai42_app.conversations.pending_messages(after=lead_id)`` until a newer
     participant message is pending or ``wait_seconds`` (bounded at 30) elapses.
 
     It RPUSHes ``{message, messages, superseded, pending, pid}`` onto ``e2e:rec:{key}`` — the
@@ -95,15 +86,15 @@ async def e2e_overlap_yield(
     turn = current_conversation_turn()
     if turn is None:
         raise RuntimeError("e2e_overlap_yield ran outside a conversation turn; no ambient turn ref was deposited")
-    await _rpush(f"{key}:entered", {"lead": turn.message_id, "pid": os.getpid()})
+    await push_probe_record(f"{key}:entered", {"lead": turn.message_id, "pid": os.getpid()})
 
     deadline = asyncio.get_running_loop().time() + min(wait_seconds, _HOLD_SECONDS_MAX)
-    pending = await tai42_app.conversations.pending_messages(turn.thread_id, after=turn.message_id)
+    pending = await tai42_app.conversations.pending_messages(after=turn.message_id)
     while not pending and asyncio.get_running_loop().time() < deadline:
         await asyncio.sleep(0.05)  # noqa: TID251 — bounded poll for a newer pending message
-        pending = await tai42_app.conversations.pending_messages(turn.thread_id, after=turn.message_id)
+        pending = await tai42_app.conversations.pending_messages(after=turn.message_id)
 
-    await _rpush(
+    await push_probe_record(
         key,
         {
             "message": message,

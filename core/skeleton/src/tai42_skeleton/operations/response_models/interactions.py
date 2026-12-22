@@ -22,7 +22,8 @@ class InteractionFrame(BaseModel):
     ``format_payload`` is the verifier-stripped, otherwise-open payload (``null``
     when the question carries none). ``server_verified`` rides ONLY when a
     verifier was stripped; ``channel``/``recipient``/``origin``/``audience``/
-    ``media`` ride only when the question set them (absent otherwise).
+    ``media``/``payload`` ride only when the question set them (absent otherwise).
+    ``payload`` is a structured ask's question, rendered whole.
     """
 
     interaction_id: str
@@ -39,20 +40,20 @@ class InteractionFrame(BaseModel):
     origin: str | None = None
     audience: str | None = None
     media: list[MediaItem] | None = None
+    payload: dict[str, JsonValue] | None = None
 
 
 class InteractionWindow(BaseModel):
     """One page of pending questions.
 
     ``truncated`` is always false (the pending index is the whole set, sliced in
-    memory); ``next_page`` is ``null`` on the last page.
+    memory); ``next_cursor`` is ``null`` on the last page.
     """
 
     items: list[InteractionFrame]
     total: int
-    page: int
     page_size: int
-    next_page: int | None = None
+    next_cursor: str | None
     truncated: bool
 
 

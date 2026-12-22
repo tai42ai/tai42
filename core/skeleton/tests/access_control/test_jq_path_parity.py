@@ -12,25 +12,24 @@ from typing import Any, cast
 
 import pytest
 from fastmcp.server.auth import AccessToken
-from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import PlainTextResponse
 from starlette.types import Message
 from tai42_contract.app import tai42_app
 
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
+from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.authz import check
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations import OperationRegistry, operation
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
-from ..authz.conftest import _FakeApp, _recorded_routes
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from ..authz.conftest import _recorded_routes
+from .conftest import FakeAccessControlPg, FakeRedis, _FakeApp, install_access_control_stores
 
 _TEMPLATE = "/api/things/{thing}/inspect"
 
@@ -44,8 +43,7 @@ class _TokenVerifier:
 def parity_pg(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAccessControlPg]:
     pg = FakeAccessControlPg()
     redis = FakeRedis()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
     with _recorded_routes((_TEMPLATE,), "write"), tai42_app.bound(_FakeApp()):
         yield pg
 
@@ -59,7 +57,7 @@ async def _http_status(settings: AccessControlSettings, raw_target: str, root_pa
         AccessControlVerifier(settings, providers=[]),
         settings.public_resource_id,
     )
-    app = AuthenticationMiddleware(
+    app = AccessDecisionMiddleware(
         guard,
         backend=AccessControlAuthBackend(cast("AccessControlVerifier", _TokenVerifier()), settings),
         on_error=handle_auth_error,
@@ -92,7 +90,7 @@ async def _tool_edge_admits(settings: AccessControlSettings, thing: str) -> bool
     async def inspect_thing(**_: Any) -> dict:
         return {}
 
-    meta = reg.get("inspect_thing")
+    meta = operation_metadata_of(inspect_thing)
     meta.route_template = _TEMPLATE
     meta.http_method = "POST"
     identity = CallerIdentity(user_id="u1", claims={}, effective_scopes=("*",))

@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 from pydantic import BaseModel
 from tai42_contract.access_control.identity import AuthIdentity, ReadinessTarget
@@ -151,8 +151,8 @@ class PostgresAccountsProvider(LoginAttachingProvider):
     async def list_members(self) -> MemberListing:
         """The deployment's people and its open invitations.
 
-        A user awaiting an open (unconsumed) invitation is an INVITE, carrying that
-        invitation's expiry; every other user is a MEMBER. The two lists are disjoint and
+        A user awaiting an open invitation is an INVITE, carrying that
+        invitation's expiry, while its principal stands; every other user is a MEMBER. The two lists are disjoint and
         total — each user appears exactly once, so a user in any anomalous in-between state
         is shown as a member rather than dropped. Store errors propagate (fail loud).
 
@@ -161,36 +161,40 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         access-control ``disabled`` state and the role from the platform's own records; the
         provider reports neither (``users.disabled`` stays this plugin's private
         bookkeeping). Each invite's role is the one its principal holds, read for every
-        invited user in one ``principal_roles`` call; an invited user with no principal
-        raises (fail loud). Each row names the provider's own action ids that apply to it.
+        invited user in one ``principal_roles`` call; an invited user with no principal is a
+        member, since its invitation can sign nobody in. Each row names the provider's own action ids that apply to it.
         """
         rows = await service.users_store().list()
         open_invites = await service.invites_store().list_open()
-        invited_ids = {row["user_id"] for row in open_invites}
         roles = await self.settings.admin.principal_roles([row["user_id"] for row in open_invites])
-        members = [
-            MemberEntry(
-                id=row["user_id"],
-                email=row["email"],
-                created_at=row["created_at"],
-                principal_ids=[row["user_id"]],
-                actions=list(member_actions.MEMBER_ROW_ACTIONS),
-            )
-            for row in rows
-            if row["user_id"] not in invited_ids
-        ]
+        invited = [row for row in open_invites if row["user_id"] in roles]
+        invited_ids = {row["user_id"] for row in invited}
+        members = [_member_entry(row, invited=False) for row in rows if row["user_id"] not in invited_ids]
         invites = [
             InviteEntry(
                 id=row["user_id"],
                 email=row["email"],
-                role=_principal_role(roles, row["user_id"]),
+                role=roles[row["user_id"]],
                 created_at=row["created_at"],
                 expires_at=row["expires_at"],
                 actions=list(member_actions.INVITE_ROW_ACTIONS),
             )
-            for row in open_invites
+            for row in invited
         ]
         return MemberListing(members=members, invites=invites)
+
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        """The user holding ``principal_id`` (this provider's one principal per user, its ``user_id``), or ``None``.
+
+        The user's own row, read once, as a :class:`MemberEntry`: a member exactly as
+        :meth:`list_members` lists it; a user awaiting an open invitation as a member row carrying
+        that invitation's actions, whatever row :meth:`list_members` gives them. A store error
+        propagates (fail loud).
+        """
+        row = await service.users_store().get_member(principal_id)
+        if row is None:
+            return None
+        return _member_entry(row, invited=row["invited"])
 
     def member_actions(self) -> list[MemberAction]:
         """Declare this provider's member-admin actions (static metadata)."""
@@ -275,11 +279,16 @@ class PostgresAccountsProvider(LoginAttachingProvider):
         )
 
 
-def _principal_role(roles: Mapping[str, str | None], user_id: str) -> str | None:
-    """The role ``user_id``'s principal holds, or raise when the user has no principal."""
-    if user_id not in roles:
-        raise RuntimeError(f"accounts user {user_id!r} has no access-control principal")
-    return roles[user_id]
+def _member_entry(row: Mapping[str, Any], *, invited: bool) -> MemberEntry:
+    """The member row of user ``row``, its actions an invite's while ``invited`` (an open invitation)."""
+    actions = member_actions.INVITE_ROW_ACTIONS if invited else member_actions.MEMBER_ROW_ACTIONS
+    return MemberEntry(
+        id=row["user_id"],
+        email=row["email"],
+        created_at=row["created_at"],
+        principal_ids=[row["user_id"]],
+        actions=list(actions),
+    )
 
 
 # One call registers the factory in both the accounts and identity registries

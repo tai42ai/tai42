@@ -22,7 +22,8 @@ import inspect
 import json
 import os
 import types
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import timedelta
 from pathlib import PurePath
 from typing import TYPE_CHECKING, Any, NamedTuple, Union, cast, get_args, get_origin
@@ -33,6 +34,7 @@ from pydantic_settings import BaseSettings
 
 from tai42_kit.settings.base import ReloadClass
 from tai42_kit.settings.default_namespace import TAI_DEFAULT_ENV_PREFIX
+from tai42_kit.typed_stored_refs import field_annotation, names_stored_refs, refused_position
 
 if TYPE_CHECKING:
     from tai42_kit.settings.reader_descriptions import EnvReader
@@ -58,14 +60,26 @@ class SettingsFieldInfo(BaseModel):
     reload_class: ReloadClass = "hot"
     # True when the field carries key material (the ``KeyMaterial`` type).
     key_material: bool = False
+    # True when the field's type names a stored reference at any depth: a ``TemplatedText``, or tool
+    # kwargs declared with the contract's ``ToolKwargsOf``.
+    names_stored_refs: bool = False
     # Every env name the settings layer reads for this field: the primary env var
     # plus every other string choice of an ``AliasChoices`` (a nested-group
     # reference reads ``env_prefix + name`` as JSON).
     accepted_env_vars: list[str]
+    # The field's type annotation, set at the extraction; never part of the plain data.
+    _annotation: Any = PrivateAttr(default=None)
+
+    @property
+    def annotation(self) -> Any:
+        """The field's type annotation; raises for a field no extraction made or a nested-group reference."""
+        if self._annotation is None:
+            raise RuntimeError(f"settings field {self.name!r} carries no type annotation")
+        return self._annotation
 
 
 class SettingsClassInfo(BaseModel):
-    """A registered settings class, identified by its qualified name."""
+    """A settings class as plain data, identified by its qualified name."""
 
     name: str
     module: str
@@ -78,6 +92,8 @@ class SettingsClassInfo(BaseModel):
     env_prefix_owned: bool
     # The group's env-reader description, made at the extraction; never part of the plain data.
     _env_reader: "EnvReader | None" = PrivateAttr(default=None)
+    # The class itself, set at the extraction; never part of the plain data.
+    _settings_class: type[BaseSettings] | None = PrivateAttr(default=None)
 
 
 # Keyed by qualified name (``module.__qualname__``) so a module re-import
@@ -209,6 +225,20 @@ def _is_key_material(field_info: FieldInfo) -> bool:
     return any(extra.get("key_material") is True for extra in _extra_dicts(field_info))
 
 
+def _refuse_unread_position(name: str, annotation: Any) -> None:
+    """Raise naming the field and the position when the field holds a position the platform does not read.
+
+    The platform reads a setting's stored files from every position its type declares; a position of
+    a kind it does not read is refused wherever it sits, an untyped position beside a declared one, so
+    the setting never passes as naming none there.
+    """
+    found = refused_position(annotation, name)
+    if found is not None:
+        position, fault = found
+        holds = "names stored files and its position" if names_stored_refs(annotation) else "at its position"
+        raise ValueError(f"field {name!r} {holds} {position!r} {fault}")
+
+
 def _as_reload_class(value: Any, source: str) -> ReloadClass:
     """Narrow an untyped declaration to a ``ReloadClass``.
 
@@ -280,21 +310,31 @@ def _resolve_type(schema: dict[str, Any], defs: dict[str, Any], visited: frozens
     return "string"
 
 
+def _field_schema(name: str, field_info: FieldInfo) -> dict[str, Any]:
+    """The JSON schema of a scalar field annotation; raises with the field name when pydantic builds none."""
+    annotation = field_info.annotation
+    if annotation is None:
+        raise ValueError(f"cannot build the JSON schema of field {name!r}: it has no annotation")
+    try:
+        return TypeAdapter(annotation).json_schema()
+    except Exception as exc:
+        raise ValueError(f"cannot build the JSON schema of field {name!r}") from exc
+
+
 def _field_type(name: str, field_info: FieldInfo) -> str:
-    """JSON-schema type string for a scalar field annotation.
+    """JSON-schema type string for a scalar field annotation."""
+    return _schema_type(name, _field_schema(name, field_info))
+
+
+def _schema_type(name: str, schema: dict[str, Any]) -> str:
+    """JSON-schema type string for a scalar field's schema.
 
     Raises with the field name on an unexpected schema — a scalar with no
     resolvable type is a bug to surface, not to paper over with a default.
     """
-    annotation = field_info.annotation
-    if annotation is None:
-        raise ValueError(f"cannot resolve JSON-schema type for field {name!r}: it has no annotation")
     try:
-        schema = TypeAdapter(annotation).json_schema()
         return _resolve_type(schema, schema.get("$defs", {}))
     except Exception as exc:
-        # Re-raise loudly with the field name — an unresolvable scalar type is a
-        # bug to surface, never a silent fallback to a default.
         raise ValueError(f"cannot resolve JSON-schema type for field {name!r}") from exc
 
 
@@ -429,24 +469,27 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
         field_reload = (
             _as_reload_class(reload_override, f"field {name!r}") if reload_override is not None else class_reload
         )
-        fields.append(
-            SettingsFieldInfo(
-                name=name,
-                env_var=_env_var(name, field_info, env_prefix, case_sensitive),
-                type=_field_type(name, field_info),
-                default=default,
-                required=required,
-                secret=secret,
-                description=field_info.description,
-                nested_group=None,
-                default_namespace_var=f"{TAI_DEFAULT_ENV_PREFIX}{default_key.upper()}"
-                if default_key is not None
-                else None,
-                reload_class=field_reload,
-                key_material=_is_key_material(field_info),
-                accepted_env_vars=_accepted_env_vars(name, field_info, env_prefix, case_sensitive),
-            )
+        schema = _field_schema(name, field_info)
+        annotation = field_annotation(field_info)
+        names_refs = names_stored_refs(annotation)
+        _refuse_unread_position(name, annotation)
+        field = SettingsFieldInfo(
+            name=name,
+            env_var=_env_var(name, field_info, env_prefix, case_sensitive),
+            type=_schema_type(name, schema),
+            default=default,
+            required=required,
+            secret=secret,
+            description=field_info.description,
+            nested_group=None,
+            default_namespace_var=f"{TAI_DEFAULT_ENV_PREFIX}{default_key.upper()}" if default_key is not None else None,
+            reload_class=field_reload,
+            key_material=_is_key_material(field_info),
+            names_stored_refs=names_refs,
+            accepted_env_vars=_accepted_env_vars(name, field_info, env_prefix, case_sensitive),
         )
+        field._annotation = annotation
+        fields.append(field)
     info = SettingsClassInfo(
         name=cls.__name__,
         module=cls.__module__,
@@ -461,14 +504,22 @@ def _extract(cls: type[BaseSettings]) -> SettingsClassInfo:
 
     types_by_name = {field.name: field.type for field in fields if field.nested_group is None}
     info._env_reader = _describe(cls, lambda name, _field_info: types_by_name[name])
+    info._settings_class = cls
     return info
 
 
 def _env_reader_of(info: SettingsClassInfo) -> "EnvReader":
-    """The env-reader description of a registered group; raises for an info no extraction made."""
+    """The env-reader description of an extracted class; raises for an info no extraction made."""
     if info._env_reader is None:
         raise RuntimeError(f"settings group {info.qualname} carries no env-reader description")
     return info._env_reader
+
+
+def _settings_class_of(info: SettingsClassInfo) -> type[BaseSettings]:
+    """The class an extraction described; raises for an info no extraction made."""
+    if info._settings_class is None:
+        raise RuntimeError(f"settings group {info.qualname} carries no settings class")
+    return info._settings_class
 
 
 def _register(cls: type[BaseSettings]) -> None:
@@ -511,6 +562,37 @@ def _clear_registry() -> None:
     global _BOUND_ENV
     _REGISTRY.clear()
     _BOUND_ENV = None
+
+
+@contextmanager
+def registrations_kept() -> Iterator[None]:
+    """Run the block; on exit the registered settings groups are again those of entry — for tests only.
+
+    The entry registrations come back without a listener being called.
+    """
+    saved = dict(_REGISTRY)
+    try:
+        yield
+    finally:
+        _REGISTRY.clear()
+        _REGISTRY.update(saved)
+
+
+@contextmanager
+def registered_only(*settings_classes: type[BaseSettings]) -> Iterator[None]:
+    """Hold a registry of ``settings_classes`` alone for the block, then put the earlier one back — for tests only.
+
+    The registry is cleared before the block and after it, each time with the bound respawn-class
+    env; the earlier registrations come back without a listener being called.
+    """
+    with registrations_kept():
+        _clear_registry()
+        for cls in settings_classes:
+            _register(cls)
+        try:
+            yield
+        finally:
+            _clear_registry()
 
 
 def _registered_infos() -> list[SettingsClassInfo]:

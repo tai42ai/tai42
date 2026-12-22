@@ -294,9 +294,8 @@ def _form_pages_list(delivery: ChannelDelivery) -> list[dict[str, Any]] | None:
 def _wording_dict(delivery: ChannelDelivery) -> dict[str, Any] | None:
     """The per-send ``wording`` catalogue as plain JSON, or ``None`` when the ask carried none.
 
-    Rides the record so the modal built AT CLICK TIME and every re-render read the caller's form
-    chrome (title, submit, close, review line, per-field placeholders) off it, and the rejected
-    modal submission draws the caller's refusal sentence.
+    The same shape the form record carries, so the compose-and-discard reads the chapters the
+    modal built AT CLICK TIME reads off the record.
     """
     if delivery.wording is None:
         return None
@@ -399,7 +398,7 @@ async def _deliver_form(token: str, target: str, delivery: ChannelDelivery) -> d
         data=form_data,
         pages=pages,
         reactions=reactions,
-        wording=wording,
+        wording=delivery.wording,
         on_mismatch=delivery.on_mismatch,
     )
     try:

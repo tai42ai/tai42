@@ -6,7 +6,7 @@ platform it was built for with the running ones, and, for the layer, which plugi
 and left out with the ones this image's ``tai42-contract`` supports (:mod:`.quarantine`) and its
 distributions with the image's (:mod:`.consistency`). A plugin the layer's record lists as left
 out is still one of the layer's plugins. Each environment carries at most one
-:class:`~.findings.Finding`, whose text reads the same for ``tai doctor``, for ``tai plugins
+:class:`~.findings.Finding`, whose text reads the same for ``tai doctor``, for ``tai marketplace
 rebuild`` and at boot; a ``current`` build without a record, or whose record does not read, is one
 (:func:`~.current_record.current_record`), which the rebuild replaces. A server
 directory the store does not name is an orphan: one holding a ``current`` build is out of
@@ -43,7 +43,7 @@ from tai42_skeleton.marketplace.store import InstallRecord
 #: How a server directory the store does not name and that holds no ``current`` build reads.
 LEFT_OVER = (
     "left over: the install store names no plugin in it; the next install, update or uninstall of a "
-    "packaged plugin, or 'tai plugins rebuild', deletes it"
+    "packaged plugin, or 'tai marketplace rebuild', deletes it"
 )
 
 

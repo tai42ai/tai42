@@ -21,8 +21,8 @@ Two backends are reached here, each owning a distinct slice of state:
 - The api-key IDENTITY records are OWNED by the active identity provider plugin, reached
   ONLY through the ``ApiKeyIdentityProvider`` API resolved through the module-level
   registry the runtime auth adapter uses — this module never imports the plugin nor
-  touches ``ac:key:*``. It resolves the mint-capable provider and reads the identity
-  enumeration to classify and list provisioned keys.
+  touches ``ac:key:*``. It resolves the mint-capable provider, asks it for one user's record
+  to classify a key, and reads its enumeration to list provisioned keys.
 
 Backend errors are never swallowed — they propagate so a failed provisioning op is
 loud.
@@ -30,18 +30,27 @@ loud.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from typing import Any, Literal
+from collections.abc import Awaitable, Callable, Mapping
+from contextlib import AbstractAsyncContextManager, AsyncExitStack
+from typing import TYPE_CHECKING, Any, Literal
 
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider, IdentityProvider
+from tai42_contract.template import TemplatedText
 from tai42_kit.access_control.registry import get_identity_provider_factory
-from tai42_kit.template.references import assert_templates_stored
 
 from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.access_control.store import access_control_store
+from tai42_skeleton.storage.everyone_shared import hold_files_shared_with_everyone
+from tai42_skeleton.storage.references import assert_templates_recorded
 from tai42_skeleton.template.stored_refs import condition_template_refs
+
+if TYPE_CHECKING:
+    from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
+
+type ApiKeyState = Literal["absent", "live", "orphaned", "account"]
+"""What the policy store and the identity provider hold for one user id (:func:`api_key_state`)."""
 
 # Identities that are infrastructure, not provisioned end-user keys, and so are
 # omitted from the enumerated tokens payload.
@@ -149,6 +158,9 @@ async def get_all_existing_tokens_payload() -> list[dict[str, Any]]:
     a partial-restore state rather than a silently missing key. A never-minted
     role-assigned account row (no fingerprint) is not enumerated here.
 
+    The rows are ordered by ``user_id``, orphans among them: a provider's enumeration
+    promises no order.
+
     Ownership rides the policy merge: the mint path dual-homes the owner claim into
     ``policy_data`` under ``OWNER_USER_ID_CLAIM`` (its management/listing home), so an
     owned key's ``owner_user_id`` surfaces here for the route layer to filter on.
@@ -184,20 +196,10 @@ async def get_all_existing_tokens_payload() -> list[dict[str, Any]]:
         if user_id in seen or user_id in _RESERVED_USER_IDS:
             continue
         payload.append({"user_id": user_id, "description": "", **policy, "orphaned": True})
-    return payload
+    return sorted(payload, key=lambda row: row["user_id"])
 
 
-async def _has_identity_record(provider: ApiKeyIdentityProvider, user_id: str) -> bool:
-    """Whether the provider still holds an identity record for ``user_id``.
-
-    The enumeration is the provider API's only NON-destructive existence read (``revoke``
-    answers by destroying the record). A provider fault propagates: a revoke must never
-    proceed on a guessed existence.
-    """
-    return any(uid == user_id for uid, _description in await provider.list_identities())
-
-
-async def api_key_state(user_id: str) -> Literal["absent", "live", "orphaned", "account"]:
+async def api_key_state(user_id: str) -> ApiKeyState:
     """The provisioning state of ``user_id`` across the policy store and identity provider.
 
     - ``absent`` — no policy row;
@@ -207,16 +209,16 @@ async def api_key_state(user_id: str) -> Literal["absent", "live", "orphaned", "
     - ``account`` — a policy row with no fingerprint and no identity record (a
       role-assigned account user, never minted as an api key).
 
-    The classification the import and mint paths read to choose skip / re-mint / mint:
-    one policy read plus (only when a row exists) one provider enumeration. Revoke uses
-    its own identity-first read instead, so a half-finished revoke stays retriable.
+    One policy read plus (only when a row exists) the provider's read of that one user's
+    record; a provider fault propagates. Revoke uses its own identity-first read instead,
+    so a half-finished revoke stays retriable.
     """
     store = access_control_store()
     body = await store.get_policy_body(user_id)
     if body is None:
         return "absent"
     provider = _identity_provider()
-    if await _has_identity_record(provider, user_id):
+    if await provider.has_identity(user_id):
         return "live"
     if is_minted_policy(body):
         return "orphaned"
@@ -316,52 +318,102 @@ async def get_principal(user_id: str) -> dict[str, Any] | None:
     return await access_control_store().get_principal(user_id)
 
 
-async def any_principal_exists() -> bool:
-    """Whether ANY principal exists — the ``needs_setup`` / setup-door 409 predicate."""
-    return await access_control_store().any_principal_exists()
+async def principal_display_name(user_id: str) -> str:
+    """The display name of principal ``user_id`` as its row holds it now.
 
-
-async def create_principal_row(user_id: str, kind: str, display_name: str, created_by: str | None) -> None:
-    """Insert a principal row (the backup restore's create); the policy cache is invalidated.
-
-    The store refuses a duplicate ``user_id`` with a loud ``ValueError``.
+    With access control off no principal row is kept, and a principal's id is its name. A principal
+    with no row raises :class:`LookupError`.
     """
-    await access_control_store().create_principal(user_id, kind, display_name, created_by)
-    await policy_version.record_policy_change()
+    if not access_control_settings().enable:
+        return user_id
+    row = await access_control_store().get_principal(user_id)
+    if row is None:
+        raise LookupError(f"principal {user_id!r} has no principal row")
+    return row["display_name"]
 
 
-async def delete_principal_row(user_id: str) -> None:
-    """Delete a principal row whose policy never landed (the backup restore's compensation).
+async def any_added_principal_exists() -> bool:
+    """Whether the deployment is initialised — the ``needs_setup`` / setup-door 409 predicate.
 
-    The policy cache is invalidated.
+    It is once a principal other than the deployment's own exists.
     """
-    await access_control_store().delete_principal(user_id)
-    await policy_version.record_policy_change()
+    return await access_control_store().any_added_principal_exists()
 
 
-async def create_principal_policy(
-    user_id: str, scopes: list[str], policy_data: dict[str, Any] | None, condition: dict[str, Any] | None
-) -> None:
-    """Insert a principal's own policy row (the backup restore's create); the policy cache is invalidated.
+def hold_principal_condition_files(
+    user_id: str, condition: TemplatedText | Mapping[str, Any] | None
+) -> AbstractAsyncContextManager[None]:
+    """Hold the stored files ``user_id``'s ``condition`` names through the block.
 
-    A condition naming a stored template id the store lacks raises ``ValueError`` before the write.
+    Entering raises ``ValueError`` where a file named is no stored file or not shared with everyone.
     """
-    from tai42_skeleton.app import instance
-
-    await assert_templates_stored(instance.app.storage.provider, condition_template_refs(condition), ValueError)
-    await access_control_store().create_policy(user_id, scopes, policy_data, condition)
-    await policy_version.record_policy_change()
+    return hold_files_shared_with_everyone([(f"principal {user_id}", condition_template_refs(condition))], ValueError)
 
 
-async def set_principal_disabled_row(user_id: str, disabled: bool) -> None:
-    """Flip a principal's ``disabled`` marker on both homes with no last-admin count; the policy cache is invalidated.
+async def write_principal_policy_held[W, T](
+    transaction: AbstractAsyncContextManager[W],
+    body: Callable[[W, AsyncExitStack], Awaitable[T]],
+    *,
+    unrefreshed: Callable[[Exception], Exception] | None = None,
+) -> T:
+    """One principal policy write holding the stored files it names: committed, invalidated, then released.
 
-    The raw flip the backup restore applies to a recreated principal. The guarded flip every
-    administrative door uses is :func:`~tai42_skeleton.access_control.roles.set_principal_disabled`.
-    Raises ``KeyError`` when the principal or its policy row is absent.
+    ``body`` runs inside ``transaction``, given what it yields and the stack the holds of the files
+    its write names are entered on, after the transaction's own lock; it answers what it wrote,
+    ``None`` for nothing written. A write is invalidated (the policy version bumped) once
+    ``transaction`` has committed, then the holds are released: a hold spans the commit and its
+    invalidation and nothing after them. A body that raises rolls the transaction back and
+    propagates, nothing invalidated; a bump that raises propagates as ``unrefreshed`` makes it of
+    its error where given, else as it is; a release that raises after the bump propagates.
     """
-    await access_control_store().set_principal_disabled(user_id, disabled)
-    await policy_version.record_policy_change()
+    async with AsyncExitStack() as holds:
+        async with transaction as tx:
+            written = await body(tx, holds)
+        if written is not None:
+            try:
+                await policy_version.record_policy_change()
+            except Exception as exc:
+                if unrefreshed is None:
+                    raise
+                raise unrefreshed(exc) from exc
+    return written
+
+
+async def restore_principal(
+    user_id: str,
+    kind: str,
+    display_name: str,
+    created_by: str | None,
+    policy: Mapping[str, Any],
+    disabled: bool,
+) -> dict[str, Any]:
+    """Recreate a principal from a backup in one guarded transaction: its row, its policy, its ``disabled`` flag.
+
+    ``policy`` is written as the principal's own policy unless a policy row for ``user_id`` is
+    there already, which is kept; the files a written policy's condition names are held through
+    the commit and its invalidation. The flag is applied with no last-admin count, onto both
+    homes. A duplicate ``user_id``, a reserved identity, a scope with no live route, a condition
+    naming a stored template id the store lacks or a stored file not shared with everyone raises
+    ``ValueError``, and an admin policy on the deployment's own principal raises
+    :class:`~tai42_skeleton.access_control.user.DeploymentPrincipalAdminError`, each writing
+    nothing; a raise after the commit propagates with everything landed. Returns the principal row.
+    """
+
+    async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> dict[str, Any]:
+        principal = await guard.create_principal(user_id, kind, display_name, created_by)
+        if await guard.policy_body(user_id) is None:
+            condition = policy.get("condition")
+            await holds.enter_async_context(hold_principal_condition_files(user_id, condition))
+            body = {
+                "scopes": list(policy.get("scopes") or []),
+                "policy_data": dict(policy.get("policy_data") or {}),
+                "condition": condition,
+            }
+            await guard.write_policy(user_id, body)
+        await guard.set_disabled(user_id, disabled)
+        return principal
+
+    return await write_principal_policy_held(access_control_store().principal_guard_txn(), write)
 
 
 async def restore_policy_body(user_id: str, body: dict[str, Any]) -> dict[str, Any] | None:
@@ -369,21 +421,22 @@ async def restore_policy_body(user_id: str, body: dict[str, Any]) -> dict[str, A
 
     Returns the restored body, or ``None`` if ``user_id`` is not provisioned (a falsy sentinel the
     route's 404 guard tests). A restored body invalidates the policy cache. A body whose condition
-    names a stored template id the store lacks raises ``ValueError`` before the write. A principal's
-    own row is written under the last-admin guard: a body that demotes the last enabled admin
-    principal raises :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written.
+    names a stored template id the store lacks raises ``ValueError`` before the write, as does a
+    principal's naming a stored file not shared with everyone. A principal's own row is written
+    under the last-admin guard, the files its condition names held from inside the guard through
+    its commit and invalidation: a body that demotes the last enabled admin principal raises
+    :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written.
     """
-    from tai42_skeleton.app import instance
-
-    await assert_templates_stored(
-        instance.app.storage.provider, condition_template_refs(body.get("condition")), ValueError
-    )
     store = access_control_store()
     if await store.get_principal(user_id) is not None:
-        async with store.principal_guard_txn() as guard:
-            restored = await guard.restore_policy_body(user_id, body)
-    else:
-        restored = await store.restore_policy_body(user_id, body)
+
+        async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> dict[str, Any] | None:
+            await holds.enter_async_context(hold_principal_condition_files(user_id, body.get("condition")))
+            return await guard.restore_policy_body(user_id, body)
+
+        return await write_principal_policy_held(store.principal_guard_txn(), write)
+    await assert_templates_recorded(condition_template_refs(body.get("condition")), ValueError)
+    restored = await store.restore_policy_body(user_id, body)
     if restored is not None:
         await policy_version.record_policy_change()
     return restored

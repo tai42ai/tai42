@@ -10,7 +10,9 @@ from __future__ import annotations
 import asyncio
 
 import pytest
+from tai42_kit.time_testing import wait_reached
 
+from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.hooks.runs import attempt as attempt_module
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.attempt import interrupted_disposition
@@ -32,6 +34,7 @@ def _job(acted, *, start=None, attempts=1) -> HookRun:
         attempts=attempts,
         next_attempt_at=START,
         created_at=START,
+        door=HOOK_DOOR.name,
         claimed_by="me",
         acted=acted,
         start=start,
@@ -113,7 +116,7 @@ async def test_the_shutdown_passes_the_next_attempt_count(backend, world, hook_r
     world.interactions.parked_gate = asyncio.Event()
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
-    await world.interactions.parked_started.wait()
+    await wait_reached(world.interactions.parked_started, "the parked listing")
     await stop_hook_runs_sweep()
 
     assert rule_calls == [("", 2)]
@@ -132,7 +135,7 @@ async def test_the_drain_passes_the_next_attempt_count(
     world.tools.behave["probe"] = blocked(gate, started)
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
-    await started.wait()
+    await wait_reached(started, "the tool's start")
     await drain_supervisors(reason="r")
     await hook_runs.drain()
 
@@ -157,7 +160,7 @@ async def test_a_flagged_start_drained_every_attempt_runs_max_attempts_times(
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
     for _ in range(3):
-        await started.wait()
+        await wait_reached(started, "the tool's start")
         started.clear()
         await drain_supervisors(reason="the epoch retires")
         await hook_runs.drain()

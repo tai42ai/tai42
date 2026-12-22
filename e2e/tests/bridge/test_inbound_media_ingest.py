@@ -14,8 +14,8 @@ backend + storage-local as the blob provider + a real turn): signed webhook → 
 fetch → ``ingest_media`` → ``conversations.accept`` with the typed attachment → route → tool dispatch
 → the tool records what it received; then the served route hands back the stored bytes.
 
-The scripted-LLM is not involved (a tool target dispatches deterministically); the four channels mock
-over their in-process stubs, so any real selection breaks the stubs and the module steps aside.
+A tool target dispatches deterministically; the four channels mock
+over their in-process stubs, so any real selection breaks the stubs and the module is left out of the run.
 """
 
 from __future__ import annotations
@@ -35,8 +35,8 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_PHONE_ID,
     SLACK_BOT_USER_ID,
 )
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
     MEDIA_REF_RE,
@@ -48,7 +48,6 @@ from ._bridge_support import (
     get_served_media,
     post_inbound,
     wait_channel_send_count,
-    wait_probe_record,
 )
 
 pytestmark = [
@@ -60,10 +59,7 @@ pytestmark = [
         "setting:seeded-access-control",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp", "llm")),
-        reason="the media-bridge stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
 ]
 
 # The tool payload the bridged turn dispatches: the text, the parity ``media_*`` params, and the
@@ -109,7 +105,7 @@ async def _ingest_and_serve(
     await bridge.create_tool_channel_route(
         route_name=uniq("ingest-route").replace("_", "-"),
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel=channel,
         our_identity=our_identity,
         start_expr=_RECORD_EXPR.format(probe=probe),
@@ -119,7 +115,7 @@ async def _ingest_and_serve(
     resp = await post_inbound(bridge.stack, inbound_path, inbound, port=bridge.stack.port_b)
     assert resp.status_code in (200, 204), resp.text
 
-    recorded = await wait_probe_record(bridge, probe)
+    recorded = await wait_decoded_records(bridge.stack, probe)
     assert len(recorded) == 1, f"expected exactly one bridged turn, saw {recorded!r}"
     seen = json.loads(recorded[0]["value"])
 
@@ -183,14 +179,19 @@ async def test_telegram_photo_ingests_to_served_image(media_bridge: BridgeHarnes
         document=False,
     )
 
-    # The ingested blob is stored under the unlisted, not-backed-up inbound-media prefix: the
-    # listings and a storage backup leave it out, and the entry door still reads it by id.
+    # The ingested blob is the conversations concern's own data, no stored file: the storage and
+    # template doors neither list nor reach it, and a storage backup leaves it out; the served-media
+    # door above served it.
     key = f"inbound-media/{media_id}"
     api = media_bridge.api()
-    assert key not in (await api.get("/api/storage/resources"))["resources"]
+    assert key not in [row["id"] for row in (await api.get("/api/storage/resources"))["resources"]]
     assert key not in await api.get("/api/templates")
-    entry = await api.get(f"/api/storage/entries/{key}")
-    assert (entry["kind"], entry["size"]) == ("binary", len(TINY_PNG))
+    out_of_reach = {"error": f"file {key} is not yours or does not exist"}
+    assert await api.get(f"/api/storage/entries/{key}", expect=404) == out_of_reach
+    assert await api.get(f"/api/storage/resources/{key}/stat", expect=404) == out_of_reach
+    assert (await api.request_raw("GET", f"/api/storage/resources/{key}/content")).status_code == 404
+    assert await api.post("/api/template", json={"template_id": key}, expect=404) == out_of_reach
+    assert await api.delete(f"/api/storage/resources/{key}", expect=404) == out_of_reach
     exported = await api.post("/api/backup/export", json={"sections": ["storage"]})
     assert exported["errors"] == {}, exported["errors"]
     assert not [path for path in exported["sections"]["storage"] if path.startswith("inbound-media/")]

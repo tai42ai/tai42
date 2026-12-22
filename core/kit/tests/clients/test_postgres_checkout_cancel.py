@@ -15,10 +15,8 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("psycopg")
-pytest.importorskip("psycopg_pool")
-
 from tai42_kit.clients.impl import postgres as pg_mod
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
 _DSN = "postgresql://u@h/db"
 
@@ -47,7 +45,7 @@ class _FakeConn:
         gate, in_check = _FakeConn.gate, _FakeConn.in_check
         if gate is not None and in_check is not None and not in_check.is_set():
             in_check.set()
-            await gate.wait()
+            await park_until(gate)
         elif _FakeConn.fail_after_park:
             raise RuntimeError("the server is unreachable")
 
@@ -82,7 +80,7 @@ async def pool(monkeypatch: pytest.MonkeyPatch):
 async def _cancel_inside_the_check(task: asyncio.Task[Any]) -> None:
     """Wait until ``task`` is parked inside the checkout's check, then cancel it."""
     assert _FakeConn.in_check is not None
-    await asyncio.wait_for(_FakeConn.in_check.wait(), timeout=5)
+    await asyncio.wait_for(_FakeConn.in_check.wait(), timeout=WAIT_TIMEOUT_S)
     task.cancel()
 
 
@@ -90,13 +88,13 @@ async def test_a_cancel_during_getconn_is_reraised_and_the_connection_returned(p
     handed_out: list[object] = []
 
     async def checkout() -> None:
-        handed_out.append(await pool.getconn(timeout=10))
+        handed_out.append(await pool.getconn(timeout=WAIT_TIMEOUT_S))
 
     task = asyncio.create_task(checkout())
     await _cancel_inside_the_check(task)
 
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=10)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     assert task.cancelled()
     assert handed_out == []
     assert pool.get_stats()["pool_available"] == 1
@@ -106,14 +104,14 @@ async def test_a_cancel_during_connection_is_reraised_and_the_body_never_runs(po
     body_ran: list[bool] = []
 
     async def checkout() -> None:
-        async with pool.connection(timeout=10):
+        async with pool.connection(timeout=WAIT_TIMEOUT_S):
             body_ran.append(True)
 
     task = asyncio.create_task(checkout())
     await _cancel_inside_the_check(task)
 
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=10)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     assert task.cancelled()
     assert body_ran == []
     assert pool.get_stats()["pool_available"] == 1
@@ -131,7 +129,7 @@ async def test_a_cancel_during_a_checkout_that_then_times_out_is_reraised(
     await _cancel_inside_the_check(task)
 
     with pytest.raises(asyncio.CancelledError):
-        await asyncio.wait_for(task, timeout=10)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     assert task.cancelled()
 
 
@@ -149,13 +147,13 @@ async def test_a_cancel_handled_before_the_checkout_still_gets_a_connection(pool
             current = asyncio.current_task()
             assert current is not None
             outcome["cancelling_before"] = current.cancelling()
-        async with pool.connection(timeout=10) as conn:
+        async with pool.connection(timeout=WAIT_TIMEOUT_S) as conn:
             outcome["conn"] = conn
 
     task = asyncio.create_task(checkout())
-    await started.wait()
+    await wait_reached(started, "the checkout's start")
     task.cancel()
-    await asyncio.wait_for(task, timeout=10)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
     assert outcome["cancelling_before"] == 1
     assert isinstance(outcome["conn"], _FakeConn)

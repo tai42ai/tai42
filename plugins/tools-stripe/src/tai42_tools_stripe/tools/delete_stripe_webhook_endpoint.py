@@ -10,6 +10,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_stripe._internal.tools.stripe_client import delete_webhook_endpoint
 
@@ -30,5 +31,5 @@ async def delete_stripe_webhook_endpoint(endpoint_id: str) -> dict[str, Any]:
     if not endpoint_id:
         raise ValueError("endpoint_id is required and must be non-empty")
 
-    result = await delete_webhook_endpoint(endpoint_id)
+    result = await delete_webhook_endpoint(call_connection(), endpoint_id)
     return {"endpoint_id": result["id"], "deleted": result["deleted"]}

@@ -11,32 +11,29 @@ its transport open for — on the main ``/mcp`` endpoint and under a sub-MCP mou
 from __future__ import annotations
 
 import asyncio
-import os
 import sys
-from collections.abc import Iterator
 
 import httpx
 import pytest
 from mcp import ClientSession
 from mcp.client.streamable_http import streamable_http_client
 
-from tai42_skeleton.app import applied_env
 from tai42_skeleton.app.instance import app
 
 from ._served_app import (
     ADMIN_KEY,
+    IGNORE_UNCLOSED_SSE_READER,
     REQUEST_TIMEOUT_S,
     ResponseLog,
     bearer,
-    install_access_control,
     logging_client_factory,
     served,
+    served_process,
 )
 
 pytestmark = [
-    # The SDK answers a streamable-HTTP POST with an SSE response whose reader stream the
-    # SSE response iterates to its end and never closes; anyio reports it when freed.
-    pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"),
+    pytest.mark.usefixtures(served_process.__name__),
+    IGNORE_UNCLOSED_SSE_READER,
 ]
 
 PROBE_MANIFEST = {
@@ -49,26 +46,6 @@ SUB_MCP_SLUG = "app-probe"
 def _observed() -> list:
     """The probe's observations, from the module the served manifest imported (a boot re-imports it)."""
     return sys.modules["tests.app._fixtures.admission_probe"].OBSERVED
-
-
-@pytest.fixture(autouse=True)
-def _gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    install_access_control(monkeypatch)
-
-
-@pytest.fixture(autouse=True)
-def _process_state_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Restore what a boot leaves on the process: the env it applied and the registry's records."""
-    from tai42_skeleton.app.route_registry import route_registry
-
-    snapshot = dict(os.environ)
-    monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
-    monkeypatch.setattr(route_registry, "_control_plane_mount", route_registry._control_plane_mount)
-    monkeypatch.setattr(app.config.config_manager, "read_env", dict)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
 
 
 async def _call_the_probe_twice(url: str) -> None:

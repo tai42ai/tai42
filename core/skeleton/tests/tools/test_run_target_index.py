@@ -190,14 +190,14 @@ def test_two_coexisting_cores_each_answer_with_their_own_tool(asked: list[str]) 
             await asyncio.sleep(0)
             return _serving_handle
 
-        async def no_loops() -> None:
+        async def no_handlers() -> None:
             return None
 
         await build_and_swap_epoch(
             {},
             rebuild=rebuild,
             build_serving_app=build_serving_app,
-            establish_background_loops=no_loops,
+            run_post_swap_handlers=no_handlers,
             ownership=DeploymentOwnership(),
         )
 

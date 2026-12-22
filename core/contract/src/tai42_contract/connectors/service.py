@@ -6,21 +6,20 @@ Protocol and the data-holder result types it returns.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
-from typing import Any, Protocol, runtime_checkable
+from typing import Protocol, runtime_checkable
 
-from tai42_contract.connectors.models import UpstreamRevokeOutcome
+from tai42_contract.connectors.models import ConnectAskOutcome, ConnectionRecord, UpstreamRevokeOutcome
 from tai42_contract.errors import ErrorKind
 
 # -- Errors ---------------------------------------------------------------
 
 
-class AliasInUseError(ValueError):
-    """Alias collides with an existing connection (api → 409)."""
+class ConnectionConflictError(ValueError):
+    """A second private connection of a principal for a connector already holding one (409)."""
 
-    # A state-dependent collision, per its own documented 409 mapping — CONFLICT,
-    # overriding the BAD_INPUT its ValueError parentage would otherwise resolve to.
+    # A state-dependent collision — CONFLICT, overriding the BAD_INPUT its ValueError parentage gives.
     __tai_error_kind__ = ErrorKind.CONFLICT
 
 
@@ -40,60 +39,32 @@ class FlowOperation(StrEnum):
 
 @dataclass(frozen=True)
 class StartConnectResult:
-    """Result of starting an OAuth Connect: the flow id and provider authorize URL."""
+    """Result of starting an ``oauth`` way: the flow id and the sign-in's authorize URL."""
 
     flow_id: str
     authorize_url: str
 
 
 @dataclass(frozen=True)
-class NoAuthConnectResult:
-    """No-auth connect: the connection is created immediately (no OAuth flow)."""
-
-    connection_id: str
-    added_manifest_entries: list[str]
-    # The awaited per-origin fleet report of the manifest broadcast this result's
-    # write triggered, as the untyped summary the runtime embeds in the connector's
-    # HTTP response; ``None`` when the operation performed no manifest mutation.
-    fanout: dict[str, Any] | None = None
-    # The config store's error when its exclusive write span failed to release after
-    # this result's manifest write persisted; ``None`` when it released or no write ran.
-    span_release_error: str | None = None
-
-
-@dataclass(frozen=True)
 class CompleteConnectResult:
-    """Result of completing a Connect: the connection and its manifest changes."""
+    """Result of completing an ``oauth`` way's sign-in: the connection, where the flow ends, the operation.
+
+    ``ask_outcome`` is what the flow says of the connect ask it named; empty where it named none or answered it.
+    """
 
     connection_id: str
     return_url: str
     operation: FlowOperation
-    added_manifest_entries: list[str]
-    removed_manifest_entries: list[str]
-    # The awaited per-origin fleet report of the manifest broadcast this result's
-    # write triggered, as the untyped summary the runtime embeds in the connector's
-    # HTTP response; ``None`` when the operation performed no manifest mutation.
-    fanout: dict[str, Any] | None = None
-    # The config store's error when its exclusive write span failed to release after
-    # this result's manifest write persisted; ``None`` when it released or no write ran.
-    span_release_error: str | None = None
+    ask_outcome: ConnectAskOutcome = field(default_factory=ConnectAskOutcome)
 
 
 @dataclass(frozen=True)
 class DisconnectResult:
-    """Result of a disconnect: revoke outcome and removed manifest entries."""
+    """Result of a disconnect: the vendor's revoke outcome."""
 
     connection_id: str
     upstream_revoke_outcome: UpstreamRevokeOutcome
     upstream_revoke_status: int | None
-    removed_manifest_entries: list[str]
-    # The awaited per-origin fleet report of the manifest broadcast this result's
-    # write triggered, as the untyped summary the runtime embeds in the connector's
-    # HTTP response; ``None`` when the operation performed no manifest mutation.
-    fanout: dict[str, Any] | None = None
-    # The config store's error when its exclusive write span failed to release after
-    # this result's manifest write persisted; ``None`` when it released or no write ran.
-    span_release_error: str | None = None
 
 
 @dataclass(frozen=True)
@@ -105,15 +76,6 @@ class PatchResult:
     consent_required: bool
     flow_id: str | None
     authorize_url: str | None
-    added_manifest_entries: list[str]
-    removed_manifest_entries: list[str]
-    # The awaited per-origin fleet report of the manifest broadcast this result's
-    # write triggered, as the untyped summary the runtime embeds in the connector's
-    # HTTP response; ``None`` when the operation performed no manifest mutation.
-    fanout: dict[str, Any] | None = None
-    # The config store's error when its exclusive write span failed to release after
-    # this result's manifest write persisted; ``None`` when it released or no write ran.
-    span_release_error: str | None = None
 
 
 # -- Service protocol -----------------------------------------------------
@@ -121,25 +83,24 @@ class PatchResult:
 
 @runtime_checkable
 class ConnectionService(Protocol):
-    """Connection lifecycle operations over the encrypted token store + manifest."""
+    """Connection lifecycle operations over the encrypted connection store, for the acting principal."""
 
     async def start_connect(
         self,
         *,
-        provider_id: str,
-        alias: str,
-        enabled_sub_services: list[str],
-        config_values: dict[str, str] | None = None,
+        owner: str,
+        connector_id: str,
+        way: str | None,
+        fields: dict[str, str],
         return_url: str | None,
-        redirect_uri: str,
         origin: str,
-    ) -> StartConnectResult | NoAuthConnectResult:
-        """Begin a new Connect.
+        ask: str | None = None,
+    ) -> StartConnectResult | ConnectionRecord:
+        """Begin a connect of exactly one of the connector's ways.
 
-        OAuth provider: validates inputs, persists OAuthFlowState, returns the
-        provider's authorize URL. No-auth provider: validates inputs +
-        config_values, creates the connection immediately and returns its id.
-        A ``None`` ``return_url`` lands on the deployment's declared connectors page.
+        An ``oauth`` way persists its flow state, ``ask`` among it for its completion to answer, and
+        returns the authorize URL; a ``form`` way validates its fields, stores the connection and
+        returns the record.
         """
         ...
 
@@ -147,12 +108,16 @@ class ConnectionService(Protocol):
         self,
         *,
         connection_id: str,
-        enabled_sub_services: list[str],
+        way: str | None,
+        fields: dict[str, str],
         return_url: str | None,
-        redirect_uri: str,
         origin: str,
-    ) -> StartConnectResult:
-        """Re-run the OAuth flow for an existing connection (add scopes / recover from RECONNECT_REQUIRED)."""
+        ask: str | None = None,
+    ) -> StartConnectResult | ConnectionRecord:
+        """Re-run the connection's own way, or re-make it under another of the connector's ways.
+
+        An ``oauth`` way carries ``ask`` to its completion, as :meth:`start_connect` does.
+        """
         ...
 
     async def complete_connect(
@@ -163,25 +128,15 @@ class ConnectionService(Protocol):
         iss: str | None = None,
         error: str | None = None,
     ) -> CompleteConnectResult:
-        """Finish a login from its redirect: exchange the code, persist the record, write manifest entries.
+        """Finish a sign-in from its redirect: exchange the code, persist the record, complete the flow's ask.
 
         ``iss`` and ``error`` are the redirect's parameters: the issuer is checked against the one
-        the login was started with before ``error`` or ``code`` is acted on. The token-exchange
-        ``redirect_uri`` is the one stored in the flow state at authorize-start (byte-identical per
-        RFC 6749), so completion needs no ``redirect_uri`` argument.
+        the sign-in was started with before ``error`` or ``code`` is acted on.
         """
         ...
 
-    async def disconnect(
-        self,
-        *,
-        connection_id: str,
-    ) -> DisconnectResult:
-        """Disconnect a connection.
-
-        Best-effort upstream revoke, then purge the encrypted blob and remove
-        managed manifest entries.
-        """
+    async def disconnect(self, *, connection_id: str) -> DisconnectResult:
+        """Disconnect a connection: best-effort vendor revoke, then purge the record."""
         ...
 
     async def patch_sub_services(
@@ -190,12 +145,7 @@ class ConnectionService(Protocol):
         connection_id: str,
         desired: list[str],
         return_url: str | None,
-        redirect_uri: str,
         origin: str,
     ) -> PatchResult:
-        """Toggle which sub-services are enabled.
-
-        Sub-services toggled ON whose scopes are not yet granted fork to a consent
-        flow and return its authorize URL.
-        """
+        """Toggle which sub-services are enabled; one whose scopes are not granted forks to a consent flow."""
         ...

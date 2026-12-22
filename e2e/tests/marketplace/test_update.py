@@ -22,19 +22,21 @@ from tai42_e2e.fixture_catalog import (
     FixtureArtifacts,
 )
 from tai42_e2e.marketplace import MarketplaceService
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.pkgsource import FixturePackageIndex
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
 from ._market_support import (
+    FIXTURE_INDEX_LEG,
     MarketInstaller,
-    installed_refs,
     persisted_manifest,
     uninstall_and_assert_clean,
     wait_tool_live,
 )
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",
@@ -57,7 +59,7 @@ async def test_update_lands_new_version(marketplace_service: MarketplaceService,
     await stack.api().post("/api/marketplace/install", json={"ref": ALPHA_REF, "version": "0.1.0"})
     await wait_tool_live(stack, _TOOL, dist_version="0.1.0")
 
-    row = (await installed_refs(stack))[ALPHA_REF]
+    row = (await installed_refs(stack.api()))[ALPHA_REF]
     assert row["version"] == "0.1.0"
     assert row["update_available"] is True
 
@@ -65,7 +67,7 @@ async def test_update_lands_new_version(marketplace_service: MarketplaceService,
     await wait_tool_live(stack, _TOOL, dist_version="0.2.0")
 
     async def store_reads_new_version() -> bool:
-        updated = (await installed_refs(stack)).get(ALPHA_REF)
+        updated = (await installed_refs(stack.api())).get(ALPHA_REF)
         return updated is not None and updated["version"] == "0.2.0" and updated["update_available"] is False
 
     await wait_for_async(
@@ -110,7 +112,7 @@ async def test_update_keeps_an_mcp_entrys_tool_pick(
     await stack.api().post("/api/marketplace/update", json={"ref": ETA_REF})
 
     async def updated() -> bool:
-        row = (await installed_refs(stack)).get(ETA_REF)
+        row = (await installed_refs(stack.api())).get(ETA_REF)
         return row is not None and row["version"] == "0.2.0"
 
     await wait_for_async(updated, deadline=30.0, message="attribution store never reported eta 0.2.0")

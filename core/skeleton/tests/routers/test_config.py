@@ -3,17 +3,14 @@ settings-schema surface with per-field current-value overlay."""
 
 from __future__ import annotations
 
-import json
 import logging
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 from pydantic import AliasChoices, Field, SecretStr
 from pydantic_settings import SettingsConfigDict
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
-from tai42_contract.errors import ClientDisconnectedError
 from tai42_kit.settings import SettingsClassInfo, SettingsFieldInfo, TaiBaseSettings
 
 from tai42_skeleton.app import instance
@@ -22,10 +19,11 @@ from tai42_skeleton.operations import config as config_ops
 from tai42_skeleton.routers import config as router
 from tai42_skeleton.settings.env_secret_marks import env_secret_marks_settings
 
-from .._fakes.bus import FakeBus
-from .._fakes.mcp_listing import no_mcp_listing
-from .._fakes.write_span import ExclusiveWriteStore
-from .._helpers import recapture_deployment_env
+from .._deployment_env import recapture_deployment_env
+from .._fakes.bus import FakeBus, OutageBus
+from .._http_requests import http_request, path_params_request
+from .._http_responses import response_data, response_error, response_json
+from ._env_config_store import EnvConfigStore, EnvReloadAdmin
 
 # These tests call the route handlers below the HTTP edge a request runs under.
 pytestmark = pytest.mark.usefixtures("http_edge")
@@ -83,69 +81,15 @@ def _clear_marks_cache():
     env_secret_marks_settings.cache_clear()
 
 
-def _req() -> Request:
-    return cast(Request, SimpleNamespace(path_params={}))
-
-
 def _body_req(body: bytes) -> Request:
-    scope = {"type": "http", "method": "POST", "path": "/api/config/env", "headers": [], "query_string": b""}
-    delivered = {"done": False}
-
-    async def receive():
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
-
-
-class _FakeConfigManager(ExclusiveWriteStore):
-    def __init__(self, env):
-        super().__init__()
-        self._env = env
-        self.written: list[dict] = []
-
-    def read_env(self):
-        return self._env
-
-    def read_manifest_preserved(self):
-        # No backend registered, so the env-change invariant has nothing to reject.
-        return {}
-
-    def write_env(self, config):
-        self.written.append(config)
-        self._env = {**self._env, **config}
-
-
-class _FakeAdmin:
-    def __init__(self, manager, live_manifest=None):
-        self._manager = manager
-        self.reloads = 0
-        self._live_manifest = live_manifest if live_manifest is not None else {}
-
-    async def reload_config(self):
-        self.reloads += 1
-        return {"status": "ok", "env_keys": len(self._manager._env), "awaiting_respawn": []}
-
-    served_mcp_names = staticmethod(no_mcp_listing)
-
-    @property
-    def live_manifest(self):
-        # The dumped live manifest the derived secret-marks read consults for
-        # ``connectors[*].client_secret_env``; empty unless a test sets one.
-        return self._live_manifest
+    return http_request("POST", "/api/config/env", body=body, after_body="disconnect")
 
 
 @pytest.fixture
 def install(monkeypatch):
-    def _install(env=None, live_manifest=None):
-        manager = _FakeConfigManager(env if env is not None else {})
-        admin = _FakeAdmin(manager, live_manifest=live_manifest)
+    def _install(env=None):
+        manager = EnvConfigStore(env if env is not None else {})
+        admin = EnvReloadAdmin(manager)
         # No worker bus: the reload stays local-only (the fan-out itself is
         # covered by the dedicated propagation test).
         impl = SimpleNamespace(
@@ -168,27 +112,11 @@ async def test_read_env(install, monkeypatch):
     install({"API_KEY": "abc", "DEBUG": "1"})
     monkeypatch.setenv("TAI_ENV_SECRET_KEYS", "API_KEY")
     env_secret_marks_settings.cache_clear()
-    resp = await router.read_env(_req())
+    resp = await router.read_env(path_params_request())
     assert resp.status_code == 200
-    assert _json(resp) == {
+    assert response_json(resp) == {
         "data": {"env": {"API_KEY": "abc", "DEBUG": "1"}, "secret_keys": ["API_KEY"], "deployment_keys": []}
     }
-
-
-async def test_read_env_derives_connector_secret_key_from_live_manifest(install, monkeypatch):
-    # A live oauth connector's ``client_secret_env`` is DERIVED into the masked secret_keys
-    # beyond the operator's own marks — so the connector's client secret shows as masked even
-    # with no operator mark for it.
-    install(
-        {"API_KEY": "abc"},
-        live_manifest={"connectors": [{"id": "acme", "kind": "oauth", "client_secret_env": "ACME_CLIENT_SECRET"}]},
-    )
-    monkeypatch.setenv("TAI_ENV_SECRET_KEYS", "API_KEY")
-    env_secret_marks_settings.cache_clear()
-    resp = await router.read_env(_req())
-    assert resp.status_code == 200
-    # The operator mark AND the connector-derived key both appear (sorted, deduped).
-    assert _json(resp)["data"]["secret_keys"] == ["ACME_CLIENT_SECRET", "API_KEY"]
 
 
 async def test_read_env_names_the_stored_keys_the_deployment_sets(install, monkeypatch):
@@ -207,9 +135,9 @@ async def test_read_env_names_the_stored_keys_the_deployment_sets(install, monke
     monkeypatch.setenv("READ_ENV_CONTAINER_ONLY", "c")
     monkeypatch.delenv("READ_ENV_STORE_ONLY", raising=False)
     recapture_deployment_env()
-    resp = await router.read_env(_req())
+    resp = await router.read_env(path_params_request())
     assert resp.status_code == 200
-    assert _json(resp)["data"]["deployment_keys"] == ["READ_ENV_ALIAS_ENDPOINT", "READ_ENV_DEPLOYED"]
+    assert response_data(resp)["deployment_keys"] == ["READ_ENV_ALIAS_ENDPOINT", "READ_ENV_DEPLOYED"]
 
 
 async def test_read_env_missing_file_yields_empty_env(monkeypatch):
@@ -222,9 +150,9 @@ async def test_read_env_missing_file_yields_empty_env(monkeypatch):
     monkeypatch.setattr(tai42_app, "_impl", impl)
     monkeypatch.setattr(instance.app, "_bus", FakeBus(origin="serve-x"))
     monkeypatch.delenv("TAI_ENV_SECRET_KEYS", raising=False)
-    resp = await router.read_env(_req())
+    resp = await router.read_env(path_params_request())
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"env": {}, "secret_keys": [], "deployment_keys": []}}
+    assert response_json(resp) == {"data": {"env": {}, "secret_keys": [], "deployment_keys": []}}
 
 
 # -- GET /api/config/settings-schema -----------------------------------------
@@ -242,9 +170,9 @@ async def test_settings_schema_shape(install, monkeypatch):
     )
     monkeypatch.setattr(config_ops, "registered_settings", lambda: [info])
     monkeypatch.delenv("A_VAR", raising=False)
-    resp = await router.read_settings_schema(_req())
+    resp = await router.read_settings_schema(path_params_request())
     assert resp.status_code == 200
-    data = _json(resp)["data"]
+    data = response_data(resp)
     assert list(data.keys()) == ["groups"]
     group = data["groups"][0]
     assert group["name"] == "Demo"
@@ -272,8 +200,8 @@ async def test_settings_schema_reports_the_graceful_shutdown_timeout_as_launcher
     import tai42_skeleton.settings.settings  # noqa: F401  (registers AppArgsSettings)
 
     install({})
-    resp = await router.read_settings_schema(_req())
-    groups = {group["name"]: group for group in _json(resp)["data"]["groups"]}
+    resp = await router.read_settings_schema(path_params_request())
+    groups = {group["name"]: group for group in response_data(resp)["groups"]}
     fields = {field["name"]: field for field in groups["AppArgsSettings"]["fields"]}
     assert fields["timeout_graceful_shutdown"]["reload_class"] == "excluded"
 
@@ -299,8 +227,8 @@ async def test_settings_schema_value_overlay(install, monkeypatch):
         ],
     )
     monkeypatch.setattr(config_ops, "registered_settings", lambda: [info])
-    resp = await router.read_settings_schema(_req())
-    fields = {f["name"]: f for f in _json(resp)["data"]["groups"][0]["fields"]}
+    resp = await router.read_settings_schema(path_params_request())
+    fields = {f["name"]: f for f in response_data(resp)["groups"][0]["fields"]}
     assert fields["proc"]["value"] == "proc_value"  # the deployment env wins over the store
     assert fields["store"]["value"] == "from_store"  # store-only
     assert fields["dflt"]["value"] == "the_default"  # neither -> default
@@ -328,8 +256,8 @@ async def test_settings_schema_resolves_through_tai_default_namespace(install, m
         ],
     )
     monkeypatch.setattr(config_ops, "registered_settings", lambda: [info])
-    resp = await router.read_settings_schema(_req())
-    fields = {f["name"]: f for f in _json(resp)["data"]["groups"][0]["fields"]}
+    resp = await router.read_settings_schema(path_params_request())
+    fields = {f["name"]: f for f in response_data(resp)["groups"][0]["fields"]}
     # Own var + stored override absent → resolve through TAI_DEFAULT_* (process wins).
     assert fields["proc_dflt"]["value"] == "redis://proc-default"
     # The default-namespace value can also come from the stored env layer.
@@ -359,8 +287,8 @@ async def test_settings_schema_empty_exported_var_reports_the_next_layer(install
         ],
     )
     monkeypatch.setattr(config_ops, "registered_settings", lambda: [info])
-    resp = await router.read_settings_schema(_req())
-    fields = {f["name"]: f for f in _json(resp)["data"]["groups"][0]["fields"]}
+    resp = await router.read_settings_schema(path_params_request())
+    fields = {f["name"]: f for f in response_data(resp)["groups"][0]["fields"]}
     assert (fields["proc"]["value"], fields["proc"]["value_source"]) == ("from_store", "stored")
     assert (fields["stored"]["value"], fields["stored"]["value_source"]) == ("d", "field_default")
     assert (fields["dflt"]["value"], fields["dflt"]["value_source"]) == ("d", "field_default")
@@ -396,8 +324,8 @@ async def test_settings_schema_value_source_marks_provenance(install, monkeypatc
         ],
     )
     monkeypatch.setattr(config_ops, "registered_settings", lambda: [info])
-    resp = await router.read_settings_schema(_req())
-    fields = {f["name"]: f for f in _json(resp)["data"]["groups"][0]["fields"]}
+    resp = await router.read_settings_schema(path_params_request())
+    fields = {f["name"]: f for f in response_data(resp)["groups"][0]["fields"]}
     assert (fields["proc"]["value"], fields["proc"]["value_source"]) == ("proc_value", "deployment")
     assert (fields["store"]["value"], fields["store"]["value_source"]) == ("from_store", "stored")
     # Both TAI_DEFAULT_* fallbacks (process-env and store-side) are one "from default" source.
@@ -425,8 +353,8 @@ async def test_settings_schema_reports_a_field_the_deployment_sets_under_another
         fields=[field],
     )
     monkeypatch.setattr(config_ops, "registered_settings", lambda: [info])
-    resp = await router.read_settings_schema(_req())
-    reported = _json(resp)["data"]["groups"][0]["fields"][0]
+    resp = await router.read_settings_schema(path_params_request())
+    reported = response_data(resp)["groups"][0]["fields"][0]
     assert (reported["value"], reported["value_source"]) == ("from_deployment", "deployment")
 
 
@@ -435,8 +363,8 @@ async def test_settings_schema_secret_value_unmasked(install, monkeypatch):
     install({})
     monkeypatch.setenv("DEMO_SECRET", "supersecret")
     recapture_deployment_env()
-    resp = await router.read_settings_schema(_req())
-    groups = {g["name"]: g for g in _json(resp)["data"]["groups"]}
+    resp = await router.read_settings_schema(path_params_request())
+    groups = {g["name"]: g for g in response_data(resp)["groups"]}
     assert "_SecretDemoSettings" in groups
     field = next(f for f in groups["_SecretDemoSettings"]["fields"] if f["name"] == "demo_secret")
     assert field["secret"] is True
@@ -462,9 +390,9 @@ async def test_settings_schema_missing_env_is_empty_not_500(monkeypatch):
         fields=[_field("dflt", "DEFAULT_X", default="d")],
     )
     monkeypatch.setattr(config_ops, "registered_settings", lambda: [info])
-    resp = await router.read_settings_schema(_req())
+    resp = await router.read_settings_schema(path_params_request())
     assert resp.status_code == 200  # missing .env -> empty overrides, not a 500
-    fields = {f["name"]: f for f in _json(resp)["data"]["groups"][0]["fields"]}
+    fields = {f["name"]: f for f in response_data(resp)["groups"][0]["fields"]}
     assert fields["dflt"]["value"] == "d"
 
 
@@ -473,8 +401,8 @@ async def test_secret_marks_roundtrip_and_group(install, monkeypatch):
     env_secret_marks_settings.cache_clear()
     assert env_secret_marks_settings().secret_keys == ["API_KEY", "DB_URL"]
     install({})
-    resp = await router.read_settings_schema(_req())
-    names = [g["name"] for g in _json(resp)["data"]["groups"]]
+    resp = await router.read_settings_schema(path_params_request())
+    names = [g["name"] for g in response_data(resp)["groups"]]
     assert "EnvSecretMarksSettings" in names
 
 
@@ -485,7 +413,7 @@ async def test_write_env_happy(install):
     ctx = install({"OLD": "keep"})
     resp = await router.write_env(_body_req(b'{"env": {"NEW": "val"}}'))
     assert resp.status_code == 200
-    assert _json(resp) == {
+    assert response_json(resp) == {
         "data": {
             "status": "ok",
             "env_keys": 2,
@@ -506,8 +434,8 @@ async def test_write_env_whose_span_fails_to_release_is_a_200_naming_the_store_e
     ctx.manager.fail_exit = OSError("releasing the span failed")
     resp = await router.write_env(_body_req(b'{"env": {"NEW": "val"}}'))
     assert resp.status_code == 200
-    data = _json(resp)["data"]
-    assert data["span_release_error"] == "OSError: releasing the span failed"
+    data = response_data(resp)
+    assert data["span_release_error"] == "the store's write span: OSError: releasing the span failed"
     assert data["fanout"] == {"mode": "local-only", "note": "no worker bus configured; only this worker reloaded"}
     assert ctx.manager.written == [{"NEW": "val"}]
     assert ctx.admin.reloads == 1
@@ -517,7 +445,7 @@ async def test_write_env_non_string_value_400(install):
     ctx = install({})
     resp = await router.write_env(_body_req(b'{"env": {"PORT": 8080}}'))
     assert resp.status_code == 400
-    assert "strings" in _json(resp)["error"]
+    assert "strings" in response_error(resp)
     assert ctx.manager.written == []
     assert ctx.admin.reloads == 0
 
@@ -532,7 +460,7 @@ async def test_write_env_bad_json_400(install):
     install({})
     resp = await router.write_env(_body_req(b"nope"))
     assert resp.status_code == 400
-    assert "invalid JSON" in _json(resp)["error"]
+    assert "invalid JSON" in response_error(resp)
 
 
 async def test_write_env_manager_value_error_maps_to_400(install):
@@ -546,7 +474,7 @@ async def test_write_env_manager_value_error_maps_to_400(install):
     ctx.manager.write_env = _raise
     resp = await router.write_env(_body_req(b'{"env": {"BAD KEY": "val"}}'))
     assert resp.status_code == 400
-    assert "invalid env key" in _json(resp)["error"]
+    assert "invalid env key" in response_error(resp)
     assert ctx.admin.reloads == 0
 
 
@@ -580,7 +508,7 @@ async def test_write_env_raw_marks_key_in_env_400(install):
     ctx = install({})
     resp = await router.write_env(_body_req(b'{"env": {"TAI_ENV_SECRET_KEYS": "A"}}'))
     assert resp.status_code == 400
-    assert _json(resp)["error"] == "set secret marks through the 'secret_keys' field, not as an env key"
+    assert response_error(resp) == "set secret marks through the 'secret_keys' field, not as an env key"
     assert ctx.manager.written == []
 
 
@@ -589,7 +517,7 @@ async def test_write_env_body_shape_400(install, body):
     ctx = install({})
     resp = await router.write_env(_body_req(body))
     assert resp.status_code == 400
-    assert _json(resp)["error"] == _ENV_BODY_SHAPE
+    assert response_error(resp) == _ENV_BODY_SHAPE
     assert ctx.manager.written == []
 
 
@@ -597,7 +525,7 @@ async def test_write_env_bad_mark_400(install):
     ctx = install({})
     resp = await router.write_env(_body_req(b'{"env": {}, "secret_keys": ["OK", "BAD KEY"]}'))
     assert resp.status_code == 400
-    assert _json(resp)["error"] == "secret_keys entry 'BAD KEY' is not a valid env key"
+    assert response_error(resp) == "secret_keys entry 'BAD KEY' is not a valid env key"
     assert ctx.manager.written == []
 
 
@@ -606,15 +534,26 @@ async def test_write_env_secret_keys_not_a_list_of_strings_400(install, marks):
     install({})
     resp = await router.write_env(_body_req(b'{"env": {}, "secret_keys": ' + marks + b"}"))
     assert resp.status_code == 400
-    assert "secret_keys" in _json(resp)["error"]
+    assert "secret_keys" in response_error(resp)
 
 
 async def test_write_env_unknown_owned_setting_400(install):
     ctx = install({})
     resp = await router.write_env(_body_req(b'{"env": {"INTERACTIONS_TYPO": "x"}}'))
     assert resp.status_code == 400
-    assert "INTERACTIONS_TYPO (prefix INTERACTIONS_)" in _json(resp)["error"]
+    assert "INTERACTIONS_TYPO (prefix INTERACTIONS_)" in response_error(resp)
     assert ctx.manager.written == []
+
+
+async def test_write_env_a_value_its_setting_refuses_400(install):
+    ctx = install({})
+    resp = await router.write_env(_body_req(b'{"env": {"ACCESS_CONTROL_CACHE_SIZE": "x"}}'))
+    assert resp.status_code == 400
+    assert response_error(resp) == (
+        "ACCESS_CONTROL_CACHE_SIZE: Input should be a valid integer, unable to parse string as an integer"
+    )
+    assert ctx.manager.written == []
+    assert ctx.admin.reloads == 0
 
 
 # -- GET /api/config/mode ----------------------------------------------------
@@ -623,9 +562,9 @@ async def test_write_env_unknown_owned_setting_400(install):
 async def test_read_mode(install, monkeypatch):
     install({})
     monkeypatch.setattr(config_ops, "config_mode", lambda: "external")
-    resp = await router.read_mode(_req())
+    resp = await router.read_mode(path_params_request())
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"config_mode": "external"}}
+    assert response_json(resp) == {"data": {"config_mode": "external"}}
 
 
 # -- a key only a sibling worker's deployment sets ------------------------------
@@ -649,9 +588,9 @@ async def test_settings_schema_reports_a_field_only_a_sibling_sets_as_deployment
     )
     monkeypatch.setattr(config_ops, "registered_settings", lambda: [info])
 
-    resp = await router.read_settings_schema(_req())
+    resp = await router.read_settings_schema(path_params_request())
 
-    field = _json(resp)["data"]["groups"][0]["fields"][0]
+    field = response_data(resp)["groups"][0]["fields"][0]
     assert field["value_source"] == "deployment"
     assert field["value"] == "the_default"
 
@@ -662,27 +601,16 @@ async def test_read_env_names_a_stored_key_only_a_sibling_sets(install, monkeypa
     sibling.rows[1].deployment_keys = ["SIBLING_ONLY_KEY"]
     monkeypatch.setattr(instance.app, "_bus", sibling)
 
-    resp = await router.read_env(_req())
+    resp = await router.read_env(path_params_request())
 
-    assert _json(resp)["data"]["deployment_keys"] == ["SIBLING_ONLY_KEY"]
+    assert response_data(resp)["deployment_keys"] == ["SIBLING_ONLY_KEY"]
 
 
 # -- the bus cannot answer ------------------------------------------------------
 
 
-class _OutageBus(FakeBus):
-    """A bus that answers until ``down`` is set, then fails its census the way a severed bus does."""
-
-    down = False
-
-    async def census(self):
-        if self.down:
-            raise ClientDisconnectedError("bus down")
-        return await super().census()
-
-
 async def _sibling_read_then_outage(monkeypatch, key):
-    bus = _OutageBus(origin="serve-x", remotes=["backend-1"])
+    bus = OutageBus(origin="serve-x", remotes=["backend-1"])
     bus.rows[1].deployment_keys = [key]
     await fleet_deployment_ownership(bus)
     bus.down = True
@@ -694,9 +622,9 @@ async def test_read_env_during_an_outage_names_the_keys_last_read(install, monke
     await _sibling_read_then_outage(monkeypatch, "SIBLING_ONLY_KEY")
 
     with caplog.at_level(logging.WARNING):
-        resp = await router.read_env(_req())
+        resp = await router.read_env(path_params_request())
 
-    assert _json(resp)["data"]["deployment_keys"] == ["SIBLING_ONLY_KEY"]
+    assert response_data(resp)["deployment_keys"] == ["SIBLING_ONLY_KEY"]
     assert any("'read_env'" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
 
 
@@ -717,8 +645,8 @@ async def test_settings_schema_during_an_outage_locks_a_field_last_read_as_the_d
     monkeypatch.setattr(config_ops, "registered_settings", lambda: [info])
 
     with caplog.at_level(logging.WARNING):
-        resp = await router.read_settings_schema(_req())
+        resp = await router.read_settings_schema(path_params_request())
 
-    field = _json(resp)["data"]["groups"][0]["fields"][0]
+    field = response_data(resp)["groups"][0]["fields"][0]
     assert field["value_source"] == "deployment"
     assert any("'read_settings_schema'" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)

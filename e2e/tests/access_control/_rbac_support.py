@@ -27,15 +27,16 @@ OWNED_KEY_SCOPE = "e2e-all"
 # A valid ``POST /api/hooks`` body (a topic uses dashes, never underscores) — the one
 # write whose success shape the suite already proves (``tai42_e2e_fixtures`` registers
 # ``e2e_echo``), used to assert a WRITE-level grant actually reaches its writes.
-# ``execution_key`` is the key user_id the background hook fires as; the caller must be
+# ``runs_as`` is the key user_id the background hook fires as; the caller must be
 # able to bind it (its own identity, a key it owns, or — for an admin — any existing key).
-def hook_body(uniq: Callable[[str], str], *, execution_key: str) -> dict[str, Any]:
+def hook_body(uniq: Callable[[str], str], *, runs_as: str) -> dict[str, Any]:
     return {
         "name": uniq("hook"),
         "topic": uniq("t").replace("_", "-"),
-        "tool": "e2e_echo",
+        "target_kind": "tool",
+        "target_name": "e2e_echo",
         "tool_kwargs": {},
-        "execution_key": execution_key,
+        "runs_as": runs_as,
     }
 
 
@@ -85,7 +86,7 @@ async def mint_owned_key(
     admin: ApiClient, uniq: Callable[[str], str], *, owner_user_id: str, scopes: list[str] | None = None
 ) -> tuple[str, str]:
     """Mint a machine key OWNED by ``owner_user_id``; return ``(raw sk- token, user_id)``.
-    The user_id is the key's own id — the execution_key a holder binds. The owned key's
+    The user_id is the key's own id — the runs_as a holder binds. The owned key's
     reach is capped by the owner's CURRENT role live (keys inherit the owner's grant map)."""
     user_id = uniq("owned")
     created = await admin.post(

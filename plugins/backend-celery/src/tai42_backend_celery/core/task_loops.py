@@ -12,7 +12,7 @@ job's wait for its result yields to the pool, so the jobs' async work interleave
 
 A private loop whose job's work could not be ended is closed by the job and leaves the open ones as
 the job gives it back; the next job makes a loop anew. Each private loop releases the kit's
-loop-bound resources (pooled clients, checkpoint savers, stores) on itself as it closes
+loop-bound resources (pooled clients, checkpoint savers) on itself as it closes
 (:meth:`PrivateLoops.close`, once the process that ran the jobs stops).
 
 The host's loop is the host's to run: an exception its run raises, and a ``SystemExit`` or

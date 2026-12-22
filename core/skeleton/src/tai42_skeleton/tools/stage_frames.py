@@ -3,7 +3,8 @@
 A preset dispatch pushes its frame for the duration of its forward. A park raised beneath it sorts
 the frames it sits under by where each preset's result reappears after the resume: the answer the
 driver's continuation receives, the resumed drive's terminal, a chained run's terminal fired along
-its routing, or a nested run's result its parent's driver adopts.
+its routing. A nested run's end passes the frames its starting run pushed around it
+(:func:`stages_dispatched_under`).
 
 The frames live in a context variable holding an immutable tuple, so concurrent sibling calls each
 see only their own ancestors' frames. The outermost dispatch of a run opens an empty stack and
@@ -21,23 +22,23 @@ from typing import Any
 
 from tai42_contract.interactions import RunFailed, chained_lineage, current_run_face, get_chained_resume
 from tai42_contract.presets import PresetOutputStage, PresetParkStages, preset_output_failed_outcome
-from tai42_kit.presets import PresetOutputError, run_output_stages
+from tai42_kit.presets import PresetOutputError
+
+from tai42_skeleton.tools.output_stages import apply_output_stages
 
 
-@dataclass(eq=False)
+@dataclass(frozen=True, eq=False)
 class StageFrame:
     """One preset dispatch in flight: its stage and where it sits, read when the dispatch started.
 
     ``face`` is the run face the dispatch ran under, ``routing_key`` the chain routing bound around
-    it, ``lineage_len`` how many chained calls it had crossed. ``adopted`` is set by the ask a park
-    beneath it classifies as a nested run its parent's driver adopts.
+    it, ``lineage_len`` how many chained calls it had crossed.
     """
 
     stage: PresetOutputStage
     face: object
     routing_key: str | None
     lineage_len: int
-    adopted: bool = False
 
 
 # An immutable tuple per context: sibling tasks each see exactly their own ancestors' frames.
@@ -83,8 +84,8 @@ def current_drive_output_stages() -> PresetParkStages | None:
 
 
 @contextmanager
-def stage_frame(stage: PresetOutputStage) -> Iterator[StageFrame]:
-    """Push ``stage``'s frame for the duration of the preset's forward and yield it."""
+def stage_frame(stage: PresetOutputStage) -> Iterator[None]:
+    """Push ``stage``'s frame for the duration of the preset's forward."""
     routing = get_chained_resume()
     frame = StageFrame(
         stage=stage,
@@ -94,7 +95,7 @@ def stage_frame(stage: PresetOutputStage) -> Iterator[StageFrame]:
     )
     token = _STAGE_FRAMES.set((*_STAGE_FRAMES.get(), frame))
     try:
-        yield frame
+        yield
     finally:
         _STAGE_FRAMES.reset(token)
 
@@ -104,11 +105,11 @@ def capture_park_stages(chain_keys: Sequence[str]) -> PresetParkStages | None:
 
     Each frame of the current stack, innermost first, is an ``answer`` stage when it ran under the
     asking run's face, a ``terminal`` stage when it ran under the door's face, a ``chained`` stage
-    (under its routing's key) when a driver crossed that routing below it, and is otherwise marked
-    adopted: its parent's driver adopts the nested run's park, and the frame files its stage on the
-    returned park object. Inside a drive the park also keeps the drive's terminal stages and the
-    drive's chained stages whose keys are in ``chain_keys``, the chained calls the park records;
-    the drive's answer stages belonged to the answered ask. ``None`` when nothing is recorded.
+    (under its routing's key) when a driver crossed that routing below it, and is otherwise a
+    dispatch around a nested run, whose own end record keeps its stage. Inside a drive the park also
+    keeps the drive's terminal stages and the drive's chained stages whose keys are in
+    ``chain_keys``, the chained calls the park records; the drive's answer stages belonged to the
+    answered ask. ``None`` when nothing is recorded.
     """
     ask_face = current_run_face()
     lineage = chained_lineage()
@@ -123,8 +124,6 @@ def capture_park_stages(chain_keys: Sequence[str]) -> PresetParkStages | None:
             terminal.append(frame.stage)
         elif frame.routing_key is not None and frame.routing_key in lineage[frame.lineage_len :]:
             chained.setdefault(frame.routing_key, []).append(frame.stage)
-        else:
-            frame.adopted = True
     drive = _DRIVE_STAGES.get()
     if drive is not None:
         terminal.extend(drive.terminal)
@@ -136,16 +135,25 @@ def capture_park_stages(chain_keys: Sequence[str]) -> PresetParkStages | None:
     return PresetParkStages(answer=answer, terminal=terminal, chained=chained)
 
 
+def stages_dispatched_under(face: object) -> list[PresetOutputStage]:
+    """The stages of the preset dispatches in flight that the run of ``face`` made, innermost first."""
+    return [frame.stage for frame in reversed(_STAGE_FRAMES.get()) if frame.face is face]
+
+
 async def settle_chained_terminal(chain_key: str, result: Any) -> Any:
     """``result`` with the current drive's chained stages for ``chain_key`` applied.
 
     A ``RunFailed`` passes through; a refusal settles to a ``RunFailed`` naming the preset.
     """
     drive = _DRIVE_STAGES.get()
-    stages = drive.chained.get(chain_key, []) if drive is not None else []
+    return await settle_by_stages(drive.chained.get(chain_key, []) if drive is not None else [], result)
+
+
+async def settle_by_stages(stages: Sequence[PresetOutputStage], result: Any) -> Any:
+    """``result`` with ``stages`` applied; a ``RunFailed`` passes through, a refusal is one naming the preset."""
     failure: dict[str, Any] | None = None
     try:
-        return await run_output_stages(stages, result)
+        return await apply_output_stages(stages, result)
     except PresetOutputError as exc:
         failure = preset_output_failed_outcome(exc.preset, str(exc))
     return RunFailed(outcome=failure)

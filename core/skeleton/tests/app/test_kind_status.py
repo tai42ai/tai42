@@ -14,15 +14,15 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import SendOutcome
 
 from tai42_skeleton.app import kind_status as ks
-from tai42_skeleton.app.instance import build_app
 from tai42_skeleton.app.kind_status import KindStatus, collect_kind_status
+from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring.noop import NoOpMonitoring
 from tai42_skeleton.monitoring.registry import init_monitoring, reset_monitoring
 from tai42_skeleton.plugins.registry import StudioPluginError
 from tai42_skeleton.template import files_extra
 
-from .._helpers import DeliverOnlyChannel
+from .._fakes.addressing_channels import DeliverOnlyChannel
 
 _PLUGGABLE_KINDS = [
     "identity",
@@ -85,13 +85,11 @@ class _Channel(DeliverOnlyChannel):
 
 
 @pytest.fixture
-def bound_app(monkeypatch: pytest.MonkeyPatch):
+def bound_app(monkeypatch: pytest.MonkeyPatch, process_app_with_empty_manifest: TaiMCP):
     """The process app singleton, bound to ``tai42_app`` with an empty live manifest
     and its app-bound registries cleared, so each row is deterministic before a
     test permutes exactly one kind. Cleared again on teardown."""
-    app = build_app()
-    tai42_app.bind(app)
-    monkeypatch.setattr(app, "_manifest", Manifest.model_validate({}), raising=False)
+    app = process_app_with_empty_manifest
     monkeypatch.setattr(app._storage_registry, "_provider", None)
     monkeypatch.setattr(app._backend_holder, "_backend", None)
     app._channel_registry.reset()

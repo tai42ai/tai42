@@ -3,7 +3,7 @@
 Each preset dispatch with an output stage pushes a frame for the duration of its forward. The ask
 that parks reads the stack: a frame of the asking run is an answer stage, a frame at the door is a
 terminal stage, a frame below which a driver crossed the frame's routing is a chained stage, and
-any other frame is adopted by its parent's driver and stores nothing. Inside a drive the park
+a frame around a nested run is no stage of that run's question. Inside a drive the park
 inherits the drive's terminal stages and the chained stages whose keys it is still nested under.
 """
 
@@ -25,16 +25,20 @@ from tai42_contract.interactions import (
 )
 from tai42_contract.presets import PresetOutputStage, PresetParkStages
 from tai42_contract.tools import TOOL_META_PAUSES
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.stage_frames import (
     capture_park_stages,
     drive_output_stages,
     run_stage_scope,
     stage_frame,
 )
+
+from .._fakes.mcp_surface import clean_server
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 KEY = "tai42:chained-park:k"
 OTHER = "tai42:chained-park:other"
@@ -80,15 +84,14 @@ def test_a_frame_whose_routing_a_driver_crossed_below_it_is_a_chained_stage() ->
     assert stages == PresetParkStages(chained={KEY: [_stage("p")]})
 
 
-def test_a_frame_of_a_nested_run_resuming_through_its_parent_is_adopted_and_stores_nothing() -> None:
-    with run_stage_scope(), _bound("parent"), stage_frame(_stage("p")) as frame:
+def test_a_frame_around_a_nested_run_is_no_stage_of_the_nested_runs_question() -> None:
+    with run_stage_scope(), _bound("parent"), stage_frame(_stage("p")):
         token = open_nested_run_face()
         try:
             stages = capture_park_stages(())
         finally:
             reset_resume_continuation_tool(token)
     assert stages is None
-    assert frame.adopted is True
 
 
 def test_frames_are_listed_innermost_first() -> None:
@@ -122,19 +125,7 @@ def test_a_drive_opens_an_empty_frame_stack() -> None:
         assert capture_park_stages(()) is None
 
 
-@pytest.fixture
-def _clean_server() -> Iterator[None]:
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
-
-
-@pytest.mark.usefixtures("_clean_server")
+@pytest.mark.usefixtures(clean_server.__name__)
 async def test_sibling_preset_calls_each_classify_only_their_own_frame() -> None:
     barrier = asyncio.Barrier(2)
     schema = {"type": "object"}
@@ -144,7 +135,7 @@ async def test_sibling_preset_calls_each_classify_only_their_own_frame() -> None
         @app.tools.tool(force=True)
         async def sibling_base(tag: str) -> dict[str, Any]:
             """Wait until both siblings are inside their presets, then classify as an ask would."""
-            await barrier.wait()
+            await asyncio.wait_for(barrier.wait(), WAIT_TIMEOUT_S)
             stages = capture_park_stages(())
             return {"tag": tag, "stages": stages.model_dump() if stages is not None else None}
 

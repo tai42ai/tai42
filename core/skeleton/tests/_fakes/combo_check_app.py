@@ -7,7 +7,6 @@ extension module afresh, so its recorded factory calls are read through ``sys.mo
 
 from __future__ import annotations
 
-import asyncio
 import copy
 import sys
 from contextlib import asynccontextmanager
@@ -19,12 +18,11 @@ from tai42_kit.utils.data import dump_manifest
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .write_span import ExclusiveWriteStore
 
 if TYPE_CHECKING:
-    from collections.abc import AsyncIterator, Iterator
+    from collections.abc import AsyncIterator
 
 EXTENSIONS_MODULE = "tests.app._fixtures.ext_check"
 TOOLS_MODULE = "tests.app._fixtures.tools_check"
@@ -107,17 +105,3 @@ def live_store(monkeypatch: pytest.MonkeyPatch) -> LiveStore:
     monkeypatch.setattr(manager, "replace_env", store.replace_env)
     monkeypatch.setattr(manager, "exclusive_write", store.exclusive_write)
     return store
-
-
-@pytest.fixture
-def clean_server() -> Iterator[None]:
-    """Clear the singleton FastMCP server's tools around a test."""
-
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())

@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import functools
 import logging
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 
 from tai42_contract.sandbox import (
     ExecResult,
@@ -20,6 +20,7 @@ from tai42_contract.sandbox import (
     SandboxStreamExit,
 )
 
+from tai42_kit.sandbox.exec_bounds import OneShotOutput
 from tai42_kit.sandbox.exec_deadline import DeadlineStop, DeadlineVerdict, ExecDeadline, receive_within
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
 from tai42_kit.sandbox.host_process import HostProcess
@@ -28,7 +29,9 @@ from tai42_kit.sandbox.stdin_feed import read_while_feeding
 logger = logging.getLogger(__name__)
 
 
-async def run_host_process(process: HostProcess, *, stdin: bytes | None, timeout_seconds: float) -> ExecResult:
+async def run_host_process(
+    process: HostProcess, *, stdin: bytes | None, timeout_seconds: float, output_max_bytes: int
+) -> ExecResult:
     """Run ``process`` to its end as a one-shot exec: feed it ``stdin`` while collecting its output and exit code.
 
     ``stdin`` is written, then closed, while the output is read, so a command that echoes its
@@ -38,20 +41,17 @@ async def run_host_process(process: HostProcess, *, stdin: bytes | None, timeout
     :class:`SandboxError` (:meth:`HostProcess.feed_stdin`). A run past ``timeout_seconds`` kills
     the process and raises :class:`SandboxExecTimeoutError` with the output byte counts the
     process gave, noted :data:`~tai42_kit.sandbox.exec_kill.OUTPUT_HELD_NOTE` when a process it
-    started still held its output as the kill closed it; any other failure (a stdin write that
-    fails otherwise, a cancelled call) kills it and propagates. A completed run releases the
-    process's group: what the command left running in it is not stopped by the kit.
+    started still held its output as the kill closed it. Output past ``output_max_bytes`` kills
+    the process the same way and returns the result with the output kept to the bound, marked
+    truncated with every byte the process gave past it counted as dropped, and the exit status
+    the process ended with. Any other failure (a stdin write that fails otherwise, a cancelled
+    call) kills it and propagates. A completed run releases the process's group: what the
+    command left running in it is not stopped by the kit.
     """
-    stdout_buf = bytearray()
-    stderr_buf = bytearray()
-
-    async def _read() -> None:
-        while (chunk := await process.next_output()) is not None:
-            (stdout_buf if chunk.stream == "stdout" else stderr_buf).extend(chunk.data)
-
+    output = OneShotOutput(max_bytes=output_max_bytes)
     feed = functools.partial(process.feed_stdin, stdin) if stdin is not None else None
     try:
-        await asyncio.wait_for(read_while_feeding(_read, feed), timeout=timeout_seconds)
+        await asyncio.wait_for(_read_to_end_or_bound(process, output, feed), timeout=timeout_seconds)
     except TimeoutError:
         await process.kill()
         timeout = SandboxExecTimeoutError(
@@ -66,12 +66,36 @@ async def run_host_process(process: HostProcess, *, stdin: bytes | None, timeout
         # A failed stdin write (or a cancelled call) ends the exec: its process goes with it.
         await process.kill()
         raise
+    if output.bound_passed.is_set():
+        await process.kill()
+        output.count_to(stdout_len=process.stdout_len, stderr_len=process.stderr_len)
+        if process.output_held_at_close:
+            logger.warning("sandbox exec stopped at its output bound: %s", OUTPUT_HELD_NOTE)
+        return output.result(process.exit_code())
     process.release()
-    return ExecResult(
-        exit_code=process.exit_code(),
-        stdout=stdout_buf.decode("utf-8", "replace"),
-        stderr=stderr_buf.decode("utf-8", "replace"),
-    )
+    return output.result(process.exit_code())
+
+
+async def _read_to_end_or_bound(
+    process: HostProcess, output: OneShotOutput, feed: Callable[[], Awaitable[None]] | None
+) -> None:
+    """Read ``process``'s output into ``output`` while ``feed`` runs, until the output ends or passes the bound."""
+
+    async def _read() -> None:
+        while (chunk := await process.next_output()) is not None:
+            output.add(chunk)
+
+    reading = asyncio.ensure_future(read_while_feeding(_read, feed))
+    bound = asyncio.ensure_future(output.bound_passed.wait())
+    try:
+        await asyncio.wait([reading, bound], return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        bound.cancel()
+        if not reading.done():
+            reading.cancel()
+            await asyncio.wait([reading])
+    if not reading.cancelled():
+        reading.result()
 
 
 class HostExecHandle(SandboxExecHandle):

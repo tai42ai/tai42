@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
 from starlette.applications import Starlette
@@ -23,13 +22,8 @@ from tai42_skeleton.app.error_envelope import not_found_handler
 from tai42_skeleton.app.raw_path_route import SpaFallbackRoute
 from tai42_skeleton.plugins.registry import build_registry, set_current_registry
 
-
-def _req(**path_params) -> Request:
-    return cast(Request, SimpleNamespace(path_params=path_params))
-
-
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
+from .._http_requests import path_params_request
+from .._http_responses import response_error, response_json
 
 
 def _build_plugin_studio(root: Path) -> Path:
@@ -89,9 +83,9 @@ def studio_env(tmp_path, monkeypatch):
 
 
 async def test_registry_listing(studio_env):
-    resp = await router.list_studio_plugins(_req())
+    resp = await router.list_studio_plugins(path_params_request())
     assert resp.status_code == 200
-    body = _json(resp)
+    body = response_json(resp)
     assert body["data"][0]["name"] == "acme_plugin"
     assert resp.headers["cache-control"] == "no-cache"
 
@@ -104,7 +98,7 @@ async def test_registry_listing_carries_each_plugin_mounts(studio_env, monkeypat
         return {"synthetic": "/api/synthetic-alt"}
 
     monkeypatch.setattr("tai42_skeleton.operations.plugins.package_mounts", mounts)
-    body = _json(await router.list_studio_plugins(_req()))
+    body = response_json(await router.list_studio_plugins(path_params_request()))
     assert body["data"][0]["mounts"] == {"synthetic": "/api/synthetic-alt"}
     assert body["data"][0]["contributions"]["route_panels"] == []
     assert seen == ["acme_plugin"]
@@ -120,47 +114,47 @@ async def test_registry_listing_reads_mounts_off_the_live_generation(studio_env,
         return {}
 
     monkeypatch.setattr("tai42_skeleton.operations.plugins.package_mounts", mounts)
-    body = _json(await router.list_studio_plugins(_req()))
+    body = response_json(await router.list_studio_plugins(path_params_request()))
     assert body["data"][0]["mounts"] == {}
     assert received == [sentinel]
 
 
 async def test_registry_listing_unbuilt_is_loud(monkeypatch):
     monkeypatch.setattr(reg, "_REGISTRY", StagedSlot())
-    resp = await router.list_studio_plugins(_req())
+    resp = await router.list_studio_plugins(path_params_request())
     assert resp.status_code == 500
-    assert "not been built" in _json(resp)["error"]
+    assert "not been built" in response_error(resp)
 
 
 # -- Asset serving -----------------------------------------------------------
 
 
 async def test_asset_serves_js_with_long_cache(studio_env):
-    resp = await router.serve_studio_asset(_req(name="acme_plugin", path="index-a1b2c3.js"))
+    resp = await router.serve_studio_asset(path_params_request(name="acme_plugin", path="index-a1b2c3.js"))
     assert resp.status_code == 200
     assert resp.media_type == "text/javascript"
     assert "immutable" in resp.headers["cache-control"]
 
 
 async def test_asset_unknown_plugin_404(studio_env):
-    resp = await router.serve_studio_asset(_req(name="nope", path="x.js"))
+    resp = await router.serve_studio_asset(path_params_request(name="nope", path="x.js"))
     assert resp.status_code == 404
 
 
 async def test_asset_traversal_rejected(studio_env):
-    resp = await router.serve_studio_asset(_req(name="acme_plugin", path="../../etc/passwd"))
+    resp = await router.serve_studio_asset(path_params_request(name="acme_plugin", path="../../etc/passwd"))
     assert resp.status_code == 404
 
 
 async def test_asset_manifest_excluded(studio_env):
-    resp = await router.serve_studio_asset(_req(name="acme_plugin", path="studio-manifest.json"))
+    resp = await router.serve_studio_asset(path_params_request(name="acme_plugin", path="studio-manifest.json"))
     assert resp.status_code == 404
 
 
 async def test_asset_manifest_exclusion_bypass_variant(studio_env):
     # A normalization bypass that stays under-root must still be refused (checked
     # on the realpath basename, not the raw string).
-    resp = await router.serve_studio_asset(_req(name="acme_plugin", path="sub/../studio-manifest.json"))
+    resp = await router.serve_studio_asset(path_params_request(name="acme_plugin", path="sub/../studio-manifest.json"))
     assert resp.status_code == 404
 
 
@@ -178,7 +172,7 @@ def test_asset_manifest_exclusion_urlencoded_variant(studio_env):
 
 
 async def test_asset_html_not_served_as_document(studio_env):
-    resp = await router.serve_studio_asset(_req(name="acme_plugin", path="panel.html"))
+    resp = await router.serve_studio_asset(path_params_request(name="acme_plugin", path="panel.html"))
     assert resp.status_code == 200
     assert resp.media_type == "application/octet-stream"
     assert "text/html" not in (resp.media_type or "")
@@ -189,10 +183,10 @@ async def test_asset_unlisted_file_404(studio_env):
     # un-hashed and un-scanned, so it must be unreachable — only integrity-pinned
     # assets are served.
     (studio_env.plugin_studio / "extra.js").write_text("import '@tai42/studio-sdk/host';\n", encoding="utf-8")
-    resp = await router.serve_studio_asset(_req(name="acme_plugin", path="extra.js"))
+    resp = await router.serve_studio_asset(path_params_request(name="acme_plugin", path="extra.js"))
     assert resp.status_code == 404
     # The listed bundle still serves.
-    ok = await router.serve_studio_asset(_req(name="acme_plugin", path="index-a1b2c3.js"))
+    ok = await router.serve_studio_asset(path_params_request(name="acme_plugin", path="index-a1b2c3.js"))
     assert ok.status_code == 200
 
 
@@ -206,7 +200,7 @@ async def test_asset_door_and_integrity_map_share_the_asset_prefix(studio_env, m
     registry = build_registry(["acme_plugin"], str(studio_env.dist))
     assert "/api/plugins/acme_plugin/ui/index-a1b2c3.js" in registry.plugins["acme_plugin"].integrity_by_url
     set_current_registry(registry)
-    resp = await router.serve_studio_asset(_req(name="acme_plugin", path="index-a1b2c3.js"))
+    resp = await router.serve_studio_asset(path_params_request(name="acme_plugin", path="index-a1b2c3.js"))
     assert resp.status_code == 200
 
 
@@ -214,7 +208,7 @@ async def test_asset_door_and_integrity_map_share_the_asset_prefix(studio_env, m
 
 
 async def test_spa_deep_link_falls_back_to_index_with_csp(studio_env):
-    resp = await router.serve_spa(_req(spa_path="tools"))
+    resp = await router.serve_spa(path_params_request(spa_path="tools"))
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "text/html; charset=utf-8"
     # The shell must never be pinned by a stale copy (dead asset hashes / desynced nonce).
@@ -233,22 +227,22 @@ async def test_spa_deep_link_falls_back_to_index_with_csp(studio_env):
 
 
 async def test_spa_index_nonce_differs_per_response(studio_env):
-    r1 = await router.serve_spa(_req(spa_path="a"))
-    r2 = await router.serve_spa(_req(spa_path="b"))
+    r1 = await router.serve_spa(path_params_request(spa_path="a"))
+    r2 = await router.serve_spa(path_params_request(spa_path="b"))
     n1 = r1.headers["content-security-policy"].split("'nonce-")[1].split("'")[0]
     n2 = r2.headers["content-security-policy"].split("'nonce-")[1].split("'")[0]
     assert n1 != n2
 
 
 async def test_spa_static_asset_long_cache(studio_env):
-    resp = await router.serve_spa(_req(spa_path="assets/app-h4sh.js"))
+    resp = await router.serve_spa(path_params_request(spa_path="assets/app-h4sh.js"))
     assert resp.status_code == 200
     assert resp.media_type == "text/javascript"
     assert "immutable" in resp.headers["cache-control"]
 
 
 async def test_spa_vendor_asset_revalidates(studio_env):
-    resp = await router.serve_spa(_req(spa_path="vendor/react.js"))
+    resp = await router.serve_spa(path_params_request(spa_path="vendor/react.js"))
     assert resp.status_code == 200
     assert resp.headers["cache-control"] == "no-cache"
 
@@ -257,7 +251,7 @@ async def test_spa_root_public_asset_revalidates(studio_env):
     # A stable-named root ``public/``-copied asset (the favicon / touch icon) is NOT
     # content-hashed: its bytes CAN change at the same URL (a rebrand), so it must
     # revalidate — never ``immutable``, which would strand a stale icon in browsers.
-    resp = await router.serve_spa(_req(spa_path="apple-touch-icon.png"))
+    resp = await router.serve_spa(path_params_request(spa_path="apple-touch-icon.png"))
     assert resp.status_code == 200
     assert resp.media_type == "image/png"
     assert resp.headers["cache-control"] == "no-cache"
@@ -265,7 +259,7 @@ async def test_spa_root_public_asset_revalidates(studio_env):
 
 
 async def test_spa_direct_index_request_is_injected(studio_env):
-    resp = await router.serve_spa(_req(spa_path="index.html"))
+    resp = await router.serve_spa(path_params_request(spa_path="index.html"))
     assert resp.status_code == 200
     assert 'type="importmap"' in bytes(resp.body).decode()
 
@@ -280,7 +274,7 @@ def _served_importmap(resp) -> dict:
 async def test_spa_shell_boots_without_the_optional_vendor_module(studio_env):
     # A dist shipping only the required vendor set boots and serves a map with no
     # optional specifier — the optional asset is never a boot requirement.
-    resp = await router.serve_spa(_req(spa_path="index.html"))
+    resp = await router.serve_spa(path_params_request(spa_path="index.html"))
     assert resp.status_code == 200
     imports = _served_importmap(resp)["imports"]
     assert "@tai42/jq-studio" not in imports
@@ -295,18 +289,18 @@ async def test_spa_shell_boots_with_the_optional_vendor_module(studio_env):
     (dist / "vendor" / "jq-studio-worker.js").write_text("self.onmessage = () => {};\n", encoding="utf-8")
     (dist / "vendor" / "jq.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
     set_current_registry(build_registry(["acme_plugin"], str(dist)))
-    resp = await router.serve_spa(_req(spa_path="index.html"))
+    resp = await router.serve_spa(path_params_request(spa_path="index.html"))
     assert resp.status_code == 200
     parsed = _served_importmap(resp)
     assert parsed["imports"]["@tai42/jq-studio"] == "/vendor/jq-studio.js"
     assert parsed["integrity"]["/vendor/jq-studio.js"].startswith("sha384-")
-    module = await router.serve_spa(_req(spa_path="vendor/jq-studio.js"))
+    module = await router.serve_spa(path_params_request(spa_path="vendor/jq-studio.js"))
     assert module.status_code == 200
     assert module.media_type == "text/javascript"
-    worker = await router.serve_spa(_req(spa_path="vendor/jq-studio-worker.js"))
+    worker = await router.serve_spa(path_params_request(spa_path="vendor/jq-studio-worker.js"))
     assert worker.status_code == 200
     assert worker.media_type == "text/javascript"
-    wasm = await router.serve_spa(_req(spa_path="vendor/jq.wasm"))
+    wasm = await router.serve_spa(path_params_request(spa_path="vendor/jq.wasm"))
     assert wasm.status_code == 200
     assert wasm.media_type == "application/wasm"
 
@@ -318,7 +312,7 @@ async def test_spa_missing_asset_extension_404s_not_shell(studio_env):
     # ``text/html`` body (a missing ``jq.wasm`` then fails wasm streaming compile on
     # the ``<!do`` bytes). This is the industry-standard SPA-fallback contract.
     for missing in ("assets/jq-deadbeef.wasm", "assets/vendor-nope.js", "styles/gone.css"):
-        resp = await router.serve_spa(_req(spa_path=missing))
+        resp = await router.serve_spa(path_params_request(spa_path=missing))
         assert resp.status_code == 404, missing
         assert "text/html" not in (resp.headers.get("content-type") or ""), missing
 
@@ -326,7 +320,7 @@ async def test_spa_missing_asset_extension_404s_not_shell(studio_env):
 async def test_spa_missing_extensionless_route_serves_shell(studio_env):
     # A history-API deep link (no file extension on the last segment) keeps the
     # index.html fallthrough so client-side routing works on hard refresh.
-    resp = await router.serve_spa(_req(spa_path="agents/settings"))
+    resp = await router.serve_spa(path_params_request(spa_path="agents/settings"))
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "text/html; charset=utf-8"
     assert 'type="importmap"' in bytes(resp.body).decode()
@@ -336,7 +330,7 @@ async def test_spa_existing_wasm_served_as_application_wasm(studio_env):
     # An existing ``.wasm`` asset streams with ``application/wasm`` so the browser's
     # streaming compilation (``WebAssembly.instantiateStreaming``) accepts it.
     (studio_env.dist / "assets" / "jq-a1b2c3.wasm").write_bytes(b"\x00asm\x01\x00\x00\x00")
-    resp = await router.serve_spa(_req(spa_path="assets/jq-a1b2c3.wasm"))
+    resp = await router.serve_spa(path_params_request(spa_path="assets/jq-a1b2c3.wasm"))
     assert resp.status_code == 200
     assert resp.media_type == "application/wasm"
 
@@ -344,14 +338,14 @@ async def test_spa_existing_wasm_served_as_application_wasm(studio_env):
 async def test_spa_csp_declares_worker_src_self(studio_env):
     # ``worker-src 'self'`` is explicit so the Web Worker policy does not silently
     # inherit ``script-src`` — the studio's jq worker loads first-party.
-    resp = await router.serve_spa(_req(spa_path="tools"))
+    resp = await router.serve_spa(path_params_request(spa_path="tools"))
     csp = resp.headers["content-security-policy"]
     assert "worker-src 'self'" in csp
 
 
 async def test_spa_csp_declares_media_src_self(studio_env):
     # The shell's audio/video players load the same-origin served-media route.
-    resp = await router.serve_spa(_req(spa_path="tools"))
+    resp = await router.serve_spa(path_params_request(spa_path="tools"))
     directives = [directive.strip() for directive in resp.headers["content-security-policy"].split(";")]
     assert "media-src 'self'" in directives
 
@@ -412,12 +406,12 @@ def test_non_api_non_get_is_native_405(studio_env):
 
 async def test_spa_disabled_when_dist_unset(studio_env, monkeypatch):
     monkeypatch.setattr(router, "plugins_settings", lambda: SimpleNamespace(studio_dist_path=None))
-    resp = await router.serve_spa(_req(spa_path="tools"))
+    resp = await router.serve_spa(path_params_request(spa_path="tools"))
     assert resp.status_code == 404
 
 
 async def test_oauth_static_html_carries_security_headers(studio_env):
-    resp = await router.serve_spa(_req(spa_path="oauth-callback.html"))
+    resp = await router.serve_spa(path_params_request(spa_path="oauth-callback.html"))
     assert resp.status_code == 200
     assert resp.headers["content-type"] == "text/html; charset=utf-8"
     assert resp.headers["x-content-type-options"] == "nosniff"
@@ -434,7 +428,7 @@ async def test_spa_traversal_escaping_root_never_serves_file(studio_env, tmp_pat
     # out-of-bundle file: containment fails and the request falls through to the
     # dataless shell, never the requested bytes.
     (tmp_path / "config").write_text("OUT_OF_BUNDLE_SECRET", encoding="utf-8")
-    resp = await router.serve_spa(_req(spa_path="static/../../config"))
+    resp = await router.serve_spa(path_params_request(spa_path="static/../../config"))
     assert resp.status_code == 200
     body = bytes(resp.body).decode()
     assert "OUT_OF_BUNDLE_SECRET" not in body
@@ -447,7 +441,7 @@ async def test_spa_symlink_escaping_root_never_serves_target(studio_env, tmp_pat
     outside = tmp_path / "outside-secret.js"
     outside.write_text("OUTSIDE_SYMLINK_SECRET", encoding="utf-8")
     (studio_env.dist / "leak.js").symlink_to(outside)
-    resp = await router.serve_spa(_req(spa_path="leak.js"))
+    resp = await router.serve_spa(path_params_request(spa_path="leak.js"))
     body = bytes(resp.body).decode()
     assert "OUTSIDE_SYMLINK_SECRET" not in body
 

@@ -37,13 +37,14 @@ def routes(monkeypatch) -> _RoutesManager:
 
 def _route(route_name: str, target_name: str) -> ApiConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name=target_name,
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
@@ -82,7 +83,9 @@ async def _assert_still_on_version_2() -> None:
     assert (await instance.app.presets.store.get_active_body("p")).fixed_kwargs == {"units": "good"}
 
 
-def test_a_rollback_to_a_version_that_cannot_bind_a_bound_route_is_refused(pg, routes: _RoutesManager) -> None:
+def test_a_rollback_to_a_version_that_cannot_bind_a_bound_route_is_refused(
+    versioning_pg, routes: _RoutesManager
+) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app.conversations.register_target_validator("tool", "weather", _weather_validator)
@@ -101,7 +104,9 @@ def test_a_rollback_to_a_version_that_cannot_bind_a_bound_route_is_refused(pg, r
     asyncio.run(run())
 
 
-def test_a_rollback_to_a_version_that_breaks_a_composing_route_is_refused(pg, routes: _RoutesManager) -> None:
+def test_a_rollback_to_a_version_that_breaks_a_composing_route_is_refused(
+    versioning_pg, routes: _RoutesManager
+) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             instance.app.conversations.register_target_validator("tool", "plan_tool", _plan_validator)

@@ -19,28 +19,42 @@ async def test_list_returns_records_and_prefix_no_token_multipage(store) -> None
             name=f"n{i:02d}",
             ttl_seconds=None,
             tool_kwargs={"i": i},
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             require_api_key=False,
-            created_by="bob",
+            ownership={"owner": "bob", "visibility": "private", "shared_with": None, "enabled": True},
         )
         tokens[r["name"]] = r["token"]
     listing = await list_trigger_links()
-    assert listing["total"] == 25
-    for record in listing["items"]:
+    assert len(listing) == 25
+    for row in listing:
+        record = row.record.model_dump()
         assert "token" not in record
-        assert set(record) >= {
-            "name",
-            "topic",
-            "execution_key",
-            "tool_kwargs",
-            "created_by",
-            "created_at",
-            "expires_at",
-            "token_hash_prefix",
-        }
-        assert len(record["token_hash_prefix"]) == 12
-        assert record["token_hash_prefix"] == hash_api_key(tokens[record["name"]])[:12]
+        assert set(record) >= {"name", "topic", "runs_as", "tool_kwargs", "owner", "created_at", "expires_at"}
+        assert record["owner"] == "bob"
+        assert len(row.token_hash_prefix) == 12
+        assert row.token_hash_prefix == hash_api_key(tokens[row.record.name])[:12]
+
+
+async def test_list_is_ordered_by_name_whatever_the_scan_order(store, monkeypatch) -> None:
+    for name in ("b", "c", "a"):
+        await create_trigger_link(
+            topic="t",
+            name=name,
+            ttl_seconds=None,
+            tool_kwargs=None,
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+            require_api_key=False,
+            ownership={"owner": "bob", "visibility": "private", "shared_with": None, "enabled": True},
+        )
+    scanned = [store.settings.trigger_name_key(name) for name in ("c", "a", "b")]
+
+    async def scan(cursor=0, match=None, count=None):
+        return 0, scanned
+
+    monkeypatch.setattr(store.redis, "scan", scan)
+    assert [row.record.name for row in await list_trigger_links()] == ["a", "b", "c"]
 
 
 async def test_list_skips_permanent_orphan_warns_but_nil_race_silent(store, caplog) -> None:
@@ -50,16 +64,16 @@ async def test_list_skips_permanent_orphan_warns_but_nil_race_silent(store, capl
         name="alive",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     # A PERMANENT orphan: a name key with a hash whose record is absent.
     store.redis._set_str(store.settings.trigger_name_key("orphan"), "a" * 64)
     with caplog.at_level("WARNING"):
         listing = await list_trigger_links()
-    assert {r["name"] for r in listing["items"]} == {"alive"}
+    assert {row.record.name for row in listing} == {"alive"}
     assert "orphan" in caplog.text  # the permanent orphan is logged by name
 
 
@@ -70,10 +84,10 @@ async def test_list_skips_a_record_missing_a_required_field(store, caplog) -> No
         name="alive",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     # A corrupt record (body missing ``require_api_key``) is skipped with a WARNING
     # rather than taking the whole listing down.
@@ -85,17 +99,18 @@ async def test_list_skips_a_record_missing_a_required_field(store, caplog) -> No
             {
                 "name": "corrupt",
                 "topic": "t",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp-fire",
+                "owner": "deployment",
+                "runs_as": "k-fire",
+                "runs_as_fingerprint": "fp-fire",
                 "created_at": "2030-01-01T00:00:00",
             }
         ),
     )
     with caplog.at_level("WARNING"):
         listing = await list_trigger_links()
-    assert {r["name"] for r in listing["items"]} == {"alive"}
+    assert {row.record.name for row in listing} == {"alive"}
     assert "corrupt" in caplog.text  # the corrupt record is logged by name
-    assert "require_api_key" in caplog.text  # naming the missing field
+    assert "require_api_key" in caplog.text  # naming the field the validation refused
 
 
 async def test_list_nil_name_race_logs_nothing(store, caplog) -> None:
@@ -104,15 +119,15 @@ async def test_list_nil_name_race_logs_nothing(store, caplog) -> None:
         name="alive",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     # An expiring name key that vanishes before MGET is a pure TTL race — no warning.
     store.redis._set_str(store.settings.trigger_name_key("racing"), "b" * 64, ex=5)
     store.redis.advance(6)
     with caplog.at_level("WARNING"):
         listing = await list_trigger_links()
-    assert {r["name"] for r in listing["items"]} == {"alive"}
+    assert {row.record.name for row in listing} == {"alive"}
     assert "racing" not in caplog.text

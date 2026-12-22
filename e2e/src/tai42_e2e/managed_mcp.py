@@ -14,8 +14,7 @@ from typing import TYPE_CHECKING
 
 import httpx
 
-from tai42_e2e import diagnostics
-from tai42_e2e.booting import allocate_and_build
+from tai42_e2e.booting import boot_seeded_stack, seed_nothing
 from tai42_e2e.manifests import build_replicas_mcp_stack
 from tai42_e2e.ports import allocate_port
 from tai42_e2e.stack import TaiStack
@@ -129,7 +128,5 @@ def replicas_mcp_stack(infra: Infra, root: Path, server: ManagedHttpMcpServer) -
     on both replicas, one not yet started leaves ``acme`` on each replica's failed list. The
     stack is torn down on exit; the server is not (the caller owns it)."""
     builder = functools.partial(build_replicas_mcp_stack, mcp_url=server.url)
-    resources, config = allocate_and_build(infra, root, builder, None, False)
-    stack = TaiStack(config, infra, resources, root)
-    with stack, diagnostics.track(stack):
+    with boot_seeded_stack(infra, root, builder, seed_nothing) as (stack, _):
         yield stack

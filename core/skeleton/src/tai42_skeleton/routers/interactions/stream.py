@@ -12,12 +12,13 @@ from typing import TYPE_CHECKING, Any
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response, StreamingResponse
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.doors import register_door
 
-from tai42_skeleton.access_control.user import request_identity
 from tai42_skeleton.app.admission import mark_current_request_drain_exempt
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
 from tai42_skeleton.interactions.caller_ask import is_caller_ask
+from tai42_skeleton.interactions.readers import AskReader, current_reader
 from tai42_skeleton.interactions.settings import (
     INTERACTIONS_NOT_CONFIGURED_CODE,
     INTERACTIONS_NOT_CONFIGURED_MESSAGE,
@@ -29,10 +30,15 @@ from tai42_skeleton.interactions.store import (
     InteractionStore,
     as_str,
 )
-from tai42_skeleton.operations.interactions import _add_data
+from tai42_skeleton.interactions.store.address import AskAddress
+from tai42_skeleton.operations.interactions import pending_frame
+from tai42_skeleton.routers.interactions.family_door import API_INTERACTIONS_DOOR
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis
+
+
+register_door(API_INTERACTIONS_DOOR)
 
 logger = logging.getLogger(__name__)
 
@@ -146,17 +152,15 @@ async def _frame_for_event(
     conn: Any,
     cursor: str,
     *,
-    restricted: bool,
-    restricted_id: str | None,
+    reader: AskReader,
 ) -> str | None:
     """Map ONE stream entry to a rendered SSE frame string, or ``None`` when it is filtered or skipped.
 
-    A RESTRICTED caller (owner claim present) sees ONLY interactions addressed to it:
-    an ``add`` frame is filtered on the record's ``audience == <own id>``, and an
-    ``answered``/``removed`` frame on the audience the store stamps into the event
-    payload. A malformed entry (missing required field) or an entry whose state pruned
-    between the event and this read yields ``None`` — one bad or gone event never tears
-    down the tail. A ``reason`` tag rides a removed frame when the store set one
+    A caller sees only the asks it reads (:class:`~tai42_skeleton.interactions.readers.AskReader`):
+    an ``add`` frame is gated on the record's address, and an ``answered``/``removed`` frame on
+    the address the store stamps into the event payload. A malformed entry (missing required
+    field) or an entry whose state pruned between the event and this read yields ``None`` — one
+    bad or gone event never tears down the tail. A ``reason`` tag rides a removed frame when the store set one
     (``"cancelled"`` for an operator per-interaction cancel), absent otherwise.
     """
     event_type = fields.get("type")
@@ -178,13 +182,11 @@ async def _frame_for_event(
             # card off an add, so the later answered/removed frames reference an id it
             # never learned and are inert.
             return None
-        if restricted and state.request.audience != restricted_id:
+        if not reader.reads(AskAddress.of_request(state.request)):
             return None
-        return _frame(ADD_EVENT, _add_data(state.request), cursor)
+        return _frame(ADD_EVENT, pending_frame(state.request), cursor)
     if event_type in (ANSWERED_EVENT, REMOVED_EVENT):
-        # An absent audience field is an unaddressed question, which a restricted
-        # caller never sees.
-        if restricted and fields.get("audience") != restricted_id:
+        if not reader.reads(AskAddress.of_fields(fields)):
             return None
         terminal_frame: dict[str, str] = {"interaction_id": interaction_id, "group_id": group_id}
         reason = fields.get("reason")
@@ -206,8 +208,7 @@ async def _stream_events(request: Request, store: InteractionStore, cursor: str)
     The tail outlives settings reloads, so it keeps no settings object: each read goes
     through the cached accessor at the point of use.
     """
-    _user_id, restricted_id = request_identity()
-    restricted = restricted_id is not None
+    reader = current_reader()
 
     # Exempt this request from its serving generation's retire drain now: the tail can
     # never drain, so a retire that waited on it would burn its whole budget and, on a
@@ -231,8 +232,8 @@ async def _stream_events(request: Request, store: InteractionStore, cursor: str)
     tail_redis = _pkg.interactions_settings().redis.model_copy(update={"socket_timeout": None})
     # Keepalive cadence is governed by a monotonic loop-clock DEADLINE, not by
     # whether a given XREAD returned events. Any global-stream event (including one
-    # filtered out for a restricted caller) makes XREAD return early; tying the
-    # keepalive to that would let a restricted caller infer other identities'
+    # filtered out for this caller) makes XREAD return early; tying the
+    # keepalive to that would let a caller infer other identities'
     # activity timing from keepalive jitter. Instead XREAD blocks only until the
     # next deadline, the keepalive fires when the deadline passes, and the deadline
     # resets only on a frame actually yielded to THIS caller — so the cadence is
@@ -259,15 +260,13 @@ async def _stream_events(request: Request, store: InteractionStore, cursor: str)
                 for message_id, data in messages:
                     cursor = as_str(message_id)
                     fields = {as_str(k): as_str(v) for k, v in data.items()}
-                    frame = await _frame_for_event(
-                        fields, store, tail_conn, cursor, restricted=restricted, restricted_id=restricted_id
-                    )
+                    frame = await _frame_for_event(fields, store, tail_conn, cursor, reader=reader)
                     if frame is not None:
                         yield frame
                         yielded = True
             # The keepalive is deadline-driven: it fires whenever the monotonic
             # deadline passes and no frame reached THIS caller this window — whether
-            # XREAD returned nothing OR only events filtered out for a restricted
+            # XREAD returned nothing OR only events filtered out for this
             # caller. A frame that DID reach the caller restarts the countdown (it
             # doubles as liveness); a window of only filtered events leaves the
             # deadline untouched, so the caller's cadence stays independent of other
@@ -281,6 +280,7 @@ async def _stream_events(request: Request, store: InteractionStore, cursor: str)
 
 @http_surface().custom_route(
     "/api/interactions/stream",
+    door=API_INTERACTIONS_DOOR.name,
     methods=["GET"],
     summary="Stream the interactions inbox live tail",
     tags=["interactions"],

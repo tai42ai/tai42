@@ -9,10 +9,11 @@ events, with the values filled so far, to :func:`react` — the single seam that
 * type-validates the partial values against the stored schema's property types, reusing the
   answer path's own schema caps (``schema_mismatch``), never a reinvented check — a value's
   declared shape is checked by the surface before a reaction and by the answer door after submit;
-* runs the asker's ``reaction_tool`` through ``run_tool`` under the stored rebound identity and
-  state context (exactly as the continuation does), as a bounded run of ONE deadline set here: it
-  is cut a little ahead of the deadline, so its own failure handling runs, and a handler that
-  raises or times out surfaces LOUDLY — never a stale or silent value;
+* runs the asker's ``reaction_tool`` through ``run_tool`` as the park's run, inside its
+  ``continuation`` frame (the stored identity rebound, the captured context under the
+  ``continuation`` door), as a bounded run of ONE deadline set here: it is cut a little ahead of
+  the deadline, so its own failure handling runs, and a handler that raises or times out surfaces
+  LOUDLY — never a stale or silent value;
 * validates the returned FORM UPDATE against the form's own schema (values/errors only for
   declared fields, a ``null`` value clearing its field, options only for option-bearing fields,
   display only for declared slots);
@@ -37,7 +38,6 @@ never a submitted value), so no submitted check applies there — nothing unvett
 from __future__ import annotations
 
 import logging
-from contextlib import AbstractContextManager, nullcontext
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
@@ -55,15 +55,17 @@ from tai42_contract.interactions import (
     PageAdvancedEvent,
     SubmittedEvent,
 )
+from tai42_contract.states import StateContext
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions import display_blocks_of, display_slot_text
+from tai42_kit.model_refusals import refusals_text
 from tai42_kit.utils.run_bound import RunBound, bounded_run
 
 from tai42_skeleton.interactions.answer_check import schema_mismatch
+from tai42_skeleton.interactions.continuation_frame import continuation_frame
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
 from tai42_skeleton.interactions.store import InteractionStore
-from tai42_skeleton.states.context import state_context
 
 logger = logging.getLogger(__name__)
 
@@ -142,7 +144,7 @@ def _normalize_event(event: Any, reactions: FormReactions) -> dict[str, Any]:
     try:
         parsed = _EVENT_ADAPTER.validate_python(event)
     except ValidationError as exc:
-        raise FormReactionRequestError(f"invalid reaction event: {_first_error(exc)}") from None
+        raise FormReactionRequestError(f"invalid reaction event: {refusals_text(FormReactionEvent, exc)}") from None
     if isinstance(parsed, FieldChangedEvent) and parsed.field not in reactions.field_changed:
         raise FormReactionRequestError(f"field_changed event names {parsed.field!r}, not a declared field trigger")
     if isinstance(parsed, PageAdvancedEvent) and parsed.page not in reactions.page_advanced:
@@ -150,13 +152,6 @@ def _normalize_event(event: Any, reactions: FormReactions) -> dict[str, Any]:
     if isinstance(parsed, SubmittedEvent) and not reactions.submitted:
         raise FormReactionRequestError("submitted is not a declared reaction trigger")
     return parsed.model_dump(mode="json")
-
-
-def _first_error(exc: ValidationError) -> str:
-    # The first validation fault as ``<location>: <message>``; the event carries no secret.
-    error = exc.errors()[0]
-    location = ".".join(str(part) for part in error["loc"])
-    return f"{location}: {error['msg']}" if location else error["msg"]
 
 
 def _validate_update_values(values: Any, schema: dict[str, Any], declared: set[str]) -> None:
@@ -261,28 +256,22 @@ async def _run_reaction(
     reaction_tool: str,
     identity: str,
     fingerprint: str | None,
-    state_ctx: Any,
+    state_ctx: StateContext | None,
     asked_by: list[str],
     interaction_id: str,
     event: dict[str, Any],
     values: dict[str, Any],
     deadline: float,
 ) -> Any:
-    # Run the asker's reaction handler through ``run_tool`` under the stored rebound identity
-    # and state context (the continuation's identity), bounded by the one deadline. The bound
-    # cuts the handler, which may handle that as its own failure; a raise or a deadline miss
-    # surfaces LOUDLY as a handler error — never a stale/silent value. STATELESS: nothing is
-    # recorded, resolved, or rewritten.
-    from tai42_skeleton.authz.execution import bind_execution_identity
-
+    # The handler runs as the park's identity, inside its ``continuation`` frame, bounded by the one
+    # deadline; its saves name the row of the dispatch it runs in. The bound cuts the handler, which
+    # may handle that as its own failure; a raise or a deadline miss surfaces LOUDLY as a handler
+    # error — never a stale/silent value. STATELESS: nothing is recorded, resolved, or rewritten.
     args = {"interaction_id": interaction_id, "event": event, "values": values}
-    park_ctx: AbstractContextManager[Any] = state_context(state_ctx) if state_ctx is not None else nullcontext()
     bound: RunBound | None = None
     try:
-        async with bind_execution_identity(identity, bound_fingerprint=fingerprint or ""):
-            with park_ctx:
-                async with bounded_run(deadline) as bound:
-                    return await tai42_app.tools.run_tool(reaction_tool, args, continues_chain=asked_by)
+        async with continuation_frame(identity, fingerprint, state_ctx), bounded_run(deadline) as bound:
+            return await tai42_app.tools.run_tool(reaction_tool, args, continues_chain=asked_by)
     except Exception as exc:
         if isinstance(exc, TimeoutError) and bound is not None and bound.timed_out():
             logger.exception(

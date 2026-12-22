@@ -16,9 +16,10 @@ medium assigned the send (empty when the medium exposes none), never a bool.
 Before either send, ``resolve_address`` gives the :class:`ChannelAddress` the
 channel would send to, or raises :class:`ChannelAddressError`.
 
-When the platform takes a delivered question down by a path that is not the channel's own
-forwarded reply, it hands the channel a :class:`ChannelWithdrawal` through the channel's
-optional ``withdraw`` member, so the channel releases what it kept for that question.
+When a delivered question ends by a path that is not the channel's own forwarded reply, the
+platform hands the channel a :class:`ChannelSettlement` through the channel's optional
+``settle`` member, so the channel releases what it kept for that question and settles what its
+medium shows of it.
 
 A channel whose medium limits free-form replies to a window after the client's last message
 reports that window as a :class:`ReplyWindow` through its optional ``reply_window`` member.
@@ -60,8 +61,8 @@ from tai42_contract.channels.options import NOTIFICATION_OPTION_MAX_CHARS as NOT
 from tai42_contract.channels.options import NOTIFICATION_OPTIONS_MAX as NOTIFICATION_OPTIONS_MAX
 from tai42_contract.channels.protocol import Channel
 from tai42_contract.channels.reply_window import ReplyWindow
+from tai42_contract.channels.settlement import ChannelSettlement, SettlementEnd, is_settlement_end
 from tai42_contract.channels.templates import ChannelTemplate
-from tai42_contract.channels.withdrawal import ChannelWithdrawal
 
 __all__ = [
     "NOTIFICATION_FOOTER_MAX_CHARS",
@@ -75,8 +76,8 @@ __all__ = [
     "ChannelDeliveryError",
     "ChannelInputError",
     "ChannelNotification",
+    "ChannelSettlement",
     "ChannelTemplate",
-    "ChannelWithdrawal",
     "Correlation",
     "CorrelationStore",
     "InboundAnswerOutcome",
@@ -88,9 +89,11 @@ __all__ = [
     "ReplyOption",
     "ReplyWindow",
     "SendOutcome",
+    "SettlementEnd",
     "check_footer",
     "check_header",
     "check_interactive_composition",
     "check_options",
     "check_sections",
+    "is_settlement_end",
 ]

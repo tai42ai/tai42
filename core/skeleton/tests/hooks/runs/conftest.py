@@ -7,7 +7,8 @@
   same store (on Redis a second instance; in memory the same one), and ``as_process`` makes this
   process claim under another claimer id, as a second process would.
 * ``world`` binds a fake ``tai42_app`` whose tools, ``$parked`` read and visit a test scripts.
-* ``notices`` records the operator notifications the loud path writes.
+* ``notices`` records the deployment-wide failed-run notices the loud path writes, which the hook's
+  owner also reads.
 * ``tool_runs_store`` turns the tool-run store on over an in-process fake.
 """
 
@@ -16,7 +17,6 @@ from __future__ import annotations
 import asyncio
 import importlib
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -27,7 +27,7 @@ from fakeredis import aioredis
 from prometheus_client import REGISTRY
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams, HookSubject
-from tai42_contract.interactions import ParkedEntry, VisitAct, VisitOutcome
+from tai42_contract.interactions import ParkedEntry, ToolHandOver, VisitAct, VisitOutcome
 from tai42_contract.states import StateContext, SubjectCandidates
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import (
@@ -37,19 +37,27 @@ from tai42_contract.tools import (
     reset_current_tool_invocation,
     set_current_tool_invocation,
 )
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import park_until
 from tai42_kit.utils.state_context import current_state_context
 
 from tai42_skeleton.authz.execution_identity import get_execution_identity
+from tai42_skeleton.hooks.managers import base_hooks_manager
 from tai42_skeleton.hooks.managers.base_hooks_manager import BaseHooksManager
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.models import HookRun
 from tai42_skeleton.hooks.settings import HooksSettings
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
+from tai42_skeleton.interactions import continuation_frame
 
 from ..._fakes.interactions_redis import FakeRedis as InteractionsFakeRedis
+from ..._fakes.mcp_surface import remove_every_surface_tool
+from ..._fakes.template_renderer import FakeTemplateRenderer
+from ..._fakes.tool_hand_over import visit_handed_over
 from ..._fakes.tool_runs_redis import FakeRedis as ToolRunsFakeRedis
+from ..._interactions_store import configure_interactions_store
+from ...interactions._continuation_support import bind_no_identity
 
 START = 1_800_000_000.0
 
@@ -111,11 +119,7 @@ async def backend(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatc
 
     client = aioredis.FakeRedis(decode_responses=True)
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield client
-
-    monkeypatch.setattr(redis_module, "client_ctx", _ctx)
+    monkeypatch.setattr(redis_module, "client_ctx", client_ctx_yielding(client))
     try:
         yield Backend("redis", client)
     finally:
@@ -153,12 +157,16 @@ def hook(
     tool: str = "probe",
     **fields: Any,
 ) -> HookParams:
+    runs_as = fields.pop("runs_as", "k-hook")
+    # The key's principal is the key itself where a test builds keys acting as themselves.
     return HookParams(
+        owner=fields.pop("owner", runs_as or "deployment"),
         name=name,
         topic=topic,
-        tool=tool,
-        execution_key=fields.pop("execution_key", "k-hook"),
-        execution_key_fingerprint=fields.pop("execution_key_fingerprint", "fp-hook"),
+        target_kind="tool",
+        target_name=tool,
+        runs_as=runs_as,
+        runs_as_fingerprint=fields.pop("runs_as_fingerprint", "fp-hook"),
         **fields,
     )
 
@@ -167,12 +175,6 @@ def metric(name: str, **labels: str) -> float:
     """A Prometheus sample's value, ``0`` before it is first counted."""
     value = REGISTRY.get_sample_value(name, labels or None)
     return 0.0 if value is None else value
-
-
-async def settle_loop(turns: int = 20) -> None:
-    """Let the spawned tasks run up to their next real wait."""
-    for _ in range(turns):
-        await asyncio.sleep(0)
 
 
 # -- the fake app -------------------------------------------------------------------
@@ -245,15 +247,38 @@ def blocked(gate: asyncio.Event, started: asyncio.Event | None = None) -> Behavi
     async def _run(call: ToolCall) -> Any:
         if started is not None:
             started.set()
-        await gate.wait()
+        await park_until(gate)
         return {"ok": True}
 
     return _run
 
 
-class _InlineResources:
-    async def render_templated_text(self, text, locale=None):
-        return text.content
+def record_evaluated_contracts(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Record the name of each door contract the hooks manager evaluates, in order; the evaluation runs as it would."""
+    seen: list[str] = []
+    real = base_hooks_manager.evaluate_door_contract
+
+    async def _evaluate(contract, payload, parked):
+        seen.append(contract.name)
+        return await real(contract, payload, parked)
+
+    monkeypatch.setattr(base_hooks_manager, "evaluate_door_contract", _evaluate)
+    return seen
+
+
+def fail_run_once(monkeypatch: pytest.MonkeyPatch, manager: BaseHooksManager) -> list[str]:
+    """Make ``manager``'s first ``_fail_run`` raise as a down run store and record its run id; later calls run."""
+    fail_run = manager._fail_run
+    refused: list[str] = []
+
+    async def _fail_once(*args):
+        if not refused:
+            refused.append(args[0])
+            raise ConnectionError("run store down")
+        return await fail_run(*args)
+
+    monkeypatch.setattr(manager, "_fail_run", _fail_once)
+    return refused
 
 
 @dataclass
@@ -263,7 +288,8 @@ class FakeInteractions:
     ``list_parked_for`` raises the queued ``parked_faults`` first (one per read), waits on
     ``parked_gate`` when one is set, then answers ``parked``. ``visit`` notifies ``on_act`` before
     the cancels and before the start, as the real visit does, and drives the start; it drives no
-    resume or take. ``settle_visit_claim`` answers the ids listed in ``gone``.
+    resume or take. ``hand_over_to_tool`` records each fire in ``tool_hand_overs`` and drives ``visit``.
+    ``settle_visit_claim`` answers the ids listed in ``gone``.
     """
 
     parked: list[ParkedEntry] = field(default_factory=list)
@@ -272,6 +298,7 @@ class FakeInteractions:
     parked_started: asyncio.Event = field(default_factory=asyncio.Event)
     parked_reads: list[StateContext | None] = field(default_factory=list)
     visit_calls: list[SimpleNamespace] = field(default_factory=list)
+    tool_hand_overs: list[ToolHandOver] = field(default_factory=list)
     cancelled: list[str] = field(default_factory=list)
     on_cancel: Callable[[list[str]], Awaitable[None]] | None = None
     gone: set[str] = field(default_factory=set)
@@ -283,7 +310,7 @@ class FakeInteractions:
         self.parked_reads.append(context)
         self.parked_started.set()
         if self.parked_gate is not None:
-            await self.parked_gate.wait()
+            await park_until(self.parked_gate)
         if self.parked_faults:
             raise self.parked_faults.pop(0)
         return list(self.parked)
@@ -292,6 +319,10 @@ class FakeInteractions:
         self.order.append("settle")
         self.settle_calls.append(act)
         return tuple(i for i in act.interaction_ids if i in self.gone)
+
+    async def hand_over_to_tool(self, fire: ToolHandOver) -> VisitOutcome:
+        self.tool_hand_overs.append(fire)
+        return await visit_handed_over(self.visit, fire)
 
     async def visit(
         self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True, on_act=None
@@ -345,7 +376,7 @@ class FakeInteractions:
 class FakeApp:
     def __init__(self) -> None:
         self.tools = FakeTools()
-        self.storage = SimpleNamespace(resource_manager=_InlineResources())
+        self.storage = SimpleNamespace(resource_manager=FakeTemplateRenderer())
         self.interactions = FakeInteractions()
 
 
@@ -361,7 +392,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> FakeApp:
 
 @pytest.fixture(autouse=True)
 def notices(monkeypatch: pytest.MonkeyPatch) -> list[str]:
-    """The operator notifications the loud path writes, with a configured feed."""
+    """The deployment-wide failed-run notices the loud path writes, with a configured feed."""
     from tai42_skeleton.channels import notifications_sink
     from tai42_skeleton.interactions import settings as interactions_settings_module
 
@@ -385,11 +416,7 @@ def tool_runs_store(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     fake = ToolRunsFakeRedis()
     settings = ToolRunsSettings()
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(ops, "client_ctx", ctx)
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
     monkeypatch.setattr(ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
     return SimpleNamespace(fake=fake, store=ops.ToolRunStore(settings.key_prefix), ops=ops)
@@ -424,7 +451,7 @@ class _RealApp:
 
     def __init__(self, app: Any) -> None:
         self._app = app
-        self.storage = SimpleNamespace(resource_manager=_InlineResources())
+        self.storage = SimpleNamespace(resource_manager=FakeTemplateRenderer())
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._app, name)
@@ -458,7 +485,7 @@ class RealWorld:
             continuation_tool="resume_tool",
             continuation_identity="svc-key",
             continuation_state_context=StateContext(
-                door="conversation", candidates=park_candidates(), actor="u-1", turn_id="t-1"
+                door="api:conversations-messages", candidates=park_candidates(), thread=None, actor="u-1", turn_id="t-1"
             ),
             expiry_at=expiry,
             run_delivery_id=f"rd-{iid}",
@@ -515,6 +542,8 @@ async def real_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RealWorld
     interactions Redis; tool-run store off."""
     from tai42_skeleton.app import instance
     from tai42_skeleton.interactions import continuation as continuation_module
+    from tai42_skeleton.interactions import continuation_due
+    from tai42_skeleton.interactions import delivery_ladder as delivery_ladder_module
     from tai42_skeleton.interactions import parked_runs as parked_runs_module
     from tai42_skeleton.interactions import visit as visit_module
     from tai42_skeleton.interactions.settings import InteractionsSettings
@@ -523,13 +552,11 @@ async def real_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RealWorld
 
     monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     settings = InteractionsSettings()
     fake_redis = InteractionsFakeRedis()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake_redis
+    fake_client_ctx = client_ctx_yielding(fake_redis)
 
     monkeypatch.setattr(visit_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(visit_module, "interactions_settings", lambda: settings)
@@ -538,20 +565,15 @@ async def real_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RealWorld
     monkeypatch.setattr(parked_runs_module, "interactions_settings", lambda: settings)
     monkeypatch.setattr(parked_runs_module, "interactions_store_configured", lambda: True)
     monkeypatch.setattr(continuation_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(continuation_due, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(delivery_ladder_module, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(continuation_module, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(continuation_due, "interactions_settings", lambda: settings)
+    monkeypatch.setattr(delivery_ladder_module, "interactions_settings", lambda: settings)
 
-    @asynccontextmanager
-    async def _fake_bind(identity, *, bound_fingerprint=""):
-        yield
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", bind_no_identity)
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _fake_bind)
-
-    async def _clear() -> None:
-        provider = instance.app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-    await _clear()
+    await remove_every_surface_tool()
     monkeypatch.setattr(tai42_app, "_impl", _RealApp(instance.app))
     manifest = Manifest.model_validate(
         {
@@ -568,7 +590,7 @@ async def real_world(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[RealWorld
             settings=settings,
             reads={"get_state": InteractionStore.get_state, "outcome_waiting": InteractionStore.outcome_waiting},
         )
-    await _clear()
+    await remove_every_surface_tool()
 
 
 def operator(monkeypatch: pytest.MonkeyPatch, manager: BaseHooksManager) -> Any:

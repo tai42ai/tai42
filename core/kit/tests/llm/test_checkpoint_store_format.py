@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any, cast
 
 import pytest
-
-pytest.importorskip("langgraph")
-
 from langgraph.checkpoint.base import empty_checkpoint
 
 from tai42_kit.llm.checkpoint import checkpoint as cp
@@ -26,6 +22,7 @@ from tai42_kit.llm.checkpoint.store_format import (
 from tai42_kit.llm.checkpoint.stores import redis as redis_store_mod
 from tai42_kit.llm.checkpoint.stores.memory import MemoryCheckpointValueStore, MemoryFinishedThreadLedger
 
+from ..env_gated_tiers import require_real_pg  # noqa: TID252 shared across the suite's packages
 from ._real_redis import real_redis_url
 
 _METADATA: dict[str, Any] = {"source": "input", "step": 0, "parents": {}}
@@ -50,8 +47,8 @@ async def _gate(resource: CheckpointResource) -> None:
     await ensure_store_format(checkpoint_provider(resource.provider), resource)
 
 
-def test_the_generation_is_four():
-    assert CHECKPOINT_STORE_FORMAT_GENERATION == 4
+def test_the_generation_is_five():
+    assert CHECKPOINT_STORE_FORMAT_GENERATION == 5
 
 
 class _FakeStore:
@@ -118,7 +115,6 @@ async def test_the_in_process_store_always_passes():
 # --------------------------------------------------------------------------- #
 @pytest.fixture
 async def sqlite_store(tmp_path) -> AsyncIterator[tuple[Any, CheckpointResource]]:
-    pytest.importorskip("aiosqlite")
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
     resource, close = await checkpoint_provider("sqlite").open(str(tmp_path / "store.db"))
@@ -192,8 +188,7 @@ async def test_sqlite_marked_store_with_data_proceeds(sqlite_store):
 # --------------------------------------------------------------------------- #
 @pytest.fixture
 async def postgres_store() -> AsyncIterator[tuple[Any, CheckpointResource]]:
-    if os.environ.get("TAI42_KIT_REAL_PG") not in ("1", "true", "True"):
-        pytest.skip("real-Postgres store-format test is opt-in: set TAI42_KIT_REAL_PG=1 and the PG env")
+    require_real_pg("the Postgres saver's stored format")
     from langgraph.checkpoint.postgres.aio import AsyncPostgresSaver
     from psycopg import AsyncConnection, sql
     from psycopg.conninfo import conninfo_to_dict, make_conninfo
@@ -282,23 +277,27 @@ async def redis_store(monkeypatch) -> AsyncIterator[tuple[Any, CheckpointResourc
     url = real_redis_url()
     from redis.asyncio import Redis as AsyncRedis
 
-    from tai42_kit.llm.checkpoint.codec import GuardedAsyncRedisSaver
+    from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
 
     suffix = uuid.uuid4().hex[:12]
     monkeypatch.setattr(redis_store_mod, "REDIS_FORMAT_KEY", f"tai42:checkpoint:format:{suffix}")
-    client = AsyncRedis.from_url(url)
+    client, search_client = AsyncRedis.from_url(url), AsyncRedis.from_url(url, protocol=3)
     saver = GuardedAsyncRedisSaver(
-        redis_client=client, checkpoint_prefix=f"gate{suffix}", checkpoint_write_prefix=f"gatew{suffix}"
+        redis_client=client,
+        search_client=search_client,
+        checkpoint_prefix=f"gate{suffix}",
+        checkpoint_write_prefix=f"gatew{suffix}",
     )
     cp._guard_saver_serialization(saver, checkpoint_provider("redis"), 65536)
     await saver.asetup()
-    handle = redis_store_mod.RedisHandle(saver, client)
+    handle = redis_store_mod.RedisHandle(saver, client, search_client)
     try:
         yield saver, CheckpointResource("redis", handle, MemoryFinishedThreadLedger(), MemoryCheckpointValueStore())
     finally:
         await client.delete(redis_store_mod.REDIS_FORMAT_KEY)
         await saver.checkpoints_index.delete(drop=True)
         await saver.checkpoint_writes_index.delete(drop=True)
+        await search_client.aclose()
         await client.aclose()
 
 
@@ -375,7 +374,6 @@ async def test_the_gate_runs_at_the_first_saver_build_only(monkeypatch):
 
 
 async def test_a_refused_store_is_closed_and_the_build_fails(monkeypatch, tmp_path):
-    pytest.importorskip("aiosqlite")
     import aiosqlite
     from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 

@@ -22,7 +22,7 @@ cancel / resume / take / start order ONCE for every caller, in this fixed order:
    continuation).
 5. Normalise what came back (from a start or a resume) into caller asks / a re-park / a final
    result — classified PER ASK from the sentinel's two id lists (a ``SuspendedInteraction``) or the
-   store's ``to`` (a ``ResumeBuffered``), never one representative ask.
+   store's ``to`` and what the runs on the way hand on (a ``ResumeBuffered``), never one representative ask.
 
 The delivery of a resumed run's terminal is the platform's, settled by ``receives_outcome`` inside
 the chokepoint: a live inline receiver gets it RETURNED (nothing fired); a receiver-less caller (a
@@ -32,6 +32,7 @@ address or subject-tracks it.
 
 from __future__ import annotations
 
+from contextlib import AbstractContextManager, nullcontext
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -39,6 +40,7 @@ from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     PARK_COMPLETION_WITHDRAWN,
     AnswerFormat,
+    AnswerMismatchError,
     FormReactionClosedError,
     InteractionResponse,
     NoRunResult,
@@ -47,6 +49,7 @@ from tai42_contract.interactions import (
     ParkedEntryGoneError,
     QuestionFormat,
     ResumeBuffered,
+    ResumeHandedOff,
     ResumeItem,
     RunAnswer,
     RunAsksAnswer,
@@ -59,39 +62,44 @@ from tai42_contract.interactions import (
     VisitAct,
     VisitOutcome,
     VisitRequestError,
+    current_caller_ask_landing,
+    declare_holder_caller_ask_landing,
 )
 from tai42_contract.states import StateContext
 from tai42_contract.tools import ToolInvocation, reset_current_tool_invocation, set_current_tool_invocation
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.interactions.park_drivers import owner_of
+from tai42_kit.interactions.park_waited import OpenQuestions, open_questions_behind
 
 from tai42_skeleton.interactions.answer_check import check_answer
+from tai42_skeleton.interactions.caller_questions import caller_questions
 from tai42_skeleton.interactions.continuation import drive_and_deliver
-from tai42_skeleton.interactions.continuation_dispatch import continuation_due_timing
+from tai42_skeleton.interactions.continuation_dispatch import CALLER_RESUMED_BY, continuation_due_timing
 from tai42_skeleton.interactions.kill import kill_park
 from tai42_skeleton.interactions.reaction import (
     SubmittedCheckRejectedError,
     enforce_submitted_check,
 )
 from tai42_skeleton.interactions.settings import interactions_settings, interactions_store_configured
-from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.interactions.store import InteractionStore, response_json
 from tai42_skeleton.runs.chokepoint import note_resumed_interaction
 from tai42_skeleton.states.context import current_state_context
 from tai42_skeleton.states.outbox.drain import run_entry_drain
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable, Callable, Mapping
+    from collections.abc import Awaitable, Callable, Collection, Mapping
 
     from tai42_contract.interactions import InteractionRequest
     from tai42_contract.states import SubjectCandidates
     from tai42_contract.states.binding import StateBinding
 
 
-# The answerer recorded for a caller resume: the resolving run, not a human.
-_RESUMED_BY_CALLER = "caller"
-
 # What ``visit`` classifies a start/resume return into (the ``VisitOutcome.kind`` values).
 _Kind = Literal["result", "asks", "parked", "none"]
+# What a parked outcome stands on: the re-park sentinel, or the wait of a step with nothing to answer now.
+_Wait = SuspendedInteraction | ResumeBuffered
 
 
 async def visit(
@@ -127,7 +135,7 @@ async def visit(
 
     store = InteractionStore(interactions_settings().key_prefix) if interactions_store_configured() else None
     ctx = current_state_context()
-    candidates = ctx.candidates if ctx is not None else None
+    candidates = ctx.addressed_subjects() if ctx is not None else None
 
     # --- 1. Check EVERYTHING before doing anything. ---
     parked, effective_answers = await _pre_check(
@@ -145,9 +153,9 @@ async def visit(
         # --- 3/4/5. At most one action besides cancel, then normalise what came back. ---
         if resumes:
             result = await _drive_resumes(
-                store, ctx, candidates, resumes, parked, receives_outcome, effective_answers, on_act
+                store, candidates, resumes, parked, receives_outcome, effective_answers, on_act
             )
-            kind, value, asks, suspended = await _normalise(store, candidates, result)
+            kind, value, asks, suspended = await _normalise(store, candidates, result, answered=resumes[-1].id)
             return VisitOutcome(
                 action="resumed", cancelled=cancelled, kind=kind, result=value, asks=asks, suspended=suspended
             )
@@ -215,8 +223,9 @@ def _check_resumes(resumes: list[ResumeItem], parked: dict[str, dict[str, Any]])
     """Raise for any resume item that is not a live ``to="caller"``, ``asking`` ask of ONE held step.
 
     Every entry exists (the id guard already ran). A ``to="user"`` id, a payload on a
-    ``finished``/``failed`` entry, resume items spanning two steps/runs, or a payload the ask's
-    declared answer format rejects each raise here BEFORE anything is cancelled or resumed.
+    ``finished``/``failed`` entry, resume items spanning two steps/runs, a payload the ask's
+    declared answer format rejects, or an answer the store cannot hold and read back each raise here
+    BEFORE anything is cancelled or resumed.
 
     Returns the EFFECTIVE answer per resume id — what ``check_answer`` returns for the ask's
     format (identical to the raw payload for every format but FORM, whose conditionally-hidden
@@ -242,17 +251,29 @@ def _check_resumes(resumes: list[ResumeItem], parked: dict[str, dict[str, Any]])
             raise ParkedEntryGoneError(f"interaction {item.id!r} is no longer asking (status {status!r})")
         asked_by = tuple(entry["asked_by"]) if entry.get("asked_by") is not None else None
         steps.add((entry.get("group_id"), asked_by))
-        effective_answers[item.id] = check_answer(
+        answer = check_answer(
             QuestionFormat(
                 answer_format=AnswerFormat(entry["answer_format"]), format_payload=entry.get("format_payload")
             ),
             item.payload,
         )
+        try:
+            response_json(_caller_response(item.id, answer))
+        except UnstorableJsonError as exc:
+            raise AnswerMismatchError(str(exc)) from exc
+        effective_answers[item.id] = answer
     if len(steps) > 1:
         raise VisitRequestError(
             "multi_run", "resume items must belong to ONE step of ONE held run (same group_id and asked_by)"
         )
     return effective_answers
+
+
+def _caller_response(interaction_id: str, answer: Any) -> InteractionResponse:
+    """The response a caller's resume of ``interaction_id`` with ``answer`` records."""
+    return InteractionResponse(
+        interaction_id=interaction_id, answer=answer, answered_by=CALLER_RESUMED_BY, answered_at=_now()
+    )
 
 
 async def _enforce_resume_submitted(
@@ -343,7 +364,6 @@ async def _cancel_all(
 
 async def _drive_resumes(
     store: InteractionStore | None,
-    ctx: StateContext | None,
     candidates: SubjectCandidates | None,
     resumes: list[ResumeItem],
     parked: dict[str, dict[str, Any]],
@@ -362,7 +382,7 @@ async def _drive_resumes(
         raise ParkedEntryGoneError("no interactions store is configured")
     result: Any = None
     for item in resumes:
-        result = await _resume_one(store, ctx, candidates, item, receives_outcome, effective_answers[item.id], on_act)
+        result = await _resume_one(store, candidates, item, receives_outcome, effective_answers[item.id], on_act)
         # The answer was claimed and its continuation driven: record this id on the
         # ambient run record's resumed-interaction list. A pre-check refusal raises
         # before ever reaching here, so nothing is recorded for a refused visit.
@@ -372,7 +392,6 @@ async def _drive_resumes(
 
 async def _resume_one(
     store: InteractionStore,
-    ctx: StateContext | None,
     candidates: SubjectCandidates | None,
     item: ResumeItem,
     receives_outcome: bool,
@@ -385,29 +404,27 @@ async def _resume_one(
     ``run_delivery_id`` are the run's stored values; a lost claim raises
     :class:`ParkedEntryGoneError`. The continuation then runs INLINE, awaited, through
     :func:`drive_and_deliver`, which binds ``resume_origin`` and the park's recorded chain lineage
-    (``resume_lineage``) unconditionally and settles delivery by ``receives_outcome``. The
-    deposited state context of a resume with a receiver is MIXED — the resumer's door/actor with the
-    PARK's subject candidates (:func:`_mixed_context`); one without a receiver runs under the park's
-    own context. ``answer`` is the EFFECTIVE answer ``check_answer`` returned (a FORM's
-    hidden fields dropped) — recorded and delivered, so a resumed run receives the same effective
-    answer every other answer door records. ``on_act`` hears ``before`` right before the
-    claim call and ``committed`` right after the claim committed. The park turn's held writes stay
-    the park's through the drive: :func:`drive_and_deliver` settles them once it has cleared the due
-    record, and until then the committed due record re-drives the run under the park's own context
-    and that re-drive's landing settles them.
+    (``resume_lineage``) unconditionally and settles delivery by
+    ``receives_outcome``. The resumed run writes under the ``continuation`` door with the PARK's
+    captured candidates and actor, never under the resumer's door; with a receiver it runs under the
+    resumer's turn (:func:`_resumer_context`), one without a receiver under the park's own. A caller
+    ask the resumed run raises is judged, with a receiver, by the declaration the resumer stands
+    under (a holder's, else its door's), and without one by the park's stored door declaration.
+    ``answer`` is the EFFECTIVE
+    answer ``check_answer`` returned (a FORM's hidden fields dropped) — recorded and delivered, so
+    a resumed run receives the same effective answer every other answer door records. ``on_act``
+    hears ``before`` right before the claim call and ``committed`` right after the claim committed.
+    The park turn's held writes stay the park's through the drive: :func:`drive_and_deliver` settles
+    them once it has cleared the due record, and until then the committed due record re-drives the
+    run under the park's own context and that re-drive's landing settles them.
     """
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
         state = await store.get_state(r, item.id)
         if state is None:
             raise ParkedEntryGoneError(f"interaction {item.id!r} vanished before its resume claim")
         request = state.request
-        response = InteractionResponse(
-            interaction_id=item.id,
-            answer=answer,
-            answered_by=_RESUMED_BY_CALLER,
-            answered_at=_now(),
-        )
-        due_ttl, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
+        response = _caller_response(item.id, answer)
+        due_horizon, due_first_attempt_at_ms = continuation_due_timing(interactions_settings())
         if on_act is not None:
             await on_act(VisitAct(action="resume", interaction_ids=(item.id,), phase="before"))
         claimed = await store.record_answer(
@@ -415,7 +432,7 @@ async def _resume_one(
             response,
             state.group_id,
             _reply_ttl(request),
-            continuation_due_ttl=due_ttl,
+            continuation_horizon=due_horizon,
             continuation_first_attempt_at_ms=due_first_attempt_at_ms,
         )
         if not claimed:
@@ -425,53 +442,55 @@ async def _resume_one(
         fingerprint = await store.continuation_fingerprint(r, item.id)
 
     park_candidates = (
-        request.continuation_state_context.candidates if request.continuation_state_context is not None else candidates
+        request.continuation_state_context.addressed_subjects()
+        if request.continuation_state_context is not None
+        else candidates
     )
-    return await drive_and_deliver(
-        store,
-        identity=request.continuation_identity or "",
-        fingerprint=fingerprint,
-        tool=request.continuation_tool or "",
-        interaction_id=item.id,
-        answer=answer,
-        # A caller resume is not a medium message: it quotes nothing and carries no params.
-        reply_to_medium_message_id=None,
-        params=None,
-        park_context=request.continuation_state_context,
-        resumer_context=_mixed_context(ctx, park_candidates, request) if receives_outcome else None,
-        park_asked_by=request.asked_by,
-        caller_ask_landing=request.caller_ask_landing,
-        chain_keys=request.chain_keys,
-        delivery=request.delivery,
-        run_delivery_id=request.run_delivery_id,
-        candidates=park_candidates,
-        receives_outcome=receives_outcome,
-        deferred_binding=request.deferred_binding,
-        run_input=request.run_input,
-        door_id=request.door_id,
-        output_stages=request.deferred_output_stages,
+    resumer_landing: AbstractContextManager[None] = (
+        declare_holder_caller_ask_landing(current_caller_ask_landing()) if receives_outcome else nullcontext()
     )
-
-
-def _mixed_context(
-    ctx: StateContext | None, park_candidates: SubjectCandidates | None, request: InteractionRequest
-) -> StateContext | None:
-    """The state context a resume with a receiver writes under: the resumer's door/turn/actor + the PARK's candidates.
-
-    So a resumed run's writes land on the park's subject while their provenance names the door
-    the RESUMER entered through. Falls back to the park's own stored context when the resumer
-    ran under none, under no turn: the resumer has none.
-    """
-    if ctx is not None and park_candidates is not None:
-        return StateContext(
-            door=ctx.door,
+    with resumer_landing:
+        return await drive_and_deliver(
+            store,
+            identity=request.continuation_identity or "",
+            fingerprint=fingerprint,
+            tool=request.continuation_tool or "",
+            interaction_id=item.id,
+            answer=answer,
+            answered_by=response.answered_by,
+            # A caller resume is not a medium message: it quotes nothing and carries no params.
+            reply_to_medium_message_id=None,
+            params=None,
+            park_context=request.continuation_state_context,
+            resumer_context=_resumer_context(request.continuation_state_context) if receives_outcome else None,
+            park_asked_by=request.asked_by,
+            caller_ask_landing=request.caller_ask_landing,
+            chain_keys=request.chain_keys,
+            delivery=request.delivery,
+            run_delivery_id=request.run_delivery_id,
             candidates=park_candidates,
-            actor=ctx.actor,
-            turn_id=ctx.turn_id,
-            inbound_id=ctx.inbound_id,
+            receives_outcome=receives_outcome,
+            deferred_binding=request.deferred_binding,
+            output_stages=request.deferred_output_stages,
+            session=request.session,
         )
-    park_context = request.continuation_state_context
-    return park_context.model_copy(update={"turn_id": None}) if park_context is not None else None
+
+
+def _resumer_context(park_context: StateContext | None) -> StateContext | None:
+    """The state context a resume with a receiver runs under: the park's, under the resumer's turn and inbound.
+
+    The run's reply is the receiver's, so what it holds for that reply is held under the receiver's
+    turn; a resumer with no turn leaves the run none.
+    """
+    if park_context is None:
+        return None
+    ctx = current_state_context()
+    return park_context.model_copy(
+        update={
+            "turn_id": ctx.turn_id if ctx is not None else None,
+            "inbound_id": ctx.inbound_id if ctx is not None else None,
+        }
+    )
 
 
 # --- take ------------------------------------------------------------------
@@ -522,8 +541,7 @@ async def _run_start(
 
     The binding rides the ambient invoked-tool seam to the dispatch chokepoint, which applies it
     around the started target and never around a resume/take/cancel continuation. ``None`` deposits
-    nothing: a bindingless door, or a door whose start applies its binding around its own drive.
-    Token discipline: reset in the ``finally``.
+    nothing. Token discipline: reset in the ``finally``.
     """
     if state_binding is None:
         return await start(extras)
@@ -538,13 +556,14 @@ async def _run_start(
 
 
 async def _normalise(
-    store: InteractionStore | None, candidates: SubjectCandidates | None, value: Any
-) -> tuple[_Kind, Any, list[ParkedEntry], SuspendedInteraction | None]:
+    store: InteractionStore | None, candidates: SubjectCandidates | None, value: Any, *, answered: str | None = None
+) -> tuple[_Kind, Any, list[ParkedEntry], _Wait | None]:
     """Classify a start/resume return into ``(kind, result, asks, suspended)`` PER ASK.
 
     A ``SuspendedInteraction`` with caller asks → ``asks`` (their full entries); with only user asks
-    → ``parked`` (the sentinel). A ``ResumeBuffered`` partitions ``remaining_ids`` by the store's
-    ``to`` → ``asks`` for any caller ask left, else ``parked`` with a sentinel over the user ids.
+    → ``parked`` (the sentinel). A ``ResumeBuffered`` of the step of ``answered`` → ``asks`` for any
+    question left that is the caller's, else ``parked``, its sentinel over every id left, or the wait
+    itself where none is. A ``ResumeHandedOff`` and
     :data:`~tai42_contract.interactions.NO_RUN_RESULT` (a terminal that reached its receiver another
     way, or none) → ``none``; anything else — ``None`` included, a run whose value is null — is the
     final result.
@@ -552,8 +571,8 @@ async def _normalise(
     if isinstance(value, SuspendedInteraction):
         return await _normalise_suspended(store, candidates, value)
     if isinstance(value, ResumeBuffered):
-        return await _normalise_buffered(store, candidates, value)
-    if isinstance(value, NoRunResult):
+        return await _normalise_buffered(store, candidates, value, answered)
+    if isinstance(value, ResumeHandedOff | NoRunResult):
         return "none", None, [], None
     return "result", value, [], None
 
@@ -586,21 +605,45 @@ async def _normalise_buffered(
     store: InteractionStore | None,
     candidates: SubjectCandidates | None,
     buffered: ResumeBuffered,
-) -> tuple[_Kind, Any, list[ParkedEntry], SuspendedInteraction | None]:
-    """A ``ResumeBuffered`` → ``asks`` for the remaining caller ids, else ``parked`` over the user ids.
+    answered: str | None,
+) -> tuple[_Kind, Any, list[ParkedEntry], _Wait | None]:
+    """A ``ResumeBuffered`` → ``asks`` for the remaining caller ids, else ``parked``.
 
-    Both kinds carry the re-park sentinel over the still-open ids of the step: the ``asks`` kind over
-    ALL remaining ids (its caller subset split out), the ``parked`` kind over the user ids alone.
+    Both kinds carry the re-park sentinel over ALL remaining ids, the ``asks`` kind with its caller subset split out,
+    under the owner and the deadline the driver reported. The caller's are those asked of it that every run on the way
+    from the step of ``answered`` hands on. With no id remaining the step waits with nothing to answer now, and the
+    outcome carries that wait. An id the driver named may be off the parked list: its answer was given meanwhile.
     """
-    index = await _parked_index(store, candidates)
-    caller_ids = [iid for iid in buffered.remaining_ids if index.get(iid, {}).get("to") == "caller"]
-    user_ids = [iid for iid in buffered.remaining_ids if index.get(iid, {}).get("to") == "user"]
+    if not buffered.remaining_ids:
+        return "parked", None, [], buffered
+    behind = await _questions_behind(answered)
+    handed = [iid for iid in buffered.remaining_ids if behind is None or iid in behind.handed]
+    caller_ids = await caller_questions(handed)
+    sentinel = await _open_step_sentinel(
+        store,
+        buffered.remaining_ids,
+        caller_ids,
+        buffered.expiry_at,
+        reported_owner=buffered.resume_owner,
+        nested_ids=() if behind is None else [iid for iid, member in behind.members.items() if iid != member],
+    )
     if caller_ids:
-        asks = [ParkedEntry(**index[iid]) for iid in caller_ids if iid in index]
-        open_sentinel = await _open_step_sentinel(store, buffered.remaining_ids, caller_ids)
-        return "asks", None, asks, open_sentinel
-    sentinel = await _open_step_sentinel(store, user_ids, [])
+        return "asks", None, await _entries_for(store, candidates, caller_ids), sentinel
     return "parked", None, [], sentinel
+
+
+async def _questions_behind(answered: str | None) -> OpenQuestions | None:
+    """The questions open behind the step the question ``answered`` is of; ``None`` where no driver's index holds it.
+
+    A step that ended since has none.
+    """
+    owned = None if answered is None else await owner_of(answered)
+    if owned is None:
+        return None
+    driver, entry = owned
+    if driver.index.tombstone_kind(entry) != "live":
+        return OpenQuestions((), None, {}, ())
+    return await open_questions_behind(driver.index, *driver.index.entry_coordinates(entry))
 
 
 async def _open_step_sentinel(
@@ -610,11 +653,14 @@ async def _open_step_sentinel(
     reported_expiry: datetime | None = None,
     *,
     reported_owner: str | None = None,
+    nested_ids: Collection[str] = (),
 ) -> SuspendedInteraction | None:
     """Build the re-park sentinel over the still-open ids of one step (user + caller).
 
-    ``interaction_ids`` is every still-open id; ``caller_interaction_ids`` is the ``to="caller"``
-    subset. ``resume_owner`` is the owner the run reporting the step named on its own sentinel
+    ``interaction_ids`` is every still-open id. Those in ``nested_ids`` are of runs the step waits for: each
+    is resumed by the run that asked it, so its stored owner is none of the step's.
+    ``caller_interaction_ids`` is the caller's subset. ``resume_owner`` is the
+    owner the run reporting the step named on its own sentinel
     (``reported_owner``), kept unchanged so a holder above it adopts the re-park rather than
     chaining it: in a holder chain the run reporting the step owns the re-park under its OWN resume
     continuation, which is not the continuation the innermost run stored on the open asks. When the
@@ -635,7 +681,7 @@ async def _open_step_sentinel(
             state = await store.get_state(r, iid)
             if state is None:
                 continue
-            if state.request.continuation_tool is not None:
+            if state.request.continuation_tool is not None and iid not in nested_ids:
                 owners.add(state.request.continuation_tool)
             if state.request.expiry_at is not None:
                 deadlines.append(state.request.expiry_at)
@@ -650,7 +696,7 @@ async def _open_step_sentinel(
         owner = next(iter(owners), None)
     return SuspendedInteraction(
         interaction_id=open_ids[0],
-        interaction_ids=list(open_ids),
+        interaction_ids=open_ids,
         caller_interaction_ids=list(caller_ids),
         resume_owner=owner,
         expiry_at=max(deadlines) if deadlines else None,
@@ -683,6 +729,8 @@ def run_answer(outcome: VisitOutcome) -> RunAnswer:
     if suspended is None:
         raise RuntimeError(f"visit outcome of kind {outcome.kind!r} carries no suspended sentinel")
     if outcome.kind == "asks":
+        if not isinstance(suspended, SuspendedInteraction):
+            raise RuntimeError("visit outcome of kind 'asks' carries no re-park sentinel")
         return RunAsksAnswer(asks=outcome.asks, suspended=suspended)
     return RunParkedAnswer(suspended=suspended)
 
@@ -697,7 +745,7 @@ async def normalise_started(value: Any) -> VisitOutcome:
     """
     store = InteractionStore(interactions_settings().key_prefix) if interactions_store_configured() else None
     ctx = current_state_context()
-    candidates = ctx.candidates if ctx is not None else None
+    candidates = ctx.addressed_subjects() if ctx is not None else None
     kind, result, asks, suspended = await _normalise(store, candidates, value)
     return VisitOutcome(action="started", cancelled=[], kind=kind, result=result, asks=asks, suspended=suspended)
 

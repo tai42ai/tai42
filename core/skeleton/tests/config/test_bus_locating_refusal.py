@@ -17,12 +17,8 @@ from tai42_skeleton.app.bus_settings import fleet_env_names
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 
-from .._helpers import recapture_deployment_env
-from .fake_pipeline import (
-    FakeConfigStore,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
-    _service,
-)
+from .._deployment_env import recapture_deployment_env
+from .fake_pipeline import FakeConfigStore, _service
 
 _BUS_LOCATING = {
     "TAI_BUS_REDIS_URL": "redis://bus.invalid/1",

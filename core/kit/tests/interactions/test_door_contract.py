@@ -16,18 +16,13 @@ from tai42_contract.interactions import ResumeItem, TakeItem
 from tai42_contract.interactions.door_contract import DoorContractError, ParkableDoorMixin
 from tai42_contract.template import TemplatedText
 
+from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.interactions import DOOR_START_DEFAULT, evaluate_door_contract
-
-
-class _FakeResourceManager:
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        assert text.content is not None
-        return text.content
 
 
 @pytest.fixture
 def bound_app() -> Iterator[None]:
-    with tai42_app.bound(SimpleNamespace(storage=SimpleNamespace(resource_manager=_FakeResourceManager()))):
+    with tai42_app.bound(SimpleNamespace(storage=SimpleNamespace(resource_manager=StoredTemplates()))):
         yield
 
 

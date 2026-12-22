@@ -25,13 +25,11 @@ import types
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 from billiard.context import ForkProcess
+from tai42_kit.backend.fork_safety_testing import reimport_module, started_daemon_thread
 from tai42_kit.fork_gate import ForkGate
-
-pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="the race needs a real fork")
 
 # Budget for something that MUST happen (generous: only a real hang exceeds it).
 _ARRIVES = 10.0
@@ -81,69 +79,58 @@ def parked_package(tmp_path: Path) -> Iterator[tuple[str, threading.Event, threa
         sys.modules.pop(_RENDEZVOUS, None)
 
 
-def _spawn(fn: Any) -> threading.Thread:
-    thread = threading.Thread(target=fn, daemon=True)
-    thread.start()
-    return thread
-
-
 @pytest.mark.parametrize("mode", ["no_gate", "guard"])
 def test_a_billiard_child_forked_during_a_module_reimport_wedges_unless_guarded(
     parked_package: tuple[str, threading.Event, threading.Event], mode: str
 ) -> None:
     name, importing, release = parked_package
     gate = ForkGate()
-    guarded = mode == "guard"
-    if guarded:
-        gate.guard_forks(timeout=_ARRIVES)
-    forked = threading.Event()
-    child = ForkProcess(target=importlib.import_module, args=(name,), daemon=True)
-
-    def reimport() -> None:
-        sys.modules.pop(name, None)
-        importlib.import_module(name)
-
-    def reload_side() -> None:
-        """The reload body, as ``reload_gate.run`` drives it."""
+    with gate.without_fork_guard():
+        guarded = mode == "guard"
         if guarded:
-            with gate.exclusive(timeout=_ARRIVES):
-                reimport()
-        else:
-            reimport()
+            gate.guard_forks(timeout=_ARRIVES)
+        forked = threading.Event()
+        child = ForkProcess(target=importlib.import_module, args=(name,), daemon=True)
 
-    def pool_side() -> None:
-        """The prefork pool's fork of a new child."""
-        child.start()
-        forked.set()
+        def reload_side() -> None:
+            """The reload body, as ``reload_gate.run`` drives it."""
+            if guarded:
+                with gate.exclusive(timeout=_ARRIVES):
+                    reimport_module(name)
+            else:
+                reimport_module(name)
 
-    reloader = _spawn(reload_side)
-    # ``importing`` is set from inside the module body, so the reload provably holds that module's
-    # import lock (and, when guarded, the gate) before the pool forks.
-    assert importing.wait(_ARRIVES), "the re-import never reached the module body"
-    pool = _spawn(pool_side)
+        def pool_side() -> None:
+            """The prefork pool's fork of a new child."""
+            child.start()
+            forked.set()
 
-    try:
-        if guarded:
-            assert not forked.wait(_SETTLED), "the guard did not defer billiard's fork past the re-import"
+        reloader = started_daemon_thread(reload_side)
+        # ``importing`` is set from inside the module body, so the reload provably holds that module's
+        # import lock (and, when guarded, the gate) before the pool forks.
+        assert importing.wait(_ARRIVES), "the re-import never reached the module body"
+        pool = started_daemon_thread(pool_side)
+
+        try:
+            if guarded:
+                assert not forked.wait(_SETTLED), "the guard did not defer billiard's fork past the re-import"
+                release.set()
+                reloader.join(timeout=_ARRIVES)
+                assert forked.wait(_ARRIVES), "the deferred fork never happened once the re-import finished"
+                child.join(_ARRIVES)
+                assert child.exitcode == 0, "the guarded child did not exit cleanly — it should import a settled module"
+            else:
+                assert forked.wait(_ARRIVES), "the unguarded pool never forked"
+                child.join(_SETTLED)
+                assert child.exitcode is None, (
+                    "the unguarded child exited — the race no longer reproduces, so the guarded leg "
+                    "proves nothing; re-derive the reproduction before trusting this suite"
+                )
+                release.set()
+                reloader.join(timeout=_ARRIVES)
+            pool.join(timeout=_ARRIVES)
+        finally:
             release.set()
-            reloader.join(timeout=_ARRIVES)
-            assert forked.wait(_ARRIVES), "the deferred fork never happened once the re-import finished"
-            child.join(_ARRIVES)
-            assert child.exitcode == 0, "the guarded child did not exit cleanly — it should import a settled module"
-        else:
-            assert forked.wait(_ARRIVES), "the unguarded pool never forked"
-            child.join(_SETTLED)
-            assert child.exitcode is None, (
-                "the unguarded child exited — the race no longer reproduces, so the guarded leg "
-                "proves nothing; re-derive the reproduction before trusting this suite"
-            )
-            release.set()
-            reloader.join(timeout=_ARRIVES)
-        pool.join(timeout=_ARRIVES)
-    finally:
-        release.set()
-        # The guard's fork hooks stay registered for the process; with no guard installed they do nothing.
-        gate._fork_hooks.guard = None
-        if child.exitcode is None and child.pid is not None:
-            os.kill(child.pid, signal.SIGKILL)
-            child.join(_ARRIVES)
+            if child.exitcode is None and child.pid is not None:
+                os.kill(child.pid, signal.SIGKILL)
+                child.join(_ARRIVES)

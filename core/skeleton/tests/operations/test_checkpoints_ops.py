@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from langgraph.checkpoint.base import empty_checkpoint
 from prometheus_client import REGISTRY
+from redis.asyncio import Redis as AsyncRedis
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import CrontabCadence
 from tai42_contract.manifest import ApiToolsConfig
@@ -26,6 +27,7 @@ from tai42_kit.llm.checkpoint import (
     CheckpointProvider,
     CheckpointProviderFacts,
     CheckpointResource,
+    CheckpointThreadNotClearedError,
     MsgpackValueEncoding,
     ThreadRetention,
     checkpoint_providers,
@@ -35,14 +37,20 @@ from tai42_kit.llm.checkpoint import (
     register_live_thread_filter,
 )
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
+from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
+from tai42_kit.llm.checkpoint.redis_search import CheckpointSearchIncompleteError
 from tai42_kit.llm.checkpoint.stores.memory import MemoryCheckpointValueStore, MemoryFinishedThreadLedger
 from tai42_kit.settings import reset_all_settings
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
 from tai42_skeleton.operations import checkpoints as checkpoints_ops
 from tai42_skeleton.operations import schedules as schedules_ops
 from tai42_skeleton.operations.projection import project_operations
 from tai42_skeleton.tools.binding import UnknownToolError
+
+from .._fakes.access_control_gate import set_access_control
+from .._fakes.projected_tools import ProjectedToolsRecorder
 
 _METADATA: dict[str, Any] = {"source": "input", "step": 0, "parents": {}}
 
@@ -189,7 +197,6 @@ async def test_a_filter_raise_fails_the_operation(store_env) -> None:
 # waiting horizon — the real sqlite store, and a swept store's ledger listing
 # --------------------------------------------------------------------------- #
 async def test_sqlite_waiting_past_the_horizon_is_deleted_unless_claimed(store_env, tmp_path) -> None:
-    pytest.importorskip("aiosqlite")
     db = str(tmp_path / "checkpoints.db")
     registry = store_env("sqlite", db)
     saver = await registry.get_checkpointer("sqlite", db)
@@ -254,7 +261,7 @@ class _Ledger:
         return list(self.stale)
 
 
-def _install_store(monkeypatch: pytest.MonkeyPatch, store_env: Any, provider: str, store: _Store, ledger: _Ledger):
+def _install_store(monkeypatch: pytest.MonkeyPatch, store_env: Any, provider: str, store: Any, ledger: _Ledger):
     store_env(provider)
     resource = SimpleNamespace(provider=provider, ledger=ledger)
 
@@ -320,10 +327,31 @@ async def test_a_thread_that_survives_every_delete_round_raises(monkeypatch, sto
     ledger = _Ledger(["stuck"])
     _install_store(monkeypatch, store_env, "redis", store, ledger)
 
-    with pytest.raises(checkpoints_ops.CheckpointSweepError, match="thread stuck still holds checkpoints after 100"):
+    with pytest.raises(
+        CheckpointThreadNotClearedError, match=r"^thread stuck still holds checkpoints after 100 delete rounds$"
+    ):
         await checkpoints_ops.sweep_checkpoints()
     assert len(store.deletes) == 100
     assert ledger.forgotten == []
+
+
+class _FullServer(AsyncRedis):
+    """A RESP3 client whose every command is answered as a Redis over its memory limit answers a search."""
+
+    async def execute_command(self, *args: Any, **options: Any) -> Any:
+        warning = b"Coordinator failed to execute the query due to insufficient memory"
+        return {b"attributes": [], b"format": b"STRING", b"results": [], b"total_results": 0, b"warning": [warning]}
+
+
+async def test_a_redis_that_answers_no_search_fails_the_sweep_and_keeps_the_thread_due(monkeypatch, store_env) -> None:
+    unreachable = AsyncRedis(host="127.0.0.1", port=1)
+    saver = GuardedAsyncRedisSaver(redis_client=unreachable, search_client=_FullServer(protocol=3))
+    ledger = _Ledger(["done"])
+    _install_store(monkeypatch, store_env, "redis", saver, ledger)
+
+    with pytest.raises(CheckpointSearchIncompleteError, match="insufficient memory"):
+        await checkpoints_ops.sweep_checkpoints()
+    assert ledger.finished == ["done"]
 
 
 # --------------------------------------------------------------------------- #
@@ -333,16 +361,10 @@ def test_projects_as_a_schedulable_tool() -> None:
     reg = OperationRegistry()
     reg.register(operation_metadata_of(checkpoints_ops.sweep_checkpoints))
 
-    class _Rec:
-        def __init__(self) -> None:
-            self.registered: dict[str, dict] = {}
-
-        def tool(self, *, force: bool, name: str, tags: set, annotations: object) -> Any:
-            self.registered[name] = {"annotations": annotations}
-            return lambda fn: fn
-
-    app = SimpleNamespace(tools=_Rec())
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert "sweep_checkpoints" in names  # projected → dispatchable by name
     assert app.tools.registered["sweep_checkpoints"]["annotations"].destructiveHint is True
 
@@ -362,6 +384,8 @@ async def test_schedulable_via_create_schedule(monkeypatch: pytest.MonkeyPatch, 
             return key in self._registered
 
         async def run_tool(self, key: str, arguments: dict) -> object:
+            if key == "backend_get_schedule":
+                return {"status": "not_found", "name": arguments["name"]}
             if key not in self._registered:
                 raise UnknownToolError(key)
             return {"scheduled": key, "arguments": arguments}
@@ -380,9 +404,11 @@ async def test_schedulable_via_create_schedule(monkeypatch: pytest.MonkeyPatch, 
         return None
 
     monkeypatch.setattr(schedules_ops, "authorize_submitted_tool", _allow)
+    # The deployment creates it: the dispatch by name is under test, not the ``runs_as`` write rule.
+    set_access_control(monkeypatch, enable=False)
 
     cadence = CrontabCadence(minute="0", hour="3")
-    result = await schedules_ops.create_schedule("sweep_checkpoints", {}, cadence=cadence)
+    result = await schedules_ops.create_schedule("tool", "sweep_checkpoints", {}, cadence=cadence)
     # The cadence dispatches the sweep's ``schedule_task`` vehicle with the dumped cadence as
     # ``backend_schedule`` under a derived name.
     assert result["scheduled"] == "sweep_checkpoints_schedule_task"
@@ -426,15 +452,9 @@ class _DurableSweptStore(CheckpointProvider):
 
 @pytest.fixture
 def durable_swept_store() -> Any:
-    held = dict(providers._PROVIDERS._generation.committed())
-    instances = dict(providers._instances)
-    register_checkpoint_provider(_DurableSweptStore)
-    yield _DurableSweptStore.name
-    committed = providers._PROVIDERS._generation.committed()
-    committed.clear()
-    committed.update(held)
-    providers._instances.clear()
-    providers._instances.update(instances)
+    with providers.registrations_kept():
+        register_checkpoint_provider(_DurableSweptStore)
+        yield _DurableSweptStore.name
 
 
 async def test_a_registered_store_is_swept_by_its_facts_and_its_ledger(store_env, durable_swept_store) -> None:

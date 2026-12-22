@@ -6,6 +6,10 @@ import json
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
+from tai42_contract.doors import MissingDoorContextError
+
+from tai42_skeleton.utils.finite_json import finite_json
+
 from .models import _RUNNING
 
 if TYPE_CHECKING:
@@ -52,16 +56,16 @@ class ToolRunStore:
         """The liveness key for ``run_id``, present while the run's supervisor is alive."""
         return f"{self._p}live:{run_id}"
 
-    def recent_key(self, tool_name: str, user_id: str | None = None) -> str:
+    def recent_key(self, tool_name: str, key: str | None = None) -> str:
         """The recent-runs index key for ``tool_name``.
 
-        With ``user_id`` given, the PER-IDENTITY index ``recent:{user_id}:{tool_name}`` a
-        restricted caller reads (its own complete window); without it, the shared
-        ``recent:{tool_name}`` index an unrestricted caller reads.
+        With ``key`` given, the PER-KEY index ``recent:{key}:{tool_name}`` a restricted key
+        reads (its own complete window); without it, the shared ``recent:{tool_name}`` index
+        an unrestricted caller reads.
         """
-        if user_id is None:
+        if key is None:
             return f"{self._p}recent:{tool_name}"
-        return f"{self._p}recent:{user_id}:{tool_name}"
+        return f"{self._p}recent:{key}:{tool_name}"
 
     # -- writes --------------------------------------------------------------
 
@@ -76,7 +80,8 @@ class ToolRunStore:
         result_ttl_seconds: int,
         liveness_ttl_seconds: int,
         recent_runs_limit: int,
-        user_id: str | None = None,
+        principal: str | None = None,
+        key: str | None = None,
         arguments: dict[str, Any] | None = None,
         extras: Mapping[str, Any] | None = None,
         state_context: StateContext | None = None,
@@ -88,15 +93,13 @@ class ToolRunStore:
         index both carry the record TTL (``result_ttl_seconds``) so a tool that stops being run
         eventually drops its index; the liveness key carries ``liveness_ttl_seconds``.
 
-        ``user_id`` is the OWNING identity of the run — always the caller's own id
-        (each key is its own island). When present it is stamped onto
-        the record AND the run id is also pushed onto the per-identity index
-        ``recent:{user_id}:{tool_name}`` (its own bound/TTL, mirroring the shared
-        index), so a restricted caller's list reads a complete window that other
-        identities' volume can never truncate. A caller with no bound identity — an
-        anonymous or gate-off REQUEST — leaves ``user_id`` absent and writes only the
-        shared index; a fire always binds its execution key, gate off included, and is
-        attributed to it.
+        ``principal`` is the account the run acts as and ``key`` the minted key it acts as
+        (``None`` on an account-bound run); each present one is stamped onto the record. Where
+        a key acted the run id is also pushed onto the per-key index
+        ``recent:{key}:{tool_name}`` (its own bound/TTL, mirroring the shared index), so a
+        restricted key's list reads a complete window other identities' volume can never
+        truncate (each key is its own island). A caller with no bound identity leaves both
+        absent and writes only the shared index.
 
         None of the writes branches on a prior result, so they are all issued in ONE
         pipeline (a single round trip) rather than sequentially.
@@ -104,25 +107,29 @@ class ToolRunStore:
         run_key = self.run_key(run_id)
         recent_key = self.recent_key(tool_name)
         record: dict[str, str] = {"tool_name": tool_name, "status": _RUNNING, "started_at": started_at}
-        if user_id is not None:
-            record["user_id"] = user_id
+        if principal is not None:
+            record["principal"] = principal
+        if key is not None:
+            record["key"] = key
         # Crash-resume seam: a run whose registration declared the generic crash-resume
         # flag persists its ``arguments`` and door ``extras`` (both JSON), a generic
         # ``crash_resume`` marker, and — when the fire ran under a named subject — the
         # ambient ``state_context`` (JSON), so the liveness→lost reconciler can replay it
-        # FROM SCRATCH under the principal's current live grants AND under the same subject
-        # the fire ran under: the re-drive's park indexes where the original's would have.
-        # An un-flagged run stores none of them, writing only the base record; a fire with
-        # no subject stores no ``state_context`` (its re-drive deposits none). Arguments and
+        # FROM SCRATCH under the principal's current live grants AND under the same door
+        # context the fire ran under: the re-drive's park indexes where the original's would
+        # have. An un-flagged run stores none of them, writing only the base record; a
+        # flagged run with no door context is refused, since its re-drive would run under the
+        # reconciling reader's. Arguments and
         # extras are stored raw (not masked) because a from-scratch replay must fire the
         # exact recorded input — a warm-started run re-driven without its ``extras`` would
         # re-run the work its author pre-filled.
         if crash_resume:
             record["crash_resume"] = "1"
-            record["arguments"] = json.dumps(arguments or {})
-            record["extras"] = json.dumps(dict(extras or {}))
-            if state_context is not None:
-                record["state_context"] = json.dumps(state_context.model_dump(mode="json"))
+            record["arguments"] = finite_json(arguments or {}, f"the arguments of tool {tool_name!r}")
+            record["extras"] = finite_json(dict(extras or {}), f"the extras of tool {tool_name!r}")
+            if state_context is None:
+                raise MissingDoorContextError(f"a crash-resume tool run of {tool_name!r}")
+            record["state_context"] = json.dumps(state_context.model_dump(mode="json"))
         pipe = r.pipeline()
         pipe.hset(run_key, mapping=record)
         pipe.expire(run_key, result_ttl_seconds)
@@ -132,13 +139,13 @@ class ToolRunStore:
         # newest ``limit`` (lowest-scored first), removed in one call.
         pipe.zremrangebyrank(recent_key, 0, -(recent_runs_limit + 1))
         pipe.expire(recent_key, result_ttl_seconds)
-        if user_id is not None:
-            # The per-identity index mirrors the shared index's shape exactly (same
-            # bound, same TTL) so a restricted caller's own window stays complete.
-            user_key = self.recent_key(tool_name, user_id)
-            pipe.zadd(user_key, {run_id: score})
-            pipe.zremrangebyrank(user_key, 0, -(recent_runs_limit + 1))
-            pipe.expire(user_key, result_ttl_seconds)
+        if key is not None:
+            # The per-key index mirrors the shared index's shape exactly (same bound, same
+            # TTL) so a restricted key's own window stays complete.
+            key_index = self.recent_key(tool_name, key)
+            pipe.zadd(key_index, {run_id: score})
+            pipe.zremrangebyrank(key_index, 0, -(recent_runs_limit + 1))
+            pipe.expire(key_index, result_ttl_seconds)
         await pipe.execute()
 
     async def refresh_liveness(self, r: Any, run_id: str, ttl: int) -> None:
@@ -196,19 +203,19 @@ class ToolRunStore:
             pipe.get(self.liveness_key(run_id))
         return [value is not None for value in await pipe.execute()]
 
-    async def recent_run_ids(self, r: Any, tool_name: str, limit: int, user_id: str | None = None) -> list[str]:
+    async def recent_run_ids(self, r: Any, tool_name: str, limit: int, key: str | None = None) -> list[str]:
         """The most-recent-first run ids for ``tool_name``, up to ``limit``.
 
-        Highest score (most recent start) first. With ``user_id`` given, reads the caller's
-        per-identity index; without it, the shared index.
+        Highest score (most recent start) first. With ``key`` given, reads that key's per-key
+        index; without it, the shared index.
         """
-        return await r.zrevrange(self.recent_key(tool_name, user_id), 0, limit - 1)
+        return await r.zrevrange(self.recent_key(tool_name, key), 0, limit - 1)
 
-    async def prune_recent(self, r: Any, tool_name: str, run_id: str, user_id: str | None = None) -> None:
+    async def prune_recent(self, r: Any, tool_name: str, run_id: str, key: str | None = None) -> None:
         """Drop ``run_id`` from the recent-runs index the matching list reads.
 
-        Prunes the SAME index the list read: the per-identity index for a restricted caller
-        (``user_id`` given), the shared index otherwise — so an expired entry is never pruned
-        from the wrong index.
+        Prunes the SAME index the list read: the per-key index for a restricted key (``key``
+        given), the shared index otherwise — so an expired entry is never pruned from the
+        wrong index.
         """
-        await r.zrem(self.recent_key(tool_name, user_id), run_id)
+        await r.zrem(self.recent_key(tool_name, key), run_id)

@@ -11,16 +11,19 @@ from tai42_contract.conversations import ConversationTargetKind, TargetConversat
 from tai42_contract.states.binding import StateBinding
 
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
-from tai42_skeleton.operations.reference_check import RegistryReference, assert_references_resolve
+from tai42_skeleton.operations.reference_check import assert_references_resolve
 from tai42_skeleton.operations.response_models.conversations import (
     ConversationConfigDeleteResult,
     ConversationConfigListEnvelope,
     ConversationConfigSetResult,
 )
+from tai42_skeleton.operations.sessions.session_views import caller
 
 from .backend import _require_backend
+from .target_reference import assert_session_target_owned, conversation_target_reference
 
 _TARGET_KINDS = get_args(ConversationTargetKind)
 
@@ -92,8 +95,9 @@ async def set_conversation_config(
 
     This is the create path AND the edit path for a config of that key.
 
-    The target must merely EXIST — the agent (``target_kind=agent``) or tool
-    (``target_kind=tool``) — exactly as the route create checks it. ``greeting_template``
+    The target must merely EXIST — the agent template (``target_kind=agent``) or tool
+    (``target_kind=tool``) — or, for a ``session`` target, be a session of the caller's, exactly as
+    the route create checks it. ``greeting_template``
     may reference at most the ``{pairing_code}`` placeholder and a blank template is refused
     (``null`` = no greeting), both enforced by the model. No key is bound and no authority
     delegated: this is inert operator config. Returns
@@ -101,20 +105,23 @@ async def set_conversation_config(
     """
     # Validate the whole body at the operation, not the edge: the MCP tool and a direct
     # call take these flat parameters and bypass the HTTP extractor.
-    try:
-        config = TargetConversationConfig(
-            target_kind=target_kind,  # pyright: ignore[reportArgumentType]
-            target_name=target_name,
-            multichannel=multichannel,
-            greeting_template=greeting_template,
-            state_binding=state_binding,
-        )
-    except ValueError as exc:
-        raise BadRequestError(f"invalid conversation config: {exc}") from exc
+    config = validate_body(
+        TargetConversationConfig,
+        {
+            "target_kind": target_kind,
+            "target_name": target_name,
+            "multichannel": multichannel,
+            "greeting_template": greeting_template,
+            "state_binding": state_binding,
+        },
+        "conversation config",
+    )
     manager = _require_backend()
     await assert_references_resolve(
-        [RegistryReference(f"conversation config target {config.target_kind}", config.target_name, config.target_kind)]
+        conversation_target_reference("conversation config target", config.target_kind, config.target_name)
     )
+    if config.target_kind == "session":
+        await assert_session_target_owned(config.target_kind, config.target_name, caller())
     from tai42_skeleton.conversations.target_config import write_target_config
 
     # The write service attaches the binding's templates and stores the row; a refused binding is
@@ -132,6 +139,7 @@ async def set_conversation_config(
 @operation(
     summary="Delete a conversation target config",
     tags=["conversations"],
+    destructive=True,
     errors=[BadRequestError, NotFoundError, NotSupportedError],
     response_model=ConversationConfigDeleteResult,
 )

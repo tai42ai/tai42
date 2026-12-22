@@ -9,7 +9,7 @@ sandboxed Jinja environment whose template lookups record the names they resolve
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import Any
@@ -48,12 +48,24 @@ def record_template_read(template_id: str) -> None:
 
 
 class RecordingEnvironment(SandboxedEnvironment):
-    """The sandboxed environment that records every template name a render resolves.
+    """The sandboxed environment that records every template name a render resolves, and checks each it loads.
 
     ``{% include %}``, ``{% extends %}`` and ``{% import %}`` reach their targets through
     these two public methods (``get_or_select_template`` delegates to them), so each target
-    — a cache hit or a load, found or missing — is recorded before it resolves.
+    — a cache hit or a load, found or missing — is recorded before it resolves. Each name either
+    method tries is then passed to ``check_load`` before the engine's cache or its loader answers
+    it; ``check_load`` raises ``TemplateNotFound`` for a name the render may not load.
     """
+
+    def __init__(self, *, check_load: Callable[[str], None], **options: Any) -> None:
+        """Build the environment with ``options``, asking ``check_load`` of every name a render tries."""
+        super().__init__(**options)
+        self._check_load = check_load
+
+    def _load_template(self, name: str, globals: Any) -> JinjaTemplate:  # noqa: A002 - jinja's own parameter name
+        """Ask ``check_load`` of ``name``, then resolve it from the engine's cache or its loader."""
+        self._check_load(name)
+        return super()._load_template(name, globals)
 
     def get_template(self, name: Any, parent: str | None = None, globals: Any = None) -> JinjaTemplate:  # noqa: A002 - jinja's own parameter name
         """Record ``name`` (a template name, not an already-loaded template), then resolve it."""

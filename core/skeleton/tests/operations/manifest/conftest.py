@@ -87,9 +87,9 @@ class _ReplaceStore(ExclusiveWriteStore):
 
 class _MutateStore(ExclusiveWriteStore):
     """A config manager whose ``mutate_manifest`` runs the guarded mutator on a copy of
-    the stored document and persists only if it returns without raising — the seam the
-    set_mcp_config pipeline drives (a raise inside leaves the store untouched). ``env`` is
-    the stored env the manifest's markers are validated against."""
+    the stored document and persists only if it returns without raising — the seam a manifest
+    write pipeline drives (a raise inside leaves the store untouched). ``env`` is the stored
+    env the manifest's markers are validated against."""
 
     def __init__(self, *, manifest: dict | None = None, env: dict | None = None) -> None:
         super().__init__()

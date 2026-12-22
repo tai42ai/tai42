@@ -31,9 +31,7 @@ the ``!ENV`` scenarios a raw-text manifest carrying a marker the written env key
 
 from __future__ import annotations
 
-import base64
 import copy
-import secrets
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path
@@ -43,7 +41,9 @@ import pytest
 import yaml
 
 from tai42_e2e import StackConfig, Topology, wait_for, wait_for_async
-from tai42_e2e.manifests import build_bare_stack, build_connectors_stack
+from tai42_e2e.booting import connector_keys
+from tai42_e2e.manifests import build_bare_stack, build_connections_stack
+from tai42_e2e_kinds.names import FAKE_KIND_MODULE
 
 if TYPE_CHECKING:
     from tai42_e2e import StackResources
@@ -116,12 +116,13 @@ def build_backup_populated_stack(res: StackResources, variants: Variants) -> Sta
     It re-shapes the ``bare`` core surface (proven bootable) by MOUNTING the
     conversations / api-keys / agents routers plus the backup router, turning access
     control ON with the Postgres policy store + pluggable identity provider (seeded
-    pre-boot by ``boot_stack(seed_auth=True)``), and registering ``tools_agent`` ONLY so a
-    route's ``target_name`` resolves — no turn is ever run, so the scripted LLM stub is
-    never dialed. One worker, no backend runtime, no metrics sidecar keeps this opt-in
-    stack's boot cost down; convergence is not asserted on it."""
+    pre-boot by ``boot_stack(seed_auth=True)``), and installing the fake agent kind in the
+    ``agents`` section; the route targets one of the bare surface's tools — no turn is ever
+    run, so the scripted LLM stub is never dialed. One worker, no backend runtime, no metrics
+    sidecar keeps this opt-in stack's boot cost down; convergence is not asserted on it."""
     # Local import so the fleet helpers stay a thin re-shape layer over the shared builders.
-    from tai42_e2e.manifests import _llm_env, _memory_agent_state_env
+    from tai42_e2e.manifests import _llm_env, _memory_checkpoint_env
+    from tai42_e2e.manifests.agent_templates import agent_kind_row
 
     cfg = build_bare_stack(res, variants)
     manifest = copy.deepcopy(cfg.manifest)
@@ -133,14 +134,12 @@ def build_backup_populated_stack(res: StackResources, variants: Variants) -> Sta
         "tai42_skeleton.routers.agents",
         "tai42_skeleton.routers.backup",
     ]
-    manifest["agents"] = [
-        {"title": "tai-agents-tools", "module": "tai42_agents.tools_agent", "include": ["tools_agent"]}
-    ]
+    manifest["agents"] = [agent_kind_row(FAKE_KIND_MODULE)]
     env = dict(cfg.env)
     env["ACCESS_CONTROL_ENABLE"] = "true"
     env.update(variants.identity.auth_provider_env())
     env["CONVERSATIONS_REDIS_URL"] = res.redis_url
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_env())
     env.update(_llm_env(res))
     return _replace(cfg, name="backup-populated", manifest=manifest, env=env, run_metrics=False, auth=True)
 
@@ -170,9 +169,9 @@ def build_fleet_env_stack_builder(env_key: str) -> Callable[[StackResources, Var
 
 
 def build_fleet_connectors_stack(res: StackResources, variants: Variants) -> StackConfig:
-    """The convergence fleet with the connector surface: the ``connectors`` profile (connector
-    router + fixture provider descriptors on the manifest ``connectors`` field + KEK/HMAC +
-    connector store + stub-IdP env) re-shaped to MULTIWORKER(2), no backend WORKER process.
+    """The convergence fleet with the connection surface: the ``connections`` profile (the
+    connections router + the fixture items' connectors and managed entries + KEK/HMAC + connector
+    store) re-shaped to MULTIWORKER(2), no backend WORKER process.
 
     ``backend_module`` stays in the manifest — the profile's probe tools carry
     ``sync_task`` branches whose extension only registers on the backend module's import,
@@ -180,7 +179,7 @@ def build_fleet_connectors_stack(res: StackResources, variants: Variants) -> Sta
     serve workers (no worker process runs), and ``workers > 1`` wires the bus the
     registered backend requires. The connector engine runs in-process on the serve
     workers, so a connect converges the serve fleet with no backend runtime."""
-    cfg = build_connectors_stack(res, variants)
+    cfg = build_connections_stack(res, variants)
     return _replace(
         cfg,
         name="fleet-connectors",
@@ -193,12 +192,10 @@ def build_fleet_connectors_stack(res: StackResources, variants: Variants) -> Sta
 
 def connectors_resource_kwargs(idp_base_url: str) -> dict[str, str]:
     """The ``resource_kwargs`` the connector fleet needs — the stub-IdP origin plus
-    random per-stack connector crypto keys (padded standard base64, as the connector
-    settings' strict decode requires; mirrors the root ``connectors_stack`` fixture)."""
+    random per-stack connector crypto keys (as the root ``connections_stack`` fixture)."""
     return {
         "idp_base_url": idp_base_url,
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
     }
 
 
@@ -212,12 +209,6 @@ def serve_members(stack: TaiStack) -> list[str]:
     """The names of the serve workers on the bus census now, sorted — the members a fleet
     mutation issued next must report applied."""
     return sorted(w.name for w in stack.census() if w.kind == "serve")
-
-
-def serve_generations(stack: TaiStack) -> dict[str, int]:
-    """The generation of every serve worker on the bus census now, by worker name — read
-    before a call, the lives :func:`assert_no_op_delivered` requires unchanged after it."""
-    return {w.name: w.generation for w in stack.census() if w.kind == "serve"}
 
 
 def call_start() -> datetime:

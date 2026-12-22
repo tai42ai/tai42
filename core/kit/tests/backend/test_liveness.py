@@ -13,7 +13,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import ClassVar
 
@@ -22,6 +22,7 @@ from tai42_contract.backend.runtime import BackendRuntime, ProgressLiveness
 
 from tai42_kit.backend import ManagedBackend
 from tai42_kit.liveness import LivenessFile, backend_liveness_settings, check_liveness
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, park_until_blocking, poll_until
 
 from .fakes import (
     FakeApp,
@@ -69,10 +70,20 @@ class _UnboundHttpServer(FakeSchedulerRuntime):
         self.report_progress(next_within=_NEXT_WITHIN)
 
 
-class _WedgingOnLoopWorker(FakeOnLoopWorker):
-    """A consuming on-loop worker that reports for ``passes`` passes, then stops passing but stays running."""
+class _Wedging(RecordingRuntime):
+    """A runtime that reports for ``passes`` passes, then sets ``wedged`` and stops passing but stays running."""
 
     passes: ClassVar[int] = 3
+
+    def __init__(self, args: Sequence[str]) -> None:
+        super().__init__(args)
+        self.wedged = threading.Event()
+        # The wall-clock time each pass began, as the liveness file's age reads it.
+        self.pass_times: list[float] = []
+
+
+class _WedgingOnLoopWorker(_Wedging, FakeOnLoopWorker):
+    """The consuming on-loop shape of :class:`_Wedging`."""
 
     async def run_on_loop(self) -> None:
         self._enter_body()
@@ -80,30 +91,24 @@ class _WedgingOnLoopWorker(FakeOnLoopWorker):
             self.report_progress(next_within=_NEXT_WITHIN)
             await asyncio.sleep(_PASS_SECONDS)
         self.wedged.set()
-        await self._stopped.wait()
+        await park_until(self._stopped)
         self._leave_body()
 
-    def __init__(self, args: Sequence[str]) -> None:
-        super().__init__(args)
-        self.wedged = threading.Event()
 
-
-class _WedgingThreadWorker(FakeThreadWorker):
-    """The worker-thread shape of :class:`_WedgingOnLoopWorker`."""
-
-    passes: ClassVar[int] = 3
-
-    def __init__(self, args: Sequence[str]) -> None:
-        super().__init__(args)
-        self.wedged = threading.Event()
+class _WedgingThreadWorker(_Wedging, FakeThreadWorker):
+    """The worker-thread shape of :class:`_Wedging`."""
 
     def run_blocking(self) -> None:
         self._enter_body()
         for _ in range(self.passes):
+            # A pass's time is published once its report has landed, so a check never reads a pass
+            # whose write is still to come.
+            passed_at = time.time()
             self.report_progress(next_within=_NEXT_WITHIN)
+            self.pass_times.append(passed_at)
             time.sleep(_PASS_SECONDS)
         self.wedged.set()
-        self._stopped.wait()
+        park_until_blocking(self._stopped)
         self._leave_body()
 
 
@@ -129,13 +134,6 @@ def _fast_reports(monkeypatch: pytest.MonkeyPatch) -> None:
         runtime_cls.latest = None
     _ReportingInline.seen = None
     _ReportingInline.built_with_reporter = False
-
-
-async def _until(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while not predicate():
-        assert time.monotonic() < deadline, "the condition never held"
-        await asyncio.sleep(0.01)
 
 
 async def test_a_progress_runtime_is_bound_before_build_and_its_file_is_removed_after(liveness_path: Path) -> None:
@@ -169,15 +167,15 @@ async def test_a_loop_that_stops_passing_turns_stale_while_the_process_lives(
     runtime = await running_runtime(worker_cls)
     assert isinstance(runtime, _WedgingOnLoopWorker | _WedgingThreadWorker)
 
-    await _until(lambda: liveness_path.exists())
+    await poll_until(lambda: liveness_path.exists())
     assert check_liveness(liveness_path, _GRACE).alive
-    await asyncio.to_thread(runtime.wedged.wait, 5.0)
+    await poll_until(runtime.wedged.is_set)
 
-    await _until(lambda: check_liveness(liveness_path, _GRACE).state == "stale")
+    await poll_until(lambda: check_liveness(liveness_path, _GRACE).state == "stale")
     assert not task.done(), "the launch ended: the stall must show while the process still runs"
 
     runtime.release()
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     assert not liveness_path.exists()
 
 
@@ -189,14 +187,18 @@ async def test_a_loop_that_keeps_passing_stays_alive(app: FakeApp, liveness_path
         app.lifecycle.mark_ready()
         runtime = await running_runtime(_WedgingThreadWorker)
         assert isinstance(runtime, _WedgingThreadWorker)
-        await _until(lambda: liveness_path.exists())
+        await poll_until(lambda: bool(runtime.pass_times))
 
-        while not runtime.wedged.is_set():
-            assert check_liveness(liveness_path, _GRACE).alive
-            await asyncio.sleep(_PASS_SECONDS)
+        # Each check reads the file as at the end of the latest pass's promise: the loop has kept every
+        # promise up to then, whatever the host's pace.
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not runtime.wedged.is_set():
+                promised_until = runtime.pass_times[-1] + _NEXT_WITHIN
+                assert check_liveness(liveness_path, _GRACE, now=lambda at=promised_until: at).alive
+                await asyncio.sleep(_PASS_SECONDS)
 
         runtime.release()
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     finally:
         _WedgingThreadWorker.passes = 3
 

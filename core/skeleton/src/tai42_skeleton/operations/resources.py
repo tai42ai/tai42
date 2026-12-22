@@ -2,7 +2,7 @@
 
 ``get_resource_by_id`` loads a stored resource by its id/URL and optionally renders
 it as a Jinja template, returning the loaded (and optionally rendered) content —
-text or a :data:`~tai42_skeleton.template.media.MediaBlock`. It backs both methods of
+text or a :data:`~tai42_kit.media.MediaBlock`. It backs both methods of
 ``/api/resources/get`` — the ``GET`` fetch-as-is door (no ``kwargs``) and the
 ``POST`` render door — and the ``tai resources get`` CLI, a thin skin over the app's
 resource manager (``load_file`` + ``render_templated_text``).
@@ -18,13 +18,13 @@ from typing import Any
 from pydantic import BaseModel, Field
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText, TemplateRenderError
+from tai42_kit.media import MediaBlock
 from tai42_kit.template.path_guard import UnsafeTemplatePathError
 
 from tai42_skeleton.operations import BadRequestError, NotFoundError, NotSupportedError, operation
 from tai42_skeleton.operations.response_models.resources import ResourceContent
 from tai42_skeleton.operations.template_door import template_door
 from tai42_skeleton.template import ContentNotLoadableError
-from tai42_skeleton.template.media import MediaBlock
 
 
 class ResourceGet(BaseModel):

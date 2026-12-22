@@ -62,14 +62,6 @@ def test_roles_list_derives_the_full_row_model_columns(monkeypatch) -> None:
     assert "ops" in result.output
 
 
-def test_connectors_connections_list_derives_columns(monkeypatch) -> None:
-    payload = {"items": [{"connection_id": "c1", "provider_id": "github", "kind": "oauth"}]}
-    result = run_cli(monkeypatch, _serves(payload), ["connectors", "connections"])
-    assert result.exit_code == 0, result.output
-    assert result.output.splitlines()[0].split()[0] == "connection_id"
-    assert "github" in result.output
-
-
 def test_reencrypt_tokens_renders_the_sweep_summary(monkeypatch) -> None:
     # The command renders the whole summary — the connection and the client counts and both
     # failed-id lists — as a single result.
@@ -86,7 +78,7 @@ def test_reencrypt_tokens_renders_the_sweep_summary(monkeypatch) -> None:
         "failed_client_row_ids": ["row-9"],
         "cas_retries": 0,
     }
-    result = run_cli(monkeypatch, _serves(payload), ["connectors", "reencrypt-tokens"])
+    result = run_cli(monkeypatch, _serves(payload), ["connections", "reencrypt-tokens"])
     assert result.exit_code == 0, result.output
     assert "scanned" in result.output
     assert "reencrypted" in result.output

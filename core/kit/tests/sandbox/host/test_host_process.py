@@ -9,9 +9,12 @@ import errno
 import logging
 import os
 import resource
+import select
 import signal
+import socket
 import subprocess
 import threading
+import time
 from collections.abc import AsyncIterator
 from pathlib import Path
 
@@ -22,38 +25,50 @@ from tai42_contract.sandbox import (
     SandboxStreamExit,
 )
 
-from tai42_kit.sandbox import HostProcess, anchored_exec, run_host_process
+from tai42_kit.process_testing import kill_process, process_is_gone
+from tai42_kit.sandbox import HostProcess, anchored_exec, host_process, run_host_process
 from tai42_kit.sandbox.host_process import _OUTPUT_HIGH_WATER, _PipeProtocol
+from tai42_kit.time_testing import (
+    WAIT_TIMEOUT_S,
+    condition_holds_within_bound,
+    park_until_blocking,
+    poll_until,
+    poll_until_blocking,
+)
 
+from ...fifo_release import release_the_reader  # noqa: TID252 shared across the suite's packages
+from ...stream_drain import drain  # noqa: TID252 shared across the suite's packages
 from .children import (
     GROUP_SURVIVOR,
     HOLD_ENDED,
     PENDING_WRITE_FAILED,
     PIPE_HOLDER,
-    PROMPT_SECONDS,
     SPAWNED,
     STDIN_CLOSED,
     STDIN_CUT,
     STDIN_HOLDER,
-    collect,
-    drain,
+    WAITS_TO_READ_A_PIPE,
+    WAITS_TO_WRITE_OUTPUT,
+    drain_process,
     exec_handle,
     exited,
     first_pid,
     group_becomes,
     group_members,
     holding_descendant,
-    is_gone,
-    kill_pid,
+    kernel_wait,
     open_the_loops_own_fds,
-    recorded_killpg,
+    recorded_signals,
     spawn,
 )
+
+# An exec output bound no case reaches.
+OUTPUT_UNBOUNDED = 1 << 40
 
 
 async def test_output_chunks_are_tallied_and_end_after_the_exit() -> None:
     process = await spawn("sh", "-c", "printf out; printf errs >&2; exit 3")
-    chunks = await drain(process)
+    chunks = await drain_process(process)
     assert b"".join(c.data for c in chunks if c.stream == "stdout") == b"out"
     assert b"".join(c.data for c in chunks if c.stream == "stderr") == b"errs"
     assert (process.stdout_len, process.stderr_len) == (3, 4)
@@ -68,14 +83,14 @@ async def test_a_child_whose_output_nobody_reads_blocks_until_it_is_read() -> No
         # the child blocks on its pipe. The loop delivers every read it already took off the pipe
         # when reading pauses (uvloop takes several in one batch), so what was taken is bounded by
         # the pipe, not by the mark, and it stays the same while the child waits.
-        async with asyncio.timeout(PROMPT_SECONDS):
-            while process.stdout_len <= _OUTPUT_HIGH_WATER:
-                await asyncio.sleep(0.01)
+        await poll_until(lambda: process.stdout_len > _OUTPUT_HIGH_WATER)
         taken = process.stdout_len + process.stderr_len
-        await asyncio.sleep(1.0)
+        pgid = process._transport.get_pid()
+        # The loop runs throughout the wait: had it taken more, the child would not stay blocked.
+        await poll_until(lambda: any(kernel_wait(pid) in WAITS_TO_WRITE_OUTPUT for pid in group_members(pgid)))
         assert process.stdout_len + process.stderr_len == taken < size
         assert process.returncode is None
-        chunks = await drain(process)
+        chunks = await drain_process(process)
     finally:
         await process.kill()
     assert sum(len(c.data) for c in chunks if c.stream == "stdout") == size
@@ -87,7 +102,7 @@ async def test_written_stdin_reaches_the_child_until_it_is_closed() -> None:
     process = await spawn("cat", stdin=True)
     await process.write(b"hello")
     process.close_stdin()
-    chunks = await drain(process)
+    chunks = await drain_process(process)
     assert b"".join(c.data for c in chunks) == b"hello"
     assert process.exit_code() == 0
     with pytest.raises(SandboxError, match="stdin is closed or the exec has exited"):
@@ -106,7 +121,7 @@ async def test_a_child_spawned_without_stdin_reads_eof_not_the_host_stdin() -> N
         os.dup2(saved_stdin, 0)
         os.close(saved_stdin)
         os.close(read_end)
-    chunks = await drain(process)
+    chunks = await drain_process(process)
     assert b"".join(c.data for c in chunks) == b""
     assert process.exit_code() == 0
 
@@ -127,18 +142,26 @@ async def test_a_write_larger_than_the_pipe_waits_for_the_child_to_read_it() -> 
     process = await spawn("sh", "-c", "wc -c", stdin=True)
     await process.write(data)
     process.close_stdin()
-    chunks = await drain(process)
+    chunks = await drain_process(process)
     assert int(b"".join(c.data for c in chunks)) == len(data)
 
 
-async def test_a_write_the_child_stops_reading_mid_way_raises() -> None:
+async def test_a_write_the_child_stops_reading_mid_way_raises(tmp_path: Path) -> None:
     # The write fills the pipe and waits; the child then closes its stdin, so the wait ends in the loss.
-    process = await spawn("sh", "-c", "sleep 0.3; exec 0<&-; sleep 30", stdin=True)
+    release = tmp_path / "release"
+    os.mkfifo(release)
+    process = await spawn("sh", "-c", 'cat "$1" >/dev/null; exec 0<&-; exec sleep 30', "sh", str(release), stdin=True)
     try:
+        writing = asyncio.ensure_future(process.write(b"x" * 4_000_000))
+        # One loop pass runs the write up to its wait on the full pipe.
+        await asyncio.sleep(0)
+        assert not writing.done()
+        await release_the_reader(release)
         with pytest.raises(
             SandboxError, match=r"^sandbox exec stdin write failed: the exec's stdin pipe is closed$"
         ) as raised:
-            await process.write(b"x" * 4_000_000)
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
+                await writing
         assert isinstance(raised.value.__cause__, BrokenPipeError)
     finally:
         await process.kill()
@@ -188,9 +211,10 @@ async def test_an_exit_with_stdin_unwritten_is_a_cut_only_while_a_reader_is_left
             os.close(read_end)
 
 
-# Past the output buffer's high-water mark, yet within what the buffer and one pipe hold, so the
-# child writes all of it and goes on while nobody reads.
-_PAST_THE_BUFFER = 160 * 1024
+# Past the output buffer's high-water mark by less than the least a pipe holds (POSIX: ``PIPE_BUF``),
+# so once the buffer stops reading, what it left fits in the pipe and the child writes all of it
+# while nobody reads, whatever the pipe's capacity on a loaded host.
+_PAST_THE_BUFFER = _OUTPUT_HIGH_WATER + select.PIPE_BUF - 1
 
 
 async def test_a_child_is_running_until_it_exits_with_no_process_left_holding_its_output() -> None:
@@ -198,9 +222,9 @@ async def test_a_child_is_running_until_it_exits_with_no_process_left_holding_it
     assert process.running
     process.close_stdin()
     await exited(process)
-    # Output the child wrote is still unread in its pipe: the child is over all the same.
+    # Output the child wrote is still unread: the child is over all the same.
     assert not process.running
-    chunks = await drain(process)
+    chunks = await drain_process(process)
     assert sum(len(chunk.data) for chunk in chunks) == _PAST_THE_BUFFER
 
 
@@ -213,7 +237,7 @@ async def test_a_child_whose_descendant_holds_its_output_is_running_after_its_ex
 
 async def test_a_child_that_closed_its_output_is_running_until_it_exits() -> None:
     process = await spawn("sh", "-c", "exec >/dev/null 2>&1; exec sleep 30")
-    async with asyncio.timeout(PROMPT_SECONDS):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         while process._protocol._open_outputs:
             await asyncio.sleep(0.01)
     assert process.running
@@ -221,27 +245,26 @@ async def test_a_child_that_closed_its_output_is_running_until_it_exits() -> Non
     assert not process.running
 
 
-async def test_a_kill_counts_the_output_the_child_left_unread_in_its_pipes() -> None:
+async def test_a_kill_counts_the_output_the_child_left_unread_in_its_pipes(tmp_path: Path) -> None:
     # Once the buffer stops reading, the child writes a little more to each pipe: those bytes stay
     # unread in the pipes until the kill closes them.
+    written = tmp_path / "written"
     process = await spawn(
         "sh",
         "-c",
-        f"head -c {_PAST_THE_BUFFER} /dev/zero; read line; printf ab; printf cde >&2; exec sleep 30",
+        f"head -c {_PAST_THE_BUFFER} /dev/zero; read line; printf ab; printf cde >&2; touch {written}; exec sleep 30",
         stdin=True,
     )
-    async with asyncio.timeout(PROMPT_SECONDS):
-        while not process._protocol._reading_paused:
-            await asyncio.sleep(0.01)
+    await poll_until(lambda: process._protocol._reading_paused)
     await process.write(b"go\n")
-    await asyncio.sleep(0.5)
+    await poll_until(written.exists)
     await process.kill()
     assert (process.stdout_len, process.stderr_len) == (_PAST_THE_BUFFER + 2, 3)
 
 
 async def test_kill_ends_the_output_at_once_while_a_descendant_holds_the_pipes() -> None:
     async with holding_descendant(PIPE_HOLDER) as (process, _holder_pid):
-        async with asyncio.timeout(PROMPT_SECONDS):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await process.kill()
             assert await process.next_output() is None
         assert process.exit_code() == -signal.SIGKILL
@@ -253,7 +276,7 @@ async def test_a_kill_after_the_child_exited_ends_the_output_while_a_descendant_
     async with holding_descendant(PIPE_HOLDER) as (process, _holder_pid):
         process.close_stdin()
         await exited(process)
-        async with asyncio.timeout(PROMPT_SECONDS):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await process.kill()
             assert await process.next_output() is None
         assert process.exit_code() == 0
@@ -264,12 +287,13 @@ async def test_a_kill_cancelled_while_it_waits_for_the_exit_still_ends_the_outpu
         killing = asyncio.ensure_future(process.kill())
         await asyncio.sleep(0)
         # A cancel at every loop pass while the kill waits for the child's exit.
-        while not killing.done():
-            killing.cancel()
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not killing.done():
+                killing.cancel()
+                await asyncio.sleep(0)
         with pytest.raises(asyncio.CancelledError):
             await killing
-        async with asyncio.timeout(PROMPT_SECONDS):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             assert await process.next_output() is None
         assert process.exit_code() == -signal.SIGKILL
 
@@ -286,7 +310,7 @@ async def test_a_kill_fails_a_write_pending_on_a_stdin_a_descendant_holds_and_ev
         if stdin_closed_first:
             # A close waits for the pipe to take what is buffered.
             process.close_stdin()
-        async with asyncio.timeout(PROMPT_SECONDS):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await process.kill()
             with pytest.raises(SandboxError, match=PENDING_WRITE_FAILED):
                 await writing
@@ -301,9 +325,9 @@ async def test_kill_after_the_child_exited_stops_what_it_left_running_in_its_gro
     try:
         await exited(process)
         await process.kill()
-        assert await is_gone(survivor_pid), "the kill left the child's group member running"
+        assert await process_is_gone(survivor_pid), "the kill left the child's group member running"
     finally:
-        kill_pid(survivor_pid)
+        kill_process(survivor_pid)
 
 
 async def test_a_kill_after_the_anchor_was_killed_from_outside_sends_nothing_to_the_group_and_warns(
@@ -315,48 +339,35 @@ async def test_a_kill_after_the_anchor_was_killed_from_outside_sends_nothing_to_
     try:
         await exited(process)
         for other in group_members(pid) - {survivor_pid}:
-            kill_pid(other)
+            kill_process(other)
         assert await group_becomes(pid, {survivor_pid})
-        with recorded_killpg(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
+        with recorded_signals(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
             await process.kill()
         assert calls == []
         assert HOLD_ENDED.format(pid=pid) in caplog.messages
     finally:
-        kill_pid(survivor_pid)
+        kill_process(survivor_pid)
 
 
-async def test_a_kill_after_the_group_emptied_never_signals_a_process_that_reused_the_pgid() -> None:
+async def test_a_kill_after_the_group_emptied_signals_nothing_by_its_freed_id(monkeypatch: pytest.MonkeyPatch) -> None:
     process = await spawn("true")
-    handle = exec_handle(process, timeout_seconds=PROMPT_SECONDS)
-    assert await collect(handle.output) == [SandboxStreamExit(exit_code=0)]
+    handle = exec_handle(process, timeout_seconds=WAIT_TIMEOUT_S)
+    assert await drain(handle.output) == [SandboxStreamExit(exit_code=0)]
     pid = process._transport.get_pid()
     for other in group_members(pid):
-        kill_pid(other)
+        kill_process(other)
     assert await group_becomes(pid, set())
-    # The group is empty, so its id is free: the next process started with that pid, as its
-    # own group leader, is no part of the exec.
-    try:
-        with open("/proc/sys/kernel/ns_last_pid", "w") as next_pid:
-            next_pid.write(str(pid - 1))
-    except (PermissionError, FileNotFoundError):
-        pytest.skip("writing /proc/sys/kernel/ns_last_pid needs CAP_CHECKPOINT_RESTORE over the pid namespace")
-    unrelated = subprocess.Popen(["sleep", "100"], start_new_session=True)
-    try:
-        assert unrelated.pid == pid, "another process took the freed pid first"
+    with recorded_signals(monkeypatch) as calls:
         await handle.kill()
-        await asyncio.sleep(0.3)
-        assert unrelated.poll() is None, "the kill signalled a process that reused the exec's pgid"
-    finally:
-        unrelated.kill()
-        unrelated.wait()
+    assert calls == []
 
 
 async def test_a_second_kill_sends_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     process = await spawn("sleep", "30")
-    with recorded_killpg(monkeypatch) as calls:
+    with recorded_signals(monkeypatch) as calls:
         await process.kill()
         await process.kill()
-    assert calls == [process._transport.get_pid()]
+    assert calls == [("killpg", process._transport.get_pid())]
 
 
 async def test_a_kill_still_reaches_what_survived_the_commands_own_group_signal() -> None:
@@ -368,9 +379,9 @@ async def test_a_kill_still_reaches_what_survived_the_commands_own_group_signal(
         await exited(process)
         assert process.exit_code() == 0
         await process.kill()
-        assert await is_gone(survivor_pid), "the kill left the command's TERM-proof survivor running"
+        assert await process_is_gone(survivor_pid), "the kill left the command's TERM-proof survivor running"
     finally:
-        kill_pid(survivor_pid)
+        kill_process(survivor_pid)
 
 
 async def test_no_process_keeps_the_exec_group_after_a_kill_or_a_completed_run() -> None:
@@ -381,9 +392,9 @@ async def test_no_process_keeps_the_exec_group_after_a_kill_or_a_completed_run()
         await killed.kill()
         assert await group_becomes(killed._transport.get_pid(), set())
     finally:
-        kill_pid(survivor_pid)
+        kill_process(survivor_pid)
     completed = await spawn("true")
-    await run_host_process(completed, stdin=None, timeout_seconds=PROMPT_SECONDS)
+    await run_host_process(completed, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED)
     assert await group_becomes(completed._transport.get_pid(), set())
 
 
@@ -398,17 +409,34 @@ async def test_a_kill_after_the_anchor_ended_still_kills_the_running_command_alo
     process = await spawn("sleep", "30")
     pid = process._transport.get_pid()
     [anchor] = group_members(pid) - {pid}
-    kill_pid(anchor)
-    assert await is_gone(anchor)
-    with recorded_killpg(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
-        await asyncio.wait_for(process.kill(), timeout=PROMPT_SECONDS)
+    kill_process(anchor)
+    assert await process_is_gone(anchor)
+    with recorded_signals(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
+        await asyncio.wait_for(process.kill(), timeout=WAIT_TIMEOUT_S)
     assert process.returncode == -signal.SIGKILL
-    assert calls == []
+    assert calls == [("kill", pid)]
     assert HOLD_ENDED.format(pid=pid) in caplog.messages
 
 
 # Prepended to the bootstrap, a stall before it does anything, so its spawn waits on the report.
 _BOOTSTRAP_STALLS = "import time\ntime.sleep(60)\n"
+
+
+def _bootstrap_pids(marker: str) -> list[int]:
+    """The pids of the processes whose argv holds ``marker``."""
+    found = subprocess.run(["pgrep", "-f", marker], capture_output=True, text=True, check=False)
+    return [int(pid) for pid in found.stdout.split()]
+
+
+def _bootstrap_waits_for_its_env(marker: str) -> bool:
+    """Whether the bootstrap whose argv holds ``marker`` is blocked reading its env pipe."""
+    return any(kernel_wait(pid) in WAITS_TO_READ_A_PIPE for pid in _bootstrap_pids(marker))
+
+
+async def _until_the_bootstrap(marker: str, *, running: bool, failure: str) -> None:
+    """Wait until a bootstrap whose argv holds ``marker`` runs, or no longer runs; fail with ``failure``."""
+    if not await condition_holds_within_bound(lambda: bool(_bootstrap_pids(marker)) == running):
+        pytest.fail(failure)
 
 
 async def test_a_spawn_cancelled_while_it_waits_for_the_bootstrap_stops_it_and_closes_its_fds(
@@ -419,18 +447,47 @@ async def test_a_spawn_cancelled_while_it_waits_for_the_bootstrap_stops_it_and_c
     marker = str(tmp_path / "command-ran")
     open_fds = set(os.listdir("/dev/fd"))
     spawning = asyncio.ensure_future(spawn("touch", marker))
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + PROMPT_SECONDS
-    while subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode != 0:
-        assert loop.time() < deadline, "the bootstrap never started"
-        await asyncio.sleep(0.05)
+    await _until_the_bootstrap(marker, running=True, failure="the bootstrap never started")
     spawning.cancel()
     with pytest.raises(asyncio.CancelledError):
-        async with asyncio.timeout(PROMPT_SECONDS):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await spawning
-    while subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode != 1:
-        assert loop.time() < deadline + PROMPT_SECONDS, "the cancelled spawn left its bootstrap running"
-        await asyncio.sleep(0.05)
+    await _until_the_bootstrap(
+        marker,
+        running=False,
+        failure="the cancelled spawn left its bootstrap running",
+    )
+    assert set(os.listdir("/dev/fd")) == open_fds, "the cancelled spawn left an fd of its own open"
+
+
+async def test_a_spawn_cancelled_as_its_bootstrap_starts_stops_it_and_closes_its_fds(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await open_the_loops_own_fds()
+    monkeypatch.setattr(anchored_exec, "ANCHORED_EXEC", _BOOTSTRAP_STALLS + anchored_exec.ANCHORED_EXEC)
+    started = HostProcess.__init__
+
+    def started_then_cancelled(
+        process: HostProcess, transport: asyncio.SubprocessTransport, protocol: _PipeProtocol, hold: socket.socket
+    ) -> None:
+        started(process, transport, protocol, hold)
+        spawning = asyncio.current_task()
+        assert spawning is not None
+        # The cancel lands at the spawn's first await once its bootstrap runs.
+        spawning.cancel()
+
+    monkeypatch.setattr(HostProcess, "__init__", started_then_cancelled)
+    marker = str(tmp_path / "command-ran")
+    open_fds = set(os.listdir("/dev/fd"))
+    spawning = asyncio.ensure_future(spawn("touch", marker))
+    with pytest.raises(asyncio.CancelledError):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            await spawning
+    await _until_the_bootstrap(
+        marker,
+        running=False,
+        failure="the cancelled spawn left its bootstrap running",
+    )
     assert set(os.listdir("/dev/fd")) == open_fds, "the cancelled spawn left an fd of its own open"
 
 
@@ -441,24 +498,113 @@ async def test_a_spawn_cancelled_again_while_it_cleans_up_still_stops_its_bootst
     marker = str(tmp_path / "command-ran")
     # More env than a pipe holds, so its write is still pending at the cancels.
     env = {"PATH": os.environ["PATH"], "ACME_LARGE": "x" * 100_000, "ACME_OTHER": "y" * 100_000}
-    loop = asyncio.get_running_loop()
     try:
         spawning = asyncio.ensure_future(HostProcess.spawn(["touch", marker], cwd=os.getcwd(), env=env, stdin=False))
-        deadline = loop.time() + PROMPT_SECONDS
-        while subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode != 0:
-            assert loop.time() < deadline, "the bootstrap never started"
-            await asyncio.sleep(0.05)
+        await _until_the_bootstrap(marker, running=True, failure="the bootstrap never started")
         # A cancel, then another at every loop pass while the spawn cleans up.
-        while not spawning.done():
-            spawning.cancel()
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not spawning.done():
+                spawning.cancel()
+                await asyncio.sleep(0)
         with pytest.raises(asyncio.CancelledError):
             await spawning
-        while subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).returncode != 1:
-            assert loop.time() < deadline + PROMPT_SECONDS, "the twice-cancelled spawn left its bootstrap running"
-            await asyncio.sleep(0.05)
+        await _until_the_bootstrap(
+            marker,
+            running=False,
+            failure="the twice-cancelled spawn left its bootstrap running",
+        )
     finally:
         subprocess.run(["pkill", "-KILL", "-f", marker], check=False)
+
+
+async def test_a_spawn_cancelled_while_its_bootstrap_waits_for_its_env_signals_the_group_before_the_env_pipe_ends(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    # A feed that stops after its second write and leaves its end open: the bootstrap waits for the rest of its env.
+    writes = 0
+    feed_write = anchored_exec.PipeFeed._write
+
+    def write_twice_then_wait(feed: anchored_exec.PipeFeed) -> None:
+        nonlocal writes
+        writes += 1
+        feed_write(feed)
+        if not feed._stopped and writes >= 2:
+            feed._loop.remove_writer(feed._fd)
+
+    monkeypatch.setattr(anchored_exec.PipeFeed, "_write", write_twice_then_wait)
+    # The kit's thread preempted between the cancel's landing and the hold check.
+    kill_group = HostProcess.kill_group
+
+    def kill_group_after_a_stall(process: HostProcess) -> bool:
+        time.sleep(0.2)
+        return kill_group(process)
+
+    monkeypatch.setattr(HostProcess, "kill_group", kill_group_after_a_stall)
+    # The cancel lands in the spawn's wait for the report, never in the loop's own start of the child.
+    waits_for_the_report = asyncio.Event()
+    read_report = anchored_exec.read_to_eof
+
+    async def read_report_noted(fd: int) -> bytes:
+        waits_for_the_report.set()
+        return await read_report(fd)
+
+    monkeypatch.setattr(host_process, "read_to_eof", read_report_noted)
+    marker = str(tmp_path / "command-ran")
+    # More env than a pipe holds, so the bootstrap's read of it is still pending at the cancel.
+    env = {"PATH": os.environ["PATH"], "ACME_LARGE": "x" * 200_000}
+    spawning = asyncio.ensure_future(HostProcess.spawn(["touch", marker], cwd=os.getcwd(), env=env, stdin=False))
+    await _until_the_bootstrap(marker, running=True, failure="the bootstrap never started")
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        await waits_for_the_report.wait()
+    [pid] = _bootstrap_pids(marker)
+    with recorded_signals(monkeypatch) as calls, caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox"):
+        spawning.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
+                await spawning
+    assert calls == [("killpg", pid)], "the cancelled spawn did not signal its bootstrap's group"
+    assert HOLD_ENDED.format(pid=pid) not in caplog.messages
+    await _until_the_bootstrap(
+        marker,
+        running=False,
+        failure="the cancelled spawn left its bootstrap running",
+    )
+
+
+async def test_a_spawn_cancelled_in_the_loops_own_start_of_its_child_never_runs_the_command(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    await open_the_loops_own_fds()
+    held: list[HostProcess] = []
+    started = HostProcess.__init__
+
+    def started_noted(
+        process: HostProcess, transport: asyncio.SubprocessTransport, protocol: _PipeProtocol, hold: socket.socket
+    ) -> None:
+        started(process, transport, protocol, hold)
+        held.append(process)
+
+    monkeypatch.setattr(HostProcess, "__init__", started_noted)
+    marker = str(tmp_path / "command-ran")
+    open_fds = set(os.listdir("/dev/fd"))
+    # An env a pipe holds whole: only the kit's order keeps the bootstrap from taking it at once.
+    spawning = asyncio.ensure_future(spawn("touch", marker))
+    # One step of the spawn: its child is forked and it waits in the loop's own start of the child.
+    await asyncio.sleep(0)
+    # The kit's thread held until the bootstrap waits for its env, which only the loop writes.
+    poll_until_blocking(lambda: _bootstrap_waits_for_its_env(marker))
+    spawning.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            await spawning
+    assert not held, "the cancel did not land in the loop's own start of the child"
+    assert not Path(marker).exists(), "the cancelled spawn ran the command"
+    await _until_the_bootstrap(
+        marker,
+        running=False,
+        failure="the cancelled spawn left its bootstrap running",
+    )
+    assert set(os.listdir("/dev/fd")) == open_fds, "the cancelled spawn left an fd of its own open"
 
 
 def _open_fds() -> set[int]:
@@ -502,7 +648,7 @@ async def _default_executor_busy() -> AsyncIterator[None]:
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     loop.set_default_executor(executor)
     release = threading.Event()
-    busy = loop.run_in_executor(None, release.wait)
+    busy = loop.run_in_executor(None, park_until_blocking, release)
     try:
         yield
     finally:
@@ -514,10 +660,12 @@ async def test_a_spawn_does_not_wait_on_a_busy_default_executor() -> None:
     async with _default_executor_busy():
         process = await asyncio.wait_for(
             HostProcess.spawn(["true"], cwd=os.getcwd(), env={"PATH": os.environ["PATH"]}, stdin=False),
-            timeout=PROMPT_SECONDS,
+            timeout=WAIT_TIMEOUT_S,
         )
         SPAWNED.append(process)
-        result = await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS)
+        result = await run_host_process(
+            process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED
+        )
     assert result.exit_code == 0
 
 
@@ -548,14 +696,11 @@ async def test_a_spawn_cancelled_before_its_env_was_written_closes_its_fds(
             spawning = asyncio.ensure_future(
                 HostProcess.spawn(["touch", marker], cwd=os.getcwd(), env=env, stdin=False)
             )
-            loop = asyncio.get_running_loop()
-            deadline = loop.time() + PROMPT_SECONDS
-            while len(subprocess.run(["pgrep", "-f", marker], capture_output=True, check=False).stdout.split()) < 2:
-                assert loop.time() < deadline, "the bootstrap and its child never started"
-                await asyncio.sleep(0.05)
+            # The bootstrap and its child.
+            await poll_until(lambda: len(_bootstrap_pids(marker)) >= 2)
             spawning.cancel()
             with pytest.raises(asyncio.CancelledError):
-                async with asyncio.timeout(PROMPT_SECONDS):
+                async with asyncio.timeout(WAIT_TIMEOUT_S):
                     await spawning
             assert set(os.listdir("/dev/fd")) == open_fds, "the cancelled spawn left an fd of its own open"
     finally:

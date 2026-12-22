@@ -18,67 +18,40 @@ canonical form is a public route never reaches a sub-app however it is spelled.
 
 from __future__ import annotations
 
-import os
-from collections.abc import Iterator
-
 import httpx
 import pytest
 
-from tai42_skeleton.app import applied_env
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.sub_mcp_app import SubMcpAppRouter
 
 from ._served_app import (
     ADMIN_KEY,
+    IGNORE_UNCLOSED_SSE_READER,
     INITIALIZE_BODY,
     MCP_POST_HEADERS,
     REQUEST_TIMEOUT_S,
     TOOL_NAME,
     ResponseLog,
     bearer,
-    install_access_control,
     manifest,
     raw_request,
     served,
+    served_process,
     sse_session_tools,
     streamable_session_tools,
     studio_bundle,
 )
 
 pytestmark = [
-    # The SDK answers a streamable-HTTP POST with an SSE response whose reader stream the
-    # SSE response iterates to its end and never closes (``sse_starlette`` 3.4.6
-    # ``EventSourceResponse._stream_response``); anyio reports that reader as unclosed when it
-    # is freed. A third-party resource report, matched narrowly; the served harness collects
-    # garbage before it returns, so the report lands inside the test that caused it.
-    pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"),
+    pytest.mark.usefixtures(served_process.__name__),
+    IGNORE_UNCLOSED_SSE_READER,
 ]
 
 # "all" mounts the Studio routes, the SPA catch-all among them; "all-without-bundle" mounts
 # them with no built Studio (the catch-all then answers 404); "none" mounts none of them.
 ROUTER_SETS = ["all", "all-without-bundle", "none"]
 HOST_PREFIX = "/host"
-
-
-@pytest.fixture(autouse=True)
-def _gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    install_access_control(monkeypatch)
-
-
-@pytest.fixture(autouse=True)
-def _process_state_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Restore what a boot or a reload leaves on the process: the env a reload applied and the route registry."""
-    from tai42_skeleton.app.route_registry import route_registry
-
-    snapshot = dict(os.environ)
-    monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
-    monkeypatch.setattr(route_registry, "_control_plane_mount", route_registry._control_plane_mount)
-    monkeypatch.setattr(app.config.config_manager, "read_env", dict)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
 
 
 def _routers(router_set: str, monkeypatch: pytest.MonkeyPatch, tmp_path) -> dict:

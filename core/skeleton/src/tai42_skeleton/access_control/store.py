@@ -9,7 +9,7 @@ Scope of this store — POLICY RULES ONLY. Two live counter surfaces stay in Red
 and never touch this store: the plain-Redis ``ac:policy_version`` cache-buster and
 the plain-Redis ``ac:context:*`` per-user live-counter hashes (deleted by the
 revoke orchestration in ``management``; created by the first counter write). The
-api-key IDENTITY record (key hash -> ``{user_id, description}``) is owned by the
+api-key IDENTITY record (key hash -> ``{user_id, owner_user_id, description}``) is owned by the
 identity provider's own storage, reached only through the ``ApiKeyIdentityProvider``
 API — never here.
 
@@ -39,7 +39,7 @@ RAW reads this store exposes; the store does no caching of its own.
 from __future__ import annotations
 
 from contextlib import AbstractAsyncContextManager
-from typing import Any
+from typing import Any, Final
 
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
@@ -61,6 +61,10 @@ from tai42_skeleton.access_control.policy_rows import (
 from tai42_skeleton.access_control.principals_mixin import PrincipalsStoreMixin
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.db.dedicated_pools import dedicated_pool
+
+#: The role of the skeleton database's dedicated pool every taker of the principal guard's key leases.
+PRINCIPAL_GUARD_ROLE: Final = "principal-guard"
 
 
 def _canonical_url(url: str) -> str:
@@ -84,10 +88,14 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         """The app-pooled Postgres client for the skeleton component, through this module's ``client_ctx``."""
         return client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT))
 
+    async def _guard_pool(self) -> AsyncConnectionPool[AsyncConnection[TupleRow]]:
+        """The skeleton database's principal-guard pool, through this module's ``dedicated_pool``."""
+        return await dedicated_pool(PRINCIPAL_GUARD_ROLE)
+
     # -- route / scope enumeration -------------------------------------------
 
     async def get_all_existing_scopes(self) -> dict[str, str]:
-        """Every NON-public route mapping as ``{url: scope_id}``.
+        """Every NON-public route mapping as ``{url: scope_id}``, by url.
 
         The public marker names no scope, so a public route is excluded.
         """
@@ -98,7 +106,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
             conn.cursor() as cur,
         ):
             await cur.execute(
-                "SELECT url, scope_id FROM access_control_routes WHERE scope_id <> %s",
+                "SELECT url, scope_id FROM access_control_routes WHERE scope_id <> %s ORDER BY url",
                 (public,),
             )
             rows = await cur.fetchall()
@@ -150,20 +158,20 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
             row = await cur.fetchone()
         return row[0] if row is not None else None
 
-    async def fetch_dynamic_patterns(self) -> dict[str, str]:
-        """Every dynamic pattern as ``{regex: url_template}``.
+    async def fetch_dynamic_patterns(self) -> list[tuple[str, str]]:
+        """Every dynamic route row as a ``(regex, url_template)`` pair, ordered by url.
 
-        The verifier compiles each regex and, on a full match, resolves the url template's route.
-        Empty when no dynamic pattern is registered.
+        Two rows may carry one regex; each is its own pair. The verifier compiles each regex and, on a
+        full match, resolves the url template's route. Empty when no dynamic pattern is registered.
         """
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             read_connection(pool) as conn,
             conn.cursor() as cur,
         ):
-            await cur.execute("SELECT pattern, url FROM access_control_routes WHERE pattern IS NOT NULL")
+            await cur.execute("SELECT pattern, url FROM access_control_routes WHERE pattern IS NOT NULL ORDER BY url")
             rows = await cur.fetchall()
-        return dict(rows)
+        return [(pattern, url) for pattern, url in rows]
 
     # -- route / scope mutations ---------------------------------------------
 

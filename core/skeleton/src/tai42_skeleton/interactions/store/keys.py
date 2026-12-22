@@ -44,8 +44,8 @@ class _StoreKeys:
         """Parallel index to ``pending_key``, scored by each group's FURTHEST question deadline.
 
         Extend-only via ``ZADD GT``. ``pending_key`` is scored by creation TIME, not deadline — ``add`` sets
-        a group's score to its most recent question's ``created_at`` — so the pending list reads in
-        creation-timestamp order rather than deadline order; only this parallel index carries the deadline
+        a group's score once, to the ``created_at`` of the question that made it pending — so the pending
+        list reads in creation-timestamp order rather than deadline order; only this parallel index carries the deadline
         the atomic phantom purge keys on, and the purge never rescores ``pending_key``.
         """
         return f"{self._p}pending:deadline"
@@ -71,8 +71,9 @@ class _StoreKeys:
         """The durable continuation-due record for one async park.
 
         A self-contained, consumer-agnostic hash (tool NAME, execution identity, key fingerprint, generic answer,
-        attempt count) written when the park resolves and cleared when its continuation's ``run_tool``
-        returns. Its presence past a healthy fire's window is the reaper's signal to redeliver.
+        attempt count, deadline) written when the park resolves and cleared when the park's end is
+        delivered. Its presence past a healthy fire's window is the reaper's signal to redeliver; its TTL
+        is a backstop past the record's bound.
         """
         return f"{self._p}continuation:due:{interaction_id}"
 
@@ -80,9 +81,9 @@ class _StoreKeys:
     def continuation_due_index_key(self) -> str:
         """Deadline index over the continuation-due records: member = interaction id, score = next-attempt ms.
 
-        The redelivery reaper scans it for members due at or before now; a member is dropped when its
-        continuation's ``run_tool`` returns (``clear_continuation_due``) or reconciled off when its record
-        hash has TTL-expired.
+        The redelivery reaper scans it for members due at or before now; a member is dropped when the
+        park's end is delivered (``clear_continuation_due``) or reconciled off when its record hash has
+        TTL-expired.
         """
         return f"{self._p}continuation:due"
 
@@ -206,28 +207,43 @@ class _StoreKeys:
     def run_parks_key(self, run_delivery_id: str) -> str:
         """SET of the park ids of one run — the index a kill reads to revoke every park of the run.
 
-        A park of a run joins it in the park's own ``add`` pipeline and leaves it on prune and on
-        kill; the set's TTL is set-or-extended to the park's own key TTL (the thread index's NX+GT
-        discipline), so it outlives the longest-lived park it indexes and expires drained.
+        A park of a run joins it in the park's own ``add`` pipeline and leaves it on a prune or at its
+        continuation-due or kill-due record's clear, so it stays while the machinery owes it anything.
+        The set's TTL is set or extended, never shortened (the thread index's NX+GT discipline), to the
+        park's own key TTL at ``add`` and to its owed record's at the claim, the revoke and every move
+        of the record's deadline, so it outlives every record of the parks it indexes.
         """
         return f"{self._p}run-parks:{run_delivery_id}"
+
+    def waiter_door_key(self, chain_key: str) -> str:
+        """HASH of the door of the run that waits on the chained call ``chain_key``, as JSON in ``door``."""
+        return f"{self._p}waiter:{chain_key}"
 
     def run_killed_key(self, run_delivery_id: str) -> str:
         """The mark a kill writes once per run.
 
-        While it stands no face may resume the run and no park may be written for it.
+        While it stands no face may resume the run and no park may be written for it. Its TTL is set
+        or extended, never shortened, to the kill-due record's at every revoke and every move of a
+        kill's deadline, so it stands while any kill of the run is owed.
         """
         return f"{self._p}run-killed:{run_delivery_id}"
+
+    def withdrawn_key(self, interaction_id: str) -> str:
+        """The mark of an ask withdrawn with no state of it held, holding the cause; it lapses at the ask's expiry.
+
+        A session's withdrawal writes it where its ask is not persisted yet, and while it stands that persist is
+        refused. A kill whose door asks for it writes it as it prunes a pending question.
+        """
+        return f"{self._p}withdrawn:{interaction_id}"
 
     def kill_due_key(self, interaction_id: str) -> str:
         """The durable KILL-DUE record for one whole-run kill, mirroring the continuation-due outbox.
 
         Written in the kill's MULTI carrying the killed run's own copied ``delivery`` and
         ``run_delivery_id`` (self-contained, so the run's terminal delivery and its dedup id survive
-        the prune and a redelivery). It is cleared only when the driver teardown returned normally,
-        the channel delivery was withdrawn AND the platform's terminal delivery for the killed run
-        committed; while it stands the reaper redelivers the kill, and past its retention horizon
-        it is dropped with a loud give-up.
+        the prune and a redelivery). It is cleared only when the driver teardown returned normally
+        AND the platform's terminal delivery for the killed run committed; while it stands the
+        reaper redelivers the kill, and past its deadline the reaper closes it.
         """
         return f"{self._p}kill:due:{interaction_id}"
 
@@ -237,6 +253,28 @@ class _StoreKeys:
 
         The kill-due reaper leg scans it for members due at or before now, exactly as the
         continuation-due reaper scans :attr:`continuation_due_index_key`; a member is dropped when
-        the kill's teardown-and-delivery completes or its record TTL-expires past the horizon.
+        the kill's teardown-and-delivery completes or reconciled off when its record hash has TTL-expired.
         """
         return f"{self._p}kill:due"
+
+    def settle_due_key(self, interaction_id: str) -> str:
+        """The durable SETTLE-DUE record: the delivering channel is owed one settle of the question's end.
+
+        Written in the MULTI that ends a channel-delivered question before its deadline, and
+        cleared once the channel accepted the settle; it lapses at the question's deadline, past
+        which nothing is owed.
+        """
+        return f"{self._p}settle:due:{interaction_id}"
+
+    @property
+    def settle_due_index_key(self) -> str:
+        """Index over the settle-due records: member = interaction id, score = next-attempt ms."""
+        return f"{self._p}settle:due"
+
+    def delivery_over_key(self, interaction_id: str) -> str:
+        """The mark a question's channel delivery writes on its every exit, before it reads what is owed.
+
+        A settle is completed only once the mark stands, so it never precedes the reservation the
+        delivery makes on the channel.
+        """
+        return f"{self._p}delivery:over:{interaction_id}"

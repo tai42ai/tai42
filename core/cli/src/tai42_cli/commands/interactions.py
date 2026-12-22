@@ -14,8 +14,10 @@ from typing import Annotated
 import typer
 
 from tai42_cli.commands._common import (
+    PageCursor,
     app_context,
     covers,
+    emit_records,
     emit_result,
     parse_json_value,
     seg,
@@ -33,22 +35,27 @@ app = typer.Typer(
 @covers(("GET", "/api/interactions"))
 def list_interactions(
     ctx: typer.Context,
-    page: Annotated[int | None, typer.Option("--page", help="Page number (1-based).")] = None,
+    cursor: PageCursor = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Items per page (capped at 200).")] = None,
 ) -> None:
-    """Print one page of pending interactions.
+    """List the questions waiting for your answer.
 
-    Example: ``tai interactions list --page 1 --page-size 50``
+    Example: ``tai interactions list --page-size 50``
     """
     ctx_obj = app_context(ctx)
     params: dict[str, str] = {}
-    if page is not None:
-        params["page"] = str(page)
+    if cursor is not None:
+        params["cursor"] = cursor
     if page_size is not None:
-        params["pageSize"] = str(page_size)
+        params["page_size"] = str(page_size)
     with ctx_obj.client() as client:
         data = client.get("/api/interactions", params=params or None)
-    emit_result(ctx_obj, data)
+    emit_records(
+        ctx_obj,
+        data,
+        ["interaction_id", "question", "answer_format", "format_payload", "payload", "created_at", "timeout_at"],
+        items_key="items",
+    )
 
 
 @app.command("pending")
@@ -90,16 +97,23 @@ def stream_interactions(ctx: typer.Context) -> None:
 def answer_interaction(
     ctx: typer.Context,
     interaction_id: Annotated[str, typer.Argument(help="Interaction id.")],
-    answer: Annotated[str, typer.Option("--answer", help="The answer value as JSON (a string, bool, object, ...).")],
+    answer: Annotated[
+        str | None, typer.Option("--answer", help="The answer value as JSON (a string, bool, object, ...).")
+    ] = None,
+    text: Annotated[
+        str | None, typer.Option("--text", help="Your reply as plain text, read by the question's schema.")
+    ] = None,
 ) -> None:
-    """Answer a pending interaction. The value is validated server-side.
+    """Answer a pending question: a value as JSON with --answer, or your reply as plain text with --text.
 
     Example: ``tai interactions answer i_123 --answer '"yes"'``
     """
+    if (answer is None) == (text is None):
+        raise typer.BadParameter("give one of --answer or --text", param_hint="--answer/--text")
     ctx_obj = app_context(ctx)
-    value = parse_json_value(answer, param_hint="--answer")
+    body = {"answer": parse_json_value(answer, param_hint="--answer")} if answer is not None else {"answer_text": text}
     with ctx_obj.client() as client:
-        data = client.post(f"/api/interactions/{seg(interaction_id)}/answer", json={"answer": value})
+        data = client.post(f"/api/interactions/{seg(interaction_id)}/answer", json=body)
     emit_result(ctx_obj, data)
 
 
@@ -109,10 +123,10 @@ def cancel_interaction(
     ctx: typer.Context,
     interaction_id: Annotated[str, typer.Argument(help="Interaction id.")],
 ) -> None:
-    """Cancel a pending interaction — withdraw the ask without answering it.
+    """Cancel a pending question: withdraw it without answering.
 
-    The parked run is never resumed and the interaction's thread is left intact; a
-    question that is already answered is a conflict and a gone/expired one is not found.
+    A run that asked it will not resume; a session's agent is told the question was withdrawn. A
+    question already answered or already withdrawn is a conflict.
 
     Example: ``tai interactions cancel i_123``
     """

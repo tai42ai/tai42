@@ -10,24 +10,21 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
 
 import fakeredis
 import pytest
 from fakeredis import aioredis
-from tai42_contract.app import tai42_app
 
 import tai42_skeleton.app.bus as bus_module
 from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity, WorkerKind, WorkerState, _PresenceValue
 from tai42_skeleton.app.bus.ops import Recycle
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
-from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 
-tai42_app.bind(app)
+from .._fakes.client_ctx import client_ctx_on_server
+from ._lifecycle_without_server import LifecycleWithoutServer
+
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 
 def _make_bus(kind: WorkerKind = WorkerKind.serve) -> WorkerBus:
@@ -199,22 +196,9 @@ async def test_cancellation_after_arming_disarms_the_slot() -> None:
 # -- the recycle op arms the worker's own exit latch ---------------------------
 
 
-class _Mixin(TaiMCPLifecycleMixin):
-    """Concrete-enough mixin for the dispatch logic: no server, no config manager."""
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.preset_manager = cast("Any", SimpleNamespace(reconcile_bases=AsyncMock()))
-
-    def _mcp_tools(  # pragma: no cover - unused here
-        self, config: Any, tools: Any, preset_names: frozenset[str]
-    ) -> None:
-        self._mcp_bound_tools[config.title] = {f"{config.title}_t"}
-
-
 @pytest.mark.parametrize("kind", [WorkerKind.serve, WorkerKind.backend])
 async def test_recycle_dispatch_arms_the_graceful_exit_of_this_worker(kind: WorkerKind) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = _make_bus(kind)
 
     result = await m._dispatch_bus_op(Recycle(op="recycle"))
@@ -228,7 +212,7 @@ async def test_recycle_dispatch_arms_the_graceful_exit_of_this_worker(kind: Work
 
 
 async def test_apply_bus_op_recycle_returns_payload_and_fires_hook() -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = _make_bus(WorkerKind.backend)
     fired: list[str] = []
     fired_effects: list[frozenset] = []
@@ -247,7 +231,7 @@ async def test_a_recycle_op_whose_applied_handler_fails_still_sends_the_decided_
 ) -> None:
     # The departure was decided before the post-apply handler failed, and the decision is final:
     # the publisher reads the failure, and the worker still leaves.
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = _make_bus(WorkerKind.backend)
     m._bus = bus
     events: list[tuple[str, Any]] = []
@@ -275,15 +259,7 @@ async def test_recycle_dispatch_writes_recycling_state_before_arming(monkeypatch
     # mark_recycling a no-op; deleting it there fails nothing — this asserts the write.)
     server = fakeredis.FakeServer()
 
-    @asynccontextmanager
-    async def fake_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        client = aioredis.FakeRedis(server=server, decode_responses=True)
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_module, "client_ctx", fake_ctx)
+    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(server, aioredis.FakeRedis))
 
     bus = _make_bus(WorkerKind.serve)
     # Claim the slot on the shared server (so the renew-gated presence write succeeds)
@@ -303,7 +279,7 @@ async def test_recycle_dispatch_writes_recycling_state_before_arming(monkeypatch
     )
     await client.aclose()
 
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = bus
 
     # Capture the presence state at the instant the slot is armed: the recycling write

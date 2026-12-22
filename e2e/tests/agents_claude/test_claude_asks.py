@@ -1,0 +1,181 @@
+"""The engine's questions to a ``claude_code`` session's person, on the holder's side, its engine and Claude Code real
+and its model scripted: each raised as the session's ask with what its frame carries and the platform's id handed
+back, its end — an answer, a withdrawal, the expiry — reaching the model as the tool's result, a background agent's
+ask raised through its work, and an ask the engine raised before a take-over matched by its frame and never raised
+again."""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable
+from typing import Any
+
+import pytest
+
+from tai42_e2e.holding_worker import TAKE_OVER_DEADLINE
+from tai42_e2e.llmstub import LlmStub
+from tai42_e2e.session_log import event, events_named
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import close
+from tai42_e2e.stack import TaiStack
+
+from ._claude_support import (
+    DONE,
+    SCRIPTED_LEG,
+    TAKE_OVER_CASE_TIMEOUT,
+    answered_by_the_next_holder,
+    claude_session,
+    sent_turn,
+    signed_in,
+    told_of_the_first_call,
+    tool_call,
+    turn_ended,
+)
+
+pytestmark = [pytest.mark.needs("kind:versioning", "setting:agent-kind:claude_code", "files"), SCRIPTED_LEG]
+
+
+def _choice(labels: list[str]) -> dict[str, Any]:
+    return {"type": "string", "enum": labels}
+
+
+def _form(properties: dict[str, Any], required: list[str]) -> dict[str, Any]:
+    return {"type": "object", "properties": properties, "required": required}
+
+
+_REGION = {
+    "question": "Which region?",
+    "header": "Region",
+    "options": [{"label": "eu", "description": "Europe"}, {"label": "us", "description": "America"}],
+    "multiSelect": False,
+}
+_ASK_REGION = tool_call("AskUserQuestion", questions=[_REGION])
+_REGION_FORM = _form(
+    {"q1": {**_choice(["eu", "us"]), "title": "Which region?", "description": "eu: Europe\nus: America"}}, ["q1"]
+)
+
+#: The engine's question, its plan's approval and a tool's permission prompt: the template's settings, the model's
+#: reply that asks, the question's text as it begins, its form, a person's answer, and what the model is told of it.
+_ASKS: dict[str, tuple[dict[str, Any], dict[str, Any], str, dict[str, Any], dict[str, Any], tuple[str, bool]]] = {
+    "question": ({}, _ASK_REGION, "Which region?", _REGION_FORM, {"q1": "eu"}, ('"Which region?"="eu"', False)),
+    "plan approval": (
+        {"permission_mode": "plan"},
+        tool_call("ExitPlanMode"),
+        "The agent asks to leave plan mode and start the work, but has written no plan.",
+        _form({"decision": _choice(["approve", "revise"]), "feedback": {"type": "string"}}, ["decision"]),
+        {"decision": "revise", "feedback": "smaller steps"},
+        ("smaller steps", True),
+    ),
+    "permission prompt": (
+        {},
+        tool_call("Bash", command="rm -rf build"),
+        'Bash\n{\n  "command": "rm -rf build"\n}',
+        _form({"decision": _choice(["allow", "deny"])}, ["decision"]),
+        {"decision": "deny"},
+        ("the person denied Bash", True),
+    ),
+}
+
+
+async def _asking(
+    stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], asks: dict[str, Any], **fields: Any
+) -> tuple[Any, str, int, dict[str, Any]]:
+    """A person's session whose model asks by ``asks`` in its first turn: the person's client, the session's id, the
+    turn's number and the ``ask`` event."""
+    llm_stub.script([asks, DONE])
+    api = await signed_in(stack, uniq)
+    session_id = await claude_session(api, uniq, **fields)
+    number = await sent_turn(api, session_id, "go")
+    return api, session_id, number, await event(api, session_id, "ask")
+
+
+@pytest.mark.parametrize("asked", list(_ASKS))
+async def test_the_engine_s_ask_waits_for_the_person_and_their_answer_reaches_the_model(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str], asked: str
+) -> None:
+    settings, asks, question, schema, answer, told = _ASKS[asked]
+    api, session_id, number, raised = await _asking(claude_agent_stack, llm_stub, uniq, asks, kind_settings=settings)
+    assert raised["turn"] == number
+    assert raised["data"]["question"].startswith(question)
+    assert (raised["data"]["answer_format"], raised["data"]["schema"]) == ("form", schema)
+    assert raised["data"]["on_expiry"] == "resume"
+    assert raised["frame_id"]
+    await state(api, session_id, "waiting")
+    await api.post(f"/api/interactions/{raised['data']['ask_id']}/answer", json={"answer": answer})
+
+    await turn_ended(api, session_id, number)
+    text, is_error = told_of_the_first_call(llm_stub)
+    assert told[0] in text
+    assert is_error is told[1]
+    await state(api, session_id, "idle")
+    await close(api, session_id)
+
+
+async def test_a_question_the_person_cancels_reaches_the_model_withdrawn_with_its_cause(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    api, session_id, number, raised = await _asking(claude_agent_stack, llm_stub, uniq, _ASK_REGION)
+    ask_id = raised["data"]["ask_id"]
+    await api.post(f"/api/interactions/{ask_id}/cancel")
+
+    await turn_ended(api, session_id, number)
+    withdrawn = await event(api, session_id, "ask.withdrawn")
+    assert withdrawn["data"] == {"ask_id": ask_id, "cause": "cancelled"}
+    assert told_of_the_first_call(llm_stub) == ("the question was withdrawn (cancelled)", True)
+    await close(api, session_id)
+
+
+@pytest.mark.needs("process:restart", "mutable")
+async def test_a_question_nobody_answers_reaches_the_model_expired_and_its_turn_goes_on(
+    short_ask_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    api, session_id, number, raised = await _asking(short_ask_stack, llm_stub, uniq, _ASK_REGION)
+
+    expired = await event(api, session_id, "ask.expired")
+    assert expired["data"] == {"ask_id": raised["data"]["ask_id"], "on_expiry": "resume"}
+    ended = await turn_ended(api, session_id, number)
+    assert ended["data"]["stopped"] is False
+    assert told_of_the_first_call(llm_stub) == ("nobody answered before the question expired", True)
+    await close(api, session_id)
+
+
+async def test_a_background_agent_s_ask_is_raised_through_its_work_and_its_answer_reaches_its_model(
+    claude_agent_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    prompt = "Review the change"
+    agent = tool_call(
+        "Agent", description="Review", prompt=prompt, subagent_type="general-purpose", run_in_background=True
+    )
+    llm_stub.script([agent, DONE, DONE])
+    llm_stub.script_agent(prompt, [tool_call("Bash", command="rm -rf build"), {"content": "reviewed"}])
+    api = await signed_in(claude_agent_stack, uniq)
+    session_id = await claude_session(api, uniq, keep_running=True)
+    number = await sent_turn(api, session_id, "review it in the background")
+    started = await event(api, session_id, "background.started")
+    raised = await event(api, session_id, "ask")
+    assert (raised["turn"], raised["work_id"]) == (number, started["data"]["work_id"])
+    await api.post(f"/api/interactions/{raised['data']['ask_id']}/answer", json={"answer": {"decision": "deny"}})
+
+    finished = await event(api, session_id, "background.finished")
+    assert (finished["turn"], finished["work_id"]) == (number, started["data"]["work_id"])
+    assert any("the person denied Bash" in json.dumps(request["messages"]) for request in llm_stub.message_turns)
+    await close(api, session_id)
+
+
+@pytest.mark.timeout(TAKE_OVER_CASE_TIMEOUT)
+@pytest.mark.needs("topology:replicas", "process:restart", "mutable")
+async def test_an_ask_raised_before_a_take_over_is_matched_by_its_frame_and_raised_once(
+    takeover_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+) -> None:
+    _, asks, _, _, answer, told = _ASKS["question"]
+    api, session_id, number, raised = await _asking(takeover_stack, llm_stub, uniq, asks)
+    ask_id = raised["data"]["ask_id"]
+    api = await answered_by_the_next_holder(takeover_stack, api, ask_id, answer)
+
+    ended = await turn_ended(api, session_id, number, deadline=TAKE_OVER_DEADLINE)
+    assert ended["data"]["stopped"] is False
+    assert [frame["data"]["ask_id"] for frame in await events_named(api, session_id, "ask")] == [ask_id]
+    assert await events_named(api, session_id, "ask.withdrawn") == []
+    text, is_error = told_of_the_first_call(llm_stub)
+    assert (told[0] in text, is_error) == (True, told[1])
+    await close(api, session_id)

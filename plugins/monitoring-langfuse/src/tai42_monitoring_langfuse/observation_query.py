@@ -2,8 +2,8 @@
 
 Every call is a ``GET`` on Langfuse's public REST API v2, fetched and decoded off the event loop. A list call
 sends its clauses in the ``filter`` JSON only, and a walk follows ``meta.cursor`` until the server omits it. The
-rows decode into the plugin's own models: a window read decodes up to 52,000 rows, and the generated Langfuse SDK
-client rewrites every row's keys through type reflection at about 0.4 s per 1,000 rows.
+rows decode into the plugin's own models, since the generated Langfuse SDK client rewrites every row's keys
+through type reflection at about 0.4 s per 1,000 rows.
 """
 
 from __future__ import annotations
@@ -27,8 +27,8 @@ from tai42_contract.monitoring import (
     MonitoringError,
     SpanKind,
 )
+from tai42_kit.monitoring.decode import producer_metadata_from_decoded
 from tai42_kit.monitoring.otel.attributes import METADATA as PRODUCER_METADATA_ATTRIBUTE
-from tai42_kit.monitoring.otel.attributes import decode_producer_metadata
 from tai42_kit.net.transient_http import is_transient_status, retry_after_seconds
 
 from tai42_monitoring_langfuse.filters import Clause
@@ -195,18 +195,13 @@ class ObservationQuery(_LangfuseQuery):
         fields: str,
         clauses: list[Clause],
         expand_metadata: bool = False,
-        first_limit: int = WALK_LIMIT,
     ) -> AsyncGenerator[ObservationRow]:
-        """Every row the clauses match, newest start first, one list call per page as the consumer reads on.
-
-        The first call asks for ``first_limit`` rows and each later call for ``WALK_LIMIT``.
-        """
+        """Every row the clauses match, newest start first, one list call of ``WALK_LIMIT`` rows per page."""
         cursor: str | None = None
         previous: datetime | None = None
-        limit = first_limit
         while True:
             rows, cursor = await self._list_page(
-                client, fields=fields, clauses=clauses, cursor=cursor, expand_metadata=expand_metadata, limit=limit
+                client, fields=fields, clauses=clauses, cursor=cursor, expand_metadata=expand_metadata, limit=WALK_LIMIT
             )
             for row in rows:
                 if previous is not None and row.start_time > previous:
@@ -215,7 +210,6 @@ class ObservationQuery(_LangfuseQuery):
                 yield row
             if not cursor:
                 return
-            limit = WALK_LIMIT
 
     async def _walk_all(
         self, client: httpx.Client, *, fields: str, clauses: list[Clause], expand_metadata: bool = False
@@ -244,16 +238,6 @@ def observation_kind(obs_type: str) -> SpanKind:
     return _TYPE_TO_KIND.get(obs_type.upper(), SpanKind.CHAIN)
 
 
-def decode_io(value: Any) -> Any:
-    """An input or output value as the producer wrote it: a JSON string parsed, any other string kept as text."""
-    if not isinstance(value, str):
-        return value
-    try:
-        return orjson.loads(value)
-    except orjson.JSONDecodeError:
-        return value
-
-
 def token_counts(usage: Mapping[str, Any] | None) -> dict[str, int | None]:
     """The token counts from Langfuse's usage keys ``input`` / ``output`` / ``total``; ``None`` when absent."""
     usage = usage or {}
@@ -265,31 +249,17 @@ def token_counts(usage: Mapping[str, Any] | None) -> dict[str, int | None]:
     return {"input_tokens": _count("input"), "output_tokens": _count("output"), "total_tokens": _count("total")}
 
 
-def total_tokens(usage: Mapping[str, Any] | None) -> int | None:
-    """An observation's total tokens: ``total``, else ``input`` + ``output``; ``None`` when it reports none."""
-    counts = token_counts(usage)
-    if counts["total_tokens"] is not None:
-        return counts["total_tokens"]
-    if counts["input_tokens"] is None and counts["output_tokens"] is None:
-        return None
-    return (counts["input_tokens"] or 0) + (counts["output_tokens"] or 0)
-
-
 def producer_metadata(metadata: Mapping[str, Any] | None, observation_id: str) -> dict[str, Any] | None:
-    """The record's producer metadata, read from the flat ``attributes.<key>`` metadata keys the server stores.
+    """The record's producer metadata from its span attributes under their flat ``attributes.<key>`` keys.
 
-    ``None`` when the record carries none; a value the kit cannot decode raises ``MonitoringError`` naming the
-    observation.
+    The server answers each metadata value JSON-decoded once, and a value it could not decode as its text.
     """
     attributes = {
         key.removeprefix(_ATTRIBUTE_KEY_PREFIX): value
         for key, value in (metadata or {}).items()
         if key.startswith(_ATTRIBUTE_KEY_PREFIX)
     }
-    try:
-        return decode_producer_metadata(attributes)
-    except MonitoringError as exc:
-        raise MonitoringError(f"{exc} on observation {observation_id}") from exc
+    return producer_metadata_from_decoded(attributes, observation_id)
 
 
 def trace_metadata(metadata: Mapping[str, Any] | None) -> dict[str, Any] | None:

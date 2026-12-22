@@ -2,7 +2,7 @@
 
 Every case records the transport surfaces the way the serving app does (the same record
 functions), on a copy of the process registry restored afterwards, so the map is driven by
-what is mounted and never by a path literal.
+what the committed generation mounts and never by a path literal.
 """
 
 from __future__ import annotations
@@ -18,14 +18,10 @@ from tai42_skeleton.app.sub_mcp_app import ROOT_PREFIX
 
 
 @pytest.fixture(autouse=True)
-def _registry_copy(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Start from no mounted record; the process registry is restored afterwards."""
-    monkeypatch.setattr(
-        route_registry, "_routes", {key: meta for key, meta in route_registry._routes.items() if not meta.mounted}
-    )
-    monkeypatch.setattr(route_registry, "_control_plane_mount", None)
-    # The records changed outside ``record_mounted``; moving the version on rebuilds the memoised table.
-    route_registry._version += 1
+def _registry_copy(monkeypatch: pytest.MonkeyPatch, route_registry_restored: None) -> None:
+    """Start from a committed generation that mounts nothing; the process registry is restored afterwards."""
+    route_registry.begin_staging()
+    route_registry.commit_staging()
     monkeypatch.setattr(mcp_endpoints, "_sse_stream_by_message_prefix", {})
 
 
@@ -105,3 +101,16 @@ def test_the_map_follows_a_rebuild_that_records_another_transport() -> None:
     assert mcp_endpoint_for("/messages") == "/sse"
     record_streamable_http_surface("/next", stateless=False)
     assert mcp_endpoint_for("/next") == "/next"
+
+
+def test_an_endpoint_the_committed_generation_no_longer_mounts_is_no_endpoint() -> None:
+    record_streamable_http_surface("/rpc-old", stateless=False)
+    assert mcp_endpoint_for("/rpc-old") == "/rpc-old"
+
+    route_registry.begin_staging()
+    record_streamable_http_surface("/rpc-new", stateless=False)
+    assert mcp_endpoint_for("/rpc-old") == "/rpc-old"
+    route_registry.commit_staging()
+
+    assert mcp_endpoint_for("/rpc-old") is None
+    assert mcp_endpoint_for("/rpc-new") == "/rpc-new"

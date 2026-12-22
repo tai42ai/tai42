@@ -3,46 +3,12 @@ the contract ``Storage`` ABC, and the registry is dead by default."""
 
 from __future__ import annotations
 
-import mimetypes
-
 import pytest
-from tai42_contract.storage import ObjectStat, Storage
+from tai42_contract.storage import Storage
 
 from tai42_skeleton.storage import StorageRegistry
 
-from .._fakes.listing import keys_under
-
-
-class _InMemoryStorage(Storage):
-    def __init__(self) -> None:
-        self.items: dict[str, str] = {}
-
-    async def load(self, path: str) -> str:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(sorted(self.items), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        self.items[path] = content
-
-    async def delete(self, path: str) -> None:
-        self.items.pop(path, None)
-
-    async def delete_dir(self, path: str) -> None:
-        prefix = path.rstrip("/") + "/"
-        for key in [k for k in self.items if k.startswith(prefix)]:
-            del self.items[key]
-
-    async def stat(self, path: str) -> ObjectStat:
-        content_type, _ = mimetypes.guess_type(path)
-        return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
+from .._fakes.memory_storage import InMemoryTextStorage
 
 
 def test_dead_by_default() -> None:
@@ -56,7 +22,7 @@ def test_register_storage_conforms_to_contract() -> None:
     registry = StorageRegistry()
 
     @registry.register_storage
-    class Provider(_InMemoryStorage):
+    class Provider(InMemoryTextStorage):
         pass
 
     provider = registry.provider
@@ -64,7 +30,7 @@ def test_register_storage_conforms_to_contract() -> None:
     assert isinstance(provider, Storage)
     # The registered class itself was instantiated (not a default): the provider
     # is an instance of the concrete class registered here.
-    assert isinstance(provider, _InMemoryStorage)
+    assert isinstance(provider, InMemoryTextStorage)
 
 
 def test_register_storage_called_form() -> None:
@@ -72,7 +38,7 @@ def test_register_storage_called_form() -> None:
     registry = StorageRegistry()
 
     @registry.register_storage()
-    class Provider(_InMemoryStorage):
+    class Provider(InMemoryTextStorage):
         pass
 
     assert isinstance(registry.provider, Storage)
@@ -86,5 +52,5 @@ def test_incomplete_storage_cannot_instantiate() -> None:
     with pytest.raises(TypeError):
 
         @registry.register_storage
-        class Partial(Storage):  # missing load/list/upload/delete/delete_dir
+        class Partial(Storage):  # missing load/list/upload/delete
             pass

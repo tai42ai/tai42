@@ -14,7 +14,7 @@ until it lands ``failed``, proving the marker travelled it (and the poll read se
 
 The tool target is driven (not an agent) because the cancel is proven cleanly on it — the held
 ``e2e_overlap_probe`` runs inline on the event loop, so the cancel watcher cancels it and the turn
-resolves ``superseded``. No scripted LLM is involved.
+resolves ``superseded``.
 """
 
 from __future__ import annotations
@@ -24,9 +24,10 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.waiting import wait_for_async
 
-from ._bridge_support import BridgeHarness, wait_probe_record, wait_record_status
+from ._bridge_support import BridgeHarness, wait_record_status
 from ._overlap_support import probe_start_expr
 
 _UNREACHABLE_CALLBACK = "https://127.0.0.1:9/callback"
@@ -42,7 +43,7 @@ async def _api_tool_route(
     await bridge.create_tool_api_route(
         route_name=route_name,
         tool="e2e_overlap_probe",
-        execution_key=exec_key,
+        runs_as=exec_key,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr=start_expr,
         overlap=overlap,
@@ -131,7 +132,7 @@ async def test_the_api_door_poll_sees_a_merged_marker(bridge: BridgeHarness, uni
         json={"external_user_id": end_user, "text": uniq("ov-in2")},
         expect=202,
     )
-    await wait_probe_record(bridge, marker)
+    await wait_decoded_records(bridge.stack, marker)
 
     # The merged marker rides the durable delivery pipeline to the unreachable callback → failed;
     # the poll read sees the marker and its successor either way.

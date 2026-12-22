@@ -11,10 +11,8 @@ import sys
 from dataclasses import dataclass
 from typing import Any, Literal, overload
 
-from tai42_contract.agent import PRESET_NAME_PATTERN
-from tai42_contract.agent.base import PresetSpec
 from tai42_contract.manifest import ExtensionElement
-from tai42_contract.presets import PresetBody, PresetInputMap, PresetOutputMap, PresetSeed
+from tai42_contract.presets import PresetBody, PresetInputMap, PresetOutputMap, PresetSeed, PresetSpec
 from tai42_contract.presets.errors import (
     PresetExistsError,
     PresetNameConflictError,
@@ -26,7 +24,7 @@ from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.db.lock_keys import PRESET_LOCK_NAMESPACE
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -35,7 +33,9 @@ from tai42_skeleton.operations import (
     NotSupportedError,
     operation,
 )
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import (
     _assert_body_binds,
@@ -45,6 +45,13 @@ from tai42_skeleton.operations.presets.authoring import (
     _write_validator_error,
 )
 from tai42_skeleton.operations.presets.models import PresetCreate
+from tai42_skeleton.operations.presets.ownership import (
+    PresetOwnershipScope,
+    requested_preset_ownership,
+    seeded_preset_ownership,
+)
+from tai42_skeleton.operations.presets.reach import presets_read_in_reach
+from tai42_skeleton.operations.presets.taken_name import refuse_taken_name
 from tai42_skeleton.operations.presets.views import _create_response
 from tai42_skeleton.operations.reference_check import assert_references_resolve
 from tai42_skeleton.operations.reference_graph import (
@@ -54,50 +61,32 @@ from tai42_skeleton.operations.reference_graph import (
     schema_references,
 )
 from tai42_skeleton.operations.response_models.presets import PresetCreateResult
-from tai42_skeleton.presets.manager import is_valid_preset_name
+from tai42_skeleton.operations.versioning_gate import require_versioned_store
+from tai42_skeleton.presets.manager import preset_name_refusal
+from tai42_skeleton.presets.store import stored_preset_ownership
 
 logger = logging.getLogger(__name__)
 
 # This submodule's own package generation, captured at import time (a reload builds a
 # fresh package + submodules together, so each generation's submodule reads its OWN
-# package). ``_agent_tool_names``, ``_agent_authoring_error`` and ``advisory_name_lock``
-# are read through it at call time, so a test's ``monkeypatch.setattr`` on the package
-# attribute is honored.
+# package). ``advisory_name_lock`` is read through it at
+# call time, so a test's ``monkeypatch.setattr`` on the package attribute is honored.
 _pkg = sys.modules["tai42_skeleton.operations.presets"]
 
-# The machine-readable code every preset OFF refusal carries when the
-# versioned-document store is unconfigured; the message is rendered from the live
-# binding at raise time. A 501 (a capability the deployment lacks), never a
-# transient 503 — the store is absent, not momentarily down.
-_NOT_CONFIGURED_CODE = "versioning-not-configured"
-_NOT_CONFIGURED_NOUN = "versioned-document store"
 
-
-async def _check_create_name(name: str, mgr: Any) -> None:
+async def _check_create_name(name: str) -> None:
     """The ordered name pre-checks a create runs before any store write.
 
-    Name safety (tool-name-safe), then the quarantine 409, the live-tool collision
-    409, the agent tool-name collision 400, and the duplicate-preset 409 — the
-    quarantine verdict winning for a name that would also collide. Raises the
+    Name safety (tool-name-safe), then the refusal of a name already held. Raises the
     mapped 400/409.
     """
     # A preset name is a live tool name + a ``{name}`` route segment, so it must be
     # tool-name-safe (a slash-bearing name would never match the routes; an
     # over-long one collides after client-tool truncation).
-    if not is_valid_preset_name(name):
-        raise BadRequestError(f"invalid preset name {name!r}: must match {PRESET_NAME_PATTERN}")
-    if mgr.is_quarantined(name):
-        raise ConflictError(f"a quarantined preset {name!r} exists — delete the quarantined record first")
-    if await mgr.name_conflicts(name):
-        raise ConflictError(f"preset name {name!r} collides with an existing tool")
-    # The same collision guard, extended to the agent-name space: an agent's
-    # registration name is already a live tool (caught above), but its ``tool_name``
-    # may not be — keep the authored name off that set too so one agent-name space
-    # stays unambiguous. Read through the package object so a monkeypatch bites.
-    if name in _pkg._agent_tool_names():
-        raise BadRequestError(f"preset name {name!r} collides with an agent tool name")
-    if mgr.is_registered(name):
-        raise ConflictError(f"preset {name!r} already exists")
+    name_refusal = preset_name_refusal(name)
+    if name_refusal is not None:
+        raise BadRequestError(name_refusal)
+    await refuse_taken_name(name)
 
 
 @dataclass(frozen=True)
@@ -127,28 +116,31 @@ async def _check_create_base(base_tool: str, mgr: Any, output_schema: Any, input
 
 
 async def _cross_references(name: str, own: set[str]) -> CreateCrossReferences:
-    """``uses`` / ``used_by`` of a preset about to be created, over the active population read now.
+    """``uses`` / ``used_by`` of a preset about to be created, over the presets in the creator's reach read now.
 
-    ``own`` is the tools the new body composes. A stored body the walk cannot read raises
-    here, before anything is written.
+    ``own`` is the tools the new body composes. A body in the creator's reach the walk cannot
+    read raises here, before anything is written.
     """
-    bodies = await instance.app.presets.list_active_bodies()
+    reached = await presets_read_in_reach()
     origins = {instance.app.tools.base_of(composed) for composed in own}
     used_by: list[str] = []
-    for other, body in bodies.items():
-        if other != name and name in await _composed_origins(other, body):
+    for other, preset in reached.items():
+        if other != name and name in await _composed_origins(other, preset.body):
             used_by.append(other)
-    return CreateCrossReferences(uses=sorted((origins & set(bodies)) - {name}), used_by=sorted(used_by))
+    return CreateCrossReferences(uses=sorted((origins & set(reached)) - {name}), used_by=sorted(used_by))
 
 
-async def _claim_preset_name(name: str, body: PresetBody, tags: list[str] | None) -> tuple[Any, dict[str, int] | None]:
+async def _claim_preset_name(
+    name: str, body: PresetBody, tags: list[str] | None, ownership_scope: PresetOwnershipScope
+) -> tuple[Any, dict[str, int] | None]:
     """Claim ``name`` for a new preset under the fleet-wide per-name advisory lock.
 
     The store-side existence check, the overlay clean slate, the store write and
     the local register (rolled fully back on a register failure) are ONE step no
     other process can interleave with. Returns the store record plus the fan-out
     census pinned before the first write, which the caller publishes with the lock
-    already released.
+    already released. The store write is made inside ``ownership_scope``, which decides the
+    new preset's ownership record.
 
     The create path acquires that lock here and nowhere else, and nothing under it creates
     a preset, so a create takes it exactly once: the lock runs on a connection of its own,
@@ -186,16 +178,18 @@ async def _claim_preset_name(name: str, body: PresetBody, tags: list[str] | None
             name=name, description=body.description, base_tool=body.base_tool, fixed_kwargs=body.fixed_kwargs
         )
         try:
-            record = await instance.app.presets.store.create_preset(
-                spec,
-                extensions=body.extensions,
-                output_schema=body.output_schema,
-                input_schema=body.input_schema,
-                input_map=body.input_map,
-                output_map=body.output_map,
-                state_binding=body.state_binding,
-                tags=tags,
-            )
+            async with ownership_scope() as ownership:
+                record = await instance.app.presets.store.create_preset(
+                    spec,
+                    extensions=body.extensions,
+                    output_schema=body.output_schema,
+                    input_schema=body.input_schema,
+                    input_map=body.input_map,
+                    output_map=body.output_map,
+                    state_binding=body.state_binding,
+                    tags=tags,
+                    ownership=ownership,
+                )
         except PresetNameConflictError as exc:
             raise ConflictError(f"preset name {name!r} collides with an existing tool") from exc
         except PresetExistsError as exc:
@@ -247,6 +241,7 @@ async def _create_preset_core(
     tags: list[str] | None = None,
     enforce_tier: bool = True,
     cross_references: Literal[True] = True,
+    ownership_scope: PresetOwnershipScope = requested_preset_ownership,
 ) -> tuple[Any, FleetResult, CreateCrossReferences]: ...
 
 
@@ -266,6 +261,7 @@ async def _create_preset_core(
     tags: list[str] | None = None,
     enforce_tier: bool = True,
     cross_references: Literal[False],
+    ownership_scope: PresetOwnershipScope = requested_preset_ownership,
 ) -> tuple[Any, FleetResult, None]: ...
 
 
@@ -284,14 +280,15 @@ async def _create_preset_core(
     tags: list[str] | None = None,
     enforce_tier: bool = True,
     cross_references: bool = True,
+    ownership_scope: PresetOwnershipScope = requested_preset_ownership,
 ) -> tuple[Any, FleetResult, CreateCrossReferences | None]:
     """The reusable create path shared by the create door and the seed applier.
 
     Ordered name pre-checks → base rule → agent-authoring → combo/schema/bind +
     input-schema + write-validator validation → reference check → (optional)
-    registration-tier fence → store check → (optional) the read of every other active
-    body for the record view → the binding save region (admit, attach) around the locked
-    name claim (:func:`_claim_preset_name`: store write THEN register) → one
+    registration-tier fence → store check → (optional) the read of every active body in
+    the creator's reach for the record view → the binding save region (admit, attach) around
+    the locked name claim (:func:`_claim_preset_name`: store write THEN register) → one
     ``list_changed`` → the bus rebind fan-out. Returns the store record,
     the per-worker fleet report and, when ``cross_references``, the record view's
     ``uses`` / ``used_by``.
@@ -309,34 +306,29 @@ async def _create_preset_core(
     seed applier passes ``False`` — a platform seed has no caller to fence and runs the
     identical content path otherwise (no logic duplicated between the two). ``tags`` labels
     version 1 in the SAME store commit (``None`` is the door's untagged create).
+    ``ownership_scope`` decides the new preset's ownership record: a request's create is owned
+    by the acting principal (:func:`requested_preset_ownership`), the seed applier passes
+    :func:`seeded_preset_ownership`.
     """
-    # The description is the bound tool's LLM-facing docstring — required non-empty on
-    # every create path, so no path produces an empty-docstring preset tool.
-    if not description.strip():
-        raise BadRequestError("a preset description must not be empty")
-
     mgr = instance.app.preset_manager
     # Ordered name pre-checks (name safety + the collision cascade) and the base rule.
-    await _check_create_name(name, mgr)
+    await _check_create_name(name)
     await _check_create_base(base_tool, mgr, output_schema, input_schema)
 
-    # When the base is an agent tool, this is an authored agent: every baked field
-    # must be preset-bakeable for the agent. Read through the package object so a
-    # monkeypatch bites.
-    authoring_error = await _pkg._agent_authoring_error(base_tool, fixed_kwargs)
-    if authoring_error is not None:
-        raise BadRequestError(authoring_error)
-
-    body = PresetBody(
-        base_tool=base_tool,
-        description=description,
-        fixed_kwargs=fixed_kwargs,
-        extensions=extensions,
-        output_schema=output_schema,
-        input_schema=input_schema,
-        input_map=input_map,
-        output_map=output_map,
-        state_binding=state_binding,
+    body = validate_body(
+        PresetBody,
+        {
+            "base_tool": base_tool,
+            "description": description,
+            "fixed_kwargs": fixed_kwargs,
+            "extensions": extensions,
+            "output_schema": output_schema,
+            "input_schema": input_schema,
+            "input_map": input_map,
+            "output_map": output_map,
+            "state_binding": state_binding,
+        },
+        "preset body",
     )
     # Validate-before-commit: reject an unknown/illegal extension combo and a body that cannot
     # bake, BEFORE any store write, so a bad create is a 400 that never persists a row.
@@ -348,7 +340,7 @@ async def _create_preset_core(
         raise BadRequestError(input_schema_error)
     # The base tool's own write validator over the full body about to persist — a
     # body its base tool rejects is a 400 that never persists a row.
-    write_validator_error = await _write_validator_error(body)
+    write_validator_error = await _write_validator_error(name, body)
     if write_validator_error is not None:
         raise BadRequestError(write_validator_error)
     # Every name the body composes resolves, read after the base tool's validator vouched for its shape.
@@ -365,8 +357,7 @@ async def _create_preset_core(
     # database unconfigured) refuse cleanly here — the same predicate the
     # list / delete / reconcile paths gate on — rather than let create open Postgres
     # and fail with an opaque 500.
-    if not component_store_configured(SKELETON_COMPONENT):
-        raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
+    require_versioned_store()
 
     # The record view's cross-references are read before the commit, so a stored row the walk
     # cannot read refuses the create instead of failing it after the row is written.
@@ -378,7 +369,7 @@ async def _create_preset_core(
     # fails the create before any row, and the binding's attachments are kept only if the claim
     # commits.
     async with _body_save_at_door(body, name=name):
-        record, census = await _claim_preset_name(name, body, tags)
+        record, census = await _claim_preset_name(name, body, tags, ownership_scope)
     await instance.app.emit_list_changed("tool")
     # The fan-out waits on every sibling worker's confirmation (a fleet-sized round trip)
     # and publishes state already committed above, so it runs with the name lock
@@ -393,7 +384,7 @@ async def _create_preset_core(
     tags=["presets"],
     destructive=True,
     reload_gated=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, OperationFailedError, *OWNER_ACT_ERRORS],
     request_model=PresetCreate,
     response_model=PresetCreateResult,
 )
@@ -441,6 +432,7 @@ async def create_preset(
         input_map=input_map,
         output_map=output_map,
         active_version=record.active_version,
+        ownership=stored_preset_ownership(record),
         report=report,
         cross=cross,
     )
@@ -497,6 +489,7 @@ async def _seed_create(seed: PresetSeed) -> None:
             state_binding=seed.state_binding,
             enforce_tier=False,
             cross_references=False,
+            ownership_scope=seeded_preset_ownership,
         )
     except BadRequestError as exc:
         raise PresetSeedRefusedError(

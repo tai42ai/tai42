@@ -19,9 +19,10 @@ from pydantic import ValidationError
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.states.errors import StatesError
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.conversations.cache import get_conversations_manager
-from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore, write_target_config
+from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore, restore_target_config
 from tai42_skeleton.tools.binding_save import is_binding_refusal
 
 logger = logging.getLogger(__name__)
@@ -58,7 +59,7 @@ async def _write_row(
     defect; any other error (an unbound store, a store or transport fault) fails the section.
     """
     try:
-        await write_target_config(config, store=store)
+        await restore_target_config(config, store=store)
     except ValueError as exc:
         report.errors.append(f"config {key!r}: {exc}")
         report.skipped += 1
@@ -85,8 +86,8 @@ async def import_target_configs(
     """Restore per-target configs, keyed by ``(target_kind, target_name)``.
 
     A malformed envelope raises BEFORE any write. Each row is model-validated and written
-    through the write service the set door uses (a carried binding is validated and its
-    templates attached); a row failing validation or carrying a refused binding is a per-row
+    through the restore's write service (a carried binding is validated, its templates already
+    attached); a row failing validation or carrying a refused binding is a per-row
     rejection in the report, while a store or transport failure fails the section. The target's
     existence is not checked: a config may name a target a later section restores or a later
     registration provides. Under ``skip`` (the default) an existing config is left untouched;
@@ -123,7 +124,7 @@ async def import_target_configs(
             config = TargetConversationConfig.model_validate(item)
         except ValidationError as exc:
             # Rejected per row rather than written unvalidated.
-            report.errors.append(f"config {key!r}: {exc}")
+            report.errors.append(f"config {key!r}: {refusals_text(TargetConversationConfig, exc)}")
             report.skipped += 1
             continue
         pair = (config.target_kind, config.target_name)

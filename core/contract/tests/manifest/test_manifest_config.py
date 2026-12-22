@@ -7,15 +7,17 @@ import re
 from typing import Any, cast
 
 import pytest
-from pydantic import ValidationError
+from pydantic import TypeAdapter, ValidationError
 
 from tai42_contract.manifest import (
     AgentsConfig,
     ApiToolsConfig,
     Manifest,
     MCPConfig,
+    SkillEntry,
     TaiMCPConfig,
     ToolsConfig,
+    normalize_extension_combo,
     normalize_extension_element,
 )
 
@@ -142,6 +144,49 @@ def test_normalize_extension_element_refuses_a_malformed_member(member: object, 
     with pytest.raises(ValueError, match=re.escape(message)) as caught:
         normalize_extension_element(member)
     assert str(caught.value) == message
+
+
+_COMBO_SHAPE = "an extension combo is a non-empty list of extension elements"
+_COMBO_EMPTY = "an extension combo must not be empty; a combo names at least one extension"
+_ELEMENT_SHAPE = "an extension element is a non-empty extension name or a {'name', 'config'} mapping"
+
+_MALFORMED_COMBOS: list[tuple[object, str]] = [
+    ("chain", _COMBO_SHAPE),
+    (5, _COMBO_SHAPE),
+    ([], _COMBO_EMPTY),
+    ([5], _ELEMENT_SHAPE),
+    ([{"name": ""}], "an extension element must have a non-empty string 'name'"),
+    ([{"name": "x", "junk": 1}], "extension element 'x' must carry a 'config' mapping"),
+    ([{"name": "x", "config": {}, "junk": 1}], "extension element 'x' has unexpected keys: ['junk']"),
+]
+
+
+def test_normalize_extension_combo_returns_the_normalized_elements():
+    combo: list[object] = ["chain", {"name": "x", "config": {"k": 1}}]
+    assert normalize_extension_combo(combo) == combo
+
+
+@pytest.mark.parametrize(("combo", "message"), _MALFORMED_COMBOS)
+def test_normalize_extension_combo_refuses_a_malformed_combo(combo: object, message: str):
+    with pytest.raises(ValueError, match=re.escape(message)) as caught:
+        normalize_extension_combo(combo)
+    assert str(caught.value) == message
+
+
+@pytest.mark.parametrize(("combo", "message"), _MALFORMED_COMBOS)
+def test_extension_combo_type_refuses_a_malformed_combo_as_a_value_error(combo: object, message: str):
+    from tai42_contract.manifest import ExtensionCombo
+
+    with pytest.raises(ValidationError) as caught:
+        TypeAdapter(ExtensionCombo).validate_python(combo)
+    errors = caught.value.errors()
+    assert [(error["type"], error["msg"]) for error in errors] == [("value_error", f"Value error, {message}")]
+
+
+def test_extension_combo_type_passes_a_well_formed_combo():
+    from tai42_contract.manifest import ExtensionCombo
+
+    assert TypeAdapter(ExtensionCombo).validate_python(["chain"]) == ["chain"]
 
 
 def test_extensions_independent_of_include():
@@ -275,9 +320,31 @@ def test_manifest_studio_plugins_survive_model_dump():
         "webhook_verifier_modules",
         "channel_modules",
         "studio_plugins",
+        "skills",
     ],
 )
 def test_manifest_modules_reject_explicit_null(field: str):
     kwargs: dict[str, Any] = {field: None}
     with pytest.raises(ValueError, match="valid list"):
         Manifest(**kwargs)
+
+
+def test_manifest_skills_default_to_none_installed():
+    assert Manifest().skills == []
+
+
+def test_manifest_skills_round_trip_through_model_dump():
+    entry = {"name": "release_notes", "version": "1.2.0", "description": "Writes release notes from a change list."}
+
+    manifest = Manifest.model_validate({"skills": [entry]})
+
+    assert manifest.skills == [SkillEntry(**entry)]
+    assert manifest.model_dump()["skills"] == [entry]
+    assert Manifest.model_validate(manifest.model_dump()) == manifest
+
+
+def test_a_skills_entry_refuses_an_unknown_key():
+    with pytest.raises(ValidationError, match="extra"):
+        Manifest.model_validate(
+            {"skills": [{"name": "release_notes", "version": "1.2.0", "description": "d", "path": "skills/x"}]}
+        )

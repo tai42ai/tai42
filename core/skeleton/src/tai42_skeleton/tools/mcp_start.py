@@ -37,13 +37,13 @@ import contextvars
 import functools
 import logging
 import os
-import sys
 import threading
 from collections.abc import Awaitable, Callable, Hashable
 from typing import Any, final
 
 from tai42_kit.fork_gate import fork_gate
 
+from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.tools.mcp_health import redact_probe_error
 
 logger = logging.getLogger(__name__)
@@ -136,14 +136,13 @@ class _Flights:
 
 
 _flights = _Flights()
-if sys.platform != "win32":
-    os.register_at_fork(after_in_child=_flights.reset_after_fork)
+os.register_at_fork(after_in_child=_flights.reset_after_fork)
 
 
 def outcome_text(outcome: object) -> str:
     """A credential-free one-liner for a start outcome: ``listed``, or the error's type and redacted message."""
     if isinstance(outcome, BaseException):
-        return f"{type(outcome).__name__}: {redact_probe_error(str(outcome))}"
+        return redact_probe_error(named_error_text(outcome))
     return "listed"
 
 

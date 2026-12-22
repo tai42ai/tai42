@@ -23,6 +23,8 @@ from tai42_skeleton.operations.errors import ConflictError
 from tai42_skeleton.operations.presets import bound_route_gate
 from tai42_skeleton.presets.store import PresetStoreView
 
+from .conftest import _OpsFakeTools
+
 pytestmark = pytest.mark.asyncio
 
 
@@ -50,29 +52,13 @@ class _FakePresets:
         return dict(self._bodies)
 
 
-class _FakeAgents:
-    def all_agents(self) -> dict[str, Any]:
-        return {}
-
-
 class _FakePresetManager:
     def is_registered(self, name: str) -> bool:
         # No preset is a live tool here: every body settles on its own base.
         return False
 
 
-class _FakeTools:
-    def __init__(self, tools: dict[str, Tool]) -> None:
-        self._tools = tools
-
-    async def get_tool(self, key: str) -> Tool:
-        from tai42_skeleton.tools.binding import UnknownToolError
-
-        tool = self._tools.get(key)
-        if tool is None:
-            raise UnknownToolError(key)
-        return tool
-
+class _FakeTools(_OpsFakeTools):
     def tool_refs_extractor(self, base_tool: str) -> Callable[[dict[str, Any]], list[ComposedToolRef]] | None:
         # The ``composer`` base declares the tools its ``tool_names`` config composes.
         if base_tool != "composer":
@@ -98,7 +84,6 @@ class _FakeManager:
 class _FakeApp:
     def __init__(self, bodies: dict[str, PresetBody], tools: dict[str, Tool]) -> None:
         self.presets = _FakePresets(bodies)
-        self.agents = _FakeAgents()
         self.preset_manager = _FakePresetManager()
         self.tools = _FakeTools(tools)
         self._target_validator_registry = TargetBindValidatorRegistry()
@@ -130,13 +115,14 @@ async def _owner_validator(route: Any, candidate: PresetBody | None) -> list[str
 
 def _route(route_name: str, target_name: str) -> ApiConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name=target_name,
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
@@ -161,7 +147,7 @@ def _wire(
 
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance, "app", app, raising=False)
+    monkeypatch.setattr(instance, "_app", app)
     # The write-chain helper lists routes through the conversations module's manager.
     import tai42_skeleton.conversations as conv_pkg
 

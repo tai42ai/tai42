@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 from tai42_contract.conversations import InboundRejectionReason
 from tai42_kit.conversations.entry_params import put_entry_param
 
+from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
 from tai42_channel_whatsapp.correlation import PendingQuestion, peek_pending
 from tai42_channel_whatsapp.inbound.answers import bridge_inbound, resolve_answer
 from tai42_channel_whatsapp.inbound.forms import handle_form_reply
@@ -51,7 +52,7 @@ def _read_button(message: dict[str, Any]) -> _Words | None:
     if text is None:
         return None
     params: dict[str, str] = {}
-    put_entry_param(params, "button_payload", button.get("payload"), door="whatsapp")
+    put_entry_param(params, "button_payload", button.get("payload"), door=CHANNEL_DOOR_NAME)
     return _Words(text, params)
 
 
@@ -90,8 +91,8 @@ def _read_tap(interactive: dict[str, Any], subtype: str) -> tuple[str | None, _W
     if title is None:
         return None
     params: dict[str, str] = {}
-    put_entry_param(params, "reply_id", reply_id, door="whatsapp")
-    put_entry_param(params, "reply_description", description, door="whatsapp")
+    put_entry_param(params, "reply_id", reply_id, door=CHANNEL_DOOR_NAME)
+    put_entry_param(params, "reply_description", description, door=CHANNEL_DOOR_NAME)
     return reply_id, _Words(title, params)
 
 
@@ -166,10 +167,10 @@ def _map_tap_to_answer(reply_id: str | None, pending: PendingQuestion) -> str | 
     pending question with no options (a text ask) all yield ``None`` — the pending
     question stays open and the caller bridges the tap's title instead.
     """
-    if reply_id is None or pending.options is None or pending.interaction_id is None:
+    if reply_id is None or pending.options is None:
         return None
     interaction_part, separator, index_part = reply_id.rpartition(":")
-    if not separator or interaction_part != pending.interaction_id or not index_part.isdigit():
+    if not separator or interaction_part != pending.correlation.interaction_id or not index_part.isdigit():
         return None
     try:
         index = int(index_part)

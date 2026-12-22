@@ -2,17 +2,15 @@
 
 The ``/api/hooks`` management doors are AUTHED (list/register/unregister carry
 and mutate hook config); the ``/universal_webhook/{topic}`` ingress and the
-``/trigger/{token}`` door are PUBLIC BY DECLARATION (registered ``authed=False``),
+``/trigger/{token}`` route are PUBLIC BY DECLARATION (registered ``authed=False``),
 so external systems reach them with no Studio credential and no route-table pin.
 This asserts the split: a management call with no credential is rejected, while the
-ingress and trigger doors are reachable unauthenticated straight from their
+ingress and trigger routes are reachable unauthenticated straight from their
 registration — a bound topic's verifier, not access control, is the ingress door's
 only lock.
 """
 
 from __future__ import annotations
-
-from contextlib import asynccontextmanager
 
 import pytest
 from starlette.applications import Starlette
@@ -20,44 +18,36 @@ from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.hooks import TopicVerifierBinding
-from tai42_identity_redis import redis_api_key_provider as provider_module
 from tai42_identity_redis.settings import redis_identity_settings
 from tai42_kit.utils.data.string_util import hash_api_key
 
 import tai42_skeleton.routers.hooks as router
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
-from tai42_skeleton.authz import execution as execution_module
 from tai42_skeleton.hooks.runs.models import AcceptResult
-from tai42_skeleton.hooks.trigger_links import ResolvedTrigger
+from tai42_skeleton.hooks.trigger_links import TriggerLinkRecord
 
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, _FakeApp, make_client_ctx, make_pg_ctx
-from ._auth_boundary import wire_store_from_route_strings
+from .._deployment_settings import turn_default_database_on
+from .._fakes.access_control_gate import set_access_control, set_execution_gate
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    install_access_control_stores,
+)
+from ._auth_boundary import AUTHED, boundary_client
 
 # The credential the identity store admits in the credentialed client.
 _VALID_KEY = "trigger-caller-key"
 
 # tier 1: path -> template key. The management doors (hooks + trigger-links) map to one
-# protected template. The public webhook ingress and trigger doors carry NO pattern and NO
+# protected template. The public webhook ingress and trigger routes carry NO pattern and NO
 # route row — they are public by their ``authed=False`` registration, which the verifier's
 # declared-public tier grants above the route table.
 _PATH_PATTERNS = {
     r"/api/hooks": "/hooks-api",
     r"/api/hooks/.+": "/hooks-api",
 }
-
-
-class _AcFake:
-    def __init__(self, strings: dict) -> None:
-        self._strings = strings
-
-    async def get(self, key):
-        return self._strings.get(key)
-
-    async def hgetall(self, key):
-        return {}
+_STANCES = dict.fromkeys(_PATH_PATTERNS, AUTHED)
 
 
 class _Manager:
@@ -69,6 +59,9 @@ class _Manager:
 
     async def unregister(self, name: str) -> bool:
         return False
+
+    async def assert_topic_fires_a_hook(self, topic: str, *, door: str) -> None:
+        return None
 
     async def on_event(self, topic: str, payload: dict, **kwargs) -> AcceptResult:
         return AcceptResult(status="accepted", run_ids=())
@@ -89,10 +82,10 @@ class _Manager:
 def _wire_router(monkeypatch) -> None:
     """Point the router's collaborators at in-memory stand-ins: the hooks manager, the
     payload parser, and the trigger resolver (``api-key-token`` is the link minted
-    ``require_api_key``, every other token is a plain one)."""
-    # The auth stack resolves policies/roles through the registry-bound database; the
-    # fake transports model a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+    ``require_api_key``, every other token is a plain one). The gate is on; the write
+    rule and ownership are off."""
+    set_access_control(monkeypatch, enable=True)
+    turn_default_database_on(monkeypatch)
     manager = _Manager()
     monkeypatch.setattr(router, "get_hooks_manager", lambda: manager)
 
@@ -102,16 +95,19 @@ def _wire_router(monkeypatch) -> None:
     monkeypatch.setattr(router, "parse_any_payload", _parse)
 
     async def _resolve(token):
-        return ResolvedTrigger(
+        return TriggerLinkRecord(
+            owner="k-fire",
+            name="l1",
+            created_at="2026-01-01T00:00:00+00:00",
             topic="events",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             require_api_key=token == "api-key-token",
             tool_kwargs=None,
         )
 
     monkeypatch.setattr(router, "resolve_trigger_token", _resolve)
-    monkeypatch.setattr(execution_module, "access_control_settings", lambda: AccessControlSettings(enable=False))
+    set_execution_gate(monkeypatch, enable=False)
 
 
 def _routes() -> list[Route]:
@@ -131,34 +127,9 @@ def _routes() -> list[Route]:
 
 
 @pytest.fixture
-def boundary_client(monkeypatch):
+def guarded_client(monkeypatch):
     _wire_router(monkeypatch)
-
-    ac_settings = AccessControlSettings(path_patterns=_PATH_PATTERNS)
-    ac_fake = _AcFake({"/hooks-api": "hooks-api-protected"})
-
-    @asynccontextmanager
-    async def ac_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield ac_fake
-
-    # The policy store resolves its Postgres through the registry; the fake transport models a configured deployment.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(policy_module, "client_ctx", ac_ctx)
-    wire_store_from_route_strings(monkeypatch, ac_fake._strings)
-
-    app = Starlette(routes=_routes(), middleware=AuthAdapter(ac_settings).get_middleware())
-    return TestClient(app)
-
-
-@pytest.fixture
-def bound_app():
-    """A fake ``tai42_app`` so the enforcer can render the admitted key's (empty)
-    policy condition."""
-    from tai42_contract.app import tai42_app
-
-    app = _FakeApp()
-    with tai42_app.bound(app):
-        yield app
+    return boundary_client(monkeypatch, _routes(), _STANCES)
 
 
 @pytest.fixture
@@ -179,7 +150,7 @@ def credentialed_client(monkeypatch, bound_app):
     # policy row and the route rows the enforcement reads.
     fake = FakeRedis(
         hashes={
-            f"{redis_identity_settings().key_prefix}{hash_api_key(_VALID_KEY)}": {
+            redis_identity_settings().record_key(hash_api_key(_VALID_KEY)): {
                 "user_id": "u1",
                 "description": "d",
                 # Every api key belongs to a principal, so the record carries the owner claim.
@@ -195,44 +166,43 @@ def credentialed_client(monkeypatch, bound_app):
     # The owner principal's ["*"] policy caps nothing (the key stays non-admin, scoped).
     pg.add_policy("owner1", scopes=["*"])
 
-    ctx = make_client_ctx(fake)
-    monkeypatch.setattr(policy_module, "client_ctx", ctx)
-    monkeypatch.setattr(provider_module, "client_ctx", ctx)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_stores(monkeypatch, pg, fake)
 
     app = Starlette(routes=_routes(), middleware=AuthAdapter(ac_settings).get_middleware())
     return TestClient(app)
 
 
-def test_list_rejected_without_auth(boundary_client):
-    assert boundary_client.get("/api/hooks").status_code in (401, 403)
+def test_list_rejected_without_auth(guarded_client):
+    assert guarded_client.get("/api/hooks").status_code in (401, 403)
 
 
-def test_register_rejected_without_auth(boundary_client):
-    resp = boundary_client.post("/api/hooks", json={"name": "a", "topic": "t", "tool": "notify"})
+def test_register_rejected_without_auth(guarded_client):
+    resp = guarded_client.post(
+        "/api/hooks", json={"name": "a", "topic": "t", "target_kind": "tool", "target_name": "notify"}
+    )
     assert resp.status_code in (401, 403)
 
 
-def test_unregister_rejected_without_auth(boundary_client):
-    assert boundary_client.delete("/api/hooks/a").status_code in (401, 403)
+def test_unregister_rejected_without_auth(guarded_client):
+    assert guarded_client.delete("/api/hooks/a").status_code in (401, 403)
 
 
-def test_list_verifiers_rejected_without_auth(boundary_client):
-    assert boundary_client.get("/api/hooks/verifiers").status_code in (401, 403)
+def test_list_verifiers_rejected_without_auth(guarded_client):
+    assert guarded_client.get("/api/hooks/verifiers").status_code in (401, 403)
 
 
-def test_set_topic_verifier_rejected_without_auth(boundary_client):
-    resp = boundary_client.put("/api/hooks/topics/events/verifier", json={"verifier": "shared_secret", "config": {}})
+def test_set_topic_verifier_rejected_without_auth(guarded_client):
+    resp = guarded_client.put("/api/hooks/topics/events/verifier", json={"verifier": "shared_secret", "config": {}})
     assert resp.status_code in (401, 403)
 
 
-def test_delete_topic_verifier_rejected_without_auth(boundary_client):
-    assert boundary_client.delete("/api/hooks/topics/events/verifier").status_code in (401, 403)
+def test_delete_topic_verifier_rejected_without_auth(guarded_client):
+    assert guarded_client.delete("/api/hooks/topics/events/verifier").status_code in (401, 403)
 
 
-def test_webhook_ingress_reachable_unauthenticated(boundary_client):
+def test_webhook_ingress_reachable_unauthenticated(guarded_client):
     # The public ingress is reached (handler runs) with no credential.
-    resp = boundary_client.get("/universal_webhook/events")
+    resp = guarded_client.get("/universal_webhook/events")
     assert resp.status_code == 200
     assert resp.json() == {"status": "accepted", "topic": "events"}
 
@@ -251,7 +221,7 @@ class _LockedManager(_Manager):
 
 
 @pytest.fixture
-def locked_webhook_client(monkeypatch):
+def locked_webhook_client(monkeypatch, process_app_bound):
     """The webhook ingress behind the real auth stack with a verifier-BOUND topic. Admission
     is by declaration (no route row); the bound topic's real ``shared_secret`` verifier is the
     door's only lock, reachable through ``tai42_app.webhook_verifiers``."""
@@ -270,20 +240,8 @@ def locked_webhook_client(monkeypatch):
     class _WebhookApp:
         webhook_verifiers = registry
 
-    ac_settings = AccessControlSettings(path_patterns=_PATH_PATTERNS)
-    ac_fake = _AcFake({"/hooks-api": "hooks-api-protected"})
-
-    @asynccontextmanager
-    async def ac_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield ac_fake
-
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(policy_module, "client_ctx", ac_ctx)
-    wire_store_from_route_strings(monkeypatch, ac_fake._strings)
-
     with tai42_app.bound(_WebhookApp()):
-        app = Starlette(routes=_routes(), middleware=AuthAdapter(ac_settings).get_middleware())
-        yield TestClient(app)
+        yield boundary_client(monkeypatch, _routes(), _STANCES)
 
 
 def test_unsigned_post_is_refused_by_the_topic_verifier_not_access_control(locked_webhook_client):
@@ -299,45 +257,45 @@ def test_unsigned_post_is_refused_by_the_topic_verifier_not_access_control(locke
     )
     assert good.status_code == 200
     assert good.json() == {"status": "accepted", "topic": "locked"}
-    # An UNBOUND topic has no verifier, so the declared-public door accepts straight away.
+    # An UNBOUND topic has no verifier, so the declared-public route accepts straight away.
     unbound = locked_webhook_client.post("/universal_webhook/other", json={"any": "payload"})
     assert unbound.status_code == 200
     assert unbound.json() == {"status": "accepted", "topic": "other"}
 
 
-def test_create_trigger_link_rejected_without_auth(boundary_client):
-    resp = boundary_client.post("/api/hooks/trigger-links", json={"topic": "t", "ttl_seconds": None})
+def test_create_trigger_link_rejected_without_auth(guarded_client):
+    resp = guarded_client.post("/api/hooks/trigger-links", json={"topic": "t", "ttl_seconds": None})
     assert resp.status_code in (401, 403)
 
 
-def test_list_trigger_links_rejected_without_auth(boundary_client):
-    assert boundary_client.get("/api/hooks/trigger-links").status_code in (401, 403)
+def test_list_trigger_links_rejected_without_auth(guarded_client):
+    assert guarded_client.get("/api/hooks/trigger-links").status_code in (401, 403)
 
 
-def test_delete_trigger_link_rejected_without_auth(boundary_client):
-    assert boundary_client.delete("/api/hooks/trigger-links/some-name").status_code in (401, 403)
+def test_delete_trigger_link_rejected_without_auth(guarded_client):
+    assert guarded_client.delete("/api/hooks/trigger-links/some-name").status_code in (401, 403)
 
 
-def test_trigger_door_reachable_unauthenticated(boundary_client):
-    # The public trigger-link door is reached (handler runs) with no credential —
-    # public by its ``authed=False`` registration, exactly like the webhook ingress door.
-    resp = boundary_client.get("/trigger/some-token")
+def test_trigger_route_reachable_unauthenticated(guarded_client):
+    # The public trigger-link route is reached (handler runs) with no credential —
+    # public by its ``authed=False`` registration, exactly like the webhook ingress route.
+    resp = guarded_client.get("/trigger/some-token")
     assert resp.status_code == 200
     assert resp.json() == {"status": "accepted"}
 
 
-def test_trigger_door_post_reachable_unauthenticated(boundary_client):
-    # The trigger door serves POST as well as GET, and POST is public by the same
+def test_trigger_route_post_reachable_unauthenticated(guarded_client):
+    # The trigger route serves POST as well as GET, and POST is public by the same
     # declaration — a curl POST reaches the handler with no credential.
-    resp = boundary_client.post("/trigger/some-token", json={"any": "payload"})
+    resp = guarded_client.post("/trigger/some-token", json={"any": "payload"})
     assert resp.status_code == 200
     assert resp.json() == {"status": "accepted"}
 
 
-def test_api_key_trigger_door_403s_without_a_credential(boundary_client):
+def test_api_key_trigger_door_403s_without_a_credential(guarded_client):
     # A link minted ``require_api_key`` demands an authenticated principal on top of the
     # token; the 403 is reachable only by a token holder, and nothing is dispatched.
-    resp = boundary_client.get("/trigger/api-key-token")
+    resp = guarded_client.get("/trigger/api-key-token")
     assert resp.status_code == 403
     assert resp.json()["error"] == router._API_KEY_REQUIRED
 
@@ -395,12 +353,12 @@ def test_topic_verifier_routes_are_fenced_at_every_grant_level():
             assert cause is DenialCause.HARD_FENCE
 
 
-def test_trigger_door_validates_a_presented_credential(boundary_client):
-    # The trigger door is declared-public (not always-public), so the auth layer
+def test_trigger_door_validates_a_presented_credential(guarded_client):
+    # The trigger route is declared-public (not always-public), so the auth layer
     # still validates any PRESENTED credential and 401s a garbage one — the correct,
     # consistent posture with universal_webhook (a presented credential is never
     # silently ignored on a scope-resolved public route).
-    resp = boundary_client.get("/trigger/some-token", headers={"Authorization": "Bearer garbage"})
+    resp = guarded_client.get("/trigger/some-token", headers={"Authorization": "Bearer garbage"})
     assert resp.status_code in (401, 403)
 
 

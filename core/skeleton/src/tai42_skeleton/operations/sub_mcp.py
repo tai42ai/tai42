@@ -65,7 +65,7 @@ async def list_sub_mcp() -> dict:
             "mount_url": sub_mcp_mount_url(slug),
             "access_pattern": sub_mcp_access_pattern(slug),
         }
-        for slug, config in routes.items()
+        for slug, config in sorted(routes.items())
     }
 
 
@@ -99,6 +99,7 @@ async def register_sub_mcp(slug: str, tools: list[str], transport: str = "http")
 @operation(
     summary="Unregister a sub-MCP app",
     tags=["sub-mcp"],
+    destructive=True,
     reload_gated=True,
     errors=[NotFoundError],
     response_model=SubMcpRemovalResult,

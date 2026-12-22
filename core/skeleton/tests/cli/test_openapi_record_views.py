@@ -1,6 +1,6 @@
 """The emitted conversation-record schema accepts what each read door serves.
 
-An admin read serves :meth:`ConversationRecord.view`, a caller-scoped read
+The route's owner reads :meth:`ConversationRecord.view`, every other reader
 :meth:`ConversationRecord.caller_view`; both go out under ``ConversationRecordView`` (one
 record) and ``TranscriptEnvelope`` (a page), so every record shape is validated against the
 spec's own component schemas.
@@ -28,10 +28,9 @@ def _client() -> ConversationRecord:
     return ConversationRecord(
         message_id="m1",
         route_name="chat",
-        door="channel",
+        door="channel:twilio",
         thread_id="bridge:chat:+1",
         client_address="+1",
-        channel="twilio",
         our_identity="+15550001111",
         origin="client",
         inbound_text="hi",
@@ -49,10 +48,9 @@ def _ask_send(*, sensitive: bool) -> ConversationRecord:
     return ConversationRecord(
         message_id="s1",
         route_name="chat",
-        door="channel",
+        door="channel:twilio",
         thread_id="bridge:chat:+1",
         client_address="+1",
-        channel="twilio",
         our_identity="+15550001111",
         origin="send",
         sent_by="ask",
@@ -99,9 +97,8 @@ def test_a_served_transcript_page_matches_the_declared_envelope(spec: dict, audi
     page = {
         "items": [r.view() if audience == "admin" else r.caller_view() for r in built],
         "total": len(built),
-        "page": 1,
         "page_size": 50,
-        "next_page": None,
+        "next_cursor": None,
         "order": "asc",
         "truncated": False,
         "unreadable": 0,

@@ -14,15 +14,13 @@ import asyncio
 import json
 import os
 import signal
-from contextlib import asynccontextmanager
-from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import fakeredis
 import pytest
 from fakeredis import aioredis
-from tai42_contract.app import tai42_app
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 import tai42_skeleton.app.bus as bus_module
 import tai42_skeleton.app.bus.worker_bus as worker_bus_module
@@ -35,10 +33,11 @@ from tai42_skeleton.app.bus import (
 )
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.graceful_exit import depart
-from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 
-tai42_app.bind(app)
+from .._fakes.client_ctx import client_ctx_on_server
+from ._lifecycle_without_server import LifecycleWithoutServer
+
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 _NOW = "2026-01-01T00:00:00+00:00"
 
@@ -56,16 +55,30 @@ def server(monkeypatch: pytest.MonkeyPatch) -> fakeredis.FakeServer:
     """One fake Redis server every bus connection opens onto."""
     fake_server = fakeredis.FakeServer()
 
-    @asynccontextmanager
-    async def fake_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        client = aioredis.FakeRedis(server=fake_server, decode_responses=True)
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_module, "client_ctx", fake_ctx)
+    monkeypatch.setattr(bus_module, "client_ctx", client_ctx_on_server(fake_server, aioredis.FakeRedis))
     return fake_server
+
+
+class _SettledWaits:
+    """Publishes each entry of the bus's wait for its deferred exits to settle: ``entries`` counts them."""
+
+    def __init__(self, bus: WorkerBus) -> None:
+        self.entries = 0
+        self._changed = asyncio.Event()
+        settled = bus.deferred_exits_settled
+
+        async def published() -> None:
+            self.entries += 1
+            self._changed.set()
+            await settled()
+
+        bus.deferred_exits_settled = published  # type: ignore[method-assign]
+
+    async def entered(self, count: int) -> None:
+        """Return once the wait has been entered ``count`` times."""
+        while self.entries < count:
+            self._changed.clear()
+            await asyncio.wait_for(self._changed.wait(), WAIT_TIMEOUT_S)
 
 
 async def _member_bus(
@@ -110,17 +123,6 @@ async def _server_keys(server: fakeredis.FakeServer) -> list[str]:
         await client.aclose()
 
 
-class _Lifecycle(TaiMCPLifecycleMixin):
-    """Concrete-enough lifecycle for the op dispatch: no server, no config manager."""
-
-    def __init__(self, *args: Any, **kwargs: Any) -> None:
-        super().__init__(*args, **kwargs)
-        self.preset_manager = cast("Any", SimpleNamespace(reconcile_bases=AsyncMock()))
-
-    def _mcp_tools(self, config: Any, tools: Any, preset_names: frozenset[str]) -> None:  # pragma: no cover - unused
-        return None
-
-
 class _Replies:
     """The reply channel a delivered op answers on, recording each reply frame; delegates the
     rest (the renew-gated presence stamp) to a fake Redis client on the same server."""
@@ -151,7 +153,7 @@ def _recycle_frame() -> dict[str, Any]:
     return {"data": json.dumps(frame)}
 
 
-async def _deliver_recycle(lifecycle: _Lifecycle, replies: _Replies) -> Any:
+async def _deliver_recycle(lifecycle: LifecycleWithoutServer, replies: _Replies) -> Any:
     """Deliver one ``Recycle`` op through the subscription loop's handler; its terminal payload."""
     bus = lifecycle.bus
     await bus._handle_op(
@@ -202,7 +204,7 @@ async def test_a_request_begins_the_leaving_on_the_census_with_its_drain_and_a_r
 async def test_a_stop_that_began_outside_pulls_the_latch_and_announces_without_a_signal(
     server: fakeredis.FakeServer, kills: list[tuple[int, int]]
 ) -> None:
-    lifecycle = _Lifecycle()
+    lifecycle = LifecycleWithoutServer()
     lifecycle._bus = bus = await _member_bus(server, drain=630.0)
 
     assert lifecycle.stop_began("SIGTERM received") is True
@@ -254,7 +256,7 @@ async def test_a_stop_in_a_forked_job_child_begins_nothing_and_says_so(
 
 
 async def test_a_stop_before_the_bus_is_built_begins_nothing_and_says_so(caplog: pytest.LogCaptureFixture) -> None:
-    lifecycle = _Lifecycle()
+    lifecycle = LifecycleWithoutServer()
     assert lifecycle._bus is None
 
     with caplog.at_level("INFO"):
@@ -320,7 +322,7 @@ def test_a_forked_job_child_never_signals_its_member(kills: list[tuple[int, int]
 async def test_a_writer_exit_then_a_recycle_op_signals_once_and_the_op_answers_already_leaving(
     server: fakeredis.FakeServer, kills: list[tuple[int, int]]
 ) -> None:
-    lifecycle = _Lifecycle()
+    lifecycle = LifecycleWithoutServer()
     lifecycle._bus = bus = await _member_bus(server)
 
     assert await depart(bus, "a") is True
@@ -336,7 +338,7 @@ async def test_a_writer_exit_then_a_recycle_op_signals_once_and_the_op_answers_a
 async def test_a_recycle_op_then_a_writer_exit_signals_once(
     server: fakeredis.FakeServer, kills: list[tuple[int, int]]
 ) -> None:
-    lifecycle = _Lifecycle()
+    lifecycle = LifecycleWithoutServer()
     lifecycle._bus = bus = await _member_bus(server)
 
     payload = await _deliver_recycle(lifecycle, _Replies(server))
@@ -351,7 +353,7 @@ async def test_a_recycle_op_then_a_writer_exit_signals_once(
 async def test_two_recycle_ops_signal_once_and_the_second_answers_already_leaving(
     server: fakeredis.FakeServer, kills: list[tuple[int, int]]
 ) -> None:
-    lifecycle = _Lifecycle()
+    lifecycle = LifecycleWithoutServer()
     lifecycle._bus = await _member_bus(server)
 
     first = await _deliver_recycle(lifecycle, _Replies(server))
@@ -365,7 +367,7 @@ async def test_two_recycle_ops_signal_once_and_the_second_answers_already_leavin
 async def test_a_recycle_whose_reply_fails_to_ship_still_leaves_once(
     server: fakeredis.FakeServer, kills: list[tuple[int, int]]
 ) -> None:
-    lifecycle = _Lifecycle()
+    lifecycle = LifecycleWithoutServer()
     lifecycle._bus = bus = await _member_bus(server)
 
     # The worker decided to leave when it applied the op: the reply's failure propagates, and the
@@ -385,7 +387,7 @@ async def test_a_recycle_whose_reply_fails_to_ship_still_leaves_once(
 async def test_a_recycle_op_on_a_worker_whose_exit_is_deferred_arms_nothing_and_answers_exit_deferred(
     server: fakeredis.FakeServer, kills: list[tuple[int, int]], caplog: pytest.LogCaptureFixture
 ) -> None:
-    lifecycle = _Lifecycle()
+    lifecycle = LifecycleWithoutServer()
     lifecycle._bus = bus = await _member_bus(server)
     bus.defer_exit("the env change")
 
@@ -404,7 +406,7 @@ async def test_a_recycle_op_on_a_worker_whose_exit_is_deferred_arms_nothing_and_
 async def test_a_recycle_op_on_a_worker_already_leaving_answers_already_leaving_over_a_deferred_exit(
     server: fakeredis.FakeServer, kills: list[tuple[int, int]]
 ) -> None:
-    lifecycle = _Lifecycle()
+    lifecycle = LifecycleWithoutServer()
     lifecycle._bus = bus = await _member_bus(server)
     bus.defer_exit("the env change")
     bus.request_graceful_exit("first")
@@ -490,9 +492,9 @@ async def test_a_member_departing_waits_for_every_other_held_change_then_exits_o
     own = bus.defer_exit("the first change")
     other = bus.defer_exit("the second change")
 
+    waits = _SettledWaits(bus)
     leaving = asyncio.create_task(depart(bus, "the writer's own restart", [own]))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await waits.entered(1)
 
     # The second change still serves its roll and its reply: nothing is signalled or marked yet.
     assert not leaving.done()
@@ -515,14 +517,14 @@ async def test_a_change_holding_the_exit_as_the_last_other_one_is_released_keeps
     bus = await _member_bus(server)
     other = bus.defer_exit("the first change")
 
+    waits = _SettledWaits(bus)
     leaving = asyncio.create_task(depart(bus, "the writer's own restart"))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await waits.entered(1)
     # The last held change is answered, and in the same step a new change holds the exit.
     bus.release_deferred_exit(other)
     newer = bus.defer_exit("the second change")
-    for _ in range(5):
-        await asyncio.sleep(0)
+    # The departure woke, found the exit held again and waits again.
+    await waits.entered(2)
 
     assert not leaving.done()
     assert kills == []
@@ -531,7 +533,7 @@ async def test_a_change_holding_the_exit_as_the_last_other_one_is_released_keeps
     assert bus._presence.state == WorkerState.ready
 
     bus.release_deferred_exit(newer)
-    assert await asyncio.wait_for(leaving, timeout=5) is True
+    assert await asyncio.wait_for(leaving, timeout=WAIT_TIMEOUT_S) is True
     assert kills == [(os.getpid(), signal.SIGTERM)]
 
 

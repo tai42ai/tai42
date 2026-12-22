@@ -10,7 +10,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
-from tai42_contract.conversations import ConversationDoor, ConversationRoute, PersonAddress
+from tai42_contract.conversations import ConversationDoor, ConversationRoute, PersonAddress, channel_door
 
 from tai42_skeleton.conversations import cache
 from tai42_skeleton.conversations.pair_codes import MintingConversation
@@ -37,7 +37,6 @@ class _Multichannel:
 
     target: PairingTarget
     door: ConversationDoor
-    channel: str | None
     our_identity: str | None
     address: str
     accountable: str
@@ -49,7 +48,6 @@ class _Multichannel:
         return PersonAddress(
             door=self.door,
             routes=[self.route_name],
-            channel=self.channel,
             our_identity=self.our_identity,
             address=self.address,
             linked_at=datetime.now(UTC),
@@ -65,7 +63,6 @@ class _Multichannel:
             target_name=self.target.target_name,
             route_name=self.route_name,
             door=self.door,
-            channel=self.channel,
             our_identity=self.our_identity,
             address=self.address,
         )
@@ -80,22 +77,15 @@ class _Multichannel:
         return _throttle_source_key(self.door, self.accountable)
 
 
-async def _multichannel_context(
-    route: ConversationRoute,
-    *,
-    door: ConversationDoor,
-    channel: str | None,
-    our_identity: str | None,
-    address: str,
-    accountable: str,
-) -> _Multichannel | None:
+async def _multichannel_context(route: ConversationRoute, *, address: str, accountable: str) -> _Multichannel | None:
     """The multichannel context for ``route``, or ``None`` when multichannel is off.
 
     ``None`` when the target has no config row or its ``multichannel`` is off
     (default-false). Read once per accept, BEFORE the gates: it decides the thread key
     and, later, the pairing turn and greeting.
 
-    ``address`` is the conversation identity; ``accountable`` is the rotation-resistant
+    The sending address is on ``route``'s door and identity. ``address`` is the conversation
+    identity; ``accountable`` is the rotation-resistant
     party the redeem throttle scopes to (the caller of the door, the same key its rate
     cap uses).
     """
@@ -104,9 +94,8 @@ async def _multichannel_context(
         return None
     return _Multichannel(
         target=PairingTarget(target_kind=route.target_kind, target_name=route.target_name),
-        door=door,
-        channel=channel,
-        our_identity=our_identity,
+        door=route.door,
+        our_identity=route.our_identity,
         address=address,
         accountable=accountable,
         route_name=route.route_name,
@@ -131,7 +120,6 @@ async def _resolve_thread_id(route: ConversationRoute, multichannel: _Multichann
         person = await cache.get_conversations_manager().persons.get_person(
             multichannel.target,
             door=multichannel.door,
-            channel=multichannel.channel,
             our_identity=multichannel.our_identity,
             address=multichannel.address,
         )
@@ -141,17 +129,16 @@ async def _resolve_thread_id(route: ConversationRoute, multichannel: _Multichann
 
 
 async def _resolve_channel_route(channel: str, our_identity_canonical: str) -> ConversationRoute:
-    """The single ``door=channel`` route matching ``(channel, our_identity)`` exactly.
+    """The single channel route matching ``(channel, our_identity)`` exactly: its door ``channel:<channel>``.
 
     Matched by EXACT equality on the canonical address form, the form every route write
     stores. No match raises :class:`ConversationRouteResolutionError`; more than one is a
     corrupt table and raises rather than picking one.
     """
     routes, _ = await cache.get_conversations_manager().list_routes()
+    door = channel_door(channel)
     matches = [
-        route
-        for route in routes.values()
-        if route.door == "channel" and route.channel == channel and route.our_identity == our_identity_canonical
+        route for route in routes.values() if route.door == door and route.our_identity == our_identity_canonical
     ]
     if not matches:
         raise ConversationRouteResolutionError(

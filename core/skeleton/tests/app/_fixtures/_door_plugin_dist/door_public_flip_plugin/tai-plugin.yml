@@ -1,0 +1,20 @@
+spec_version: 1
+namespace: acme
+name: door-public-flip
+package: acme-door-public-flip
+version: 1.0.0
+description: A neutral plugin whose route row is public under a caller door
+license: Apache-2.0
+contract: '>=0.1,<1000'
+categories: [dev]
+provides:
+  - kind: router
+    name: flip
+    module: door_public_flip_plugin.routes
+    description: d
+    routes:
+      base: door-flip
+      paths:
+        - path: /open
+          methods: [GET]
+          public: true

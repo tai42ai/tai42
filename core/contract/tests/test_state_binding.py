@@ -6,7 +6,7 @@ from __future__ import annotations
 import pytest
 from pydantic import ValidationError
 
-from tai42_contract.conversations import TargetConversationConfig
+from tai42_contract.conversations import ConversationTargetKind, TargetConversationConfig
 from tai42_contract.hooks import HookRegister
 from tai42_contract.presets.models import PresetBody, PresetSeed
 from tai42_contract.states import (
@@ -15,7 +15,6 @@ from tai42_contract.states import (
     StateBinding,
     StateInjection,
     StateUpdate,
-    binding_template_refs,
     outcome_input_params,
     outcome_program_refusal,
 )
@@ -100,22 +99,6 @@ def test_injection_refuses_params_beside_a_custom_jq() -> None:
         StateInjection(jq=TemplatedText(content="."), params=TemplatedText(content="{}"), into="x")
 
 
-def test_a_stored_params_program_is_a_template_reference() -> None:
-    binding = StateBinding(
-        states=[
-            StateAttach(
-                state="status",
-                input_injections=[
-                    StateInjection(template_jq="rows", params=TemplatedText(id="rows-params"), into="rows"),
-                    StateInjection(template_jq="total", params=TemplatedText(content="{}"), into="total"),
-                ],
-            )
-        ]
-    )
-    refs = binding_template_refs(binding)
-    assert [(ref.id, ref.site) for ref in refs] == [("rows-params", "states[0].input_injections[0].params")]
-
-
 def test_update_sets_exactly_one_source_and_custom_has_no_adapter() -> None:
     with pytest.raises(ValidationError, match="exactly one"):
         StateUpdate(template_jq="a", jq=TemplatedText(content="."))
@@ -152,10 +135,20 @@ def test_attach_with_no_subject_expr_validates() -> None:
     assert attach.subject_expr is None
 
 
-def test_an_agent_target_config_carries_a_state_binding() -> None:
+@pytest.mark.parametrize("target_kind", ["tool", "agent", "session"])
+def test_every_target_kind_config_carries_a_state_binding(target_kind: ConversationTargetKind) -> None:
     binding = StateBinding(states=[StateAttach(state="status")])
-    config = TargetConversationConfig(target_kind="agent", target_name="assistant", state_binding=binding)
+    config = TargetConversationConfig(target_kind=target_kind, target_name="assistant", state_binding=binding)
     assert config.state_binding == binding
+
+
+@pytest.mark.parametrize("target_kind", ["tool", "agent", "session"])
+def test_every_target_kind_config_s_binding_is_saved_and_read_back_whole(target_kind: ConversationTargetKind) -> None:
+    config = TargetConversationConfig(target_kind=target_kind, target_name="assistant", state_binding=_binding())
+
+    saved = config.model_dump_json()
+
+    assert TargetConversationConfig.model_validate_json(saved) == config
 
 
 def test_binding_requires_at_least_one_state() -> None:
@@ -169,7 +162,7 @@ def test_every_door_definition_carries_the_optional_binding() -> None:
     assert PresetBody(base_tool="t", description="d").state_binding is None
     assert PresetSeed(name="p", description="d", base_tool="t", state_binding=binding).state_binding == binding
     assert TargetConversationConfig(target_kind="tool", target_name="n", state_binding=binding).state_binding == binding
-    hook = HookRegister(name="h", topic="t", tool="x", execution_key="k", state_binding=binding)
+    hook = HookRegister(name="h", topic="t", target_kind="tool", target_name="x", runs_as="k", state_binding=binding)
     assert hook.state_binding == binding
     assert ToolInvocation(tool_name="x", state_binding=binding).state_binding == binding
     assert ToolInvocation(tool_name="x").state_binding is None

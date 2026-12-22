@@ -5,8 +5,8 @@ worker writes a manifest marker on that key. The second write waits for the prof
 span to end, then validates against the env the store now converges every worker to, so it is
 refused naming the key, and the store never holds a marker no worker can resolve.
 
-The wait is observed, not inferred: the profile's build runs on until the kernel's lock table
-(``/proc/locks``) shows the second worker blocked on the span's lock file while the profile
+The wait is observed, not inferred: the profile's build runs on until the kit's lock reader
+(``posix_lock_pids``) shows the second worker blocked on the span's lock file while the profile
 worker holds it, before the profile's env has persisted.
 """
 
@@ -14,43 +14,18 @@ from __future__ import annotations
 
 import multiprocessing
 import multiprocessing.connection
-import os
-import time
 from pathlib import Path
 
 import pytest
+from tai42_kit.process_testing import posix_lock_pids
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound_blocking, poll_until_blocking
 from tests.config._config_service_children import (
-    EVENT_BOUND_S,
     marker_on_the_dropped_key,
     profile_dropping_a_key,
     shared_manifest,
 )
 
 from tai42_skeleton.config.file_manager import FileConfigManager
-
-from .fake_pipeline import _reset_settings_after  # noqa: F401  — autouse fixture, active on import
-
-# A spawned child's interpreter start-up plus its write, on a loaded host.
-_CHILD_BOUND_S = 240.0
-
-
-def _span_lock_table(lock_file: Path) -> tuple[set[int], set[int]]:
-    """The pids holding and the pids blocked waiting on a POSIX record lock of *lock_file*.
-
-    Read from ``/proc/locks``, where a lock reads ``N: POSIX ADVISORY WRITE <pid> <maj>:<min>:<inode> ...``
-    and a blocked request carries ``->`` after ``N:``.
-    """
-    st = os.stat(lock_file)
-    subject = f"{os.major(st.st_dev):02x}:{os.minor(st.st_dev):02x}:{st.st_ino}"
-    holders: set[int] = set()
-    waiters: set[int] = set()
-    for line in Path("/proc/locks").read_text().splitlines():
-        fields = line.split()[1:]
-        blocked = bool(fields) and fields[0] == "->"
-        fields = fields[1:] if blocked else fields
-        if len(fields) >= 5 and fields[0] == "POSIX" and fields[4] == subject:
-            (waiters if blocked else holders).add(int(fields[3]))
-    return holders, waiters
 
 
 def _await_marker_waiting_on_the_profile_span(
@@ -59,27 +34,32 @@ def _await_marker_waiting_on_the_profile_span(
     marker_pid: int,
     marker_out: multiprocessing.connection.Connection,
     persisted,
-    deadline: float,
 ) -> None:
     """Return once the marker worker is blocked on the span the profile worker holds, before the profile persisted."""
-    while True:
-        holders, waiters = _span_lock_table(lock_file) if lock_file.exists() else (set(), set())
+    last_seen: tuple[frozenset[int], frozenset[int]] = (frozenset(), frozenset())
+
+    def waiting() -> bool:
+        nonlocal last_seen
+        last_seen = posix_lock_pids(lock_file) if lock_file.exists() else (frozenset(), frozenset())
+        holders, waiters = last_seen
         if holders == {profile_pid} and marker_pid in waiters:
-            assert not persisted.is_set(), "the profile persisted before the marker write was seen waiting"
-            return
+            return True
         if marker_out.poll():
             pytest.fail(f"the marker write ended without waiting on the write span: {marker_out.recv()}")
-        if time.monotonic() > deadline:
-            pytest.fail(
-                f"the marker worker was never seen blocked on the write span the profile worker held "
-                f"(last seen: holders {sorted(holders)}, waiters {sorted(waiters)})"
-            )
-        time.sleep(0.01)
+        return False
+
+    if not condition_holds_within_bound_blocking(waiting):
+        holders, waiters = last_seen
+        pytest.fail(
+            f"the marker worker was never seen blocked on the write span the profile worker held "
+            f"(last seen: holders {sorted(holders)}, waiters {sorted(waiters)})"
+        )
+    assert not persisted.is_set(), "the profile persisted before the marker write was seen waiting"
 
 
-def _outcome(reader: multiprocessing.connection.Connection, name: str, deadline: float) -> str:
-    if not reader.poll(max(0.0, deadline - time.monotonic())):
-        pytest.fail(f"{name} reported nothing within {_CHILD_BOUND_S} s")
+def _outcome(reader: multiprocessing.connection.Connection, name: str) -> str:
+    if not reader.poll(WAIT_TIMEOUT_S):
+        pytest.fail(f"{name} reported nothing within {WAIT_TIMEOUT_S} s")
     try:
         return reader.recv()
     except EOFError:
@@ -108,23 +88,22 @@ def test_a_marker_written_by_one_worker_during_another_workers_profile_apply_is_
     profile_in.close()
     marker_in.close()
     try:
-        deadline = time.monotonic() + _CHILD_BOUND_S
         assert profile.pid is not None
         assert marker.pid is not None
         _await_marker_waiting_on_the_profile_span(
-            tmp_path / ".config-write.lock", profile.pid, marker.pid, marker_out, persisted, deadline
+            tmp_path / ".config-write.lock", profile.pid, marker.pid, marker_out, persisted
         )
         marker_waiting.set()
-        profile_outcome = _outcome(profile_out, "the profile worker", deadline)
-        marker_outcome = _outcome(marker_out, "the marker worker", deadline)
-        profile.join(EVENT_BOUND_S)
-        marker.join(EVENT_BOUND_S)
+        profile_outcome = _outcome(profile_out, "the profile worker")
+        marker_outcome = _outcome(marker_out, "the marker worker")
+        poll_until_blocking(lambda: not profile.is_alive())
+        poll_until_blocking(lambda: not marker.is_alive())
         assert (profile.exitcode, marker.exitcode) == (0, 0)
     finally:
         for proc in (profile, marker):
             if proc.is_alive():
                 proc.kill()
-                proc.join()
+                poll_until_blocking(lambda proc=proc: not proc.is_alive())
 
     assert profile_outcome == "persisted"
     assert marker_outcome.startswith("refused (profile persisted first: True)"), marker_outcome

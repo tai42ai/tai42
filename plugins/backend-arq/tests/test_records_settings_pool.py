@@ -18,6 +18,7 @@ from redis.asyncio import ConnectionPool
 from tai42_contract.backend import CrontabCadence, IntervalCadence
 from tai42_kit.backend import BackendDispatchSettings
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.settings import registered_settings
 
 from tai42_backend_arq import pool, records
@@ -133,7 +134,6 @@ def test_settings_key_helpers() -> None:
     assert settings.arq_schedule_key("x") == "arq:schedule:x"
     assert settings.arq_schedule_pattern == "arq:schedule:*"
     assert settings.arq_schedule_lock_key("x") == "arq:lock:schedule:x"
-    assert settings.arq_schedule_recovery_lock_key("x") == "arq:schedule_recovery_lock:x"
 
 
 def test_arq_settings_accessor_cached() -> None:
@@ -324,11 +324,7 @@ async def test_the_lease_drives_arq_over_the_kit_clients_connection_pool(monkeyp
 
 
 async def test_a_lease_over_a_pool_that_is_not_an_asyncio_pool_is_refused(monkeypatch) -> None:
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls: Any, **kwargs: Any) -> AsyncIterator[Any]:
-        yield SimpleNamespace(connection_pool=object())
-
-    monkeypatch.setattr(pool, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(pool, "client_ctx", client_ctx_yielding(SimpleNamespace(connection_pool=object())))
 
     with pytest.raises(TypeError, match="not an asyncio pool"):
         async with pool.arq_connection():

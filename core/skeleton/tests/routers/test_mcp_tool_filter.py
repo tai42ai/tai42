@@ -18,7 +18,8 @@ from tai42_skeleton.middleware.writer_exit import WriterExitMiddleware
 from tai42_skeleton.routers import manifest as router
 
 from .._fakes.bus import FakeBus
-from ..config.fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service, _with_bus
+from .._worker_bus import enable_bus
+from ..config.fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
 
 _ENTRY = {
     "title": "acme",
@@ -33,7 +34,7 @@ _ENTRY = {
 def store(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeConfigStore]:
     store = FakeConfigStore(manifest={"mcp": [dict(_ENTRY)]})
     bus = FakeBus(origin="serve-test")
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setattr(instance.app, "_bus", bus)
     admin = FakeReloadAdmin(served={"acme": ["acme_send", "acme_read"]})
     monkeypatch.setattr(ConfigService, "from_app", classmethod(lambda cls: _service(store, admin=admin, bus=bus)[0]))

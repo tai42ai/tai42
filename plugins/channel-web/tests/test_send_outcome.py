@@ -15,6 +15,7 @@ import json
 
 import pytest
 from tai42_contract.channels import ChannelAddress, ChannelAddressError, ChannelDeliveryError, ReplyOption
+from tai42_kit.clients.testing import queued_response
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
 from tai42_channel_web.channel import WebChannel
@@ -22,10 +23,10 @@ from tai42_channel_web.channel import WebChannel
 from .conftest import (
     _ANSWER,
     _MESSAGES,
-    _TRANSCRIPT_KEY,
     CALLBACK,
     IDENTITY,
     SESSION_TOKEN,
+    TRANSCRIPT_KEY,
     VISITOR_ID,
     FakeHttpx,
     FakeRedis,
@@ -35,7 +36,6 @@ from .conftest import (
     build_request,
     make_delivery,
     make_notification,
-    response,
 )
 
 pytestmark = pytest.mark.usefixtures("web_env")
@@ -44,7 +44,7 @@ _COMPOSITE = f"{IDENTITY}:{VISITOR_ID}"
 
 
 def _entries(fake_redis: FakeRedis) -> list[dict]:
-    return [json.loads(fields["data"]) for _, fields in fake_redis.streams[_TRANSCRIPT_KEY]]
+    return [json.loads(fields["data"]) for _, fields in fake_redis.streams[TRANSCRIPT_KEY]]
 
 
 # -- resolve_address ---------------------------------------------------------------------------
@@ -159,7 +159,7 @@ async def test_the_answer_door_forwards_the_id_of_the_answered_entry(
     stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
     await _seed_question()
-    fake_httpx.responses.append(response(200, json={"data": {"status": "answered"}}))
+    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "answered"}}))
 
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="staging"))
 
@@ -179,7 +179,7 @@ async def test_a_sensitive_answer_is_recorded_as_answered_without_its_body(
     stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
     await WebChannel().deliver(make_delivery(sensitive=True))
-    fake_httpx.responses.append(response(200, json={"data": {"status": "answered"}}))
+    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "answered"}}))
 
     resp = await _handler(stub_app, _ANSWER)(_answer_request(answer="s3cret-reply"))
 
@@ -192,14 +192,14 @@ async def test_a_sensitive_answer_is_recorded_as_answered_without_its_body(
         "ts": answered["ts"],
         "sensitive": True,
     }
-    assert all("s3cret-reply" not in json.dumps(fields) for _, fields in registered_session.streams[_TRANSCRIPT_KEY])
+    assert all("s3cret-reply" not in json.dumps(fields) for _, fields in registered_session.streams[TRANSCRIPT_KEY])
 
 
 async def test_an_ordinary_answer_keeps_its_body_on_the_answered_entry(
     stub_app, registered_session: FakeRedis, fake_httpx: FakeHttpx
 ):
     await WebChannel().deliver(make_delivery(sensitive=False))
-    fake_httpx.responses.append(response(200, json={"data": {"status": "answered"}}))
+    fake_httpx.responses.append(queued_response(200, json={"data": {"status": "answered"}}))
 
     await _handler(stub_app, _ANSWER)(_answer_request(answer="staging"))
 

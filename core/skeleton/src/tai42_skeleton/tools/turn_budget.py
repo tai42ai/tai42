@@ -1,10 +1,7 @@
 """The single arming point for the synchronous turn budget.
 
-Every synchronous tool call flows through one of two live-caller doors: the shared
-``ToolBinding.run_tool`` execution seam (the sync HTTP run-tool door, the agent run
-tool, and every in-process re-dispatch) and the MCP session tool-call edge (which
-dispatches to ``Tool.run`` through the FastMCP middleware chain, never the seam). Both
-arm the budget through :func:`turn_budget`.
+Every tool call, whichever door makes it, goes through the one ``ToolBinding.run_tool``
+seam, whose dispatch scope arms the budget through :func:`turn_budget`.
 
 The window is a bounded run of the budget's seconds (:mod:`tai42_kit.utils.run_bound`), which
 alone cuts the turn: a little ahead of the budget's end, so the turn may handle the cut as its
@@ -18,15 +15,29 @@ and so does the bound of any other run that would cut the turn sooner. A detache
 budget both run unbounded.
 """
 
+import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 
 from tai42_kit.utils.detached_util import in_detached_run
-from tai42_kit.utils.run_bound import bounded_run, run_bound
+from tai42_kit.utils.run_bound import RunBound, bounded_run, run_bound
 
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
 from tai42_skeleton.settings.turn import turn_settings
-from tai42_skeleton.tools.attribution import stamp_run_attribution
+
+
+@dataclass(frozen=True, slots=True)
+class _TurnWindow:
+    """The bound a turn's budget window runs as, and the seconds it was opened with."""
+
+    bound: RunBound
+    seconds: float
+
+
+# The window the outermost tool call of a turn holds; ``None`` outside one.
+_turn_window: ContextVar[_TurnWindow | None] = ContextVar("tai42_turn_window", default=None)
 
 _PARKED_QUESTION_ATTR = "tai42_parked_question"
 
@@ -41,6 +52,30 @@ def mark_parked_question(exc: BaseException, interaction_id: str, question: str,
     message so a credential prompt never reaches the error string.
     """
     setattr(exc, _PARKED_QUESTION_ATTR, (interaction_id, question, sensitive))
+
+
+def spent_budget_error(escape: BaseException) -> TurnTimeoutError | None:
+    """The error the turn's caller gets where ``escape`` is the turn's spent budget ending it; ``None`` for any other.
+
+    ``escape`` is the budget's own cancellation unwinding, or the ``TimeoutError`` it became. The error names the
+    question the turn was cut waiting on, the text of a sensitive one redacted. A detached run
+    is no turn of the budget.
+    """
+    window = _turn_window.get()
+    if window is None or not window.bound.timed_out() or in_detached_run():
+        return None
+    if not isinstance(escape, asyncio.CancelledError | TimeoutError):
+        return None
+    spent = f"turn exceeded the {window.seconds:g}s turn timeout"
+    cancelled = escape if isinstance(escape, asyncio.CancelledError) else escape.__cause__
+    parked = getattr(cancelled, _PARKED_QUESTION_ATTR, None)
+    if parked is None:
+        return TurnTimeoutError(spent)
+    interaction_id, question, sensitive = parked
+    return TurnTimeoutError(
+        f"{spent} while waiting on an unanswered question (interaction {interaction_id}): "
+        f"{'[sensitive question]' if sensitive else question}"
+    )
 
 
 @asynccontextmanager
@@ -63,69 +98,17 @@ async def turn_budget() -> AsyncIterator[None]:
         yield
         return
     around = run_bound()
-    bound = around
+    window_token = None
     try:
         async with bounded_run(timeout) as bound:
+            if bound is not around:
+                window_token = _turn_window.set(_TurnWindow(bound, timeout))
             yield
     except TimeoutError as exc:
-        if bound is None or bound is around or not bound.timed_out():
-            raise
-        parked = getattr(exc.__cause__, _PARKED_QUESTION_ATTR, None)
-        if parked is None:
-            raise TurnTimeoutError(f"turn exceeded the {timeout:g}s turn timeout") from None
-        interaction_id, question, sensitive = parked
-        shown = "[sensitive question]" if sensitive else question
-        raise TurnTimeoutError(
-            f"turn exceeded the {timeout:g}s turn timeout while waiting on an "
-            f"unanswered question (interaction {interaction_id}): {shown}"
-        ) from None
-
-
-@asynccontextmanager
-async def live_caller_turn() -> AsyncIterator[None]:
-    """Open a live-caller agent run's turn: the attribution scope and the turn budget.
-
-    A door whose run does work before the agent stream — a door run's binding injections — enters
-    this around the whole run, so that work is budgeted and attributed with the stream; the
-    :func:`drive_live_caller_astream` nested inside it opens no second window (``turn_budget``'s
-    re-entrancy guard) and its attribution nests harmlessly.
-    """
-    with stamp_run_attribution():
-        async with turn_budget():
-            yield
-
-
-@asynccontextmanager
-async def drive_live_caller_astream[EventT](stream: AsyncIterator[EventT]) -> AsyncIterator[AsyncIterator[EventT]]:
-    """Drive a live-caller agent ``astream`` under the turn budget and the attribution scope.
-
-    The ONE shared seam every live-caller agent-run door routes through::
-
-        async with drive_live_caller_astream(agent.astream(**run_kwargs)) as events:
-            async for event in events:
-                ...
-
-    The three live-caller doors that call ``agent.astream`` directly (the conversation
-    bridge and both agent-run SSE routes) hold a live client connection, so they are NOT
-    in the design-exempt detached set and MUST be budgeted; routing them here keeps the
-    budget single-sourced and stamps their run's trace with its attribution, so no future
-    door can add an unbudgeted/unattributed astream. The budget window spans the whole
-    block, the door's own handling of each event included. On expiry :func:`turn_budget`
-    raises ``TurnTimeoutError`` out of the block to the door's existing raise path;
-    ``turn_budget``'s re-entrancy guard keeps a nested tool re-dispatch from opening a
-    second window. Detached runs stay exempt by ``turn_budget``'s own ``in_detached_run``
-    no-op — this seam never arms a budget there.
-
-    Leaving the block closes the agent stream right there, whether the door read it to its
-    end, stopped at a terminal event, raised, or was cancelled: the agent's own cleanup runs
-    inside the door's request, and a cleanup failure raises out of the block to the door.
-    ``stream`` is an agent's ``astream``, an async iterator: one with an ``aclose`` (an async
-    generator) is closed by it; a plain async iterator has nothing to close and is left as is.
-    """
-    async with live_caller_turn():
-        try:
-            yield stream
-        finally:
-            aclose = getattr(stream, "aclose", None)
-            if aclose is not None:
-                await aclose()
+        spent = None if window_token is None else spent_budget_error(exc)
+        if spent is not None:
+            raise spent from None
+        raise
+    finally:
+        if window_token is not None:
+            _turn_window.reset(window_token)

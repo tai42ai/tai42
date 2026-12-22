@@ -12,9 +12,9 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from arq.constants import job_key_prefix
 from arq.jobs import JobStatus
 from tai42_kit.settings import reset_all_settings
-from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
 
 from tai42_backend_arq import scheduler, tasks
 from tai42_backend_arq.jobs import job_handle, known_queues, register_queue
@@ -122,9 +122,9 @@ class _HandleRecorder:
 async def test_the_callback_poll_resolves_its_predecessor_through_the_lookup(monkeypatch, stub_app) -> None:
     recorder = _HandleRecorder(JobStatus.complete)
     monkeypatch.setattr(tasks, "job_handle", recorder)
-    stub_app.tools.run_tool_mock = AsyncMock(return_value="chained")
+    stub_app.tools.reply = AsyncMock(return_value="chained")
 
-    callback = {"tool": "next_tool", "expr": {"content": "."}, "carried_kwargs": {WORKER_SECRET_CAPABILITY_ARG: False}}
+    callback = {"tool": "next_tool", "expr": {"content": "."}}
     await tasks.callback_job({"redis": object()}, "job-1", callback)
 
     assert recorder.resolved == ["job-1"]
@@ -142,7 +142,7 @@ async def test_a_schedule_abort_resolves_its_pending_job_through_the_lookup(monk
 
 
 async def test_a_schedule_transition_resolves_the_replaced_job_through_the_lookup(monkeypatch, fake_redis) -> None:
-    await fake_redis.hset("arq:schedule:s1", mapping={"job_id": "job-1", "enabled": "true"})
+    await fake_redis.hset("arq:schedule:s1", mapping={"job_id": "job-1", "paused": "false"})
     recorder = _HandleRecorder(JobStatus.complete)
     monkeypatch.setattr(scheduler, "job_handle", recorder)
 
@@ -154,7 +154,8 @@ async def test_a_schedule_transition_resolves_the_replaced_job_through_the_looku
 async def test_the_stalled_schedule_watchdog_resolves_the_pending_job_through_the_lookup(
     monkeypatch, fake_redis
 ) -> None:
-    await fake_redis.hset("arq:schedule:s1", mapping={"job_id": "job-1", "enabled": "true"})
+    await fake_redis.hset("arq:schedule:s1", mapping={"job_id": "job-1", "paused": "false"})
+    await fake_redis.set(job_key_prefix + "job-1", "definition")
     recorder = _HandleRecorder(JobStatus.deferred)
     monkeypatch.setattr(scheduler, "job_handle", recorder)
 

@@ -29,6 +29,7 @@ from tai42_skeleton.config.recycle_policy import (
     recycle_step_timeout,
 )
 from tai42_skeleton.operations._broadcast import awaiting_respawn_after, log_awaiting_respawn
+from tai42_skeleton.runs.recorded_values import error_text
 
 if TYPE_CHECKING:
     from tai42_contract.app.responses import AwaitingWorker
@@ -93,7 +94,7 @@ class RollFailedError(RuntimeError):
 
     def __init__(self, failure: Exception, outcome: RollOutcome) -> None:
         """Build the error from the ``failure`` that raised and the ``outcome`` it leaves."""
-        super().__init__(str(failure))
+        super().__init__(error_text(failure))
         self.failure = failure
         self.outcome = outcome
 

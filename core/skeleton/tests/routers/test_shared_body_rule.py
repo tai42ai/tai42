@@ -1,45 +1,38 @@
 """Every door that reads its own JSON body answers the one shared set of ``400`` texts.
 
 ``invalid JSON body`` for a body that does not parse, ``body must be a JSON object`` for one that is
-not an object, and ``invalid <what>: <rule>; <rule>`` naming each violated rule, never the value.
+not an object, and ``invalid <what>: <rule>; <rule>`` naming each violated rule at its field path.
 """
 
 from __future__ import annotations
 
 import importlib
 import json
-from types import SimpleNamespace
 
 import pytest
 from starlette.requests import Request
 from starlette.responses import Response
 
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.routers import agents, backend, backup, setup, storage
+from tai42_skeleton.routers import backend, backup, setup, storage
 from tai42_skeleton.routers.conversations import extractors
+
+from .._http_requests import http_request
+from .._http_responses import response_error
 
 _PATH_PARAMS = {"route_name": "synthetic-line", "target_kind": "tool", "target_name": "synthetic"}
 
 
 def _request(body: bytes) -> Request:
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/synthetic",
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": dict(_PATH_PARAMS),
-        "client": ("127.0.0.1", 50000),
-    }
-    sent = {"done": False}
-
-    async def receive():
-        if sent["done"]:
-            return {"type": "http.disconnect"}
-        sent["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
+    return http_request(
+        "POST",
+        "/api/synthetic",
+        body=body,
+        headers={"content-type": "application/json"},
+        path_params=dict(_PATH_PARAMS),
+        client=("127.0.0.1", 50000),
+        after_body="disconnect",
+    )
 
 
 _EXTRACTORS = [
@@ -68,14 +61,7 @@ async def test_an_operation_door_refuses_with_the_shared_text(extract, raw: byte
 
 def _error_of(response: Response) -> str:
     assert response.status_code == 400
-    return json.loads(bytes(response.body))["error"]
-
-
-@pytest.mark.parametrize(("raw", "message"), _REFUSALS)
-async def test_the_agent_run_door_refuses_with_the_shared_text(raw: bytes, message: str) -> None:
-    result = await agents._build_run_kwargs(_request(raw), SimpleNamespace())  # type: ignore[arg-type]
-    assert isinstance(result, Response)
-    assert _error_of(result) == message
+    return response_error(response)
 
 
 @pytest.mark.parametrize(("raw", "message"), _REFUSALS)
@@ -112,7 +98,13 @@ async def test_a_model_refusal_names_the_rule_and_never_the_value(extract, what:
     [
         ("_extract_answer", b"{not json", "invalid JSON body"),
         ("_extract_answer", b"[1, 2]", "body must be a JSON object"),
-        ("_extract_answer", b"{}", "body must contain 'answer'"),
+        ("_extract_answer", b"{}", "body must contain 'answer' or 'answer_text'"),
+        (
+            "_extract_answer",
+            b'{"answer": 1, "answer_text": "1"}',
+            "body must contain one of 'answer' and 'answer_text', not both",
+        ),
+        ("_extract_answer", b'{"answer_text": 1}', "answer_text must be a string"),
         ("_extract_react", b"[1, 2]", "body must be a JSON object"),
         ("_extract_react", b'{"event": {}}', "body must contain 'event' and 'values'"),
     ],
@@ -185,3 +177,11 @@ def test_a_subject_that_is_not_an_object_is_refused_by_the_model_rule(subject: o
         _read_subject(subject)
     assert excinfo.value.status_code == 400
     assert str(excinfo.value).startswith("invalid 'subject': Input should be a valid dictionary")
+
+
+async def test_the_answer_door_hands_on_a_value_as_given_and_a_typed_reply_as_a_person_s_reply() -> None:
+    answer = importlib.import_module("tai42_skeleton.routers.interactions.answer")
+    from tai42_skeleton.operations.interactions import PersonReply
+
+    assert await answer._extract_answer(_request(b'{"answer": null}')) == {"answer": None}
+    assert await answer._extract_answer(_request(b'{"answer_text": "42"}')) == {"answer": PersonReply("42")}

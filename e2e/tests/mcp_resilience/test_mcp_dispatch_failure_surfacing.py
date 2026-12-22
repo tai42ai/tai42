@@ -25,7 +25,9 @@ import pytest
 from tai42_e2e import Infra
 from tai42_e2e.booting import boot_stack
 from tai42_e2e.manifests import build_misbehaving_mcp_stack, misbehaving_mcp_tool_name
+from tai42_e2e.nested_strings import string_leaves
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_answer
 
 pytestmark = pytest.mark.needs("setting:manifest-mcp-misbehaving")
 
@@ -62,18 +64,6 @@ def misbehaving_mcp_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory
     yield from boot_stack(infra, tmp_path_factory.mktemp("mcp-misbehaving"), build_misbehaving_mcp_stack)
 
 
-def _collect_strings(obj: object) -> list[str]:
-    """Every string reachable in a nested result payload — the framed envelope surfaces one
-    level down inside the tool result's content, so walk the whole structure."""
-    if isinstance(obj, str):
-        return [obj]
-    if isinstance(obj, dict):
-        return [s for value in obj.values() for s in _collect_strings(value)]
-    if isinstance(obj, list):
-        return [s for value in obj for s in _collect_strings(value)]
-    return []
-
-
 def _framed_payload(strings: list[str]) -> dict | None:
     """The connector-error payload framed as ``<prefix><json>`` anywhere in ``strings``, or
     ``None`` when none carries the envelope. The prefix is stripped and the JSON parsed."""
@@ -106,7 +96,7 @@ async def test_misbehaving_tools_are_mounted(misbehaving_mcp_stack: TaiStack) ->
 
 
 async def test_healthy_tool_round_trips(misbehaving_mcp_stack: TaiStack) -> None:
-    data = await misbehaving_mcp_stack.api().post("/api/run-tool", json={"tool_name": _OK_TOOL, "arguments": {}})
+    data = await run_answer(misbehaving_mcp_stack.api(), _OK_TOOL, {})
     assert data == {"kind": "result", "result": {"ok": True}}, f"the healthy tool did not round trip: {data!r}"
 
 
@@ -124,7 +114,7 @@ async def test_dispatch_failure_typed_on_http_door(misbehaving_mcp_stack: TaiSta
     # result the caller can read, never a 500 leaking the SDK's message.
     resp = await _run_tool_http(misbehaving_mcp_stack, tool)
     assert resp.status_code == 200, f"a typed tool-error result must not be a 500: {resp.status_code} {resp.text}"
-    _assert_dispatch_failed(_framed_payload(_collect_strings(resp.json())), tool)
+    _assert_dispatch_failed(_framed_payload(string_leaves(resp.json())), tool)
 
 
 @pytest.mark.needs("setting:TAI_MCP_CALL_TIMEOUT_SECONDS=2")
@@ -134,5 +124,5 @@ async def test_dispatch_failure_typed_on_mcp_edge(misbehaving_mcp_stack: TaiStac
     # own ``/mcp`` (read with ``raise_on_error=False`` so the framed envelope is inspectable).
     async with misbehaving_mcp_stack.mcp(port=misbehaving_mcp_stack.port_a) as mcp:
         result = await mcp.call_tool(tool, {}, raise_on_error=False)
-    strings = _collect_strings(result.data) + [getattr(part, "text", "") for part in result.content]
+    strings = string_leaves(result.data) + [getattr(part, "text", "") for part in result.content]
     _assert_dispatch_failed(_framed_payload(strings), tool)

@@ -4,9 +4,16 @@ At startup (after manifest load) and on every reload this iterates the
 :class:`OperationRegistry` and registers each SURVIVING operation as a
 first-class tool through the normal tool binding, so extensions wrap it, presets
 bake over it, ``user_tools`` curates it, and ``tai tools run`` / agents dispatch
-it. Curation is by ``api_tools`` only (``enabled`` / ``include`` / ``exclude`` /
-``expose_destructive``); it is registered ``force=True`` so the per-module
-``tools[]`` gate never double-filters a projected tool.
+it. Each tool is the operation's face, named by its declared ``tool_name`` where it
+gives one, else by the operation's name, its arguments the operation's own.
+Curation is by ``api_tools`` only (``enabled`` / ``include`` / ``exclude`` /
+``expose_destructive``), whose names are the faces'; it is registered ``force=True`` so
+the per-module ``tools[]`` gate never double-filters a projected tool.
+
+An operation is a tool only where the generation being built serves its route: the tool is a
+face of that route, decided under the route's own permission, so an operation whose router the
+deployment does not mount is not projected, even when named in ``include``. The faces projected
+are recorded on the operation generation they are built from.
 
 Two exclusion tiers guard the surface:
 
@@ -16,8 +23,10 @@ Two exclusion tiers guard the surface:
   an identity spoof if a caller supplied those params itself. Both are skipped
   unconditionally, even when named in ``include``, with a loud log.
 * **Tier 2 — configurable default-exclude.** An authority-changing operation
-  (an ``/api/auth/*`` route, the backup-import op, ``update_manifest``, …) is off
-  the default surface but projectable via an explicit ``api_tools.include``.
+  (one of the access-control feature, the backup-import op, ``update_manifest``, …) is
+  off the default surface but projectable via an explicit ``api_tools.include``.
+
+Both tiers are read from the operation's own declaration, not from its route.
 """
 
 from __future__ import annotations
@@ -27,16 +36,19 @@ from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from mcp.types import ToolAnnotations
-from tai42_contract.errors import OperationError
+from tai42_contract.tools import TOOL_META_PAUSES, TOOL_META_RUN_KIND
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, reload_gate
+from tai42_skeleton.app.route_registry import route_registry
 from tai42_skeleton.app.writer_exit import WriterExitScope, writer_exit_scope
 from tai42_skeleton.operations.registry import OperationRegistry, operation_registry
-from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 
 if TYPE_CHECKING:
+    from collections.abc import Collection
+
     from tai42_contract.manifest import ApiToolsConfig
 
+    from tai42_skeleton.app.route_registry import RouteRegistry
     from tai42_skeleton.operations.registry import OperationMetadata
 
 logger = logging.getLogger(__name__)
@@ -47,11 +59,10 @@ logger = logging.getLogger(__name__)
 # whose author forgets the flag.
 TIER1_META_EXECUTORS: frozenset[str] = frozenset({"run_tool"})
 
-# Tier 2: an operation served under the access-control administration surface
-# (``AUTH_API_PREFIX``) is an authority-changing family. The backup-import
-# op and ``update_manifest`` carry the ``authority_changing`` metadata flag instead (they own
-# no shared prefix); an authority-changing op that shares no route prefix is marked by
-# setting that same flag.
+# Tier 2: the access-control administration feature, its reads included, is tier 2 as a whole, by
+# the feature tag its operations declare. An authority-changing operation of any other feature
+# declares the ``authority_changing`` metadata flag.
+TIER2_FEATURE_TAG = "access-control"
 
 
 def _tier1_reason(op: OperationMetadata) -> str | None:
@@ -75,9 +86,7 @@ def is_tier1(op: OperationMetadata) -> bool:
 
 def is_tier2(op: OperationMetadata) -> bool:
     """Whether ``op`` is default-excluded (authority-changing; includable)."""
-    if op.authority_changing:
-        return True
-    return op.route_template is not None and op.route_template.startswith(f"{AUTH_API_PREFIX}/")
+    return op.authority_changing or TIER2_FEATURE_TAG in op.tags
 
 
 async def _settle_writer_exit(exits: WriterExitScope) -> None:
@@ -109,6 +118,9 @@ def _make_tool(op: OperationMetadata) -> Callable[..., Awaitable[object]]:
 
     from fastmcp.exceptions import ToolError
 
+    # Imported here: the tools package's init reaches the connector resolver, which imports this package.
+    from tai42_skeleton.tools.tool_errors import refusals_as_tool_errors
+
     func = op.func
 
     async def projected(**kwargs: Any) -> object:
@@ -125,14 +137,12 @@ def _make_tool(op: OperationMetadata) -> Callable[..., Awaitable[object]]:
         # its member. A call cancelled before it settled abandons the exit, ERROR-logged.
         with writer_exit_scope() as exits:
             try:
-                if op.holds_writer_exit:
-                    from tai42_skeleton.app import instance
+                with refusals_as_tool_errors():
+                    if op.holds_writer_exit:
+                        from tai42_skeleton.app import instance
 
-                    exits.hold_exit(instance.app.bus, op.summary)
-                result = await func(**kwargs)
-            except OperationError as exc:
-                await _settle_writer_exit(exits)
-                raise ToolError(exc.message) from exc
+                        exits.hold_exit(instance.app.bus, op.summary)
+                    result = await func(**kwargs)
             except Exception:
                 await _settle_writer_exit(exits)
                 raise
@@ -145,8 +155,8 @@ def _make_tool(op: OperationMetadata) -> Callable[..., Awaitable[object]]:
     # whose namespace lacks the operation's imported types (e.g. ``ExtensionElement``),
     # so the tool schema fastmcp builds from the flat signature would otherwise fail
     # to resolve them.
-    projected.__name__ = op.name
-    projected.__qualname__ = op.name
+    projected.__name__ = op.face_name
+    projected.__qualname__ = op.face_name
     # The tool's description is the operation's own docstring, falling back to its
     # declared ``summary`` — always present — so a projected tool is never
     # description-less (a client-tool conversion rejects a tool with neither).
@@ -156,74 +166,109 @@ def _make_tool(op: OperationMetadata) -> Callable[..., Awaitable[object]]:
     return projected
 
 
-def _selected_operations(
-    registry: OperationRegistry, config: ApiToolsConfig
-) -> tuple[list[OperationMetadata], list[str]]:
-    """The operations to project plus the tier-1 names skipped, given ``config``.
+def refuse_curation_naming_no_face(config: ApiToolsConfig, faces: Collection[str]) -> None:
+    """Raise ``ValueError`` when ``config.include`` or ``config.exclude`` holds a name that is none of ``faces``.
 
-    Raises loudly if ``include`` names an operation that is not registered — a
-    manifest that curates a nonexistent op fails boot rather than silently doing
-    nothing.
+    ``include`` is judged first.
     """
-    known = registry.names_staged()
-    unknown_includes = sorted(set(config.include) - known)
-    if unknown_includes:
-        raise ValueError(
-            f"api_tools.include names operation(s) not registered: {unknown_includes!r}; "
-            f"registered operations are {sorted(known)!r}"
-        )
+    known = frozenset(faces)
+    for curation, names in (("include", config.include), ("exclude", config.exclude)):
+        unknown = sorted(set(names) - known)
+        if unknown:
+            raise ValueError(
+                f"api_tools.{curation} names no operation face: {unknown!r}; "
+                f"the operations' faces are {sorted(known)!r}"
+            )
 
+
+def _selected_operations(
+    registry: OperationRegistry, config: ApiToolsConfig, routes: RouteRegistry
+) -> list[OperationMetadata]:
+    """The operations to project, given ``config`` and the route generation ``routes`` is building.
+
+    ``include`` and ``exclude`` name faces; the caller has checked both against the staged faces.
+    """
     include = set(config.include)
     exclude = set(config.exclude)
     selected: list[OperationMetadata] = []
-    tier1_skipped: list[str] = []
 
     for op in registry.all_staged():
+        face = op.face_name
         reason = _tier1_reason(op)
         if reason is not None:
             # Never projectable — not even when named in include.
-            tier1_skipped.append(op.name)
-            if op.name in include:
+            if face in include:
                 logger.warning(
                     "operations projection: %r is a hardcode-blocked %s (tier 1) and is NOT "
                     "projected despite appearing in api_tools.include",
-                    op.name,
+                    face,
                     reason,
                 )
             continue
-        if op.name in exclude:
-            logger.info("operations projection: %r excluded by api_tools.exclude", op.name)
+        if not routes.pending_serves_operation(op.name):
+            if face in include:
+                logger.warning(
+                    "operations projection: %r is NOT projected despite appearing in api_tools.include: "
+                    "its route is not served; mount the router that serves it",
+                    face,
+                )
+            else:
+                logger.info("operations projection: %r is not projected: its route is not served", face)
             continue
-        if op.name in include:
+        if face in exclude:
+            logger.info("operations projection: %r excluded by api_tools.exclude", face)
+            continue
+        if face in include:
             selected.append(op)
             continue
         if is_tier2(op):
             logger.info(
                 "operations projection: %r is authority-changing (tier 2) and is off the default "
                 "surface; add it to api_tools.include to project it",
-                op.name,
+                face,
             )
             continue
         if op.destructive and not config.expose_destructive:
             logger.info(
                 "operations projection: %r is destructive and api_tools.expose_destructive is false; not projected",
-                op.name,
+                face,
             )
             continue
         selected.append(op)
 
-    return selected, tier1_skipped
+    return selected
 
 
-def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationRegistry | None = None) -> list[str]:
-    """Register every surviving operation as an MCP tool; return the projected names.
+def _face_meta(op: OperationMetadata) -> dict[str, Any] | None:
+    """The tool face's ``meta``: the operation's declared run kind and whether it pauses, ``None`` where neither."""
+    meta: dict[str, Any] = {}
+    if op.run_kind is not None:
+        meta[TOOL_META_RUN_KIND] = op.run_kind
+    if op.pauses:
+        meta[TOOL_META_PAUSES] = True
+    return meta or None
 
-    ``config`` is the manifest's ``api_tools`` block. With ``enabled=False`` the
-    surface is empty. Each projected tool is bound ``force=True`` (so ``api_tools``
-    is the only gate), carries a ``destructiveHint`` annotation for a destructive
-    op, and is logged.
+
+def project_operations(
+    app: Any,
+    config: ApiToolsConfig,
+    *,
+    registry: OperationRegistry | None = None,
+    routes: RouteRegistry | None = None,
+) -> list[str]:
+    """Register every surviving operation as an MCP tool under its face name; return the projected names.
+
+    ``config`` is the manifest's ``api_tools`` block. Its ``include`` and ``exclude`` are
+    checked against the staged faces whatever ``enabled`` says — a manifest that curates a
+    nonexistent op fails boot rather than silently doing nothing; the write gate runs the
+    same rule before a manifest persists. With ``enabled=False`` nothing is projected.
+    An operation whose route the generation ``routes`` is building does not serve is not projected.
+    Each projected tool is bound ``force=True`` (so ``api_tools`` is the only gate),
+    carries a ``destructiveHint`` annotation for a destructive op, and is logged. The
+    projected faces are recorded on the generation ``registry`` builds.
     """
     reg = registry if registry is not None else operation_registry
+    route_reg = routes if routes is not None else route_registry
 
     # The hardcoded tier-1 block is always enforced and always logged — even when
     # projection is disabled — so the invariant "run_tool is never a tool" is
@@ -238,22 +283,28 @@ def project_operations(app: Any, config: ApiToolsConfig, *, registry: OperationR
                 reason,
             )
 
+    refuse_curation_naming_no_face(config, reg.face_names_staged())
+
     if not config.enabled:
+        reg.record_projected(())
         logger.info("operations projection: api_tools.enabled is false — no operations projected")
         return []
 
-    selected, _ = _selected_operations(reg, config)
+    selected = _selected_operations(reg, config, route_reg)
 
     projected_names: list[str] = []
     for op in selected:
         annotations = ToolAnnotations(destructiveHint=True) if op.destructive else None
         app.tools.tool(
             force=True,
-            name=op.name,
+            name=op.face_name,
             tags=set(op.tags),
             annotations=annotations,
+            meta=_face_meta(op),
+            tool_refs=op.tool_refs,
         )(_make_tool(op))
-        projected_names.append(op.name)
+        projected_names.append(op.face_name)
+    reg.record_projected(projected_names)
 
     if projected_names:
         logger.info("operations projection: projected %d tool(s): %s", len(projected_names), sorted(projected_names))

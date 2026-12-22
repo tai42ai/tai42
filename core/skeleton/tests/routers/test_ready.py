@@ -31,6 +31,9 @@ from tai42_skeleton.app import instance
 from tai42_skeleton.app.readiness import ReadinessRegistry
 from tai42_skeleton.routers import health
 
+from .._fakes.access_control_gate import set_access_control
+from .._http_responses import response_json
+
 
 def _wired() -> list[ReadinessTarget]:
     """The targets the platform's registered subsystems wire under the current settings."""
@@ -126,7 +129,7 @@ async def test_ready_all_healthy_returns_200(monkeypatch) -> None:
     resp = await health.readiness_check(_request())
 
     assert resp.status_code == 200
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["status"] == "ready"
     assert body["checks"] == {
         "access_control": "ok",
@@ -200,7 +203,7 @@ async def test_ready_dedupes_shared_connection(monkeypatch) -> None:
     assert resp.status_code == 200
     # One ping for the single shared connection, though two subsystems use it.
     assert len(calls) == 1
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["checks"] == {"tool_runs": "ok", "interactions": "ok"}
 
 
@@ -229,7 +232,7 @@ async def test_ready_dedupes_two_pg_prefixes_on_one_dsn(monkeypatch) -> None:
     assert resp.status_code == 200
     # One DSN -> one pool -> one ping, though two prefixed subsystems ride it.
     assert len(calls) == 1
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["checks"] == {"marketplace": "ok", "tool_meta": "ok"}
 
 
@@ -248,7 +251,7 @@ async def test_ready_two_distinct_dsns_ping_twice(monkeypatch) -> None:
 
     assert resp.status_code == 200
     assert len(calls) == 2
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["checks"] == {"versioning": "ok", "marketplace": "ok"}
 
 
@@ -325,7 +328,7 @@ async def test_ready_connectors_pg_only_readies_without_connector_redis(monkeypa
     assert ("connectors", PostgresClient) in rows
     assert ("connectors", RedisClient) not in rows
     assert resp.status_code == 200
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["checks"]["connectors"] == "ok"
 
 
@@ -463,12 +466,12 @@ async def test_wired_connections_enumerates_identity_provider_generically(monkey
             return (ReadinessTarget("access_control", RedisClient, declared),)
 
     registry.register_identity_provider("custom_idp", _CustomProvider)
+    set_access_control(monkeypatch, enable=True)
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["custom_idp"]')
     reset_all_settings()
     try:
         conns = _wired()
     finally:
-        registry._PROVIDERS._generation.committed().pop("custom_idp", None)
         reset_all_settings()
 
     # The provider registered under "custom_idp" (never "redis") still contributes its
@@ -486,7 +489,7 @@ async def test_ready_names_dead_perpetual_task(monkeypatch) -> None:
     resp = await health.readiness_check(_request())
 
     assert resp.status_code == 503
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["status"] == "not_ready"
     assert body["checks"]["perpetual_task:tai-worker-bus-subscription"] == "RuntimeError"
 
@@ -499,7 +502,7 @@ async def test_ready_healthy_when_no_perpetual_task_dead(monkeypatch) -> None:
     resp = await health.readiness_check(_request())
 
     assert resp.status_code == 200
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["status"] == "ready"
     assert not any(name.startswith("perpetual_task:") for name in body["checks"])
 
@@ -512,7 +515,7 @@ async def test_ready_nothing_wired_returns_200_empty(monkeypatch) -> None:
     resp = await health.readiness_check(_request())
 
     assert resp.status_code == 200
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body == {"status": "ready", "checks": {}}
     assert calls == []
 
@@ -562,7 +565,7 @@ async def test_a_dead_conversations_redis_fails_readiness(monkeypatch) -> None:
     finally:
         reset_all_settings()
     assert resp.status_code == 503
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["status"] == "not_ready"
     assert body["checks"]["conversations"] == "_RedisBoomError"
     assert body["checks"]["bus"] == "ok"
@@ -616,7 +619,7 @@ async def test_a_dead_state_store_database_fails_readiness(monkeypatch) -> None:
     finally:
         reset_all_settings()
     assert resp.status_code == 503
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["checks"]["states"] == "_RedisBoomError"
     assert body["checks"]["versioning"] == "ok"
 
@@ -635,7 +638,7 @@ async def test_the_state_store_on_the_default_database_adds_no_ping(monkeypatch)
     finally:
         reset_all_settings()
     assert resp.status_code == 200
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["checks"]["states"] == "ok"
     # Every skeleton-database row, the state store's included, rides one pool: one ping.
     assert [client for client, _ in calls].count("PostgresClient") == 1
@@ -670,7 +673,6 @@ async def test_the_access_control_gate_redis_is_a_row_beside_the_providers_own(m
     try:
         rows = {(target.name, target.settings.client_kwargs()["url"]) for target in _wired()}
     finally:
-        registry._PROVIDERS._generation.committed().pop("own_store_idp", None)
         reset_all_settings()
     assert ("access_control", "redis://ac-gate") in rows
     assert ("accounts", "redis://accounts") in rows
@@ -693,10 +695,9 @@ async def test_a_dead_access_control_gate_redis_fails_readiness(monkeypatch) -> 
     try:
         resp = await health.readiness_check(_request())
     finally:
-        registry._PROVIDERS._generation.committed().pop("own_store_idp", None)
         reset_all_settings()
     assert resp.status_code == 503
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["checks"]["access_control"] == "_RedisBoomError"
     assert body["checks"]["accounts"] == "ok"
 
@@ -716,11 +717,10 @@ async def test_a_provider_on_the_gate_redis_shares_its_one_ping(monkeypatch) -> 
     try:
         resp = await health.readiness_check(_request())
     finally:
-        registry._PROVIDERS._generation.committed().pop("own_store_idp", None)
         reset_all_settings()
     assert resp.status_code == 200
     assert calls.count(("RedisClient", "redis://ac-gate")) == 1
-    assert json.loads(bytes(resp.body))["checks"]["access_control"] == "ok"
+    assert response_json(resp)["checks"]["access_control"] == "ok"
 
 
 async def test_the_access_control_gate_redis_is_not_wired_when_access_control_is_off(monkeypatch) -> None:

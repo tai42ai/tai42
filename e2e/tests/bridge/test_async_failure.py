@@ -2,7 +2,7 @@
 
 A bridge answer is accepted by the provider (the send is captured), leaving the record
 ``provisional`` awaiting an out-of-band receipt; a genuinely-signed ``failed`` status webhook
-then drives it terminal ``failed`` and it surfaces on the admin failed-delivery listing. Both
+then drives it terminal ``failed`` and it surfaces on the route owner's failed-delivery listing. Both
 providers carry the same out-of-band receipt path.
 """
 
@@ -18,7 +18,7 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID,
 )
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.recorded_sends import wait_one_send
 
 from ._bridge_support import (
     TWILIO_INBOUND_PATH,
@@ -27,27 +27,19 @@ from ._bridge_support import (
     BridgeHarness,
     drive_status_to_failed,
     post_inbound,
-    script_reply,
-    wait_twilio_send,
-    wait_whatsapp_send,
 )
 
-# One test drives the scripted-LLM + FakeTwilio flow, the other the scripted-LLM + FakeWhatsApp
-# flow, so this module is the mock leg for the 'twilio', 'whatsapp' AND 'llm' seams
-# (build_bridge_stack wires the LLM env too, so TAI_E2E_REAL=llm also sends the bridge LLM to
-# the live provider). Any of those selections real breaks the stub scripting, so the module
-# steps aside; the real legs run under TAI_E2E_REAL, not in CI. Inert
-# in the default mock run — every is_real check is False, so collection is byte-for-byte today's.
+# One test drives FakeTwilio, the other FakeWhatsApp, so this module is the mock leg for the
+# 'twilio' and 'whatsapp' seams; either selection real leaves it out of the run, the real legs
+# running under TAI_E2E_REAL, not in CI.
 pytestmark = [
     pytest.mark.needs(
-        "kind:identity", "helper:llm", "setting:agent", "setting:conversations", "setting:seeded-access-control"
+        "kind:identity",
+        "setting:agent-kind:e2e-fake-kind",
+        "setting:conversations",
+        "setting:seeded-access-control",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio")
-        or HarnessSettings().is_real("whatsapp")
-        or HarnessSettings().is_real("llm"),
-        reason="channel stubs + scripted-LLM are the 'twilio'/'whatsapp'/'llm' mock leg; real under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio", "whatsapp"),
 ]
 
 
@@ -56,20 +48,19 @@ async def test_twilio_failed_status_flips_the_record(bridge: BridgeHarness, uniq
     identity = BRIDGE_TWILIO_FROM
     client = BRIDGE_TWILIO_CLIENT
     exec_key = uniq("l9-tw-exec")
-    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
+    agent = await bridge.session_target(exec_key)
     route_name = uniq("l9-tw-route").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", execution_key=exec_key, channel="twilio", our_identity=identity
+        route_name=route_name, agent=agent, runs_as=exec_key, channel="twilio", our_identity=identity
     )
     port = bridge.stack.port_b
 
     answer = uniq("l9-tw")
     # The test posts this send's status itself; an automatic ``delivered`` would settle it first.
     bridge.fake_twilio.receipts.withhold(answer)
-    script_reply(bridge.llm_stub, f"tw {answer}")
-    inbound = bridge.twilio_inbound(our_identity=identity, client=client, text="hello", port=port)
+    inbound = bridge.twilio_inbound(our_identity=identity, client=client, text=f"tw {answer}", port=port)
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
-    send = await wait_twilio_send(bridge.fake_twilio, answer)
+    send = await wait_one_send(bridge.fake_twilio, answer)
 
     async def post_failed() -> object:
         status = bridge.twilio_status(message_sid=send["sid"], status="failed", port=port)
@@ -79,7 +70,7 @@ async def test_twilio_failed_status_flips_the_record(bridge: BridgeHarness, uniq
     assert item["delivery_status"] == "failed"
     # The turn itself answered; only its delivery failed.
     assert item["answer_status"] == "answered"
-    assert item["channel"] == "twilio"
+    assert item["door"] == "channel:twilio"
 
 
 @pytest.mark.needs("kind:channels:whatsapp", "helper:whatsapp")
@@ -87,12 +78,12 @@ async def test_whatsapp_failed_status_flips_the_record(bridge: BridgeHarness, un
     identity = BRIDGE_WHATSAPP_PHONE_ID
     client = BRIDGE_WHATSAPP_CLIENT
     exec_key = uniq("l9-wa-exec")
-    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
+    agent = await bridge.session_target(exec_key)
     route_name = uniq("l9-wa-route").replace("_", "-")
     await bridge.create_channel_route(
         route_name=route_name,
-        agent="tools_agent",
-        execution_key=exec_key,
+        agent=agent,
+        runs_as=exec_key,
         channel="whatsapp",
         our_identity=identity,
     )
@@ -101,10 +92,9 @@ async def test_whatsapp_failed_status_flips_the_record(bridge: BridgeHarness, un
     answer = uniq("l9-wa")
     # The test posts this send's status itself; an automatic ``delivered`` would settle it first.
     bridge.fake_whatsapp.receipts.withhold(answer)
-    script_reply(bridge.llm_stub, f"wa {answer}")
-    inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=client, text="hello")
+    inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=client, text=f"wa {answer}")
     assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=port)).status_code == 200
-    send = await wait_whatsapp_send(bridge.fake_whatsapp, answer)
+    send = await wait_one_send(bridge.fake_whatsapp, answer)
 
     async def post_failed() -> object:
         status = bridge.whatsapp_status(
@@ -115,4 +105,4 @@ async def test_whatsapp_failed_status_flips_the_record(bridge: BridgeHarness, un
     item = await drive_status_to_failed(bridge, post_failed, send["wamid"])
     assert item["delivery_status"] == "failed"
     assert item["answer_status"] == "answered"
-    assert item["channel"] == "whatsapp"
+    assert item["door"] == "channel:whatsapp"

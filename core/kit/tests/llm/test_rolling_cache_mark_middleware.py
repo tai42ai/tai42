@@ -7,14 +7,11 @@ sees the stripped messages while the original state messages stay untouched (the
 mark is never removed from checkpoint state, so each turn re-rolls it).
 """
 
-import pytest
-
-pytest.importorskip("langgraph")
-
-from langchain.agents.middleware.types import ModelRequest, ModelResponse
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 
 from tai42_kit.llm.middleware.rolling_cache_mark import RollingCacheMarkMiddleware, roll_cache_marks
+
+from .model_requests import async_capturing_handler, capturing_handler, model_request
 
 _EPHEMERAL = {"type": "ephemeral"}
 _KEY = "cache_control"
@@ -22,19 +19,6 @@ _KEY = "cache_control"
 
 def _marked(text: str, msg_id: str) -> HumanMessage:
     return HumanMessage(content=[{"type": "text", "text": text, "cache_control": _EPHEMERAL}], id=msg_id)
-
-
-def _request(messages: list[AnyMessage]) -> ModelRequest:
-    # The model is never invoked by the middleware; a sentinel satisfies the field.
-    return ModelRequest(model=object(), messages=messages)  # type: ignore[arg-type]
-
-
-def _capturing_handler(seen: list[list[AnyMessage]]):
-    def handler(request: ModelRequest) -> ModelResponse:
-        seen.append(request.messages)
-        return ModelResponse(result=[AIMessage(content="ok")])
-
-    return handler
 
 
 def test_multi_mark_keeps_only_the_last():
@@ -122,10 +106,10 @@ def test_wrap_model_call_strips_transiently_leaving_state_untouched():
     older = _marked("older", "1")
     newest = _marked("newest", "2")
     messages: list[AnyMessage] = [older, newest]
-    request = _request(messages)
+    request = model_request(messages)
 
     seen: list[list[AnyMessage]] = []
-    mw.wrap_model_call(request, _capturing_handler(seen))
+    mw.wrap_model_call(request, capturing_handler(seen))
 
     # The handler (the model call) saw the older mark stripped to a plain string.
     assert seen[0][0].content == "older"
@@ -140,13 +124,11 @@ async def test_awrap_model_call_matches_the_sync_path():
     mw = RollingCacheMarkMiddleware(mark_key=_KEY)
     older = _marked("older", "1")
     newest = _marked("newest", "2")
-    request = _request([older, newest])
+    request = model_request([older, newest])
 
     seen: list[list[AnyMessage]] = []
 
-    async def handler(req: ModelRequest) -> ModelResponse:
-        seen.append(req.messages)
-        return ModelResponse(result=[AIMessage(content="ok")])
+    handler = async_capturing_handler(seen)
 
     await mw.awrap_model_call(request, handler)
 
@@ -158,10 +140,10 @@ async def test_awrap_model_call_matches_the_sync_path():
 def test_wrap_model_call_inert_passes_request_through():
     mw = RollingCacheMarkMiddleware(mark_key=_KEY)
     only = _marked("only", "1")
-    request = _request([only])
+    request = model_request([only])
 
     seen: list[list[AnyMessage]] = []
-    mw.wrap_model_call(request, _capturing_handler(seen))
+    mw.wrap_model_call(request, capturing_handler(seen))
 
     # Nothing to roll: the same request object flows to the handler untouched.
     assert seen[0] is request.messages

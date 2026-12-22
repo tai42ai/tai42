@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from tai42_kit.time_testing import wait_reached
+
 from tai42_skeleton.hooks.runs.sweep import stop_hook_runs_sweep
 
 from .conftest import get_run, hook
@@ -17,7 +19,7 @@ async def test_an_attempt_blocked_before_acting_is_released(backend, world, hook
     caplog.set_level(logging.WARNING)
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
-    await world.interactions.parked_started.wait()
+    await wait_reached(world.interactions.parked_started, "the parked listing")
     await stop_hook_runs_sweep()
 
     run = await get_run(manager, run_id)
@@ -38,7 +40,7 @@ async def test_an_attempt_waiting_for_a_slot_is_released(backend, world, hook_ru
     world.interactions.parked_gate = asyncio.Event()
 
     run_ids = (await manager.on_event("t", {"n": 1})).run_ids
-    await world.interactions.parked_started.wait()
+    await wait_reached(world.interactions.parked_started, "the parked listing")
     await stop_hook_runs_sweep()
 
     for run_id in run_ids:
@@ -55,7 +57,7 @@ async def test_an_attempt_interrupted_on_its_last_attempt_fails(backend, world, 
     world.interactions.parked_gate = asyncio.Event()
 
     [run_id] = (await manager.on_event("t", {"n": 1})).run_ids
-    await world.interactions.parked_started.wait()
+    await wait_reached(world.interactions.parked_started, "the parked listing")
     await stop_hook_runs_sweep()
 
     run = await get_run(manager, run_id)

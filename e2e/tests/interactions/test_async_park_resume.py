@@ -2,11 +2,11 @@
 boundary.
 
 A consumer driver (the ``e2e_async_park_driver`` probe) binds a resume continuation tool
-plus a synthetic execution identity and calls ``ask(mode="async", expiry_at=...)``
-on replica A. The ask PARKS — it returns a ``SuspendedInteraction`` at once, never
+and calls ``ask(mode="async", expiry_at=...)`` on replica A under the execution identity its
+door bound. The ask PARKS — it returns a ``SuspendedInteraction`` at once, never
 blocking — and the stored generic continuation (``e2e_async_resume``) fires exactly
 once when the park resolves, REBOUND to the STORED park identity (never the answerer's
-or reaper's default), carrying ``{interaction_id, ask_result}`` and recording which branch it
+or reaper's), carrying ``{interaction_id, ask_result, answered_by}`` and recording which branch it
 resumed through, in which process, and under which identity.
 
 Two legs cover the two resolutions:
@@ -19,9 +19,11 @@ Two legs cover the two resolutions:
 Each leg proves four facts about the resolution: it ran on a DIFFERENT worker than the
 park (cross-worker resume), through the correct ANSWER/EXPIRY branch, EXACTLY ONCE, and
 under the STORED park identity — the identity-rebind the seam guarantees. That last
-assertion is discriminating on the auth-off stack: the stored identity is a synthetic
-value nothing else produces, so a resume that dropped the rebind (default execution
-identity ``None``) or fired under the answerer's/reaper's identity would FAIL it.
+assertion discriminates on each leg's own stack. The answer leg runs on an access-controlled
+stack of its own: another administrator's key parks and the stack's root key answers, so a
+resume that dropped the rebind or fired under the answerer's identity would FAIL it. The expiry leg runs on
+the access-control-off stack, where the reaper binds no identity, so a resume that dropped the
+rebind (``None``) would FAIL it.
 
 The continuation RPUSHes ``{"branch", "value", "pid", "identity"}`` onto
 ``e2e:rec:async_resume:{interaction_id}``; the specs read that record back through the
@@ -40,6 +42,9 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e import wait_for_async
+from tai42_e2e.keys import SCOPE
+from tai42_e2e.probe_records import single_record
+from tai42_e2e.seeding import seed_owner_and_key
 from tai42_e2e.stack import TaiStack
 
 # The stack runs no backend, so the module is ``backendless`` — the async park
@@ -55,36 +60,26 @@ async def _resume_record(stack: TaiStack, interaction_id: str) -> dict | None:
     """The single continuation record for ``interaction_id`` on the probe channel, or
     ``None`` until it lands. Fails loudly if the continuation ever fires more than
     once — the exactly-once claim is the whole point of the park resolution."""
-    records = stack.records(f"async_resume:{interaction_id}")
-    if not records:
-        return None
-    assert len(records) == 1, f"the continuation fired more than once: {records}"
-    return json.loads(records[0])
+    return await single_record(
+        stack, f"async_resume:{interaction_id}", more_than_one="the continuation fired more than once"
+    )
 
 
-async def _park(stack: TaiStack, question: str, expiry_seconds: float, on_expiry: str = "kill") -> dict:
+async def _park(
+    stack: TaiStack, question: str, expiry_seconds: float, on_expiry: str = "kill", auth: str | None = None
+) -> dict:
     """Drive the park on replica A and return the driver's frame
     (``interaction_id`` + the parking process pid). ``on_expiry`` selects what the reaper
     does at the deadline — ``"resume"`` fires the stored continuation, ``"kill"`` tears the
-    chain down. The submit can race the boot-time self-resync gate, so poll past a retriable
+    chain down. ``auth`` is the token the MCP call authenticates with on an access-controlled
+    stack. The submit can race the boot-time self-resync gate, so poll past a retriable
     ``reloading``."""
-    async with stack.mcp(port=stack.port_a) as mcp:
+    async with stack.mcp(port=stack.port_a, auth=auth) as mcp:
         result = await mcp.call_tool(
             "e2e_async_park_driver",
             {"question": question, "expiry_seconds": expiry_seconds, "on_expiry": on_expiry},
         )
     return result.data
-
-
-async def _multipark_completion(stack: TaiStack, super_step_id: str) -> dict | None:
-    """The single step completion record for ``super_step_id``, or ``None`` until it
-    lands. Fails loudly if the barrier ever mints more than one — exactly-once minting under
-    scrambled resolution AND a concurrent redelivery is the whole point of this leg."""
-    records = stack.records(f"multipark:{super_step_id}")
-    if not records:
-        return None
-    assert len(records) == 1, f"the step minted more than one completion: {records}"
-    return json.loads(records[0])
 
 
 @pytest.mark.needs(
@@ -126,8 +121,14 @@ async def test_async_multipark_super_step_resolves_once(async_park_stack: TaiSta
     answered1 = await api_a.post(f"/api/interactions/{interaction_ids[1]}/answer", json={"answer": "answer-1"})
     assert answered1["status"] == "answered"
 
+    # Exactly-once minting under scrambled resolution AND a concurrent redelivery is the
+    # whole point of this leg: a second completion record fails the read.
     completion = await wait_for_async(
-        lambda: _multipark_completion(async_park_stack, super_step_id),
+        lambda: single_record(
+            async_park_stack,
+            f"multipark:{super_step_id}",
+            more_than_one="the step minted more than one completion",
+        ),
         deadline=25.0,
         message="the multi-park step never minted its single completion",
     )
@@ -137,22 +138,33 @@ async def test_async_multipark_super_step_resolves_once(async_park_stack: TaiSta
     assert results["0"]["value"] == "expired"  # slot 0 resolved by the expiry reaper
     assert results["1"]["value"] == json.dumps("answer-1")
     assert results["2"]["value"] == json.dumps("answer-2")
-    # Every slot fired REBOUND to the STORED park identity — never the answerer's or reaper's
-    # default (``None`` when the rebind is dropped).
+    # Every slot fired REBOUND to the STORED park identity, the one the driver's door bound —
+    # never the reaper's, which binds none (``None`` when the rebind is dropped).
     assert all(slot["identity"] == stored_identity for slot in results.values())
 
 
-async def test_async_park_answer_resumes_across_workers(async_park_stack: TaiStack, uniq: Callable[[str], str]) -> None:
+@pytest.mark.needs("kind:identity", "setting:seeded-access-control")
+async def test_async_park_answer_resumes_across_workers(
+    async_park_authz_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    stack = async_park_authz_stack
+    # The key that parks: another administrator's key, its own grants narrowed to the catch-all scope. Its ask is
+    # unaddressed, so the root key reads and answers it.
+    key_id = uniq("park-admin-key")
+    parking_token = seed_owner_and_key(
+        stack.infra, stack.resources, owner_id=uniq("park-admin"), key_id=key_id, scopes=[SCOPE]
+    )
     question = uniq("question")
-    # Park on A with a far expiry so the reaper never races the answer.
-    frame = await _park(async_park_stack, question, expiry_seconds=3600)
+    # Park on A under the parking key, with a far expiry so the reaper never races the answer.
+    frame = await _park(stack, question, expiry_seconds=3600, auth=parking_token)
     interaction_id = frame["interaction_id"]
     park_pid = frame["pid"]
-    stored_identity = frame["stored_identity"]
+    # The park stored the identity its MCP door bound: the parking key.
+    assert frame["stored_identity"] == key_id, frame
 
-    # Answer through replica B's door: this door claims the answer and fires the stored
-    # continuation on B — a different worker than the one that parked on A.
-    api_b = async_park_stack.api(port=async_park_stack.port_b)
+    # Answer through replica B's door with the stack's root key: this door claims the answer and
+    # fires the stored continuation on B — a different worker than the one that parked on A.
+    api_b = stack.api(port=stack.port_b)
     answered = await api_b.post(
         f"/api/interactions/{interaction_id}/answer",
         json={"answer": "resume-me"},
@@ -160,20 +172,24 @@ async def test_async_park_answer_resumes_across_workers(async_park_stack: TaiSta
     assert answered["status"] == "answered"
 
     record = await wait_for_async(
-        lambda: _resume_record(async_park_stack, interaction_id),
+        lambda: _resume_record(stack, interaction_id),
         deadline=10.0,
         message="the answered park never fired its resume continuation",
     )
     # The continuation ran its ANSWER branch, carrying the exact delivered answer.
     assert record["branch"] == "answer"
     assert record["value"] == json.dumps("resume-me")
+    # The continuation was handed who answered: the answering caller's principal, never the
+    # machinery's provenance.
+    assert record["answered_by"], record
+    assert not record["answered_by"].startswith("system:"), record
     # It fired in a DIFFERENT process than the park: the park ran on A, the answer door
     # (and thus the continuation) on B.
     assert record["pid"] != park_pid
-    # It ran REBOUND to the park's STORED identity — not the answer door's default caller
-    # identity (the auth-off default execution identity is ``None``, so this fails loudly
-    # if the rebind is dropped or the continuation fires under the answerer's identity).
-    assert record["identity"] == stored_identity
+    # It ran REBOUND to the park's STORED identity, the parking key — never the root key that
+    # answered, so this fails loudly if the rebind is dropped or the continuation fires under the
+    # answerer's identity.
+    assert record["identity"] == key_id, record
 
 
 @pytest.mark.needs("setting:INTERACTIONS_EXPIRY_REAPER_INTERVAL_SECONDS=1")
@@ -194,9 +210,10 @@ async def test_async_park_expiry_resumes(async_park_stack: TaiStack, uniq: Calla
     # The continuation ran its EXPIRY branch — the generic expired marker, not a real answer.
     assert record["branch"] == "expiry"
     assert record["value"] == "expired"
-    # It ran REBOUND to the park's STORED identity — not the expiry reaper's default caller
-    # identity (the auth-off default execution identity is ``None``, so this fails loudly
-    # if the rebind is dropped or the continuation fires under the reaper's identity).
+    # The reaper resolved the park: the continuation was handed the expiry's provenance.
+    assert record["answered_by"] == "system:expiry", record
+    # It ran REBOUND to the park's STORED identity — the expiry reaper binds none, so this fails
+    # loudly if the rebind is dropped.
     assert record["identity"] == stored_identity
 
     # The reaper claimed the park at expiry, so a late answer through the door now finds

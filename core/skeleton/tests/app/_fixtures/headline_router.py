@@ -11,6 +11,11 @@ from __future__ import annotations
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 from tai42_contract.app import tai42_app
+from tai42_kit.doors import register_door
+from tests._route_door import TEST_ROUTES_DOOR
+
+register_door(TEST_ROUTES_DOOR)
+
 
 HEADLINE_PATH = "/api/headline-probe"
 
@@ -23,6 +28,7 @@ HEADLINE_PATH = "/api/headline-probe"
     response_model=None,
     no_body_reason="test fixture: response body not under test",
     authed=False,
+    door=TEST_ROUTES_DOOR.name,
 )
 async def headline_probe(_request: Request) -> JSONResponse:
     return JSONResponse({"served": True})

@@ -7,11 +7,12 @@ through a hook fired on that topic and scoped to the leg's recipient.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from typing import Any
 
+from tai42_e2e.probe_records import record_values
 from tai42_e2e.provider_stub import SignedInbound
+from tai42_e2e.route_reply_texts import UNSUPPORTED_TEXT
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import BridgeHarness, post_inbound
@@ -19,7 +20,7 @@ from ._bridge_support import BridgeHarness, post_inbound
 # The one fixed notice the user reads per rejection reason (mirrors the skeleton chokepoint's copy).
 REJECTION_NOTICES = {
     "too_large": "That file is too large to accept here.",
-    "unsupported_type": "This content type is not supported here.",
+    "unsupported_type": UNSUPPORTED_TEXT,
     "could_not_receive": "That attachment could not be received.",
     "unreadable": "That message could not be read. Please send it again.",
     "choice_unavailable": "That choice is no longer available. Please type your reply as a message.",
@@ -39,11 +40,12 @@ async def _register_reject_hook(
         json={
             "name": uniq("mrej-hook").replace("_", "-"),
             "topic": _REJECTED_TOPIC,
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "start_expr": {
                 "content": f'if .client_address == "{recipient}" then {{key: "{probe}", value: .reason}} else null end'
             },
-            "execution_key": exec_key,
+            "runs_as": exec_key,
         },
     )
 
@@ -85,7 +87,7 @@ async def assert_rejected(
     assert len(notices) == 1, f"expected exactly one {reason} notice, saw {notices!r}"
 
     async def _event_recorded() -> list[str] | None:
-        rows = [json.loads(raw)["value"] for raw in bridge.stack.records(probe)]
+        rows = record_values(bridge.stack, probe)
         return rows if rows else None
 
     reasons = await wait_for_async(_event_recorded, deadline=12.0, message="the rejection event never fired the hook")

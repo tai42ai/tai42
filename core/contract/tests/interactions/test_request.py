@@ -1,5 +1,5 @@
 """Validator tests for the durable ``InteractionRequest`` — per-answer-format payload,
-the async park discipline, ``SuspendedInteraction``, the ``check_ask_timing`` guard and the
+the async park discipline, ``SuspendedInteraction``, ``ResumeBuffered``, the ``check_ask_timing`` guard and the
 ``Ask`` signature, plus naive-datetime rejection."""
 
 from __future__ import annotations
@@ -18,6 +18,8 @@ from tai42_contract.interactions.models import (
     QUESTION_MAX_CHARS,
     AnswerFormat,
     InteractionRequest,
+    ResumeBuffered,
+    ResumeHandedOff,
     SuspendedInteraction,
 )
 
@@ -242,11 +244,19 @@ def test_interaction_audience_defaults_none_and_json_round_trips():
 
 
 def test_interaction_audience_explicit_json_round_trips():
-    # An explicit audience user_id serializes to JSON and reloads unchanged.
-    req = _interaction(audience="user-42")
-    assert req.audience == "user-42"
+    # An explicit audience and its kind serialize to JSON and reload unchanged.
+    req = _interaction(audience="user-42", audience_kind="service")
+    assert (req.audience, req.audience_kind) == ("user-42", "service")
     restored = InteractionRequest.model_validate_json(req.model_dump_json())
-    assert restored.audience == "user-42"
+    assert (restored.audience, restored.audience_kind) == ("user-42", "service")
+
+
+@pytest.mark.parametrize(
+    "fields", [{"audience": "user-42"}, {"audience_kind": "human"}], ids=["no-kind", "no-audience"]
+)
+def test_interaction_audience_kind_is_set_exactly_when_audience_is(fields: dict[str, str]) -> None:
+    with pytest.raises(ValidationError, match="audience_kind is set exactly when audience is"):
+        _interaction(**fields)
 
 
 def test_interaction_recipient_defaults_none_and_json_round_trips():
@@ -375,6 +385,23 @@ def test_user_ask_forbids_free_format():
         _interaction(answer_format=AnswerFormat.FREE)
 
 
+def test_session_ask_admits_a_payload_and_the_free_format():
+    req = _interaction(session="s1", question="", payload={"intent": "review"}, answer_format=AnswerFormat.FREE)
+    assert (req.session, req.payload, req.answer_format) == ("s1", {"intent": "review"}, AnswerFormat.FREE)
+
+
+def test_session_ask_requires_question_or_payload():
+    with pytest.raises(ValueError, match=r"a session's ask requires a question or a payload"):
+        _interaction(session="s1", question="")
+
+
+def test_interaction_key_and_session_round_trip_and_default_to_none():
+    assert (_interaction().key, _interaction().session) == (None, None)
+    req = _interaction(key="key-1", session="s1")
+    restored = InteractionRequest.model_validate_json(req.model_dump_json())
+    assert (restored.key, restored.session) == ("key-1", "s1")
+
+
 def test_caller_ask_allows_free_format_and_optional_schema():
     assert _caller(answer_format=AnswerFormat.FREE).answer_format is AnswerFormat.FREE
     req = _caller(answer_format=AnswerFormat.FREE, format_payload={"schema": {"type": "object"}})
@@ -394,7 +421,7 @@ def test_on_expiry_defaults_to_kill_and_round_trips():
 
 
 def test_delivery_and_run_delivery_id_round_trip_as_a_delivery_address():
-    address = DeliveryAddress(tool="deliver_tool", context={"route_name": "chat"}, thread_id="t1")
+    address = DeliveryAddress(tool="deliver_tool", context={"route_name": "chat"})
     req = _caller(run_delivery_id="rid-1", delivery=address)
     restored = InteractionRequest.model_validate_json(req.model_dump_json())
     assert restored.run_delivery_id == "rid-1"
@@ -430,6 +457,37 @@ def test_suspended_interaction_constructs_and_json_round_trips():
     restored = SuspendedInteraction.model_validate_json(s.model_dump_json())
     assert restored.interaction_id == "i1"
     assert restored.expiry_at == s.expiry_at
+
+
+def test_resume_buffered_json_round_trips_with_who_resumes_the_step_and_its_deadline():
+    paris = timezone(timedelta(hours=1))
+    given = datetime(2030, 1, 2, 13, 0, tzinfo=paris)
+    buffered = ResumeBuffered(remaining_ids=["i2"], resume_owner="resume_probe", expiry_at=given)
+    assert buffered.expiry_at is not None
+    assert (buffered.expiry_at, buffered.expiry_at.tzinfo) == (given, UTC)
+    assert ResumeBuffered.model_validate_json(buffered.model_dump_json()) == buffered
+
+
+def test_resume_buffered_names_no_owner_and_no_deadline_by_default():
+    buffered = ResumeBuffered(remaining_ids=["i2"])
+    assert (buffered.resume_owner, buffered.expiry_at) == (None, None)
+
+
+def test_resume_buffered_rejects_a_naive_deadline():
+    with pytest.raises(ValidationError, match="timezone-aware"):
+        ResumeBuffered(remaining_ids=["i2"], expiry_at=datetime(2030, 1, 2))
+
+
+def test_a_resume_buffered_with_no_question_open_still_waits_to_its_deadline():
+    waits = ResumeBuffered(resume_owner="resume_probe", expiry_at=datetime(2030, 1, 2, tzinfo=UTC))
+    assert (waits.remaining_ids, waits.expiry_at) == ([], datetime(2030, 1, 2, tzinfo=UTC))
+    assert waits != ResumeHandedOff()
+
+
+def test_a_resume_handed_off_holds_nothing():
+    assert ResumeHandedOff.model_validate_json(ResumeHandedOff().model_dump_json()) == ResumeHandedOff()
+    with pytest.raises(ValidationError):
+        ResumeHandedOff.model_validate({"remaining_ids": []})
 
 
 def test_suspended_interaction_expiry_defaults_none():

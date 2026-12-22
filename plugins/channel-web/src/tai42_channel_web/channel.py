@@ -3,7 +3,7 @@
 Both post into a visitor's chat transcript.
 
 Both ends of a web conversation are the SAME anonymous visitor: they send inbound
-messages through the public message door and receive agent output on their own SSE
+messages through the public message route and receive agent output on their own SSE
 stream. The transcript is keyed by ``(identity, address)`` — the web route identity
 and that visitor's id.
 
@@ -14,7 +14,10 @@ visitor of the web conversation the running turn answers) names the bare visitor
 conversation) names its target as ``recipient = "<identity>:<visitor-id>"``, split back
 into the transcript pair. A
 question stores the pair in its pending-question record so the later
-``chat.answered`` frame lands on the same stream.
+``chat.answered`` frame lands on the same stream. A delivered question that ends
+anywhere but at this plugin's own answer door reaches ``settle``, which claims the
+same record and appends one ``chat.settled`` frame naming the end, so the page
+settles the question's card.
 
 This channel advertises media, interactive (options) and form notification support
 but no template capability: a template is a vendor construct, so the central
@@ -32,12 +35,14 @@ import asyncio
 import logging
 from typing import ClassVar
 
+from redis.exceptions import RedisError
 from tai42_contract.channels import (
     ChannelAddress,
     ChannelAddressError,
     ChannelDelivery,
     ChannelDeliveryError,
     ChannelNotification,
+    ChannelSettlement,
     LinkOption,
     Option,
     OptionSection,
@@ -58,7 +63,12 @@ from tai42_contract.interactions.models import (
 )
 
 from tai42_channel_web.store.forms import FormRecord, store_form_record
-from tai42_channel_web.store.questions import QuestionRecord, release_question, reserve_question
+from tai42_channel_web.store.questions import (
+    QuestionRecord,
+    release_question,
+    reserve_question,
+)
+from tai42_channel_web.store.settlement import settle_question
 from tai42_channel_web.store.transcript import (
     append_form,
     append_media,
@@ -395,10 +405,13 @@ class WebChannel:
         past its budget is refused loudly for every format. The record is reserved
         BEFORE the transcript append so the answer door can never race a question the
         store does not yet know; a failed OR CANCELLED append releases the
-        reservation and re-raises. Every format is appended as-is — the transcript
-        entry carries the format and options, and the chat page renders the widget;
+        reservation and re-raises. The record of an ``external`` question names no
+        forward target: it is completed at the page its widget opens, never through
+        this plugin's doors, and its record is claimed by its settle alone.
+        Every format is appended as-is — the transcript entry carries the format and
+        options, and the chat page renders the widget;
         the ``form`` question also carries its answer schema, and only the
-        ``external`` widget carries the callback ticket it must open. Any display
+        ``external`` widget carries the ``callback_url`` page it must open. Any display
         ``media`` rides the same frame in order and renders through the same
         media-card component the notify path uses — display-only, never answered. The record
         keeps the question's ``sensitive`` flag, so its answer's frame carries no answer.
@@ -407,8 +420,9 @@ class WebChannel:
         """
         target = self.resolve_address(delivery.recipient, delivery.sender_identity)
         identity, address = target.our_identity, target.address
+        external = delivery.answer_format == _EXTERNAL_FORMAT
         record = QuestionRecord(
-            callback_url=delivery.callback_url,
+            callback_url=None if external else delivery.callback_url,
             identity=identity,
             address=address,
             timeout_at=delivery.timeout_at,
@@ -426,7 +440,7 @@ class WebChannel:
                     delivery.answer_format,
                     delivery.options,
                     delivery.timeout_at,
-                    callback_url=(delivery.callback_url if delivery.answer_format == _EXTERNAL_FORMAT else None),
+                    callback_url=(delivery.callback_url if external else None),
                     schema=delivery.schema,
                     # A form question's per-send values/options and step layout ride the same
                     # frame; the widget prefills, renders the per-send choices, and steps the
@@ -468,6 +482,25 @@ class WebChannel:
                         "it will expire on its own TTL",
                         delivery.interaction_id,
                     )
+
+    async def settle(self, settlement: ChannelSettlement) -> None:
+        """Settle a delivered question that ended elsewhere: claim its record and append one ``chat.settled`` frame.
+
+        The end is left first, to the question's deadline, for a forward of this plugin's own door
+        still in flight: the restore after a lost forward settles the card with it. Nothing held —
+        forwarded by that door, in such a forward, or settled already — appends nothing here. The frame lands
+        on the transcript pair ``deliver`` stored in the record, together with the claim. A store
+        fault raises a retryable :class:`ChannelDeliveryError` and leaves the record for the retry.
+        """
+        try:
+            record = await settle_question(settlement.interaction_id, settlement.end, settlement.timeout_at)
+        except RedisError as exc:
+            raise ChannelDeliveryError(
+                f"could not settle the question {settlement.interaction_id}: {exc}", retryable=True
+            ) from exc
+        if record is None:
+            return
+        logger.info("settled question %s: %s", settlement.interaction_id, settlement.end)
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
         """Append one agent entry to the recipient's transcript and return the send's outcome.

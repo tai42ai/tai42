@@ -3,29 +3,21 @@
 from __future__ import annotations
 
 import pytest
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_accounts_postgres import rate_limit, routes_login, service
 from tai42_accounts_postgres.hashing import DUMMY_HASH, HashCapacityError, hash_password
 from tai42_accounts_postgres.settings import accounts_settings
 
-from .conftest import FakeRedis, _FakeHttp, build_request, future, response_json
+from .conftest import FakeRedis, _FakeHttp, build_request, future, reimport_recording_doors, response_json
 
 
 @pytest.fixture
 def redis_fake(monkeypatch):
     fake = FakeRedis()
-    monkeypatch.setattr(rate_limit, "client_ctx", lambda cls, s=None, **k: _ctx(fake))
+    monkeypatch.setattr(rate_limit, "client_ctx", client_ctx_yielding(fake))
     return fake
-
-
-def _ctx(fake):
-    from contextlib import asynccontextmanager
-
-    @asynccontextmanager
-    async def _cm():
-        yield fake
-
-    return _cm()
 
 
 # Distinguishes "caller passed no hash, derive one from the password" from an
@@ -59,6 +51,24 @@ def test_login_routes_declare_pre_auth():
     # presented credential never locks a caller out of the door that replaces it.
     for path in ("/password", "/invite/accept"):
         assert _FakeHttp.registrations[path].get("pre_auth") is True, path
+
+
+def test_login_routes_register_under_the_public_plugin_door():
+    for path in ("/password", "/invite/accept"):
+        assert _FakeHttp.registrations[path]["door"] == "plugin:tai42/accounts-postgres:public", path
+
+
+def test_the_login_module_declares_the_public_plugin_door(monkeypatch):
+    assert reimport_recording_doors(monkeypatch, "tai42_accounts_postgres.routes_login") == [
+        DoorDeclaration(
+            name="plugin:tai42/accounts-postgres:public",
+            identity="public",
+            thread="none",
+            may_start=(),
+            studio_page=None,
+            owner="tai42/accounts-postgres",
+        )
+    ]
 
 
 # -- password login -------------------------------------------------------------

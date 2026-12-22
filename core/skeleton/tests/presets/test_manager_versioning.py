@@ -10,6 +10,7 @@ from contextlib import nullcontext
 
 import pytest
 from tai42_contract.presets.errors import PresetNotFoundError
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.monitoring import NoOpWriter
@@ -17,8 +18,10 @@ from tai42_skeleton.tools.binding import UnknownToolError
 
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _manifest
 
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
-def test_spec_map_serves_active_baked_kwargs(pg: FakeVersioningPg):
+
+def test_spec_map_serves_active_baked_kwargs(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -42,7 +45,7 @@ def test_spec_map_serves_active_baked_kwargs(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_reload_and_rollback_serve_right_kwargs(pg: FakeVersioningPg):
+def test_reload_and_rollback_serve_right_kwargs(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             store = app.presets.store
@@ -60,7 +63,7 @@ def test_reload_and_rollback_serve_right_kwargs(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_reload_never_exposes_a_gap_to_a_concurrent_run(pg: FakeVersioningPg, monkeypatch):
+def test_reload_never_exposes_a_gap_to_a_concurrent_run(versioning_pg: FakeVersioningPg, monkeypatch):
     """A run resolving a preset the instant a version/rollback reload lands must see
     the OLD or the NEW tool, never a transient ``UnknownToolError``.
 
@@ -100,7 +103,7 @@ def test_reload_never_exposes_a_gap_to_a_concurrent_run(pg: FakeVersioningPg, mo
             stop = asyncio.Event()
 
             async def resolver() -> None:
-                await entered.wait()
+                await wait_reached(entered, "the reload's entry")
                 while not stop.is_set():
                     try:
                         await app.tools.get_tool("wv")
@@ -120,7 +123,7 @@ def test_reload_never_exposes_a_gap_to_a_concurrent_run(pg: FakeVersioningPg, mo
     asyncio.run(run())
 
 
-def test_active_version_retained_across_create_save_rollback_reload(pg: FakeVersioningPg):
+def test_active_version_retained_across_create_save_rollback_reload(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             store = app.presets.store
@@ -149,7 +152,7 @@ def test_active_version_retained_across_create_save_rollback_reload(pg: FakeVers
     asyncio.run(run())
 
 
-def test_active_version_survives_rehydrate(pg: FakeVersioningPg):
+def test_active_version_survives_rehydrate(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             store = app.presets.store
@@ -168,7 +171,7 @@ def test_active_version_survives_rehydrate(pg: FakeVersioningPg):
     asyncio.run(run())
 
 
-def test_run_tool_stamps_registered_preset_with_active_version(pg: FakeVersioningPg, monkeypatch):
+def test_run_tool_stamps_registered_preset_with_active_version(versioning_pg: FakeVersioningPg, monkeypatch):
     """The run chokepoint attributes a registered preset dispatch with its version;
     a plain tool is left unstamped."""
 
@@ -218,7 +221,7 @@ def test_run_tool_stamps_registered_preset_with_active_version(pg: FakeVersionin
     asyncio.run(run())
 
 
-def test_save_version_numbering_is_max_plus_one_post_rollback(pg: FakeVersioningPg):
+def test_save_version_numbering_is_max_plus_one_post_rollback(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             store = app.presets.store

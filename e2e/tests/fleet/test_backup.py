@@ -15,6 +15,7 @@ manifest is byte-identical (nothing partial lands).
 from __future__ import annotations
 
 import base64
+import copy
 import secrets
 from collections.abc import Callable, Iterator
 
@@ -184,9 +185,10 @@ def backup_populated_stack(
 
 @pytest.mark.needs(
     "kind:identity",
+    "probe-tools",
     "setting:seeded-access-control",
     "setting:conversations:redis",
-    "setting:agent:tools_agent",
+    "setting:agent-kind:e2e-fake-kind",
 )
 async def test_skip_import_preserves_conversation_secret_and_token(
     backup_populated_stack: TaiStack, uniq: Callable[[str], str]
@@ -194,7 +196,7 @@ async def test_skip_import_preserves_conversation_secret_and_token(
     """A ``skip`` re-import over a POPULATED instance re-mints NOTHING.
 
     The instance holds an existing ``api``-door conversation route (its ``callback_secret``
-    minted on the host) and an existing api-key token (the route's execution key). Both
+    minted on the host) and an existing api-key token (the route's runs_as key). Both
     sections are exported, the backup is then EDITED to carry changed values, and it is
     re-imported in ``skip`` mode. Skip must ignore the edits and leave both records exactly
     as they stand:
@@ -208,7 +210,7 @@ async def test_skip_import_preserves_conversation_secret_and_token(
     stack = backup_populated_stack
     api = stack.api()
 
-    # -- populate: an api-key token that doubles as the route's execution key, then an
+    # -- populate: an api-key token that doubles as the route's runs_as key, then an
     # api-door route whose callback_secret is minted on the host and shown once.
     exec_key = uniq("bkp-exec").replace("_", "-")
     minted = await api.post(
@@ -222,10 +224,10 @@ async def test_skip_import_preserves_conversation_secret_and_token(
     created = await api.post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "api",
-            "target_kind": "agent",
-            "target_name": "tools_agent",
-            "execution_key": exec_key,
+            "door": "api:conversations-messages",
+            "target_kind": "tool",
+            "target_name": "e2e_echo",
+            "runs_as": exec_key,
             "callback_url": "https://127.0.0.1:9/callback",
         },
     )
@@ -339,10 +341,12 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
     """One backup carries a state, a hook and a per-target conversation config that bind it,
     and a preset the config targets; restored onto a FRESH stack in one import:
 
-    * ``jq_library`` (which carries the state templates) and ``states`` replay before
-      ``webhooks``, so the hook whose binding names the restored state restores, and its
-      template is attached on the fresh stack by the hook restore itself (the backup carries
-      the state and the template but not the attachment);
+    * ``states`` replays before ``webhooks``, so the hook whose binding names the restored
+      state and the attachment the backup carries restores, finding the template attached;
+    * imported first with the attachment dropped from the backup, the fresh stack refuses the
+      hook row ``template '<t>' is not attached on state '<s>'`` and lands the rest; the whole
+      backup imported again in ``overwrite`` mode lands the attachment on the state the first
+      import landed, which ``skip`` keeps as stored with its attachments;
     * the config restores although its target preset does not exist yet when the
       ``conversation_target_config`` section replays (presets restore later, in
       ``versioned_documents``): target existence is the set door's rule, never the restore's;
@@ -381,8 +385,8 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
         json={
             "name": hook_name,
             "topic": uniq("bkp-topic").replace("_", "-"),
-            "tool": "e2e_echo",
-            "execution_key": uniq("bkp-exec"),
+            "target_kind": "tool",
+            "target_name": "e2e_echo",
             "state_binding": binding,
         },
     )
@@ -397,15 +401,27 @@ async def test_stored_definitions_restore_their_bindings_onto_a_fresh_stack(
     export = await api.request_raw("POST", "/api/backup/export", json={"sections": sections})
     assert export.status_code == 200, export.text
     document = export.json()
-    # The source attached the template when the hook was registered; drop that attachment from
-    # the backup so the attachment the fresh stack ends with is the one the restore itself makes.
     states_payload = document["sections"]["states"]
     assert any(row["state"] == state for row in states_payload["attachments"]), states_payload
-    states_payload["attachments"] = [row for row in states_payload["attachments"] if row["state"] != state]
 
     target = fresh_stack(build_backup_definitions_stack)
     fresh = target.api()
-    result = await fresh.post("/api/backup/import", json={"document": document, "sections": sections})
+    # First the backup without the attachment: the states section lands the state and the
+    # template, and the hook row, whose binding needs the template attached, is refused.
+    without = copy.deepcopy(document)
+    without_states = without["sections"]["states"]
+    without_states["attachments"] = [row for row in without_states["attachments"] if row["state"] != state]
+    dropped = await fresh.post("/api/backup/import", json={"document": without, "sections": sections})
+    assert dropped["sections"]["states"]["errors"] == [], dropped
+    assert dropped["sections"]["webhooks"]["created"] == 0, dropped
+    assert any(
+        f"template {template!r} is not attached on state {state!r}" in error
+        for error in dropped["sections"]["webhooks"]["errors"]
+    ), dropped
+    # Then the whole backup, in overwrite mode: the attachment lands and the hook finds it.
+    result = await fresh.post(
+        "/api/backup/import", json={"document": document, "sections": sections, "mode": "overwrite"}
+    )
     assert result["ok"], result
     assert result["sections"]["webhooks"]["created"] == 1, result
     assert result["sections"]["conversation_target_config"]["created"] == 1, result
@@ -432,9 +448,9 @@ _PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
 async def test_storage_section_restores_text_and_binary_objects_byte_equal(
     fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
-    """The ``storage`` section carries every object of the content store: a text object as
-    ``content_text`` and a binary one as ``content_base64``, each with its content type. Both
-    are exported, deleted, restored, and then download byte-equal."""
+    """The ``storage`` section carries every stored file: a text one as ``content_text`` and a
+    binary one as ``content_base64``, each with its content type and its ownership record. Both
+    are exported, deleted, restored with their records, and then download byte-equal."""
     stack = fresh_stack(build_backup_storage_stack)
     api = stack.api()
     text_id = f"{uniq('bkp-text')}.j2"
@@ -453,6 +469,9 @@ async def test_storage_section_restores_text_and_binary_objects_byte_equal(
     assert entries[text_id]["content_text"] == text, entries[text_id]
     assert base64.b64decode(entries[binary_id]["content_base64"]) == raw
     assert entries[binary_id]["content_type"] == binary_type, entries[binary_id]
+    listed = {row["id"]: row for row in (await api.get("/api/storage/resources"))["resources"]}
+    for resource_id in (text_id, binary_id):
+        assert entries[resource_id]["ownership"]["owner"] == listed[resource_id]["owner"], entries[resource_id]
 
     for resource_id in (text_id, binary_id):
         await api.delete(f"/api/storage/resources/{resource_id}")
@@ -469,6 +488,10 @@ async def test_storage_section_restores_text_and_binary_objects_byte_equal(
         assert download.content == expected, resource_id
     restored_type = (await api.get(f"/api/storage/resources/{binary_id}/stat"))["content_type"]
     assert restored_type == binary_type
+    restored = {row["id"]: row for row in (await api.get("/api/storage/resources"))["resources"]}
+    assert {resource_id: restored[resource_id]["owner"] for resource_id in (text_id, binary_id)} == {
+        resource_id: listed[resource_id]["owner"] for resource_id in (text_id, binary_id)
+    }
 
 
 def _non_canonical(key: str) -> str:
@@ -476,23 +499,22 @@ def _non_canonical(key: str) -> str:
 
 
 @pytest.mark.needs("kind:storage")
-async def test_a_storage_import_refuses_rows_under_the_inbound_media_prefix_and_changes_nothing(
+async def test_a_storage_import_refuses_a_row_without_its_record_and_a_non_canonical_row(
     fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
-    """A hand-made archive naming the not-backed-up ``inbound-media/`` prefix, directly and
-    through a non-canonical ``./`` key, has both rows refused and writes nothing."""
+    """A hand-made archive whose row carries no ownership record, and one naming a non-canonical
+    ``./`` key, has both rows refused and writes nothing."""
     stack = fresh_stack(build_backup_storage_stack)
     api = stack.api()
-    media_id = uniq("media")
-    marked = f"inbound-media/{media_id}"
-    dotted = f"./inbound-media/{media_id}"
+    recordless = f"{uniq('recordless')}.png"
+    dotted = f"./{uniq('dotted')}.txt"
     before = (await api.get("/api/storage/resources"))["resources"]
     document = {
         "version": 1,
         "sections": {
             "storage": {
-                marked: {"content_base64": base64.b64encode(_PNG_SIGNATURE).decode(), "content_type": "image/png"},
-                dotted: {"content_text": "x", "content_type": None},
+                recordless: {"content_base64": base64.b64encode(_PNG_SIGNATURE).decode(), "content_type": "image/png"},
+                dotted: {"content_text": "x", "content_type": None, "ownership": {"owner": "deployment"}},
             }
         },
     }
@@ -503,23 +525,23 @@ async def test_a_storage_import_refuses_rows_under_the_inbound_media_prefix_and_
     )
     report = result["sections"]["storage"]
     assert report["errors"] == [
-        f"template {marked!r}: path is under 'inbound-media/', which is marked not backed up",
+        f"template {recordless!r}: ownership: Field required",
         f"template {dotted!r}: {_non_canonical(dotted)}",
     ], report
     assert (report["created"], report["skipped"]) == (0, 2), report
     assert (await api.get("/api/storage/resources"))["resources"] == before
-    await api.get(f"/api/storage/entries/{marked}", expect=404)
+    await api.get(f"/api/storage/entries/{recordless}", expect=404)
 
 
 @pytest.mark.needs("kind:storage", "kind:states")
 async def test_the_jq_library_and_a_template_calling_it_round_trip_through_a_backup(
     fresh_stack: Callable[..., TaiStack], uniq: Callable[[str], str]
 ) -> None:
-    """The ``jq_library`` section carries the library's own files and each state template with
-    its jq file, the ``states`` section the state and the attachment. Both are exported, the
-    template and the library file are removed, and a restore of the two sections brings the
-    library and the template whose program calls it back in one checked write, so the program
-    evaluates again."""
+    """The ``jq_library`` section carries every file under the library's place, the uploaded file
+    and the template's jq file, each by its key relative to the place; the ``states`` section the
+    template's document, the state and the attachment. Both are exported, the template and the
+    library file are removed, and a restore of the two sections brings the library back in one
+    checked write and the template's document after it, so the program evaluates again."""
     stack = fresh_stack(build_backup_storage_stack)
     api = stack.api()
     prefix = uniq("rt")
@@ -554,21 +576,24 @@ async def test_the_jq_library_and_a_template_calling_it_round_trip_through_a_bac
     assert export.status_code == 200, export.text
     backup = export.json()
     assert backup["errors"] == {}, backup["errors"]
-    assert backup["sections"]["jq_library"]["files"] == {library_key: f"def {prefix}_base: 40;\n"}
-    entry = next(t for t in backup["sections"]["jq_library"]["templates"] if t["document"]["name"] == template)
-    assert entry["jq"] == jq_file, entry
+    assert backup["sections"]["jq_library"]["files"] == {
+        f"files/{library_key}": f"def {prefix}_base: 40;\n",
+        f"state-templates/{template}.jq": jq_file,
+    }
+    assert any(t["name"] == template for t in backup["sections"]["states"]["templates"])
 
     await api.delete(f"/api/states/{state}/attachments/{template}")
     await api.delete(f"/api/state-templates/{template}")
     await api.put("/api/jq-library/files", json={"files": {}})
-    await api.get(f"/api/storage/entries/jq-library/files/{library_key}", expect=404)
+    emptied = await api.request_raw("POST", "/api/backup/export", json={"sections": ["jq_library"]})
+    assert emptied.status_code == 200, emptied.text
+    assert emptied.json()["sections"]["jq_library"]["files"] == {}
 
     result = await api.post("/api/backup/import", json={"document": backup, "sections": sections, "mode": "overwrite"})
     assert result["ok"], result
     assert all(result["sections"][name]["errors"] == [] for name in sections), result
-    library = result["sections"]["jq_library"]
-    assert library["details"]["files"]["created"] == 1, result
-    assert library["details"]["templates"]["created"] == 1, result
+    assert result["sections"]["jq_library"]["details"]["files"]["created"] == 2, result
+    assert result["sections"]["states"]["details"]["templates"]["created"] == 1, result
 
     assert (await api.get(f"/api/state-templates/{template}"))["jq"] == jq_file
     assert (await api.get(program))["value"] == 42

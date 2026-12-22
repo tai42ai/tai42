@@ -26,10 +26,6 @@ from zoneinfo import ZoneInfo
 import orjson
 import pydantic
 import pytest
-from pydantic_core import TzInfo
-
-pytest.importorskip("langgraph.checkpoint.redis")
-
 from langchain_core.messages import AIMessage
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.checkpoint.serde import _msgpack as lg_msgpack
@@ -37,6 +33,7 @@ from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.serde.types import _DeltaSnapshot
 from langgraph.pregel._algo import _coerce_pending_error
 from langgraph.types import Interrupt
+from pydantic_core import TzInfo
 
 from tai42_kit.llm.checkpoint import codec, reads
 from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError, _GuardedSerializer
@@ -44,11 +41,14 @@ from tai42_kit.llm.checkpoint.codec import (
     CODEC_KINDS,
     CheckpointedException,
     FaithfulRedisSerializer,
-    GuardedAsyncRedisSaver,
     RedisFaithfulCodec,
     exception_record,
 )
 from tai42_kit.llm.checkpoint.envelope import COMPRESSED_BLOB_TYPE, KIT_ENVELOPE_ID, BlobCompressCodec
+from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
+
+from .._nested_values import nested  # noqa: TID252 shared across the suite's packages
+from .conftest import NodeFailureError
 
 THRESHOLD = 65536
 PAD = "x" * 70_000
@@ -78,10 +78,9 @@ class FrozenPoint:
     x: int
 
 
-class NodeFailureError(Exception):
-    def __init__(self, message: str, node_id: str) -> None:
-        super().__init__(message)
-        self.node_id = node_id
+@dataclasses.dataclass
+class Link:
+    held: Any
 
 
 class Opaque:
@@ -137,7 +136,8 @@ def _document_saver(serde: Any) -> GuardedAsyncRedisSaver:
     """The kit's Redis saver over ``serde``; building it does no I/O, and its document walk needs no server."""
     from redis.asyncio import Redis as AsyncRedis
 
-    saver = GuardedAsyncRedisSaver(redis_client=AsyncRedis.from_url("redis://127.0.0.1:1/0"))
+    client = AsyncRedis.from_url("redis://127.0.0.1:1/0")
+    saver = GuardedAsyncRedisSaver(redis_client=client, search_client=client)
     saver.serde = serde
     return saver
 
@@ -334,13 +334,42 @@ def test_an_unencodable_integer_names_its_path():
 
 def test_a_value_json_cannot_encode_after_the_rewrite_is_refused(monkeypatch):
     def _refuse(*args: Any, **kwargs: Any) -> bytes:
-        raise orjson.JSONEncodeError("cannot encode")
+        raise TypeError("cannot encode")
 
     from tai42_kit.llm.checkpoint import redis_values
 
-    monkeypatch.setattr(redis_values.orjson, "dumps", _refuse)
+    monkeypatch.setattr(redis_values, "json_bytes", _refuse)
     with pytest.raises(CheckpointSerializationError, match="could not be JSON-encoded after the faithful rewrite"):
         RedisFaithfulCodec(None).dumps_typed(FaithfulRedisSerializer(), {"v": 1})
+
+
+#: One holder of each stored shape, with the deepest nesting of it whose stored JSON is within 254 levels.
+_DEEPEST_STORED = [
+    pytest.param(lambda value: [value], 254, id="list"),
+    pytest.param(lambda value: {"k": value}, 254, id="dict"),
+    pytest.param(lambda value: (value,), 84, id="tuple"),
+    pytest.param(lambda value: frozenset([value]), 84, id="frozenset"),
+    pytest.param(lambda value: {1: value}, 63, id="integer-key"),
+    pytest.param(Link, 63, id="dataclass"),
+]
+
+
+@pytest.mark.parametrize(("hold", "levels"), _DEEPEST_STORED)
+def test_a_value_at_the_deepest_stored_level_reads_back(hold, levels):
+    codec, serializer = RedisFaithfulCodec(None), FaithfulRedisSerializer()
+    value = nested(levels, hold)
+    assert codec.loads_typed(serializer, codec.dumps_typed(serializer, value)) == value
+
+
+@pytest.mark.parametrize(("hold", "levels"), _DEEPEST_STORED)
+def test_a_value_nested_one_level_deeper_is_refused(hold, levels):
+    with pytest.raises(CheckpointSerializationError, match="nested more than 254 levels deep in its stored JSON"):
+        RedisFaithfulCodec(None).dumps_typed(FaithfulRedisSerializer(), nested(levels + 1, hold))
+
+
+def test_a_channel_name_json_escapes_reads_back():
+    _type, data = _serde().dumps_typed(_checkpoint({'a"b': 1, "c\\": 2}))
+    assert orjson.loads(data)["channel_values"] == {'a"b': 1, "c\\": 2}
 
 
 # --------------------------------------------------------------------------- #

@@ -235,55 +235,56 @@ def test_reload_with_connector_plugin_is_reload_safe():
     # start()-time registry reset the duplicate guard would crash the reload.
     from tai42_skeleton.connectors.providers import registry as conn_registry
 
-    provider_id = "fixture_conn"
+    connector_id = "fixture_conn"
     manifest = Manifest.model_validate({"lifecycle_modules": ["tests.app._fixtures.connector_plugin"]})
-
-    saved = dict(conn_registry._GENERATION.committed())
-    conn_registry._GENERATION.committed().clear()
 
     async def run():
         async with app.app_context(manifest):
-            assert conn_registry.get_provider(provider_id).id == provider_id
+            assert conn_registry.get_connector(connector_id).connector.id == connector_id
             # Reload re-imports the plugin; the registry reset makes the repeated
             # register_connector(...) safe instead of a duplicate-id crash.
             await reload_with(app, manifest)
-            assert conn_registry.get_provider(provider_id).id == provider_id
+            assert conn_registry.get_connector(connector_id).connector.id == connector_id
 
-    try:
+    with conn_registry.registrations_fresh():
         asyncio.run(run())
-    finally:
-        conn_registry._GENERATION.committed().clear()
-        conn_registry._GENERATION.committed().update(saved)
 
 
-def _oauth_descriptor(provider_id: str = "acme"):
-    """An http-transport oauth ProviderDescriptor for the manifest ``connectors``
-    boot/reload tests — synthetic, not a shipped connector."""
+def _oauth_descriptor(connector_id: str = "acme"):
+    """An installed connector with an http ``oauth`` way, for the manifest ``connectors`` boot/reload
+    tests — synthetic, not a shipped connector."""
+    from tai42_contract.connectors.installed import InstalledConnector
     from tai42_contract.connectors.providers import (
+        ConnectorDescriptor,
+        ConnectorWay,
         McpServerDescriptor,
         OAuthEndpoints,
-        ProviderDescriptor,
+        OAuthSignIn,
         SubServiceDescriptor,
+        WayCredential,
     )
 
-    return ProviderDescriptor(
-        id=provider_id,
+    sign_in = OAuthSignIn(
+        endpoints=OAuthEndpoints(authorize="https://acme.test/authorize", token="https://acme.test/token"),
+        issuer="https://acme.test",
+    )
+    return InstalledConnector(
+        item=connector_id,
+        cardinality="one",
         display_name="Acme",
-        icon_url="https://acme.test/icon.png",
-        kind="oauth",
-        origin="system",
-        category="productivity",
-        oauth=OAuthEndpoints(authorize="https://acme.test/authorize", token="https://acme.test/token"),
-        client_id_env="ACME_CLIENT_ID",
-        client_secret_env="ACME_CLIENT_SECRET",
-        sub_services={
-            "mail": SubServiceDescriptor(
-                id="mail",
-                display_name="Mail",
-                scopes=["mail.read"],
-                mcp_server=McpServerDescriptor(type="http", url="https://acme.test/mcp/mail"),
-            ),
-        },
+        connector=ConnectorDescriptor(
+            id=connector_id,
+            category="productivity",
+            ways=[ConnectorWay(id="signin", label="Sign in", credential=WayCredential(kind="oauth", oauth=sign_in))],
+            sub_services={
+                "mail": SubServiceDescriptor(
+                    id="mail",
+                    display_name="Mail",
+                    scopes=["mail.read"],
+                    mcp_server=McpServerDescriptor(type="http", url="https://acme.test/mcp/mail"),
+                ),
+            },
+        ),
     )
 
 
@@ -295,44 +296,32 @@ def test_manifest_connectors_registered_at_boot():
 
     manifest = Manifest.model_validate({"connectors": [_oauth_descriptor("iota").model_dump(mode="json")]})
 
-    saved = dict(conn_registry._GENERATION.committed())
-    conn_registry._GENERATION.committed().clear()
-
     async def run():
         async with app.app_context(manifest):
-            assert conn_registry.get_provider("iota").id == "iota"
-            assert "iota" in {p.id for p in conn_registry.list_providers()}
+            assert conn_registry.get_connector("iota").connector.id == "iota"
+            assert "iota" in {entry.connector.id for entry in conn_registry.list_connectors()}
 
-    try:
+    with conn_registry.registrations_fresh():
         asyncio.run(run())
-    finally:
-        conn_registry._GENERATION.committed().clear()
-        conn_registry._GENERATION.committed().update(saved)
 
 
 def test_reload_dropping_connector_unregisters_it():
     # The registration runs off the manifest each (re)load: a reload to a manifest
-    # without the connector leaves the dropped provider unresolvable, never lingering.
+    # without the connector leaves the dropped connector unresolvable, never lingering.
     from tai42_skeleton.connectors.providers import registry as conn_registry
 
     with_conn = Manifest.model_validate({"connectors": [_oauth_descriptor("iota").model_dump(mode="json")]})
     empty = Manifest.model_validate({})
 
-    saved = dict(conn_registry._GENERATION.committed())
-    conn_registry._GENERATION.committed().clear()
-
     async def run():
         async with app.app_context(with_conn):
-            assert conn_registry.get_provider("iota").id == "iota"
+            assert conn_registry.get_connector("iota").connector.id == "iota"
             await reload_with(app, empty)
             with pytest.raises(KeyError):
-                conn_registry.get_provider("iota")
+                conn_registry.get_connector("iota")
 
-    try:
+    with conn_registry.registrations_fresh():
         asyncio.run(run())
-    finally:
-        conn_registry._GENERATION.committed().clear()
-        conn_registry._GENERATION.committed().update(saved)
 
 
 def test_duplicate_connector_ids_fail_boot():
@@ -343,19 +332,12 @@ def test_duplicate_connector_ids_fail_boot():
 
     manifest = Manifest.model_construct(connectors=[_oauth_descriptor("iota"), _oauth_descriptor("iota")])
 
-    saved = dict(conn_registry._GENERATION.committed())
-    conn_registry._GENERATION.committed().clear()
-
     async def run():
         async with app.app_context(manifest):
             pass  # pragma: no cover — boot aborts before the body runs
 
-    try:
-        with pytest.raises(ValueError, match="already registered"):
-            asyncio.run(run())
-    finally:
-        conn_registry._GENERATION.committed().clear()
-        conn_registry._GENERATION.committed().update(saved)
+    with conn_registry.registrations_fresh(), pytest.raises(ValueError, match="already registered"):
+        asyncio.run(run())
 
 
 def test_manifest_rejects_duplicate_connector_ids_on_validate():

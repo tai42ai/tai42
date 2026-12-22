@@ -21,7 +21,7 @@ from mcp.server.auth.middleware.bearer_auth import RequireAuthMiddleware
 from mcp.server.sse import SseServerTransport
 from starlette.routing import Mount
 
-from tai42_skeleton.access_control.path_canon import strip_root_path
+from tai42_skeleton.access_control.path_canon import decoded_request_path
 from tai42_skeleton.app.admission import (
     admit_session_call,
     mark_current_request_drain_exempt,
@@ -73,9 +73,7 @@ class TransportStreamDrainExemptMiddleware:
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         """Exempt the transport's stream, then pass the request through."""
         if not (
-            scope["type"] == "http"
-            and scope["method"] == "GET"
-            and strip_root_path(scope["path"], scope.get("root_path", "")) == self.stream_path
+            scope["type"] == "http" and scope["method"] == "GET" and decoded_request_path(scope) == self.stream_path
         ):
             await self.app(scope, receive, send)
             return

@@ -9,6 +9,9 @@ their defs by name.
 - ``test_a_changed_library_file_is_seen_by_the_next_fire`` — a library file changed through
   replica A is the def the next fire on replica B runs: the library door's eviction reloads the
   library on every replica, and the door answers which files it wrote and how many it kept.
+- ``test_a_library_file_including_a_stored_text_composes_it_and_sees_its_change`` — a library file
+  that includes a stored text renders it into the def a fire runs on the other replica, and the
+  text changed through the storage door is what the next fire composes.
 """
 
 from __future__ import annotations
@@ -36,8 +39,8 @@ def suite_jq_library(replicas_stack: TaiStack) -> None:
     asyncio.run(put_jq_library(replicas_stack.api(port=replicas_stack.port_a), SUITE_JQ_LIBRARY))
 
 
-async def _register_hook(api: ApiClient, *, topic: str, execution_key: str, **contract: Any) -> None:
-    body = {"name": f"{topic}-hook", "topic": topic, "tool": "e2e_record", "execution_key": execution_key}
+async def _register_hook(api: ApiClient, *, topic: str, **contract: Any) -> None:
+    body = {"name": f"{topic}-hook", "topic": topic, "target_kind": "tool", "target_name": "e2e_record"}
     await api.post("/api/hooks", json={**body, **contract})
 
 
@@ -67,7 +70,6 @@ async def test_a_hook_condition_calls_a_library_def(replicas_stack: TaiStack, un
     await _register_hook(
         api,
         topic=topic,
-        execution_key=uniq("lib-exec"),
         condition={"content": "e2e_raised"},
         start_expr={"content": "{key: .marker, value: (.level | tostring)}"},
     )
@@ -95,7 +97,6 @@ async def test_a_changed_library_file_is_seen_by_the_next_fire(
     await _register_hook(
         api_a,
         topic=topic,
-        execution_key=uniq("lib-exec"),
         start_expr={"content": f"{{key: .marker, value: (.text | {label})}}"},
     )
 
@@ -108,3 +109,31 @@ async def test_a_changed_library_file_is_seen_by_the_next_fire(
     after = uniq("after")
     await _fire(api_b, topic, {"marker": after, "text": "body"})
     assert (await _recorded(replicas_stack, after))["value"] == "second-body"
+
+
+@pytest.mark.needs("kind:storage")
+async def test_a_library_file_including_a_stored_text_composes_it_and_sees_its_change(
+    replicas_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    api_a = replicas_stack.api(port=replicas_stack.port_a)
+    api_b = replicas_stack.api(port=replicas_stack.port_b)
+    text_id = f"parts/{uniq('mark')}.txt"
+    await api_a.post("/api/storage/resources", json={"id": text_id, "content_text": "loud-"})
+    file = f"{uniq('marks')}.jq"
+    label = uniq("mark")
+    await put_jq_library(api_a, {**SUITE_JQ_LIBRARY, file: f'def {label}: "{{% include "{text_id}" %}}" + .;'})
+    topic = uniq("lib-topic").replace("_", "-")
+    await _register_hook(
+        api_a,
+        topic=topic,
+        start_expr={"content": f"{{key: .marker, value: (.text | {label})}}"},
+    )
+
+    before = uniq("before")
+    await _fire(api_b, topic, {"marker": before, "text": "body"})
+    assert (await _recorded(replicas_stack, before))["value"] == "loud-body"
+
+    await api_a.post("/api/storage/resources", json={"id": text_id, "content_text": "quiet-"})
+    after = uniq("after")
+    await _fire(api_b, topic, {"marker": after, "text": "body"})
+    assert (await _recorded(replicas_stack, after))["value"] == "quiet-body"

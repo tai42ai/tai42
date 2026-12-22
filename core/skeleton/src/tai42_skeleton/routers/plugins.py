@@ -40,6 +40,8 @@ from pathlib import Path
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -60,6 +62,28 @@ from tai42_skeleton.plugins.serving import (
 )
 from tai42_skeleton.plugins.settings import plugins_settings
 from tai42_skeleton.routers.paths import STUDIO_ASSET_PREFIX
+
+#: The plugins family's door.
+API_PLUGINS_DOOR = DoorDeclaration(
+    name="api:plugins",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_PLUGINS_DOOR)
+
+#: The Studio shell and its assets, read before a browser signs in.
+STUDIO_DOOR = DoorDeclaration(
+    name="studio",
+    identity="public",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(STUDIO_DOOR)
 
 logger = logging.getLogger(__name__)
 
@@ -110,6 +134,7 @@ def _is_static_asset_request(spa_path: str) -> bool:
 list_studio_plugins = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_studio_plugins_op),
+    door=API_PLUGINS_DOOR.name,
     path="/api/plugins",
     method="GET",
     response_headers={"cache-control": _REVALIDATE_CACHE},
@@ -122,6 +147,7 @@ list_studio_plugins = register_operation_route(
 
 @http_surface().custom_route(
     f"{STUDIO_ASSET_PREFIX}{{path:path}}",
+    door=STUDIO_DOOR.name,
     methods=["GET"],
     summary="Serve a studio plugin asset",
     tags=["plugins"],
@@ -237,6 +263,7 @@ _SPA_CATCH_ALL_PATH = "/{spa_path:path}"
 
 @tai42_app.http.custom_route(
     _SPA_CATCH_ALL_PATH,
+    door=STUDIO_DOOR.name,
     methods=["GET"],
     summary="Serve the studio SPA (history fallback + static files)",
     tags=["plugins"],

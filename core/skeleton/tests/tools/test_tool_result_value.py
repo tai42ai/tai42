@@ -1,8 +1,7 @@
-"""A tool result is reduced to JSON once per call: the platform never re-reduces what fastmcp reduced.
+"""A tool result is reduced to JSON once per call, by the seam, whichever door calls.
 
-The direct path reduces the tool's return once at the seam; the preset path and the MCP edge
-read a ``ToolResult`` whose ``structured_content`` fastmcp's own ``ToolResult`` construction
-already reduced, so ``_tool_result_value`` returns it as it is.
+A preset's return is reduced as its tool's. A returned ``ToolResult``'s ``structured_content`` was reduced by fastmcp's
+own construction of it, so ``_tool_result_value`` returns it as it is.
 """
 
 from __future__ import annotations
@@ -13,13 +12,17 @@ from typing import Any
 import pytest
 from fastmcp import Client
 from fastmcp.tools.base import ToolResult
-from mcp.types import ImageContent, TextContent
+from mcp.types import ImageContent, ResourceLink, TextContent
+from pydantic import AnyUrl
 from pydantic_core import to_jsonable_python
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools import dispatch_scope, run_value
+from tai42_skeleton.tools import run_value
+from tai42_skeleton.tools.dispatch_scope import DispatchScope
 from tai42_skeleton.tools.run_value import _tool_result_value
+
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
 _MARK = "reduce-probe"
 
@@ -57,6 +60,19 @@ def test_a_media_result_is_its_wire_blocks() -> None:
     assert _tool_result_value(ToolResult(content=[image])) == to_jsonable_python(image)
 
 
+def test_a_result_of_texts_and_other_blocks_is_every_block_in_its_order() -> None:
+    image = ImageContent(type="image", data="aGk=", mimeType="image/png")
+    texts = [TextContent(type="text", text=text) for text in ("before", "after")]
+    result = ToolResult(content=[texts[0], image, texts[1]])
+    assert _tool_result_value(result) == ["before", to_jsonable_python(image), "after"]
+
+
+def test_a_text_beside_a_resource_link_is_both() -> None:
+    link = ResourceLink(type="resource_link", uri=AnyUrl("file:///notes.txt"), name="notes")
+    result = ToolResult(content=[TextContent(type="text", text="see the notes"), link])
+    assert _tool_result_value(result) == ["see the notes", to_jsonable_python(link)]
+
+
 def test_an_error_result_is_the_error_envelope_a_direct_call_returns() -> None:
     result = ToolResult(content=[TextContent(type="text", text="upstream down")], is_error=True)
     value = _tool_result_value(result)
@@ -69,21 +85,22 @@ def test_an_error_result_is_the_error_envelope_a_direct_call_returns() -> None:
 
 
 class _ReductionCounter:
-    """Counts the seam's own ``to_jsonable_python`` passes over the probe payload."""
+    """Counts the seam's own walks from the root of a probe payload."""
 
     def __init__(self) -> None:
         self.calls = 0
+        self._walk = run_value._jsonable_keeping_secrets
 
-    def __call__(self, value: Any, *args: Any, **kwargs: Any) -> Any:
-        if isinstance(value, dict) and value.get("mark") == _MARK:
+    def __call__(self, value: Any, path: str, **kwargs: Any) -> Any:
+        if path == "$" and isinstance(value, dict) and value.get("mark") == _MARK:
             self.calls += 1
-        return to_jsonable_python(value, *args, **kwargs)
+        return self._walk(value, path, **kwargs)
 
 
 @pytest.fixture
 def seam_reductions(monkeypatch: pytest.MonkeyPatch) -> _ReductionCounter:
     counter = _ReductionCounter()
-    monkeypatch.setattr(run_value, "to_jsonable_python", counter)
+    monkeypatch.setattr(run_value, "_jsonable_keeping_secrets", counter)
     return counter
 
 
@@ -102,7 +119,7 @@ def test_the_direct_path_reduces_once(seam_reductions: _ReductionCounter) -> Non
     assert seam_reductions.calls == 1
 
 
-def test_the_preset_path_adds_no_reduction_to_fastmcps(seam_reductions: _ReductionCounter) -> None:
+def test_the_preset_path_reduces_once(seam_reductions: _ReductionCounter) -> None:
     async def run() -> Any:
         async with app.app_context(Manifest.model_validate({})):
             app.tools.tool(force=True)(probe_payload)
@@ -113,7 +130,23 @@ def test_the_preset_path_adds_no_reduction_to_fastmcps(seam_reductions: _Reducti
                 await app.preset_manager.remove("probe_preset")
 
     assert asyncio.run(run()) == _payload()
-    assert seam_reductions.calls == 0
+    assert seam_reductions.calls == 1
+
+
+def test_a_preset_over_a_preset_reduces_once(seam_reductions: _ReductionCounter) -> None:
+    async def run() -> Any:
+        async with app.app_context(Manifest.model_validate({})):
+            app.tools.tool(force=True)(probe_payload)
+            await app.preset_manager.register("probe_preset", "probe_payload", {}, [], "probe preset")
+            await app.preset_manager.register("probe_outer", "probe_preset", {}, [], "a preset over it")
+            try:
+                return await app.tools.run_tool("probe_outer", {})
+            finally:
+                await app.preset_manager.remove("probe_outer")
+                await app.preset_manager.remove("probe_preset")
+
+    assert asyncio.run(run()) == _payload()
+    assert seam_reductions.calls == 1
 
 
 def test_a_nested_dispatch_reduces_once_per_level(seam_reductions: _ReductionCounter) -> None:
@@ -133,24 +166,20 @@ def test_a_nested_dispatch_reduces_once_per_level(seam_reductions: _ReductionCou
                 await app.preset_manager.remove("probe_preset")
 
     assert asyncio.run(run()) == {"mark": _MARK, "inner": _payload()}
-    # The outer tool's own return is reduced at its own seam; the inner preset level adds none.
-    assert seam_reductions.calls == 1
+    assert seam_reductions.calls == 2
 
 
-def test_the_mcp_edge_observes_without_a_reduction_and_the_wire_result_is_unchanged(
+def test_the_mcp_edge_reduces_once_and_its_client_reads_the_value_the_run_observed(
     monkeypatch: pytest.MonkeyPatch, seam_reductions: _ReductionCounter
 ) -> None:
     observed: list[Any] = []
-    wire_before: list[Any] = []
-    real_value = run_value._tool_result_value
+    observe = DispatchScope.observe
 
-    def recording_value(result: ToolResult) -> Any:
-        wire_before.append(to_jsonable_python(result.structured_content))
-        value = real_value(result)
-        observed.append(value)
-        return value
+    def recording(scope: DispatchScope, result: object) -> None:
+        observed.append(result)
+        observe(scope, result)
 
-    monkeypatch.setattr(dispatch_scope, "_tool_result_value", recording_value)
+    monkeypatch.setattr(DispatchScope, "observe", recording)
 
     async def run() -> Any:
         async with app.app_context(Manifest.model_validate({})):
@@ -158,8 +187,6 @@ def test_the_mcp_edge_observes_without_a_reduction_and_the_wire_result_is_unchan
             async with Client(app._fast_mcp) as client:
                 return await client.call_tool("probe_payload", {})
 
-    result = asyncio.run(run())
+    assert asyncio.run(run()).structured_content == _payload()
     assert observed == [_payload()]
-    # The wire result equals what the edge observed before the binding updates ran.
-    assert result.structured_content == wire_before[0] == _payload()
-    assert seam_reductions.calls == 0
+    assert seam_reductions.calls == 1

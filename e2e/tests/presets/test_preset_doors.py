@@ -2,9 +2,9 @@
 preflight, the dry-run validate door (create + version modes), and the
 version-tags annotation door.
 
-Runs against the agents stack: it carries both a plain tool (``e2e_echo``) and a
-registered agent (``tools_agent``), so a preset can compose another preset as a
-tool — the reference a referee lookup and a rename preflight are about.
+Runs against the agents stack: it carries the probe tools, a plain tool (``e2e_echo``)
+and ``e2e_bind_refusal_probe``, whose input names a composed call, so a preset over it can
+compose another preset — the reference a referee lookup and a rename preflight are about.
 
 Inducing a live quarantine (to drive ``conflicted_reason`` non-null) needs a base
 tool to vanish across a reload — manifest surgery the harness cannot do cleanly —
@@ -14,12 +14,11 @@ false`` / ``conflicted_reason: null`` on the create + list surfaces."""
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
-from tai42_e2e import wait_for_async
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_succeeded, submit
 
 
 async def _create_echo_preset(stack: TaiStack, name: str, payload: str) -> dict:
@@ -46,7 +45,7 @@ async def test_create_reports_healthy_conflicted_shape(agents_stack: TaiStack, u
     assert row["conflicted_reason"] is None
 
 
-@pytest.mark.needs("kind:versioning", "probe-tools", "setting:tools_agent")
+@pytest.mark.needs("kind:versioning", "probe-tools")
 async def test_referees_lists_composing_presets(agents_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     api = agents_stack.api()
     base = uniq("base")
@@ -56,22 +55,29 @@ async def test_referees_lists_composing_presets(agents_stack: TaiStack, uniq: Ca
     preview = await api.get(f"/api/presets/{base}/referees?action=rename")
     assert preview == {"action": "rename", "holders": []}
 
-    # An authored-agent preset that names ``base`` in its tool_names is a referee.
+    # A preset over the bind-refusal probe whose composed call names ``base`` is a referee.
     composer = uniq("composer")
     await api.post(
         "/api/presets",
         json={
             "name": composer,
-            "base_tool": "tools_agent",
-            "description": "agent composing the base preset",
-            "fixed_kwargs": {"tool_names": [base]},
+            "base_tool": "e2e_bind_refusal_probe",
+            "description": "probe preset composing the base preset",
+            "fixed_kwargs": {"tool": base, "tool_kwargs": {}},
         },
     )
     preview = await api.get(f"/api/presets/{base}/referees?action=rename")
     assert preview == {
         "action": "rename",
         "holders": [
-            {"kind": "preset", "tag": "presets", "name": composer, "locator": {}, "summary": f"preset {composer!r}"}
+            {
+                "kind": "preset",
+                "tag": "presets",
+                "name": composer,
+                "locator": {},
+                "summary": f"preset {composer!r} composes {base!r}",
+                "owned_kind": "presets",
+            }
         ],
     }
 
@@ -79,6 +85,12 @@ async def test_referees_lists_composing_presets(agents_stack: TaiStack, uniq: Ca
     blocked = await api.request_raw("POST", f"/api/presets/{base}/rename", json={"new_name": uniq("renamed")})
     assert blocked.status_code == 409, blocked.text
     assert composer in blocked.json()["error"]
+
+    # A delete of the referenced preset is held the same way, its preview listing the same holder.
+    assert await api.get(f"/api/presets/{base}/referees?action=delete") == {**preview, "action": "delete"}
+    refused = await api.request_raw("DELETE", f"/api/presets/{base}")
+    assert refused.status_code == 409, refused.text
+    assert composer in refused.json()["error"]
 
 
 @pytest.mark.needs
@@ -191,19 +203,9 @@ async def test_a_mapped_preset_runs_its_input_and_output_maps_on_the_http_and_mc
     )
 
     marker = uniq("http")
-    submitted = await api.post(
-        "/api/tool-runs",
-        json={"tool_name": name, "arguments": {"text": marker, "suffix": "s"}},
-        expect=202,
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(api, name, {"text": marker, "suffix": "s"})
 
-    async def succeeded() -> dict[str, Any] | None:
-        view = await api.get(f"/api/tool-runs/{run_id}")
-        assert view["status"] != "failed", view
-        return view if view["status"] == "succeeded" else None
-
-    view = await wait_for_async(succeeded, deadline=20.0, message=f"run {run_id} never succeeded")
+    view = await await_succeeded(api, run_id, deadline=20.0)
     assert view["result"] == {"echoed": f"{marker}:s"}, view
 
     marker = uniq("mcp")

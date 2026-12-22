@@ -11,8 +11,8 @@ media-bridge stack (all four channels + storage-local + the redis conversations 
 signed webhook → inbound decode → vendor fetch → ``ingest_media`` → ``conversations.accept`` → route →
 tool dispatch → the tool records what it received, then the reply is sent.
 
-The scripted-LLM is not involved (a tool target dispatches deterministically); the four channels mock
-over their in-process stubs, so any real selection breaks the stubs and the module steps aside.
+A tool target dispatches deterministically; the four channels mock
+over their in-process stubs, so any real selection breaks the stubs and the module is left out of the run.
 """
 
 from __future__ import annotations
@@ -31,8 +31,8 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_PHONE_ID,
     SLACK_BOT_USER_ID,
 )
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.provider_stub import SignedInbound
-from tai42_e2e.settings import HarnessSettings
 
 from ._bridge_support import (
     SLACK_INBOUND_PATH,
@@ -42,12 +42,11 @@ from ._bridge_support import (
     BridgeHarness,
     post_inbound,
     wait_channel_send_count,
-    wait_probe_record,
 )
 
 # The four channels mock over their in-process stubs; a real selection sends outbound to the live
-# vendor (never the stub) and breaks the deterministic scripted round-trip, so the module steps
-# aside — the real legs run under TAI_E2E_REAL. Inert on the all-mock default.
+# vendor (never the stub) and breaks the deterministic scripted round-trip, so the run
+# leaves the module out — the real legs run under TAI_E2E_REAL.
 pytestmark = [
     pytest.mark.needs(
         "kind:identity",
@@ -57,10 +56,7 @@ pytestmark = [
         "setting:seeded-access-control",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("telegram", "slack", "twilio", "whatsapp", "llm")),
-        reason="the media-bridge stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "telegram", "slack", "twilio", "whatsapp"),
 ]
 
 # The start_expr records the bridged turn's text, the media params the tool saw, and the typed
@@ -95,7 +91,7 @@ async def _bridge_media(
     await bridge.create_tool_channel_route(
         route_name=uniq("media-route").replace("_", "-"),
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel=channel,
         our_identity=our_identity,
         start_expr=_RECORD_EXPR.format(probe=probe),
@@ -105,7 +101,7 @@ async def _bridge_media(
     resp = await post_inbound(bridge.stack, inbound_path, inbound, port=bridge.stack.port_b)
     assert resp.status_code in (200, 204), resp.text
 
-    recorded = await wait_probe_record(bridge, probe)
+    recorded = await wait_decoded_records(bridge.stack, probe)
     assert len(recorded) == 1, f"expected exactly one bridged turn, saw {recorded!r}"
     seen = json.loads(recorded[0]["value"])
     assert seen["m"] == expected_text, seen

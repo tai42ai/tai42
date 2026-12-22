@@ -30,7 +30,9 @@ from typing import Any
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.plugins import TAG_RE
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.adapter import read_json_object
@@ -55,6 +57,17 @@ from tai42_skeleton.operations.tool_meta import (
 from tai42_skeleton.operations.tool_meta import (
     upsert_tool_meta as _upsert_tool_meta_op,
 )
+
+#: The tool-meta family's door.
+API_TOOL_META_DOOR = DoorDeclaration(
+    name="api:tool-meta",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_TOOL_META_DOOR)
 
 # -- request-body readers (HTTP-edge parsing; raise the byte-stable 400) ------
 
@@ -160,6 +173,7 @@ async def _extract_folder_move(request: Request) -> dict[str, Any]:
 list_tool_meta = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_tool_meta_op),
+    door=API_TOOL_META_DOOR.name,
     path="/api/tool-meta",
     method="GET",
     action="read",
@@ -168,6 +182,7 @@ list_tool_meta = register_operation_route(
 upsert_tool_meta = register_operation_route(
     tai42_app,
     operation_metadata_of(_upsert_tool_meta_op),
+    door=API_TOOL_META_DOOR.name,
     path="/api/tool-meta/tools/{tool_name}",
     method="PATCH",
     context_extractor=_extract_upsert,
@@ -177,6 +192,7 @@ upsert_tool_meta = register_operation_route(
 delete_tool_meta = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_tool_meta_op),
+    door=API_TOOL_META_DOOR.name,
     path="/api/tool-meta/tools/{tool_name}",
     method="DELETE",
     action="write",
@@ -185,6 +201,7 @@ delete_tool_meta = register_operation_route(
 create_folder = register_operation_route(
     tai42_app,
     operation_metadata_of(_create_folder_op),
+    door=API_TOOL_META_DOOR.name,
     path="/api/tool-meta/folders",
     method="POST",
     context_extractor=_extract_folder_create,
@@ -194,6 +211,7 @@ create_folder = register_operation_route(
 rename_folder = register_operation_route(
     tai42_app,
     operation_metadata_of(_rename_folder_op),
+    door=API_TOOL_META_DOOR.name,
     path="/api/tool-meta/folders/{folder_id}/rename",
     method="POST",
     context_extractor=_extract_folder_rename,
@@ -203,6 +221,7 @@ rename_folder = register_operation_route(
 move_folder = register_operation_route(
     tai42_app,
     operation_metadata_of(_move_folder_op),
+    door=API_TOOL_META_DOOR.name,
     path="/api/tool-meta/folders/{folder_id}/move",
     method="POST",
     context_extractor=_extract_folder_move,
@@ -212,6 +231,7 @@ move_folder = register_operation_route(
 delete_folder = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_folder_op),
+    door=API_TOOL_META_DOOR.name,
     path="/api/tool-meta/folders/{folder_id}",
     method="DELETE",
     action="write",

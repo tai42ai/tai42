@@ -13,13 +13,27 @@ adapter over ``tai42_skeleton.operations.sandbox``.
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.sandbox import sandbox_info as _sandbox_info_op
 
+#: The sandbox family's door.
+API_SANDBOX_DOOR = DoorDeclaration(
+    name="api:sandbox",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_SANDBOX_DOOR)
+
 sandbox_info = register_operation_route(
     tai42_app,
     operation_metadata_of(_sandbox_info_op),
+    door=API_SANDBOX_DOOR.name,
     path="/api/sandbox",
     method="GET",
     action="read",

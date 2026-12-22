@@ -10,26 +10,22 @@ no ``--api-key`` value flag), exactly as an operator drives it."""
 
 from __future__ import annotations
 
-import json
-import os
 import subprocess
-import sys
 from pathlib import Path
-from typing import Any
 
 from tai42_e2e import StackConfig, StackResources, Topology
-from tai42_e2e.binaries import tai_bin
 from tai42_e2e.manifests import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
     _PROJECTED_API_TOOLS,
     _base_env,
     _builtin_entries,
-    _memory_agent_state_env,
+    _memory_checkpoint_env,
     _probe_tools_entry,
     _toolbox_tools_entry,
 )
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tai_cli import run_tai
 from tai42_e2e.variants import Variants
 
 
@@ -69,10 +65,10 @@ def build_cli_stack(res: StackResources, variants: Variants) -> StackConfig:
     env = _base_env(res, variants)
     env["ACCESS_CONTROL_ENABLE"] = "true"
     env.update(variants.identity.auth_provider_env())
-    # No agent runs here, but pin the checkpoint/store provider to the in-process
+    # No agent runs here, but pin the checkpoint provider to the in-process
     # ``memory`` one so a settings reload never tries to build a RediSearch index on
     # the plain shared Redis.
-    env.update(_memory_agent_state_env())
+    env.update(_memory_checkpoint_env())
     return StackConfig(
         name="cli",
         topology=Topology.REPLICAS,
@@ -85,26 +81,6 @@ def build_cli_stack(res: StackResources, variants: Variants) -> StackConfig:
 
 
 def run_cli(stack: TaiStack, cwd: Path, *args: str, json_flag: bool = True) -> subprocess.CompletedProcess[str]:
-    """Run ``tai --server <url> [--json] <args...>`` against the booted stack.
-
-    Auth rides ``TAI_API_KEY`` (the stack's seeded root token) — the CLI's env-var
-    key path. A clean child env (venv-first PATH, no inherited config) and a neutral
-    cwd keep the invocation reproducible; the CLI's boot ``.env`` load
-    (``load_boot_dotenv``) finds no ``.env`` there, so only ``--server`` and the key resolve."""
+    """Run ``tai --server <url> [--json] <args...>`` against the booted stack as its seeded root key."""
     assert stack.auth_token is not None, "the CLI stack must be seeded with a root token"
-    venv_bin = str(Path(sys.executable).parent)
-    env = {
-        "PATH": os.pathsep.join([venv_bin, "/usr/local/bin", "/usr/bin", "/bin"]),
-        "HOME": os.environ.get("HOME", str(cwd)),
-        "TAI_API_KEY": stack.auth_token,
-    }
-    server = stack.origin(stack.port_a)
-    argv = [tai_bin(), "--server", server, *(["--json"] if json_flag else []), *args]
-    return subprocess.run(argv, env=env, cwd=str(cwd), capture_output=True, text=True, timeout=90)
-
-
-def cli_json(result: subprocess.CompletedProcess[str]) -> Any:
-    """Assert a clean exit and parse the ``--json`` stdout as JSON — the machine
-    output contract the spec asserts against (never a bare exit code)."""
-    assert result.returncode == 0, f"exit {result.returncode}; stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
-    return json.loads(result.stdout)
+    return run_tai(stack.origin(stack.port_a), stack.auth_token, cwd, *args, json_flag=json_flag)

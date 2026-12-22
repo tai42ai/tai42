@@ -1,0 +1,73 @@
+"""Who reads a conversation route's records and a linked person, and how much of each.
+
+A route's records are read by its readers through the one check and, on an api-door route, by
+the principal a record's address names. The route's owner reads a record whole; every other
+reader reads the caller projection. A linked person spans several routes: it is read by the
+readers of its routes, each reading the addresses on the routes it reads.
+"""
+
+from __future__ import annotations
+
+from tai42_contract.conversations import ConversationRoute, Person, conversation_door_kind
+from tai42_contract.ownership import OwnershipAct, RecordDisabledError, RecordOutOfReachError
+
+from tai42_skeleton.access_control.user import acting_principal
+from tai42_skeleton.conversations.managers.base_conversations_manager import BaseConversationsManager
+from tai42_skeleton.conversations.models import ConversationRecord
+from tai42_skeleton.conversations.person_thread import person_routes
+from tai42_skeleton.conversations.turn.keys import _api_address_principal
+from tai42_skeleton.conversations.turn.route_identity import ROUTE_FEATURE
+from tai42_skeleton.ownership import acting_owns, check_act, records_in_reach
+
+
+async def assert_record_reader(route: ConversationRoute, address: str | None) -> None:
+    """Assert the acting principal reads ``route``'s records addressed to ``address``.
+
+    A reader of the route through the one check reads every record of it; on an api-door route
+    the principal ``address`` names reads the records addressed to it. Anyone else meets the one
+    check's refusal as it raised it. ``address`` ``None`` admits the route's readers alone.
+    """
+    try:
+        await check_act(route, OwnershipAct.READ, name=route.route_name, feature=ROUTE_FEATURE)
+    except (RecordOutOfReachError, RecordDisabledError):
+        if address is None or not _address_names_the_acting_principal(route, address):
+            raise
+
+
+def _address_names_the_acting_principal(route: ConversationRoute, address: str) -> bool:
+    """Whether ``route`` is an api-door route and ``address`` names the acting principal."""
+    if conversation_door_kind(route.door) != "api":
+        return False
+    principal = acting_principal()
+    return principal is not None and _api_address_principal(address) == principal
+
+
+def record_view(record: ConversationRecord, route: ConversationRoute) -> dict[str, object]:
+    """``record`` as the acting principal reads it, ``route`` its route.
+
+    The whole record where the acting principal owns the route, whose key the turn ran as; the
+    caller projection otherwise.
+    """
+    return record.view() if acting_owns(route) else record.caller_view()
+
+
+async def person_routes_in_reach(manager: BaseConversationsManager, person: Person) -> dict[str, ConversationRoute]:
+    """The routes of ``person`` the acting principal reads, by name, in name order."""
+    stored = [(name, await manager.get_route(name)) for name in sorted(person_routes(person))]
+    return dict(
+        await records_in_reach(((name, route) for name, route in stored if route is not None), feature=ROUTE_FEATURE)
+    )
+
+
+async def person_in_reach(manager: BaseConversationsManager, person: Person) -> Person | None:
+    """``person`` as the acting principal reads it, or ``None`` where it reads none of its routes.
+
+    Each address keeps the routes the acting principal reads; an address left with none is dropped.
+    """
+    reached = await person_routes_in_reach(manager, person)
+    addresses = [
+        address.model_copy(update={"routes": [name for name in address.routes if name in reached]})
+        for address in person.addresses
+        if any(name in reached for name in address.routes)
+    ]
+    return person.model_copy(update={"addresses": addresses}) if addresses else None

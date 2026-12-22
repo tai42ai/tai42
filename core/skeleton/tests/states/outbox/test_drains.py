@@ -1,8 +1,10 @@
 """The read-side drains on real Postgres: a pending save lands before its subject is read; a held one refuses loudly.
 
 Covers the record reads and writes, a lock held past the timeout, a save held behind a failed one,
-every whole-state scan's raise/skip/count rule, the re-declare guard counting held saves, the write
-history, and the erase drain the conversation reset's forget runs on the subjects it clears.
+every whole-state scan's raise/skip/count rule, the records a retention prune keeps, the re-declare guard
+counting held saves, those held for a reply's outcome among them, the refusal of a delete
+or a re-declare for a save its drain did not count, the write history, and the erase drain the conversation
+reset's forget runs on the subjects it clears.
 """
 
 from __future__ import annotations
@@ -10,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from tai42_contract.states.errors import (
@@ -24,14 +27,19 @@ from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemp
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import component_store_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.keys import record_key
 
-from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, set_states_env
+from ..conftest import REAL_POSTGRES_FIXTURES
+from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, on_turn, set_states_env
 
-pytestmark = pytest.mark.integration
+pytestmark = [
+    pytest.mark.integration,
+    REAL_POSTGRES_FIXTURES,
+]
 
 _ORIGIN = WriteOrigin(consumer="c")
 
@@ -172,6 +180,48 @@ async def test_retention_keeps_a_held_subjects_record_and_names_the_held_save(be
     assert [(h.save_id, h.held_by) for h in result.held if h.save_id == str(failed)] == [(str(failed), str(failed))]
     kept = await execute("SELECT subject_key FROM state_records WHERE state = %s", (bed.state,))
     assert kept == [("A",)]
+
+
+async def _expire_records(state: str) -> None:
+    await execute("UPDATE state_declarations SET retention_days = 1 WHERE name = %s", (state,))
+    await execute("UPDATE state_records SET updated_at = now() - interval '3 days' WHERE state = %s", (state,))
+
+
+@pytest.mark.parametrize("key", ["late", 'q"\\/\n\x01\x7fé\U0001f600 x'], ids=["plain", "escaped"])
+async def test_retention_keeps_the_record_a_save_enqueued_after_its_drains_writes(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch, key: str
+) -> None:
+    await bed.svc.replace(bed.state, bed.subject(key), {"n": 5, "note": "old"}, origin=_ORIGIN)
+    await bed.svc.replace(bed.state, bed.subject("gone"), {"n": 5}, origin=_ORIGIN)
+    await _expire_records(bed.state)
+    real_prune = bed.svc._store.prune_expired
+
+    async def _enqueue_then_prune(*args: Any, **kwargs: Any) -> Any:
+        await bed.enqueue(bed.write(bed.subject(key), [_set("n", 1)]))
+        return await real_prune(*args, **kwargs)
+
+    monkeypatch.setattr(bed.svc._store, "prune_expired", _enqueue_then_prune)
+    result = await bed.svc.prune_expired()
+    assert result.pruned.get(bed.state) == 1
+    assert result.held == []
+    record = await bed.svc.read(bed.state, bed.subject(key))
+    assert record is not None
+    assert record.data == {"n": 1, "note": "old"}
+    assert await bed.svc.read(bed.state, bed.subject("gone")) is None
+
+
+async def test_retention_inside_a_turn_keeps_the_record_the_turns_own_held_write_writes(marks: OutboxBed) -> None:
+    await marks.svc.replace(marks.state, marks.subject(), {"m": {"n": 7}}, origin=_ORIGIN)
+    await _expire_records(marks.state)
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    with on_turn(turn):
+        result = await marks.svc.prune_expired()
+    assert marks.state not in result.pruned
+    await outcome_mod.release_outcome_writes(turn, "delivered")
+    record = await marks.svc.read(marks.state, marks.subject())
+    assert record is not None
+    assert record.data == {"m": {"note": "asked:delivered", "n": 8}}
 
 
 _TEMPLATE = {
@@ -335,9 +385,62 @@ async def test_a_save_enqueued_between_the_drain_and_the_guard_refuses_the_re_de
         return out
 
     monkeypatch.setattr(declarations_mod, "drain_state", _drain_then_enqueue)
-    with pytest.raises(DeclarationInUseError, match=r"written while its schema was being changed; retry"):
+    with pytest.raises(DeclarationInUseError, match=r"not applied yet; retry the re-declare once they are applied"):
         await bed.svc.put_declaration(_decl(bed, {"type": ["integer", "string"]}))
     assert str(rows[0]) in str(await _message_of(bed))
+
+
+async def test_a_save_enqueued_between_the_drain_and_the_delete_refuses_the_delete(
+    bed: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tai42_skeleton.states.service import declarations as declarations_mod
+
+    real_drain = declarations_mod.drain_state
+    rows: list[int] = []
+
+    async def _drain_then_enqueue(*args: Any, **kwargs: Any) -> Any:
+        out = await real_drain(*args, **kwargs)
+        rows.append(await bed.enqueue(bed.write(bed.subject("late"), [_set("n", 1)])))
+        return out
+
+    with monkeypatch.context() as patched:
+        patched.setattr(declarations_mod, "drain_state", _drain_then_enqueue)
+        with pytest.raises(DeclarationInUseError) as raised:
+            await bed.svc.delete_declaration(bed.state)
+    assert str(raised.value) == (
+        f"state {bed.state!r} has pending save(s) {rows} not applied yet; retry the delete once they are applied"
+    )
+    record = await bed.svc.read(bed.state, bed.subject("late"))
+    assert record is not None
+    assert record.data == {"n": 1}
+    await bed.svc.delete_declaration(bed.state)
+    assert await execute("SELECT name FROM state_declarations WHERE name = %s", (bed.state,)) == []
+
+
+@pytest.mark.parametrize("act", ["delete", "re-declare"])
+async def test_a_turns_own_held_write_refuses_its_delete_and_its_re_declare_until_it_is_applied(
+    marks: OutboxBed, act: str
+) -> None:
+    async def _act() -> None:
+        if act == "delete":
+            await marks.svc.delete_declaration(marks.state)
+        else:
+            await marks.svc.put_declaration(_decl(marks, {"type": ["integer", "string"]}))
+
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
+    with on_turn(turn), pytest.raises(DeclarationInUseError) as raised:
+        await _act()
+    assert str(raised.value) == (
+        f"state {marks.state!r} has pending save(s) [{row}] not applied yet; retry the {act} once they are applied"
+    )
+    await outcome_mod.release_outcome_writes(turn, "delivered")
+    record = await marks.svc.read(marks.state, marks.subject())
+    assert record is not None
+    assert record.data == {"m": {"note": "asked:delivered", "n": 1}}
+    with on_turn(turn):
+        await _act()
 
 
 async def _message_of(bed: OutboxBed) -> str:
@@ -358,7 +461,7 @@ async def test_a_read_waits_for_a_held_outcome_and_serves_its_mark_once_released
     await asyncio.sleep(0.2)
     assert not reader.done()
     await outcome_mod.release_outcome_writes(turn, "delivered")
-    record = await asyncio.wait_for(reader, 5)
+    record = await asyncio.wait_for(reader, WAIT_TIMEOUT_S)
     assert record is not None
     assert record.data == {"m": {"note": "asked:delivered", "n": 1}}
 
@@ -393,7 +496,9 @@ async def test_the_erase_drain_names_a_save_still_awaiting_its_outcome_past_the_
     await hold_on_outcome(marks, turn, mark_write(marks))
     [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
     lines = await marks.svc.drain_saves_for_erase("tool", "relay", [("thread", "t1")])
-    assert lines == [f"pending state save {row} under target tool/relay is still awaiting its reply's outcome"]
+    assert lines == [
+        f"pending state save {row} holds up work under target tool/relay until its reply's outcome is known"
+    ]
 
 
 # -- the erase drain (the conversation reset's forget) ---------------------------------------------
@@ -414,7 +519,7 @@ async def test_the_erase_drain_names_a_failed_save_under_the_target(bed: OutboxB
     await bed.fail(row)
     lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     assert lines == [
-        f"failed pending state save {row} holds writes under target tool/{name}; an operator must retry or discard it"
+        f"failed pending state save {row} holds up work under target tool/{name}; an operator must retry or discard it"
     ]
 
 
@@ -427,9 +532,27 @@ async def test_the_erase_drain_names_the_failed_save_a_pending_one_is_held_behin
     await bed.fail(older)
     lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     line = (
-        f"failed pending state save {older} holds writes under target tool/{name}; an operator must retry or discard it"
+        f"failed pending state save {older} holds up work under target tool/{name}; "
+        "an operator must retry or discard it"
     )
     assert lines == [line]
+    assert await bed.status(newer) == "pending"
+
+
+async def test_the_erase_drain_names_a_failed_save_that_writes_only_under_another_target(bed: OutboxBed) -> None:
+    name = f"T{bed.state}"
+    elsewhere = bed.subject("elsewhere", target_kind="tool", target_name=f"O{bed.state}")
+    here = bed.subject("t-1", target_kind="tool", target_name=name)
+    older, newer = await bed.enqueue_together(
+        [bed.write(elsewhere, [_set("n", 1)])],
+        [bed.write(elsewhere, [_set("n", 2)]), bed.write(here, [_set("n", 3)])],
+    )
+    await bed.fail(older)
+    lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
+    assert lines == [
+        f"failed pending state save {older} holds up work under target tool/{name}; "
+        "an operator must retry or discard it"
+    ]
     assert await bed.status(newer) == "pending"
 
 
@@ -449,7 +572,7 @@ async def test_the_erase_drain_names_a_pending_save_its_apply_fails(bed: OutboxB
         row = int((await unit.commit()).outbox_id or 0)
     lines = await bed.svc.drain_saves_for_erase("tool", name, [("thread", "t-1")])
     assert lines == [
-        f"failed pending state save {row} holds writes under target tool/{name}; an operator must retry or discard it"
+        f"failed pending state save {row} holds up work under target tool/{name}; an operator must retry or discard it"
     ]
     assert await bed.status(row) == "failed"
 
@@ -464,7 +587,9 @@ async def test_the_erase_drain_waits_for_running_calls_then_names_them_past_the_
     set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.4", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
     name = f"T{bed.state}"
     ctx = StateContext(
-        door="api", candidates=SubjectCandidates(target_kind="tool", target_name=name, by_kind={"thread": "t-1"})
+        door="api:tools",
+        candidates=SubjectCandidates(target_kind="tool", target_name=name, by_kind={"thread": "t-1"}),
+        thread=None,
     )
     with state_context(ctx):
         row = await bed.enqueue(calls=(("echo", {}),))
@@ -549,3 +674,74 @@ async def test_the_erase_drain_on_an_alias_names_a_parked_save_on_a_sibling_alia
         f"pending state save {parked} under target tool/{name} holds writes of a parked turn until the turn "
         "sends its reply; an operator may discard it"
     ]
+
+
+# -- a schema change over a save held for its reply -------------------------------------------------
+
+
+async def _held_for_reply(marks: OutboxBed, stage: str, monkeypatch: pytest.MonkeyPatch) -> int:
+    """A save of two marks on ``t1`` awaiting its reply (``awaiting``), or released with it and then failed."""
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks), mark_write(marks, "again"))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s AND status = 'awaiting_outcome'", (turn,))
+    if stage == "failed":
+        with monkeypatch.context() as undispatched:
+            undispatched.setattr(outcome_mod, "dispatch_pending_save", AsyncMock())
+            await outcome_mod.release_outcome_writes(turn, "delivered")
+        await marks.fail(row)
+    return row
+
+
+@pytest.mark.parametrize("stage", ["awaiting", "failed"])
+async def test_a_re_declare_dropping_a_kind_a_save_held_for_its_reply_writes_is_refused(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    row = await _held_for_reply(marks, stage, monkeypatch)
+    before = await marks.svc.get_declaration(marks.state)
+    with pytest.raises(DeclarationInUseError) as refused:
+        await marks.svc.put_declaration(
+            _decl(marks, {}).model_copy(update={"subject_kinds": ["case"], "default_subject_kind": "case"})
+        )
+    assert str(refused.value) == (
+        f"state {marks.state!r} has held pending save(s) ['{row}'] writing subject kind(s) ['thread'] "
+        f"(subjects ['thread/t1']); keep the kind(s), or discard the save(s)"
+    )
+    assert refused.value.extra == {
+        "held": [{"save_id": str(row), "held_by": str(row), "subjects": [marks.subject().model_dump(mode="json")]}]
+    }
+    assert await marks.svc.get_declaration(marks.state) == before
+
+
+@pytest.mark.parametrize("stage", ["awaiting", "failed"])
+async def test_a_schema_change_beside_a_save_held_for_its_reply_names_its_subjects(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, stage: str
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    row = await _held_for_reply(marks, stage, monkeypatch)
+    narrow = {"type": "object", "properties": {"must": {"type": "string"}}, "required": ["must"]}
+    saved = await marks.svc.put_declaration(_decl(marks, {}).model_copy(update={"schema_": narrow}))
+    assert [(h.save_id, h.subjects) for h in saved.held] == [(str(row), [marks.subject()])]
+    assert f"accepted with 1 subject(s) held by pending save(s) ['{row}']" in caplog.text
+    if stage == "awaiting":
+        [(turn,)] = await execute("SELECT turn_id FROM state_outbox WHERE id = %s", (row,))
+        await outcome_mod.release_outcome_writes(turn, "delivered")
+    else:
+        await marks.svc.retry_pending_save(row)
+    with pytest.raises(StatePendingSaveFailedError, match=f"pending save {row}"):
+        await marks.svc.read(marks.state, marks.subject())
+    await marks.svc.put_declaration(_decl(marks, {}))
+    await marks.svc.retry_pending_save(row)
+    record = await marks.svc.read(marks.state, marks.subject())
+    assert record is not None
+    assert record.data == {"m": {"note": "again:delivered", "n": 2}}
+
+
+async def test_a_re_declare_beside_a_parked_save_is_accepted_and_names_no_held_save(marks: OutboxBed) -> None:
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    assert await outcome_mod.park_outcome_writes(turn) == 1
+    saved = await marks.svc.put_declaration(
+        _decl(marks, {}).model_copy(update={"subject_kinds": ["case"], "default_subject_kind": "case"})
+    )
+    assert saved.held == []

@@ -29,6 +29,7 @@ from tai42_contract.interactions import (
 )
 from tai42_kit.interactions import media_ingest_cap_settings
 
+from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.routes.dtos import IdentityBody, UploadAcceptedResponse
 from tai42_channel_web.routes.envelope import _body_refusal, _error, _ok
 from tai42_channel_web.routes.limits import UPLOAD_RATE_LIMIT_BUDGET, UPLOAD_RATE_LIMIT_FAMILY
@@ -43,6 +44,8 @@ from tai42_channel_web.routes.session_access import (
 )
 from tai42_channel_web.session import is_cross_origin
 from tai42_channel_web.settings import web_settings
+
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 # The multipart framing around the file part — the boundary lines, the part headers
 # carrying the filename, the ``identity`` field — so a file of exactly the largest kind's
@@ -138,6 +141,7 @@ async def _ingest_upload(upload: UploadFile, address: str) -> IngestedMedia | Re
 
 @tai42_app.http.custom_route(
     "/uploads",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Upload one file the visitor attaches to a web chat message",
     tags=["channels"],
@@ -172,7 +176,7 @@ async def web_uploads(request: Request) -> Response:
         try:
             identity = IdentityBody.model_validate({"identity": form.get("identity")}).identity
         except ValidationError as exc:
-            return _error(_body_refusal(exc), 422)
+            return _error(_body_refusal(IdentityBody, exc), 422)
         if not _serves(registration, identity):
             return _error(_SESSION_MISSING, 401, _SESSION_MISSING_CODE)
         upload = _single_upload(form)

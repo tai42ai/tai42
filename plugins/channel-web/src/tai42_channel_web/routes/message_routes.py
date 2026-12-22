@@ -17,7 +17,6 @@ from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 from tai42_contract.conversations import BlankInboundTextError, ThreadQueueOverflowError
 from tai42_contract.interactions import (
     IngestedMedia,
-    MediaAlreadyBoundError,
     MediaNotFoundError,
     MediaOrigin,
 )
@@ -27,6 +26,7 @@ from tai42_kit.conversations.inbound_media import build_inbound_media_params, in
 from tai42_kit.utils.data.form_text import render_form_text
 
 from tai42_channel_web.channel import _media_frame_item
+from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.routes.dtos import (
     FormSubmissionBody,
     MessageAcceptedResponse,
@@ -50,6 +50,8 @@ from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.forms import read_form_record
 from tai42_channel_web.store.registrations import SessionRegistration
 from tai42_channel_web.store.transcript import append_message, transcript_order
+
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
 
@@ -110,7 +112,7 @@ def _turn_params(registration: SessionRegistration, reply_id: str | None) -> dic
     params = dict(registration.params)
     if reply_id is not None:
         params["reply_id"] = reply_id
-    return bound_entry_params(params, mode=OverBoundParamsMode.REFUSE, door="web")
+    return bound_entry_params(params, mode=OverBoundParamsMode.REFUSE, door=CHANNEL_DOOR_NAME)
 
 
 async def _bind_attachments(
@@ -119,16 +121,16 @@ async def _bind_attachments(
     """Bind each referenced media id to the owning message BEFORE ``accept`` sees the items.
 
     Every id binds to the one ``pmid`` under the visitor's ownership key, so an accepted
-    turn never references unbound media and a retry re-binds idempotently. Returns the
+    turn never references unbound media and a retry re-binds idempotently; a media a
+    record already holds stays that record's, the message holding its id. Returns the
     bound items, or a loud typed refusal on the first bind that fails: an unknown /
-    expired / not-owned id → 400 ``media_unbindable``; an id already bound to another
-    message → 409 ``media_already_bound``.
+    expired / not-owned id → 400 ``media_unbindable``.
 
-    A bind is never undone. Items bound before a later id's refusal (400/409), the
+    A bind is never undone. Items bound before a later id's refusal (400), the
     merged-param 422, or an ``accept`` fault stay bound to ``pmid`` until the media record
     ages out at its retention horizon; a retry with the same ``client_message_id`` derives
     the same ``pmid`` and re-binds those items idempotently rather than duplicating them.
-    So a 400/409/422 return is a refusal of the message, never a rollback of the binds.
+    So a 400/422 return is a refusal of the message, never a rollback of the binds.
     """
     origin = MediaOrigin(channel_id="web", participant_identity=address, message_id=pmid)
     bound: list[IngestedMedia] = []
@@ -137,8 +139,6 @@ async def _bind_attachments(
             bound.append(await tai42_app.media.bind_media(media_id, origin=origin))
         except MediaNotFoundError:
             return bound, _error("attachment is no longer available", 400, "media_unbindable")
-        except MediaAlreadyBoundError:
-            return bound, _error("attachment already used", 409, "media_already_bound")
     return bound, None
 
 
@@ -155,7 +155,7 @@ def _turn_text_and_params_for_media(
     first = bound[0]
     turn_text = text if text.strip() else inbound_media_placeholder(first.item.kind.value, filename=first.item.filename)
     media_params = build_inbound_media_params(
-        door="web",
+        door=CHANNEL_DOOR_NAME,
         kind=first.item.kind.value,
         media_id=first.media_id,
         mime_type=first.mime,
@@ -164,7 +164,9 @@ def _turn_text_and_params_for_media(
         sha256=first.sha256,
     )
     try:
-        merged = bound_entry_params({**(params or {}), **media_params}, mode=OverBoundParamsMode.REFUSE, door="web")
+        merged = bound_entry_params(
+            {**(params or {}), **media_params}, mode=OverBoundParamsMode.REFUSE, door=CHANNEL_DOOR_NAME
+        )
     except ValueError as exc:
         return text, params, _error(str(exc), 422)
     return turn_text, merged, None
@@ -262,6 +264,7 @@ async def _bridge_inbound_message(
 
 @tai42_app.http.custom_route(
     "/messages",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Send a web chat message into the visitor's conversation",
     tags=["channels"],
@@ -269,7 +272,7 @@ async def _bridge_inbound_message(
     declared=DeclaredRouteMetadata(
         reload_gated=False,
         reads_body=True,
-        error_statuses=(400, 401, 403, 404, 409, 413, 422, 501, 503),
+        error_statuses=(400, 401, 403, 404, 413, 422, 501, 503),
         success_status=200,
         rate_limit_family=CHAT_RATE_LIMIT_FAMILY,
         rate_limit_budget=CHAT_RATE_LIMIT_BUDGET,
@@ -302,7 +305,7 @@ async def web_messages(request: Request) -> Response:
     try:
         body = MessageBody.model_validate(raw)
     except ValidationError as exc:
-        return _error(_body_refusal(exc), 422)
+        return _error(_body_refusal(MessageBody, exc), 422)
     # The per-message attachment COUNT is the operator's setting, enforced here before any
     # bind (the pure wire layer bounds only each id's shape); an over-count list is the
     # same 422 body refusal as a malformed one.
@@ -323,7 +326,7 @@ async def web_messages(request: Request) -> Response:
         return _error(str(exc), 422)
     # The conversation identity is the minted visitor id, which a visitor can rotate at
     # will — so it cannot bound spend. The turn cap keys instead on the accountable
-    # NETWORK bucket, the same value the public-door rate limiter derives.
+    # NETWORK bucket, the same value the public-route rate limiter derives.
     cap_key = _client_bucket(request)
     return await _bridge_inbound_message(
         request,
@@ -342,6 +345,7 @@ async def web_messages(request: Request) -> Response:
 
 @tai42_app.http.custom_route(
     "/forms/{token}",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Submit an ask-less web form into the visitor's conversation",
     tags=["channels"],
@@ -389,7 +393,7 @@ async def web_form_submit(request: Request) -> Response:
     try:
         body = FormSubmissionBody.model_validate(raw)
     except ValidationError as exc:
-        return _error(_body_refusal(exc), 422)
+        return _error(_body_refusal(FormSubmissionBody, exc), 422)
     bad_values = _object_refusal(body.values, "values object")
     if bad_values is not None:
         return _error(bad_values, 422)

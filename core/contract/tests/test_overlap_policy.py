@@ -127,10 +127,10 @@ def test_policy_round_trips_through_dump_and_validate(policy: OverlapPolicy):
 def _route_kwargs(**overrides: object) -> dict[str, object]:
     base: dict[str, object] = {
         "route_name": "chat-line",
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "assistant",
-        "execution_key": "u-acme",
+        "runs_as": "u-acme",
     }
     base.update(overrides)
     return base

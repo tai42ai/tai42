@@ -1,25 +1,27 @@
 """Shared fixtures and fakes for the CLI tests.
 
-``_restore_environ`` keeps the launcher's direct ``os.environ`` writes hermetic; the
-fakes stand in for the app, its lifespan, and uvicorn so the MCP-serve launch paths
-run without a real server; ``spec`` / ``api_routes`` / ``_operation`` back the OpenAPI
-emission tests.
+``_restore_environ`` keeps the launcher's direct ``os.environ`` writes hermetic and
+``log_record_factory_restored`` its process-scope redactor install; the fakes stand in
+for the app, its lifespan, and uvicorn so the MCP-serve launch paths run without a real
+server; ``spec`` / ``api_routes`` / ``_operation`` back the OpenAPI emission tests.
 """
 
 from __future__ import annotations
 
+import logging
 import os
-import shutil
 import socket
-import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from pydantic import BaseModel
 from pydantic.json_schema import JsonSchemaMode
+from tai42_kit.logging import redaction as kit_redaction
+from tai42_kit.unix_socket_testing import unix_socket_dir_at
 
 import tai42_skeleton.cli.mcp_app as mcp_app
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
@@ -47,6 +49,25 @@ def schemas_for(metas: list[RouteMetadata], components: dict | None = None) -> t
     """Build the resolver over the ``(model, mode)`` pairs the given routes reference and
     populate a components dict. Returns ``(schemas, components)``."""
     return schemas_for_pairs(sorted(_route_model_modes(metas), key=lambda p: (p[0].__qualname__, p[1])), components)
+
+
+@pytest.fixture
+def log_record_factory_restored() -> Iterator[None]:
+    """Save/restore the process-global record factory and its monotonic redaction scope around the test: the CLI
+    seams install the connector-secret redactor at process scope, so one test's install does not leak onward."""
+    saved_factory = logging.getLogRecordFactory()
+    saved_scope = kit_redaction._SCOPE
+    try:
+        yield
+    finally:
+        logging.setLogRecordFactory(saved_factory)
+        kit_redaction._SCOPE = saved_scope
+
+
+def record_handler(handlers: dict[str, object], func: Callable[..., Any]) -> Callable[..., Any]:
+    """Record ``func`` in ``handlers`` under its ``module.qualname`` key; return it unchanged, as a decorator does."""
+    handlers[f"{func.__module__}.{func.__qualname__}"] = func
+    return func
 
 
 @pytest.fixture(autouse=True)
@@ -123,8 +144,7 @@ class _FakeLifecycle:
         self._config_manager = config_manager
 
     def on_reload(self, func):
-        self.reload_handlers[f"{func.__module__}.{func.__qualname__}"] = func
-        return func
+        return record_handler(self.reload_handlers, func)
 
     async def read_boot_manifest(self, *, kind=None):
         self._config_manager.read_manifest()
@@ -155,8 +175,7 @@ class _FakeApp:
         return True
 
     def _on_boot_env_applied(self, func):
-        self.boot_env_handlers[f"{func.__module__}.{func.__qualname__}"] = func
-        return func
+        return record_handler(self.boot_env_handlers, func)
 
     @asynccontextmanager
     async def app_context(self, manifest):
@@ -245,15 +264,10 @@ def _stale_uds_socket(path: str) -> None:
 
 
 @pytest.fixture
-def uds_dir():
-    """A short-path directory for AF_UNIX sockets: ``tmp_path`` nests test-name
-    subdirs that can push a socket path past the ~104-char ``sun_path`` limit, so
-    bind under a shorter ``mkdtemp`` base instead."""
-    directory = tempfile.mkdtemp()
-    try:
-        yield Path(directory)
-    finally:
-        shutil.rmtree(directory, ignore_errors=True)
+def uds_dir(tmp_path: Path) -> Iterator[Path]:
+    """The test's ``tmp_path`` as a CWD-relative directory to bind unix sockets in."""
+    with unix_socket_dir_at(tmp_path) as directory:
+        yield directory
 
 
 @pytest.fixture(scope="module")
@@ -275,3 +289,15 @@ def _operation(spec: dict, meta: RouteMetadata, method: str) -> dict:
     op = spec["paths"][oapath].get(method.lower())
     assert op is not None, f"{method} {meta.path} missing from spec"
     return op
+
+
+class InstalledRowsStore:
+    """An install store listing ``rows``; each listing is recorded in ``events`` as ``store:list``."""
+
+    def __init__(self, rows: list[Any], events: list[str]) -> None:
+        self._rows = rows
+        self._events = events
+
+    async def list_installed(self) -> list[Any]:
+        self._events.append("store:list")
+        return self._rows

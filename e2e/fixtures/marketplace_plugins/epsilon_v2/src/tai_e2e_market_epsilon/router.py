@@ -15,10 +15,35 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_contract.app.responses import OpaqueJson
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
+
+#: The plugin's caller door: its authed routes.
+PLUGIN_DOOR = DoorDeclaration(
+    name="plugin:tai42/e2e-epsilon",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner="tai42/e2e-epsilon",
+)
+register_door(PLUGIN_DOOR)
+
+#: The plugin's public door: its public routes.
+PUBLIC_PLUGIN_DOOR = DoorDeclaration(
+    name="plugin:tai42/e2e-epsilon:public",
+    identity="public",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner="tai42/e2e-epsilon",
+)
+register_door(PUBLIC_PLUGIN_DOOR)
 
 
 @tai42_app.http.custom_route(
     "/ping",
+    door=PLUGIN_DOOR.name,
     methods=["GET"],
     summary="Epsilon fixture ping",
     tags=["e2e-epsilon"],
@@ -32,6 +57,7 @@ async def epsilon_ping(request: Request) -> Response:
 
 @tai42_app.http.custom_route(
     "/open",
+    door=PUBLIC_PLUGIN_DOOR.name,
     methods=["GET"],
     summary="Epsilon fixture public probe",
     tags=["e2e-epsilon"],
@@ -44,6 +70,7 @@ async def epsilon_open(request: Request) -> Response:
 
 @tai42_app.http.custom_route(
     "/open",
+    door=PLUGIN_DOOR.name,
     methods=["POST"],
     summary="Epsilon fixture authed sibling method",
     tags=["e2e-epsilon"],
@@ -57,6 +84,7 @@ async def epsilon_open_write(request: Request) -> Response:
 
 @tai42_app.http.custom_route(
     "/probe",
+    door=PUBLIC_PLUGIN_DOOR.name,
     methods=["GET"],
     summary="Epsilon fixture second public probe",
     tags=["e2e-epsilon"],

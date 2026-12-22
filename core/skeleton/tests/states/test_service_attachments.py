@@ -7,7 +7,6 @@ from __future__ import annotations
 import json
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import (
     AttachConflictError,
     SchemaValidationError,
@@ -16,23 +15,14 @@ from tai42_contract.states.errors import (
 )
 from tai42_contract.states.models import AttachBody, StateDeclaration
 
-from tai42_skeleton.app import instance
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
-from .._fakes.recording_storage import MappedStorage
 from ..tools._binding_save_fixtures import TEMPLATE, Stored, binding, guarded_service, template
 from . import fake_service_store
-from .fake_service_store import _STATE, FakeStatesStore, _FakeApp, _template_doc
+from .fake_service_store import _STATE, FakeStatesStore, _template_doc
 
-
-@pytest.fixture
-def svc(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage(fake_service_store._CHECK_RESOURCES))
-    with tai42_app.bound(_FakeApp()):
-        yield StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+pytestmark = pytest.mark.usefixtures("check_resources_held")
 
 
 async def test_list_attachments_every_form(svc: StatesService) -> None:
@@ -52,6 +42,19 @@ async def test_attach_refuses_a_duplicate(svc: StatesService) -> None:
     await svc.attach("alerts", "m", AttachBody(path=["sub"]))
     with pytest.raises(AttachConflictError, match="already attached"):
         await svc.attach("alerts", "m", AttachBody(path=["other"]))
+
+
+async def test_attach_refuses_a_path_segment_that_is_no_object_key(svc: StatesService) -> None:
+    await svc.put_declaration(_STATE)
+    await svc.put_template(_template_doc("m"), replace=False)
+    before = await svc.effective_schema_for("alerts")
+    with pytest.raises(AttachConflictError) as excinfo:
+        await svc.attach("alerts", "m", AttachBody(path=["sub", ""]))
+    assert str(excinfo.value) == (
+        "attach path segment '' must be a non-empty object key (an attach never sits on a list index)"
+    )
+    assert await svc.list_attachments("alerts") == []
+    assert await svc.effective_schema_for("alerts") == before
 
 
 async def test_attach_missing_template_raises(svc: StatesService) -> None:

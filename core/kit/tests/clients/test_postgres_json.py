@@ -11,8 +11,6 @@ from typing import Any
 
 import pytest
 
-pytest.importorskip("psycopg")
-
 from tai42_kit.clients.impl.postgres_json import platform_json_loads
 
 

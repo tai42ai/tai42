@@ -83,9 +83,10 @@ async def context_overflow_middlewares(system_prompt: SystemMessage | str | None
     ``summary_prompt`` (a templated text) through the bound resource manager.
 
     ``system_prompt`` is the caller's per-run system prompt (a ``SystemMessage``
-    or its plain text). It never appears in graph state but is part of every
-    outgoing request, so the trimming strategy counts it against its token
-    budget (see :class:`~tai42_kit.llm.settings.TrimmingMiddlewareSettings`).
+    or its plain text), without what a middleware adds to it. It never appears in
+    graph state; the trimming strategy counts it against its token budget (see
+    :class:`~tai42_kit.llm.settings.TrimmingMiddlewareSettings`), and the other
+    strategies measure the history alone.
     """
     if isinstance(system_prompt, str):
         system_prompt = SystemMessage(content=system_prompt) if system_prompt else None

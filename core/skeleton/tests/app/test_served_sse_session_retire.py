@@ -22,33 +22,33 @@ import pytest
 from mcp import ClientSession
 from mcp.client.sse import sse_client
 from mcp.shared.exceptions import McpError
+from tai42_kit.time_testing import wait_reached
 from tests.app import _reload_drive_state
 
 from tai42_skeleton.app.epoch import Epoch, current_epoch
 
+from ._deferred_retire_tail import deferred_tails_finished
+from ._drain_report import DRAIN_ERROR, drain_errors
 from ._served_app import (
     ADMIN_KEY,
+    IGNORE_UNCLOSED_SSE_READER,
     MCP_CALL_TIMEOUT_S,
     RELOAD_SWAP_BOUND_S,
     REQUEST_TIMEOUT_S,
     ResponseLog,
     bearer,
     logging_client_factory,
+    served_process,
 )
-from .test_served_transport_streams import (  # noqa: F401 - the autouse fixtures these cases need
+from ._served_reload_drive import (
     DRAIN_BUDGET_S,
-    _deferred_tails_finished,
-    _door_url,
-    _drain_errors,
-    _gate,
-    _process_state_restored,
-    _reload_from_outside_any_session,
-    _settled_in_flight,
+    drain_budget,
+    in_flight_settled_at,
+    reload_drive_door_url,
+    reload_from_outside_any_session,
 )
 
-pytestmark = [
-    pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"),
-]
+pytestmark = [pytest.mark.usefixtures(served_process.__name__, drain_budget.__name__), IGNORE_UNCLOSED_SSE_READER]
 
 SSE_DOORS = ["sse-main", "sse-mount"]
 # Far below the client's own bounds: a session the retire leaves open never answers.
@@ -149,9 +149,9 @@ async def test_a_call_pending_on_a_session_of_the_retired_generation_reads_conne
     session; the retired generation's close ends the session and the call reads the named
     error."""
     with caplog.at_level(logging.ERROR):
-        async with _door_url(monkeypatch, door) as url, _sse_session(url) as sse:
+        async with reload_drive_door_url(monkeypatch, door) as url, _sse_session(url) as sse:
             boot = current_epoch()
-            reload = asyncio.create_task(_reload_from_outside_any_session())
+            reload = asyncio.create_task(reload_from_outside_any_session())
             await _swapped_from(boot)
             pending = asyncio.create_task(sse.session.list_tools())
             await _refused_once(sse)
@@ -161,7 +161,7 @@ async def test_a_call_pending_on_a_session_of_the_retired_generation_reads_conne
                 async with asyncio.timeout(ANSWER_BOUND_S):
                     await pending
             assert boot.in_flight == 0
-    assert _drain_errors(caplog) == []
+    assert drain_errors(caplog) == []
     assert [error for error in asgi_errors if any(text in error for text in ASGI_ERRORS)] == []
 
 
@@ -177,7 +177,7 @@ async def test_a_reload_driven_on_a_session_answers_on_it_and_then_ends_it(
     the retire's tail closes the generation, which ends the session after the driver answered."""
     _reload_drive_state.reset()
     with caplog.at_level(logging.ERROR):
-        async with _door_url(monkeypatch, door) as url, _sse_session(url) as sse:
+        async with reload_drive_door_url(monkeypatch, door) as url, _sse_session(url) as sse:
             boot = current_epoch()
             result = await sse.session.call_tool("drive_reload", {})
             assert not result.isError, result
@@ -186,13 +186,13 @@ async def test_a_reload_driven_on_a_session_answers_on_it_and_then_ends_it(
             pending = asyncio.create_task(sse.session.list_tools())
             await _refused_once(sse)
             close_gate.set()
-            await _deferred_tails_finished()
+            await deferred_tails_finished()
             with pytest.raises(McpError, match="Connection closed"):
                 async with asyncio.timeout(ANSWER_BOUND_S):
                     await pending
             assert boot.in_flight == 0
             assert not boot.driving
-    assert _drain_errors(caplog) == []
+    assert drain_errors(caplog) == []
     assert [error for error in asgi_errors if any(text in error for text in ASGI_ERRORS)] == []
 
 
@@ -205,12 +205,12 @@ async def test_a_session_call_in_flight_is_drained_before_its_session_ends(
     monkeypatch.setenv("TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS", str(UNRACED_DRAIN_BUDGET_S))
     state = _reload_drive_state.reset()
     with caplog.at_level(logging.ERROR):
-        async with _door_url(monkeypatch, door) as url, _sse_session(url) as sse:
+        async with reload_drive_door_url(monkeypatch, door) as url, _sse_session(url) as sse:
             boot = current_epoch()
             held = asyncio.create_task(sse.session.call_tool("held_call", {}))
-            await state.held_started.wait()
-            assert await _settled_in_flight() == 1, "the session's call is not counted against the drain"
-            reload = asyncio.create_task(_reload_from_outside_any_session())
+            await wait_reached(state.held_started, "the held call's start")
+            assert await in_flight_settled_at(1) == 1, "the session's call is not counted against the drain"
+            reload = asyncio.create_task(reload_from_outside_any_session())
             await _swapped_from(boot)
             await asyncio.sleep(DRAIN_BUDGET_S / 4)
             assert not reload.done(), "the retire did not drain the session's call"
@@ -220,7 +220,7 @@ async def test_a_session_call_in_flight_is_drained_before_its_session_ends(
             assert held_result.structuredContent == {"result": "released"}
             await reload
             assert boot.in_flight == 0
-    assert _drain_errors(caplog) == []
+    assert drain_errors(caplog) == []
     assert [error for error in asgi_errors if any(text in error for text in ASGI_ERRORS)] == []
 
 
@@ -230,14 +230,12 @@ async def test_a_session_call_outliving_the_budget_is_reported_and_its_client_re
 ) -> None:
     state = _reload_drive_state.reset()
     with caplog.at_level(logging.ERROR):
-        async with _door_url(monkeypatch, door) as url, _sse_session(url) as sse:
+        async with reload_drive_door_url(monkeypatch, door) as url, _sse_session(url) as sse:
             boot = current_epoch()
             held = asyncio.create_task(sse.session.call_tool("held_call", {}))
-            await state.held_started.wait()
-            await _reload_from_outside_any_session()
-            assert _drain_errors(caplog) == [
-                f"epoch {boot.number} retire: 1 unit(s) of work still in flight after the drain budget"
-            ]
+            await wait_reached(state.held_started, "the held call's start")
+            await reload_from_outside_any_session()
+            assert drain_errors(caplog) == [f"epoch {boot.number} retire: 1 unit(s) of work {DRAIN_ERROR}"]
             with pytest.raises(McpError, match="Connection closed"):
                 async with asyncio.timeout(ANSWER_BOUND_S):
                     await held

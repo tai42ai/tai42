@@ -9,33 +9,21 @@ settings resolve. No client, database, or Redis is touched.
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
+from collections.abc import Iterator
 
 import pytest
 import typer
 from click.testing import CliRunner
 from tai42_cli import app as app_module
+from tai42_kit.capability_testing import argv_without_capabilities
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-_OAUTH_CONNECTOR = {
-    "id": "acme",
-    "display_name": "Acme",
-    "icon_url": "https://example.com/acme.png",
-    "kind": "oauth",
-    "origin": "system",
-    "category": "productivity",
-    "oauth": {"authorize": "https://auth.example.com/authorize", "token": "https://auth.example.com/token"},
-    "client_id_env": "ACME_CLIENT_ID",
-    "client_secret_env": "ACME_CLIENT_SECRET",
-    "sub_services": {
-        "main": {
-            "id": "main",
-            "display_name": "Main",
-            "scopes": ["read"],
-            "mcp_server": {"type": "http", "url": "https://mcp.example.com/mcp"},
-        }
-    },
-}
+from .._ascii_locale import run_python_under_ascii_locale
+from ..db import _chain_plugin as probe
+from ..db import _hook_editable
 
 
 def _config_lint_in_a_clean_process(*args: str) -> tuple[int, str]:
@@ -88,7 +76,7 @@ def test_manifest_validate_rejects_broken(tmp_path) -> None:
 def test_manifest_validate_missing_file() -> None:
     result = CliRunner().invoke(app_module.app, ["manifest", "validate", "/no/such/manifest.yml"])
     assert result.exit_code != 0
-    assert "does not exist" in result.output
+    assert "manifest file not found: /no/such/manifest.yml" in result.output
 
 
 def test_offline_leaves_have_no_completion_flags() -> None:
@@ -161,6 +149,41 @@ def test_config_lint_missing_file_is_usage_error(tmp_path) -> None:
     assert "not found" in result.output
 
 
+@pytest.mark.parametrize("command", [["config", "lint"], ["manifest", "validate"]])
+def test_the_read_error_of_a_manifest_in_a_directory_it_cannot_search_is_named(tmp_path, command: list[str]) -> None:
+    locked = tmp_path / "locked"
+    locked.mkdir()
+    path = locked / "manifest.yml"
+    path.write_text(_VALID_MANIFEST, encoding="utf-8")
+    locked.chmod(0o600)
+    try:
+        result = subprocess.run(
+            argv_without_capabilities(
+                [sys.executable, "-c", "from tai42_cli.app import app; app()", *command, str(path)]
+            ),
+            capture_output=True,
+            text=True,
+            env={**os.environ, "COLUMNS": "500"},
+            timeout=WAIT_TIMEOUT_S,
+            check=False,
+        )
+    finally:
+        locked.chmod(0o700)
+
+    assert result.returncode == 2, result.stdout + result.stderr
+    assert f"could not read manifest YAML: [Errno 13] Permission denied: '{path}'" in result.stderr
+    assert "not found" not in result.stderr
+
+
+def test_config_lint_reads_a_utf8_manifest_whatever_the_locale(tmp_path) -> None:
+    path = tmp_path / "manifest.yml"
+    path.write_bytes(b"# caf\xc3\xa9\n" + _VALID_MANIFEST.encode("utf-8"))
+    result = run_python_under_ascii_locale("-c", "from tai42_cli.app import app; app()", "config", "lint", str(path))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "is valid" in result.stderr
+
+
 def test_config_lint_without_manifest_still_checks_settings(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("TAI_MANIFEST_PATH", raising=False)
     exit_code, output = _config_lint_in_a_clean_process()
@@ -223,35 +246,6 @@ def test_validate_manifest_file_rejects_non_mapping(tmp_path) -> None:
         validate_manifest_file(str(scalar))
 
 
-def test_validate_manifest_file_refuses_oauth_connector_missing_client_env(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    # An offline lint over a manifest carrying a live oauth connector whose client-credential
-    # env is unset is refused by the cli/offline switch to refuse_unresolved_env (the connector
-    # half), naming the var — before Manifest.model_validate, so the phantom credential never
-    # slips through a cold offline check.
-    from tai42_skeleton.cli.offline import validate_manifest_file
-
-    monkeypatch.delenv("ACME_CLIENT_ID", raising=False)
-    monkeypatch.delenv("ACME_CLIENT_SECRET", raising=False)
-    path = tmp_path / "manifest.yml"
-    path.write_text(json.dumps({"connectors": [_OAUTH_CONNECTOR]}), encoding="utf-8")
-    with pytest.raises(typer.BadParameter, match="ACME_CLIENT_SECRET"):
-        validate_manifest_file(str(path))
-
-
-def test_config_lint_refuses_oauth_connector_missing_client_env(tmp_path, monkeypatch: pytest.MonkeyPatch) -> None:
-    # The same refusal surfaces through the ``tai config lint`` door as a non-zero exit.
-    monkeypatch.delenv("ACME_CLIENT_ID", raising=False)
-    monkeypatch.delenv("ACME_CLIENT_SECRET", raising=False)
-    path = tmp_path / "manifest.yml"
-    path.write_text(json.dumps({"connectors": [_OAUTH_CONNECTOR]}), encoding="utf-8")
-
-    result = CliRunner().invoke(app_module.app, ["config", "lint", str(path)])
-    assert result.exit_code != 0
-    assert "ACME_CLIENT_SECRET" in result.output
-
-
 def test_validate_manifest_file_rejects_invalid_manifest_shape(tmp_path) -> None:
     # A well-formed YAML mapping that violates the ``Manifest`` model surfaces the
     # model's validation error, not a raw traceback.
@@ -273,22 +267,25 @@ def test_config_lint_treats_an_empty_manifest_path_as_unset(monkeypatch: pytest.
 
 
 _DISCOVERED_CONNECTOR = {
-    "id": "remote",
+    "item": "remote",
+    "cardinality": "one",
     "display_name": "Remote",
-    "kind": "oauth",
-    "origin": "community",
-    "category": "dev",
-    "sub_services": {
-        "main": {
-            "id": "main",
-            "display_name": "Main",
-            "mcp_server": {"type": "http", "url": "https://mcp.example.com/mcp"},
-        }
+    "connector": {
+        "id": "remote",
+        "category": "dev",
+        "ways": [{"id": "signin", "label": "Sign in", "credential": {"kind": "oauth", "oauth": {}}}],
+        "sub_services": {
+            "main": {
+                "id": "main",
+                "display_name": "Main",
+                "mcp_server": {"type": "http", "url": "https://mcp.example.com/mcp"},
+            }
+        },
     },
 }
 
 
-def test_validate_manifest_file_accepts_a_discovered_stored_client_connector(tmp_path) -> None:
+def test_validate_manifest_file_accepts_an_installed_connector_with_a_discovered_sign_in(tmp_path) -> None:
     from tai42_skeleton.cli.offline import validate_manifest_file
 
     path = tmp_path / "manifest.yml"
@@ -296,20 +293,58 @@ def test_validate_manifest_file_accepts_a_discovered_stored_client_connector(tmp
     validate_manifest_file(str(path))
 
 
-def test_validate_manifest_file_refuses_a_discovered_env_client_connector_missing_its_env(
-    tmp_path, monkeypatch: pytest.MonkeyPatch
+@pytest.fixture(params=[False, True], ids=["ships", "uses"])
+def connector_probe(request: pytest.FixtureRequest, tmp_path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+    """A neutral plugin whose tool ships or uses a connector, on an isolated ``sys.path``."""
+    with probe.installed_on_sys_path(
+        tmp_path / "site", monkeypatch, spec_text=probe.connector_spec_yaml(uses=request.param)
+    ):
+        yield
+
+
+@pytest.mark.usefixtures("connector_probe")
+def test_validate_manifest_file_refuses_a_row_of_a_connector_item_without_its_connector(tmp_path) -> None:
+    from tai42_skeleton.cli.offline import validate_manifest_file
+
+    path = tmp_path / "manifest.yml"
+    path.write_text(json.dumps({"tools": [{"title": "Chainprobe", "module": probe.TOOLS_MODULE}]}), encoding="utf-8")
+    with pytest.raises(typer.BadParameter) as excinfo:
+        validate_manifest_file(str(path))
+
+    assert excinfo.value.message == probe.missing_connector_refusal("Chainprobe")
+    assert probe.TOP_LEVEL not in sys.modules
+
+
+@pytest.mark.usefixtures("connector_probe")
+def test_validate_manifest_file_accepts_the_row_the_installer_writes(tmp_path) -> None:
+    from tai42_skeleton.cli.offline import validate_manifest_file
+
+    row = {"title": probe.TOOLS_MODULE, "module": probe.TOOLS_MODULE, "connector": probe.CONNECTOR}
+    path = tmp_path / "manifest.yml"
+    path.write_text(json.dumps({"tools": [row]}), encoding="utf-8")
+    validate_manifest_file(str(path))
+
+
+@pytest.mark.parametrize("shape", _hook_editable.SHAPES)
+def test_validate_manifest_file_reads_an_editable_installs_spec_import_free(
+    tmp_path, monkeypatch: pytest.MonkeyPatch, shape: str
 ) -> None:
     from tai42_skeleton.cli.offline import validate_manifest_file
 
-    monkeypatch.delenv("REMOTE_ID", raising=False)
-    monkeypatch.delenv("REMOTE_SECRET", raising=False)
-    pinned = {
-        **_DISCOVERED_CONNECTOR,
-        "issuer": "https://auth.example.com",
-        "client_id_env": "REMOTE_ID",
-        "client_secret_env": "REMOTE_SECRET",
-    }
+    install = _hook_editable.lay_out(
+        tmp_path,
+        shape,
+        spec_text=probe.connector_spec_yaml(
+            uses=False, dist=_hook_editable.DIST, tools_module=_hook_editable.TOOLS_MODULE
+        ),
+    )
+    _hook_editable.activate(monkeypatch, install)
     path = tmp_path / "manifest.yml"
-    path.write_text(json.dumps({"connectors": [pinned]}), encoding="utf-8")
-    with pytest.raises(typer.BadParameter, match="REMOTE_SECRET"):
-        validate_manifest_file(str(path))
+    path.write_text(json.dumps({"tools": [{"title": "H", "module": _hook_editable.TOOLS_MODULE}]}), encoding="utf-8")
+    try:
+        with pytest.raises(typer.BadParameter) as excinfo:
+            validate_manifest_file(str(path))
+    finally:
+        _hook_editable.forget_modules()
+
+    assert excinfo.value.message == probe.missing_connector_refusal("H", _hook_editable.TOOLS_MODULE)

@@ -3,6 +3,8 @@ payload, tier split, reservation ordering, and the correlation-free notify path.
 
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+
 import httpx
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, ChannelInputError, ChannelNotification, Correlation
@@ -15,21 +17,24 @@ from tai42_contract.interactions.models import (
     MediaKind,
     Wording,
 )
+from tai42_kit.clients.testing import queued_response
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_twilio.channel import TwilioChannel
 from tai42_channel_twilio.correlation import correlation_key
 
-from .conftest import FakeHttpx, FakeRedis, make_delivery, response
+from .conftest import FakeHttpx, FakeRedis, make_delivery
 
 pytestmark = pytest.mark.usefixtures("twilio_env")
 
+# The deadline the settled questions were delivered with.
+_DEADLINE = datetime.now(UTC) + timedelta(minutes=5)
 _ACCOUNT_SID = "ACxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"
 _MESSAGES_URL = f"https://api.twilio.com/2010-04-01/Accounts/{_ACCOUNT_SID}/Messages.json"
 
 
 def _accepted() -> httpx.Response:
-    return response(201, json={"sid": "SM123"})
+    return queued_response(201, json={"sid": "SM123"})
 
 
 async def test_deliver_sends_exact_outbound_form(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
@@ -267,7 +272,7 @@ async def test_deliver_mixed_media_splits_bubbles_from_text_lines(fake_redis: Fa
 
 
 async def test_notify_attaches_video_audio_and_renders_document_line(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(201, json={"sid": "SM_rich"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_rich"}))
     media = [
         MediaItem(kind=MediaKind.VIDEO, url="https://cdn.test/clip.mp4", caption=None),
         MediaItem(kind=MediaKind.DOCUMENT, url="https://cdn.test/r.pdf", filename="report.pdf"),
@@ -283,7 +288,7 @@ async def test_notify_attaches_video_audio_and_renders_document_line(fake_redis:
 async def test_notify_document_only_renders_the_line_as_the_body(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A blank-message notification whose only content is a document renders the document line
     # AS the Body (no leading blank line), with no MediaUrl at all.
-    fake_httpx.responses.append(response(201, json={"sid": "SM_doconly"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_doconly"}))
     media = [MediaItem(kind=MediaKind.DOCUMENT, url="https://cdn.test/r.pdf", filename="report.pdf")]
     outcome = await TwilioChannel().notify(ChannelNotification(message="", media=media))
 
@@ -303,7 +308,7 @@ async def test_deliver_rejects_data_uri_image_before_reserve_or_send(fake_redis:
 
 
 async def test_notify_attaches_image_media_and_appends_links(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(201, json={"sid": "SM_media"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_media"}))
     media = [
         MediaItem(kind=MediaKind.IMAGE, url="https://cdn.test/x.png", caption=None),
         MediaItem(kind=MediaKind.LINK, url="https://docs.test/y", caption="doc"),
@@ -319,7 +324,7 @@ async def test_notify_attaches_image_media_and_appends_links(fake_redis: FakeRed
 async def test_notify_media_only_sends_a_body_less_mms(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A media-only notification (blank message, image only) sends a body-less MMS: the Body form
     # field is OMITTED entirely and only the MediaUrl rides — Twilio accepts that with media.
-    fake_httpx.responses.append(response(201, json={"sid": "SM_mediaonly"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_mediaonly"}))
     media = [MediaItem(kind=MediaKind.IMAGE, url="https://cdn.test/x.png", caption=None)]
     outcome = await TwilioChannel().notify(ChannelNotification(message="", media=media))
 
@@ -332,7 +337,7 @@ async def test_notify_media_only_sends_a_body_less_mms(fake_redis: FakeRedis, fa
 async def test_notify_media_only_with_a_link_renders_the_link_as_the_body(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A media-only notification whose media carries a link renders that link AS the Body (no
     # leading blank line from the empty message), alongside any image MediaUrl.
-    fake_httpx.responses.append(response(201, json={"sid": "SM_link"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_link"}))
     media = [
         MediaItem(kind=MediaKind.LINK, url="https://docs.test/y", caption="doc"),
         MediaItem(kind=MediaKind.IMAGE, url="https://cdn.test/x.png", caption=None),
@@ -373,7 +378,7 @@ async def test_second_concurrent_question_rejected_loudly(fake_redis: FakeRedis,
 
 
 async def test_send_rejection_raises_and_releases_reservation(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(400, json={"code": 21211, "message": "Invalid 'To' number"}))
+    fake_httpx.responses.append(queued_response(400, json={"code": 21211, "message": "Invalid 'To' number"}))
 
     with pytest.raises(ChannelDeliveryError, match=r"HTTP 400.*21211"):
         await TwilioChannel().deliver(make_delivery())
@@ -384,7 +389,7 @@ async def test_send_rejection_raises_and_releases_reservation(fake_redis: FakeRe
 
 
 async def test_send_rejection_detail_bounded_for_non_json_body(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(502, text="<html>" + "x" * 2000 + "</html>"))
+    fake_httpx.responses.append(queued_response(502, text="<html>" + "x" * 2000 + "</html>"))
 
     with pytest.raises(ChannelDeliveryError, match="HTTP 502") as excinfo:
         await TwilioChannel().deliver(make_delivery())
@@ -402,7 +407,7 @@ async def test_send_rejection_surfaces_every_documented_field(fake_redis: FakeRe
         "status": 400,
         "more_info": "https://www.twilio.com/docs/errors/21211",
     }
-    fake_httpx.responses.append(response(400, json=body))
+    fake_httpx.responses.append(queued_response(400, json=body))
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
         await TwilioChannel().deliver(make_delivery())
@@ -415,7 +420,7 @@ async def test_send_rejection_surfaces_every_documented_field(fake_redis: FakeRe
 
 async def test_send_rejection_simple_body_renders_only_present_fields(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A body carrying only code/message renders those two tokens and nothing else.
-    fake_httpx.responses.append(response(400, json={"code": 30001, "message": "Queue overflow"}))
+    fake_httpx.responses.append(queued_response(400, json={"code": 30001, "message": "Queue overflow"}))
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
         await TwilioChannel().deliver(make_delivery())
@@ -557,7 +562,7 @@ async def test_deliver_missing_auth_token_raises_delivery_error_and_releases_res
 
 
 async def test_accepted_response_without_sid_raises(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(201, json={"status": "queued"}))
+    fake_httpx.responses.append(queued_response(201, json={"status": "queued"}))
 
     with pytest.raises(ChannelDeliveryError, match="no MessageSid"):
         await TwilioChannel().deliver(make_delivery())
@@ -664,7 +669,7 @@ async def test_notify_missing_auth_token_raises_delivery_error_and_nothing_sent(
 
 
 async def test_notify_returns_message_sid(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(201, json={"sid": "SM_notify"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_notify"}))
 
     outcome = await TwilioChannel().notify(ChannelNotification(message="Deploy finished."))
 
@@ -676,7 +681,7 @@ async def test_notify_sender_identity_sends_from_it_and_bypasses_whitelist(
 ):
     # sender_identity present: send FROM it to the recipient VERBATIM, with the
     # recipient allowlist NOT consulted (the recipient is off the allowlist here).
-    fake_httpx.responses.append(response(201, json={"sid": "SM_bridge"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_bridge"}))
 
     outcome = await TwilioChannel().notify(
         ChannelNotification(message="Reply.", recipient="+15559999999", sender_identity="+15550000042")
@@ -698,7 +703,7 @@ async def test_notify_no_sender_identity_uses_default_sender_and_enforces_whitel
         await TwilioChannel().notify(ChannelNotification(message="Reply.", recipient="+15559999999"))
     assert not fake_httpx.calls
 
-    fake_httpx.responses.append(response(201, json={"sid": "SM_default"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_default"}))
     outcome = await TwilioChannel().notify(ChannelNotification(message="Reply.", recipient="+15550000003"))
 
     assert outcome.message_ids == ["SM_default"]
@@ -710,8 +715,8 @@ async def test_notify_two_sender_identities_each_send_from_their_own_number(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # one account, many numbers — each sender_identity replies from its own number.
-    fake_httpx.responses.append(response(201, json={"sid": "SM_a"}))
-    fake_httpx.responses.append(response(201, json={"sid": "SM_b"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_a"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_b"}))
 
     await TwilioChannel().notify(
         ChannelNotification(message="From A.", recipient="+15551110000", sender_identity="+15550000010")
@@ -730,7 +735,7 @@ async def test_notify_sender_identity_falls_back_to_default_recipient_when_none_
     fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # sender_identity set but no recipient: the operator default is the destination.
-    fake_httpx.responses.append(response(201, json={"sid": "SM_def"}))
+    fake_httpx.responses.append(queued_response(201, json={"sid": "SM_def"}))
 
     outcome = await TwilioChannel().notify(ChannelNotification(message="Reply.", sender_identity="+15550000042"))
 
@@ -756,7 +761,7 @@ async def test_notify_sender_identity_and_no_default_raises_before_any_work(
 async def test_notify_twilio_rejection_raises_delivery_error(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # The WhatsApp 24-hour-window rejection (error 63016) is one such response:
     # a freeform Body outside the window surfaces as this loud error.
-    fake_httpx.responses.append(response(400, json={"code": 63016, "message": "Outside the allowed window"}))
+    fake_httpx.responses.append(queued_response(400, json={"code": 63016, "message": "Outside the allowed window"}))
 
     with pytest.raises(ChannelDeliveryError, match=r"HTTP 400.*63016"):
         await TwilioChannel().notify(ChannelNotification(message="Heads up.", recipient="whatsapp:+15550000004"))
@@ -764,7 +769,7 @@ async def test_notify_twilio_rejection_raises_delivery_error(fake_redis: FakeRed
     assert not fake_redis.store  # still nothing reserved on failure
 
 
-# --- withdraw: the platform took a delivered question down -------------------
+# --- settle: a delivered question ended -------------------------------------
 
 
 def _pair_holder(fake_redis: FakeRedis, human: str) -> str | None:
@@ -772,8 +777,11 @@ def _pair_holder(fake_redis: FakeRedis, human: str) -> str | None:
     return None if raw is None else Correlation.model_validate_json(raw).interaction_id
 
 
-async def test_withdraw_frees_the_pair_so_a_second_ask_is_accepted(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    from tai42_contract.channels import ChannelWithdrawal
+@pytest.mark.parametrize("end", ["answered", "withdrawn"])
+async def test_settle_frees_the_pair_so_a_second_ask_is_accepted(
+    fake_redis: FakeRedis, fake_httpx: FakeHttpx, end: str
+):
+    from tai42_contract.channels import ChannelSettlement
 
     channel = TwilioChannel()
     fake_httpx.responses.append(_accepted())
@@ -781,52 +789,65 @@ async def test_withdraw_frees_the_pair_so_a_second_ask_is_accepted(fake_redis: F
     with pytest.raises(PendingReplyExistsError):
         await channel.deliver(make_delivery(interaction_id="int-B", recipient="+15550000003"))
 
-    await channel.withdraw(ChannelWithdrawal(interaction_id="int-A", recipient="+15550000003"))
+    await channel.settle(
+        ChannelSettlement(
+            interaction_id="int-A",
+            recipient="+15550000003",
+            timeout_at=_DEADLINE,
+            end=end,  # type: ignore[arg-type]
+        )
+    )
 
     fake_httpx.responses.append(_accepted())
     await channel.deliver(make_delivery(interaction_id="int-B", recipient="+15550000003"))
     assert _pair_holder(fake_redis, "+15550000003") == "int-B"
 
 
-async def test_withdraw_never_drops_another_asks_reservation(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    from tai42_contract.channels import ChannelWithdrawal
+async def test_settle_never_drops_another_asks_reservation(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
+    from tai42_contract.channels import ChannelSettlement
 
     fake_httpx.responses.append(_accepted())
     await TwilioChannel().deliver(make_delivery(interaction_id="int-A", recipient="+15550000003"))
 
-    await TwilioChannel().withdraw(ChannelWithdrawal(interaction_id="int-X", recipient="+15550000003"))
+    await TwilioChannel().settle(
+        ChannelSettlement(interaction_id="int-X", recipient="+15550000003", timeout_at=_DEADLINE, end="withdrawn")
+    )
 
     assert _pair_holder(fake_redis, "+15550000003") == "int-A"
 
 
-async def test_withdraw_is_a_no_op_when_nothing_is_pending(fake_redis: FakeRedis):
-    from tai42_contract.channels import ChannelWithdrawal
+async def test_settle_is_a_no_op_when_nothing_is_pending(fake_redis: FakeRedis):
+    from tai42_contract.channels import ChannelSettlement
 
-    await TwilioChannel().withdraw(ChannelWithdrawal(interaction_id="int-A", recipient="+15550000003"))
-    await TwilioChannel().withdraw(ChannelWithdrawal(interaction_id="int-A", recipient="+15550000003"))
+    await TwilioChannel().settle(
+        ChannelSettlement(interaction_id="int-A", recipient="+15550000003", timeout_at=_DEADLINE, end="withdrawn")
+    )
+    await TwilioChannel().settle(
+        ChannelSettlement(interaction_id="int-A", recipient="+15550000003", timeout_at=_DEADLINE, end="withdrawn")
+    )
 
     assert fake_redis.store == {}
 
 
-async def test_withdraw_with_no_recipient_releases_the_default_recipients_hold(
+async def test_settle_with_no_recipient_releases_the_default_recipients_hold(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    from tai42_contract.channels import ChannelWithdrawal
+    from tai42_contract.channels import ChannelSettlement
 
     # An ask with no recipient is delivered to (and held for) the operator's default recipient.
     fake_httpx.responses.append(_accepted())
     await TwilioChannel().deliver(make_delivery(interaction_id="int-A"))
     assert _pair_holder(fake_redis, "+15550000002") == "int-A"
 
-    await TwilioChannel().withdraw(ChannelWithdrawal(interaction_id="int-A"))
+    await TwilioChannel().settle(ChannelSettlement(interaction_id="int-A", timeout_at=_DEADLINE, end="withdrawn"))
 
     assert _pair_holder(fake_redis, "+15550000002") is None
 
 
-async def test_withdraw_of_a_recipient_no_longer_allowlisted_still_releases(
+async def test_settle_of_a_recipient_no_longer_allowlisted_still_releases(
     fake_redis: FakeRedis, fake_httpx: FakeHttpx, monkeypatch: pytest.MonkeyPatch
 ):
-    from tai42_contract.channels import ChannelWithdrawal
+    from tai42_contract.channels import ChannelSettlement
     from tai42_kit.settings import reset_all_settings
 
     fake_httpx.responses.append(_accepted())
@@ -835,16 +856,18 @@ async def test_withdraw_of_a_recipient_no_longer_allowlisted_still_releases(
     monkeypatch.setenv("CHANNEL_TWILIO_ALLOWED_RECIPIENTS", "whatsapp:+15550000004")
     reset_all_settings()
 
-    await TwilioChannel().withdraw(ChannelWithdrawal(interaction_id="int-A", recipient="+15550000003"))
+    await TwilioChannel().settle(
+        ChannelSettlement(interaction_id="int-A", recipient="+15550000003", timeout_at=_DEADLINE, end="withdrawn")
+    )
 
     assert _pair_holder(fake_redis, "+15550000003") is None
 
 
-async def test_withdraw_store_fault_raises_a_retryable_delivery_error(
+async def test_settle_store_fault_raises_a_retryable_delivery_error(
     fake_redis: FakeRedis, monkeypatch: pytest.MonkeyPatch
 ):
     from redis.exceptions import ConnectionError as RedisConnectionError
-    from tai42_contract.channels import ChannelWithdrawal
+    from tai42_contract.channels import ChannelSettlement
 
     async def _down(*_args: object, **_kwargs: object) -> int:
         raise RedisConnectionError("connection refused")
@@ -852,5 +875,7 @@ async def test_withdraw_store_fault_raises_a_retryable_delivery_error(
     monkeypatch.setattr(fake_redis, "eval", _down)
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
-        await TwilioChannel().withdraw(ChannelWithdrawal(interaction_id="int-A", recipient="+15550000003"))
+        await TwilioChannel().settle(
+            ChannelSettlement(interaction_id="int-A", recipient="+15550000003", timeout_at=_DEADLINE, end="withdrawn")
+        )
     assert excinfo.value.retryable is True

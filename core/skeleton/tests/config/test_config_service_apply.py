@@ -17,7 +17,6 @@ from typing import Any, cast
 import jsonschema
 import pytest
 from pyaml_env import parse_config
-from pydantic import ValidationError
 from tai42_kit.utils.data import dump_manifest
 from tai42_kit.utils.data.json_schema_util import JsonSchemaValidationError
 
@@ -25,24 +24,20 @@ from tai42_skeleton.app import epoch as epoch_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import BackendNeedsBusError
 from tai42_skeleton.app.bus import OpOutcome
+from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.secret_seal import ResolvedSecretError
+from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.operations._broadcast import apply_response
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
 
+from .._deployment_env import recapture_deployment_env
+from .._exception_chain import exception_chain
 from .._fakes.bus import FakeBus
-from .._fakes.combo_check_app import booted_check_app, clean_server, factory_calls
-from .._helpers import recapture_deployment_env
-from .fake_pipeline import (
-    ComboChecks,
-    FakeConfigStore,
-    FakeReloadAdmin,
-    RetryingConfigStore,
-    _no_bus,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
-    _service,
-    _with_bus,
-)
+from .._fakes.combo_check_app import booted_check_app, factory_calls
+from .._fakes.mcp_surface import clean_server
+from .._worker_bus import disable_bus, enable_bus
+from .fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin, RetryingConfigStore, _service
 
 # ---------------------------------------------------------------------------
 # apply_change
@@ -50,7 +45,7 @@ from .fake_pipeline import (
 
 
 async def test_apply_change_mutates_validates_persists_reloads_broadcasts(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
 
@@ -80,7 +75,7 @@ async def test_apply_result_fanout_is_the_apply_response_summary(monkeypatch: py
     # fleet_fanout reads the process bus origin to decide local-only vs fleet, so drive
     # the pipeline through that same bus (installed as instance.app.bus) — the value the
     # connector writers thread must equal exactly what apply_response embeds.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = FakeBus(origin="serve-test", remotes=["serve-w1"])
     monkeypatch.setattr(instance.app, "_bus", bus)
@@ -94,14 +89,14 @@ async def test_apply_result_fanout_is_the_apply_response_summary(monkeypatch: py
 
 
 async def test_apply_change_invalid_manifest_raises_with_nothing_persisted(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
 
     def break_manifest(document: dict[str, Any]) -> None:
         document["tools"] = "not-a-list"  # fails Manifest schema validation
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ManifestSchemaError):
         await service.apply_change(break_manifest)
 
     # Validation rejected the mutated document before the transaction ran: nothing persisted, no reload,
@@ -113,14 +108,14 @@ async def test_apply_change_invalid_manifest_raises_with_nothing_persisted(monke
 
 
 async def test_apply_change_refuses_an_unknown_nested_key_naming_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
 
     def misspell(document: dict[str, Any]) -> None:
         document["mcp"] = [{"title": "srv", "config": {"url": "http://x", "header": {"X-Key": "v"}}}]
 
-    with pytest.raises(ValidationError, match=r"mcp\.0\.config\.header\n  Extra inputs are not permitted"):
+    with pytest.raises(ManifestSchemaError, match=r"^mcp\.0\.config: Extra inputs are not permitted$"):
         await service.apply_change(misspell)
 
     assert store.persisted == []
@@ -128,12 +123,12 @@ async def test_apply_change_refuses_an_unknown_nested_key_naming_it(monkeypatch:
     assert bus.publish_calls == []
 
 
-async def test_apply_replace_refuses_an_unknown_nested_key_naming_it(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+async def test_apply_replace_refuses_an_unknown_nested_key_naming_the_section(monkeypatch: pytest.MonkeyPatch) -> None:
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
 
-    with pytest.raises(ValidationError, match=r"api_tools\.expose_destrutive\n  Extra inputs are not permitted"):
+    with pytest.raises(ManifestSchemaError, match=r"^api_tools: Extra inputs are not permitted$"):
         await service.apply_replace({"api_tools": {"expose_destrutive": False}})
 
     assert store.persisted == []
@@ -141,8 +136,73 @@ async def test_apply_replace_refuses_an_unknown_nested_key_naming_it(monkeypatch
     assert bus.publish_calls == []
 
 
+async def test_apply_replace_refuses_a_curation_naming_no_face_before_anything_persists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": []})
+    service, admin, bus = _service(store)
+
+    with pytest.raises(ValueError, match=r"^api_tools\.include names no operation face: \['ghost'\]"):
+        await service.apply_replace({"api_tools": {"include": ["ghost"]}})
+
+    assert store.manifest == {"mcp": []}
+    assert store.persisted == []
+    assert admin.calls == 0
+    assert bus.publish_calls == []
+
+
+def _assert_value_free(exc: pytest.ExceptionInfo[ManifestSchemaError], *values: str) -> None:
+    text = str(exc.value)
+    assert "input_value=" not in text
+    assert "errors.pydantic.dev" not in text
+    for value in values:
+        assert value not in text
+
+
+async def test_apply_replace_names_a_missing_field_never_its_resolved_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    enable_bus(monkeypatch)
+    monkeypatch.setenv("TOKEN", _TOKEN)
+    store = FakeConfigStore(manifest={"mcp": []})
+    service, admin, _bus = _service(store)
+    document = {"mcp": [{"config": {"url": "http://x", "headers": {"Authorization": "!ENV ${TOKEN}"}}}]}
+
+    with pytest.raises(ManifestSchemaError, match=r"^mcp\.0\.title: Field required$") as exc:
+        await service.apply_replace(document)
+
+    _assert_value_free(exc, _TOKEN)
+    assert store.persisted == []
+    assert admin.calls == 0
+
+
+async def test_apply_replace_names_a_tools_row_with_an_unknown_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": []})
+    service, _admin, _bus = _service(store)
+
+    with pytest.raises(ManifestSchemaError, match=r"^tools\.0: Extra inputs are not permitted$") as exc:
+        await service.apply_replace({"tools": [{"title": "t", "module": "pkg.tools", "modul": "pkg.tools.typo"}]})
+
+    _assert_value_free(exc, "pkg.tools.typo")
+    assert store.persisted == []
+
+
+async def test_apply_replace_stops_an_extension_refusal_at_the_extensions_map(monkeypatch: pytest.MonkeyPatch) -> None:
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": []})
+    service, _admin, _bus = _service(store)
+    document = {"mcp": [{"title": "srv", "config": {"url": "http://x"}, "extensions": {"echo": [[12345]]}}]}
+
+    with pytest.raises(ManifestSchemaError, match=r"^mcp\.0\.extensions: ") as exc:
+        await service.apply_replace(document)
+
+    _assert_value_free(exc, "12345")
+    assert "echo" not in str(exc.value).split(": ", 1)[0]
+    assert store.persisted == []
+
+
 async def test_apply_change_mutator_rerun_is_tolerated(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     # The store re-runs the mutator (a simulated concurrency conflict) before it
     # persists; a pure mutator yields the same document and persists once.
     store = RetryingConfigStore(manifest={"mcp": []})
@@ -164,7 +224,7 @@ async def test_apply_change_mutator_rerun_is_tolerated(monkeypatch: pytest.Monke
 
 
 async def test_apply_replace_happy_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": [{"title": "old", "config": {"url": "http://old"}}]})
     service, admin, bus = _service(store)
 
@@ -179,11 +239,11 @@ async def test_apply_replace_happy_path(monkeypatch: pytest.MonkeyPatch) -> None
 
 
 async def test_apply_replace_validates_before_persist(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ManifestSchemaError):
         await service.apply_replace({"tools": "not-a-list"})
 
     # A replace has no mutator to abort, so validation must precede the persist.
@@ -224,7 +284,7 @@ async def test_apply_change_resolved_round_trip_restores_env_marker(monkeypatch:
     # The exact set_mcp_config round-trip: the client reads the RESOLVED mcp section,
     # edits it, and posts it back as document["mcp"] = <resolved list>. The seal must
     # restore the operator's !ENV marker so no resolved token bakes to disk.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("TOKEN", _TOKEN)
     store = FakeConfigStore(manifest=_marker_manifest())
     service, _admin, _bus = _service(store)
@@ -248,7 +308,7 @@ async def test_apply_change_resolved_round_trip_restores_env_marker(monkeypatch:
 async def test_apply_replace_resolved_round_trip_restores_env_marker(monkeypatch: pytest.MonkeyPatch) -> None:
     # A whole-document replace carrying a resolved secret where the current doc has a
     # marker is retagged, so the marker persists.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("TOKEN", _TOKEN)
     store = FakeConfigStore(manifest=_marker_manifest())
     service, _admin, _bus = _service(store)
@@ -264,7 +324,7 @@ async def test_apply_replace_resolved_round_trip_restores_env_marker(monkeypatch
 async def test_apply_replace_stranded_resolved_secret_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     # A replacement carrying a resolved secret whose entry has NO marker origin (its
     # identity was renamed away) is a stranded plaintext secret — refused loudly.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("TOKEN", _TOKEN)
     store = FakeConfigStore(manifest=_marker_manifest())
     service, admin, bus = _service(store)
@@ -288,7 +348,7 @@ async def test_apply_change_pure_marker_mutator_persists_unchanged(monkeypatch: 
     # A pure in-place mutator whose leaves already carry !ENV markers (a connector-style
     # append of a preserved-marker entry) is a retag no-op and passes the leak net with
     # no false rejection — the markers persist verbatim.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("TOKEN", _TOKEN)
     monkeypatch.setenv("OTHER", "other-secret-value")
     store = FakeConfigStore(manifest={"mcp": [{"title": "srv", "config": {"env": {"KEY": "!ENV ${TOKEN}"}}}]})
@@ -328,19 +388,6 @@ def _attach(section: str, entry: int | None, tool: str, combos: list[list[Any]])
     return mutator
 
 
-def _chain(exc: BaseException) -> list[BaseException]:
-    """``exc`` and every link reached through ``__cause__`` / ``__context__``."""
-    links: list[BaseException] = []
-    pending: list[BaseException] = [exc]
-    while pending:
-        link = pending.pop()
-        if any(link is seen for seen in links):
-            continue
-        links.append(link)
-        pending.extend(nxt for nxt in (link.__cause__, link.__context__) if nxt is not None)
-    return links
-
-
 @pytest.mark.parametrize(
     ("section", "entry", "tool", "combos", "path"),
     [
@@ -358,9 +405,9 @@ def _chain(exc: BaseException) -> list[BaseException]:
 async def test_apply_change_refuses_a_combo_the_check_refuses(
     monkeypatch: pytest.MonkeyPatch, section: str, entry: int | None, tool: str, combos: list[list[Any]], path: str
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
-    service, admin, bus = _service(store, combo_check=ComboChecks(refuse="x"))
+    service, admin, bus = _service(store, live_surface_checks=FakeLiveSurfaceChecks(refuse="x"))
 
     with pytest.raises(ValueError, match="cannot bind: refused") as caught:
         await service.apply_change(_attach(section, entry, tool, combos))
@@ -374,9 +421,9 @@ async def test_apply_change_refuses_a_combo_the_check_refuses(
 
 
 async def test_apply_replace_refuses_a_combo_the_check_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
-    service, admin, bus = _service(store, combo_check=ComboChecks(refuse="x"))
+    service, admin, bus = _service(store, live_surface_checks=FakeLiveSurfaceChecks(refuse="x"))
     document = copy.deepcopy(_CHECK_DOCUMENT)
     _attach("tools", 0, "echo", [[{"name": "labelled", "config": {"label": "x"}}]])(document)
 
@@ -395,12 +442,12 @@ async def test_a_manifest_write_resolves_a_marker_on_a_key_the_deployment_sets_t
 ) -> None:
     # The store still holds a copy of a key the deployment sets; a reload keeps the deployment's
     # value, so the new marker resolves to it and the combo binds as every worker will bind it.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("EXT_L", "ok")
     recapture_deployment_env()
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT), env={"EXT_L": "x"})
-    checks = ComboChecks(refuse="x")
-    service, admin, _bus = _service(store, combo_check=checks)
+    checks = FakeLiveSurfaceChecks(refuse="x")
+    service, admin, _bus = _service(store, live_surface_checks=checks)
     attach = _attach("tools", 0, "echo", [[{"name": "labelled", "config": {"label": "!ENV ${EXT_L}"}}]])
 
     if door == "apply_change":
@@ -432,10 +479,10 @@ class _ConcurrentWriteStore(FakeConfigStore):
 async def test_apply_change_validates_the_document_a_concurrent_write_changed(monkeypatch: pytest.MonkeyPatch) -> None:
     # The change is valid against the manifest it was built on; the transaction runs it on a
     # manifest another writer changed meanwhile, and that result is validated and refused.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     refused = _attach("mcp", 0, "fetch", [[{"name": "labelled", "config": {"label": "x"}}]])
     store = _ConcurrentWriteStore(manifest=copy.deepcopy(_CHECK_DOCUMENT), concurrent=refused)
-    service, admin, bus = _service(store, combo_check=ComboChecks(refuse="x"))
+    service, admin, bus = _service(store, live_surface_checks=FakeLiveSurfaceChecks(refuse="x"))
 
     with pytest.raises(ValueError, match=r"^mcp\[m\]\.extensions\[fetch\]\[0\]: extension 'labelled' on tool"):
         await service.apply_change(_attach("tools", 0, "echo", [["cache"]]))
@@ -485,7 +532,7 @@ _DOORS = ["change", "replace"]
 async def test_an_env_change_during_the_listing_refuses_the_marker_it_leaves_dangling(
     monkeypatch: pytest.MonkeyPatch, door: str
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("PICK_RACE", "m_b")
     admin = _ListingAdmin(lambda: monkeypatch.delenv("PICK_RACE"))
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
@@ -508,8 +555,8 @@ async def test_a_bus_removed_during_the_listing_refuses_the_backend_it_leaves(
     monkeypatch.setenv("HOOKS_REDIS_URL", "redis://localhost:6379/0")
     # No referee holds the unpicked names, so the held-unpick check reads no live hooks store.
     monkeypatch.setattr(type(instance.app.tools), "rename_referees", lambda _self: [])
-    _with_bus(monkeypatch)
-    admin = _ListingAdmin(lambda: _no_bus(monkeypatch))
+    enable_bus(monkeypatch)
+    admin = _ListingAdmin(lambda: disable_bus(monkeypatch))
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
     service, _admin, bus = _service(store, admin=admin)
 
@@ -530,19 +577,19 @@ async def test_a_serving_generation_swapped_during_the_listing_rechecks_the_comb
 ) -> None:
     # The combo check dry-runs against the live generation's registry; one installed during
     # the listing refuses the combo the outgoing one accepted.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     swapped = epoch_module.Epoch(number=0, core=instance.app._build_serving_core())
     admin = _ListingAdmin(lambda: monkeypatch.setattr(epoch_module, "_current", swapped))
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
     checks: list[bool] = []
 
-    class _SwapRefusingChecks(ComboChecks):
+    class _SwapRefusingChecks(FakeLiveSurfaceChecks):
         def check_combo(self, tool: str, combo: Any, *, base: Any) -> None:
             checks.append(epoch_module.current_epoch_or_none() is swapped)
             if checks[-1]:
                 raise ExtensionComboRefusedError(f"extension 'labelled' on tool '{tool}' cannot bind: refused")
 
-    service, _admin, bus = _service(store, admin=admin, combo_check=_SwapRefusingChecks())
+    service, _admin, bus = _service(store, admin=admin, live_surface_checks=_SwapRefusingChecks())
     attach = _attach("tools", 0, "echo", [[{"name": "labelled", "config": {"label": "y"}}]])
 
     with pytest.raises(ValueError, match=r"^tools\[a\]\.extensions\[echo\]\[0\]: .* cannot bind: refused$"):
@@ -554,11 +601,11 @@ async def test_a_serving_generation_swapped_during_the_listing_rechecks_the_comb
 
 
 async def test_the_check_receives_every_combo_once_with_settings_resolved(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("EXT_LABEL", "resolved-label")
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
-    checks = ComboChecks()
-    service, _admin, _bus = _service(store, combo_check=checks)
+    checks = FakeLiveSurfaceChecks()
+    service, _admin, _bus = _service(store, live_surface_checks=checks)
     marked = {"name": "labelled", "config": {"label": "!ENV ${EXT_LABEL}"}}
 
     def attach_everywhere(document: dict[str, Any]) -> None:
@@ -583,11 +630,11 @@ async def test_each_check_receives_the_base_served_under_the_combos_tool_name(
     monkeypatch: pytest.MonkeyPatch, door: str
 ) -> None:
     # ``echo`` is served, ``fetch`` is not: its combo is checked with no base.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     served = object()
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
-    checks = ComboChecks(served={"echo": served})
-    service, _admin, _bus = _service(store, combo_check=checks)
+    checks = FakeLiveSurfaceChecks(served={"echo": served})
+    service, _admin, _bus = _service(store, live_surface_checks=checks)
     labelled = {"name": "labelled", "config": {"label": "y"}}
 
     def attach(document: dict[str, Any]) -> None:
@@ -603,9 +650,9 @@ async def test_each_check_receives_the_base_served_under_the_combos_tool_name(
 async def test_a_tool_surface_change_during_the_listing_retakes_the_bases_and_validates_against_them(
     monkeypatch: pytest.MonkeyPatch, door: str
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     before, after = object(), object()
-    checks = ComboChecks(served={"echo": before})
+    checks = FakeLiveSurfaceChecks(served={"echo": before})
 
     def rebind() -> None:
         bump_tool_surface_generation()
@@ -613,7 +660,7 @@ async def test_a_tool_surface_change_during_the_listing_retakes_the_bases_and_va
 
     admin = _ListingAdmin(rebind)
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
-    service, _admin, _bus = _service(store, admin=admin, combo_check=checks)
+    service, _admin, _bus = _service(store, admin=admin, live_surface_checks=checks)
     labelled = {"name": "labelled", "config": {"label": "y"}}
     attach = _attach("tools", 0, "echo", [[labelled]])
 
@@ -624,11 +671,11 @@ async def test_a_tool_surface_change_during_the_listing_retakes_the_bases_and_va
 
 
 async def test_a_dangling_marker_in_a_setting_is_refused_before_the_check_runs(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.delenv("EXT_UNSET", raising=False)
     store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
-    checks = ComboChecks()
-    service, _admin, _bus = _service(store, combo_check=checks)
+    checks = FakeLiveSurfaceChecks()
+    service, _admin, _bus = _service(store, live_surface_checks=checks)
 
     with pytest.raises(ValueError, match="leaves manifest !ENV markers dangling") as caught:
         await service.apply_change(
@@ -651,13 +698,13 @@ _LABELLED_N_TYPE = (
 
 @pytest.mark.usefixtures(clean_server.__name__)
 async def test_the_live_check_refuses_settings_breaking_a_declared_schema(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     secret = "s3cr3t-env-value"
     monkeypatch.setenv("EXT_SECRET", secret)
     monkeypatch.setenv("EXT_LABEL", "hello")
     async with booted_check_app():
         store = FakeConfigStore(manifest=copy.deepcopy(_CHECK_DOCUMENT))
-        service, admin, _bus = _service(store, combo_check=instance.app.extensions)
+        service, admin, _bus = _service(store, live_surface_checks=ServingSideChecks(instance.app))
         factory_calls().clear()
 
         with pytest.raises(ValueError, match="'required' rule") as missing:
@@ -673,7 +720,7 @@ async def test_the_live_check_refuses_settings_breaking_a_declared_schema(monkey
                 _attach("tools", 0, "echo", [[{"name": "labelled_n", "config": {"n": "!ENV ${EXT_SECRET}"}}]])
             )
         assert str(typed.value) == _LABELLED_N_TYPE
-        links = _chain(typed.value)
+        links = exception_chain(typed.value)
         for link in links:
             assert secret not in str(link)
             assert secret not in repr(link.args)

@@ -1,7 +1,7 @@
 """The ``_trace`` widening of a tracing attachment's effective schema: every subschema that can
 validate an object admits the stamped ``_trace`` field, so a traced write validates under the
 composed schema — driven through the store's ``apply_ops`` against the in-memory fake Postgres
-(the ``pg``/``store``/``catalog`` fixtures in ``conftest``) — and nothing else is widened."""
+(the ``states_pg``/``store``/``catalog`` fixtures in ``conftest``) — and nothing else is widened."""
 
 from __future__ import annotations
 
@@ -17,12 +17,12 @@ from tai42_skeleton.states.store import PostgresStatesStore
 
 from .conftest import FakeStatesPg
 
-_ORIGIN = CompletedOrigin(consumer="state_apply", meta={"source": "s1"}, run_id="r1", door="conversation")
+_ORIGIN = CompletedOrigin(consumer="state_apply", meta={"source": "s1"}, run_id="r1", door="api:tools")
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="t1")
 _X_ONLY: dict[str, Any] = {"additionalProperties": False, "properties": {"x": {"type": "integer"}}}
 
 
-async def _seed_traced(pg: FakeStatesPg, fragment: dict[str, Any]) -> None:
+async def _seed_traced(states_pg: FakeStatesPg, fragment: dict[str, Any]) -> None:
     """Declare ``alerts`` with a tracing template holding ``fragment`` attached at ``["a"]``.
 
     The stored effective schema is the one the platform composes for that attachment.
@@ -30,15 +30,21 @@ async def _seed_traced(pg: FakeStatesPg, fragment: dict[str, Any]) -> None:
     body = {"kind": "state-template", "name": "m", "schema": fragment, "trace": {"enabled": True}}
     base = {"type": "object", "properties": {"n": {"type": "integer"}}}
     effective = compose_effective_schema(base, [(validate_template(body), ["a"], {})])
-    pg.seed_declaration("alerts", schema=base, effective_schema=effective)
-    pg.templates["m"] = {"name": "m", "body": body, "shipped_hash": None, "updated_at": pg.tick(), "version": 1}
-    pg.attachments[("alerts", "m")] = {
+    states_pg.seed_declaration("alerts", schema=base, effective_schema=effective)
+    states_pg.templates["m"] = {
+        "name": "m",
+        "body": body,
+        "shipped_hash": None,
+        "updated_at": states_pg.tick(),
+        "version": 1,
+    }
+    states_pg.attachments[("alerts", "m")] = {
         "state": "alerts",
         "template": "m",
         "path": ["a"],
         "parameters": {},
         "declarations": {},
-        "updated_at": pg.tick(),
+        "updated_at": states_pg.tick(),
     }
 
 
@@ -87,9 +93,9 @@ def _record(schema: dict[str, Any]) -> dict[str, Any]:
     ],
 )
 async def test_traced_object_write_validates_under_the_composed_schema(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot, fragment: dict, path: list
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot, fragment: dict, path: list
 ) -> None:
-    await _seed_traced(pg, fragment)
+    await _seed_traced(states_pg, fragment)
     data = await _apply(store, catalog, [{"op": "set", "path": path, "value": {"x": 1}}])
     node = data
     for seg in path:
@@ -99,9 +105,9 @@ async def test_traced_object_write_validates_under_the_composed_schema(
 
 
 async def test_nullable_record_still_refuses_an_undeclared_property_and_admits_null(
-    pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
+    states_pg: FakeStatesPg, store: PostgresStatesStore, catalog: CatalogSnapshot
 ) -> None:
-    await _seed_traced(pg, _record({"type": ["object", "null"], **_X_ONLY}))
+    await _seed_traced(states_pg, _record({"type": ["object", "null"], **_X_ONLY}))
     with pytest.raises(ValueValidationError, match="'y' was unexpected"):
         await _apply(store, catalog, [{"op": "set", "path": ["a", "record"], "value": {"x": 1, "y": 2}}])
     data = await _apply(store, catalog, [{"op": "set", "path": ["a", "record"], "value": None}])

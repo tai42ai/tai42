@@ -7,76 +7,7 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import data_response, run_cli
-
-
-def test_traces_list(monkeypatch: pytest.MonkeyPatch) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/observability/runs"
-        return data_response({"items": [{"traceId": "t1", "status": "ok"}], "page": 1, "nextPage": None})
-
-    result = run_cli(monkeypatch, handler, ["traces", "list"])
-    assert result.exit_code == 0, result.output
-    assert "t1" in result.output
-
-
-def test_traces_export_download(monkeypatch: pytest.MonkeyPatch) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/observability/runs/export"
-        assert request.url.params.get("format") == "csv"
-        return httpx.Response(200, text="traceId,status\nt1,ok\n", headers={"content-type": "text/csv"})
-
-    result = run_cli(monkeypatch, handler, ["traces", "list", "--export", "--format", "csv"])
-    assert result.exit_code == 0, result.output
-    assert "traceId,status" in result.output
-
-
-def test_traces_list_passes_all_filters(monkeypatch: pytest.MonkeyPatch) -> None:
-    def handler(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/api/observability/runs"
-        params = request.url.params
-        assert params.get("from") == "30d"
-        assert params.get("to") == "now"
-        assert params.get("status") == "error"
-        assert params.get("user") == "u_42"
-        assert params.get("session") == "sess_7"
-        assert params.get("version") == "preset-v3"
-        assert params.get("sort") == "cost"
-        assert params.get("dir") == "desc"
-        assert params.get("page") == "2"
-        assert params.get("pageSize") == "50"
-        return data_response({"items": [{"traceId": "t9", "status": "error"}], "page": 2})
-
-    result = run_cli(
-        monkeypatch,
-        handler,
-        [
-            "traces",
-            "list",
-            "--from",
-            "30d",
-            "--to",
-            "now",
-            "--status",
-            "error",
-            "--user",
-            "u_42",
-            "--session",
-            "sess_7",
-            "--version",
-            "preset-v3",
-            "--sort",
-            "cost",
-            "--dir",
-            "desc",
-            "--page",
-            "2",
-            "--page-size",
-            "50",
-        ],
-    )
-    assert result.exit_code == 0, result.output
-    assert "t9" in result.output
+from .remote_harness import DOWNLOAD_BODIES, data_response, error_response, run_cli
 
 
 def test_traces_get_full_trace(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -89,6 +20,26 @@ def test_traces_get_full_trace(monkeypatch: pytest.MonkeyPatch) -> None:
     assert "trace_abc" in result.output
 
 
+@pytest.mark.parametrize(
+    "argv",
+    [
+        ["traces", "get", "t1"],
+        ["traces", "get", "t1", "--export"],
+        ["traces", "value", "t1", "s1"],
+        ["traces", "outline", "t1"],
+    ],
+)
+def test_traces_readers_print_the_server_refusal_of_a_trace_not_the_callers(
+    monkeypatch: pytest.MonkeyPatch, argv: list[str]
+) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return error_response("trace t1 is not yours or does not exist", 404)
+
+    result = run_cli(monkeypatch, handler, argv)
+    assert result.exit_code != 0
+    assert "trace t1 is not yours or does not exist" in result.output
+
+
 def test_traces_get_export_downloads_raw(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/observability/runs/trace_abc/trace/export"
@@ -97,6 +48,13 @@ def test_traces_get_export_downloads_raw(monkeypatch: pytest.MonkeyPatch) -> Non
     result = run_cli(monkeypatch, handler, ["traces", "get", "trace_abc", "--export"])
     assert result.exit_code == 0, result.output
     assert json.loads(result.output) == {"traceId": "trace_abc"}
+
+
+@pytest.mark.parametrize("body", DOWNLOAD_BODIES.values(), ids=DOWNLOAD_BODIES)
+def test_traces_get_export_writes_the_bytes_the_server_sent(monkeypatch: pytest.MonkeyPatch, body: bytes) -> None:
+    result = run_cli(monkeypatch, lambda r: httpx.Response(200, content=body), ["traces", "get", "t1", "--export"])
+    assert result.exit_code == 0, result.output
+    assert result.stdout_bytes == body
 
 
 def test_traces_value_reads_one_resolved_field(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -136,15 +94,8 @@ def test_traces_outline_reads_the_span_tree(monkeypatch: pytest.MonkeyPatch) -> 
 def test_traces_capabilities_reads_the_backend_declaration(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/observability/capabilities"
-        return data_response(
-            {
-                "pageSizeMax": 100,
-                "sortKeys": ["createdAt", "cost"],
-                "incompatibleFilters": {"cost": ["minCost"]},
-                "metrics": {"measures": ["count"], "dimensions": []},
-            }
-        )
+        return data_response({"metrics": {"measures": ["count"], "dimensions": []}})
 
     result = run_cli(monkeypatch, handler, ["traces", "capabilities"])
     assert result.exit_code == 0, result.output
-    assert "pageSizeMax" in result.output
+    assert "measures" in result.output

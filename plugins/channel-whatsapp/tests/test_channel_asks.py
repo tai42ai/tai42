@@ -14,6 +14,7 @@ from tai42_contract.interactions.models import (
     LineWording,
     Wording,
 )
+from tai42_kit.clients.testing import queued_response
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 
 from tai42_channel_whatsapp.channel import WhatsAppChannel
@@ -29,7 +30,6 @@ from .conftest import (
     FakeRedis,
     _accepted,
     make_delivery,
-    response,
 )
 
 pytestmark = pytest.mark.usefixtures("whatsapp_env")
@@ -263,7 +263,7 @@ async def test_text_reservation_defaults_on_mismatch_retry_and_no_wording(fake_r
 
     stored = json.loads(fake_redis.store[f"channel:whatsapp:pending:{PHONE_NUMBER_ID}:{ALLOWED_A}"])
     assert stored["on_mismatch"] == "retry"
-    assert stored["wording"] is None
+    assert "wording" not in stored
 
 
 async def test_plain_text_ask_sends_body_only(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
@@ -297,7 +297,7 @@ async def test_second_concurrent_question_rejected_loudly(fake_redis: FakeRedis,
 
 
 async def test_send_rejection_raises_and_releases_reservation(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(400, json={"error": {"code": 131009, "message": "Invalid recipient"}}))
+    fake_httpx.responses.append(queued_response(400, json={"error": {"code": 131009, "message": "Invalid recipient"}}))
 
     with pytest.raises(ChannelDeliveryError, match=r"HTTP 400.*131009"):
         await WhatsAppChannel().deliver(make_delivery())
@@ -308,7 +308,7 @@ async def test_send_rejection_raises_and_releases_reservation(fake_redis: FakeRe
 
 
 async def test_send_rejection_detail_bounded_for_non_json_body(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(502, text="<html>" + "x" * 2000 + "</html>"))
+    fake_httpx.responses.append(queued_response(502, text="<html>" + "x" * 2000 + "</html>"))
 
     with pytest.raises(ChannelDeliveryError, match="HTTP 502") as excinfo:
         await WhatsAppChannel().deliver(make_delivery())
@@ -390,14 +390,14 @@ async def test_deliver_missing_access_token_raises_and_releases_reservation(
 
 
 async def test_accepted_response_without_id_raises(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(200, json={"messages": [{}]}))
+    fake_httpx.responses.append(queued_response(200, json={"messages": [{}]}))
 
     with pytest.raises(ChannelDeliveryError, match="no message id"):
         await WhatsAppChannel().deliver(make_delivery())
 
 
 async def test_accepted_response_empty_messages_raises(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(200, json={"messages": []}))
+    fake_httpx.responses.append(queued_response(200, json={"messages": []}))
 
     with pytest.raises(ChannelDeliveryError, match="no message id"):
         await WhatsAppChannel().deliver(make_delivery())
@@ -619,7 +619,9 @@ async def test_notify_two_phone_number_ids_each_send_from_their_own(fake_redis: 
 async def test_notify_rejection_raises_delivery_error(fake_redis: FakeRedis, fake_httpx: FakeHttpx):
     # A synchronous non-2xx (e.g. an invalid recipient) surfaces as the loud error;
     # the 24h-window failure is usually async — see the status-webhook test path.
-    fake_httpx.responses.append(response(400, json={"error": {"code": 131047, "message": "Re-engagement message"}}))
+    fake_httpx.responses.append(
+        queued_response(400, json={"error": {"code": 131047, "message": "Re-engagement message"}})
+    )
 
     with pytest.raises(ChannelDeliveryError, match=r"HTTP 400.*131047"):
         await WhatsAppChannel().notify(ChannelNotification(message="Heads up.", recipient=ALLOWED_A))
@@ -634,35 +636,48 @@ async def test_notify_rejection_raises_delivery_error(fake_redis: FakeRedis, fak
     ("queued", "retryable", "retry_after"),
     [
         pytest.param(httpx.ConnectError("boom"), True, None, id="transport"),
-        pytest.param(response(500, json={"error": {"code": 1}}), True, None, id="500"),
-        pytest.param(response(503, text="<html>down</html>"), True, None, id="503-html"),
+        pytest.param(queued_response(500, json={"error": {"code": 1}}), True, None, id="500"),
+        pytest.param(queued_response(503, text="<html>down</html>"), True, None, id="503-html"),
         pytest.param(
-            response(503, text="<html>down</html>", headers={"Retry-After": "7"}), True, 7.0, id="503-seconds"
+            queued_response(503, text="<html>down</html>", headers={"Retry-After": "7"}), True, 7.0, id="503-seconds"
         ),
         pytest.param(
-            response(429, json={"error": {"code": 130429}}, headers={"Retry-After": "7"}), True, 7.0, id="429-seconds"
+            queued_response(429, json={"error": {"code": 130429}}, headers={"Retry-After": "7"}),
+            True,
+            7.0,
+            id="429-seconds",
         ),
         pytest.param(
-            response(429, json={"error": {"code": 130429}}, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}),
+            queued_response(
+                429, json={"error": {"code": 130429}}, headers={"Retry-After": "Wed, 21 Oct 2026 07:28:00 GMT"}
+            ),
             True,
             0.0,
             id="429-past-http-date",
         ),
         pytest.param(
-            response(503, text="<html>down</html>", headers={"Retry-After": "soon"}), True, None, id="503-unreadable"
+            queued_response(503, text="<html>down</html>", headers={"Retry-After": "soon"}),
+            True,
+            None,
+            id="503-unreadable",
         ),
-        pytest.param(response(408, text="<html>timeout</html>"), True, None, id="408"),
-        pytest.param(response(429, json={"error": {"code": 130429}}), True, None, id="429-no-header"),
-        pytest.param(response(400, json={"error": {"code": 80007, "message": "rate limit"}}), True, None, id="80007"),
+        pytest.param(queued_response(408, text="<html>timeout</html>"), True, None, id="408"),
+        pytest.param(queued_response(429, json={"error": {"code": 130429}}), True, None, id="429-no-header"),
         pytest.param(
-            response(400, json={"error": {"code": 131030, "message": "not in allowed list"}}), False, None, id="131030"
+            queued_response(400, json={"error": {"code": 80007, "message": "rate limit"}}), True, None, id="80007"
         ),
         pytest.param(
-            response(400, json={"error": {"code": 131047, "message": "re-engagement"}}), False, None, id="131047"
+            queued_response(400, json={"error": {"code": 131030, "message": "not in allowed list"}}),
+            False,
+            None,
+            id="131030",
         ),
-        pytest.param(response(401, json={"error": {"code": 190, "message": "expired"}}), False, None, id="401"),
-        pytest.param(response(400, text="<html>nope</html>"), False, None, id="unparseable-4xx"),
-        pytest.param(response(200, json={"messages": []}), False, None, id="accepted-without-id"),
+        pytest.param(
+            queued_response(400, json={"error": {"code": 131047, "message": "re-engagement"}}), False, None, id="131047"
+        ),
+        pytest.param(queued_response(401, json={"error": {"code": 190, "message": "expired"}}), False, None, id="401"),
+        pytest.param(queued_response(400, text="<html>nope</html>"), False, None, id="unparseable-4xx"),
+        pytest.param(queued_response(200, json={"messages": []}), False, None, id="accepted-without-id"),
     ],
 )
 async def test_send_failure_carries_its_retry_classification(
@@ -682,7 +697,7 @@ async def test_non_dict_json_body_uses_raw_text_and_stays_non_retryable(fake_htt
     # A body that is valid JSON but NOT an object (a bare string or array) has no
     # ``error`` map — the raw response text carries the detail (never a bare
     # code=None message=None), and a 400 without a rate-limit code stays non-retryable.
-    fake_httpx.responses.append(response(400, json=["oops", 1]))
+    fake_httpx.responses.append(queued_response(400, json=["oops", 1]))
 
     with pytest.raises(ChannelDeliveryError, match="HTTP 400") as excinfo:
         await send_message(PHONE_NUMBER_ID, ALLOWED_A, "hi")
@@ -697,7 +712,7 @@ async def test_non_dict_error_value_uses_raw_text_and_stays_non_retryable(fake_h
     # ``error.code``/``error.message`` to read — the raw response text carries the
     # detail (a ``ChannelDeliveryError``, never an AttributeError leaking out of
     # ``_error_detail``), and a 400 without a rate-limit code stays non-retryable.
-    fake_httpx.responses.append(response(400, json={"error": "forbidden"}))
+    fake_httpx.responses.append(queued_response(400, json={"error": "forbidden"}))
 
     with pytest.raises(ChannelDeliveryError, match="HTTP 400") as excinfo:
         await send_message(PHONE_NUMBER_ID, ALLOWED_A, "hi")
@@ -723,7 +738,7 @@ async def test_error_detail_surfaces_every_documented_graph_field(fake_httpx: Fa
             "fbtrace_id": "trace-xyz",
         }
     }
-    fake_httpx.responses.append(response(400, json=body))
+    fake_httpx.responses.append(queued_response(400, json=body))
 
     with pytest.raises(ChannelDeliveryError) as excinfo:
         await send_message(PHONE_NUMBER_ID, ALLOWED_A, "hi")

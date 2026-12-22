@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 
 from pydantic import BaseModel
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry import _SpecApp as SpecApp
 from tai42_skeleton.app.route_registry import load_api_routes, route_registry
@@ -58,7 +59,12 @@ def test_declared_destructive_route_emits_x_destructive():
         return {}
 
     register_operation_route(
-        SpecApp(), operation_metadata_of(wipe), path="/api/things/wipe", method="POST", action="write"
+        SpecApp(),
+        operation_metadata_of(wipe),
+        path="/api/things/wipe",
+        method="POST",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
     )
 
     # The emitter reads the registry; find the recorded route directly and emit.
@@ -89,11 +95,16 @@ def test_declared_metadata_drives_statuses_not_ast():
         return {}
 
     register_operation_route(
-        SpecApp(), operation_metadata_of(doit), path="/api/things/do", method="POST", action="write"
+        SpecApp(),
+        operation_metadata_of(doit),
+        path="/api/things/do",
+        method="POST",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
     )
     meta = next(r for r in route_registry.routes() if r.path == "/api/things/do")
-    # 409 (declared ConflictError) + 401 (authed). No AST-divined 500.
-    assert set(meta.error_statuses) == {401, 409}
+    # 409 (declared ConflictError) + 401 (authed) + the body parse's 400 and 422. No AST-divined 500.
+    assert set(meta.error_statuses) == {400, 401, 409, 422}
     assert meta.destructive is False
 
 
@@ -118,7 +129,12 @@ def test_converted_route_appears_in_api_routes():
         return {}
 
     register_operation_route(
-        SpecApp(), operation_metadata_of(ping), path="/api/things/ping", method="POST", action="write"
+        SpecApp(),
+        operation_metadata_of(ping),
+        path="/api/things/ping",
+        method="POST",
+        action="write",
+        door=TEST_ROUTES_DOOR.name,
     )
     paths = {r.path for r in load_api_routes()}
     assert "/api/things/ping" in paths

@@ -9,9 +9,11 @@ from typing import Any
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
 from tai42_contract.app import tai42_app
+from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.net.request_body import RequestBodyTooLargeError
 from tai42_kit.settings import NotConfiguredError
 
+from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_whatsapp.inbound.auth import (
     SignatureRejectedError,
     auth_error_response,
@@ -22,11 +24,14 @@ from tai42_channel_whatsapp.inbound.envelope import as_list, iter_values
 from tai42_channel_whatsapp.inbound.messages import handle_message
 from tai42_channel_whatsapp.inbound.status import handle_status
 
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
+
 logger = logging.getLogger(__name__)
 
 
 @tai42_app.http.custom_route(
     "/inbound",
+    door=CHANNEL_DOOR_NAME,
     methods=["GET", "POST"],
     summary="WhatsApp webhook (verification + messages + delivery statuses)",
     tags=["channels"],
@@ -40,13 +45,14 @@ async def whatsapp_inbound(request: Request) -> Response:
     POST order is load-bearing: bounded body read (413) → X-Hub-Signature-256
     (nothing trusted before it) → parse → dispatch. A single POST batches many
     entries/changes/messages/statuses; every one is processed. Each status records
-    a delivery receipt; each message runs wamid claim → pending-question
+    a delivery receipt; each message runs the wamid claim → pending-question
     correlation → bridge on a MISS. A correlated reply forwards to the callback
     door; a bridge message with no route is logged and skipped (the provider must
     not retry a permanently-unrouted address). A propagating (non-LookupError)
     failure surfaces as a 5xx so Meta redelivers the whole batch — safe because
-    each message claims its own wamid (a failed one releases its claim), so
-    already-handled ones are skipped.
+    each message is claimed on its own wamid, so already-handled ones are skipped.
+    With no such failure, a message another delivery is handling now answers the batch
+    503, so Meta redelivers it once that delivery has finished.
     """
     if request.method == "GET":
         return verify_handshake(request)
@@ -61,28 +67,33 @@ async def whatsapp_inbound(request: Request) -> Response:
     except ValueError:
         return PlainTextResponse("invalid JSON", status_code=400)
 
-    first_error: Exception | None = None
+    failures: list[Exception] = []
     for value in iter_values(payload):
-        error = await _process_value(value)
-        if error is not None and first_error is None:
-            first_error = error
-    if first_error is not None:
-        # An earlier item's failure never abandons later independent items: they
-        # commit their own claim/correlation above, then the batch 5xx's for the
-        # failed item only, which retries under its own wamid on redelivery.
-        raise first_error
+        failures.extend(await _process_value(value))
+    # An earlier item's failure never abandons later independent items: they commit their own
+    # claim/correlation above, then the batch fails for the failed items only, which retry under
+    # their own wamids on redelivery. A real failure outranks a message still in flight.
+    first_real = next((failure for failure in failures if not isinstance(failure, DeliveryInFlightError)), None)
+    if first_real is not None:
+        raise first_real
+    if failures:
+        logger.info(
+            "whatsapp inbound %s being handled by another delivery; batch answered 503",
+            ", ".join(str(failure) for failure in failures),
+        )
+        return PlainTextResponse("delivery in flight", status_code=503)
     return Response(status_code=200)
 
 
-async def _process_value(value: dict[str, Any]) -> Exception | None:
-    """Dispatch every status then every message in one webhook value, returning the FIRST propagating failure or None.
+async def _process_value(value: dict[str, Any]) -> list[Exception]:
+    """Dispatch every status then every message in one webhook value, returning the propagating failures in order.
 
     Processes all of them even if some fail.
     A non-object ``statuses``/``messages`` item is odd and skipped (logged), never
     a 500. A per-item propagating (non-LookupError) failure does not abort the
-    batch — it is remembered so the caller can re-raise a single aggregated error.
+    batch — it is remembered so the caller can answer for the batch.
     """
-    first_error: Exception | None = None
+    failures: list[Exception] = []
     for status in as_list(value.get("statuses")):
         if not isinstance(status, dict):
             logger.warning("whatsapp status item is not an object; skipping: %r", status)
@@ -90,8 +101,7 @@ async def _process_value(value: dict[str, Any]) -> Exception | None:
         try:
             await handle_status(status)
         except Exception as exc:
-            if first_error is None:
-                first_error = exc
+            failures.append(exc)
     for message in as_list(value.get("messages")):
         if not isinstance(message, dict):
             logger.warning("whatsapp message item is not an object; skipping: %r", message)
@@ -99,6 +109,5 @@ async def _process_value(value: dict[str, Any]) -> Exception | None:
         try:
             await handle_message(message, value)
         except Exception as exc:
-            if first_error is None:
-                first_error = exc
-    return first_error
+            failures.append(exc)
+    return failures

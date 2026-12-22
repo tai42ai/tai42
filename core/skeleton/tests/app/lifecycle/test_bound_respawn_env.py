@@ -29,8 +29,8 @@ from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
 from tai42_skeleton.config.deployment_env import DeploymentOwnership, reset_deployment_env
 from tai42_skeleton.manifest import Manifest
 
+from ..._deployment_env import recapture_deployment_env
 from ..._fakes.bus import FakeBus
-from ..._helpers import recapture_deployment_env
 
 _BUS_KEY = "TAI_BUS_HEARTBEAT_TTL"
 _BUS_URL = "redis://bus.test:6379/0"
@@ -42,13 +42,11 @@ def _restore_process_env_and_registry() -> Iterator[None]:
     """Restore ``os.environ``, the epoch's loaded-key tracker and the settings registry around each test."""
     env = dict(os.environ)
     loaded = set(applied_env._loaded_env_keys)
-    registered = dict(settings_registry._REGISTRY)
-    yield
+    with settings_registry.registrations_kept():
+        yield
     os.environ.clear()
     os.environ.update(env)
     applied_env._loaded_env_keys = loaded
-    settings_registry._REGISTRY.clear()
-    settings_registry._REGISTRY.update(registered)
     reset_all_settings()
 
 

@@ -17,6 +17,8 @@ import pytest
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
+from tai42_contract.sessions import SessionRecord
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -24,24 +26,14 @@ from tai42_skeleton.conversations.persons import ConversationPersonStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 
-from .conftest import create_record, standing_person
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
-from .test_read_doors import _Caller, _DictManager
+from .._fakes.access_control_gate import set_access_control
+from .conftest import RecordingSaver, ResolvedCaller, conversations_router, create_record, standing_person
+from .fake_record_redis import FakeRecordRedis
+from .read_doors_harness import READ_ROUTE, RoutingRowsManager
 
 #: An OIDC-minted principal — the case a path-borne id cannot carry at all.
 _PRINCIPAL = "oidc:google:1234"
 _THREAD = f"bridge:chat:{quote(_PRINCIPAL, safe='')}/user-7"
-
-
-def _router():
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app.instance import app as skeleton_app
-
-    with tai42_app.bound(skeleton_app):
-        from tai42_skeleton.routers import conversations as router
-
-    return router
 
 
 @pytest.fixture
@@ -60,15 +52,18 @@ def client(monkeypatch) -> TestClient:
     monkeypatch.setattr(
         importlib.import_module("tai42_skeleton.conversations.records"),
         "client_ctx",
-        make_record_client_ctx(fake),
+        client_ctx_yielding(fake),
     )
-    router = _router()
+    router = conversations_router()
+    # The deployment's own principal owns every route with access control off: the one check admits the
+    # route reads.
+    set_access_control(monkeypatch, enable=False)
 
     async def _resolve():
-        return _Caller("root", is_admin=True)
+        return ResolvedCaller("root", is_admin=True)
 
-    seam_pkg = router._list_conversation_threads_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: _DictManager())
+    seam_pkg = router._delete_conversation_thread_op.__globals__["_pkg"]
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: RoutingRowsManager())
     monkeypatch.setattr(seam_pkg, "resolve_caller", _resolve)
     routes = [
         Route("/api/conversations/{route_name}/threads", router.list_conversation_threads, methods=["GET"]),
@@ -91,7 +86,7 @@ async def _seed() -> None:
         ConversationRecord(
             message_id="t0",
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             thread_id=_THREAD,
             client_address=f"{quote(_PRINCIPAL, safe='')}/user-7",
             caller_principal=_PRINCIPAL,
@@ -125,39 +120,34 @@ async def test_the_transcript_serves_the_tail_order(client):
     assert response.json()["data"]["order"] == "desc"
 
 
-async def test_a_missing_thread_id_is_a_loud_400(client):
-    response = client.get("/api/conversations/chat/transcript")
+@pytest.mark.parametrize(
+    ("query", "member", "refusal"),
+    [
+        ({}, "thread_id", "missing"),
+        ({"thread_id": ""}, "thread_id", "string_too_short"),
+        ({"thread_id": " "}, "thread_id", "string_pattern_mismatch"),
+        ({"thread_id": _THREAD, "order": "newest"}, "order", "literal_error"),
+        ({"thread_id": _THREAD, "page_size": "0"}, "page_size", "greater_than_equal"),
+        ({"thread_id": _THREAD, "page_size": "many"}, "page_size", "int_parsing"),
+    ],
+)
+async def test_a_transcript_query_its_model_refuses_is_a_422_naming_the_member(client, query, member, refusal):
+    response = client.get("/api/conversations/chat/transcript", params=query)
 
-    assert response.status_code == 400
-    assert "thread_id is required" in response.json()["error"]
-
-
-async def test_a_blank_thread_id_is_a_loud_400(client):
-    response = client.get("/api/conversations/chat/transcript", params={"thread_id": ""})
-
-    assert response.status_code == 400
-    assert "non-blank" in response.json()["error"]
-
-
-async def test_an_unknown_order_is_a_loud_400(client):
-    await _seed()
-
-    response = client.get("/api/conversations/chat/transcript", params={"thread_id": _THREAD, "order": "newest"})
-
-    assert response.status_code == 400
-    assert "order must be one of" in response.json()["error"]
+    assert response.status_code == 422
+    assert response.json() == {"error": "invalid query parameters", "fields": [{"loc": [member], "type": refusal}]}
 
 
 async def test_the_thread_listing_answers_the_envelope(client):
     await _seed()
 
-    response = client.get("/api/conversations/chat/threads?page=1&pageSize=1")
+    response = client.get("/api/conversations/chat/threads?page_size=1")
 
     assert response.status_code == 200
     body = response.json()["data"]
     assert body["items"][0]["thread_id"] == _THREAD
-    assert body["page"] == 1
     assert body["page_size"] == 1
+    assert body["next_cursor"] is None
     # The envelope carries the LOUD truncation flag; an unfiltered listing is never truncated.
     assert body["truncated"] is False
 
@@ -194,11 +184,20 @@ async def test_the_message_search_leg_answers_the_envelope(client):
     assert miss.json()["data"]["items"] == []
 
 
-async def test_the_message_search_leg_requires_q(client):
-    response = client.get("/api/conversations/chat/messages/search")
+@pytest.mark.parametrize(
+    ("query", "member", "refusal"),
+    [
+        ({}, "q", "missing"),
+        ({"q": ""}, "q", "string_too_short"),
+        ({"q": " "}, "q", "string_pattern_mismatch"),
+        ({"q": "widget", "page_size": "0"}, "page_size", "greater_than_equal"),
+    ],
+)
+async def test_a_message_search_query_its_model_refuses_is_a_422_naming_the_member(client, query, member, refusal):
+    response = client.get("/api/conversations/chat/messages/search", params=query)
 
-    assert response.status_code == 400
-    assert "q is required" in response.json()["error"]
+    assert response.status_code == 422
+    assert response.json() == {"error": "invalid query parameters", "fields": [{"loc": [member], "type": refusal}]}
 
 
 async def test_the_transcript_q_filters_over_the_query(client):
@@ -214,26 +213,21 @@ async def test_the_transcript_q_filters_over_the_query(client):
     assert miss.json()["data"]["items"] == []
 
 
-@pytest.mark.parametrize("query", ["?page=nope", "?pageSize=many"])
-async def test_a_non_integer_page_is_a_loud_400(client, query):
-    response = client.get(f"/api/conversations/chat/threads{query}")
+@pytest.mark.parametrize(
+    ("query", "refusal"), [("page_size=many", "int_parsing"), ("page_size=0", "greater_than_equal")]
+)
+async def test_a_thread_listing_query_its_model_refuses_is_a_422_naming_the_member(client, query, refusal):
+    response = client.get(f"/api/conversations/chat/threads?{query}")
+
+    assert response.status_code == 422
+    assert response.json() == {"error": "invalid query parameters", "fields": [{"loc": ["page_size"], "type": refusal}]}
+
+
+async def test_a_malformed_cursor_is_a_loud_400(client):
+    response = client.get("/api/conversations/chat/threads?cursor=not-a-cursor")
 
     assert response.status_code == 400
-    assert "must be integers" in response.json()["error"]
-
-
-async def test_a_page_below_one_is_a_loud_400(client):
-    response = client.get("/api/conversations/chat/threads?page=0")
-
-    assert response.status_code == 400
-    assert "must be >= 1" in response.json()["error"]
-
-
-async def test_a_page_past_the_maximum_is_a_loud_400(client):
-    response = client.get(f"/api/conversations/chat/threads?page={2**62}")
-
-    assert response.status_code == 400
-    assert "page must be <=" in response.json()["error"]
+    assert "'cursor' is malformed" in response.json()["error"]
 
 
 # -- the item-level thread delete door ------------------------------------------------------
@@ -241,50 +235,23 @@ async def test_a_page_past_the_maximum_is_a_loud_400(client):
 _DELETE_THREAD = "bridge:chat:+15550001111"
 
 
-class _RecordingSaver:
-    def __init__(self) -> None:
-        self.deleted: list[str] = []
-
-    async def adelete_thread(self, thread_id: str) -> None:
-        self.deleted.append(thread_id)
-
-
 @pytest.fixture
-def delete_client(monkeypatch) -> tuple[TestClient, _RecordingSaver]:
+def delete_client(monkeypatch, checkpoint_saver: RecordingSaver) -> tuple[TestClient, RecordingSaver]:
     """The delete door mounted over the same fake redis, with the checkpoint access path
     stubbed so the door's memory delete is captured rather than dialled at a real provider."""
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
     fake.seed_route("chat")
-    ctx = make_record_client_ctx(fake)
+    ctx = client_ctx_yielding(fake)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.records"), "client_ctx", ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.utils.redis_lease"), "client_ctx", ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.persons"), "client_ctx", ctx)
-    router = _router()
+    router = conversations_router()
 
     seam_pkg = router._delete_conversation_thread_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: _DictManager())
-
-    saver = _RecordingSaver()
-
-    class _FakeRegistry:
-        async def get_checkpointer(self, provider: str, conn_string: str | None) -> _RecordingSaver:
-            return saver
-
-    class _FakeProviderSettings:
-        checkpoint = "memory"
-        checkpoint_conn_string = None
-
-    monkeypatch.setattr(
-        importlib.import_module("tai42_kit.llm.checkpoint.checkpoint_registry"),
-        "checkpoint_registry",
-        lambda: _FakeRegistry(),
-    )
-    monkeypatch.setattr(
-        importlib.import_module("tai42_kit.llm.settings"),
-        "llm_provider_settings",
-        lambda: _FakeProviderSettings(),
-    )
+    # A tool route: its thread's forget deletes the thread's checkpoint.
+    tool_route = READ_ROUTE.model_copy(update={"target_kind": "tool", "target_name": "echo-tool"})
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: RoutingRowsManager(tool_route))
 
     routes = [
         Route(
@@ -293,7 +260,7 @@ def delete_client(monkeypatch) -> tuple[TestClient, _RecordingSaver]:
             methods=["DELETE"],
         )
     ]
-    return TestClient(Starlette(routes=routes)), saver
+    return TestClient(Starlette(routes=routes)), checkpoint_saver
 
 
 async def _seed_channel_record(
@@ -307,10 +274,9 @@ async def _seed_channel_record(
         ConversationRecord(
             message_id=message_id,
             route_name="chat",
-            door="channel",
+            door="channel:twilio",
             thread_id=thread_id,
             client_address="+15550001111",
-            channel="twilio",
             our_identity="+15550001111",
             origin="client",
             inbound_text="ask",
@@ -340,6 +306,18 @@ async def test_delete_thread_door_answers_200_and_forgets_the_memory(delete_clie
     assert saver.deleted == [_DELETE_THREAD]
 
 
+@pytest.mark.usefixtures("no_database")
+async def test_delete_thread_door_forgets_a_tool_route_s_thread_on_a_deployment_with_no_database(delete_client):
+    client, saver = delete_client
+    await _seed_channel_record("d0", _DELETE_THREAD, status=DeliveryStatus.DELIVERED, intake_token=None)
+
+    response = client.delete("/api/conversations/chat/thread", params={"thread_id": _DELETE_THREAD})
+
+    assert response.status_code == 200, response.text
+    assert response.json()["data"]["removed"] == 1
+    assert saver.deleted == [_DELETE_THREAD]
+
+
 async def test_delete_thread_door_round_trips_a_slash_bearing_id_through_the_query(delete_client):
     # An api-door id carries a ``/`` (the ``{principal}/{end user}`` address) that no path
     # spelling round-trips; the query value reaches the door verbatim.
@@ -353,13 +331,20 @@ async def test_delete_thread_door_round_trips_a_slash_bearing_id_through_the_que
     assert saver.deleted == [_THREAD]
 
 
-async def test_delete_thread_door_with_no_thread_id_is_a_loud_400(delete_client):
+@pytest.mark.parametrize(
+    ("query", "refusal"),
+    [("", "missing"), ("?thread_id=", "string_too_short"), ("?thread_id=%20", "string_pattern_mismatch")],
+)
+async def test_delete_thread_door_with_no_thread_id_is_a_422_naming_it(delete_client, query, refusal):
     client, saver = delete_client
 
-    response = client.delete("/api/conversations/chat/thread")
+    response = client.delete(f"/api/conversations/chat/thread{query}")
 
-    assert response.status_code == 400
-    assert "thread_id is required" in response.json()["error"]
+    assert response.status_code == 422
+    assert response.json() == {
+        "error": "invalid query parameters",
+        "fields": [{"loc": ["thread_id"], "type": refusal}],
+    }
     assert saver.deleted == []
 
 
@@ -426,7 +411,9 @@ async def test_delete_thread_door_answers_503_when_a_foreign_worker_holds_the_le
 
 
 @pytest.fixture
-def person_delete_client(monkeypatch) -> tuple[TestClient, _RecordingSaver, FakeRecordRedis]:
+def person_delete_client(
+    monkeypatch, checkpoint_saver: RecordingSaver
+) -> tuple[TestClient, RecordingSaver, FakeRecordRedis]:
     """The person-erase door mounted over the same fake redis (records AND the person store
     share it), with the checkpoint access path stubbed so the aggregated thread's memory
     delete is captured rather than dialled at a real provider. Answers the client, the saver and
@@ -434,38 +421,17 @@ def person_delete_client(monkeypatch) -> tuple[TestClient, _RecordingSaver, Fake
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
     fake.seed_route("chat")
-    ctx = make_record_client_ctx(fake)
+    ctx = client_ctx_yielding(fake)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.records"), "client_ctx", ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.conversations.persons"), "client_ctx", ctx)
     monkeypatch.setattr(importlib.import_module("tai42_skeleton.utils.redis_lease"), "client_ctx", ctx)
-    router = _router()
+    router = conversations_router()
 
     seam_pkg = router._delete_conversation_person_op.__globals__["_pkg"]
-    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: _DictManager())
-
-    saver = _RecordingSaver()
-
-    class _FakeRegistry:
-        async def get_checkpointer(self, provider: str, conn_string: str | None) -> _RecordingSaver:
-            return saver
-
-    class _FakeProviderSettings:
-        checkpoint = "memory"
-        checkpoint_conn_string = None
-
-    monkeypatch.setattr(
-        importlib.import_module("tai42_kit.llm.checkpoint.checkpoint_registry"),
-        "checkpoint_registry",
-        lambda: _FakeRegistry(),
-    )
-    monkeypatch.setattr(
-        importlib.import_module("tai42_kit.llm.settings"),
-        "llm_provider_settings",
-        lambda: _FakeProviderSettings(),
-    )
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: RoutingRowsManager())
 
     routes = [Route("/api/conversations/persons/{person_id}", router.delete_conversation_person, methods=["DELETE"])]
-    return TestClient(Starlette(routes=routes), raise_server_exceptions=False), saver, fake
+    return TestClient(Starlette(routes=routes), raise_server_exceptions=False), checkpoint_saver, fake
 
 
 async def test_delete_person_door_erases_an_unknown_person_idempotently(person_delete_client):
@@ -531,3 +497,41 @@ async def test_delete_person_door_answers_the_409_for_a_write_that_landed_while_
     }
     assert fake._strings.get(settings.keyspace.person_key("p-1")) is not None
     assert fake._strings.get(settings.keyspace.person_erasing_key("p-1")) is not None
+
+
+@pytest.mark.parametrize(("query", "force"), [("", False), ("&force=true", True)])
+def test_the_delete_door_hands_its_force_to_the_session_s_close(delete_client, monkeypatch, query, force):
+    client, checkpoint_saver = delete_client
+    router = conversations_router()
+    seam_pkg = router._delete_conversation_thread_op.__globals__["_pkg"]
+    monkeypatch.setattr(seam_pkg, "get_conversations_manager", lambda: RoutingRowsManager(READ_ROUTE))
+    closed: list[tuple[str, bool]] = []
+
+    async def map_entry(kind: str, name: str, key: str) -> str:
+        return "s-1"
+
+    async def reached_session(session_id: str) -> SessionRecord:
+        return SessionRecord.model_construct(id=session_id, state="idle", open_work={})
+
+    async def close_reached(record: SessionRecord, force: bool) -> dict:
+        closed.append((record.id, force))
+        return {}
+
+    thread_sessions = importlib.import_module("tai42_skeleton.operations.conversations.thread_sessions")
+    monkeypatch.setattr(thread_sessions, "map_entry", map_entry)
+    monkeypatch.setattr(thread_sessions, "reached_session", reached_session)
+    monkeypatch.setattr(thread_sessions, "close_reached", close_reached)
+
+    resp = client.delete(f"/api/conversations/chat/thread?thread_id=bridge:chat:%2B15550001111{query}")
+
+    assert resp.status_code == 200, resp.text
+    assert closed == [("s-1", force)] * (2 if force else 1)
+    assert checkpoint_saver.deleted == []
+
+
+def test_a_force_that_reads_as_no_boolean_is_a_422_naming_it(delete_client):
+    client, checkpoint_saver = delete_client
+    resp = client.delete("/api/conversations/chat/thread?thread_id=bridge:chat:%2B15550001111&force=maybe")
+    assert resp.status_code == 422
+    assert resp.json() == {"error": "invalid query parameters", "fields": [{"loc": ["force"], "type": "bool_parsing"}]}
+    assert checkpoint_saver.deleted == []

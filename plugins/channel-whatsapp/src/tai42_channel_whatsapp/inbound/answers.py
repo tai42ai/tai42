@@ -19,6 +19,7 @@ from tai42_contract.interactions.models import LocationElement, MediaItem
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 from tai42_kit.utils.data.form_text import render_form_text
 
+from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
     correlation_key,
@@ -66,10 +67,10 @@ async def resolve_answer(
       (``owns_retry_notice=True``, so the ladder sent NO participant notice): re-send a fresh
       Flow carrying the door's own reason so the participant can answer again in place.
     * ``FORWARDED`` / ``BRIDGED`` / ``RETRY_KEPT`` on a text/select ask (the ladder sent
-      the generic notice) — done; the wamid's claim stays, so a redelivery is not re-processed.
+      the generic notice) — nothing more to do.
 
     An :class:`AnswerForwardError` (401/413/5xx / transport fault) propagates so Meta
-    redelivers and re-runs the ladder; the wamid's claim is released on that raise.
+    redelivers and re-runs the ladder; the raise releases the wamid's claim.
     """
     # Deferred import: ``forms`` depends on this module (the ladder + bridge), so the
     # form-recovery back-edge is imported here to keep the package import graph acyclic.
@@ -155,7 +156,7 @@ async def bridge_inbound(
     counted, naming the bound/key, never an opaque value) and bridges the turn without it — the
     participant's message is never lost to a params bound.
     """
-    params = bound_entry_params(params, mode=OverBoundParamsMode.DROP, door="whatsapp")
+    params = bound_entry_params(params, mode=OverBoundParamsMode.DROP, door=CHANNEL_DOOR_NAME)
     try:
         await tai42_app.conversations.accept(
             channel="whatsapp",

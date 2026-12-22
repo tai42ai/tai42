@@ -1,9 +1,8 @@
-"""Human-messaging facets: webhook verifiers, channels, conversations, and the ask facade."""
+"""Human-messaging facets: webhook verifiers, channels and conversations."""
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Collection, Mapping
-from contextlib import AbstractAsyncContextManager
+from collections.abc import Awaitable, Callable
 from typing import Any, Protocol, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -16,286 +15,11 @@ from tai42_contract.conversations import (
     InboundRejectionReason,
     TargetBindValidator,
 )
-from tai42_contract.interactions.answer_check import QuestionFormat
-from tai42_contract.interactions.asker import Ask
-from tai42_contract.interactions.models import FormReactionEvent, FormShapeError, LocationElement, MediaItem
-from tai42_contract.interactions.visit import ParkedEntry, RunAnswer, SettleVisitClaim, Visit, VisitOutcome
-from tai42_contract.states import StateContext
+from tai42_contract.interactions.models import (
+    LocationElement,
+    MediaItem,
+)
 from tai42_contract.webhooks import WebhookVerifier
-
-
-@runtime_checkable
-class AppInteractions(Protocol):
-    """The interactions namespace (``app.interactions``) — the ``ask`` facade and answer check."""
-
-    def check_answer(self, question: QuestionFormat, answer: Any) -> Any:
-        """Validate ``answer`` against ``question`` — the ONE answer check every door reaches.
-
-        ``question`` is a :class:`~tai42_contract.interactions.QuestionFormat` (the answer
-        format plus its payload — no stored request needed). RETURNS the answer the consumer
-        receives when it conforms — identical to the input for every format but FORM, whose
-        fields hidden by their ``visibleWhen`` conditional (evaluated on the submitted values)
-        are removed, so every answer door records the same effective answer. Raises
-        :class:`~tai42_contract.interactions.AnswerMismatchError` (carrying the failing field's
-        dotted path when the fault locates to one) otherwise. The answer door, the callback
-        door, a resumed run's ``visit`` and plugins all validate through this one callable so
-        every surface applies identical rules per format.
-        """
-        ...
-
-    def form_shape_errors(
-        self,
-        question: QuestionFormat,
-        values: Mapping[str, Any],
-        *,
-        fields: Collection[str] | None = None,
-        partial: bool = False,
-    ) -> list[FormShapeError]:
-        """Every FORM field whose value in ``values`` breaks its declared shape — the ONE shape check.
-
-        ``question`` is a FORM :class:`~tai42_contract.interactions.QuestionFormat`; the check runs
-        the same effective schema the answer door applies (per-send option lists, reaction-fed
-        choices typed only, fields hidden by their ``visibleWhen`` dropped) plus the platform date
-        constraints, and returns at most one :class:`~tai42_contract.interactions.FormShapeError` per
-        field (the first broken shape, in schema order) carrying a typed kind, the bound it names
-        and the platform's plain sentence. ``fields`` restricts the check to the named top-level
-        properties (one step of a stepped form); ``partial=True`` is a mid-form check: nothing is
-        demanded (no ``required`` error) and an absent field is not checked. Pure — no store read.
-        A surface calls it inside the form before the submit leaves it; the answer door refuses a
-        FORM answer with the first error's sentence and field. Raises ``ValueError`` when
-        ``question`` is not a FORM carrying an object schema.
-        """
-        ...
-
-    def question_format(
-        self,
-        answer_format: str,
-        *,
-        options: list[str] | None = None,
-        schema: dict[str, Any] | None = None,
-        data: dict[str, Any] | None = None,
-        pages: list[dict[str, Any]] | None = None,
-        reactions: dict[str, Any] | None = None,
-    ) -> QuestionFormat:
-        """The answer-check view of an ask with these arguments (the parameter names are the ``ask`` tool's own).
-
-        The stored ``format_payload`` minus EXTERNAL's delivery keys (``url``, ``verifier``), ready
-        for :meth:`check_answer`. Raises ``ValueError`` for an unknown format, an argument not valid
-        for the format, or a value of the wrong shape.
-        """
-        ...
-
-    async def react(
-        self, interaction_id: str, event: FormReactionEvent, partial_values: dict[str, Any]
-    ) -> dict[str, Any]:
-        """Run an OPEN reacting form's handler for ``event`` with the partial values — the ONE reaction seam.
-
-        A reacting form names a ``reaction_tool`` and declares its triggers in
-        ``format_payload["reactions"]``. Every reaction transport (a channel callback, the in-app
-        door) routes one event and the values filled so far here: it asserts the interaction is an
-        open reacting form, type-validates ``partial_values`` against the stored schema, runs the
-        asker's handler through ``run_tool`` under the stored rebound identity with a deadline,
-        validates the returned FORM UPDATE (``values``/``errors`` for declared fields, a ``null``
-        value clearing its field, ``options`` for option-bearing fields, ``display`` for declared
-        slots), and returns it.
-        STATELESS: it never records an answer, resolves the interaction, or rewrites the request.
-        A handler that raises or misses the deadline surfaces LOUDLY, never a stale/silent value.
-        Raises a :class:`~tai42_contract.interactions.FormReactionError` on a closed interaction, a
-        malformed request, or a handler failure; its ``reason`` is the door's sentence.
-        """
-        ...
-
-    async def assert_resume_authorized(self, interaction_id: str) -> None:
-        """Authorise the caller to resume (or deliver an outcome for) ``interaction_id`` — or raise.
-
-        A driver's continuation face and cross-driver chain-delivery tool call this with the id
-        they are about to resume/deliver-to, BEFORE producing any outcome, because those tools are
-        dispatchable by name at the run-tool door and the MCP edge. Authorised only inside the
-        platform's own drive (resume, kill or give-up) of that run: it passes iff the ambient
-        run-authorization context names ``interaction_id`` directly (the resume origin), OR the
-        interaction's stored run delivery identity matches the ambient one (another interaction of
-        the same run), OR ``interaction_id`` is a chain key in the driven interaction's recorded
-        chain lineage (a cross-driver chain re-entry of a caller the driven run is nested under).
-        Raises :class:`~tai42_contract.interactions.ParkResumeUnauthorizedError` for an external
-        caller (no origin), an id belonging to another run, or a chain key outside the lineage —
-        never a mere presence test. Raises :class:`~tai42_contract.interactions.ParkRunTakenDownError`
-        when the ambient drive belongs to a run the platform has taken down.
-        """
-        ...
-
-    def assert_delivery_authorized(self, completion_id: str | None) -> None:
-        """Authorise a door delivery-address tool to fire for ``completion_id`` — or raise.
-
-        A door's out-of-band delivery address is a registered tool the platform's delivery ladder
-        fires; the tool calls this at entry with the payload's ``completion_id`` before delivering
-        anything. It passes iff the ambient delivery-fire context is set AND equals
-        ``completion_id`` — a ``None`` id and a call outside any fire never pass. Raises
-        :class:`~tai42_contract.interactions.ParkDeliveryUnauthorizedError` otherwise, so a caller
-        naming the address tool directly at the run-tool door or the MCP edge delivers nothing.
-        """
-        ...
-
-    def redelivery_horizon_seconds(self) -> int:
-        """The platform's redelivery retention horizon in seconds.
-
-        The continuation-due record ages out at it and the reaper caps its redelivery backoff at
-        it, so no resume redelivery fires past it. A resuming driver derives its own
-        resolution-record retention from this value rather than a hard-coded guess.
-        """
-        ...
-
-    def callback_url_prefix(self) -> str | None:
-        """The absolute URL prefix every callback URL this platform mints starts with.
-
-        ``{public base}/api/interactions/callback/``; ``None`` when the deployment configures no
-        public base. A component that POSTs an answer to a stored callback URL pins it against this
-        prefix first.
-        """
-        ...
-
-    @property
-    def visit(self) -> Visit:
-        """The bound, :class:`~tai42_contract.interactions.Visit`-typed shared-visit callable.
-
-        The ONE seam every door drives a parkable run through: it runs the cancel / resume / take /
-        start order once for every caller (checks everything before doing anything, cancels,
-        resumes or takes at most one action besides cancel, starts the target when nothing was
-        resumed, normalises what came back), and returns a
-        :class:`~tai42_contract.interactions.VisitOutcome`. A door resolves its own jqs to plain
-        values and hands them in; the generic ``list_parked`` / ``resume_parked`` / ``cancel_parked``
-        below are thin wrappers over this same seam.
-        """
-        ...
-
-    @property
-    def settle_visit_claim(self) -> SettleVisitClaim:
-        """The bound :class:`~tai42_contract.interactions.SettleVisitClaim` read of a visit's claim.
-
-        Given the :class:`~tai42_contract.interactions.VisitAct` of a resume or take claim whose
-        ``committed`` notice a door never saw, it returns the ids no longer open in the interactions
-        store. An empty result proves the claim did not commit; a returned id was resolved by some
-        door, and the read does not say which.
-        """
-        ...
-
-    def run_answer(self, outcome: VisitOutcome) -> RunAnswer:
-        """The ONE :data:`~tai42_contract.interactions.RunAnswer` a run door hands back for a :class:`VisitOutcome`.
-
-        Discriminated on ``kind``: ``result`` carries the run's own value, ``asks`` the caller ask
-        entries the run parked with its re-park sentinel, ``parked`` the sentinel alone, ``none``
-        nothing. Both the synchronous run-tool door and the background submit's parked record
-        shape a run through this ONE callable, so a poller of either door reads identical bytes.
-        It never reveals a wrapped secret — the sync door reveals those on its own ``result`` and
-        every recorder masks its own copy. An ``asks``/``parked`` outcome carrying no sentinel
-        raises ``RuntimeError``.
-        """
-        ...
-
-    async def normalise_started(self, value: Any) -> VisitOutcome:
-        """Classify a raw start return into a ``started`` :class:`VisitOutcome` over the ambient subject.
-
-        The same normalisation :meth:`visit` applies to what its ``start`` returned — caller asks,
-        a re-park, or a final result — exposed for a door that already ran its start INSIDE its own
-        :meth:`visit` (a hook fire whose visit owns the run) and only needs the return classified,
-        so its record carries the same park answer both direct doors return.
-        """
-        ...
-
-    async def list_parked(self) -> list[ParkedEntry]:
-        """Every parked interaction on the current run's subject — the full parked entries.
-
-        Reads the ambient run's subject candidates and returns the union over its subject keys,
-        de-duplicated, each a :class:`~tai42_contract.interactions.ParkedEntry` with its id, status
-        (``asking``/``running``/``finished``/``failed``) and the question/answer fields a
-        state-backed entry carries. The same rows a door-contract jq reads as ``$parked``.
-        """
-        ...
-
-    async def list_parked_for(self, context: StateContext | None) -> list[ParkedEntry]:
-        """Every parked interaction on ``context``'s subject — the same entries as :meth:`list_parked`.
-
-        A parkable-driving door fetches this over its OWN
-        :class:`~tai42_contract.states.StateContext` once and feeds the list to the door-contract
-        evaluator as ``$parked``, keeping the contract evaluation a pure function of an injected
-        list rather than an ambient read. A ``None`` context has no subject and returns an empty
-        list.
-        """
-        ...
-
-    def current_fire_identity(self) -> tuple[str, str] | None:
-        """The ambient execution identity as the ``(user_id, fingerprint)`` pair a fire forwards, or ``None``.
-
-        A background task tool dispatched from within a door fire forwards this pair onto its worker
-        job so the deferred fire re-binds the SAME authority; ``None`` when no identity (or no
-        per-mint fingerprint) is bound, so nothing is forwarded and the deferred fire fails closed on
-        any credential seam rather than under a substituted principal.
-        """
-        ...
-
-    def bound_execution_identity_for_fire(
-        self, execution_key: str, fingerprint: str
-    ) -> AbstractAsyncContextManager[Any]:
-        """An ``async with`` binding ``execution_key``'s live-grant identity for a receiver-less door fire.
-
-        A scheduled fire has no live caller, so the door stores the firing identity (the execution
-        key's ``user_id`` and its per-mint ``fingerprint``) at create and binds it here at fire, so a
-        run that async-parks can rebind its continuation and a ``to="caller"`` resume acts under the
-        same authority. Homed beside the door's other kit-reachable seams so a backend plugin binds a
-        scheduled fire's identity without importing the skeleton. Raises when the key no longer
-        carries authority — the fire fails closed, never under a substituted principal.
-        """
-        ...
-
-    async def resume_parked(self, interaction_id: str, payload: Any = ...) -> VisitOutcome:
-        """Resume a parked caller ask with ``payload``, or TAKE its waiting outcome when omitted.
-
-        With ``payload`` given it resumes the ``asking`` caller ask ``interaction_id`` and returns
-        the resumed run's normalised outcome; with ``payload`` omitted it TAKES a ``finished``
-        entry's waiting outcome (``kind="result"``) or re-raises a ``failed`` one as
-        :class:`~tai42_contract.interactions.ParkableRunFailedError`. A live inline receiver, so the
-        resumed run's terminal is returned inline rather than delivered out of band.
-        """
-        ...
-
-    async def cancel_parked(self, ids: list[str]) -> VisitOutcome:
-        """Kill the whole run of every parked interaction named in ``ids`` on the current run's subject.
-
-        Each id is torn down through the one teardown seam, which takes the whole run down: every open
-        ask of the run, nested runs included and the callers waiting on it; nothing of the run is
-        resumed and nothing is said to the person (the channel that delivered an ask releases what it
-        held for it, and a door that started the run is delivered ``withdrawn`` once); returns a
-        :class:`~tai42_contract.interactions.VisitOutcome` naming the ids cancelled. An id outside
-        the run's own parked list raises :class:`~tai42_contract.interactions.ParkedEntryGoneError`
-        with nothing cancelled.
-        """
-        ...
-
-    async def settle_chained_terminal(self, chain_key: str, result: Any) -> Any:
-        """Return a chained run's terminal ``result`` with the output stages captured for ``chain_key`` applied.
-
-        A chained run fires its terminal along its routing through this settle: the output stages
-        of the preset dispatches its park sat under, captured at the park for the routing keyed
-        ``chain_key``, apply in order, innermost first. A stage that refuses the result settles it
-        to a :class:`~tai42_contract.interactions.RunFailed` naming the preset. With no stages
-        captured for the key the result is returned unchanged.
-        """
-        ...
-
-    @property
-    def ask(self) -> Ask:
-        """The bound, :class:`~tai42_contract.interactions.Ask`-typed ``ask`` callable.
-
-        An in-process plugin asks a human without importing the skeleton:
-        ``await tai42_app.interactions.ask(question, ..., mode="async",
-        expiry_at=...)``. The return shape is the ``Ask`` contract's:
-        ``mode="sync"`` returns an :class:`~tai42_contract.interactions.AskAnswer`,
-        ``mode="async"`` returns a ``SuspendedInteraction``. Its full call signature is the ``Ask``
-        Protocol's, including the per-ask ``on_mismatch`` digression policy and
-        the ``wording`` catalogue a channel-delivered ask carries. A facade
-        EXPOSURE of the skeleton helper through the already-typed Protocol — no new
-        ask semantics.
-        """
-        ...
 
 
 @runtime_checkable
@@ -315,7 +39,7 @@ class AppWebhookVerifiers(Protocol):
     def get(self, name: str) -> WebhookVerifier:
         """Fetch a registered verifier by name; raise loudly on an unknown name.
 
-        Resolution happens when a verifier is bound to a public webhook door, so
+        Resolution happens when a verifier is bound to a public webhook route, so
         an unknown name surfaces at bind time as a loud failure, never a
         silently-unverified door.
         """
@@ -327,13 +51,24 @@ class AppChannels(Protocol):
     """The channel registry namespace (``app.channels``) and inbound-answer ladder."""
 
     def register(self, name: str, channel: Channel) -> None:
-        """Register a :class:`Channel` under ``name``.
+        """Register a :class:`Channel` under ``name`` and declare its door, ``channel:<name>``.
 
         A channel plugin calls this through the ``tai42_app`` handle when its
         import-only ``channel_modules`` entry loads. Registering a name already
         taken raises loudly — a silent overwrite could swap the medium a live
         ask is delivered on. Raises ``ValueError`` when the channel declares a
         malformed ``identity_hint`` (see :class:`Channel`).
+        """
+        ...
+
+    def declare_door(self, name: str, module: str) -> None:
+        """Declare channel ``name``'s door, ``channel:<name>``.
+
+        The one declaration of a channel's door. :meth:`register` declares it, and every module of
+        a channel plugin that registers a route under it calls this at its import, before its first
+        registration, so the door exists whichever module a build imports first. ``module`` is the
+        calling module's ``__name__``: the owner is the plugin its mount binding names, else the
+        module's top-level package.
         """
         ...
 
@@ -478,8 +213,9 @@ class AppConversations(Protocol):
     ) -> str:
         """Accept one inbound channel message, persist it, and return its ``message_id`` (a uuid4).
 
-        Routed to the ``door=channel`` route matching ``(channel, our_identity)``; the
-        turn runs as that route's execution key and answers back over the same channel.
+        Routed to the ``channel:<channel>`` route matching ``(channel, our_identity)``; the
+        turn runs as that route's ``runs_as`` key (the deployment, with access control off) and
+        answers back over the same channel.
         Idempotent on ``(channel, provider_message_id)`` — a redelivery returns the
         existing ``message_id`` and starts no second turn. Raises when no route matches.
         ``medium_message_id`` is the id the medium gives the message itself, the one a later
@@ -547,10 +283,11 @@ class AppConversations(Protocol):
         """Ingest a channel's out-of-band delivery receipt for an outbound message.
 
         ``provider_message_id`` is one of the ids a prior ``notify`` or ``deliver`` returned,
-        resolved to its record through the outbound-id reverse index. ``FAILED`` marks the
-        record failed; ``DELIVERED`` confirms a ``provisional`` record. ``errors`` is the
-        provider's error detail, carried onto the trace receipt event of a recorded
-        ``notify_user`` send. Raises when the id resolves to no record.
+        resolved to its record through the outbound-id reverse index. The first report of a message
+        stands. ``FAILED`` marks the record failed; ``DELIVERED`` confirms it once every message it
+        sent is reported delivered. ``errors`` is the provider's error detail, carried onto the
+        trace receipt event of a recorded ``notify_user`` send. Raises when the id resolves to no
+        record.
         """
         ...
 
@@ -618,19 +355,19 @@ class AppConversations(Protocol):
         """
         ...
 
-    async def pending_messages(self, thread_id: str, *, after: str) -> list[PendingMessage]:
-        """The thread's participant messages accepted after ``after`` and not yet carried into a turn.
+    async def pending_messages(self, *, after: str) -> list[PendingMessage]:
+        """The participant messages accepted after ``after`` on its own thread and not yet carried into a turn.
 
-        The ``accepted`` records with ``origin="client"`` and ``inbound_kind="message"`` on
-        ``thread_id`` whose acceptance follows the ``after`` message, in acceptance order, each a
-        :class:`PendingMessage`. Read-only and in-process (it reads the same thread index the turn
-        engine batches over), bounded by the thread's FIFO depth.
+        ``after`` is a ``message_id``. The ``accepted`` records with ``origin="client"`` and
+        ``inbound_kind="message"`` on that message's thread whose acceptance follows it, in
+        acceptance order, each a :class:`PendingMessage`. Read-only and in-process (it reads the
+        same thread index the turn engine batches over), bounded by the thread's FIFO depth.
 
         A body running inside a turn asks this — with ``after`` the turn's own lead ``message_id`` —
         to learn whether a newer message is waiting, so it can yield (raise
         :class:`~tai42_contract.conversations.TurnSupersededError`) before an expensive or
-        irreversible step. Outside a turn there is nothing pending by definition. An unknown
-        ``thread_id`` reads as an empty list; a record already left ``accepted`` is not pending.
+        irreversible step. Outside a turn there is no lead message to ask by. An ``after``
+        naming no record reads as an empty list; a record already left ``accepted`` is not pending.
         """
         ...
 

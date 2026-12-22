@@ -15,11 +15,8 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from pydantic import SecretStr
-
-pytest.importorskip("psycopg")
-
 from psycopg.errors import UndefinedTable
+from pydantic import SecretStr
 
 from tai42_kit.clients.settings import PostgresConnectionSettings
 from tai42_kit.db import migrations

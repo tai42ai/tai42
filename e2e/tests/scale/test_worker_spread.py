@@ -24,7 +24,6 @@ Two properties, each on the topology that can honestly show it:
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Callable
 from dataclasses import replace
 
@@ -32,7 +31,9 @@ import pytest
 
 from tai42_e2e import StackConfig, StackResources, wait_for_async
 from tai42_e2e.manifests import build_core_stack
+from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 from tai42_e2e.variants import Variants
 
 _WORKERS = 4
@@ -57,17 +58,12 @@ async def _drive_burst(stack: TaiStack, key: str, n: int) -> None:
     channel ``key``. gather without ``return_exceptions`` so ANY failed call
     raises — the zero-failures-under-width invariant."""
     api = stack.api()
-    await asyncio.gather(
-        *(
-            api.post("/api/run-tool", json={"tool_name": "e2e_record", "arguments": {"key": key, "value": "w"}})
-            for _ in range(n)
-        )
-    )
+    await asyncio.gather(*(run_result(api, "e2e_record", {"key": key, "value": "w"}) for _ in range(n)))
 
 
 def _worker_pids(stack: TaiStack, key: str) -> set[int]:
     """The distinct worker pids that recorded onto the probe channel ``key``."""
-    return {int(json.loads(record)["pid"]) for record in stack.records(key)}
+    return {int(record["pid"]) for record in decoded_records(stack, key)}
 
 
 @pytest.mark.needs("probe-tools", "process", "store:redis", "topology:workers=4")

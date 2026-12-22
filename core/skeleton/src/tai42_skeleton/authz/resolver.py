@@ -8,8 +8,10 @@ is synthesized from them — so it must chase both derivative maps, recursively,
 to the base while collecting what each preset BAKES along the way.
 
 If the base resolves to a projected operation, its metadata and the effective
-arguments are returned. If it resolves to a NON-operation tool (toolbox, plugin,
-keep-set), ``None`` is returned — per-tool authorization for those is out of scope.
+arguments are returned. If it resolves to anything else — a NON-operation tool (toolbox,
+plugin, keep-set), or a registered operation the projection did not make a tool, which the
+dispatch answers as an unknown tool — ``None`` is returned: per-tool authorization for those
+is out of scope.
 Neither answer is valid unless the operation surface is SETTLED, so mid-rebuild there
 is a third answer, a loud refusal.
 """
@@ -48,7 +50,7 @@ class ResolvedDispatch(NamedTuple):
 
 
 def _assert_capability_decidable(name: str, base: str, registry: Any) -> None:
-    """Assert that ``base`` missing from ``registry`` means it is a capability tool, not a mid-rebuild surface.
+    """Assert that ``base`` resolving to no projected operation in ``registry`` is an answer, not a mid-rebuild surface.
 
     Keyed on the registry's own SETTLED flag — no rebuild in flight AND non-empty. A
     reload that holds the process reload gate without touching the operation surface is
@@ -58,7 +60,7 @@ def _assert_capability_decidable(name: str, base: str, registry: Any) -> None:
         return
     raise OperationSurfaceUnsettledError(
         f"cannot authorize the dispatch of {name!r}: the operation surface is being rebuilt, so {base!r} "
-        f"being absent from the operation registry does not mean it is a capability tool — {REJECT_MESSAGE}"
+        f"resolving to no projected operation is no answer yet — {REJECT_MESSAGE}"
     )
 
 
@@ -88,7 +90,7 @@ def resolve_dispatch(
 ) -> ResolvedDispatch | None:
     """The operation a dispatched tool ``name`` ultimately runs and the arguments it runs with, or ``None``.
 
-    ``None`` is returned when the settled base is a registered NON-operation tool.
+    ``None`` is returned when the settled base is no projected operation's face.
 
     Raises :class:`OperationSurfaceUnsettledError` whenever the operation surface is
     mid-rebuild — neither its silence about the base nor a record it does hold is an
@@ -98,7 +100,7 @@ def resolve_dispatch(
     Chases the preset map (``PresetManager``) and the extension-branch map
     (``ToolRegistry._extend_tools`` via ``base_of``) alternately until the name stops
     moving, then returns the operation metadata if the settled base is a projected
-    operation. A resolution cycle terminates on the visited set.
+    operation's face. A resolution cycle terminates on the visited set.
 
     A preset's ``fixed_kwargs`` are constants a caller can neither supply nor override, so
     they are applied OVER the arguments handed in and the decision keys on what the
@@ -127,8 +129,9 @@ def resolve_dispatch(
                 continue
         break
 
-    if reg.has(current):
+    operation = reg.projected_face(current)
+    if operation is not None:
         _assert_record_usable(name, current, reg)
-        return ResolvedDispatch(reg.get(current), arguments)
+        return ResolvedDispatch(operation, arguments)
     _assert_capability_decidable(name, current, reg)
     return None

@@ -9,22 +9,20 @@ from __future__ import annotations
 import contextlib
 import os
 import shlex
-import shutil
-import signal
 import subprocess
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
+from tai42_kit.process_testing import kill_process
 from tai42_kit.sandbox.open_file_scan import OPEN_FILE_SCAN
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from .proc_stat import stat_flags, stat_start_time, wait_asleep
 from .process_namespace import PROCESS_NAMESPACE_MARKS
 
 pytestmark = [*PROCESS_NAMESPACE_MARKS, pytest.mark.usefixtures("ls_command")]
-
-_SCRIPT_TIMEOUT = 10
 
 # A ``VISIT`` that writes, for each process holding the file ``$want`` links to, its pid, its
 # process-group id, its session id and whether its table was read, then goes on.
@@ -93,8 +91,7 @@ def _holding_in_a_group_of_its_own(path: Path) -> Iterator[tuple[int, int]]:
             yield child, proc.pid
         finally:
             if child is not None:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(child, signal.SIGKILL)
+                kill_process(child)
             proc.kill()
 
 
@@ -104,7 +101,7 @@ def _scan(script: str) -> subprocess.CompletedProcess[str]:
         ["sh", "-c", OPEN_FILE_SCAN + script],
         capture_output=True,
         text=True,
-        timeout=_SCRIPT_TIMEOUT,
+        timeout=WAIT_TIMEOUT_S,
         check=False,
     )
 
@@ -152,13 +149,15 @@ def test_the_scan_visits_a_process_in_a_group_of_its_own_with_its_group_and_its_
         assert _report_holders(held, stat_start_time(pid)) == f"{pid} {pid} {sid} 0\n"
 
 
-def test_a_read_after_the_uid_of_a_process_that_ends_reads_its_own_file_under_bash(tmp_path: Path) -> None:
+# The shells an image's ``sh`` may be: the host's own, and bash.
+_SHELLS = ["sh", "bash"]
+
+
+@pytest.mark.parametrize("shell", _SHELLS)
+def test_a_read_after_the_uid_of_a_process_that_ends_reads_its_own_file(tmp_path: Path, shell: str) -> None:
     # bash reads a file in blocks and seeks back over what a read leaves, and keeps that rest for
     # the next read of ANY file when it cannot seek back, as in the status of a process that has
     # just ended: each read of a known file after the uid read must give that file's own line.
-    bash = shutil.which("bash")
-    if bash is None:
-        pytest.skip("bash is not on this host")
     known = tmp_path / "known"
     known.write_text("known\n")
     script = (
@@ -167,7 +166,7 @@ def test_a_read_after_the_uid_of_a_process_that_ends_reads_its_own_file_under_ba
         '[ "$line" = known ] || s=$((s + 1)); done; wait; done; echo "$s"'
     )
     result = subprocess.run(
-        [bash, "-c", OPEN_FILE_SCAN + script], capture_output=True, text=True, timeout=_SCRIPT_TIMEOUT, check=False
+        [shell, "-c", OPEN_FILE_SCAN + script], capture_output=True, text=True, timeout=WAIT_TIMEOUT_S, check=False
     )
     assert (result.returncode, result.stdout, result.stderr) == (0, "0\n", "")
 

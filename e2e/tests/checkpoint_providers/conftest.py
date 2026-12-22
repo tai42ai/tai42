@@ -47,11 +47,6 @@ def checkpoint_stack(
 @pytest.fixture(scope="module")
 def redis_checkpoint_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The checkpoint-provider stack on the ``redis`` provider, this stack's logical DB on the
-    module-capable checkpoint Redis. Skips when ``TAI_E2E_CHECKPOINT_REDIS_URL`` is unset."""
-    if infra.checkpoint_redis is None:
-        pytest.skip(
-            "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
-        )
+    module-capable checkpoint Redis."""
     builder = functools.partial(build_checkpoint_stack, provider="redis")
     yield from boot_stack(infra, tmp_path_factory.mktemp("checkpoint-redis"), builder, allocate_checkpoint_db=True)

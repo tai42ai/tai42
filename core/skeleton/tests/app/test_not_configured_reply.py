@@ -8,25 +8,20 @@ from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.presets import PresetBody
-from tai42_contract.storage import ObjectStat
-from tai42_contract.tools import TemplateRef
 from tai42_kit.settings import NotConfiguredError, require, require_secret
-from tai42_kit.template.references import assert_templates_stored
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.error_envelope import install_error_handlers
 from tai42_skeleton.app.route_registry import _SpecApp as SpecApp
 from tai42_skeleton.operations import (
-    BadRequestError,
     OperationRegistry,
     operation,
     operation_metadata_of,
     register_operation_route,
 )
 from tai42_skeleton.operations._broadcast import FleetBroadcastError, FleetResult
-from tai42_skeleton.operations.definition_door import definition_door
 from tai42_skeleton.operations.presets import authoring
 
-from .._fakes.recording_storage import RecordingStorage
 from .lifecycle._doubles import _Mixin
 
 _CHANNELS = [
@@ -52,11 +47,6 @@ def _hook_failure(*hooks: Callable[[], None]) -> Exception:
     with pytest.raises(RuntimeError) as raised:
         asyncio.run(_Mixin()._run_handlers(list(hooks), raise_on_error=True))
     return raised.value
-
-
-class _UnsetStorage(RecordingStorage):
-    async def stat(self, path: str) -> ObjectStat:
-        return require(None, "sample storage", "SAMPLE_STORAGE_ROOT")
 
 
 def _reply(exc: Exception) -> tuple[int, dict]:
@@ -102,43 +92,30 @@ def test_first_use_of_an_unconfigured_plugin_names_the_variable(subject: str, en
     async def use() -> dict:
         return {"secret": require_secret(None, subject, env_var)}
 
-    door = register_operation_route(SpecApp(), operation_metadata_of(use), path="/door", method="POST", action="write")
-    app = Starlette(routes=[Route("/door", door, methods=["POST"])])
+    handler = register_operation_route(
+        SpecApp(),
+        operation_metadata_of(use),
+        path="/door",
+        method="POST",
+        door=TEST_ROUTES_DOOR.name,
+        action="write",
+    )
+    app = Starlette(routes=[Route("/door", handler, methods=["POST"])])
     install_error_handlers(app)
     response = TestClient(app, raise_server_exceptions=False).post("/door", json={})
 
     assert (response.status_code, response.json()) == (501, {"error": f"{subject} is not configured: set {env_var}."})
 
 
-@pytest.mark.parametrize("ids", [["a"], ["a", "b"]], ids=["one id", "two ids"])
-def test_a_save_that_checks_stored_ids_names_the_variable(ids: list[str]):
-    @operation(summary="Save", tags=["sample"], registry=OperationRegistry(), no_body_reason="test fixture")
-    async def save() -> dict:
-        with definition_door("sample"):
-            refs = [TemplateRef(id=resource_id, site="body") for resource_id in ids]
-            await assert_templates_stored(_UnsetStorage(), refs, BadRequestError)
-        return {}
-
-    door = register_operation_route(SpecApp(), operation_metadata_of(save), path="/door", method="POST", action="write")
-    app = Starlette(routes=[Route("/door", door, methods=["POST"])])
-    install_error_handlers(app)
-    response = TestClient(app, raise_server_exceptions=False).post("/door", json={})
-
-    assert (response.status_code, response.json()) == (
-        501,
-        {"error": "sample storage is not configured: set SAMPLE_STORAGE_ROOT."},
-    )
-
-
 async def test_a_preset_dry_run_gives_no_verdict_on_the_draft(monkeypatch: pytest.MonkeyPatch):
     async def check(*_args, **_kwargs) -> None:
-        await assert_templates_stored(_UnsetStorage(), [TemplateRef(id="a", site="states[0].adapter")], ValueError)
+        require(None, "sample storage", "SAMPLE_STORAGE_ROOT")
 
     monkeypatch.setattr(authoring, "check_preset_body", check)
     body = PresetBody(base_tool="echo", description="d")
 
     with pytest.raises(NotConfiguredError, match="set SAMPLE_STORAGE_ROOT"):
-        await authoring._dry_run_body_error(body, name="demo")
+        await authoring._dry_run_body_error(body, name="demo", description_given=True)
 
 
 def test_every_unconfigured_hook_is_named():

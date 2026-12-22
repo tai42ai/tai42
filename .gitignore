@@ -12,6 +12,7 @@ dist/
 # JS toolchain
 node_modules/
 **/ui/test-results/
+e2e/playwright-target/test-results/
 **/ui/playwright-report/
 **/ui/.cache/
 
@@ -30,9 +31,10 @@ REAL_E2E_CREDENTIALS.env
 
 # coverage / tool caches
 .coverage
+.coverage.*
 .cache/
 site/
 
-# pytest --basetemp of the e2e suites: ci.yml pins e2e/stacks-tmp, a host run names its own .stacks-tmp*
-stacks-tmp/
+# pytest --basetemp of the e2e suites: ci.yml pins e2e/stacks-tmp-<invocation>, a host run names its own .stacks-tmp*
+stacks-tmp*/
 .stacks-tmp*/

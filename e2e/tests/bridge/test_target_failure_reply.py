@@ -2,7 +2,7 @@
 
 A target that fails with ``RunTerminalFailed(outcome, reply=...)`` has its ``reply`` shown to the
 visitor in place of the conversation door's fixed failure line; the internal ``outcome`` never
-reaches the visitor (a live turn keeps it in the record's admin-only ``error`` field):
+reaches the visitor (a live turn keeps it in the record's ``error`` field, the route owner's to read):
 
 * a LIVE turn: a ``target_kind=tool`` web route whose tool raises the failure at start;
 * a RESUMED turn: a tool-target park answered out of band on another worker, whose resume
@@ -23,15 +23,15 @@ from urllib.parse import urlencode
 
 import pytest
 
+from tai42_e2e.probe_records import wait_decoded_records
+from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
-    ERROR_ANSWER_TEXT,
     BridgeHarness,
     open_tool_target_web_visitor,
     outbound_message,
     park_tool_target_message,
-    wait_probe_record,
 )
 
 # The sentinel answer and reply the ``e2e_tool_target_deliver`` fixture reads as a NON-SUCCESS
@@ -56,7 +56,7 @@ def _out_texts(frames: list[tuple[str, dict]]) -> list[str]:
 
 
 async def _record_answering(bridge: BridgeHarness, route_name: str, answer: str) -> dict:
-    """The one admin record on ``route_name`` whose answer is ``answer``."""
+    """The one whole record on ``route_name``, as its owner reads it, whose answer is ``answer``."""
     hits = await bridge.api().get(f"/api/conversations/{route_name}/messages/search?{urlencode({'q': answer})}")
     records = [item for item in hits["items"] if item["answer"] == answer]
     assert len(records) == 1, f"expected one record answering {answer!r}, got {hits['items']!r}"
@@ -68,14 +68,14 @@ async def test_a_live_tool_turn_failing_with_a_reply_shows_the_visitor_the_reply
 ) -> None:
     identity = uniq("ttreply-site").replace("_", "-")
     route_name = uniq("ttreply-route").replace("_", "-")
-    execution_key = uniq("ttreply-exec")
+    runs_as = uniq("ttreply-exec")
     reason = uniq("ttreply-internal-detail")
     reply = f"Sorry, that option is no longer available ({uniq('ttreply')}). Pick another?"
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_failed_terminal_reply",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="web",
         our_identity=identity,
         start_expr=f"{{reason: {json.dumps(reason)}, reply: {json.dumps(reply)}}}",
@@ -93,7 +93,7 @@ async def test_a_live_tool_turn_failing_with_a_reply_shows_the_visitor_the_reply
     assert not any(ERROR_ANSWER_TEXT in text for text in out_texts), out_texts
     assert not any(reason in text for text in out_texts), f"the internal reason leaked: {out_texts!r}"
 
-    # The admin record keeps the internal detail in its error field.
+    # The route owner's whole record keeps the internal detail in its error field.
     record = await _record_answering(bridge, route_name, reply)
     assert record["answer_status"] == "error"
     assert reason in record["error"]
@@ -112,7 +112,7 @@ async def test_a_resumed_tool_turn_failing_with_a_reply_shows_the_visitor_the_re
         f"/api/interactions/{interaction_id}/answer", json={"answer": _ABORT_REPLY_ANSWER}
     )
     assert answered["status"] == "answered"
-    fired = await wait_probe_record(bridge, f"tool_target_deliver:{interaction_id}", deadline=20.0)
+    fired = await wait_decoded_records(bridge.stack, f"tool_target_deliver:{interaction_id}", deadline=20.0)
     assert fired[0]["status"] == "failed"
 
     out_texts = _out_texts(await web.frames(until=outbound_message(_ABORT_REPLY), deadline=40.0))
@@ -130,16 +130,16 @@ async def test_the_turn_after_a_failed_turn_reads_its_line_in_turn_unseen(
 ) -> None:
     identity = uniq("ttunseen-site").replace("_", "-")
     route_name = uniq("ttunseen-route").replace("_", "-")
-    execution_key = uniq("ttunseen-exec")
+    runs_as = uniq("ttunseen-runs-as")
     probe = uniq("ttunseen-probe")
     failing_text = uniq("ttunseen-fail")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     # A message starting with the failing marker starts the tool without its required ``value``, so the
     # tool seam fails the turn; any other message records the turn's ``unseen`` block under ``probe``.
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="web",
         our_identity=identity,
         start_expr=(
@@ -162,7 +162,7 @@ async def test_the_turn_after_a_failed_turn_reads_its_line_in_turn_unseen(
     # 2. The next turn reads the failed turn's exchange as its one unseen entry.
     sent = await web.send(uniq("ttunseen-next"))
     assert sent.status_code == 200, sent.text
-    (entry,) = await wait_probe_record(bridge, probe, deadline=20.0)
+    (entry,) = await wait_decoded_records(bridge.stack, probe, deadline=20.0)
     unseen = json.loads(entry["value"])
     assert unseen["truncated"] is False, unseen
     (seen,) = unseen["entries"]

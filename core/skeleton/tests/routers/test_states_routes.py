@@ -11,16 +11,14 @@ while ``GET /api/state-templates`` lists modules), and every door refuses 501
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Awaitable
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from starlette.requests import Request
 from tai42_contract.app import tai42_app
-from tai42_contract.states import StateAttached
+from tai42_contract.states import RecordCheckPage, StateAttached
 from tai42_contract.states.errors import (
     StatesError,
     TemplateValidationError,
@@ -43,9 +41,14 @@ from tai42_skeleton.operations import states as ops
 from tai42_skeleton.routers import states as router
 
 from .._fakes.bus import FakeBus
-from .._fakes.recording_storage import RecordingStorage
+from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.stored_file_ownership import install_held_stored_files
+from .._fakes.template_renderer import FakeTemplateRenderer
+from .._http_requests import json_request
+from .._http_responses import response_data, response_json
+from ._json_body_stand_in import json_body_stand_in
 
-tai42_app.bind(instance.build_app())
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 
 def _run[T](awaitable: Awaitable[T]) -> T:
@@ -121,22 +124,6 @@ def test_modules_sibling_keeps_the_state_name_reachable() -> None:
     assert ("GET", "/api/states/modules") not in by_path
 
 
-def _request(method: str, path: str, **path_params: str) -> Request:
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": path_params,
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    return Request(scope, receive)
-
-
 def test_list_states_operation_refuses_501_when_unbound() -> None:
     # With no states database bound, the read door refuses loudly rather than serving empty.
     with pytest.raises(NotSupportedError) as excinfo:
@@ -147,11 +134,11 @@ def test_list_states_operation_refuses_501_when_unbound() -> None:
 
 def test_route_answers_501_body_with_the_stable_code_when_unbound() -> None:
     async def _call():
-        return await router.list_states(_request("GET", "/api/states"))
+        return await router.list_states(json_request("GET", "/api/states"))
 
     resp = asyncio.run(_call())
     assert resp.status_code == 501
-    body = json.loads(bytes(resp.body))
+    body = response_json(resp)
     assert body["code"] == "states-not-configured"
 
 
@@ -211,7 +198,7 @@ def test_validate_record_door_maps_a_non_object_to_422(monkeypatch: pytest.Monke
 
 def test_check_records_door_dumps_the_page(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(ops, "states_facet", lambda: _ValidatorStates())
-    out = asyncio.run(ops.check_state_records("alerts", kind="thread", limit=2))
+    out = asyncio.run(ops.check_state_records("alerts", kind="thread", page_size=2))
     assert out["checked"] == 2
     assert out["next_cursor"] == "cur"
     assert out["items"][0]["reasons"] == [{"path": "$", "message": "x"}]
@@ -222,7 +209,7 @@ def test_validate_body_extractor_passes_a_non_object_through(monkeypatch: pytest
     # The edge reader does NOT refuse a non-object document: it hands it to the op, which
     # answers 422 (the schema check's verdict) rather than a 400 at the edge.
     extracted = asyncio.run(
-        router._extract_validate_body(_request_with_body("POST", "/api/states/alerts/records/validate", {"n": 1}))
+        router._extract_validate_body(json_request("POST", "/api/states/alerts/records/validate", body={"n": 1}))
     )
     assert extracted == {"data": {"n": 1}}
 
@@ -252,13 +239,13 @@ class _FakeStates:
                 WriteEntry(
                     seq=2.0,
                     at=datetime(2026, 1, 2, tzinfo=UTC),
-                    origin=CompletedOrigin(consumer="plugin_consumer", op_id="op-2", door="tool"),
+                    origin=CompletedOrigin(consumer="plugin_consumer", op_id="op-2", door="mcp"),
                     paths=[["a"], ["b", 0]],
                 ),
                 WriteEntry(
                     seq=1.0,
                     at=datetime(2026, 1, 1, tzinfo=UTC),
-                    origin=CompletedOrigin(door="api", actor="u-1"),
+                    origin=CompletedOrigin(door="api:tools", actor="u-1"),
                     paths=[["a"]],
                 ),
             ],
@@ -287,7 +274,7 @@ class _FakeStates:
         return [
             ConsumerRow(kind="hook", name="on-alert", detail="supplies kind person", link=ConsumerLink(token="hooks")),
             ConsumerRow(kind="schedule", unavailable="no scheduling backend"),
-            ConsumerRow(kind="agent", name="assistant", detail="uses state_read", link=ConsumerLink(token="agents")),
+            ConsumerRow(kind="relay", name="main", detail="uses state_read", link=ConsumerLink(plugin_path="relay")),
             ConsumerRow(kind="preset", name="greeter", detail="binds state_merge", link=ConsumerLink(token="presets")),
         ]
 
@@ -316,17 +303,17 @@ def test_malformed_record_path_segment_is_422(monkeypatch: pytest.MonkeyPatch) -
 
 def test_writes_listing_pages_through_the_fake(monkeypatch: pytest.MonkeyPatch) -> None:
     fake = _install_fake_states(monkeypatch)
-    out = asyncio.run(ops.list_state_writes("alerts", "agent", "a", "person", "p-1", limit=2, cursor="c-0"))
-    # The keyset page's limit/cursor reach the facet unchanged.
+    out = asyncio.run(ops.list_state_writes("alerts", "agent", "a", "person", "p-1", page_size=2, cursor="c-0"))
+    # The keyset page's size and cursor reach the facet unchanged.
     assert fake.writes_calls == [{"limit": 2, "cursor": "c-0"}]
     # The page wraps the serialized items (newest first) and the next keyset cursor.
     assert out["next_cursor"] == "17"
     items = out["items"]
     assert [e["seq"] for e in items] == [2.0, 1.0]
     assert items[0]["origin"]["consumer"] == "plugin_consumer"
-    assert items[0]["origin"]["door"] == "tool"
+    assert items[0]["origin"]["door"] == "mcp"
     assert items[0]["paths"] == [["a"], ["b", 0]]
-    assert items[1]["origin"]["door"] == "api"
+    assert items[1]["origin"]["door"] == "api:tools"
 
 
 class _ServingStates:
@@ -365,14 +352,14 @@ def test_declaration_reads_serve_updated_at_as_an_iso_string_through_the_encoder
     monkeypatch.setattr(ops, "states_facet", lambda: _ServingStates())
     # The list route encodes its body through the real JSON encoder — a raw datetime would
     # raise here; ``mode="json"`` renders ``updated_at`` an ISO string the response carries.
-    list_resp = _run(router.list_states(_request("GET", "/api/states")))
+    list_resp = _run(router.list_states(json_request("GET", "/api/states")))
     assert list_resp.status_code == 200
-    listed = json.loads(bytes(list_resp.body))["data"]
+    listed = response_data(list_resp)
     assert listed[0]["updated_at"] == "2026-09-06T12:00:00Z"
     # The single read serves the same ISO timestamp.
-    get_resp = _run(router.get_state(_request("GET", "/api/states/alerts", name="alerts")))
+    get_resp = _run(router.get_state(json_request("GET", "/api/states/alerts", name="alerts")))
     assert get_resp.status_code == 200
-    got = json.loads(bytes(get_resp.body))["data"]
+    got = response_data(get_resp)
     # The single read serves the same ISO ``…Z`` format as the list, never a second shape.
     assert got["updated_at"] == "2026-09-06T12:00:00Z"
 
@@ -462,12 +449,12 @@ def test_the_attachment_referees_route_serves_the_detach_preview(monkeypatch: py
     monkeypatch.setattr(ops, "states_facet", _AttachedOnce)
     monkeypatch.setattr(ops, "detach_holders", _gather)
     path = "/api/states/alerts/attachments/tagmod/referees"
-    resp = _run(router.state_template_referees(_request("GET", path, name="alerts", template="tagmod")))
+    resp = _run(router.state_template_referees(json_request("GET", path, name="alerts", template="tagmod")))
     assert resp.status_code == 200
-    assert json.loads(bytes(resp.body))["data"] == {"action": "detach", "holders": [holder.model_dump()]}
+    assert response_data(resp) == {"action": "detach", "holders": [holder.model_dump()]}
 
     absent = "/api/states/alerts/attachments/nope/referees"
-    resp = _run(router.state_template_referees(_request("GET", absent, name="alerts", template="nope")))
+    resp = _run(router.state_template_referees(json_request("GET", absent, name="alerts", template="nope")))
     assert resp.status_code == 404
 
 
@@ -555,35 +542,18 @@ def test_the_declare_door_answers_the_declaration_and_the_held_saves(monkeypatch
     assert answered["held"] == [_HELD_WIRE]
 
 
-def _request_with_body(method: str, path: str, body: dict[str, Any], **path_params: str) -> Request:
-    raw = json.dumps(body).encode()
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": path_params,
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": raw, "more_body": False}
-
-    return Request(scope, receive)
-
-
 def test_extract_attach_declarations_carries_options_only_when_present() -> None:
     with_opts = asyncio.run(
         router._extract_attach_declarations(
-            _request_with_body(
-                "PATCH", "/api/states/alerts/attachments/m", {"declarations": {"n": 1}, "options": {"x": 2}}
+            json_request(
+                "PATCH", "/api/states/alerts/attachments/m", body={"declarations": {"n": 1}, "options": {"x": 2}}
             )
         )
     )
     assert with_opts == {"declarations": {"n": 1}, "options": {"x": 2}}
     without = asyncio.run(
         router._extract_attach_declarations(
-            _request_with_body("PATCH", "/api/states/alerts/attachments/m", {"declarations": {"n": 1}})
+            json_request("PATCH", "/api/states/alerts/attachments/m", body={"declarations": {"n": 1}})
         )
     )
     assert without == {"declarations": {"n": 1}}
@@ -593,12 +563,12 @@ def test_extract_template_install_reads_the_document_and_its_jq_file() -> None:
     path = "/api/state-templates/summary"
     with_jq = asyncio.run(
         router._extract_template_install(
-            _request_with_body("PUT", path, {"document": {"schema": {}}, "jq": "def a: 1;"})
+            json_request("PUT", path, body={"document": {"schema": {}}, "jq": "def a: 1;"})
         )
     )
     assert with_jq == {"document": {"schema": {}}, "jq": "def a: 1;", "replace": False, "migration": None}
     without = asyncio.run(
-        router._extract_template_install(_request_with_body("PUT", path, {"document": {"schema": {}}}))
+        router._extract_template_install(json_request("PUT", path, body={"document": {"schema": {}}}))
     )
     assert without == {"document": {"schema": {}}, "jq": None, "replace": False, "migration": None}
 
@@ -618,7 +588,7 @@ def test_extract_template_install_reads_the_document_and_its_jq_file() -> None:
 )
 def test_extract_template_install_refuses_a_malformed_body(body: dict[str, Any], message: str) -> None:
     with pytest.raises(BadRequestError, match=message):
-        asyncio.run(router._extract_template_install(_request_with_body("PUT", "/api/state-templates/summary", body)))
+        asyncio.run(router._extract_template_install(json_request("PUT", "/api/state-templates/summary", body=body)))
 
 
 def test_unmapped_store_error_reraises_not_500(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -633,7 +603,7 @@ def test_consumers_union_serializes_every_family_including_unavailable(monkeypat
     _install_fake_states(monkeypatch)
     rows = asyncio.run(ops.state_consumers("alerts"))
     kinds = [r["kind"] for r in rows]
-    assert kinds == ["hook", "schedule", "agent", "preset"]
+    assert kinds == ["hook", "schedule", "relay", "preset"]
     # The muted, cannot-list row survives serialization (surfaced, never swallowed).
     schedule_row = next(r for r in rows if r["kind"] == "schedule")
     assert schedule_row["unavailable"] == "no scheduling backend"
@@ -657,28 +627,24 @@ _TEMPLATE_JQ_STORED = {"stored-any-due": "(.ledger // []) | length > 0"}
 _STORED_BINARY_ID = "stored-image.png"
 
 
-class _ProgramResourceManager:
-    """Renders a program body: inline ``content`` verbatim, a stored ``id`` from the
-    map, a loud not-text refusal for the stored binary object, and a loud not-found for
-    an unmapped id (the real manager's behavior). It has no storage provider, so no jq library is stored."""
+class _ProgramResourceManager(FakeTemplateRenderer):
+    """Renders a program body from ``_TEMPLATE_JQ_STORED``, with a loud not-text refusal for
+    the stored binary object; it holds no jq library."""
 
     has_provider = False
 
-    async def render_templated_text(self, text, locale=None):
-        if text.id is not None:
-            from tai42_contract.template import TemplateNotFoundError, TemplateNotTextError
+    def __init__(self) -> None:
+        super().__init__(_TEMPLATE_JQ_STORED)
 
-            if text.id == _STORED_BINARY_ID:
-                raise TemplateNotTextError(
-                    f"references stored id {text.id!r}, which could not be fetched: "
-                    f"Template {text.id!r} is not a text template"
-                )
-            if text.id not in _TEMPLATE_JQ_STORED:
-                raise TemplateNotFoundError(
-                    f"references stored id {text.id!r}, which could not be fetched: Template {text.id!r} not found."
-                )
-            return _TEMPLATE_JQ_STORED[text.id]
-        return text.content
+    async def render_templated_text(self, text, locale=None):
+        if text.id == _STORED_BINARY_ID:
+            from tai42_contract.template import TemplateNotTextError
+
+            raise TemplateNotTextError(
+                f"references stored id {text.id!r}, which could not be fetched: "
+                f"Template {text.id!r} is not a text template"
+            )
+        return await super().render_templated_text(text, locale)
 
 
 def _real_states_door(monkeypatch: pytest.MonkeyPatch):
@@ -693,8 +659,8 @@ def _real_states_door(monkeypatch: pytest.MonkeyPatch):
         storage = type("_S", (), {"resource_manager": _ProgramResourceManager()})()
 
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    stored = RecordingStorage(dict.fromkeys((*_TEMPLATE_JQ_STORED, _STORED_BINARY_ID), (b".", None)))
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", stored)
+    stored = InMemoryBytesStorage(dict.fromkeys((*_TEMPLATE_JQ_STORED, _STORED_BINARY_ID), b"."))
+    install_held_stored_files(monkeypatch, stored)
     svc = StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
     facet = StatesFacet(SimpleNamespace(_states_service=svc))  # type: ignore[arg-type]
     monkeypatch.setattr(template_ops, "states_facet", lambda: facet)
@@ -794,3 +760,92 @@ def test_put_state_template_keeps_an_explicit_null_parameter_default(monkeypatch
         saved = asyncio.run(template_ops.put_state_template("nullable", {"parameters": parameters, "schema": schema}))
         assert saved["parameters"] == parameters
         assert asyncio.run(template_ops.get_state_template("nullable"))["document"]["parameters"] == parameters
+
+
+class _CursorRefusingStates:
+    """A facet whose paged reads decode the cursor with the states' own decoder, as the service does."""
+
+    async def list_subjects(self, state, *, kind=None, limit=None, cursor: str):
+        from tai42_skeleton.states.store.cursors import _split_cursor
+
+        _split_cursor(cursor)
+        raise AssertionError("a malformed cursor never reaches the store")
+
+
+def test_a_malformed_states_cursor_is_refused_as_every_paged_door_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ops, "states_facet", lambda: _CursorRefusingStates())
+    with pytest.raises(BadRequestError) as refused:
+        asyncio.run(ops.list_state_subjects("alerts", cursor="not-a-cursor"))
+    assert refused.value.status == 400
+    assert str(refused.value) == "'cursor' is malformed; use only a next_cursor a prior page returned"
+
+
+class _PageLimitStates:
+    """A facet whose four paged reads record the ``limit`` each door hands them."""
+
+    def __init__(self) -> None:
+        self.limits: list[Any] = []
+
+    async def list_subjects(self, state, *, kind=None, limit, cursor=None):
+        self.limits.append(limit)
+        return {"items": [], "next_cursor": None}
+
+    async def search(self, state, filters, *, limit, cursor=None):
+        self.limits.append(limit)
+        return {"items": [], "next_cursor": None}
+
+    async def check_records(self, state, *, kind=None, limit, cursor=None):
+        self.limits.append(limit)
+        return RecordCheckPage(checked=0, items=[], next_cursor=None, held=[])
+
+    async def writes(self, state, subject, *, limit, cursor=None):
+        self.limits.append(limit)
+        return WritesPage(items=[], next_cursor=None)
+
+
+_PAGED_STATES_READS = {
+    "list_state_subjects": lambda **page: ops.list_state_subjects("alerts", **page),
+    "search_state_records": lambda **page: ops.search_state_records("alerts", {}, **page),
+    "check_state_records": lambda **page: ops.check_state_records("alerts", **page),
+    "list_state_writes": lambda **page: ops.list_state_writes("alerts", "agent", "a", "person", "p-1", **page),
+}
+
+
+@pytest.mark.parametrize("read", _PAGED_STATES_READS.values(), ids=_PAGED_STATES_READS.keys())
+@pytest.mark.parametrize(("page", "limit"), [({}, 200), ({"page_size": 7}, 7), ({"page_size": 1000}, 500)])
+def test_a_paged_states_door_hands_the_facet_its_page_size_capped_never_refused(
+    monkeypatch: pytest.MonkeyPatch, read, page: dict[str, int], limit: int
+) -> None:
+    facet = _PageLimitStates()
+    monkeypatch.setattr(ops, "states_facet", lambda: facet)
+    asyncio.run(read(**page))
+    assert facet.limits == [limit]
+
+
+@pytest.mark.parametrize("read", _PAGED_STATES_READS.values(), ids=_PAGED_STATES_READS.keys())
+def test_a_page_size_below_one_is_refused_at_a_paged_states_door_as_every_paged_door_does(
+    monkeypatch: pytest.MonkeyPatch, read
+) -> None:
+    facet = _PageLimitStates()
+    monkeypatch.setattr(ops, "states_facet", lambda: facet)
+    with pytest.raises(BadRequestError) as refused:
+        asyncio.run(read(page_size=0))
+    assert refused.value.status == 400
+    assert str(refused.value) == "page_size must be >= 1, got page_size=0"
+    assert facet.limits == []
+
+
+def test_the_states_search_door_reads_its_page_size_from_the_body() -> None:
+    context = _run(router._extract_search(json_body_stand_in({"filters": {"n": 1}, "page_size": 7, "cursor": "c-1"})))
+    assert context == {"filters": {"n": 1}, "page_size": 7, "cursor": "c-1"}
+
+
+def test_a_states_search_body_without_a_page_size_leaves_the_operation_its_default() -> None:
+    context = _run(router._extract_search(json_body_stand_in({"filters": {"n": 1}})))
+    assert context == {"filters": {"n": 1}, "cursor": None}
+
+
+@pytest.mark.parametrize("page_size", ["7", True, 7.5])
+def test_a_page_size_that_is_not_an_integer_is_refused_at_the_states_search_door(page_size: object) -> None:
+    with pytest.raises(BadRequestError, match=r"^'page_size' must be an integer$"):
+        _run(router._extract_search(json_body_stand_in({"filters": {}, "page_size": page_size})))

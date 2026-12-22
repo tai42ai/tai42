@@ -26,6 +26,7 @@ from tai42_contract.app import tai42_app
 from tai42_kit.net.request_body import RequestBodyTooLargeError, read_bounded_body
 from tai42_kit.settings import NotConfiguredError, require_secret
 
+from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_whatsapp.flow_crypto import (
     FlowPayloadDecryptError,
     decrypt_request,
@@ -38,11 +39,14 @@ from tai42_channel_whatsapp.inbound.auth import SIGNATURE_HEADER, SignatureRejec
 from tai42_channel_whatsapp.inbound.data_exchange import FlowTokenInvalidError, handle_data_exchange
 from tai42_channel_whatsapp.settings import whatsapp_settings
 
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
+
 logger = logging.getLogger(__name__)
 
 
 @tai42_app.http.custom_route(
     "/flow-data",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="WhatsApp Flow data endpoint (endpoint-driven form data_exchange)",
     tags=["channels"],

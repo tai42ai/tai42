@@ -13,30 +13,18 @@ env is namespaced the same way, so two stacks can never share a key or a queue.
 
 from __future__ import annotations
 
-from dataclasses import fields, replace
-
 import pytest
 
 from tai42_e2e import StackResources
 from tai42_e2e.manifests import _redis_feature_env
 
+from ._resources_support import never_booted_resources, with_unserved_medium_stubs
+
 pytestmark = pytest.mark.needs("no-stack")
 
 
 def _resources(*, bus_namespace: str, broker_url: str | None = None) -> StackResources:
-    return StackResources(
-        redis_idx=1,
-        redis_url="redis://127.0.0.1:6379/1",
-        probe_redis_url="redis://127.0.0.1:6379/0",
-        pg_host="127.0.0.1",
-        pg_port=5432,
-        pg_user="postgres",
-        pg_password="postgres",
-        pg_db="tai42_e2e_probe",
-        storage_root="/tmp/e2e-storage",
-        bus_namespace=bus_namespace,
-        broker_url=broker_url,
-    )
+    return never_booted_resources(bus_namespace=bus_namespace, broker_url=broker_url)
 
 
 def test_interactions_key_prefix_is_namespaced_by_the_stack() -> None:
@@ -75,6 +63,7 @@ def test_every_feature_prefix_is_namespaced_by_the_stack() -> None:
         "HOOKS_PREFIX",
         "SUB_MCP_PREFIX",
         "CONNECTOR_STORE_KEY_PREFIX",
+        "TAI_SANDBOX_KEY_PREFIX",
     }
     for key in keys:
         assert env[key].startswith(f"{ns}:"), f"{key}={env[key]!r} is not namespaced by the stack"
@@ -117,17 +106,13 @@ def test_conversations_prefix_is_namespaced_on_every_stack_that_mounts_it() -> N
     keyspace carries the stack namespace on every manifest that wires the
     conversations redis backend — a foreign serve on a shared DB never re-drives
     or confirms this stack's deliveries."""
-    from tai42_e2e.manifests import build_agent_route_park_stack, build_bridge_stack
+    from tai42_e2e.manifests import build_bridge_stack, build_route_park_stack
     from tai42_e2e.variants import BACKENDS, IDENTITIES, STORAGES, Variants
 
     variants = Variants(backend=BACKENDS["arq"], identity=IDENTITIES["fixture"], storage=STORAGES["local"])
     res = _resources(bus_namespace="tai42_e2e_abc123")
-    stubs = {
-        f.name: "http://127.0.0.1:1" for f in fields(StackResources) if f.name.endswith(("_stub_base", "_api_base_url"))
-    }
-    bridge_res = replace(res, **stubs)
-    park_res = replace(res, checkpoint_redis_url="redis://127.0.0.1:6379/2")
-    for build, r in ((build_bridge_stack, bridge_res), (build_agent_route_park_stack, park_res)):
+    bridge_res = with_unserved_medium_stubs(res)
+    for build, r in ((build_bridge_stack, bridge_res), (build_route_park_stack, res)):
         env = build(r, variants).env
         assert "CONVERSATIONS_REDIS_URL" in env, f"{build.__name__} wires no conversations backend"
         assert env["CONVERSATIONS_PREFIX"] == "tai42_e2e_abc123:conversations"

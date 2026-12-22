@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-
 import pytest
+from tai42_kit.clients.testing import client_ctx_yielding
 
 import tai42_skeleton.connectors.store.catalog_store as catalog_store
 from tai42_skeleton.connectors.store.catalog_store import ConnectorCategory, fetch_categories
@@ -66,11 +65,7 @@ def install_pg(monkeypatch):
     def _install(*, categories=None):
         pg = _FakePg(categories=categories)
 
-        @asynccontextmanager
-        async def fake_client_ctx(client_cls, settings=None, **kwargs):
-            yield pg
-
-        monkeypatch.setattr(catalog_store, "client_ctx", fake_client_ctx)
+        monkeypatch.setattr(catalog_store, "client_ctx", client_ctx_yielding(pg))
         return pg
 
     return _install

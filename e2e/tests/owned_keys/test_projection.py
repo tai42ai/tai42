@@ -15,16 +15,11 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.keys import SCOPE, create_service_owner, mint_key_for, mint_owned, provision_owner
+from tai42_e2e.seeding import ROOT_KEY_ID, ROOT_OWNER_ID
 from tai42_e2e.stack import TaiStack
 
-from ._owned_support import SCOPE, create_service_owner, mint_key_for, mint_owned, provision_owner
-
 pytestmark = pytest.mark.needs("kind:identity", "kind:accounts", "setting:seeded-access-control")
-
-# The seed provisions the admin owner principal (``e2e-owner``) and its root key
-# (``e2e-root``, ``*``), so the root key is itself owned by that admin principal.
-_ROOT_USER_ID = "e2e-root"
-_ROOT_OWNER_ID = "e2e-owner"
 
 # Real GET routes every ``e2e-all`` holder can reach; a scope-stripped identity cannot,
 # so they must be ABSENT from its projection AND gate-denied (the reverse direction).
@@ -72,7 +67,7 @@ async def _matrix_rows(owned_keys_stack: TaiStack, uniq: Callable[[str], str]) -
     )
 
     return [
-        (root, _ROOT_USER_ID, True, _ROOT_OWNER_ID, ["*"], _ROOT_OWNER_ID, "human"),
+        (root, ROOT_KEY_ID, True, ROOT_OWNER_ID, ["*"], ROOT_OWNER_ID, "human"),
         (owner, owner_id, False, None, [SCOPE], owner_id, "human"),
         (owned, owned_id, False, owner_id, [SCOPE], owner_id, "human"),
         (shrunk, shrunk_id, False, svc_id, [], svc_id, "service"),

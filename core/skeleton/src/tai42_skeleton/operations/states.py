@@ -11,8 +11,8 @@ schema/subject/regime/path/value/migration-program, 503 a pending save not finis
 so one mapping governs every door.
 
 A write door supplies an empty :class:`~tai42_contract.states.WriteOrigin`: the platform
-write chokepoint completes it with door ``api`` + the request principal (no ambient state
-context is deposited on an HTTP call), so the audit ledger records who wrote through the
+write chokepoint completes it from the state context the request's route deposited (its
+door's name and the request principal), so the audit ledger records who wrote through the
 API without the door forging provenance.
 """
 
@@ -20,7 +20,6 @@ from __future__ import annotations
 
 from typing import Any
 
-from pydantic import ValidationError
 from tai42_contract.errors import UnavailableError
 from tai42_contract.states import (
     ApplyResult,
@@ -37,12 +36,15 @@ from tai42_contract.states import (
 )
 
 from tai42_skeleton.operations import (
+    BadRequestError,
     ConflictError,
     NotFoundError,
     NotSupportedError,
     ValidationRejectedError,
     operation,
 )
+from tai42_skeleton.operations._paging import page_limit
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.holders import detach_holders, holders_preview, holders_refusal
 from tai42_skeleton.operations.response_models.holders import HoldersPreview
 from tai42_skeleton.operations.response_models.states import (
@@ -70,18 +72,21 @@ from tai42_skeleton.operations.response_models.states import (
 from tai42_skeleton.operations.states_door import parse_migration, states_door, states_facet
 from tai42_skeleton.states.service.records import FoldMode
 
+#: The largest page a paged states door serves. A larger ``page_size`` is capped to it, never refused.
+MAX_STATES_PAGE_SIZE = 500
+
 
 def _subject(target_kind: str, target_name: str, kind: str, key: str) -> StateSubject:
     """Build a :class:`StateSubject` from the record route's path segments.
 
     A malformed segment (a bad target kind, an over-long key) is a 422 rejected input.
     """
-    try:
-        return StateSubject.model_validate(
-            {"target_kind": target_kind, "target_name": target_name, "kind": kind, "key": key}
-        )
-    except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid subject: {exc.errors(include_url=False)}") from exc
+    return validate_body(
+        StateSubject,
+        {"target_kind": target_kind, "target_name": target_name, "kind": kind, "key": key},
+        "subject",
+        error=ValidationRejectedError,
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -135,8 +140,10 @@ async def put_state(name: str, declaration: dict[str, Any], migration: dict[str,
     With records present the new schema must be compatible: an added optional field, an added
     choice value, a loosened limit or a reworded description is accepted; a removed or renamed
     field, a tightened type, a new required field or a removed choice value is refused, and so is
-    any schema a stored record does not fit. The state's pending saves are applied first; a save held by a failed
-    save or by a reply's outcome counts as records present and an accepted re-declare names it in ``held``.
+    any schema a stored record does not fit. The state's pending saves are applied first. A re-declare that
+    removes a subject kind a held save writes, or whose schema refuses the document a held save was staged with, is
+    refused; an accepted one names the held saves in ``held``. A save of writes on a reply's outcome has no document
+    before it is applied: a schema that refuses what it then writes fails that save.
 
     ``migration`` (``{"program": "<jq>"}``) lets an existing state take a schema that narrows: the program runs once
     per stored document (``.`` is the document, ``$subject`` its subject) and emits the document in the new shape.
@@ -145,10 +152,7 @@ async def put_state(name: str, declaration: dict[str, Any], migration: dict[str,
     re-declare that carries a migration. ``migrated`` answers how many documents were rewritten.
     """
     body = {**declaration, "name": name}
-    try:
-        decl = StateDeclaration.model_validate(body)
-    except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid declaration: {exc.errors(include_url=False)}") from exc
+    decl = validate_body(StateDeclaration, body, "declaration", error=ValidationRejectedError)
     rewrite = parse_migration(migration)
     with states_door():
         try:
@@ -173,7 +177,10 @@ async def put_state(name: str, declaration: dict[str, Any], migration: dict[str,
     response_model=StateDeleteResult,
 )
 async def delete_state(name: str) -> dict[str, Any]:
-    """Delete a state with its records, attachments and aliases; refused while a consumer binds it."""
+    """Delete a state with its records, attachments and aliases.
+
+    Refused while a consumer binds it or a save on it, other than a parked one, is not applied.
+    """
     with states_door():
         await states_facet().delete_declaration(name)
     return {"deleted": True, "name": name}
@@ -256,10 +263,7 @@ async def attach_state_template(name: str, template: str, body: dict[str, Any]) 
     (``{"program": "<jq>"}``) rewrites them, as on a re-declare. ``version`` answers the declaration's new version and
     ``migrated`` how many documents were rewritten.
     """
-    try:
-        attach_body = AttachBody.model_validate(body)
-    except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid attach body: {exc.errors(include_url=False)}") from exc
+    attach_body = validate_body(AttachBody, body, "attach body", error=ValidationRejectedError)
     with states_door():
         saved = await states_facet().attach(name, template, attach_body, origin=WriteOrigin())
     return {"attached": True, "state": name, "template": template, **saved.model_dump(mode="json")}
@@ -350,13 +354,14 @@ async def detach_state_template(name: str, template: str, migration: dict[str, A
 @operation(
     summary="List a state's subjects",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError, UnavailableError],
+    errors=[BadRequestError, NotSupportedError, NotFoundError, UnavailableError],
     response_model=StateSubjectsPage,
 )
 async def list_state_subjects(
-    name: str, kind: str | None = None, limit: int | None = None, cursor: str | None = None
+    name: str, kind: str | None = None, page_size: int = 200, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of the subjects holding a record for the state, optionally one ``kind``."""
+    limit = page_limit(page_size, max_page_size=MAX_STATES_PAGE_SIZE)
     with states_door():
         return await states_facet().list_subjects(name, kind=kind, limit=limit, cursor=cursor)
 
@@ -364,13 +369,14 @@ async def list_state_subjects(
 @operation(
     summary="Search a state's records",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError, UnavailableError],
+    errors=[BadRequestError, NotSupportedError, NotFoundError, UnavailableError],
     response_model=StateSearchPage,
 )
 async def search_state_records(
-    name: str, filters: dict[str, Any], limit: int | None = None, cursor: str | None = None
+    name: str, filters: dict[str, Any], page_size: int = 200, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of records whose document contains ``filters`` (a JSON containment match)."""
+    limit = page_limit(page_size, max_page_size=MAX_STATES_PAGE_SIZE)
     with states_door():
         return await states_facet().search(name, filters, limit=limit, cursor=cursor)
 
@@ -396,11 +402,11 @@ async def validate_state_record(name: str, data: Any) -> dict[str, Any]:
 @operation(
     summary="Check a state's stored records against its schema",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError, UnavailableError],
+    errors=[BadRequestError, NotSupportedError, NotFoundError, UnavailableError],
     response_model=RecordCheckPage,
 )
 async def check_state_records(
-    name: str, kind: str | None = None, limit: int | None = None, cursor: str | None = None
+    name: str, kind: str | None = None, page_size: int = 200, cursor: str | None = None
 ) -> dict[str, Any]:
     """A keyset page of the stored records that do NOT fit the state's current effective schema.
 
@@ -408,6 +414,7 @@ async def check_state_records(
     every reason. Pages like the subjects listing (optionally one ``kind``); ``held`` names the
     saves held by a failed save or by a reply's outcome that the page skipped.
     """
+    limit = page_limit(page_size, max_page_size=MAX_STATES_PAGE_SIZE)
     with states_door():
         page = await states_facet().check_records(name, kind=kind, limit=limit, cursor=cursor)
     return page.model_dump(mode="json")
@@ -592,10 +599,7 @@ async def fold_state_record(
     Refused on a self-fold, a cycle, or a merge that no longer validates.
     """
     subject = _subject(target_kind, target_name, kind, key)
-    try:
-        into_subject = StateSubject.model_validate(into)
-    except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid fold target: {exc.errors(include_url=False)}") from exc
+    into_subject = validate_body(StateSubject, into, "fold target", error=ValidationRejectedError)
     with states_door():
         return await states_facet().fold(name, subject, into_subject, mode, origin=WriteOrigin())
 
@@ -603,7 +607,14 @@ async def fold_state_record(
 @operation(
     summary="A subject's write audit trail",
     tags=["states"],
-    errors=[NotSupportedError, NotFoundError, ValidationRejectedError, ConflictError, UnavailableError],
+    errors=[
+        BadRequestError,
+        NotSupportedError,
+        NotFoundError,
+        ValidationRejectedError,
+        ConflictError,
+        UnavailableError,
+    ],
     response_model=WritesPage,
 )
 async def list_state_writes(
@@ -612,7 +623,7 @@ async def list_state_writes(
     target_name: str,
     kind: str,
     key: str,
-    limit: int | None = None,
+    page_size: int = 200,
     cursor: str | None = None,
 ) -> dict[str, Any]:
     """One keyset page of a subject's write ledger.
@@ -622,6 +633,7 @@ async def list_state_writes(
     the last page).
     """
     subject = _subject(target_kind, target_name, kind, key)
+    limit = page_limit(page_size, max_page_size=MAX_STATES_PAGE_SIZE)
     with states_door():
         page = await states_facet().writes(name, subject, limit=limit, cursor=cursor)
     return page.model_dump(mode="json")
@@ -655,8 +667,9 @@ async def state_consumers(name: str) -> list[dict[str, Any]]:
 async def prune_state_retention() -> dict[str, Any]:
     """Delete every record past its state's ``retention_days`` horizon.
 
-    Returns the per-state deleted counts and the saves held by a failed save or by a
-    reply's outcome whose records it kept.
+    A record that a save not yet applied writes is kept; a parked save keeps none. Returns
+    the per-state deleted counts and the saves found held by a failed save or by a reply's
+    outcome before the delete, except one the asking turn itself holds.
     """
     with states_door():
         return (await states_facet().prune_expired()).model_dump(mode="json")

@@ -14,6 +14,7 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from tai42_contract.agent_kinds import MemoryRole
 from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.conversations import (
     AnswerPart,
@@ -21,6 +22,7 @@ from tai42_contract.conversations import (
     ConversationAnswer,
     ConversationDoor,
     ReplyTo,
+    conversation_door_kind,
     joined_answer_text,
 )
 from tai42_contract.errors import UnavailableError
@@ -116,15 +118,12 @@ TargetAction = Literal["started", "resumed", "taken", "none"]
 #: The target a turn ran against: ``(target_kind, target_name)``.
 TurnTarget = tuple[ConversationTargetKind, str]
 
-#: A line of a thread's memory, by who said it (:attr:`ConversationRecord.memory_appended`).
-MemoryRole = Literal["user", "assistant"]
-
 
 class MemoryAppended(BaseModel):
-    """The lines one turn's catch-up appended to a memory-holding agent's thread memory.
+    """The thread lines one turn handed to its target, and that target: a session, or a model-call tool.
 
-    ``target_kind``/``target_name`` name the agent whose memory received them; ``lines`` maps each
-    record's ``message_id`` to the roles appended for it.
+    ``target_kind``/``target_name`` name the target that took them; ``lines`` maps each record's ``message_id`` to
+    the roles handed for it.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -155,7 +154,8 @@ class AskSend(BaseModel):
     ``sensitive`` is the question's own flag: a reply to it is recorded without its body.
     ``attempts`` counts the delivery attempts that ran; ``timed_out_attempts`` numbers the ones
     that passed their bound with no answer from the medium, each of which may have reached the
-    participant.
+    participant. Both are written when the send ends and are ``None`` until then, so they stay
+    ``None`` on a record whose send was stranded: how many attempts ran is not known.
     """
 
     model_config = ConfigDict(frozen=True)
@@ -163,8 +163,8 @@ class AskSend(BaseModel):
     interaction_id: str = Field(min_length=1)
     answer_format: str
     sensitive: bool
-    attempts: int = Field(default=0, ge=0)
-    timed_out_attempts: list[int] = Field(default_factory=list)
+    attempts: int | None = Field(default=None, ge=0)
+    timed_out_attempts: list[int] | None = None
 
 
 class AskReply(BaseModel):
@@ -187,8 +187,9 @@ class AskReply(BaseModel):
 class AskSendView(BaseModel):
     """A record's :class:`AskSend` as a read door serves it.
 
-    An admin read carries every field; the caller-scoped read carries only ``sensitive``, so the
-    others are absent from it.
+    The route owner's whole read carries every field, ``attempts`` and ``timed_out_attempts`` as
+    ``null`` while the attempts are not known; the caller projection carries only ``sensitive``,
+    so the others are absent from it.
     """
 
     sensitive: bool
@@ -201,8 +202,8 @@ class AskSendView(BaseModel):
 class AskReplyView(BaseModel):
     """A record's :class:`AskReply` as a read door serves it.
 
-    ``answer`` is ``None`` on a sensitive ask. An admin read carries every field; the
-    caller-scoped read carries only ``answer`` and ``reply_to``, so the others are absent from it.
+    ``answer`` is ``None`` on a sensitive ask. The route owner's whole read carries every field;
+    the caller projection carries only ``answer`` and ``reply_to``, so the others are absent from it.
     """
 
     answer: Any | None
@@ -252,19 +253,18 @@ class ConversationRecord(BaseModel):
     # legitimate address (phone / visitor id / email) and refused loudly past it.
     client_address: str = Field(min_length=1, max_length=256)
 
-    # door=channel delivery target: the channel to notify and the identity to send FROM.
-    channel: str | None = None
+    # A channel door's delivery target: the identity to send FROM (the channel is the door's).
     our_identity: str | None = None
-    # door=channel intake: the provider's id this record was deduped under. ``None`` for an
+    # A channel door's intake: the provider's id this record was deduped under. ``None`` for an
     # api-door record; never blank, which would share one marker with every other blank id.
     provider_message_id: str | None = Field(default=None, min_length=1)
-    # door=api delivery target. The signing secret is NOT stored here — the executor reads
+    # The api door's delivery target. The signing secret is NOT stored here — the executor reads
     # it live from the route row at send.
     callback_url: str | None = None
 
     # The api-door caller the turn was invoked by, and the operator an ``operator`` record
-    # was sent by. ``None`` for a channel-door client record, which is then admin-only to
-    # read; an ``operator`` record always names its sender, whichever door it rides.
+    # was sent by. ``None`` for a channel-door client record, which is then read by the route's
+    # readers alone; an ``operator`` record always names its sender, whichever door it rides.
     caller_principal: str | None = None
 
     # Who produced this record: ``client`` is an inbound message's turn; ``operator`` names a
@@ -289,39 +289,54 @@ class ConversationRecord(BaseModel):
     # whether a reachable-channel refusal notifies the participant: a refused turn reply does, a
     # refused operator hand-send does not.
     operator_send: bool = False
+    # ``True`` only on an ``operator`` record carrying a reply of a session turn its engine opened (the turn's
+    # ``turn.started`` origin ``{source: "engine"}``): a turn the participant did not send, so a failure
+    # to build it sends no line and a reachable channel's refusal of it earns no could-not-deliver notice.
+    engine_originated: bool = False
     # What the turn's visit did with the route's target: ``"started"`` when it invoked the target's
-    # start (the target received the turn's text as its run input, whether or not it completed),
+    # start (the target received the turn's text as its run input, whether or not it completed) — on a
+    # model-call target only where the call marked its hand-over receipt — or the
+    # session that took the turn's message as its input ran its turn on it,
     # ``"resumed"`` when it committed a resume claim (the parked run received the turn's inbound as
     # its answer), ``"taken"`` when it committed a take (the turn delivered an outcome the target had
     # already settled; the target received nothing of this turn), ``"none"`` when the turn ran and
     # the target neither started, resumed nor took (manual mode, a pairing or greeting-only turn, a
-    # refusal before the visit, a cancel-only visit). ``None`` on a record that is not a turn (an
-    # operator send, a send record, a completion record) and on a turn whose own completion write
-    # never ran (a re-driven stranded intake, a lead the cancel watcher superseded). The next turn's
-    # ``turn.unseen`` read stops at this target's newest completed turn and re-reads what that turn
-    # left pending. Admin read door only; the caller read door withholds it.
+    # refusal before the visit, a cancel-only visit) or a model call ran without marking its receipt.
+    # ``None`` on a record that is not a turn (an operator send, a send record, a completion record) and on a turn
+    # whose own completion write never ran (a re-driven stranded intake, a lead the cancel watcher superseded whose
+    # handing to its target does not stand). The next turn's ``turn.unseen`` read stops at this target's newest
+    # completed turn and re-reads what that turn left pending. The whole record only; the caller projection withholds
+    # it.
     target_action: TargetAction | None = None
-    # ``True`` on the intake record of a turn whose visit left the target parked: the turn's reply is
-    # the record of the run's later answer (the resuming turn's, or the park's completion record),
-    # never this one. Admin read door only.
+    # ``True`` on the intake record of a turn whose reply is a later record, never this one: a turn
+    # whose visit left the target parked (the resuming turn's answer, or the park's completion
+    # record), and a message a session took (the session's replies in its turn on it). The whole
+    # record only.
     reply_pending: bool = False
     # The target the record's turn belongs to: the route's target on every turn that set
     # ``target_action``, the parked turn's target on a late completion record, which makes that
     # record the target's own line at its next turn, never where its unseen read stops. ``None`` on
     # every record no turn ran for (a message no turn has run yet, a re-driven stranded intake, an
-    # operator send, a send record, a lead the cancel watcher superseded). Admin read door only.
+    # operator send, a send no session made, a lead the cancel watcher superseded whose handing does not stand). A
+    # message a session took names
+    # ``("session", <id>)``, and so does every record of that session's own words, its own line at its
+    # next turn: each reply, an engine-originated turn's among them, and each ask. The whole record only.
     target_kind: ConversationTargetKind | None = None
     target_name: str | None = None
     # The ids of the participant records this turn's ``turn.unseen`` read listed still pending; the
     # next turn of the same target re-reads them as they stand then. An empty list is a read that
     # left nothing pending. ``None`` on a record that is not a turn (a late completion's read serves
-    # only the mapping of its reply) and on a turn that made no read. Admin read door only.
+    # only the mapping of its reply) and on a turn that made no read. The whole record only.
     unseen_pending: list[str] | None = None
 
     # The inbound message this record answers, verbatim — nothing truncates or caps it
     # here, so its size is whatever the door that read it admitted on its own body. A
     # ``client`` record carries the message it answers; an ``operator`` record carries ``""``.
     inbound_text: str
+    # The caller's opaque ``params`` the message was posted with, kept for a turn that starts later and on another
+    # worker (a session's start program reads them). ``None`` when the message carried none and on every record that
+    # is no participant's message.
+    inbound_params: dict[str, str] | None = None
     # The structured submission that rode WITH the inbound text (an ask-less form's
     # answers), bounded by the door's transport checks (``validate_inbound_form``) and
     # stored beside the text as opaque, untrusted participant data — never schema-conformant by
@@ -397,12 +412,13 @@ class ConversationRecord(BaseModel):
     # the create step's route-gone branch and read back from that hash field; the operator sees
     # the honest marker on the record, not only a log line.
     route_missing: bool = False
-    # The lines this turn's catch-up appended to a memory-holding agent's thread memory, with the
-    # agent whose memory received them. Written ONCE, right after that append returned, onto its own
-    # hash field, so every later write of the record keeps it; a later turn of that agent owes none
-    # of these lines again, whatever target the record's completion writer recorded. ``None`` when
-    # the turn appended nothing. Admin read door only; the caller read door withholds it.
+    # The thread lines this turn handed to its target, with that target: the session that took its message, or the
+    # model-call tool it runs. Written once, with ``target_action`` ``"started"``, the target and ``unseen_pending``,
+    # right before the target is handed the turn, onto its own hash field, so every later write of the record keeps
+    # it; a later turn of that target is handed none of these lines again. ``None`` when the turn handed none. The
+    # whole record only; the caller projection withholds it.
     memory_appended: MemoryAppended | None = None
+
     # This record's sent messages, each with its part and the provider ids out-of-band
     # receipts correlate.
     sends: list[SentMessage] = Field(default_factory=list)
@@ -411,12 +427,18 @@ class ConversationRecord(BaseModel):
     ask: AskSend | None = None
     # The participant's reply to that ask over the channel; only on an ask send.
     ask_reply: AskReply | None = None
+    # The delivery machine's attempts on this record. A send record is sent by its own sender, never by that
+    # machine, so the field counts nothing there and no read serves it; an ask's attempts are in ``ask``.
     attempts: int = 0
-    # A terminal receipt (``delivered``/``failed``) that arrived while the send was still in
-    # flight, staged on the record until the completing provisional write applies it straight to
-    # that terminal. ``None`` while none is staged. Written ONLY by the atomic transitions (never
-    # by ``create_record``), so a fresh record carries ``None``.
-    pending_receipt: DeliveryStatus | None = None
+    # The receipt each sent message took, by provider id: its first report stands. The record's
+    # outcome is the verdict of them all. Written ONLY by the delivery-state scripts (never by
+    # ``create_record``), so a fresh record carries none.
+    receipts: dict[str, Literal[DeliveryStatus.DELIVERED, DeliveryStatus.FAILED]] = Field(default_factory=dict)
+    # The first status the delivery-status event announces that the record landed in, kept through every later
+    # landing: the outcome its turn's held state writes are released with, whichever landing settles them. ``None``
+    # until the record lands in one. Written ONLY by the atomic transitions' landing step; store bookkeeping that no
+    # read door serves.
+    first_announced_status: DeliveryStatus | None = Field(default=None, exclude=True)
 
     created_at: float
     updated_at: float
@@ -460,7 +482,7 @@ class ConversationRecord(BaseModel):
         if self.answer_status == "answered" and self.answer is None:
             raise ValueError("an answered record carries answer text (empty only for an all-media answer)")
         if self.answer_status == "error" and self.answer is None:
-            if self.door == "channel" and self.delivery_status is not DeliveryStatus.SILENT:
+            if conversation_door_kind(self.door) == "channel" and self.delivery_status is not DeliveryStatus.SILENT:
                 raise ValueError("a channel-door error with no answer text is silent, never delivered")
         elif silent_error:
             raise ValueError("a silent error record carries no answer text")
@@ -538,6 +560,8 @@ class ConversationRecord(BaseModel):
             self.origin == "send" or (self.origin == "operator" and not self.operator_send)
         ):
             raise ValueError("only a send record or a completion carries turn_message_id")
+        if self.engine_originated and self.origin != "operator":
+            raise ValueError("only an operator record carries the reply of an engine-originated turn")
         if self.origin == "send":
             self._check_send_fields()
         elif self.origin == "operator":
@@ -555,6 +579,8 @@ class ConversationRecord(BaseModel):
         """An operator record carries no inbound: no text, form, media, quote or event payload."""
         if self.inbound_text != "":
             raise ValueError("an operator record carries no inbound_text (must be '')")
+        if self.inbound_params is not None:
+            raise ValueError("an operator record carries no inbound_params (it answers, it does not submit)")
         if self.inbound_form is not None:
             raise ValueError("an operator record carries no inbound_form (it answers, it does not submit)")
         if self.inbound_form_tag is not None:
@@ -578,6 +604,8 @@ class ConversationRecord(BaseModel):
         """
         if self.operator_send and self.inbound_kind != "message":
             raise ValueError("an operator hand send is a message send, never an event")
+        if self.operator_send and self.engine_originated:
+            raise ValueError("an operator hand send is no reply of an engine-originated turn")
         if self.operator_send and self.answer_status != "answered":
             raise ValueError(
                 f"an operator record is always answered when sent by hand, got answer_status {self.answer_status!r}"
@@ -603,14 +631,17 @@ class ConversationRecord(BaseModel):
         if self.inbound_text != "":
             raise ValueError("a send record carries no inbound_text (must be '')")
         if (
-            self.inbound_form is not None
+            self.inbound_params is not None
+            or self.inbound_form is not None
             or self.inbound_form_tag is not None
             or self.inbound_attachments is not None
             or self.inbound_location is not None
             or self.inbound_message_id is not None
             or self.inbound_reply_to is not None
         ):
-            raise ValueError("a send record carries no inbound form, tag, media, location, message id or reply_to")
+            raise ValueError(
+                "a send record carries no inbound params, form, tag, media, location, message id or reply_to"
+            )
         if self.answer_status != "answered":
             raise ValueError(f"a send record is always answered, got answer_status {self.answer_status!r}")
         if (self.sent_by == "ask") != (self.ask is not None):
@@ -662,12 +693,16 @@ class ConversationRecord(BaseModel):
         )
 
     def view(self) -> dict[str, object]:
-        """The record as an ADMIN read door returns it.
+        """The record as a read door returns it to the route's owner, whose key the turn ran as.
 
         Includes ``error``, the turn's raw internal detail, so it is only for a
-        caller with authority over the route's key.
+        caller with authority over the route's key. A send record's ``attempts`` is
+        ``None``: no count is taken of them outside an ask's own.
         """
-        return self.model_dump(mode="json")
+        served = self.model_dump(mode="json")
+        if self.origin == "send":
+            served["attempts"] = None
+        return served
 
     def caller_view(self) -> dict[str, object]:
         """The record as the CALLER-scoped read door returns it.
@@ -689,7 +724,6 @@ class ConversationRecord(BaseModel):
             include={
                 "message_id": True,
                 "route_name": True,
-                "door": True,
                 "thread_id": True,
                 "client_address": True,
                 "caller_principal": True,
@@ -731,6 +765,7 @@ __all__ = [
     "AskSendView",
     "ConversationRecord",
     "DeliveryStatus",
+    "MemoryAppended",
     "SentBy",
     "SentMessage",
 ]

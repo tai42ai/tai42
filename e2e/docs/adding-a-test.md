@@ -25,11 +25,7 @@ count is the speed budget. The profiles:
 - `schedule_stack` — REPLICAS + backend + the backend's scheduler process, with the
   `schedule_task` probe branch. The scheduling spec's home, held apart from the
   reload-heavy `replicas` profile (see `build_schedule_stack` for why).
-- `agents_stack` — MULTIWORKER(1) + metrics + the scripted LLM stub.
-- `agents_redis_stack` — REPLICAS + metrics + the stub, with the langgraph `redis`
-  checkpoint/store provider on the module-capable checkpoint Redis. Two replicas,
-  so "checkpoint via A, resume via B" is real. Skips when
-  `TAI_E2E_CHECKPOINT_REDIS_URL` is unset.
+- `agents_stack` — MULTIWORKER(1) + metrics + the in-process `memory` checkpoint provider.
 - `extensions_stack` — MULTIWORKER(1), no backend, loading the cache / chain /
   output_schema / monitor / ask_external tool extensions with the fixture
   monitoring backend. One worker, because the `cache` store is process-local.
@@ -50,9 +46,9 @@ count is the speed budget. The profiles:
   stack is torn down at test end.
 
 Only add a `build_*_stack` in `manifests/` when the feature needs a manifest /
-env shape no profile has — and add it to `_ALL_BUILDERS` in
-`tests/harness/test_stack_lifecycle.py`, which sweeps EVERY profile for the metrics-dir
-rule.
+env shape no profile has — and add it to `_SWEPT_BUILDERS` in
+`tests/harness/test_stack_lifecycle.py`, the profiles swept for the metrics-dir rule
+(one that renders on its shared sentinel).
 
 A profile's env is split as a shipped deployment's is. `StackConfig.env` (and
 `fresh_stack(env_overrides=...)`) is the deployment env: it reaches every process
@@ -65,14 +61,6 @@ sets a key in one service's environment. `StackConfig.stored_env` seeds the stor
 `.env` and is empty on every profile: a key a test changes through the app (an env
 write, a profile, a backup import) must stay out of `env`, and the test writes it
 itself.
-
-A test of what surrounds the model can run the agents profile on recorded model calls:
-`fresh_stack(build_agents_stack, resource_kwargs={"llm_base_url": llm_stub.base_url},
-env_overrides={"MODEL_REPLAY_MODE": "replay", "MODEL_REPLAY_DIR": ...})`. `record` answers
-a call from its file in the directory, and makes and records one that has none; `replay`
-makes no live call and fails a run whose call has no recording, naming the file it wrote
-the request to. `tests/agents/test_model_call_replay.py` boots both modes over one
-directory.
 
 ## 2b. Respect the variant dimensions
 

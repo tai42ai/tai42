@@ -86,6 +86,9 @@ Sized generously against a rebuild, so a job already dequeued waits out a re-imp
 never dropped: past it the span enters anyway and the job runs.
 """
 
+SPAN_WAIT_THREAD = "tai-fork-gate-span-wait"
+"""The name of the thread a job span waits on to count again."""
+
 
 def _require_positive_seconds(name: str, value: float) -> None:
     """Refuse a duration that is not a positive, finite number of seconds."""
@@ -407,7 +410,7 @@ class ForkGate:
                     timeout=max(deadline - time.monotonic(), 0.0),
                 )
 
-        await wait_on_thread(wait, wake=self._wake, name="tai-fork-gate-span-wait")
+        await wait_on_thread(wait, wake=self._wake, name=SPAN_WAIT_THREAD)
 
     @asynccontextmanager
     async def parked_span(self, *, timeout: float) -> AsyncIterator[None]:
@@ -568,6 +571,19 @@ class ForkGate:
         """
         _require_positive_seconds("timeout", timeout)
         self._fork_hooks.install(ForkGuard(timeout=timeout, after_in_child=after_in_child))
+
+    @property
+    def fork_guard(self) -> ForkGuard | None:
+        """The guard held around this gate's forks, or ``None`` when they run unguarded."""
+        with self._cond:
+            return self._fork_hooks.guard
+
+    def without_fork_guard(self) -> AbstractContextManager[None]:
+        """Run the block with this gate's forks unguarded; on exit the guard held on entry, or none, is back.
+
+        A guard installed inside the block is dropped on exit. The fork hooks stay registered.
+        """
+        return self._fork_hooks.unguarded()
 
     def _other_spans(self, own_span: object | None) -> set[object]:
         """The open job spans a rebuild started in ``own_span`` waits for. Called under ``_cond``.

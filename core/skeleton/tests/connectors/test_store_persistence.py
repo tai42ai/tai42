@@ -7,24 +7,27 @@ import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from cryptography.exceptions import InvalidTag
 from pydantic import ValidationError
 from tai42_contract.connectors.errors import MalformedConnectionIdError
 from tai42_contract.connectors.models import ConnectionRecord
+from tai42_contract.connectors.store import LiveConnection
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.connectors.oauth import crypto
-from tai42_skeleton.connectors.oauth.crypto import ConnectorEncryptionConfigError
+from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError, ConnectorEncryptionConfigError
 from tai42_skeleton.connectors.store import persistence
 from tai42_skeleton.connectors.store.persistence import (
     ConnectionNotFoundError,
+    ServedRecord,
+    load_all_records,
     load_record,
-    load_record_or_none,
     load_record_with_blob,
+    load_served_record_or_none,
     session_expires_at_for,
 )
 
-from .conftest import CID, CID2, make_oauth_record
+from .._log_assertions import assert_one_error_logged
+from .conftest import CID, CID2, OWNER, make_oauth_record
 
 
 @pytest.fixture(autouse=True)
@@ -48,14 +51,37 @@ class _FakeStore:
         return self._blob
 
 
-class _FakeListingStore:
-    """The store as ``list_connections`` reads it: the ids it enumerates."""
+class _FakeListingStore(_FakeStore):
+    """The store as the list read and the record read read it: live rows, each with its slot's ``single``.
 
-    def __init__(self, ids: list[str]) -> None:
-        self._ids = ids
+    ``rows`` maps each live connection id to its ``(single, blob)``.
+    """
 
-    async def list(self) -> list[str]:
-        return self._ids
+    def __init__(self, rows: dict[str, tuple[bool, bytes]]) -> None:
+        super().__init__(None)
+        self._rows = rows
+        self.reads = 0
+
+    def _live(self, connection_id: str) -> LiveConnection:
+        single, blob = self._rows[connection_id]
+        return LiveConnection(connection_id=connection_id, owner=OWNER, visibility="private", single=single, blob=blob)
+
+    async def live_connections(self) -> list[LiveConnection]:
+        self.reads += 1
+        return [self._live(connection_id) for connection_id in sorted(self._rows)]
+
+    async def live_connection(self, connection_id: str) -> LiveConnection | None:
+        self.reads += 1
+        return self._live(connection_id) if connection_id in self._rows else None
+
+
+@pytest.fixture
+def install_served(monkeypatch):
+    def _install(blob: bytes | None):
+        rows = {} if blob is None else {CID: (True, blob)}
+        monkeypatch.setattr(persistence, "token_store", lambda: _FakeListingStore(rows))
+
+    return _install
 
 
 @pytest.fixture
@@ -78,17 +104,6 @@ def _encrypted_shape_drift() -> bytes:
     stored = json.loads(make_oauth_record().to_storage_json())
     del stored["kind"]
     return crypto.encrypt(json.dumps(stored).encode("utf-8"), aad=CID)
-
-
-def _assert_logged_server_side(caplog: pytest.LogCaptureFixture, detail: str) -> None:
-    """Exactly one ERROR record from the persistence logger, carrying the caught
-    exception, with ``detail`` present in the formatted log. Formatting the record renders
-    its own message and appends the attached traceback, so ``detail`` is pinned to THAT
-    record rather than to anything else the capture happens to hold."""
-    errors = [r for r in caplog.records if r.levelno == logging.ERROR and r.name == persistence.logger.name]
-    assert len(errors) == 1
-    assert errors[0].exc_info is not None
-    assert detail in logging.Formatter().format(errors[0])
 
 
 def _assert_warned_server_side(caplog: pytest.LogCaptureFixture, *details: str) -> None:
@@ -167,15 +182,15 @@ async def test_load_record_expired_missing_by_default_but_loadable_for_cleanup(i
 
 async def test_load_record_decrypt_failure_reraises(install_store, caplog):
     # A valid 0x01 format version, then a garbage nonce+ciphertext: past the
-    # length guard, a real tag mismatch — surfaced loudly as InvalidTag, and recorded
+    # length guard, a real tag mismatch — surfaced loudly as an unreadable blob, and recorded
     # server-side first: one ERROR naming the connection, with the traceback attached, so
     # a wrong CONNECTORS_KEK or a corrupted blob is an operator-visible incident and not
     # only an exception in the caller's face.
     install_store(b"\x01" + b"\x00" * 39)
-    with caplog.at_level(logging.ERROR, logger=persistence.logger.name), pytest.raises(InvalidTag):
+    with caplog.at_level(logging.ERROR, logger=persistence.logger.name), pytest.raises(ConnectorBlobUnreadableError):
         await load_record(CID)
     # The log call uses %r, so the record carries the id's repr.
-    _assert_logged_server_side(caplog, repr(CID))
+    assert_one_error_logged(caplog, persistence.logger.name, repr(CID))
 
 
 async def test_load_record_shape_drift_raises(install_store):
@@ -206,45 +221,45 @@ async def test_load_record_broken_kek_config_raises_unlogged(install_store, monk
     assert [r for r in caplog.records if r.name == persistence.logger.name] == []
 
 
-async def test_load_record_or_none_missing(install_store):
-    install_store(None)
-    assert await load_record_or_none(CID) is None
+async def test_load_served_record_or_none_missing(install_served):
+    install_served(None)
+    assert await load_served_record_or_none(CID) is None
 
 
-async def test_load_record_or_none_round_trip(install_store):
+async def test_load_served_record_or_none_round_trip(install_served):
     blob, _ = _encrypted_record()
-    install_store(blob)
-    rec = await load_record_or_none(CID)
-    assert rec is not None
-    assert rec.connection_id == CID
+    install_served(blob)
+    served = await load_served_record_or_none(CID)
+    assert served is not None
+    assert served.record.connection_id == CID
 
 
-async def test_load_record_or_none_unreadable_returns_none(install_store):
-    install_store(b"\x00" * 40)
-    assert await load_record_or_none(CID) is None
+async def test_load_served_record_or_none_unreadable_returns_none(install_served):
+    install_served(b"\x00" * 40)
+    assert await load_served_record_or_none(CID) is None
 
 
-async def test_load_record_or_none_shape_drift_returns_none(install_store, caplog):
+async def test_load_served_record_or_none_shape_drift_returns_none(install_served, caplog):
     # Shape drift: the blob decrypts cleanly and only the PARSE fails, because the stored
     # JSON no longer matches the current ``ConnectionRecord`` shape. That is one bad row,
     # not a deployment fault, so the projection skips it instead of poisoning the whole
     # list — and the skip is recorded server-side as one WARNING naming the connection,
     # with the validation error attached, so the drift is visible rather than a silent gap.
-    install_store(_encrypted_shape_drift())
+    install_served(_encrypted_shape_drift())
     with caplog.at_level(logging.WARNING, logger=persistence.logger.name):
-        assert await load_record_or_none(CID) is None
+        assert await load_served_record_or_none(CID) is None
     # The log call uses %r, so the record carries the id's repr; the attached traceback
     # names the field the stored JSON dropped.
     _assert_warned_server_side(caplog, repr(CID), "kind")
 
 
-async def test_load_record_or_none_broken_kek_config_raises(install_store, monkeypatch, caplog):
+async def test_load_served_record_or_none_broken_kek_config_raises(install_served, monkeypatch, caplog):
     # A missing CONNECTORS_KEK is not a property of this blob — it fails EVERY row.
     # Tolerated per row, a list projection would answer "no connections" behind one
     # warning per row and pass a deployment fault off as empty data, so the config
     # error propagates and nothing is logged as an unreadable row.
     blob, _ = _encrypted_record()
-    install_store(blob)
+    install_served(blob)
     monkeypatch.delenv("CONNECTORS_KEK", raising=False)
     reset_all_settings()
 
@@ -252,7 +267,7 @@ async def test_load_record_or_none_broken_kek_config_raises(install_store, monke
         caplog.at_level(logging.WARNING, logger=persistence.logger.name),
         pytest.raises(ConnectorEncryptionConfigError),
     ):
-        await load_record_or_none(CID)
+        await load_served_record_or_none(CID)
 
     assert [r for r in caplog.records if r.name == persistence.logger.name] == []
 
@@ -267,16 +282,19 @@ class _MalformedIdStore:
     async def get(self, connection_id: str, *, include_expired: bool = False) -> bytes:
         raise MalformedConnectionIdError(f"connection_id is not a valid UUID: {connection_id!r}")
 
+    async def live_connection(self, connection_id: str) -> LiveConnection:
+        raise MalformedConnectionIdError(f"connection_id is not a valid UUID: {connection_id!r}")
+
 
 @pytest.fixture
 def install_malformed_store(monkeypatch):
     monkeypatch.setattr(persistence, "token_store", lambda: _MalformedIdStore())
 
 
-async def test_load_record_or_none_malformed_id_returns_none(install_malformed_store):
+async def test_load_served_record_or_none_malformed_id_returns_none(install_malformed_store):
     # A malformed id keys no record — the projection path returns None, byte-identical
     # to a genuine miss (no format oracle).
-    assert await load_record_or_none("not-a-uuid") is None
+    assert await load_served_record_or_none("not-a-uuid") is None
 
 
 async def test_load_record_malformed_id_is_not_found(install_malformed_store):
@@ -291,16 +309,51 @@ async def test_load_record_with_blob_malformed_id_is_not_found(install_malformed
         await load_record_with_blob("not-a-uuid", include_expired=True)
 
 
-async def test_list_connections_projection_raises_on_broken_kek_config(install_store, monkeypatch):
+async def test_list_connections_projection_raises_on_broken_kek_config(monkeypatch):
     # The projection the tolerance exists for: with the KEK gone it must fail loudly
     # rather than render an empty connection list over a deployment that has two.
-    from tai42_skeleton.operations import connectors as conn_ops
+    from tai42_skeleton.operations import connections as conn_ops
 
     blob, _ = _encrypted_record()
-    install_store(blob)
-    monkeypatch.setattr(conn_ops, "token_store", lambda: _FakeListingStore([CID, CID2]))
+    listing = _FakeListingStore({CID: (True, blob), CID2: (True, blob)})
+    monkeypatch.setattr(persistence, "token_store", lambda: listing)
     monkeypatch.delenv("CONNECTORS_KEK", raising=False)
     reset_all_settings()
 
     with pytest.raises(ConnectorEncryptionConfigError):
         await conn_ops.list_connections()
+
+
+def _encrypted(connection_id: str) -> tuple[bytes, ConnectionRecord]:
+    record = make_oauth_record(connection_id=connection_id)
+    return crypto.encrypt(record.to_storage_json().encode("utf-8"), aad=connection_id), record
+
+
+async def test_the_list_read_opens_every_live_row_beside_its_slot_in_one_store_read(monkeypatch):
+    held, held_record = _encrypted(CID)
+    beside, beside_record = _encrypted(CID2)
+    listing = _FakeListingStore({CID: (True, held), CID2: (False, beside)})
+    monkeypatch.setattr(persistence, "token_store", lambda: listing)
+    assert await load_all_records() == [
+        ServedRecord(record=held_record, single=True),
+        ServedRecord(record=beside_record, single=False),
+    ]
+    assert listing.reads == 1
+
+
+async def test_the_list_read_leaves_out_an_unreadable_row(monkeypatch, caplog):
+    held, held_record = _encrypted(CID)
+    listing = _FakeListingStore({CID: (True, held), CID2: (True, b"garbage")})
+    monkeypatch.setattr(persistence, "token_store", lambda: listing)
+    with caplog.at_level(logging.WARNING, logger=persistence.logger.name):
+        assert await load_all_records() == [ServedRecord(record=held_record, single=True)]
+    _assert_warned_server_side(caplog, CID2)
+
+
+async def test_the_record_read_opens_the_row_beside_its_slot_in_one_store_read(monkeypatch):
+    beside, beside_record = _encrypted(CID2)
+    listing = _FakeListingStore({CID2: (False, beside)})
+    monkeypatch.setattr(persistence, "token_store", lambda: listing)
+    assert await load_served_record_or_none(CID2) == ServedRecord(record=beside_record, single=False)
+    assert listing.reads == 1
+    assert await load_served_record_or_none(CID) is None

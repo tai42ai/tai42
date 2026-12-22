@@ -4,11 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import re
-from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from starlette.responses import Response
 from tai42_contract.channels import AnswerForwardError, ChannelDeliveryError, InboundAnswerOutcome, ReplyWindow
 
 import tai42_channel_twilio.inbound  # noqa: F401  (route registration side-effect)
@@ -19,7 +17,6 @@ from .conftest import FakeHttpx, FakeRedis, signed_request
 pytestmark = pytest.mark.usefixtures("twilio_env")
 
 DAY_MS = 86_400_000
-_ROUTE = "/inbound"
 _WA_TWILIO = "whatsapp:+15550000001"
 _WA_HUMAN = "whatsapp:+15550000009"
 _WA_KEY = f"channel:twilio:reply-window:{_WA_TWILIO}:{_WA_HUMAN}"
@@ -29,12 +26,6 @@ _SMS_HUMAN = "+15550000002"
 
 def _ms(value: datetime) -> int:
     return (value - datetime(1970, 1, 1, tzinfo=UTC)) // timedelta(milliseconds=1)
-
-
-@pytest.fixture
-def handler(stub_app) -> Callable[..., Awaitable[Response]]:
-    (route,) = [route for route in stub_app.http.routes if route.path == _ROUTE]
-    return route.handler
 
 
 def _pairs(*, sid: str = "SM900", to: str = _WA_TWILIO, sender: str = _WA_HUMAN) -> list[tuple[str, str]]:
@@ -93,7 +84,7 @@ async def test_an_sms_inbound_writes_no_window(handler, stub_app, fake_redis: Fa
 async def test_a_duplicate_message_sid_writes_no_window(
     handler, stub_app, channels, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
-    fake_redis.store["channel:twilio:seen:SM900"] = "1"
+    fake_redis.store["channel:twilio:seen:SM900"] = "done"
 
     result = await handler(signed_request(_pairs()))
 

@@ -12,9 +12,8 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.keys import SCOPE, mint_owned, provision_owner
 from tai42_e2e.stack import TaiStack
-
-from ._owned_support import SCOPE, mint_owned, provision_owner
 
 pytestmark = pytest.mark.needs("kind:identity", "setting:seeded-access-control")
 

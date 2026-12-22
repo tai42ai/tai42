@@ -8,17 +8,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import signal
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 
 import pytest
-from tai42_contract.sandbox import SandboxError
 
+from tai42_kit.process_testing import kill_process, process_has_ended
 from tai42_kit.sandbox.exec_group_scripts import (
-    KILL_NOTHING_RUNNING,
-    KILL_NOTHING_RUNNING_OUTPUT_HELD,
     KILL_SIGNALLED,
     KILL_SIGNALLED_OUTPUT_HELD,
     KILLED_EXIT_CODE,
@@ -27,21 +24,18 @@ from tai42_kit.sandbox.exec_group_scripts import (
     start_in_own_group,
     wait_output_released,
 )
-from tai42_kit.sandbox.exec_kill import KillOutcome, KillResult
 from tai42_kit.sandbox.exec_status_scripts import (
     STATUS_WAIT_SECONDS,
     end_with_argv_status,
-    kill_report,
     record_argv_status,
     report_argv_status,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 from .process_namespace import PROCESS_NAMESPACE_MARKS
 from .wrapped_exec import wrapped_exec
 
 pytestmark = [*PROCESS_NAMESPACE_MARKS, pytest.mark.usefixtures("ls_command")]
-
-_SCRIPT_TIMEOUT = 10
 
 
 def _wrapper(directory: Path) -> str:
@@ -61,7 +55,7 @@ async def _run_kill(directory: Path, exec_id: str) -> tuple[int, bytes, bytes]:
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
     )
-    stdout, stderr = await asyncio.wait_for(proc.communicate(), _SCRIPT_TIMEOUT)
+    stdout, stderr = await asyncio.wait_for(proc.communicate(), WAIT_TIMEOUT_S)
     assert proc.returncode is not None
     return proc.returncode, stdout, stderr
 
@@ -78,29 +72,20 @@ def _wrapped(directory: Path, exec_id: str, *argv: str) -> AbstractAsyncContextM
 
 async def _until_written(path: Path) -> str:
     """The text a process wrote to ``path``, once it has."""
-    while not path.exists() or not path.read_text():
-        await asyncio.sleep(0.01)
+    await poll_until(lambda: path.exists() and bool(path.read_text()))
     return path.read_text()
 
 
 async def _until_gone(pid: int) -> None:
-    """Wait until ``pid`` has exited: no process, or a zombie awaiting its reaper."""
-    stat = Path(f"/proc/{pid}/stat")
-    while True:
-        try:
-            if stat.read_text().rsplit(")", 1)[1].split()[0] == "Z":
-                return
-        except (FileNotFoundError, ProcessLookupError):
-            return
-        await asyncio.sleep(0.01)
+    await poll_until(lambda: process_has_ended(pid))
 
 
 async def test_a_kill_of_a_running_argv_reports_its_killed_status_before_its_finding(tmp_path) -> None:
     started = tmp_path / "started"
     async with _wrapped(tmp_path, "running", "sh", "-c", f"echo $$ > {started}; exec sleep 30") as wrapper:
-        await asyncio.wait_for(_until_written(started), _SCRIPT_TIMEOUT)
+        await _until_written(started)
         assert await _run_kill(tmp_path, "running") == _reported(KILL_SIGNALLED, KILLED_EXIT_CODE)
-        assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == KILLED_EXIT_CODE
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == KILLED_EXIT_CODE
     # The wrapper removed its pidfile and its recorded status. The kill removed its mark, unless
     # it read the recorded status just as the wrapper was writing the mark: the mark then stays,
     # holding the argv's status.
@@ -123,14 +108,13 @@ async def test_a_kill_after_the_argv_exited_reports_the_status_the_argv_ended_wi
     holder = tmp_path / "holder"
     argv = ("sh", "-c", f"{leave} 'echo $$ > {holder}; exec sleep 30' & exit 3")
     async with _wrapped(tmp_path, "exited", *argv) as wrapper:
-        holder_pid = int(await asyncio.wait_for(_until_written(holder), _SCRIPT_TIMEOUT))
+        holder_pid = int(await _until_written(holder))
         try:
-            await asyncio.wait_for(_until_gone(int((tmp_path / "tai-exec.exited").read_text())), _SCRIPT_TIMEOUT)
+            await _until_gone(int((tmp_path / "tai-exec.exited").read_text()))
             assert await _run_kill(tmp_path, "exited") == _reported(finding, 3)
         finally:
-            with contextlib.suppress(ProcessLookupError):
-                os.kill(holder_pid, signal.SIGKILL)
-        assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == 3
+            kill_process(holder_pid)
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == 3
 
 
 async def test_a_kill_reads_the_status_the_wrapper_left_in_its_mark(tmp_path) -> None:
@@ -141,16 +125,15 @@ async def test_a_kill_reads_the_status_the_wrapper_left_in_its_mark(tmp_path) ->
     try:
         (tmp_path / "tai-exec.marked").write_text(f"{proc.pid}\n")
         kill = asyncio.ensure_future(_run_kill(tmp_path, "marked"))
-        while not mark.exists():
-            await asyncio.sleep(0.01)
+        await poll_until(mark.exists)
         (tmp_path / "status").write_text("5\n")
         (tmp_path / "status").rename(mark)
         assert await kill == _reported(KILL_SIGNALLED, 5)
-        assert await proc.wait() == -signal.SIGKILL
+        assert await asyncio.wait_for(proc.wait(), WAIT_TIMEOUT_S) == -signal.SIGKILL
     finally:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
-        await proc.wait()
+        await asyncio.wait_for(proc.wait(), WAIT_TIMEOUT_S)
     assert not mark.exists()
 
 
@@ -167,11 +150,11 @@ async def test_a_kill_whose_argv_status_never_comes_fails_with_one_line(tmp_path
                 f"the sandbox exec was killed but its exit status was not reported within {STATUS_WAIT_SECONDS:g}s\n"
             ).encode(),
         )
-        assert await proc.wait() == -signal.SIGKILL
+        assert await asyncio.wait_for(proc.wait(), WAIT_TIMEOUT_S) == -signal.SIGKILL
     finally:
         with contextlib.suppress(ProcessLookupError):
             proc.kill()
-        await proc.wait()
+        await asyncio.wait_for(proc.wait(), WAIT_TIMEOUT_S)
 
 
 async def test_a_wrapper_writes_its_argvs_status_into_a_mark_a_kill_left(tmp_path) -> None:
@@ -180,33 +163,8 @@ async def test_a_wrapper_writes_its_argvs_status_into_a_mark_a_kill_left(tmp_pat
     started = tmp_path / "started"
     mark = tmp_path / "tai-exec.late.kill"
     async with _wrapped(tmp_path, "late", "sh", "-c", f"echo $$ > {started}; sleep 0.3; exit 6") as wrapper:
-        await asyncio.wait_for(_until_written(started), _SCRIPT_TIMEOUT)
+        await _until_written(started)
         mark.touch()
-        assert await asyncio.wait_for(wrapper.wait(), _SCRIPT_TIMEOUT) == 6
+        assert await asyncio.wait_for(wrapper.wait(), WAIT_TIMEOUT_S) == 6
     assert mark.read_text() == "6\n"
     assert sorted(path.name for path in tmp_path.iterdir()) == ["started", "tai-exec.late.kill"]
-
-
-@pytest.mark.parametrize(
-    ("stdout", "result"),
-    [
-        (b"137\nsignalled\n", KillResult(KillOutcome.SIGNALLED, exit_code=137)),
-        (b"0\nsignalled output-held\n", KillResult(KillOutcome.SIGNALLED, exit_code=0, output_held=True)),
-        (f"{KILL_NOTHING_RUNNING}\n".encode(), KillResult(KillOutcome.NOTHING_RUNNING)),
-        (f"{KILL_NOTHING_RUNNING_OUTPUT_HELD}\n".encode(), KillResult(KillOutcome.NOTHING_RUNNING, output_held=True)),
-    ],
-)
-def test_a_kill_report_gives_the_finding_with_the_signalled_argvs_status(stdout: bytes, result: KillResult) -> None:
-    assert kill_report(stdout) == result
-
-
-@pytest.mark.parametrize("stdout", [b"", b"stopped\n", b"0\nstopped\n"])
-def test_a_kill_report_naming_no_finding_raises(stdout: bytes) -> None:
-    with pytest.raises(SandboxError, match="unknown finding"):
-        kill_report(stdout)
-
-
-@pytest.mark.parametrize("stdout", [b"signalled\n", b"0\n1\nsignalled\n", b"x\nsignalled\n", b"\xff\nsignalled\n"])
-def test_a_signalled_kill_report_with_no_single_status_line_raises(stdout: bytes) -> None:
-    with pytest.raises(SandboxError, match="unreadable exit status"):
-        kill_report(stdout)

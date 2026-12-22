@@ -74,13 +74,13 @@ def test_the_worker_runs_the_tool_with_the_schema_built_models_data(stub_app: An
     asyncio.run(factory(schema_tool, "schema_tool", "doc")(target=Target(label="a", **{"item-count": 3})))
 
     [kwargs] = sent
-    stub_app.tools.run_tool_result = "ran"
+    stub_app.tools.run_result = "ran"
     try:
         out = tool_execution.apply(kwargs=_over_the_wire(kwargs)).get()
     finally:
         tool_execution.close_loop()
 
     assert out == "ran"
-    [(tool_name, arguments)] = stub_app.tools.run_tool_calls
+    [(tool_name, arguments)] = stub_app.tools.run_calls
     assert (tool_name, arguments) == ("schema_tool", {"target": {"label": "a", "item-count": 3}})
     assert TypeAdapter(Target).validate_python(arguments["target"]) == Target(label="a", **{"item-count": 3})

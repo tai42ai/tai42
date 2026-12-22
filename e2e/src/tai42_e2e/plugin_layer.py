@@ -11,15 +11,50 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 
-import psycopg
 import yaml
 from psycopg.types.json import Json
 from tai42_skeleton.marketplace.environments.layout import BuildInput, layer_dir, new_build_id, write_build_record
 from tai42_skeleton.marketplace.environments.swap import point_current
 
+from tai42_e2e.fixture_catalog import workspace_contract_range
+from tai42_e2e.pkgsource import build_fixture_wheel
+from tai42_e2e.stack_postgres import connect_stack_postgres
 from tai42_e2e.topology import StackResources
+
+
+@dataclass(frozen=True)
+class LaidPlugin:
+    """A plugins directory whose current layer build holds one fixture plugin, and what its install recorded."""
+
+    directory: Path
+    built_from: BuildInput
+    plugin_yml: str
+
+
+def _spec_ref(plugin_yml: str) -> str:
+    spec = yaml.safe_load(plugin_yml)
+    return f"{spec['namespace']}/{spec['name']}"
+
+
+def lay_fixture_plugin(source: Path, version: str, work_dir: Path) -> LaidPlugin:
+    """Forge the fixture plugin at ``source`` into a wheel at ``version``, its contract range the workspace's,
+    and lay it as the current layer build of a plugins directory under ``work_dir``, as a pypi install of it
+    leaves the layer.
+
+    The spec is read for its ``namespace/name`` alone, so a plugin whose items the server refuses is laid too."""
+    wheel_dir = work_dir / "wheel"
+    wheel_dir.mkdir()
+    wheel = build_fixture_wheel(source, version, wheel_dir, contract_range=workspace_contract_range())
+    built_from = BuildInput(
+        ref=_spec_ref(wheel.plugin_yml), package=wheel.project, version=version, source="pypi", sha256=None
+    )
+    directory = work_dir / "plugins"
+    directory.mkdir()
+    lay_wheel_as_current_layer(directory, wheel.path, built_from)
+    return LaidPlugin(directory=directory, built_from=built_from, plugin_yml=wheel.plugin_yml)
 
 
 def lay_wheel_as_current_layer(plugins_dir: Path, wheel: Path, built_from: BuildInput) -> None:
@@ -52,13 +87,7 @@ def record_install_row(resources: StackResources, built_from: BuildInput, plugin
     ``plugin_yml`` as its spec, into the stack's own database (the per-stack Postgres clone
     the marketplace store binds to through the ``default`` database)."""
     with (
-        psycopg.connect(
-            host=resources.pg_host,
-            port=resources.pg_port,
-            user=resources.pg_user,
-            password=resources.pg_password,
-            dbname=resources.pg_db,
-        ) as conn,
+        connect_stack_postgres(resources) as conn,
         conn.cursor() as cur,
     ):
         cur.execute(
@@ -72,13 +101,7 @@ def move_install_row_version(resources: StackResources, ref: str, version: str) 
     """Move the install-store row of ``ref`` to ``version`` in the stack's own database, as
     the store reads once that version is the one installed. Raises when no row names ``ref``."""
     with (
-        psycopg.connect(
-            host=resources.pg_host,
-            port=resources.pg_port,
-            user=resources.pg_user,
-            password=resources.pg_password,
-            dbname=resources.pg_db,
-        ) as conn,
+        connect_stack_postgres(resources) as conn,
         conn.cursor() as cur,
     ):
         cur.execute("UPDATE marketplace_installs SET version = %s WHERE ref = %s", (version, ref))

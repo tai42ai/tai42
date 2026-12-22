@@ -2,56 +2,46 @@
 (``ToolBinding.run_tool``).
 
 A ``fenced``/``secret`` tool — or a preset or extension branch over one — runs only for an
-administrator; ``read``/``write`` and undeclared tools carry no execution gate. The fence
-lives ONCE at this chokepoint, which every in-process door funnels through (the sync HTTP
-run-tool op, background submit, hook/trigger dispatch, the agent run-tool binding,
-schedules, channel turns, chain/batch re-dispatch), so driving ``run_tool`` directly with a
-fenced tool and a stubbed caller proves the fence for all of them. Two doors reach the tool
-BODY without this seam and are covered separately: the MCP edge
-(``test_run_tier_fence_mcp.py``) and the agent tool-dispatch door
-(the client-tool handle an in-process agent invokes — covered by ``test_client_tool_handle_*``
-below).
+administrator; ``read``/``write`` and undeclared tools carry no tier fence (the caller's
+authorization at the same seam governs them). The fence lives ONCE at this seam, which every door funnels
+through (the sync HTTP run-tool op, background submit, hook/trigger dispatch, the MCP edge,
+the client-tool handle an in-process agent invokes, schedules, channel turns, chain/batch
+re-dispatch), so driving ``run_tool`` directly with a fenced tool and a stubbed caller proves
+the fence for all of them; the client-tool handle's own entry is driven by
+``test_client_tool_handle_*`` below.
 """
 
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Callable, Iterator
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
 from tai42_contract.app import RouteAction
+from tai42_contract.tools import ClientToolError
 
 import tai42_skeleton.operations._authority as authority
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.app.instance import app as process_app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.errors import ForbiddenError
-from tai42_skeleton.tools import binding as binding_module
 from tai42_skeleton.tools.binding import ToolBinding
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 from tai42_skeleton.tools.tier import ToolTierRegistry
+
+from .._fakes.async_returning import async_returning
+from .._fakes.function_tool import function_tool_running
+from .._fakes.mcp_surface import clean_server
+
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
 
 
 @dataclass
 class _Caller:
     is_admin: bool
-
-
-def _async_return(value):
-    async def _coro(*_args, **_kwargs):
-        return value
-
-    return _coro
-
-
-def _function_tool(fn):
-    tool = MagicMock(spec=binding_module.FunctionTool)
-    tool.fn = fn
-    return tool
 
 
 def _echo(x: int = 0) -> int:
@@ -72,6 +62,8 @@ def _binding(
     ``base_map`` maps a branch tool -> its origin base.
     """
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     registry = ToolTierRegistry()
     for name, tier in (tiers or {}).items():
         registry.register(name, tier)
@@ -95,7 +87,7 @@ def _binding(
 
     app_mock.preset_manager.get_spec.side_effect = _get_spec
     binding = ToolBinding(app_mock)
-    binding.get_tool = _async_return(_function_tool(_echo))  # type: ignore[method-assign]
+    binding.get_tool = async_returning(function_tool_running(_echo))  # type: ignore[method-assign]
     return binding
 
 
@@ -183,6 +175,8 @@ def test_tier_decorator_registers_like_the_programmatic_call(monkeypatch: pytest
     # The declarative ``@app.tools.tool(tier=...)`` form registers the tier into the same
     # registry the programmatic ``register_tier`` writes, keyed by the bound tool name.
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     registry = ToolTierRegistry()
     app_mock._registration_tier_registry = registry
     app_mock._manifest.should_include_tool.return_value = True
@@ -209,6 +203,8 @@ def test_tier_decorator_skips_a_manifest_excluded_tool(monkeypatch: pytest.Monke
     # A tool the manifest excludes registers nothing — the declaration follows inclusion,
     # exactly like the retry / tool_refs declarations.
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     registry = ToolTierRegistry()
     app_mock._registration_tier_registry = registry
     app_mock._manifest.should_include_tool.return_value = False
@@ -230,19 +226,7 @@ def test_tier_decorator_skips_a_manifest_excluded_tool(monkeypatch: pytest.Monke
 # handle, so the door is proven against the actual dispatch path an in-process agent uses.
 
 
-@pytest.fixture
-def clean_process_server() -> Iterator[None]:
-    async def _clear() -> None:
-        provider = process_app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(process_app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
-
-
-@pytest.mark.usefixtures("clean_process_server")
+@pytest.mark.usefixtures(clean_server.__name__)
 def test_client_tool_handle_fences_a_fenced_tool_for_non_admin(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _non_admin() -> _Caller:
         return _Caller(is_admin=False)
@@ -258,13 +242,14 @@ def test_client_tool_handle_fences_a_fenced_tool_for_non_admin(monkeypatch: pyte
                 return q
 
             [handle] = await process_app.tools.get_client_tools(["fenced_client_probe"])
-            with pytest.raises(ForbiddenError):
+            with pytest.raises(ClientToolError) as caught:
                 await handle.invoke({"q": "x"})
+            assert isinstance(caught.value.__cause__, ForbiddenError)
 
     asyncio.run(run())
 
 
-@pytest.mark.usefixtures("clean_process_server")
+@pytest.mark.usefixtures(clean_server.__name__)
 def test_client_tool_handle_admits_a_fenced_tool_for_admin(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _admin() -> _Caller:
         return _Caller(is_admin=True)

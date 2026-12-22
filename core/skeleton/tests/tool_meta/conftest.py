@@ -30,15 +30,19 @@ from __future__ import annotations
 
 import copy
 import uuid
-from contextlib import asynccontextmanager
+from collections.abc import Callable
+from contextlib import AbstractAsyncContextManager, asynccontextmanager
 from typing import Any
 
 import pytest
 from psycopg.errors import InFailedSqlTransaction, UniqueViolation
 from tai42_kit.clients.impl.postgres import PostgresClient
+from tai42_kit.clients.testing import client_ctx_by_class
 
 import tai42_skeleton.tool_meta.store as store_module
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
+
+from .._fakes.client_ctx import serve_fake_postgres
 
 
 class _FakeTxn:
@@ -281,27 +285,21 @@ class FakeToolMetaPg:
         )
 
 
-def make_pg_ctx(pg: FakeToolMetaPg):
-    """A ``client_ctx`` stand-in yielding a fake pool over ``pg`` — asserts the
-    store still asks for a ``PostgresClient``."""
+def make_pg_ctx(pg: FakeToolMetaPg) -> Callable[..., AbstractAsyncContextManager[_FakePool]]:
+    """A ``client_ctx`` stand-in yielding a fake pool over ``pg`` for a ``PostgresClient``."""
+    return client_ctx_by_class({PostgresClient: _FakePool(pg)})
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield _FakePool(pg)
 
-    return _ctx
+def serve_fake_tool_meta_pg(monkeypatch: pytest.MonkeyPatch) -> FakeToolMetaPg:
+    """A fresh ``FakeToolMetaPg`` served as the tool-meta store's Postgres, the default database turned on."""
+    fake = FakeToolMetaPg()
+    serve_fake_postgres(monkeypatch, store_module, _FakePool(fake))
+    return fake
 
 
 @pytest.fixture
 def pg(monkeypatch: pytest.MonkeyPatch) -> FakeToolMetaPg:
-    # The store resolves its bound database through the registry; a fake transport
-    # models a configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    fake = FakeToolMetaPg()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
-    return fake
+    return serve_fake_tool_meta_pg(monkeypatch)
 
 
 @pytest.fixture

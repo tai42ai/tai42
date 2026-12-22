@@ -15,8 +15,8 @@ from collections.abc import Callable
 import pytest
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 
-from tai42_e2e import wait_for_async
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_status, run_answer, submit
 
 pytestmark = pytest.mark.needs("probe-tools")
 
@@ -25,9 +25,7 @@ _TOOL = "e2e_secret_value"
 
 async def test_sync_run_tool_door_reveals_the_real_value(core_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     secret = uniq("credential")
-    result = await core_stack.api().post(
-        "/api/run-tool", json={"tool_name": _TOOL, "arguments": {"credential": secret}}
-    )
+    result = await run_answer(core_stack.api(), _TOOL, {"credential": secret})
     assert result == {"kind": "result", "result": {"credential": secret}}, result
 
 
@@ -35,16 +33,9 @@ async def test_sync_run_tool_door_reveals_the_real_value(core_stack: TaiStack, u
 async def test_background_run_records_the_masked_placeholder(core_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     secret = uniq("credential")
     api = core_stack.api()
-    submitted = await api.post(
-        "/api/tool-runs", json={"tool_name": _TOOL, "arguments": {"credential": secret}}, expect=202
-    )
-    run_id = submitted["run_id"]
+    run_id = await submit(api, _TOOL, {"credential": secret})
 
-    async def terminal() -> dict | None:
-        record = await api.get(f"/api/tool-runs/{run_id}")
-        return record if record["status"] == "succeeded" else None
-
-    record = await wait_for_async(terminal, deadline=10.0, message="background secret run never reached succeeded")
+    record = await await_status(api, run_id, "succeeded", deadline=10.0)
     assert record["result"] == {"credential": SECRET_PLACEHOLDER}, record
     # The real value never entered the stored record, on any field.
     assert secret not in json.dumps(record), record

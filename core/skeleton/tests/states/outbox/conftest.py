@@ -1,14 +1,13 @@
-"""Real-Postgres scaffolding for the pending-save outbox tests: the test bed, the probe call kind, the pools.
+"""Real-Postgres scaffolding for the pending-save outbox tests: the test bed.
 
 The ``marks`` bed and its helpers hold writes on a conversation turn for its reply's outcome.
 
-OPT-IN like every real-Postgres states test: set ``TAI42_SKELETON_REAL_PG=1`` and point
-``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; without it the tests skip visibly.
+Like every real-Postgres states test it needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point
+``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres; selected without them, the tests fail.
 """
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import AsyncExitStack, contextmanager
@@ -16,13 +15,12 @@ from dataclasses import dataclass, field
 from typing import Any, LiteralString
 
 import pytest
-from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.states import AttachBody, StateTemplateDocument
 from tai42_contract.states.models import (
     StateBatchWrite,
     StateContext,
     StateDeclaration,
-    StateDoor,
     StateSubject,
     SubjectCandidates,
     WriteOrigin,
@@ -30,33 +28,25 @@ from tai42_contract.states.models import (
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 
+from tai42_skeleton.db.discovery import skeleton_entry
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import service as service_mod
-from tai42_skeleton.states.context import state_context
+from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
-from tai42_skeleton.states.outbox import calls as calls_mod
 from tai42_skeleton.states.outbox import drain as drain_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
+from tai42_skeleton.states.outbox.apply import run_calls
 from tai42_skeleton.states.service import StatesService
 
-from ..fake_service_store import _FakeApp
-
-OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+from ..._env_gated_tiers import require_real_pg
+from ..._fakes.mcp_surface import remove_every_surface_tool
+from ..._held_door import held_door
 
 SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}, "note": {"type": "string"}}}
-
-
-def require_real_pg() -> None:
-    if os.environ.get(OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres outbox test is opt-in: set {OPT_IN_ENV}=1 and point the TAI_DATABASE_DEFAULT_PG_* "
-            "env at a live Postgres to run it (advisory locks, row locks and lock timeouts — no fake)"
-        )
 
 
 async def execute(sql: LiteralString, params: tuple = ()) -> list[tuple[Any, ...]]:
@@ -85,13 +75,19 @@ class OutboxBed:
         )
 
     async def enqueue(self, *writes: StateBatchWrite, calls: tuple[tuple[str, dict[str, Any]], ...] = ()) -> int:
-        """Stage ``writes`` (one batch per write) and ``calls`` in a unit and commit it; the held-back row id."""
-        async with self.svc.open_unit() as unit:
-            for write in writes:
-                await unit.stage([write])
-            for target, arguments in calls:
-                await unit.defer_call(target, arguments, run_id=self.state)
-            result = await unit.commit()
+        """Stage ``writes`` (one batch per write) and ``calls`` in a unit and commit it; the held-back row id.
+
+        The unit commits inside a run named after the bed's state, so the row names that run and the
+        teardown finds a calls-only row by it.
+        """
+        ambient = current_state_context() or StateContext(door="api:tools", candidates=None, thread=None)
+        with state_context(ambient.model_copy(update={"run": self.state})):
+            async with self.svc.open_unit() as unit:
+                for write in writes:
+                    await unit.stage([write])
+                for target, arguments in calls:
+                    await unit.defer_call(target, arguments)
+                result = await unit.commit()
         if result.outbox_id is None:
             raise AssertionError("the unit enqueued nothing")
         return int(result.outbox_id)
@@ -134,37 +130,6 @@ class OutboxBed:
         )
 
 
-class ProbeKind:
-    """A neutral deferred-call kind: captures its arguments; every apply is recorded, optionally gated."""
-
-    def __init__(self) -> None:
-        self.applied: list[tuple[dict[str, Any], str]] = []
-        self.gate: Any = None
-        self.raises: BaseException | None = None
-        self.resume = False
-
-    async def capture(self, target: str, arguments: dict[str, Any]) -> dict[str, Any]:
-        return {"target": target, "arguments": arguments}
-
-    async def apply(self, payload: dict[str, Any], *, idempotency_key: str) -> None:
-        self.applied.append((payload, idempotency_key))
-        if self.gate is not None:
-            await self.gate.wait()
-        if self.raises is not None:
-            raise self.raises
-
-    async def resumable(self, payload: dict[str, Any]) -> bool:
-        return self.resume
-
-
-@pytest.fixture
-def probe(monkeypatch: pytest.MonkeyPatch) -> ProbeKind:
-    kind = ProbeKind()
-    monkeypatch.setattr(calls_mod, "_kinds", {})
-    calls_mod.register_deferred_call_kind("tool", kind)
-    return kind
-
-
 def set_states_env(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
     """Set ``STATES_*`` env values and reset the settings, as a config reload does, so the state store reads them."""
     for name, value in values.items():
@@ -172,21 +137,9 @@ def set_states_env(monkeypatch: pytest.MonkeyPatch, **values: str) -> None:
     reset_all_settings()
 
 
-@pytest.fixture(autouse=True)
-def _bound_app() -> Iterator[None]:
-    with tai42_app.bound(_FakeApp()):
-        yield
-
-
-@pytest.fixture(autouse=True)
-async def _release_pools() -> AsyncIterator[None]:
-    yield
-    await release_loop_bound_resources()
-
-
 @pytest.fixture
 async def bed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
-    require_real_pg()
+    require_real_pg("advisory locks, row locks and lock timeouts")
     reset_all_settings()
     await apply_migrations([states_entry()])
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
@@ -195,6 +148,7 @@ async def bed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
     svc = StatesService()
     monkeypatch.setattr(drain_mod, "live_states_service", lambda: svc)
     monkeypatch.setattr(sweep_mod, "live_states_service", lambda: svc)
+    monkeypatch.setattr(sweep_mod, "_stopping", False)
     test_bed = OutboxBed(svc=svc, state=state)
 
     async def _hold(service: Any, row_id: int, *, has_records: bool, has_calls: bool) -> None:
@@ -212,8 +166,35 @@ async def bed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
 
 
 @pytest.fixture
-async def marks(bed: OutboxBed, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
-    """The bed's state with a ``mark`` update program taking ``label`` and the outcome's ``status``."""
+async def surface(bed: OutboxBed) -> AsyncIterator[None]:
+    """The runs index's tables, and the app's server with no tool before and after."""
+    await apply_migrations([skeleton_entry()])
+    await remove_every_surface_tool()
+    yield
+    await remove_every_surface_tool()
+
+
+async def run_deferred(bed: OutboxBed, tool: str) -> int:
+    """Defer one call to ``tool``, bound on the app's server, and run it; the save's id."""
+    ctx = StateContext(
+        door="api:tools",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "A"}),
+        thread=None,
+    )
+    with state_context(ctx):
+        row = await bed.enqueue(calls=((tool, {}),))
+    await run_calls(bed.svc, row)
+    return row
+
+
+@pytest.fixture
+async def marks(
+    bed: OutboxBed, states_fake_app_bound: None, monkeypatch: pytest.MonkeyPatch
+) -> AsyncIterator[OutboxBed]:
+    """The bed's state with a ``mark`` update program taking ``label`` and the outcome's ``status``.
+
+    A template save compiles its programs through the bound app, so the fake app is bound first. The door
+    :func:`on_turn` enters by is declared while the bed stands."""
     monkeypatch.setattr(outcome_mod, "live_states_service", lambda: bed.svc)
     template = f"tp-{uuid.uuid4().hex[:12]}"
     await bed.svc.put_template(
@@ -237,7 +218,8 @@ async def marks(bed: OutboxBed, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
         replace=False,
     )
     await bed.svc.attach(bed.state, template, AttachBody(path=["m"]))
-    yield bed
+    with held_door(_TURN_DOOR):
+        yield bed
     # A row holding calls only writes no state, so it is found by the turn context's thread instead.
     await execute(
         "DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[] OR subject_keys && ARRAY[%s]::text[]",
@@ -246,6 +228,11 @@ async def marks(bed: OutboxBed, monkeypatch: pytest.MonkeyPatch) -> AsyncIterato
     await execute("DELETE FROM state_attachments WHERE state = %s", (bed.state,))
     await execute("DELETE FROM state_templates WHERE name = %s", (template,))
 
+
+_TURN_DOOR = DoorDeclaration(
+    name="channel:twilio", identity="record", thread="session", may_start=("tool-run", "model-call"), owner=__name__
+)
+"""The door a held turn's message came in by."""
 
 _TURN_THREAD_KEY = '["tool","relay","thread","t1"]'
 """The subject key of the thread :func:`on_turn`'s candidates name."""
@@ -257,12 +244,14 @@ def new_turn() -> str:
 
 
 @contextmanager
-def on_turn(turn_id: str | None, *, door: StateDoor = "conversation") -> Iterator[None]:
-    """A state context on ``turn_id`` at ``door``, its candidates the thread ``t1`` of tool ``relay``."""
+def on_turn(turn_id: str | None, *, door: str = _TURN_DOOR.name, run: str | None = None) -> Iterator[None]:
+    """A state context on ``turn_id`` at ``door`` in run ``run``, its subject the thread ``t1`` of tool ``relay``."""
     ctx = StateContext(
         door=door,
-        candidates=SubjectCandidates(target_kind="tool", target_name="relay", by_kind={"thread": "t1"}),
+        candidates=SubjectCandidates(target_kind="tool", target_name="relay", by_kind={}),
+        thread="t1",
         turn_id=turn_id,
+        run=run,
     )
     with state_context(ctx):
         yield

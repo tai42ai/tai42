@@ -9,7 +9,7 @@ the same declared provider is a no-op, not an "already registered" crash.
 
 from pydantic import BaseModel
 from tai42_contract.access_control.identity import AuthIdentity
-from tai42_contract.accounts import AccountsProvider, LoginMethod, MemberAction, MemberListing
+from tai42_contract.accounts import AccountsProvider, LoginMethod, MemberAction, MemberEntry, MemberListing
 from tai42_contract.accounts.models import SessionRevocation
 from tai42_kit.accounts.registry import register_accounts_provider
 
@@ -23,6 +23,9 @@ class FixtureAccountsProvider(AccountsProvider):
 
     async def list_members(self) -> MemberListing:
         return MemberListing(members=[], invites=[])
+
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
 
     def display_name(self) -> str:
         return "Alpha"

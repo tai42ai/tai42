@@ -27,7 +27,7 @@ import httpx
 import pytest
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDelivery, InboundAnswerOutcome, InboundAnswerResult
+from tai42_contract.channels import ChannelDelivery, Correlation
 from tai42_contract.interactions import AnswerFormat, FormReactionEvent, FormShapeError, QuestionFormat
 from tai42_contract.interactions.models import (
     MEDIA_ROUTE_PREFIX,
@@ -38,7 +38,12 @@ from tai42_contract.interactions.models import (
 )
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import ClientsByClass
+from tai42_kit.conversations.pending_reply import encode_correlation_record
+from tai42_kit.conversations.testing import StubChannels, StubConversations, run_inbound_delivery_script
+from tai42_kit.plugins.testing import RecordingLifecycle
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.settings.testing import settings_env_cleared
 
 TEST_SIGNING_SECRET = "test-signing-secret"
 TEST_BOT_TOKEN = "xoxb-test-token"
@@ -56,77 +61,6 @@ _ENV_VARS = (
     "CHANNEL_SLACK_REDIS_URL",
     "CHANNEL_SLACK_HTTP_TIMEOUT_SECONDS",
 )
-
-
-class _ClientCtx:
-    def __init__(self, client: Any) -> None:
-        self._client = client
-
-    async def __aenter__(self) -> Any:
-        return self._client
-
-    async def __aexit__(self, *exc: object) -> bool:
-        return False
-
-
-class _StubClients:
-    """Dispatches ``client_ctx`` on the client class to a test-set instance."""
-
-    def __init__(self) -> None:
-        self.clients: dict[type, Any] = {}
-
-    def client_ctx(self, client_cls: type, settings: Any = None, *, fresh: bool = False, **kwargs: Any) -> _ClientCtx:
-        if client_cls not in self.clients:
-            raise RuntimeError(f"test must set stub client for {client_cls.__name__}")
-        return _ClientCtx(self.clients[client_cls])
-
-
-class _StubChannels:
-    """Records channel registrations and stands in for the shared inbound-answer ladder
-    the real skeleton exposes on ``app.channels`` — the plugin's test venv cannot import
-    the skeleton, so the ladder is faked at this contract seam. A test sets the outcome
-    (or an error) and reads back the recorded call; a terminal outcome mirrors the
-    ladder's ONE store side-effect (release) so store-state assertions hold."""
-
-    def __init__(self) -> None:
-        self.registered: dict[str, Any] = {}
-        self.inbound_calls: list[SimpleNamespace] = []
-        self.inbound_outcome: InboundAnswerOutcome = InboundAnswerOutcome.NO_CORRELATION
-        self.inbound_retry_reason: str | None = None
-        self.inbound_retry_field: str | None = None
-        self.inbound_error: BaseException | None = None
-
-    def reset(self) -> None:
-        self.inbound_calls.clear()
-        self.inbound_outcome = InboundAnswerOutcome.NO_CORRELATION
-        self.inbound_retry_reason = None
-        self.inbound_retry_field = None
-        self.inbound_error = None
-
-    def register(self, name: str, channel: Any) -> None:
-        # A real app raises on a duplicate name; the capture mirrors that so a
-        # double-registration bug surfaces in tests rather than being masked.
-        if name in self.registered:
-            raise ValueError(f"channel {name!r} is already registered")
-        self.registered[name] = channel
-
-    async def handle_inbound_answer(
-        self, *, channel_id: str, correlation_key: str, answer: Any, store: Any, bridge: Any
-    ) -> InboundAnswerResult:
-        self.inbound_calls.append(
-            SimpleNamespace(
-                channel_id=channel_id, correlation_key=correlation_key, answer=answer, store=store, bridge=bridge
-            )
-        )
-        if self.inbound_error is not None:
-            raise self.inbound_error
-        if self.inbound_outcome in (InboundAnswerOutcome.FORWARDED, InboundAnswerOutcome.BRIDGED):
-            await store.release_correlation(correlation_key)
-        return InboundAnswerResult(
-            outcome=self.inbound_outcome,
-            retry_reason=self.inbound_retry_reason,
-            retry_field=self.inbound_retry_field,
-        )
 
 
 class _StubInteractions:
@@ -205,6 +139,7 @@ class _StubHttp:
         name: str | None = None,
         include_in_schema: bool = True,
         *,
+        door: str,
         summary: str,
         tags: list[str],
         response_model: Any,
@@ -222,6 +157,7 @@ class _StubHttp:
             self.routes[path] = SimpleNamespace(
                 handler=handler,
                 methods=methods,
+                door=door,
                 authed=authed,
                 summary=summary,
                 tags=tags,
@@ -231,76 +167,7 @@ class _StubHttp:
         return decorator
 
 
-class _StubConversations:
-    """Records ``accept`` / ``record_delivery_status`` calls the bridge makes.
-
-    ``accept`` returns ``accept_result`` unless ``accept_error`` is set, in which
-    case it raises it — a ``LookupError`` stands in for the no-route refusal, any
-    other exception for an infrastructure failure the adapter must propagate.
-    """
-
-    def __init__(self) -> None:
-        self.accept_calls: list[SimpleNamespace] = []
-        self.accept_result = "conv-msg-1"
-        self.accept_error: BaseException | None = None
-        self.status_calls: list[SimpleNamespace] = []
-        self.rejected_calls: list[SimpleNamespace] = []
-
-    def reset(self) -> None:
-        self.accept_calls.clear()
-        self.accept_result = "conv-msg-1"
-        self.accept_error = None
-        self.status_calls.clear()
-        self.rejected_calls.clear()
-
-    async def accept(
-        self,
-        channel: str,
-        our_identity: str,
-        client_address: str,
-        cap_key: str,
-        text: str,
-        provider_message_id: str,
-        medium_message_id: str | None,
-        reply_to_medium_message_id: str | None,
-        params: dict[str, str] | None = None,
-        attachments: list[MediaItem] | None = None,
-    ) -> str:
-        self.accept_calls.append(
-            SimpleNamespace(
-                channel=channel,
-                our_identity=our_identity,
-                client_address=client_address,
-                cap_key=cap_key,
-                text=text,
-                provider_message_id=provider_message_id,
-                medium_message_id=medium_message_id,
-                reply_to_medium_message_id=reply_to_medium_message_id,
-                params=params,
-                attachments=attachments,
-            )
-        )
-        if self.accept_error is not None:
-            raise self.accept_error
-        return self.accept_result
-
-    async def record_delivery_status(self, channel: str, provider_message_id: str, status: Any) -> None:
-        self.status_calls.append(
-            SimpleNamespace(channel=channel, provider_message_id=provider_message_id, status=status)
-        )
-
-    async def notify_inbound_rejected(
-        self, *, channel_id: str, recipient: str, sender_identity: str | None, kind: str, reason: Any
-    ) -> None:
-        self.rejected_calls.append(
-            SimpleNamespace(
-                channel_id=channel_id,
-                recipient=recipient,
-                sender_identity=sender_identity,
-                kind=kind,
-                reason=reason,
-            )
-        )
+_ACCEPT_OPTIONS = ("params", "attachments")
 
 
 class _StubMedia:
@@ -355,28 +222,14 @@ class _StubMedia:
         raise AssertionError("no ingest result configured for this call")
 
 
-class _StubLifecycle:
-    """Records ``on_startup`` hooks so a test can drive the boot config guard."""
-
-    def __init__(self) -> None:
-        self.startup_hooks: list[Any] = []
-
-    def on_startup(self, func: Any) -> Any:
-        self.startup_hooks.append(func)
-        return func
-
-    def on_shutdown(self, func: Any) -> Any:
-        return func
-
-
 class _StubApp:
     def __init__(self) -> None:
-        self.channels = _StubChannels()
+        self.channels = StubChannels()
         self.http = _StubHttp()
-        self.clients = _StubClients()
-        self.conversations = _StubConversations()
+        self.clients = ClientsByClass()
+        self.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
         self.media = _StubMedia()
-        self.lifecycle = _StubLifecycle()
+        self.lifecycle = RecordingLifecycle()
         self.interactions = _StubInteractions()
 
 
@@ -387,7 +240,7 @@ tai42_app.bind(_stub_app)
 
 
 class FakeRedis:
-    """get/set/delete with NX + EX recording — just enough redis for the store."""
+    """get/set/delete with NX + EX recording and the kit scripts — just enough redis for the store."""
 
     def __init__(self) -> None:
         self.store: dict[str, str] = {}
@@ -406,6 +259,11 @@ class FakeRedis:
     async def delete(self, key: str) -> int:
         self.ttls.pop(key, None)
         return int(self.store.pop(key, None) is not None)
+
+    async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> int:
+        """Run the kit's inbound-delivery scripts in Python; refuse any other script."""
+        (key,), args = keys_and_args[:numkeys], keys_and_args[numkeys:]
+        return run_inbound_delivery_script(script, self.store, self.ttls, key, args)
 
 
 class ScriptedHttp:
@@ -436,15 +294,14 @@ def stub_app() -> _StubApp:
 
 
 @pytest.fixture
-def stub_conversations() -> Iterator[_StubConversations]:
-    """The bridge facet stub, state reset before and after so accept-call
+def stub_conversations() -> Iterator[StubConversations]:
+    """A fresh bridge facet stub for the test, replaced again after it, so accept-call
     assertions never leak across tests."""
-    conversations = _stub_app.conversations
-    conversations.reset()
+    _stub_app.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
     try:
-        yield conversations
+        yield _stub_app.conversations
     finally:
-        conversations.reset()
+        _stub_app.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
 
 
 @pytest.fixture
@@ -460,7 +317,7 @@ def stub_media() -> Iterator[_StubMedia]:
 
 
 @pytest.fixture
-def channels() -> Iterator[_StubChannels]:
+def channels() -> Iterator[StubChannels]:
     """The inbound-answer-ladder stub on ``app.channels``, state reset around each
     test so outcome/call assertions never leak."""
     stub = _stub_app.channels
@@ -487,11 +344,20 @@ def interactions() -> Iterator[_StubInteractions]:
 def fake_redis() -> Iterator[FakeRedis]:
     """A :class:`FakeRedis` wired into ``client_ctx`` under ``RedisClient``."""
     redis = FakeRedis()
-    _stub_app.clients.clients[RedisClient] = redis
+    _stub_app.clients.by_class[RedisClient] = redis
     try:
         yield redis
     finally:
-        _stub_app.clients.clients.pop(RedisClient, None)
+        _stub_app.clients.by_class.pop(RedisClient, None)
+
+
+def seed_correlation(fake_redis: FakeRedis, corr_key: str, callback_url: str) -> None:
+    """Store a pending correlation record (interaction ``int-7``, retry on mismatch) under ``corr_key`` for 300s."""
+    entry = Correlation(
+        callback_url=callback_url, interaction_id="int-7", ttl_deadline=datetime(2999, 1, 1, tzinfo=UTC)
+    )
+    fake_redis.store[corr_key] = encode_correlation_record(entry)
+    fake_redis.ttls[corr_key] = 300
 
 
 @pytest.fixture
@@ -500,11 +366,11 @@ async def http_script() -> AsyncIterator[ScriptedHttp]:
     ``HttpxClient``; outbound payloads are asserted from ``.requests``."""
     script = ScriptedHttp()
     client = httpx.AsyncClient(transport=httpx.MockTransport(script.handler))
-    _stub_app.clients.clients[HttpxClient] = client
+    _stub_app.clients.by_class[HttpxClient] = client
     try:
         yield script
     finally:
-        _stub_app.clients.clients.pop(HttpxClient, None)
+        _stub_app.clients.by_class.pop(HttpxClient, None)
         await client.aclose()
 
 
@@ -527,16 +393,11 @@ def slack_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 @pytest.fixture
-def no_slack_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
+def no_slack_env() -> Iterator[None]:
     """No ``CHANNEL_SLACK_*`` env at all, settings caches reset before and
     after — the unconfigured/fail-closed branches."""
-    for var in _ENV_VARS:
-        monkeypatch.delenv(var, raising=False)
-    reset_all_settings()
-    try:
+    with settings_env_cleared(_ENV_VARS):
         yield
-    finally:
-        reset_all_settings()
 
 
 def make_delivery(
@@ -715,3 +576,9 @@ def fake_open_media_stream(
         yield resolved
 
     return _open
+
+
+def signed_interactive_request(payload: dict[str, Any]) -> Request:
+    """An interactive-endpoint request carrying ``payload``, signed with :data:`TEST_SIGNING_SECRET`."""
+    body = make_interactive_body(payload)
+    return make_request(body, signed_headers(body, TEST_SIGNING_SECRET))

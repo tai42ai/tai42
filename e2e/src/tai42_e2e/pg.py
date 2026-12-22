@@ -21,13 +21,13 @@ import importlib.resources
 
 import psycopg
 from psycopg import sql
-from pydantic import SecretStr
 from tai42_kit.clients import PostgresConnectionSettings
 from tai42_kit.db import MigrationEntry, apply_migrations
 from tai42_kit.plugins import parse_plugin_spec
 from tai42_skeleton.db.discovery import SKELETON_COMPONENT, skeleton_migrations_dir
 from tai42_skeleton.states.db import STATES_COMPONENT, states_migrations_dir
 
+from tai42_e2e.harness_postgres import connect_harness_postgres, harness_postgres_settings
 from tai42_e2e.settings import HarnessSettings
 
 _TEMPLATE_DB = "tai42_e2e_template"
@@ -90,26 +90,7 @@ class PostgresAdmin:
     def _admin_conn(self) -> psycopg.Connection:
         # CREATE/DROP DATABASE cannot run inside a transaction block, so the
         # admin connection is autocommit.
-        return psycopg.connect(
-            host=self._settings.pg_host,
-            port=self._settings.pg_port,
-            user=self._settings.pg_user,
-            password=self._settings.pg_password,
-            dbname=self._settings.pg_admin_db,
-            autocommit=True,
-        )
-
-    def _connection_settings(self, dbname: str) -> PostgresConnectionSettings:
-        """DDL-privileged connection settings for the migration runner, pointing at
-        ``dbname`` on the shared server — explicit per-entry settings, never an
-        env-prefix resolution."""
-        return PostgresConnectionSettings(
-            pg_host=self._settings.pg_host,
-            pg_port=self._settings.pg_port,
-            pg_db=dbname,
-            pg_user=self._settings.pg_user,
-            pg_password=SecretStr(self._settings.pg_password),
-        )
+        return connect_harness_postgres(self._settings, self._settings.pg_admin_db, autocommit=True)
 
     def check_reachable(self) -> None:
         """Connect and round-trip ``SELECT 1`` so an unreachable Postgres fails
@@ -125,7 +106,9 @@ class PostgresAdmin:
         with self._admin_conn() as conn, conn.cursor() as cur:
             self._drop_db(cur, _TEMPLATE_DB)
             cur.execute(sql.SQL("CREATE DATABASE {}").format(sql.Identifier(_TEMPLATE_DB)))
-        asyncio.run(apply_migrations(product_migration_entries(self._connection_settings(_TEMPLATE_DB))))
+        asyncio.run(
+            apply_migrations(product_migration_entries(harness_postgres_settings(self._settings, _TEMPLATE_DB)))
+        )
 
     def create_stack_db(self, dbname: str) -> None:
         """Clone the template into a per-stack database (migration-free, fast)."""

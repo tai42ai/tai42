@@ -13,10 +13,8 @@ from tai42_skeleton.marketplace.errors import (
     OperationInProgressError,
 )
 
+from ._installer_fakes import Harness
 from ._specs import make_resolved, make_spec
-from .test_installer import (
-    Harness,
-)
 
 # -- concurrency -------------------------------------------------------------
 

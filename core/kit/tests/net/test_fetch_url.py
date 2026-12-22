@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import inspect
-import socket
+from collections.abc import Callable
 from typing import Any
 
 import httpcore
@@ -20,25 +20,20 @@ import pytest
 
 from tai42_kit.net import fetch_url, url_guard
 from tai42_kit.net.fetch_url import _HTTPCORE_TO_HTTPX, PinningTransport, _PinningBackend, unwrap_guard_error
-from tai42_kit.net.url_guard import UrlGuardError, UrlGuardSettings
+from tai42_kit.net.testing import configured_reply_server
+from tai42_kit.net.url_guard import UrlGuardError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-
-def _enable(monkeypatch: pytest.MonkeyPatch, **kwargs: Any) -> UrlGuardSettings:
-    settings = UrlGuardSettings(enabled=True, **kwargs)
-    monkeypatch.setattr(url_guard, "url_guard_settings", lambda: settings)
-    return settings
-
-
-def _disable(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(url_guard, "url_guard_settings", lambda: UrlGuardSettings(enabled=False))
+from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
+from .conftest import enable_url_guard, record_async_clients
 
 
 async def test_fetch_url_returns_bytes_and_content_type_when_guard_disabled(
-    monkeypatch: pytest.MonkeyPatch, local_server: Any
+    disable_url_guard: Callable[[], None], local_server: Any
 ) -> None:
     """With the guard off a plain client is used; the body and the response
     Content-Type are still returned as the ``(bytes, mime)`` tuple."""
-    _disable(monkeypatch)
+    disable_url_guard()
     local_server.configure(body=b"plain body", content_type="application/pdf")
     data, mime = await fetch_url(f"{local_server.base_url}/doc.pdf")
     assert data == b"plain body"
@@ -49,7 +44,7 @@ async def test_fetch_url_pins_and_captures_mime_under_guard(monkeypatch: pytest.
     """With loopback opted in, the guard resolves and pins to 127.0.0.1, the
     download succeeds through the pinning transport, and the response
     Content-Type is captured as the returned mime."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     local_server.configure(body=b"hello from loopback", content_type="image/png")
     data, mime = await fetch_url(f"{local_server.base_url}/img")
     assert data == b"hello from loopback"
@@ -57,29 +52,16 @@ async def test_fetch_url_pins_and_captures_mime_under_guard(monkeypatch: pytest.
     assert local_server.requests == ["GET"]
 
 
-def _count_clients(monkeypatch: pytest.MonkeyPatch) -> list[httpx.AsyncClient]:
-    """Record every ``httpx.AsyncClient`` built from here on."""
-    built: list[httpx.AsyncClient] = []
-    original_init = httpx.AsyncClient.__init__
-
-    def _init(self: httpx.AsyncClient, *args: Any, **kwargs: Any) -> None:
-        original_init(self, *args, **kwargs)
-        built.append(self)
-
-    monkeypatch.setattr(httpx.AsyncClient, "__init__", _init)
-    return built
-
-
 @pytest.mark.parametrize("guard_on", [True, False])
 async def test_the_fetches_of_one_configuration_on_one_loop_share_one_client(
-    monkeypatch: pytest.MonkeyPatch, local_server: Any, guard_on: bool
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], local_server: Any, guard_on: bool
 ) -> None:
     """Every fetch of one guard setting on a loop rides one client, built by the first fetch."""
     if guard_on:
-        _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+        enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     else:
-        _disable(monkeypatch)
-    built = _count_clients(monkeypatch)
+        disable_url_guard()
+    built = record_async_clients(monkeypatch)
     local_server.configure(body=b"shared", content_type="text/plain")
     for _ in range(3):
         assert await fetch_url(f"{local_server.base_url}/doc") == (b"shared", "text/plain")
@@ -88,47 +70,48 @@ async def test_the_fetches_of_one_configuration_on_one_loop_share_one_client(
 
 @pytest.mark.parametrize("guard_on", [True, False])
 async def test_a_cookie_one_fetch_receives_never_reaches_another_fetch(
-    monkeypatch: pytest.MonkeyPatch, local_server: Any, guard_on: bool
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], guard_on: bool
 ) -> None:
     if guard_on:
-        _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+        enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     else:
-        _disable(monkeypatch)
-    local_server.configure(body=b"x", set_cookie="session=first-caller; Path=/")
-    await fetch_url(f"{local_server.base_url}/a")
-    await fetch_url(f"{local_server.base_url}/b")
-    assert local_server.cookies == [None, None]
+        disable_url_guard()
+    with configured_reply_server(set_cookie="session=first-caller; Path=/") as server:
+        server.configure(body=b"x")
+        await fetch_url(f"{server.base_url}/a")
+        await fetch_url(f"{server.base_url}/b")
+    assert server.received_cookies == [None, None]
 
 
 @pytest.mark.parametrize("guard_on", [True, False])
 async def test_a_cookie_a_redirect_hop_sets_reaches_the_next_hop_of_the_same_fetch(
-    monkeypatch: pytest.MonkeyPatch, local_server: Any, redirect_target: Any, guard_on: bool
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], redirect_target: Any, guard_on: bool
 ) -> None:
     if guard_on:
-        _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+        enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     else:
-        _disable(monkeypatch)
-    local_server.configure(location=f"{redirect_target.base_url}/final", set_cookie="hop=1; Path=/")
+        disable_url_guard()
     redirect_target.configure(body=b"final")
-    assert await fetch_url(f"{local_server.base_url}/start") == (b"final", "text/plain")
-    assert local_server.cookies == [None]
-    assert redirect_target.cookies == ["hop=1"]
+    with configured_reply_server(set_cookie="hop=1; Path=/") as hop:
+        hop.configure(location=f"{redirect_target.base_url}/final")
+        assert await fetch_url(f"{hop.base_url}/start") == (b"final", "text/plain")
+    assert hop.received_cookies == [None]
+    assert redirect_target.received_cookies == ["hop=1"]
 
 
 @pytest.mark.parametrize("guard_on", [True, False])
 async def test_concurrent_held_fetches_past_httpxs_default_pool_size_never_wait_on_each_other(
-    monkeypatch: pytest.MonkeyPatch, guard_on: bool
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], guard_on: bool
 ) -> None:
     """The shared client caps no total connection count, so no fetch waits for another to finish.
 
-    The server answers no request until every fetch holds an open request, or until a bound shorter
-    than httpx's timeouts passes; a capped pool keeps the fetch past the cap waiting for a free
-    connection, so fewer requests are ever held at once than there are fetches.
+    The server answers no request until every fetch holds an open request; a capped pool keeps the
+    fetch past the cap waiting for a free connection that never comes, so the fetches fail.
     """
     if guard_on:
-        _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+        enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     else:
-        _disable(monkeypatch)
+        disable_url_guard()
     httpx_pool_size = inspect.signature(httpx.AsyncClient).parameters["limits"].default.max_connections
     concurrent = httpx_pool_size + 1
     held = 0
@@ -143,7 +126,7 @@ async def test_concurrent_held_fetches_past_httpxs_default_pool_size_never_wait_
         if held == concurrent:
             all_held.set()
         with contextlib.suppress(TimeoutError):
-            await asyncio.wait_for(all_held.wait(), timeout=3)
+            await asyncio.wait_for(all_held.wait(), timeout=WAIT_TIMEOUT_S)
         held -= 1
         writer.write(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nContent-Type: text/plain\r\n\r\nok")
         await writer.drain()
@@ -163,10 +146,10 @@ async def test_concurrent_held_fetches_past_httpxs_default_pool_size_never_wait_
 
 
 async def test_fetch_url_without_the_guard_follows_at_most_httpxs_redirect_limit(
-    monkeypatch: pytest.MonkeyPatch, local_server: Any
+    disable_url_guard: Callable[[], None], local_server: Any
 ) -> None:
     """Without the guard the redirect bound is httpx's own, and breaching it is httpx's error."""
-    _disable(monkeypatch)
+    disable_url_guard()
     local_server.configure(location=f"{local_server.base_url}/loop")
     with pytest.raises(httpx.TooManyRedirects):
         await fetch_url(f"{local_server.base_url}/loop")
@@ -175,7 +158,7 @@ async def test_fetch_url_without_the_guard_follows_at_most_httpxs_redirect_limit
 
 
 async def test_fetch_url_blocks_internal_host(monkeypatch: pytest.MonkeyPatch) -> None:
-    _enable(monkeypatch)
+    enable_url_guard(monkeypatch)
     with pytest.raises(UrlGuardError):
         await fetch_url("http://10.0.0.1/doc")
 
@@ -184,7 +167,7 @@ async def test_fetch_url_guards_the_redirect_hop(monkeypatch: pytest.MonkeyPatch
     """The loopback hop is allowed; the redirect to internal space is blocked at
     connect (the pinning backend validates every new connection), so the internal
     target is never reached — only the first hop hit the server."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     local_server.configure(location="http://10.0.0.1/internal")
     with pytest.raises(UrlGuardError):
         await fetch_url(f"{local_server.base_url}/start")
@@ -201,7 +184,7 @@ async def test_fetch_url_never_buffers_a_redirect_hop_body(
     follows hops itself instead; nothing calls ``Response.aread``, and the hop's
     body — here eight times the cap — is never accumulated.
     """
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_response_bytes=1024)
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_response_bytes=1024)
     local_server.configure(location=f"{redirect_target.base_url}/final", body=b"x" * 8192)
     redirect_target.configure(body=b"ok", content_type="text/plain")
 
@@ -231,7 +214,7 @@ async def test_fetch_url_closes_the_unread_redirect_hop(
     terminal response would be released with or without an explicit close. A hop is
     deliberately left unread, so nothing releases it but ``fetch_url`` itself.
     """
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     local_server.configure(location=f"{redirect_target.base_url}/final", body=b"hop body")
     redirect_target.configure(body=b"ok", content_type="text/plain")
 
@@ -257,7 +240,7 @@ async def test_fetch_url_raises_when_redirect_chain_exceeds_max_redirects(
     ``max_redirects`` is a guard bound like ``max_response_bytes``, so breaching it
     raises the guard's own error rather than an httpx one.
     """
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_redirects=2)
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_redirects=2)
     local_server.configure(location=f"{local_server.base_url}/loop")
     with pytest.raises(UrlGuardError, match="exceeded max_redirects=2"):
         await fetch_url(f"{local_server.base_url}/loop")
@@ -265,7 +248,7 @@ async def test_fetch_url_raises_when_redirect_chain_exceeds_max_redirects(
 
 
 async def test_fetch_url_enforces_size_cap(monkeypatch: pytest.MonkeyPatch, local_server: Any) -> None:
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_response_bytes=4)
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_response_bytes=4)
     local_server.configure(body=b"way too many bytes", content_type="text/plain")
     with pytest.raises(UrlGuardError, match="exceeds max_response_bytes"):
         await fetch_url(f"{local_server.base_url}/big")
@@ -277,7 +260,7 @@ async def test_fetch_url_surfaces_guard_error_when_pin_is_blocked(
     """A guard rejection raised inside the network backend reaches the caller as a
     loud ``UrlGuardError``, and the target is never contacted. The rejection is
     injected via a monkeypatched ``resolve_and_validate``."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
 
     async def blocked_resolve(host: str) -> str:
         raise UrlGuardError(f"SSRF guard blocked host {host!r}: pinned to non-public address.")
@@ -298,7 +281,7 @@ async def test_fetch_url_reports_the_resolver_failure_that_provoked_the_rejectio
     resolver error reachable only through the rejection's context — which is what
     ``fetch_url`` re-chains onto, so the caller sees it again.
     """
-    _enable(monkeypatch)
+    enable_url_guard(monkeypatch)
 
     async def failing_resolve(host: str) -> str:
         try:
@@ -322,7 +305,7 @@ async def test_fetch_url_recovers_a_guard_error_masked_by_a_cleanup_failure(
     there displaces the rejection, which would otherwise reach the caller as a bare
     teardown error. The rejection is recovered from that exception's chain.
     """
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_response_bytes=4)
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_response_bytes=4)
     local_server.configure(body=b"way too many bytes", content_type="text/plain")
 
     async def _failing_aclose(self: httpx.Response) -> None:
@@ -337,7 +320,7 @@ async def test_fetch_url_recovers_a_guard_error_masked_by_a_cleanup_failure(
 async def test_fetch_url_raises_on_http_error(monkeypatch: pytest.MonkeyPatch, local_server: Any) -> None:
     """A non-guard transport failure (an HTTP error status) is not swallowed by
     the unwrap path — it propagates as its own error."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     local_server.configure(body=b"nope", status=404, content_type="text/plain")
     with pytest.raises(httpx.HTTPStatusError, match="404"):
         await fetch_url(f"{local_server.base_url}/missing")
@@ -355,7 +338,7 @@ async def test_fetch_url_raises_for_status_before_reading_body_under_guard(
     before any body iteration: a 500 raises ``HTTPStatusError`` and the body is
     never consumed — a patched ``aiter_bytes`` that would explode on use is never
     reached."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     monkeypatch.setattr(httpx.Response, "aiter_bytes", _exploding_aiter_bytes)
     local_server.configure(body=b"error body that must not be read", status=500, content_type="text/plain")
     with pytest.raises(httpx.HTTPStatusError, match="500"):
@@ -368,19 +351,19 @@ async def test_fetch_url_over_cap_error_body_raises_http_status_not_guard_error(
     """An error response whose body would exceed the size cap surfaces as
     ``HTTPStatusError`` — the status is raised before the body is buffered, so the
     cap is never hit and the failure is not misreported as ``UrlGuardError``."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_response_bytes=4)
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"], max_response_bytes=4)
     local_server.configure(body=b"error page way over the cap", status=500, content_type="text/plain")
     with pytest.raises(httpx.HTTPStatusError, match="500"):
         await fetch_url(f"{local_server.base_url}/boom")
 
 
 async def test_fetch_url_raises_for_status_before_reading_body_when_guard_disabled(
-    monkeypatch: pytest.MonkeyPatch, local_server: Any
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], local_server: Any
 ) -> None:
     """On the guard-disabled branch ``raise_for_status`` also fires before body
     iteration: a 500 raises ``HTTPStatusError`` without the patched, exploding
     ``aiter_bytes`` ever being reached."""
-    _disable(monkeypatch)
+    disable_url_guard()
     monkeypatch.setattr(httpx.Response, "aiter_bytes", _exploding_aiter_bytes)
     local_server.configure(body=b"error body that must not be read", status=500, content_type="text/plain")
     with pytest.raises(httpx.HTTPStatusError, match="500"):
@@ -449,17 +432,11 @@ def _record_resolver(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     return hosts
 
 
-def _closed_loopback_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-        sock.bind(("127.0.0.1", 0))
-        return sock.getsockname()[1]
-
-
 async def test_pinning_transport_resolves_every_connection_through_the_guard(
     monkeypatch: pytest.MonkeyPatch, local_server: Any
 ) -> None:
     """The ``.invalid`` name resolves nowhere, so only a connection pinned by the guard reaches the server."""
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     hosts = _record_resolver(monkeypatch)
     local_server.configure(body=b"pinned body")
     port = local_server.base_url.rsplit(":", 1)[1]
@@ -471,18 +448,18 @@ async def test_pinning_transport_resolves_every_connection_through_the_guard(
 
 
 async def test_pinning_transport_maps_pool_errors_to_httpx_classes(monkeypatch: pytest.MonkeyPatch) -> None:
-    _enable(monkeypatch, allow_cidrs=["127.0.0.0/8"])
+    enable_url_guard(monkeypatch, allow_cidrs=["127.0.0.0/8"])
     _record_resolver(monkeypatch)
     async with httpx.AsyncClient(transport=PinningTransport()) as client:
         with pytest.raises(httpx.ConnectError) as refused:
-            await client.get(f"http://127.0.0.1:{_closed_loopback_port()}/x")
+            await client.get(f"http://127.0.0.1:{closed_loopback_port()}/x")
         assert isinstance(refused.value.__cause__, httpcore.ConnectError)
         with pytest.raises(httpx.UnsupportedProtocol):
             await client.get("file:///etc/hostname")
 
 
 async def test_pinning_transport_surfaces_a_guard_rejection_as_itself(monkeypatch: pytest.MonkeyPatch) -> None:
-    _enable(monkeypatch)
+    enable_url_guard(monkeypatch)
     rejection = UrlGuardError("SSRF guard: refused")
 
     async def refuse(host: str) -> str:

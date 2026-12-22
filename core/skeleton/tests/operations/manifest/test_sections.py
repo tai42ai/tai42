@@ -15,6 +15,7 @@ from tai42_kit.settings import reset_all_settings
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation_metadata_of
 from tai42_skeleton.operations import manifest as manifest_ops
 
+from ..._worker_bus import disable_bus
 from .conftest import _install_mutate_pipeline, _MutateStore, _ReloadAdmin
 
 
@@ -37,8 +38,7 @@ async def test_set_mcp_config_backend_without_bus_maps_to_400(monkeypatch: pytes
     # needs the bus; with none configured, ConfigService raises the RuntimeError
     # ``BackendNeedsBusError`` at MUTATE time. The op must map it to a loud 400 naming
     # TAI_BUS_REDIS_URL, not let it escape as an unhandled 500.
-    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
-    reset_all_settings()
+    disable_bus(monkeypatch)
     try:
         store = _MutateStore(manifest={"backend_module": "myapp.backend"})
         _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
@@ -173,8 +173,7 @@ async def test_add_mcp_entries_backend_without_bus_maps_to_400(monkeypatch: pyte
     # Byte-parallel to set_mcp_config: an add whose resolved config needs the bus with none
     # configured raises the RuntimeError ``BackendNeedsBusError`` at MUTATE time; the op maps
     # it to a loud 400 naming TAI_BUS_REDIS_URL rather than letting it escape as a 500.
-    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
-    reset_all_settings()
+    disable_bus(monkeypatch)
     try:
         store = _MutateStore(manifest={"backend_module": "myapp.backend", "mcp": []})
         _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())
@@ -190,8 +189,7 @@ async def test_add_mcp_entries_backend_without_bus_maps_to_400(monkeypatch: pyte
 async def test_remove_mcp_entry_backend_without_bus_maps_to_400(monkeypatch: pytest.MonkeyPatch) -> None:
     # The remove path validates the whole resulting manifest too, so the same
     # backend-needs-bus invariant maps to a loud 400 (never a 500).
-    monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
-    reset_all_settings()
+    disable_bus(monkeypatch)
     try:
         store = _MutateStore(manifest={"backend_module": "myapp.backend", "mcp": [_mcp_entry("a")]})
         _install_mutate_pipeline(monkeypatch, store=store, admin=_ReloadAdmin())

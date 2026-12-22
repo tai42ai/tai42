@@ -5,57 +5,41 @@ scope-strip cascade running as genuine ``array_remove`` over a ``TEXT[]`` column
 JSON operator, and the grant-vs-remove lock coupling under true MVCC (``FOR SHARE`` on the
 route rows vs the removal's exclusive delete) — none of which a fake can exhibit.
 
-It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
-live Postgres. Without the opt-in the tests SKIP VISIBLY with a clear reason (never a
-silent skip)."""
+It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
+live Postgres. Selected without them, the tests fail."""
 
 from __future__ import annotations
 
 import asyncio
 import contextlib
-import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import LiteralString
+from typing import Any
 
 import pytest
 from psycopg.errors import UniqueViolation
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.accounts.errors import LastAdminError
-from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
-from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import access_control_settings
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
+from tai42_skeleton.db import skeleton_entry
+
+from .._env_gated_tiers import require_real_pg
 
 pytestmark = pytest.mark.integration
-
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @pytest.fixture
 async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresAccessControlStore, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres access-control store test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs UNIQUE constraints + "
-            "array_remove + row locking — no fake)"
-        )
+    require_real_pg("UNIQUE constraints + array_remove + row locking")
     # This suite's autouse ``_default_database`` pins the password to a fake value for the
-    # offline transport; under the real-Postgres opt-in it stands down (see conftest), so the
+    # offline transport; under the live Postgres it stands down (see conftest), so the
     # operator-provided TAI_DATABASE_DEFAULT_PG_* is honored — rebuild the cached settings to
     # read it.
     reset_all_settings()
@@ -64,15 +48,16 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Postgres
     await _wipe(token)
     yield PostgresAccessControlStore(), token
     await _wipe(token)
-    await release_loop_bound_resources()
 
 
 async def _wipe(token: str) -> None:
     """Delete every row this run wrote — routes/policies carry the per-run token in their
     url / scope_id / user_id — so a shared database stays isolated and a re-run starts clean."""
-    await _exec("DELETE FROM access_control_routes WHERE url LIKE %s OR scope_id LIKE %s", (f"%{token}%", f"%{token}%"))
-    await _exec("DELETE FROM access_control_policies WHERE user_id LIKE %s", (f"%{token}%",))
-    await _exec("DELETE FROM access_control_principals WHERE user_id LIKE %s", (f"%{token}%",))
+    await execute_store_sql(
+        "DELETE FROM access_control_routes WHERE url LIKE %s OR scope_id LIKE %s", (f"%{token}%", f"%{token}%")
+    )
+    await execute_store_sql("DELETE FROM access_control_policies WHERE user_id LIKE %s", (f"%{token}%",))
+    await execute_store_sql("DELETE FROM access_control_principals WHERE user_id LIKE %s", (f"%{token}%",))
 
 
 async def test_policy_user_id_unique_constraint_is_the_authority(store: tuple[PostgresAccessControlStore, str]) -> None:
@@ -251,10 +236,22 @@ async def test_settings_public_marker_excluded_by_real_filter(store: tuple[Postg
 # -- principals (real Postgres) ----------------------------------------------
 
 
+async def _create_principal(
+    s: PostgresAccessControlStore, user_id: str, kind: str, display_name: str, created_by: str | None
+) -> dict[str, Any]:
+    async with s.principal_guard_txn() as guard:
+        return await guard.create_principal(user_id, kind, display_name, created_by)
+
+
+async def _set_disabled(s: PostgresAccessControlStore, user_id: str, disabled: bool) -> dict[str, Any]:
+    async with s.principal_guard_txn() as guard:
+        return await guard.set_disabled(user_id, disabled)
+
+
 async def test_principal_crud_round_trips(store: tuple[PostgresAccessControlStore, str]) -> None:
     s, token = store
     uid = f"{token}-p1"
-    created = await s.create_principal(uid, "service", "A Service", f"{token}-admin")
+    created = await _create_principal(s, uid, "service", "A Service", f"{token}-admin")
     assert created["user_id"] == uid
     assert created["kind"] == "service"
     assert created["display_name"] == "A Service"
@@ -266,7 +263,7 @@ async def test_principal_crud_round_trips(store: tuple[PostgresAccessControlStor
     assert got is not None
     assert got["user_id"] == uid
     assert any(p["user_id"] == uid for p in await s.list_principals())
-    assert await s.any_principal_exists() is True
+    assert await s.any_added_principal_exists() is True
 
     renamed = await s.update_principal_display_name(uid, "Renamed")
     assert renamed is not None
@@ -277,36 +274,47 @@ async def test_principal_crud_round_trips(store: tuple[PostgresAccessControlStor
     assert await s.delete_principal(uid) is False
 
 
-async def test_create_principal_duplicate_raises_valueerror(store: tuple[PostgresAccessControlStore, str]) -> None:
+async def test_guard_create_principal_duplicate_raises_valueerror(
+    store: tuple[PostgresAccessControlStore, str],
+) -> None:
     s, token = store
     uid = f"{token}-dup"
-    await s.create_principal(uid, "human", "X", None)
+    await _create_principal(s, uid, "human", "X", None)
     # The durable PRIMARY KEY (user_id) rejects a racing second create as the authority.
     with pytest.raises(ValueError, match="already exists"):
-        await s.create_principal(uid, "human", "X", None)
+        await _create_principal(s, uid, "human", "X", None)
 
 
-async def test_create_first_principal_inserts_only_when_empty(store: tuple[PostgresAccessControlStore, str]) -> None:
+async def test_create_first_principal_inserts_only_when_no_added_principal_exists(
+    store: tuple[PostgresAccessControlStore, str],
+) -> None:
     s, token = store
-    # The count-then-insert under the advisory lock keys on an EMPTY principals table; this
+    # The read-then-insert under the advisory lock keys on a table holding no added principal; this
     # test owns the integration DB, so it clears the table to exercise the first-owner mint.
-    await _exec("DELETE FROM access_control_principals")
-    owner = f"{token}-owner"
-    first = await s.create_first_principal(owner, "human", "Owner")
-    assert first is not None
-    assert first["user_id"] == owner
-    assert first["created_by"] is None
-    # A second attempt finds a principal already present and returns None (the door's 409).
-    assert await s.create_first_principal(f"{token}-owner2", "human", "Owner2") is None
+    await execute_store_sql("DELETE FROM access_control_principals")
+    try:
+        async with s.principal_guard_txn() as guard:
+            await guard.create_deployment_principal()
+        assert await s.any_added_principal_exists() is False
+        owner = f"{token}-owner"
+        first = await s.create_first_principal(owner, "human", "Owner")
+        assert first is not None
+        assert first["user_id"] == owner
+        assert first["created_by"] is None
+        assert await s.any_added_principal_exists() is True
+        # A second attempt finds an added principal present and returns None (the door's 409).
+        assert await s.create_first_principal(f"{token}-owner2", "human", "Owner2") is None
+    finally:
+        await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = %s", (DEPLOYMENT_PRINCIPAL,))
 
 
-async def test_set_principal_disabled_writes_both_homes(store: tuple[PostgresAccessControlStore, str]) -> None:
+async def test_guard_set_disabled_writes_both_homes(store: tuple[PostgresAccessControlStore, str]) -> None:
     s, token = store
     uid = f"{token}-dis"
-    await s.create_principal(uid, "human", "D", None)
+    await _create_principal(s, uid, "human", "D", None)
     await s.create_policy(uid, ["*"])
-    committed = await s.set_principal_disabled(uid, True)
-    # The single writer moves BOTH homes in one transaction.
+    committed = await _set_disabled(s, uid, True)
+    # The one writer of the flag moves BOTH homes in one transaction.
     assert committed["policy_data"]["disabled"] is True
     principal = await s.get_principal(uid)
     policy = await s.get_policy_body(uid)
@@ -314,7 +322,7 @@ async def test_set_principal_disabled_writes_both_homes(store: tuple[PostgresAcc
     assert policy is not None
     assert principal["disabled"] is True
     assert policy["policy_data"]["disabled"] is True
-    await s.set_principal_disabled(uid, False)
+    await _set_disabled(s, uid, False)
     principal = await s.get_principal(uid)
     policy = await s.get_policy_body(uid)
     assert principal is not None
@@ -323,22 +331,22 @@ async def test_set_principal_disabled_writes_both_homes(store: tuple[PostgresAcc
     assert "disabled" not in policy["policy_data"]
 
 
-async def test_set_principal_disabled_unknown_principal_raises(store: tuple[PostgresAccessControlStore, str]) -> None:
+async def test_guard_set_disabled_unknown_principal_raises(store: tuple[PostgresAccessControlStore, str]) -> None:
     s, token = store
     with pytest.raises(KeyError, match="unknown principal"):
-        await s.set_principal_disabled(f"{token}-ghost", True)
+        await _set_disabled(s, f"{token}-ghost", True)
 
 
 async def _add_principal_with_policy(s: PostgresAccessControlStore, uid: str, *, admin: bool, disabled: bool) -> None:
     """Create a principal and its own policy row: admin ⇒ condition-free ``['*']``."""
-    await s.create_principal(uid, "service", uid, None)
-    await _exec(
+    await _create_principal(s, uid, "service", uid, None)
+    await execute_store_sql(
         "INSERT INTO access_control_policies (user_id, scopes, policy_data, condition) "
         "VALUES (%s, '{*}', '{}', %s::jsonb)",
         (uid, None if admin else '{"content": "true"}'),
     )
     if disabled:
-        await s.set_principal_disabled(uid, True)
+        await _set_disabled(s, uid, True)
 
 
 async def _guarded(change: str, s: PostgresAccessControlStore, user_id: str) -> str:
@@ -387,7 +395,7 @@ async def test_guard_counts_only_enabled_admins(store: tuple[PostgresAccessContr
 async def test_concurrent_delete_principal_one_wins(store: tuple[PostgresAccessControlStore, str]) -> None:
     s, token = store
     uid = f"{token}-dup"
-    await s.create_principal(uid, "service", "Dup", None)
+    await _create_principal(s, uid, "service", "Dup", None)
     # Two racing deletes of the SAME principal: the row's own delete rowcount is the
     # authority, so exactly one reports True and the other False — a loud, consistent
     # outcome, never a double success.
@@ -491,7 +499,7 @@ async def test_a_policy_edit_never_changes_a_principals_disabled_state(
             await guard.update_policy_fields(a2, {"policy_data": {"disabled": True}})
     assert await s.get_policy_body(a2) == {"scopes": ["*"], "policy_data": {}, "condition": None}
 
-    await s.set_principal_disabled(a2, True)
+    await _set_disabled(s, a2, True)
     async with s.principal_guard_txn() as guard:
         committed = await guard.update_policy_fields(a2, {"policy_data": {}})
     assert committed == {"scopes": ["*"], "policy_data": {"disabled": True}, "condition": None}
@@ -544,7 +552,7 @@ async def test_a_key_row_policy_edit_refuses_the_disabled_marker(store: tuple[Po
 async def test_guard_write_policy_creates_the_row_when_absent(store: tuple[PostgresAccessControlStore, str]) -> None:
     s, token = store
     uid = f"{token}-fresh"
-    await s.create_principal(uid, "human", uid, None)
+    await _create_principal(s, uid, "human", uid, None)
     body = {"scopes": ["*"], "policy_data": {ROLE_POINTER_KEY: "editor"}, "condition": {"content": "true"}}
     async with s.principal_guard_txn() as guard:
         await guard.write_policy(uid, body)
@@ -562,7 +570,7 @@ async def test_principal_policies_reads_every_principal_in_one_query(
     admin, editor, bare = f"{token}-admin", f"{token}-editor", f"{token}-bare"
     await _add_principal_with_policy(s, admin, admin=True, disabled=False)
     await _add_principal_with_policy(s, editor, admin=False, disabled=False)
-    await s.create_principal(bare, "service", bare, None)
+    await _create_principal(s, bare, "service", bare, None)
     policies = await s.principal_policies([admin, editor, bare, f"{token}-ghost"])
     assert set(policies) == {admin, editor, bare}
     assert policies[admin] == {"scopes": ["*"], "policy_data": {}, "condition": None}

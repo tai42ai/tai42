@@ -11,18 +11,14 @@ from tai42_skeleton.conversations.persons import _address_key_of
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
 
-from .conftest import FakeManager, _settle
-from .test_pairing import (
-    _TARGET,
-    EchoAgent,
-    FakeChannel,
-    _channel_route,
-    _mint_via_link,
-    _person_store,
-    _seed_config,
-    _store,
-    _wire,
-    env,  # noqa: F401  # the pairing suite's fixture
+from .conftest import FakeChannel, FakeManager, _settle, _store
+from .pairing_harness import (
+    ASSISTANT_TARGET,
+    mint_via_link,
+    pairing_channel_route,
+    person_store,
+    seed_target_config,
+    wire_pairing,
 )
 
 _MINTER = "+1000"
@@ -30,20 +26,20 @@ _REDEEMER = "+2000"
 
 
 async def _person_of(address: str, our_identity: str):
-    return await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity=our_identity, address=address
+    return await person_store().get_person(
+        ASSISTANT_TARGET, door="channel:twilio", our_identity=our_identity, address=address
     )
 
 
 async def _index_of(fake, person) -> dict[str, str]:
-    index_key = _person_store().settings.keyspace.person_index_key("agent", "assistant")
+    index_key = person_store().settings.keyspace.person_index_key("tool", "assistant")
     fields = {_address_key_of(address) for address in person.addresses}
     return {field: owner for field, owner in (await fake.hgetall(index_key)).items() if field in fields}
 
 
 def _routes(**reply_texts):
-    route_a = _channel_route(route_name="line-a", our_identity="+15550001111")
-    route_b = _channel_route(route_name="line-b", our_identity="+15550009999")
+    route_a = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
+    route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999")
     if reply_texts:
         route_b = route_b.model_copy(update={"reply_texts": ReplyTexts(**reply_texts)})
     return route_a, route_b
@@ -79,33 +75,33 @@ async def _answered(mid: str) -> str:
 async def test_a_redeem_of_a_code_minted_by_a_marked_person_answers_link_unavailable(
     reply_texts,
     expected,
-    env,  # noqa: F811
+    conversations_env,
     monkeypatch,
 ):
-    _seed_config(env)
+    seed_target_config(conversations_env)
     route_a, route_b = _routes(**reply_texts)
-    code = await _mint_via_link(monkeypatch, env, route_a, address=_MINTER, provider="PID-A")
+    code = await mint_via_link(monkeypatch, conversations_env, route_a, address=_MINTER, provider="PID-A")
     minter = await _person_of(_MINTER, "+15550001111")
     assert minter is not None
-    await _person_store().mark_erasing(minter.person_id)
-    _wire(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
+    await person_store().mark_erasing(minter.person_id)
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
 
     assert await _answered(await _send(code, "PID-B")) == expected
 
-    assert await _person_store().get_by_id(minter.person_id, include_erasing=True) == minter
+    assert await person_store().get_by_id(minter.person_id, include_erasing=True) == minter
 
 
 async def test_a_redeemer_marked_before_its_merge_answers_link_unavailable_and_the_code_is_spent(
-    env,  # noqa: F811
+    conversations_env,
     monkeypatch,
 ):
-    _seed_config(env)
+    seed_target_config(conversations_env)
     route_a, route_b = _routes()
-    code = await _mint_via_link(monkeypatch, env, route_a, address=_MINTER, provider="PID-A")
+    code = await mint_via_link(monkeypatch, conversations_env, route_a, address=_MINTER, provider="PID-A")
     minter = await _person_of(_MINTER, "+15550001111")
     assert minter is not None
-    minter_index = await _index_of(env, minter)
-    _wire(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
+    minter_index = await _index_of(conversations_env, minter)
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
     real_merge = persons_module.ConversationPersonStore.merge
 
     async def _marked_first(self, person_id_a, person_id_b):
@@ -119,8 +115,8 @@ async def test_a_redeemer_marked_before_its_merge_answers_link_unavailable_and_t
     monkeypatch.setattr(persons_module.ConversationPersonStore, "merge", real_merge)
     third = await _send(code, "PID-C", address="+3000")
     assert await _answered(third) == pairing_module._INVALID_CODE_TEXT
-    assert await _person_store().get_by_id(minter.person_id) == minter
-    assert await _index_of(env, minter) == minter_index
+    assert await person_store().get_by_id(minter.person_id) == minter
+    assert await _index_of(conversations_env, minter) == minter_index
 
 
 @pytest.mark.parametrize(
@@ -130,16 +126,16 @@ async def test_a_redeemer_marked_before_its_merge_answers_link_unavailable_and_t
 async def test_a_redeemer_erased_before_its_merge_answers_the_error_text_and_the_code_is_spent(
     reply_texts,
     expected,
-    env,  # noqa: F811
+    conversations_env,
     monkeypatch,
 ):
-    _seed_config(env)
+    seed_target_config(conversations_env)
     route_a, route_b = _routes(**reply_texts)
-    code = await _mint_via_link(monkeypatch, env, route_a, address=_MINTER, provider="PID-A")
+    code = await mint_via_link(monkeypatch, conversations_env, route_a, address=_MINTER, provider="PID-A")
     minter = await _person_of(_MINTER, "+15550001111")
     assert minter is not None
-    minter_index = await _index_of(env, minter)
-    _wire(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
+    minter_index = await _index_of(conversations_env, minter)
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
     real_merge = persons_module.ConversationPersonStore.merge
 
     async def _erased_first(self, person_id_a, person_id_b):
@@ -158,13 +154,13 @@ async def test_a_redeemer_erased_before_its_merge_answers_the_error_text_and_the
 
     monkeypatch.setattr(persons_module.ConversationPersonStore, "merge", real_merge)
     assert await _answered(await _send(code, "PID-B2")) == pairing_module._INVALID_CODE_TEXT
-    assert await _person_store().get_by_id(minter.person_id) == minter
-    assert await _index_of(env, minter) == minter_index
+    assert await person_store().get_by_id(minter.person_id) == minter
+    assert await _index_of(conversations_env, minter) == minter_index
 
 
-async def _linked(env, monkeypatch, route_a, route_b):  # noqa: F811
-    code = await _mint_via_link(monkeypatch, env, route_a, address=_MINTER, provider="PID-A")
-    _wire(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
+async def _linked(env, monkeypatch, route_a, route_b):
+    code = await mint_via_link(monkeypatch, env, route_a, address=_MINTER, provider="PID-A")
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
     assert "linked" in (await _answered(await _send(code, "PID-B"))).lower()
     person = await _person_of(_REDEEMER, "+15550009999")
     assert person is not None
@@ -179,12 +175,12 @@ async def _linked(env, monkeypatch, route_a, route_b):  # noqa: F811
 async def test_an_unlink_whose_person_is_marked_before_its_detach_answers_unlink_unavailable(
     reply_texts,
     expected,
-    env,  # noqa: F811
+    conversations_env,
     monkeypatch,
 ):
-    _seed_config(env)
+    seed_target_config(conversations_env)
     route_a, route_b = _routes(**reply_texts)
-    person = await _linked(env, monkeypatch, route_a, route_b)
+    person = await _linked(conversations_env, monkeypatch, route_a, route_b)
     real_detach = persons_module.ConversationPersonStore.detach
 
     async def _marked_first(self, person_id, **kwargs):
@@ -197,7 +193,7 @@ async def test_an_unlink_whose_person_is_marked_before_its_detach_answers_unlink
 
     assert answer == expected
     assert "/link" not in answer
-    assert await _person_store().get_by_id(person.person_id, include_erasing=True) == person
+    assert await person_store().get_by_id(person.person_id, include_erasing=True) == person
 
 
 @pytest.mark.parametrize(
@@ -207,33 +203,32 @@ async def test_an_unlink_whose_person_is_marked_before_its_detach_answers_unlink
 async def test_an_unlink_from_a_marked_persons_address_answers_the_error_text_and_keeps_the_address(
     reply_texts,
     expected,
-    env,  # noqa: F811
+    conversations_env,
     monkeypatch,
 ):
-    _seed_config(env)
+    seed_target_config(conversations_env)
     route_a, route_b = _routes(**reply_texts)
-    person = await _linked(env, monkeypatch, route_a, route_b)
-    index = await _index_of(env, person)
-    await _person_store().mark_erasing(person.person_id)
+    person = await _linked(conversations_env, monkeypatch, route_a, route_b)
+    index = await _index_of(conversations_env, person)
+    await person_store().mark_erasing(person.person_id)
 
     record = await _store().get_record(await _send("/unlink", "PID-U"))
 
     assert record is not None
     assert record.answer_status == "error"
     assert record.answer == expected
-    assert await _index_of(env, person) == index
+    assert await _index_of(conversations_env, person) == index
 
 
 async def test_a_message_from_a_marked_persons_address_takes_the_error_outcome_and_runs_no_turn(
-    env,  # noqa: F811
+    conversations_env,
     monkeypatch,
 ):
-    _seed_config(env)
+    seed_target_config(conversations_env)
     route_a, route_b = _routes()
-    person = await _linked(env, monkeypatch, route_a, route_b)
-    agent = EchoAgent()
-    _wire(monkeypatch, FakeManager(route_a, route_b), FakeChannel(), agent)
-    persons = _person_store()
+    person = await _linked(conversations_env, monkeypatch, route_a, route_b)
+    tools = wire_pairing(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
+    persons = person_store()
     await persons.mark_erasing(person.person_id)
 
     record = await _store().get_record(await _send("hello", "PID-M"))
@@ -243,7 +238,7 @@ async def test_a_message_from_a_marked_persons_address_takes_the_error_outcome_a
     assert record.answer == outcome_module._ERROR_ANSWER_TEXT
     assert record.error is not None
     assert person.person_id in record.error
-    assert agent.calls == []
+    assert tools.calls == []
     assert await persons.get_by_id(person.person_id, include_erasing=True) == person
 
     read = await persons.read_for_erase(person.person_id)

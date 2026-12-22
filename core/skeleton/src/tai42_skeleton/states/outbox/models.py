@@ -74,14 +74,13 @@ class OutboxSubject(BaseModel):
 
 
 class OutboxCall(BaseModel):
-    """One deferred call: its registered ``kind``, what it calls (``target``), the kind's payload, the caller's run."""
+    """One deferred call: its registered ``kind``, what it calls (``target``) and the kind's payload."""
 
     model_config = ConfigDict(extra="forbid")
 
     kind: str
     target: str
     payload: dict[str, Any]
-    run_id: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -114,6 +113,14 @@ class OutboxRow:
     turn_id: str | None
     landed_status: str | None
 
+    def written_subjects(self) -> list[tuple[str, StateSubject]]:
+        """Each ``(state, subject)`` the save writes, once: its staged subjects, else those of the writes it holds."""
+        if self.subjects:
+            return list(dict.fromkeys((staged.state, staged.canonical) for staged in self.subjects))
+        return list(
+            dict.fromkeys((item.write.state, item.write.subject) for item in self.records if item.write is not None)
+        )
+
 
 @dataclass(frozen=True, slots=True)
 class RowApply:
@@ -122,14 +129,17 @@ class RowApply:
     ``applied`` — this call applied it; ``not_pending`` — gone or past its record part already;
     ``awaiting`` — the row (``held_by``) awaiting its reply's outcome is this one or an older one
     sharing one of its record keys; ``held`` — an older failed row (``held_by``) shares one of its
-    record keys; ``failed`` — the apply failed deterministically and the row is now failed;
-    ``retry`` — a transient failure, the row is pending with a backoff; ``contended`` — a key lock
-    was not granted in time. ``error`` carries the failure for ``failed`` / ``retry`` / ``contended``.
+    record keys; ``failed`` — the row is failed with its records unapplied, by this apply or by
+    another runner's; ``retry`` — the row, or the older one it is ordered behind, is pending in its
+    backoff, attempted now or not, and due in ``retry_in`` seconds; ``contended`` — a key lock was
+    not granted in time. ``error`` is the failure this apply itself met, ``None`` when it met none
+    and on a ``held`` answer, whose holder records its own.
     """
 
     outcome: Literal["applied", "not_pending", "awaiting", "held", "failed", "retry", "contended"]
     held_by: int | None = None
     error: BaseException | None = None
+    retry_in: float | None = None
 
 
 class OutboxPending(Exception):  # noqa: N818 - a control signal between the store and the service, not an error
@@ -147,7 +157,7 @@ class OutboxPending(Exception):  # noqa: N818 - a control signal between the sto
 
 @dataclass(frozen=True, slots=True)
 class HeldRecord:
-    """A record a held save writes when it applies: the re-declare guard counts it as present."""
+    """The document a held save was staged with, which a schema change is judged over."""
 
     save_id: str
     held_by: str

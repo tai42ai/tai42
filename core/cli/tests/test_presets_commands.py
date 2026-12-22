@@ -166,12 +166,11 @@ def test_presets_create_rejects_flat_combo_list(monkeypatch: pytest.MonkeyPatch)
         ["presets", "create", "greet", "--base-tool", "echo", "--description", "d", "--extensions", '["chain"]'],
     )
     assert result.exit_code != 0
-    assert "non-empty JSON array" in result.output
+    assert "an extension combo is a non-empty list of extension elements" in result.output
 
 
 def test_presets_create_rejects_empty_inner_combo(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An empty inner combo ``[[]]`` names no extension -> parse_extension_combos
-    rejects it via the ``not combo`` sub-condition (distinct from the not-a-list one)."""
+    """An empty inner combo ``[[]]`` names no extension: the contract's combo rule refuses it."""
 
     def handler(request: httpx.Request) -> httpx.Response:  # pragma: no cover - never reached
         return data_response({})
@@ -182,7 +181,7 @@ def test_presets_create_rejects_empty_inner_combo(monkeypatch: pytest.MonkeyPatc
         ["presets", "create", "greet", "--base-tool", "echo", "--description", "d", "--extensions", "[[]]"],
     )
     assert result.exit_code != 0
-    assert "non-empty JSON array" in result.output
+    assert "an extension combo must not be empty; a combo names at least one extension" in result.output
 
 
 def test_presets_create_rejects_non_list_extensions(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -489,13 +488,21 @@ def test_presets_rename(monkeypatch: pytest.MonkeyPatch) -> None:
 _HOLDERS_PREVIEW = {
     "action": "rename",
     "holders": [
-        {"kind": "preset", "tag": "presets", "name": "f", "locator": {}, "summary": "preset 'f'"},
+        {
+            "kind": "preset",
+            "tag": "presets",
+            "name": "f",
+            "locator": {},
+            "summary": "preset 'f' composes 'p'",
+            "owned_kind": "presets",
+        },
         {
             "kind": "schedule",
             "tag": "schedules",
             "name": "nightly",
             "locator": {"id": "nightly"},
-            "summary": "schedule 'nightly'",
+            "summary": "schedule 'nightly' fires 'p'",
+            "owned_kind": "schedules",
         },
     ],
 }
@@ -513,7 +520,7 @@ def test_presets_list_prints_an_unreadable_stored_row(monkeypatch: pytest.Monkey
 
 
 def test_presets_rename_prints_every_holder_of_a_refusal(monkeypatch: pytest.MonkeyPatch) -> None:
-    message = "preset 'p' cannot be renamed — held by:\n- preset 'f'\nupdate those references first"
+    message = "preset 'p' cannot be renamed — held by:\n- preset 'f' composes 'p'\nupdate those references first"
 
     def handler(request: httpx.Request) -> httpx.Response:
         return error_response(message, 409)
@@ -522,7 +529,7 @@ def test_presets_rename_prints_every_holder_of_a_refusal(monkeypatch: pytest.Mon
     assert result.exit_code == 1
     assert result.output.splitlines() == [
         "Error (HTTP 409): preset 'p' cannot be renamed — held by:",
-        "- preset 'f'",
+        "- preset 'f' composes 'p'",
         "update those references first",
     ]
 
@@ -536,10 +543,10 @@ def test_presets_referees_prints_one_row_per_holder(monkeypatch: pytest.MonkeyPa
     result = run_cli(monkeypatch, handler, ["presets", "referees", "p", "--action", "rename"])
     assert result.exit_code == 0, result.output
     assert result.output.splitlines() == [
-        "kind      tag        name     locator            summary           ",
-        "--------  ---------  -------  -----------------  ------------------",
-        "preset    presets    f        {}                 preset 'f'        ",
-        'schedule  schedules  nightly  {"id": "nightly"}  schedule \'nightly\'',
+        "kind      tag        name     locator            summary                       owned_kind",
+        "--------  ---------  -------  -----------------  ----------------------------  ----------",
+        "preset    presets    f        {}                 preset 'f' composes 'p'       presets   ",
+        "schedule  schedules  nightly  {\"id\": \"nightly\"}  schedule 'nightly' fires 'p'  schedules ",
     ]
 
 

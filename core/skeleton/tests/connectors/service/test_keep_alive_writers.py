@@ -3,33 +3,25 @@ loaded the record before a keep-alive put still commit after it (no ConcurrentCo
 
 from __future__ import annotations
 
-from collections.abc import Iterator
 from contextlib import asynccontextmanager
 
 import pytest
 from tai42_contract.connectors.service import FlowOperation
 
-import tai42_skeleton.connectors.runtime.resolver as resolver_mod
+import tai42_skeleton.connectors.runtime.refresh as refresh_mod
 from tai42_skeleton.connectors.oauth import client as oauth_client
 from tai42_skeleton.connectors.oauth import crypto
-from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.connectors.service.connection_service import complete_connect, patch_sub_services
 
 from ..conftest import CID, make_oauth_record
-from .conftest import ORIGIN, REDIRECT, _flow, _token_response
+from .conftest import ORIGIN, _flow, _token_response
 
-
-@pytest.fixture(autouse=True)
-def _reset() -> Iterator[None]:
-    refresh_owner.reset()
-    resolver_mod.reset_keep_alive_stamps()
-    yield
-    resolver_mod.reset_keep_alive_stamps()
+pytestmark = pytest.mark.usefixtures("fresh_keep_alive_state")
 
 
 def _share_the_store_with_the_resolver(harness, monkeypatch) -> None:
     """Point the resolver at the harness's records and compare-and-set store, with a sealed blob."""
-    cs_mod, records, store, _, _, providers = harness
+    cs_mod, records, store, _, _, _ = harness
     record = records[CID]
     store.blobs[CID] = crypto.encrypt(record.to_storage_json().encode(), aad=CID)
 
@@ -46,11 +38,10 @@ def _share_the_store_with_the_resolver(harness, monkeypatch) -> None:
     async def _none(cid):
         return None
 
-    monkeypatch.setattr(resolver_mod, "load_record_with_blob", _load)
-    monkeypatch.setattr(resolver_mod, "connection_lock", _lock)
-    monkeypatch.setattr(resolver_mod, "token_store", lambda: store)
-    monkeypatch.setattr(resolver_mod, "get_provider", lambda pid: providers[pid])
-    monkeypatch.setattr(resolver_mod, "claim_keep_alive", _claim)
+    monkeypatch.setattr(refresh_mod, "load_record_with_blob", _load)
+    monkeypatch.setattr(refresh_mod, "connection_lock", _lock)
+    monkeypatch.setattr(refresh_mod, "token_store", lambda: store)
+    monkeypatch.setattr(refresh_mod, "claim_keep_alive", _claim)
     monkeypatch.setattr(cs_mod, "clear_refresh_cooldown", _none)
 
     original_load = cs_mod.load_record_with_blob
@@ -59,7 +50,7 @@ def _share_the_store_with_the_resolver(harness, monkeypatch) -> None:
         loaded = await original_load(cid, **kwargs)
         # Between this writer's load and its write-back, another caller serves the record.
         before = store.blobs[cid]
-        await resolver_mod.resolve_managed_auth(cid, "acme", "mail")
+        await refresh_mod.serve_record(cid)
         assert store.blobs[cid] == before  # the keep-alive put the same ciphertext back
         return loaded
 
@@ -90,8 +81,6 @@ async def test_a_sub_service_update_that_loaded_before_a_keep_alive_still_commit
     )
     _share_the_store_with_the_resolver(harness, monkeypatch)
     puts_before = len(store.puts)
-    result = await patch_sub_services(
-        connection_id=CID, desired=["mail"], return_url="/x", redirect_uri=REDIRECT, origin=ORIGIN
-    )
+    result = await patch_sub_services(connection_id=CID, desired=["mail"], return_url="/x", origin=ORIGIN)
     assert result.enabled_sub_services == ["mail"]
     assert len(store.puts) == puts_before + 2

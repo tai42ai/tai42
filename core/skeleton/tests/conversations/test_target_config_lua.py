@@ -8,7 +8,6 @@ the atomic name-index step each one carries is exercised, not just a stand-in.
 from __future__ import annotations
 
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 
 import pytest
 from fakeredis import aioredis
@@ -18,6 +17,8 @@ from tai42_skeleton.conversations import target_config as store_module
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore, _member
 
+from .conftest import lua_redis_serving
+
 
 @pytest.fixture(autouse=True)
 def _conversations_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -26,17 +27,8 @@ def _conversations_env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.FakeRedis]:
-    client = aioredis.FakeRedis(decode_responses=True)
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
+    async with lua_redis_serving(monkeypatch, store_module) as client:
         yield client
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
-    try:
-        yield client
-    finally:
-        await client.aclose()
 
 
 @pytest.fixture

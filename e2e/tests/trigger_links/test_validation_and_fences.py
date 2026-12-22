@@ -3,7 +3,7 @@ boundary for the trigger-link CRUD surface.
 
 The CRUD lives on the HOOKS feature: grantable ``read``/``write`` under the ``hooks``
 tag. A hooks-WRITE role manages links, a hooks-READ role lists them, a hooks-NONE
-role reaches none, and no credential is denied — while the resolver door stays
+role reaches none, and no credential is denied — while the resolver route stays
 public (proven in the fire suite)."""
 
 from __future__ import annotations
@@ -36,17 +36,15 @@ async def test_create_validation_rules(trigger_stack: TaiStack, uniq: Callable[[
 
     # ttl_seconds is REQUIRED and must be a positive int or null; absent / 0 / negative
     # each fail as a loud 400 (the creator's explicit expiry choice, no default). A valid
-    # execution_key is supplied so the 400 is the ttl rule, not a missing-field short-circuit.
-    absent = await admin.request_raw(
-        "POST", "/api/hooks/trigger-links", json={"topic": topic, "execution_key": exec_key}
-    )
+    # runs_as is supplied so the 400 is the ttl rule, not a missing-field short-circuit.
+    absent = await admin.request_raw("POST", "/api/hooks/trigger-links", json={"topic": topic, "runs_as": exec_key})
     assert absent.status_code == 400, absent.text
     zero = await admin.request_raw(
-        "POST", "/api/hooks/trigger-links", json={"topic": topic, "ttl_seconds": 0, "execution_key": exec_key}
+        "POST", "/api/hooks/trigger-links", json={"topic": topic, "ttl_seconds": 0, "runs_as": exec_key}
     )
     assert zero.status_code == 400, zero.text
     negative = await admin.request_raw(
-        "POST", "/api/hooks/trigger-links", json={"topic": topic, "ttl_seconds": -5, "execution_key": exec_key}
+        "POST", "/api/hooks/trigger-links", json={"topic": topic, "ttl_seconds": -5, "runs_as": exec_key}
     )
     assert negative.status_code == 400, negative.text
 
@@ -54,7 +52,7 @@ async def test_create_validation_rules(trigger_stack: TaiStack, uniq: Callable[[
     bad_kwargs = await admin.request_raw(
         "POST",
         "/api/hooks/trigger-links",
-        json={"topic": topic, "ttl_seconds": None, "tool_kwargs": [1, 2], "execution_key": exec_key},
+        json={"topic": topic, "ttl_seconds": None, "tool_kwargs": [1, 2], "runs_as": exec_key},
     )
     assert bad_kwargs.status_code == 400, bad_kwargs.text
 
@@ -63,13 +61,13 @@ async def test_create_validation_rules(trigger_stack: TaiStack, uniq: Callable[[
     first = await admin.request_raw(
         "POST",
         "/api/hooks/trigger-links",
-        json={"topic": topic, "name": name, "ttl_seconds": None, "execution_key": exec_key},
+        json={"topic": topic, "name": name, "ttl_seconds": None, "runs_as": exec_key},
     )
     assert first.status_code == 200, first.text
     dup = await admin.request_raw(
         "POST",
         "/api/hooks/trigger-links",
-        json={"topic": topic, "name": name, "ttl_seconds": None, "execution_key": exec_key},
+        json={"topic": topic, "name": name, "ttl_seconds": None, "runs_as": exec_key},
     )
     assert dup.status_code == 409, dup.text
 
@@ -87,13 +85,13 @@ async def test_verifier_bound_topic_refuses_links_both_ends(
     verified = uniq("t").replace("_", "-")
     await admin.put(f"/api/hooks/topics/{verified}/verifier", json=_VERIFIER_BODY)
     refused = await admin.request_raw(
-        "POST", "/api/hooks/trigger-links", json={"topic": verified, "ttl_seconds": None, "execution_key": exec_key}
+        "POST", "/api/hooks/trigger-links", json={"topic": verified, "ttl_seconds": None, "runs_as": exec_key}
     )
     assert refused.status_code == 400, refused.text
 
     # FIRE end — mint on an unverified topic, then bind a verifier: the door refuses.
     late = uniq("t").replace("_", "-")
-    link = await mint_link(admin, late, ttl_seconds=None, execution_key=exec_key)
+    link = await mint_link(admin, late, ttl_seconds=None, runs_as=exec_key)
     await admin.put(f"/api/hooks/topics/{late}/verifier", json=_VERIFIER_BODY)
     fired = await no_auth(trigger_stack).request_raw("GET", f"/trigger/{link['token']}")
     assert fired.status_code == 404
@@ -102,7 +100,7 @@ async def test_verifier_bound_topic_refuses_links_both_ends(
 
 async def test_crud_requires_authentication(trigger_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     """No credential is denied on every CRUD route (they resolve to a protected
-    scope); the public resolver door is the only unauthenticated surface."""
+    scope); the public resolver route is the only unauthenticated surface."""
     public = no_auth(trigger_stack)
     created = await public.request_raw(
         "POST", "/api/hooks/trigger-links", json={"topic": uniq("t").replace("_", "-"), "ttl_seconds": None}
@@ -114,12 +112,12 @@ async def test_crud_requires_authentication(trigger_stack: TaiStack, uniq: Calla
     assert deleted.status_code == 401, deleted.text
 
 
-async def _assert_write_reach(client: ApiClient, uniq: Callable[[str], str], *, execution_key: str) -> None:
+async def _assert_write_reach(client: ApiClient, uniq: Callable[[str], str], *, runs_as: str) -> None:
     """hooks:write reaches create, list, AND delete."""
     created = await client.request_raw(
         "POST",
         "/api/hooks/trigger-links",
-        json={"topic": uniq("t").replace("_", "-"), "ttl_seconds": None, "execution_key": execution_key},
+        json={"topic": uniq("t").replace("_", "-"), "ttl_seconds": None, "runs_as": runs_as},
     )
     assert created.status_code == 200, f"hooks:write must reach create: {created.status_code} {created.text}"
     name = created.json()["data"]["name"]
@@ -172,10 +170,10 @@ async def test_per_tag_grant_matrix(trigger_stack: TaiStack, uniq: Callable[[str
     _read_id, read_token = await create_user_with_role(stack, admin, uniq, role=read_role)
     _none_id, none_token = await create_user_with_role(stack, admin, uniq, role=none_role)
 
-    # The write holder binds a key it owns as the create's execution_key (its own session
+    # The write holder binds a key it owns as the create's runs_as (its own session
     # is not a mintable key); the read/none creates are denied at authz before any bind.
     _write_key_raw, write_exec = await mint_owned_key(admin, uniq, owner_user_id=write_id)
 
-    await _assert_write_reach(stack.api(port=stack.port_b).with_token(write_token), uniq, execution_key=write_exec)
+    await _assert_write_reach(stack.api(port=stack.port_b).with_token(write_token), uniq, runs_as=write_exec)
     await _assert_read_reach(stack.api(port=stack.port_b).with_token(read_token), uniq)
     await _assert_none_reach(stack.api(port=stack.port_b).with_token(none_token), uniq)

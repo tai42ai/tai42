@@ -5,6 +5,7 @@ from __future__ import annotations
 import pytest
 from starlette.requests import Request
 from starlette.responses import PlainTextResponse, Response
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry import RouteRegistry, load_all_routes
 from tai42_skeleton.cli.openapi import _success_response
@@ -12,11 +13,9 @@ from tai42_skeleton.cli.openapi import _success_response
 from .conftest import schemas_for
 
 _SPEC_DECLARED = [
-    ("/api/agents/{name}/runs", "post", ["text/event-stream"]),
-    ("/api/agents/authored/{name}/runs", "post", ["text/event-stream"]),
     ("/api/interactions/callback/{ticket}", "get", ["text/html"]),
     ("/api/interactions/stream", "get", ["text/event-stream"]),
-    ("/api/observability/runs/export", "get", ["text/csv", "application/octet-stream"]),
+    ("/api/runs/export", "get", ["text/csv", "application/octet-stream"]),
     ("/api/observability/runs/{trace_id}/trace/export", "get", ["application/octet-stream"]),
     ("/api/plugins/{name}/studio/{path}", "get", ["application/octet-stream"]),
     ("/api/storage/resources/{resource_id}/content", "get", ["application/octet-stream"]),
@@ -63,6 +62,7 @@ def test_a_synthetic_plugin_route_publishes_what_it_declares(monkeypatch: pytest
         no_body_reason="synthetic plain text",
         authed=False,
         success_media_types={"GET": ("text/plain",)},
+        door=TEST_ROUTES_DOOR.name,
     )(_synthetic)
     (meta,) = registry.routes()
     schemas, _ = schemas_for([meta])

@@ -43,10 +43,9 @@ def _attribution_intake(**overrides):
     base = {
         "message_id": "m1",
         "route_name": "line",
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": "bridge:line:+15550002222",
         "client_address": "+15550002222",
-        "channel": "twilio",
         "our_identity": "+15550001111",
         "origin": "client",
         "inbound_text": "hi",
@@ -83,8 +82,7 @@ def test_conversation_attribution_prefers_person_id_and_person_thread():
         created_at=now,
         addresses=[
             PersonAddress(
-                door="channel",
-                channel="twilio",
+                door="channel:twilio",
                 our_identity="+15550001111",
                 address="+15550002222",
                 routes=["line"],
@@ -102,7 +100,7 @@ def test_conversation_attribution_api_door_omits_none_metadata():
     # An api-door intake has no channel/our_identity — those metadata keys are omitted,
     # never emitted as literal None (which the backend would drop with a warning).
     intake = _attribution_intake(
-        door="api", route_name="chat", channel=None, our_identity=None, thread_id="bridge:chat:caller:addr"
+        door="api:conversations-messages", route_name="chat", our_identity=None, thread_id="bridge:chat:caller:addr"
     )
     attribution = context_module._conversation_attribution(route, intake, None)
     assert attribution.metadata == {}

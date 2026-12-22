@@ -14,6 +14,7 @@ import asyncio
 from typing import Any, cast
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.bus import (
     FleetResult,
@@ -145,7 +146,7 @@ async def _roll(fake: _DrainingBus) -> RecycleReport:
             step_timeout=_STEP,
             poll_interval=0.005,
         ),
-        timeout=5,
+        timeout=WAIT_TIMEOUT_S,
     )
 
 

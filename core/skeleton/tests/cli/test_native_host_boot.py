@@ -1,4 +1,4 @@
-"""The deployment block a host-side ``tai plugins`` command runs in: the boot read, then the
+"""The deployment block a host-side ``tai marketplace`` command runs in: the boot read, then the
 process app bound onto ``tai42_app`` for the block, as a server binds it."""
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ async def test_the_deployment_block_reads_the_boot_manifest_and_binds_the_proces
             return read
 
     process_app = SimpleNamespace(lifecycle=_Lifecycle())
-    monkeypatch.setattr(instance, "app", process_app, raising=False)
+    monkeypatch.setattr(instance, "_app", process_app)
     outer = SimpleNamespace(lifecycle=object())
 
     with tai42_app.bound(outer):
@@ -41,7 +41,6 @@ async def test_the_deployment_block_names_an_absent_config_provider(monkeypatch:
     def _absent_provider() -> Any:
         raise ImportError("config mode 'vault' needs the 'tai42_config_vault' provider (install tai42-config-vault)")
 
-    monkeypatch.delattr(instance, "app", raising=False)
     monkeypatch.setattr(instance, "build_app", _absent_provider)
 
     with pytest.raises(click.ClickException, match="needs the 'tai42_config_vault' provider"):

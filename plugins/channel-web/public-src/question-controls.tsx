@@ -1,7 +1,7 @@
 /**
- * The per-format answer controls for one `ask` question: a text field, a
- * Yes/No pair, one button per option, a schema-driven form, or — for `external` —
- * a link out to the question's own callback page. The dispatch switch has NO default
+ * The per-format answer controls for one `ask` question: a text field (a `text` or
+ * `free` question), a Yes/No pair, one button per option, a schema-driven form, or —
+ * for `external` — a link out to the question's own callback page. The dispatch switch has NO default
  * arm: a new answer format has to be given a widget here before it type-checks.
  */
 import type { JsonSchema } from '@tai42/studio-sdk';
@@ -51,6 +51,7 @@ export function QuestionControls(props: ControlsProps): ReactElement {
   const { question } = props;
   switch (question.answerFormat) {
     case 'text':
+    case 'free':
       return <TextAnswer {...props} />;
     case 'confirm':
       return <ConfirmAnswer {...props} />;

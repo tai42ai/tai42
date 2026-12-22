@@ -8,9 +8,6 @@ import time
 from collections.abc import Iterable, Iterator
 
 import pytest
-
-pytest.importorskip("jq")
-
 from tai42_contract.errors import ErrorKind, error_kind
 
 from tai42_kit.settings import reset_all_settings
@@ -358,21 +355,41 @@ def test_a_ten_megabyte_program_composes_in_a_bounded_time(monkeypatch: pytest.M
     unit = '{"field_name": .input.value | tostring, "other": (.items | map(.x + 1))} | '
     program = unit * (10_000_000 // len(unit)) + "double"
     library = build_library(_LIBRARY_FILES)
-    started = time.perf_counter()
+    started = time.process_time()
     composition = library.compose(program, "")
-    assert time.perf_counter() - started < 1.0
+    assert time.process_time() - started < 1.0
     assert composition.files == frozenset({"lib/base.jq", "lib/math.jq"})
 
 
-def test_a_composition_is_memoized_per_library() -> None:
+def test_a_composition_is_memoized_by_the_files_its_library_was_built_from() -> None:
     library = build_library(_LIBRARY_FILES)
     first = library.compose("double", "")
     assert library.compose("double", "") is first
-    assert build_library(_LIBRARY_FILES).compose("double", "") is not first
+    assert build_library(dict(_LIBRARY_FILES)).compose("double", "") is first
+    assert build_library({**_LIBRARY_FILES, "lib/more.jq": "def more: 1;"}).compose("double", "") is not first
+
+
+def test_libraries_of_one_text_whose_defs_come_from_different_files_do_not_share_a_composition() -> None:
+    first = build_library({"lib/a.jq": "def x: 1; def z: y;", "lib/b.jq": "def y: 2;"})
+    second = build_library({"lib/a.jq": "def x: 1;", "lib/b.jq": "def y: 2; def z: y;"})
+    assert first.digest == second.digest
+    assert first.compose("z", "").files == frozenset({"lib/a.jq", "lib/b.jq"})
+    assert second.compose("z", "").files == frozenset({"lib/b.jq"})
+
+
+def test_the_sources_digest_is_of_the_file_ids_and_texts() -> None:
+    files = {"lib/a.jq": "def a: 1;", "lib/b.jq": "def b: 2;"}
+    library = build_library(files)
+    assert library.sources_digest == jq_library.library_sources_digest(dict(reversed(list(files.items()))))
+    assert library.sources_digest != jq_library.library_sources_digest({"lib/a.jq": "def a: 1;def b: 2;"})
+    assert library.sources_digest != jq_library.library_sources_digest(
+        {"lib/c.jq": "def a: 1;", "lib/b.jq": "def b: 2;"}
+    )
+    assert NO_LIBRARY.sources_digest == jq_library.library_sources_digest({})
 
 
 def _composition_bytes(text: str, composition: jq_library.Composition) -> int:
-    """The weight a composition takes in its library's memo: the bytes of the program text it stands for."""
+    """The weight a composition takes in the composition memo: the bytes of the program text it stands for."""
     return len(text.encode("utf-8")) + len(composition.prelude.encode("utf-8"))
 
 
@@ -411,6 +428,32 @@ def test_the_composition_memo_holds_at_most_the_bound_in_bytes_of_program_text(
     library.compose("shout", "")
     library.compose("double", "")
     assert composed == ["double", "shout", "double"]
+
+
+def test_the_compositions_of_every_library_share_one_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    other_files = {"lib/other.jq": "def double: 3;"}
+    bound = (
+        _composition_bytes("double", build_library(_LIBRARY_FILES).compose("double", ""))
+        + _composition_bytes("double", build_library(other_files).compose("double", ""))
+        - 1
+    )
+    _bound_memo_to(monkeypatch, bound)
+    composed = _count_compositions(monkeypatch)
+    library, other = build_library(_LIBRARY_FILES), build_library(other_files)
+    library.compose("double", "")
+    other.compose("double", "")
+    library.compose("double", "")
+    assert composed == ["double", "double", "double"]
+
+
+def test_a_settings_reset_drops_every_memoized_composition(monkeypatch: pytest.MonkeyPatch) -> None:
+    composed = _count_compositions(monkeypatch)
+    library = build_library(_LIBRARY_FILES)
+    library.compose("double", "")
+    library.compose("double", "")
+    reset_all_settings()
+    library.compose("double", "")
+    assert composed == ["double", "double"]
 
 
 def test_compositions_reaching_no_library_def_are_bounded_too(monkeypatch: pytest.MonkeyPatch) -> None:

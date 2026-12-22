@@ -8,7 +8,7 @@ from __future__ import annotations
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult, LocalApplyResult, OpOutcome
 from tai42_skeleton.app.bus.ops import ReloadTool, RemoveTool
-from tai42_skeleton.operations._broadcast import log_non_convergence, snapshot_membership
+from tai42_skeleton.operations._broadcast import log_non_convergence, self_entry, snapshot_membership
 
 # The wire op names these fan-outs publish. Named once because the op-start census
 # is read under the same name the publish carries, at a different point in the
@@ -89,12 +89,8 @@ async def _fanout_reload(name: str, expected_at_start: dict[str, int] | None) ->
 
 
 def _self_entry() -> LocalApplyResult | None:
-    """This worker's already-applied self entry, or ``None`` in a process that is not a bus member.
-
-    A non-member (a job child a backend worker forked) is never a fleet target, so the bus takes
-    no self entry from it; its member loads the change as a sibling.
-    """
-    return LocalApplyResult(outcome=OpOutcome.applied) if instance.app.bus.identity.member else None
+    """This worker's already-applied self entry, under :func:`~tai42_skeleton.operations._broadcast.self_entry`."""
+    return self_entry(instance.app.bus, LocalApplyResult(outcome=OpOutcome.applied))
 
 
 def _addressed_siblings(report: FleetResult) -> set[str]:

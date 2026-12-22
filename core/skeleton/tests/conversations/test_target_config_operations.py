@@ -6,6 +6,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import target_config as store_module
 from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
@@ -15,15 +16,9 @@ from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, Not
 from tai42_skeleton.tools.programs_attach_guard import conversation_config_holder
 
 from .._fakes.binding_save_seam import patch_saved_binding
-from .fake_config_redis import FakeConfigRedis, make_config_client_ctx
-
-
-class _FakeAgents:
-    def __init__(self, names: set[str]) -> None:
-        self._names = names
-
-    def all_agents(self) -> dict[str, object]:
-        return {name: object() for name in self._names}
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.session_target_owner import sessions_owned_by
+from .fake_config_redis import FakeConfigRedis
 
 
 class _FakeTools:
@@ -45,8 +40,7 @@ class _FakeTools:
 
 
 class _FakeApp:
-    def __init__(self, agents: set[str], tools: set[str]) -> None:
-        self.agents = _FakeAgents(agents)
+    def __init__(self, tools: set[str]) -> None:
         self.tools = _FakeTools(tools)
         self.storage = SimpleNamespace(provider=None)
 
@@ -57,10 +51,10 @@ def wired(monkeypatch) -> FakeConfigRedis:
     ``lookup`` registered — the standard happy-path environment."""
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeConfigRedis()
-    monkeypatch.setattr(store_module, "client_ctx", make_config_client_ctx(fake))
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(fake))
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance, "app", _FakeApp({"assistant"}, {"lookup"}), raising=False)
+    monkeypatch.setattr(instance, "_app", _FakeApp({"lookup"}))
     return fake
 
 
@@ -124,6 +118,21 @@ async def test_set_refuses_an_unknown_tool(wired):
         await ops.set_conversation_config("tool", "ghost")
 
 
+async def test_set_refuses_a_session_target_of_another_principal(wired, monkeypatch):
+    sessions_owned_by(monkeypatch, "someone-else")
+    with bound_caller_identity("alice"), pytest.raises(BadRequestError, match=r"^session s-1 is not yours$"):
+        await ops.set_conversation_config("session", "s-1")
+    with pytest.raises(NotFoundError, match="conversation config not found"):
+        await ops.get_conversation_config("session", "s-1")
+
+
+async def test_set_takes_a_session_target_of_the_caller(wired, monkeypatch):
+    sessions_owned_by(monkeypatch, "alice")
+    with bound_caller_identity("alice"):
+        result = await ops.set_conversation_config("session", "s-1", multichannel=True)
+    assert (result["target_kind"], result["target_name"], result["created"]) == ("session", "s-1", True)
+
+
 async def test_set_refuses_an_unknown_placeholder(wired):
     with pytest.raises(BadRequestError, match="pairing_code"):
         await ops.set_conversation_config("agent", "assistant", greeting_template="hi {name}")
@@ -137,6 +146,23 @@ async def test_set_refuses_a_blank_greeting(wired):
 async def test_set_refuses_an_unknown_target_kind(wired):
     with pytest.raises(BadRequestError):
         await ops.set_conversation_config("robot", "assistant")
+
+
+@pytest.mark.parametrize(("target_kind", "target_name"), [("agent", "assistant"), ("session", "s-1")])
+async def test_set_stores_a_state_binding_on_a_session_kind_target_and_reads_it_back(
+    wired, monkeypatch, target_kind, target_name
+):
+    from tai42_contract.states import StateBinding
+
+    sessions_owned_by(monkeypatch, "alice")
+    calls = patch_saved_binding(monkeypatch, None)
+    binding = StateBinding.model_validate({"states": [{"state": "status"}]})
+    with bound_caller_identity("alice"):
+        result = await ops.set_conversation_config(target_kind, target_name, state_binding=binding)
+        read = await ops.get_conversation_config(target_kind, target_name)
+    assert result["created"] is True
+    assert [saved for saved, _holder in calls] == [binding]
+    assert read["state_binding"] == binding.model_dump(mode="json")
 
 
 async def test_get_unknown_is_404(wired):
@@ -178,7 +204,7 @@ async def test_set_gated_off_is_501(gated_off, monkeypatch):
     # The model validates fine; the 501 is the backend gate, raised before the store.
     from tai42_skeleton.app import instance
 
-    monkeypatch.setattr(instance, "app", _FakeApp({"assistant"}, set()), raising=False)
+    monkeypatch.setattr(instance, "_app", _FakeApp(set()))
     with pytest.raises(NotSupportedError):
         await ops.set_conversation_config("agent", "assistant")
 
@@ -199,14 +225,10 @@ def _tool_binding():
     )
 
 
-def _patch_binding_validation(monkeypatch, error: Exception | None) -> list:
-    return patch_saved_binding(monkeypatch, error)
-
-
 async def test_set_with_a_binding_naming_an_undeclared_state_is_not_found(wired, monkeypatch):
     from tai42_contract.states.errors import StateNotFoundError
 
-    _patch_binding_validation(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
+    patch_saved_binding(monkeypatch, StateNotFoundError("state 'ghost' is not declared"))
     with pytest.raises(NotFoundError, match=r"^invalid conversation config: state 'ghost' is not declared$"):
         await ops.set_conversation_config("tool", "lookup", state_binding=_tool_binding())
     with pytest.raises(NotFoundError, match="conversation config not found"):
@@ -218,14 +240,14 @@ async def test_set_with_a_store_fault_during_the_binding_check_propagates(wired,
     from tai42_contract.states import errors as states_errors
 
     fault = getattr(states_errors, fault_class)("store down")
-    _patch_binding_validation(monkeypatch, fault)
+    patch_saved_binding(monkeypatch, fault)
     with pytest.raises(type(fault)) as caught:
         await ops.set_conversation_config("tool", "lookup", state_binding=_tool_binding())
     assert caught.value is fault
 
 
 async def test_set_saves_the_binding_for_the_config_before_storing(wired, monkeypatch):
-    calls = _patch_binding_validation(monkeypatch, None)
+    calls = patch_saved_binding(monkeypatch, None)
     result = await ops.set_conversation_config("tool", "lookup", state_binding=_tool_binding())
     assert result["created"] is True
     assert calls == [(_tool_binding(), conversation_config_holder("tool", "lookup"))]
@@ -233,21 +255,9 @@ async def test_set_saves_the_binding_for_the_config_before_storing(wired, monkey
 
 async def test_set_on_a_target_that_does_not_exist_is_refused_before_the_binding(wired, monkeypatch):
     # Target existence is the door's own rule: it runs before the write service attaches anything.
-    calls = _patch_binding_validation(monkeypatch, None)
+    calls = patch_saved_binding(monkeypatch, None)
     with pytest.raises(
         BadRequestError, match=r"^conversation config target tool 'probe-preset' is not a registered tool$"
     ):
         await ops.set_conversation_config("tool", "probe-preset", state_binding=_tool_binding())
     assert calls == []
-
-
-async def test_set_accepts_a_state_binding_on_an_agent_target_and_reads_it_back(wired, monkeypatch):
-    from tai42_contract.states import StateBinding
-
-    calls = _patch_binding_validation(monkeypatch, None)
-    binding = StateBinding.model_validate({"states": [{"state": "status"}]})
-    result = await ops.set_conversation_config("agent", "assistant", state_binding=binding)
-    assert result["created"] is True
-    assert [saved for saved, _holder in calls] == [binding]
-    read = await ops.get_conversation_config("agent", "assistant")
-    assert read["state_binding"] == binding.model_dump(mode="json")

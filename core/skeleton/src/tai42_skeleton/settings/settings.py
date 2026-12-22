@@ -79,6 +79,7 @@ class CoreSettings(TaiBaseSettings):
     )
     mcp_probe_timeout: float = Field(
         default=15.0,
+        gt=0,
         description=(
             "Seconds an MCP server start (connect and list its tools) may take before it is stopped and the server is "
             "marked unavailable."

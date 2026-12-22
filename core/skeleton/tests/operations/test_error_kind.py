@@ -11,11 +11,13 @@ classify the failure. This pins that end to end.
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 
 import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.errors import ErrorKind, OperationError, UnavailableError, error_kind
 from tai42_contract.manifest import ApiToolsConfig
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.exceptions.exceptions import TaiValidationError, TurnTimeoutError
 from tai42_skeleton.interactions.helper import InteractionLimitError, InteractionTimeoutError
@@ -34,6 +36,8 @@ from tai42_skeleton.operations.errors import (
 )
 from tai42_skeleton.operations.projection import project_operations
 from tai42_skeleton.tools.binding import UnknownToolError
+
+from .._fakes.projected_tools import ProjectedToolsRecorder
 
 _STAMPED_SKELETON_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     # operations/errors.py — beside each declared HTTP status
@@ -69,23 +73,6 @@ def test_stamped_skeleton_exception_resolves_to_its_kind(exc: BaseException, exp
     assert error_kind(exc) is expected
 
 
-class _RecordingTools:
-    def __init__(self) -> None:
-        self.registered: dict[str, dict] = {}
-
-    def tool(self, *, force, name, tags, annotations):
-        def decorator(func):
-            self.registered[name] = {"func": func}
-            return func
-
-        return decorator
-
-
-class _FakeApp:
-    def __init__(self) -> None:
-        self.tools = _RecordingTools()
-
-
 def test_projected_tool_error_resolves_via_cause():
     # Mirror test_projection.py: a projected op that raises a typed OperationError
     # surfaces a ToolError at the tool edge — but ``error_kind`` follows ``__cause__``
@@ -96,9 +83,9 @@ def test_projected_tool_error_resolves_via_cause():
     async def boom():
         raise ConflictError("nope")
 
-    app = _FakeApp()
-    project_operations(app, ApiToolsConfig(), registry=reg)
-    wrapper = app.tools.registered["boom"]["func"]
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
+    project_operations(app, ApiToolsConfig(), registry=reg, routes=routes_serving_every_operation_of(reg))
+    wrapper = app.tools.registered["boom"]["function"]
 
     with pytest.raises(ToolError) as caught:
         asyncio.run(wrapper())

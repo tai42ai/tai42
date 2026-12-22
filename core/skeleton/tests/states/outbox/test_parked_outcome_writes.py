@@ -22,9 +22,13 @@ from tai42_skeleton.states.outbox.apply import apply_row
 from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.states.outbox.keys import target_key
 
+from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, on_turn, set_states_env
 
-pytestmark = pytest.mark.integration
+pytestmark = [
+    pytest.mark.integration,
+    REAL_POSTGRES_FIXTURES,
+]
 
 
 async def _held(turn_id: str) -> list[tuple[int, str]]:
@@ -42,10 +46,9 @@ def _reply_pending(turn_id: str) -> ConversationRecord:
     return ConversationRecord(
         message_id=turn_id,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=route_thread_id("line", "+15550002222"),
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         origin="client",
         inbound_text="hello",
@@ -286,7 +289,7 @@ async def test_the_operator_door_lists_counts_and_discards_a_parked_row(
     async def _notify(message: str, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(pending_mod, "notify_operators", _notify)
+    monkeypatch.setattr(pending_mod, "notify_failed_save", _notify)
     turn, row_id = await _parked(marks)
     rows, counts = await marks.svc.list_pending_saves(status="parked", limit=500, before=None)
     assert row_id in [row.id for row in rows]

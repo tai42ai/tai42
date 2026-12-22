@@ -9,22 +9,22 @@ from __future__ import annotations
 
 import base64
 import uuid
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from cryptography.exceptions import InvalidTag
 from psycopg.errors import UniqueViolation
 from tai42_contract.backup import BackupSectionReport
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import client_ctx_by_class
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.store.backup as store_backup
 import tai42_skeleton.connectors.store.redis_pg as redis_pg
 from tai42_skeleton.connectors.oauth import crypto
+from tai42_skeleton.connectors.oauth.crypto import ConnectorBlobUnreadableError
 from tai42_skeleton.connectors.store.backup import (
     export_connector_categories,
     export_connector_connections,
@@ -37,29 +37,50 @@ from tai42_skeleton.connectors.store.backup import (
 from .client_store_fake import FakeClientStore
 from .conftest import CID, CID2
 
-# The durable ``UNIQUE (provider_id, alias)`` constraint name from the skeleton schema.
-_ALIAS_UNIQUE_CONSTRAINT = "connector_connections_provider_alias_unique"
+# The partial unique index a ``one`` connector's second private connection of an owner trips.
+_PRIVATE_SLOT_INDEX = "connector_connections_private_slot"
 
 # Default creation time stamped on a fake row that was seeded without an explicit
 # one, so the created_at-bearing export SELECTs always have a value to serialize.
 _DEFAULT_CREATED_AT = datetime(2020, 1, 1, tzinfo=UTC)
 
 
-class _AliasUniqueViolation(UniqueViolation):
-    """A UniqueViolation carrying the alias constraint name, as psycopg raises it
-    when the durable ``UNIQUE (provider_id, alias)`` is tripped."""
+class _SlotUniqueViolation(UniqueViolation):
+    """A UniqueViolation carrying the private slot index's name, as psycopg raises it
+    when a ``one`` connector's slot is held."""
 
-    diag: Any = SimpleNamespace(constraint_name=_ALIAS_UNIQUE_CONSTRAINT)
+    diag: Any = SimpleNamespace(constraint_name=_PRIVATE_SLOT_INDEX)
 
 
 class _OtherUniqueViolation(UniqueViolation):
-    """A UniqueViolation for a constraint OTHER than the alias uniqueness — the
-    importer must re-raise this loudly rather than swallow it per-row."""
+    """A UniqueViolation for a constraint OTHER than a slot index — the importer must
+    re-raise this loudly rather than swallow it per-row."""
 
     diag: Any = SimpleNamespace(constraint_name="connector_connections_pkey")
 
 
 # -- Stateful fake Postgres modelling the connector tables -------------------
+
+
+def _conn(
+    blob: bytes,
+    exp: datetime | None = None,
+    *,
+    ver: int = 1,
+    connector_id: str = "acme",
+    owner: str = "user:alice",
+    visibility: str = "private",
+) -> dict[str, Any]:
+    """A ``connector_connections`` row: the ciphertext, its expiry and version, and its slot."""
+    return {
+        "connector_id": connector_id,
+        "owner": owner,
+        "visibility": visibility,
+        "single": True,
+        "blob": blob,
+        "exp": exp,
+        "ver": ver,
+    }
 
 
 class _FakeTxn:
@@ -106,31 +127,34 @@ class _FakeCursor:
                 "sort_order": sort_order,
                 "created_at": created_at,
             }
-        elif norm.startswith("SELECT connection_id, provider_id, alias, encrypted_blob"):
+        elif norm.startswith("SELECT connection_id, connector_id, owner, visibility, single, encrypted_blob"):
             self._result_all = [
-                (uuid.UUID(k), r["provider_id"], r["alias"], r["blob"], r["exp"])
+                (uuid.UUID(k), r["connector_id"], r["owner"], r["visibility"], r["single"], r["blob"], r["exp"])
                 for k, r in sorted(pg.connections.items())
             ]
         elif norm.startswith("SELECT connection_id FROM connector_connections WHERE connection_id = ANY"):
             wanted = {str(u) for u in params[0]}
             self._result_all = [(uuid.UUID(k),) for k in pg.connections if k in wanted]
         elif norm.startswith("INSERT INTO connector_connections"):
-            # The store's upsert: params = (conn_uuid, provider_id, alias, blob, exp), RETURNING cache_version.
+            # The store's upsert: params = (conn_uuid, connector_id, owner, visibility, single, blob, exp),
+            # RETURNING cache_version; a held private slot of a ``one`` connector trips its index.
             if pg.raise_on_conn_insert is not None:
                 raise pg.raise_on_conn_insert
-            conn_uuid, provider_id, alias, blob, exp = params
+            conn_uuid, connector_id, owner, visibility, single, blob, exp = params
             cid = str(conn_uuid)
             for other_cid, r in pg.connections.items():
-                if other_cid != cid and r["provider_id"] == provider_id and r["alias"] == alias:
-                    raise _AliasUniqueViolation()
+                if (
+                    other_cid != cid
+                    and single
+                    and r["single"]
+                    and visibility == "private"
+                    and (r["connector_id"], r["owner"], r["visibility"]) == (connector_id, owner, visibility)
+                ):
+                    raise _SlotUniqueViolation()
             version = pg.connections[cid].get("ver", 1) + 1 if cid in pg.connections else 1
-            pg.connections[cid] = {
-                "provider_id": provider_id,
-                "alias": alias,
-                "blob": bytes(blob),
-                "exp": exp,
-                "ver": version,
-            }
+            pg.connections[cid] = _conn(
+                bytes(blob), exp, ver=version, connector_id=connector_id, owner=owner, visibility=visibility
+            ) | {"single": single}
             self._result_one = (version,)
         else:
             raise AssertionError(f"unhandled SQL in fake: {norm!r}")
@@ -201,7 +225,7 @@ class _FakePg:
         self.executed: list[str] = []
         self.redis = _FakeRedis()
         # When set to an exception, the next connector_connections INSERT raises
-        # it — used to drive the non-alias UniqueViolation re-raise path.
+        # it — used to drive the non-slot UniqueViolation re-raise path.
         self.raise_on_conn_insert: Any = None
 
     def connection(self):
@@ -212,15 +236,7 @@ class _FakePg:
 def pg(monkeypatch):
     fake = _FakePg()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is PostgresClient:
-            yield fake
-        elif client_cls is RedisClient:
-            yield fake.redis
-        else:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-
+    fake_client_ctx = client_ctx_by_class({PostgresClient: fake, RedisClient: fake.redis})
     monkeypatch.setattr(store_backup, "client_ctx", fake_client_ctx)
     monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
     return fake
@@ -284,22 +300,40 @@ async def test_categories_created_at_preserved_on_restore(pg):
 # -- connector_connections ---------------------------------------------------
 
 
-def _seed_encrypted(pg: _FakePg, *, connection_id: str, provider_id: str, alias: str, plaintext: bytes) -> bytes:
+def _seed_encrypted(pg: _FakePg, *, connection_id: str, owner: str, plaintext: bytes) -> bytes:
     blob = crypto.encrypt(plaintext, aad=connection_id)
-    pg.connections[connection_id] = {"provider_id": provider_id, "alias": alias, "blob": blob, "exp": None}
+    pg.connections[connection_id] = _conn(blob, owner=owner)
     return blob
+
+
+def _entry(connection_id: str, blob: bytes, *, owner: str = "user:alice") -> dict[str, Any]:
+    """A backup entry of a private connection of the ``one`` connector ``acme``."""
+    return {
+        "connection_id": connection_id,
+        "connector_id": "acme",
+        "owner": owner,
+        "visibility": "private",
+        "single": True,
+        "session_expires_at": None,
+        "encrypted_blob_b64": base64.b64encode(blob).decode("ascii"),
+    }
 
 
 async def test_connections_round_trip_blob_identical(pg):
     exp = datetime(2030, 6, 1, tzinfo=UTC)
     blob = crypto.encrypt(b"secret-token", aad=CID)
-    pg.connections[CID] = {"provider_id": "acme", "alias": "work", "blob": blob, "exp": exp}
+    pg.connections[CID] = _conn(blob, exp)
 
     payload = await export_connector_connections()
     assert len(payload) == 1
     entry = payload[0]
     assert entry["connection_id"] == CID
-    assert entry["provider_id"] == "acme"
+    assert (entry["connector_id"], entry["owner"], entry["visibility"], entry["single"]) == (
+        "acme",
+        "user:alice",
+        "private",
+        True,
+    )
     assert entry["session_expires_at"] == exp.isoformat()
     # Ciphertext is base64 of the exact stored bytes — never decrypted.
     assert base64.b64decode(entry["encrypted_blob_b64"]) == blob
@@ -311,15 +345,15 @@ async def test_connections_round_trip_blob_identical(pg):
 
     restored = pg.connections[CID]
     assert restored["blob"] == blob  # byte-for-byte identical
-    assert restored["provider_id"] == "acme"
+    assert (restored["connector_id"], restored["owner"]) == ("acme", "user:alice")
     assert restored["exp"] == exp
 
 
 async def test_restored_blob_undecryptable_under_wrong_kek_raises(pg, monkeypatch):
     """A restore under a DIFFERENT CONNECTORS_KEK yields intact-but-dead
-    ciphertext: decrypt fails LOUDLY (InvalidTag), never a silent skip."""
+    ciphertext: decrypt fails LOUDLY (an unreadable blob), never a silent skip."""
     blob = crypto.encrypt(b"secret-token", aad=CID)
-    pg.connections[CID] = {"provider_id": "acme", "alias": "work", "blob": blob, "exp": None}
+    pg.connections[CID] = _conn(blob, None)
 
     payload = await export_connector_connections()
     _wipe(pg)
@@ -333,50 +367,31 @@ async def test_restored_blob_undecryptable_under_wrong_kek_raises(pg, monkeypatc
     other_kek = base64.b64encode(bytes(range(100, 132))).decode("ascii")
     monkeypatch.setenv("CONNECTORS_KEK", other_kek)
     reset_all_settings()
-    with pytest.raises(InvalidTag):
+    with pytest.raises(ConnectorBlobUnreadableError):
         crypto.decrypt(restored, aad=CID)
 
 
-async def test_connections_alias_collision_on_different_id_is_reported(pg):
-    """Importing a connection whose (provider_id, alias) is already held by a
-    DIFFERENT connection_id trips the durable UNIQUE constraint, reported as a
-    per-row error — never silent — while other rows still restore."""
-    # Target already holds the alias under CID.
-    _seed_encrypted(pg, connection_id=CID, provider_id="acme", alias="work", plaintext=b"a")
-
-    # The backup carries a colliding row under CID2 plus a clean row (CID3).
+async def test_connections_slot_collision_on_different_id_is_reported(pg):
+    """Importing a second private connection of a ``one`` connector for an owner that already
+    holds one trips the slot index, reported as a per-row error — never silent — while other
+    rows still restore."""
+    _seed_encrypted(pg, connection_id=CID, owner="user:alice", plaintext=b"a")
     cid3 = "33333333-3333-4333-8333-333333333333"
-    payload = [
-        {
-            "connection_id": CID2,
-            "provider_id": "acme",
-            "alias": "work",  # collides with CID's alias
-            "session_expires_at": None,
-            "encrypted_blob_b64": base64.b64encode(b"b").decode("ascii"),
-        },
-        {
-            "connection_id": cid3,
-            "provider_id": "acme",
-            "alias": "home",  # clean
-            "session_expires_at": None,
-            "encrypted_blob_b64": base64.b64encode(b"c").decode("ascii"),
-        },
-    ]
+    payload = [_entry(CID2, b"b"), _entry(cid3, b"c", owner="user:bob")]
 
     report = await import_connector_connections(payload)
     assert report.created == 1  # the clean row restored
     assert report.skipped == 1  # the colliding row rejected
     assert len(report.errors) == 1
-    assert "already in use" in report.errors[0]
+    assert "already holds a private connection of 'user:alice'" in report.errors[0]
     assert CID2 in report.errors[0]
-    # The clean row landed; the colliding one did not.
     assert cid3 in pg.connections
     assert CID2 not in pg.connections
 
 
 async def test_connections_reimport_counts_updates(pg):
     blob = crypto.encrypt(b"tok", aad=CID)
-    pg.connections[CID] = {"provider_id": "acme", "alias": "work", "blob": blob, "exp": None}
+    pg.connections[CID] = _conn(blob, None)
     payload = await export_connector_connections()
 
     # Re-import over the existing row under overwrite: it's an update, not a create.
@@ -388,7 +403,7 @@ async def test_connections_reimport_under_skip_leaves_existing(pg):
     """Under ``skip`` (the default) an already-present connection is left untouched —
     counted as a clean skip, never re-upserted."""
     blob = crypto.encrypt(b"tok", aad=CID)
-    pg.connections[CID] = {"provider_id": "acme", "alias": "work", "blob": blob, "exp": None}
+    pg.connections[CID] = _conn(blob, None)
     payload = await export_connector_connections()
 
     report = await import_connector_connections(payload)
@@ -404,7 +419,7 @@ async def test_import_writes_the_restored_blob_back_at_the_new_version(pg):
     blob on a HIT with no read-side version check, so a warm entry must not keep the
     pre-import token."""
     blob = crypto.encrypt(b"fresh-token", aad=CID)
-    pg.connections[CID] = {"provider_id": "acme", "alias": "work", "blob": blob, "exp": None, "ver": 1}
+    pg.connections[CID] = _conn(blob, None)
     payload = await export_connector_connections()
     pg.redis.warm[_REC_KEY] = {"blob": b"stale", "ver": b"1"}
 
@@ -419,7 +434,7 @@ async def test_import_tombstones_an_expired_restored_row(pg):
     blob can be served or re-installed."""
     past = datetime(2000, 1, 1, tzinfo=UTC)
     blob = crypto.encrypt(b"lapsed", aad=CID)
-    pg.connections[CID] = {"provider_id": "acme", "alias": "work", "blob": blob, "exp": past, "ver": 1}
+    pg.connections[CID] = _conn(blob, past)
     payload = await export_connector_connections()
     pg.redis.warm[_REC_KEY] = {"blob": b"stale", "ver": b"1"}
 
@@ -432,7 +447,7 @@ async def test_skip_leaves_warm_cache_untouched(pg):
     """Under ``skip`` an existing connection is not re-upserted, so its warm cache
     entry — serving the connection that is being left in place — is not touched."""
     blob = crypto.encrypt(b"fresh-token", aad=CID)
-    pg.connections[CID] = {"provider_id": "acme", "alias": "work", "blob": blob, "exp": None, "ver": 1}
+    pg.connections[CID] = _conn(blob, None)
     payload = await export_connector_connections()
     pg.redis.warm[_REC_KEY] = {"blob": blob, "ver": b"1"}
 
@@ -445,15 +460,7 @@ async def test_skip_leaves_warm_cache_untouched(pg):
 async def test_import_writes_back_on_the_canonical_id(pg):
     """A backup carrying a non-canonical connection_id (uppercase) is restored and cached under
     the CANONICAL key ``get()`` reads."""
-    payload = [
-        {
-            "connection_id": CID.upper(),
-            "provider_id": "acme",
-            "alias": "work",
-            "session_expires_at": None,
-            "encrypted_blob_b64": base64.b64encode(b"z").decode("ascii"),
-        }
-    ]
+    payload = [_entry(CID.upper(), b"z")]
 
     await import_connector_connections(payload)
 
@@ -468,33 +475,17 @@ async def test_import_cache_write_back_failure_raises_after_the_commit(pg, monke
         raise RuntimeError("redis down")
 
     monkeypatch.setattr(pg.redis, "eval", redis_down)
-    payload = [
-        {
-            "connection_id": CID,
-            "provider_id": "acme",
-            "alias": "work",
-            "session_expires_at": None,
-            "encrypted_blob_b64": base64.b64encode(b"z").decode("ascii"),
-        }
-    ]
+    payload = [_entry(CID, b"z")]
     with pytest.raises(RuntimeError, match="redis down"):
         await import_connector_connections(payload)
     assert pg.connections[CID]["blob"] == b"z"
 
 
-async def test_connections_non_alias_unique_violation_raises(pg):
-    """A UniqueViolation whose constraint is NOT the alias uniqueness must
+async def test_connections_non_slot_unique_violation_raises(pg):
+    """A UniqueViolation whose constraint is NOT a slot index must
     RE-RAISE loudly, never be swallowed into per-row errors (which would hide an
     unrelated durable-constraint failure as a benign skip)."""
-    payload = [
-        {
-            "connection_id": CID,
-            "provider_id": "acme",
-            "alias": "work",
-            "session_expires_at": None,
-            "encrypted_blob_b64": base64.b64encode(b"x").decode("ascii"),
-        }
-    ]
+    payload = [_entry(CID, b"x")]
     pg.raise_on_conn_insert = _OtherUniqueViolation()
     with pytest.raises(UniqueViolation):
         await import_connector_connections(payload)
@@ -505,7 +496,7 @@ async def test_connections_non_alias_unique_violation_raises(pg):
 
 async def test_client_rows_export_their_sealed_blob_verbatim(client_store_fake: FakeClientStore):
     row = client_store_fake.add_row(
-        provider_id="remote",
+        connector_id="remote",
         issuer="https://as.example.com",
         client_id="dyn",
         source="dynamic",
@@ -517,7 +508,7 @@ async def test_client_rows_export_their_sealed_blob_verbatim(client_store_fake: 
     (entry,) = await export_connector_oauth_clients()
     assert entry == {
         "client_row_id": row.client_row_id,
-        "provider_id": "remote",
+        "connector_id": "remote",
         "issuer": "https://as.example.com",
         "client_id": "dyn",
         "source": "dynamic",
@@ -537,15 +528,15 @@ async def test_client_rows_import_through_the_store_and_count_each_outcome(
     client_store_fake: FakeClientStore, mode: str
 ):
     kept = client_store_fake.add_row(
-        provider_id="remote", issuer="https://as.example.com", client_id="a", source="dynamic"
+        connector_id="remote", issuer="https://as.example.com", client_id="a", source="dynamic"
     )
     exported = await export_connector_oauth_clients()
     client_store_fake.rows.clear()
     other = client_store_fake.add_row(
-        provider_id="remote", issuer="https://as.example.com", client_id="a", source="dynamic"
+        connector_id="remote", issuer="https://as.example.com", client_id="a", source="dynamic"
     )
     fresh = client_store_fake.add_row(
-        provider_id="remote", issuer="https://as.example.com", client_id="b", source="dynamic"
+        connector_id="remote", issuer="https://as.example.com", client_id="b", source="dynamic"
     )
     payload = [*exported, *[e for e in await export_connector_oauth_clients() if e["client_id"] == "b"]]
     client_store_fake.rows.remove(fresh)

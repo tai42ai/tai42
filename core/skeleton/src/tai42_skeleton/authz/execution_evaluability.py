@@ -19,8 +19,8 @@ from tai42_skeleton.authz.token_free import TokenFreeConditionError, assert_toke
 class ExecutionConditionError(TokenFreeConditionError):
     """A named principal's stored policy condition cannot be evaluated by a tokenless background execution.
 
-    The one refusal type :func:`assert_execution_key_evaluable` and
-    :class:`ExecutionKeyScan` raise. The message quotes a bounded excerpt of the
+    The one refusal type :func:`assert_runs_as_evaluable` and
+    :class:`~tai42_skeleton.authz.execution.RunsAsScan` raise. The message quotes a bounded excerpt of the
     RAW jq condition, which is store-secret; ``principal`` is a separate field so
     a door answering an untrusted caller can log the
     diagnostic and answer with the principal alone.
@@ -50,7 +50,7 @@ async def _assert_condition_evaluable(policy: AccessPolicy, *, principal: str) -
     except TemplateRenderError as exc:
         raise ExecutionConditionError(
             f"the policy condition of {principal!r} does not render ({exc}), so it cannot be shown evaluable "
-            "for a background execution; repair the condition before binding this execution key",
+            "for a background execution; repair the condition before setting this key as runs_as",
             principal=principal,
         ) from exc
     if not condition:
@@ -63,7 +63,7 @@ async def _assert_condition_evaluable(policy: AccessPolicy, *, principal: str) -
         ) from exc
 
 
-async def assert_execution_key_evaluable(standing: Standing) -> None:
+async def assert_runs_as_evaluable(standing: Standing) -> None:
     """Assert that a record naming the key ``standing`` resolved can actually fire under it.
 
     A fire presents no credential, so its jq context carries only the identity claim

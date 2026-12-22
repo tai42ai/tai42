@@ -10,6 +10,7 @@ from datetime import UTC, datetime
 import pytest
 from tai42_kit.backup.payload import BackupPayloadVersionError
 from tai42_kit.clients import PostgresConnectionSettings
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_accounts_postgres import backup
 from tai42_accounts_postgres.backup import (
@@ -18,11 +19,11 @@ from tai42_accounts_postgres.backup import (
     import_accounts,
 )
 
-from .conftest import FakeUniqueViolation, ScriptedPg, make_pg_ctx
+from .conftest import FakeUniqueViolation, ScriptedPg
 
 
 def _pg(monkeypatch, pg: ScriptedPg) -> None:
-    monkeypatch.setattr(backup, "client_ctx", make_pg_ctx(pg))
+    monkeypatch.setattr(backup, "client_ctx", client_ctx_yielding(pg))
 
 
 def _settings() -> PostgresConnectionSettings:

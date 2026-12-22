@@ -11,6 +11,7 @@ import pytest
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_calls import serves_tool
 
 pytestmark = pytest.mark.needs(
     "kind:backend",
@@ -29,11 +30,11 @@ async def test_tool_extension_apply_visible_on_sibling(replicas_stack: TaiStack,
     result = await api_a.post("/api/tools/e2e_echo/extensions", json={"combos": [["batch"]]})
 
     # A serves the branch locally (the local apply).
-    async def a_serves_batch() -> bool:
-        async with replicas_stack.mcp(port=replicas_stack.port_a) as mcp:
-            return "e2e_echo_batch" in await mcp.tool_names()
-
-    await wait_for_async(a_serves_batch, deadline=5.0, message="A never served e2e_echo_batch after local apply")
+    await wait_for_async(
+        lambda: serves_tool(replicas_stack, "e2e_echo_batch", port=replicas_stack.port_a),
+        deadline=5.0,
+        message="A never served e2e_echo_batch after local apply",
+    )
 
     # The apply fans out over the worker bus: the response embeds the mode-wrapped
     # fleet report, and at least one sibling confirmed the rebind reload.
@@ -50,8 +51,8 @@ async def test_tool_extension_apply_visible_on_sibling(replicas_stack: TaiStack,
         )
 
     # The sibling HTTP replica rebound from the same fan-out, so it serves the branch too.
-    async def b_serves_batch() -> bool:
-        async with replicas_stack.mcp(port=replicas_stack.port_b) as mcp:
-            return "e2e_echo_batch" in await mcp.tool_names()
-
-    await wait_for_async(b_serves_batch, deadline=5.0, message="B never served e2e_echo_batch from the fan-out")
+    await wait_for_async(
+        lambda: serves_tool(replicas_stack, "e2e_echo_batch", port=replicas_stack.port_b),
+        deadline=5.0,
+        message="B never served e2e_echo_batch from the fan-out",
+    )

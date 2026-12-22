@@ -19,7 +19,7 @@ describe('applyFrame: chat.question', () => {
     });
   });
 
-  it.each(['text', 'confirm', 'select'])(
+  it.each(['text', 'confirm', 'select', 'free'])(
     'folds a %s question, which the wire sends with no callback ticket at all',
     (format) => {
       const model = fold(EMPTY_MODEL, questionFrame(format));
@@ -203,7 +203,7 @@ describe('applyFrame: chat.question', () => {
     );
 
     expect(model.items).toHaveLength(1);
-    expect(model.answeredIds.has('int-1')).toBe(true);
+    expect(model.settled.get('int-1')).toBe('answered');
   });
 
   it('settles a sensitive question from an answered frame that carries no answer', () => {
@@ -219,7 +219,7 @@ describe('applyFrame: chat.question', () => {
     );
 
     expect(model.items).toHaveLength(1);
-    expect(model.answeredIds.has('int-1')).toBe(true);
+    expect(model.settled.get('int-1')).toBe('answered');
   });
 
   it('settles a question whose answered frame arrived first', () => {
@@ -229,7 +229,46 @@ describe('applyFrame: chat.question', () => {
       question,
     );
 
-    expect(model.answeredIds.has('int-1')).toBe(true);
+    expect(model.settled.get('int-1')).toBe('answered');
+  });
+
+  it.each(['answered', 'withdrawn'] as const)(
+    'records a settled frame with its end against the interaction',
+    (end) => {
+      const model = fold(
+        EMPTY_MODEL,
+        question,
+        frame('chat.settled', { id: 's1', interaction_id: 'int-1', end }),
+      );
+
+      expect(model.items).toHaveLength(1);
+      expect(model.settled.get('int-1')).toBe(end);
+    },
+  );
+
+  it('keeps the first end a question was given', () => {
+    const model = fold(
+      EMPTY_MODEL,
+      question,
+      frame('chat.answered', { id: 'a1', interaction_id: 'int-1' }),
+      frame('chat.settled', { id: 's1', interaction_id: 'int-1', end: 'withdrawn' }),
+    );
+
+    expect(model.settled.get('int-1')).toBe('answered');
+  });
+
+  it.each([
+    ['no interaction id', { id: 's1', end: 'withdrawn' }],
+    [
+      "an expiry, which is the card's own clock",
+      { id: 's1', interaction_id: 'int-1', end: 'expired' },
+    ],
+    ['an end outside the two', { id: 's1', interaction_id: 'int-1', end: 'cancelled' }],
+    ['no end', { id: 's1', interaction_id: 'int-1' }],
+  ])('marks a settled frame with %s malformed', (_label, payload) => {
+    const outcome = applyFrame(EMPTY_MODEL, frame('chat.settled', payload));
+
+    expect(outcome).toEqual({ kind: 'malformed', event: 'chat.settled' });
   });
 
   it.each([

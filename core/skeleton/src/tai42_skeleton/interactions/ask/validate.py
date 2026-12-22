@@ -1,7 +1,7 @@
 """Up-front argument/combo validation for ``ask``.
 
 Reject every bad argument combination and resolve the derived values (``fmt``, ``channel_obj``,
-clamped ``audience``, normalized ``schema``) before any state is written.
+the addressee the write clamp resolves, normalized ``schema``) before any state is written.
 """
 
 from __future__ import annotations
@@ -16,8 +16,9 @@ from tai42_contract.app import tai42_app
 from tai42_contract.channels import Channel
 from tai42_contract.hooks import TopicVerifierBinding
 from tai42_contract.interactions import AnswerFormat, check_addressing, check_ask_timing
+from tai42_kit.model_refusals import refusals_text
 
-from tai42_skeleton.access_control.user import clamp_write_audience
+from tai42_skeleton.access_control.write_audience import Addressee, clamp_write_audience
 from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.interactions.form_schema import check_channel_form, validate_form_answer_schema
 from tai42_skeleton.interactions.schema_rules import check_answer_schema_rules
@@ -31,19 +32,19 @@ class AskValidation:
     """The resolved outcome of the up-front validation.
 
     The parsed answer format, whether it is the external format, the resolved channel object
-    (reused by delivery), the write-clamped audience, the normalized schema, and the validated
-    verifier binding.
+    (reused by delivery), the addressee the write clamp resolved (``None``: deployment-wide), the
+    normalized schema, and the validated verifier binding.
     """
 
     fmt: AnswerFormat
     is_external: bool
     channel_obj: Channel | None
-    audience: str | None
+    addressee: Addressee | None
     schema: type[BaseModel] | dict[str, Any] | None
     verifier: TopicVerifierBinding | None
 
 
-def validate_ask_arguments(
+async def validate_ask_arguments(
     question: str,
     *,
     answer_format: str,
@@ -63,13 +64,16 @@ def validate_ask_arguments(
     payload: dict[str, Any] | None,
     reaction_tool: str | None = None,
     reactions: Any = None,
+    session: str | None = None,
 ) -> AskValidation:
     """Reject every bad argument/combo before any state; resolve the derived values.
 
-    Resolves ``fmt``, ``channel_obj``, the write-clamped ``audience`` and the normalized
-    ``schema``.
+    Resolves ``fmt``, ``channel_obj``, the write-clamped addressee and the normalized ``schema``.
+    ``session`` names the session whose ask this is: its channel is its door, which judges none of the
+    ask's own arguments and is never checked for what it can render, since the delivery chooses the
+    frame the channel takes.
     """
-    check_addressing(to=to, mode=mode, question=question, payload=payload, answer_format=answer_format)
+    check_addressing(to=to, mode=mode, question=question, payload=payload, answer_format=answer_format, session=session)
     fmt = _validate_timing_and_format(
         mode,
         timeout,
@@ -87,19 +91,26 @@ def validate_ask_arguments(
     # ``notify_user`` guard so both surfaces reject it identically.
     if audience is not None and (not isinstance(audience, str) or not audience.strip()):
         raise ValueError("audience must be a non-empty identity")
-    # Write-side isolation clamp: a restricted caller may address only its own slice.
-    audience = clamp_write_audience(audience)
-    channel_obj, schema = _validate_channel_args(
-        channel, link, verifier, fmt, schema, question, recipient, reaction_tool
-    )
-    binding = _validate_external_args(is_external, link, channel, schema, verifier)
+    if session is None:
+        channel_obj, schema = _validate_channel_args(
+            channel, link, verifier, fmt, schema, question, recipient, reaction_tool
+        )
+        binding = _validate_external_args(is_external, link, channel, schema, verifier, in_session=False)
+    else:
+        # A session's channel is its door, not an argument of the ask: the ask's own arguments are read as a
+        # channel-less ask's, and the delivery decides what the channel takes.
+        channel_obj = None if channel is None else validate_channel(channel)
+        schema = _answerable_form_schema(fmt, schema)
+        binding = _validate_external_args(is_external, link, None, schema, verifier, in_session=True)
     if fmt is AnswerFormat.FREE and schema is not None:
         # A FREE answer is checked against its schema; normalize it here so a bad schema fails
         # before any state is written.
         schema = normalize_schema(schema)
         check_answer_schema_rules(schema)
+    # The clamp reads the addressee's principal row, so it runs once every argument check passed.
+    addressee = await clamp_write_audience(audience)
     return AskValidation(
-        fmt=fmt, is_external=is_external, channel_obj=channel_obj, audience=audience, schema=schema, verifier=binding
+        fmt=fmt, is_external=is_external, channel_obj=channel_obj, addressee=addressee, schema=schema, verifier=binding
     )
 
 
@@ -145,7 +156,7 @@ def _validate_channel_args(
     recipient: str | None,
     reaction_tool: str | None,
 ) -> tuple[Channel | None, type[BaseModel] | dict[str, Any] | None]:
-    """Resolve and validate a set ``channel`` (loud, up front).
+    """Resolve and validate a caller-set ``channel`` (loud, up front).
 
     The channel owns delivery so ``link``/``verifier`` are forbidden, a form is deliverable only
     over a form-capable channel with a renderable schema, a reacting form only over a channel
@@ -160,13 +171,7 @@ def _validate_channel_args(
         # A reacting form with no channel is served by the in-app reaction door (the
         # authenticated sibling of the answer door), so it is allowed here — no transport
         # gate, the inbox IS the transport.
-        if fmt is AnswerFormat.FORM and schema is not None:
-            # A form answered in the inbox is held to no channel subset, but its schema must
-            # still be one an answer can be accepted against (a channel form is held to that
-            # inside the subset walk).
-            schema = normalize_schema(schema)
-            validate_form_answer_schema(schema)
-        return None, schema
+        return None, _answerable_form_schema(fmt, schema)
     channel_obj = validate_channel(channel)
     if link is not None:
         # The channel owns the delivery surface for every format.
@@ -184,6 +189,20 @@ def _validate_channel_args(
     return channel_obj, schema
 
 
+def _answerable_form_schema(
+    fmt: AnswerFormat, schema: type[BaseModel] | dict[str, Any] | None
+) -> type[BaseModel] | dict[str, Any] | None:
+    """A form answered in the inbox: held to no channel subset, its schema one an answer can meet.
+
+    A channel form is held to that inside the subset walk. Returns the normalized schema.
+    """
+    if fmt is not AnswerFormat.FORM or schema is None:
+        return schema
+    normalized = normalize_schema(schema)
+    validate_form_answer_schema(normalized)
+    return normalized
+
+
 def _validate_channel_form(
     channel: str,
     channel_obj: Channel,
@@ -191,43 +210,54 @@ def _validate_channel_form(
     question: str,
     reaction_tool: str | None,
 ) -> type[BaseModel] | dict[str, Any] | None:
-    """Validate a channel-delivered form.
+    """Validate a channel-delivered form by the one check of a channel form; returns the normalized schema.
 
-    The channel must advertise ``supports_form_delivery`` and (when a schema is given) the
-    schema must fall in the channel-renderable subset plus the channel's own optional
-    ``validate_form_schema`` limits. A REACTING form (one naming a ``reaction_tool``) must ALSO
-    advertise ``supports_form_reaction`` — a medium that cannot route a reaction's triggers back
-    is refused loudly here, never left to render the form inert. Returns the normalized schema.
+    A channel form is answered on the server-rendered callback page, so its schema is normalized once (pydantic model
+    -> JSON schema) and carried forward so nothing re-normalizes it.
+    """
+    normalized = None if schema is None else normalize_schema(schema)
+    refuse_unrenderable_channel_form(channel, channel_obj, normalized, question, reacting=reaction_tool is not None)
+    return normalized
+
+
+def refuse_unrenderable_channel_form(
+    channel: str, channel_obj: Channel, schema: dict[str, Any] | None, question: str, *, reacting: bool
+) -> None:
+    """Refuse a form ``channel_obj`` cannot render: the machinery's one check of a channel form.
+
+    The channel must advertise ``supports_form_delivery``; a REACTING form must ALSO advertise
+    ``supports_form_reaction`` — a medium that cannot route a reaction's triggers back draws the form inert; and a
+    given ``schema`` must fall in the channel-renderable subset plus the channel's own optional ``validate_form_schema``
+    limits. Raises ``ValueError`` naming why.
     """
     if not getattr(channel_obj, "supports_form_delivery", False):
-        # A form is delivered only over a channel that advertises the capability; a
-        # channel without it can never surface a multi-field form.
         raise ValueError(f"channel {channel!r} does not deliver form questions")
-    if reaction_tool is not None and not getattr(channel_obj, "supports_form_reaction", False):
-        # A reacting form needs a medium that can route its mid-form triggers back to the
-        # reaction door; a channel without the flag is refused up front (never inert).
+    if reacting and not getattr(channel_obj, "supports_form_reaction", False):
         raise ValueError(f"channel {channel!r} does not support reacting forms (supports_form_reaction)")
     if schema is not None:
-        # A channel form is answered on the server-rendered callback page, so its
-        # schema must fall in the renderable subset. Normalize once (pydantic model ->
-        # JSON schema) and carry the dict forward so nothing re-normalizes it.
-        schema = normalize_schema(schema)
-        # The subset walk, then the channel's OPTIONAL ``validate_form_schema`` hook for the
-        # medium's own limits (reserved names, per-medium caps, question-text caps), raising
-        # ``ValueError`` before any state is written.
         check_channel_form(channel_obj, schema, question)
-    return schema
 
 
 def _validate_external_args(
-    is_external: bool, link: Any, channel: str | None, schema: type[BaseModel] | dict[str, Any] | None, verifier: Any
+    is_external: bool,
+    link: Any,
+    channel: str | None,
+    schema: type[BaseModel] | dict[str, Any] | None,
+    verifier: Any,
+    *,
+    in_session: bool,
 ) -> TopicVerifierBinding | None:
     """Validate the external/non-external combos; return the validated verifier binding.
 
-    External needs a ``link`` (or a channel) and normalizes its optional schema + validates its
+    External needs a ``link`` (or, outside a session, a channel) and normalizes its optional schema + validates its
     optional verifier; a non-external format forbids both ``link`` and ``verifier``.
     """
     if is_external:
+        if link is None and in_session:
+            raise ValueError(
+                "answer_format 'external' in a session requires a link: pass link, the session's channel stands in "
+                "for none"
+            )
         if link is None and channel is None:
             raise ValueError("answer_format 'external' requires a link (or a channel)")
         # For external, the schema is normalized here too so a bad schema fails BEFORE
@@ -255,7 +285,8 @@ def validate_verifier(verifier: Any) -> TopicVerifierBinding:
         binding = TopicVerifierBinding.model_validate(verifier)
     except ValidationError as exc:
         raise ValueError(
-            f"verifier must be a {{'verifier': <name>, 'config': {{...}}}} binding: {exc.errors()[0]['msg']}"
+            f"verifier must be a {{'verifier': <name>, 'config': {{...}}}} binding: "
+            f"{refusals_text(TopicVerifierBinding, exc)}"
         ) from None
     try:
         tai42_app.webhook_verifiers.get(binding.verifier)

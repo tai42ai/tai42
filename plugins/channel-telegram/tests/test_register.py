@@ -22,6 +22,7 @@ _TOKEN = "123456:test-token"
 def _import_register_module(stub_app):
     """(Re-)import the register module so its import side-effects fire."""
     stub_app.channels.registered.clear()
+    stub_app.channels.declared_doors.clear()
     stub_app.http.routes.clear()
     stub_app.lifecycle.startup_hooks.clear()
     sys.modules.pop("tai42_channel_telegram.register", None)
@@ -37,6 +38,13 @@ def test_import_registers_channel_route_and_hook(stub_app):
     inbound_routes = [r for r in stub_app.http.routes if r.path == "/inbound"]
     assert len(inbound_routes) == 1
     assert len(stub_app.lifecycle.startup_hooks) == 1
+
+
+def test_the_inbound_route_registers_under_the_channel_door(stub_app):
+    _import_register_module(stub_app)
+
+    assert [(route.path, route.door) for route in stub_app.http.routes] == [("/inbound", "channel:telegram")]
+    assert stub_app.channels.declared_doors == [("telegram", "tai42_channel_telegram.inbound")]
 
 
 def test_the_registered_channel_declares_an_identity_hint(stub_app):

@@ -11,12 +11,19 @@ from tai42_skeleton.template import FilesNotConfiguredError, HolderUnreadableErr
 from tai42_skeleton.tools import holder_kinds
 
 from .._fakes.caller_reach import bound_caller
-from .._fakes.template_holders import HELD_HOLDERS, HELD_TEMPLATE_REFUSAL, HOOK_HOLDER, PRESET_HOLDER
+from .._fakes.template_holders import (
+    HELD_HOLDERS,
+    HELD_TEMPLATE_REFUSAL,
+    HOOK_HOLDER,
+    PRESET_HOLDER,
+    held_records_shared_with_everyone,
+)
 
-_HEAD = "stored template 'jq/gate' cannot be deleted"
+_HEAD = "file jq/gate cannot be deleted"
 
 
 async def test_a_held_object_is_the_409_holders_refusal_words(monkeypatch: pytest.MonkeyPatch) -> None:
+    held_records_shared_with_everyone(monkeypatch)
     with bound_caller(monkeypatch, admin=True), pytest.raises(ConflictError) as caught:
         async with template_door():
             raise StoredObjectHeldError(_HEAD, [HOOK_HOLDER, PRESET_HOLDER])

@@ -19,14 +19,14 @@ server-side. These operations detach the run from the request:
   timestamps only — never ``result``/``error``), newest first, from a per-tool
   ZSET trimmed to ``ToolRunsSettings.recent_runs_limit``.
 
-Per-identity isolation: a run records the OWNING identity of its submitter (always
-the caller's OWN id — each key is its own island, never sharing its owner's or a
-sibling owned key's slice) and is indexed under a per-identity
-``recent:{user_id}:{tool_name}`` window in addition to the shared per-tool window. A
-restricted caller reads and prunes only its own per-identity window (complete within
-its own bound, never truncated by other identities' volume) and may GET only a run it
-owns — another identity's run id is a loud ``403`` (never a ``404``: the run exists,
-it is simply not the caller's). An unrestricted caller keeps the full view over the
+Per-key isolation: a run records the ``principal`` it acts as and the ``key`` it acts
+as (none on an account-bound run) — each key its own island, never sharing its owner's
+or a sibling owned key's slice — and, where a key acted, is indexed under a per-key
+``recent:{key}:{tool_name}`` window in addition to the shared per-tool window. A
+restricted key reads and prunes only its own per-key window (complete within its own
+bound, never truncated by other identities' volume) and may GET only a run whose
+``key`` it is — any other run id is a loud ``403`` (never a ``404``: the run exists, it
+is simply not the caller's). An unrestricted caller keeps the full view over the
 shared window.
 
 A supervisor wraps each run: it refreshes a per-run liveness key while the tool

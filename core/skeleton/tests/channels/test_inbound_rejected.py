@@ -9,66 +9,23 @@ rejection into a lost inbound webhook — while an unknown channel raises.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
-from tai42_contract.app import tai42_app
-from tai42_contract.channels import ChannelDelivery, ChannelNotification, SendOutcome
+from tai42_contract.channels import ChannelNotification
 from tai42_contract.conversations import (
     ChannelConversationRoute,
     ConversationRoute,
     InboundRejectionReason,
     ReplyTexts,
 )
-from tests._helpers import AddressingChannel
+from tests._fakes.addressing_channels import FailingNotifyChannel, NotifyRecordingChannel
 
-from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels.inbound_rejection import INBOUND_REJECTED_EVENT_TOPIC, notify_inbound_rejected
 from tai42_skeleton.conversations import cache as conversations_cache
 from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.hooks import cache as hooks_cache
 
-
-class _RecordingChannel(AddressingChannel):
-    def __init__(self) -> None:
-        self.notifications: list[ChannelNotification] = []
-
-    async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:  # pragma: no cover - unused
-        return self.outcome(delivery, [])
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        self.notifications.append(notification)
-        return self.outcome(notification, [])
-
-
-class _FailingNotifyChannel(AddressingChannel):
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:  # pragma: no cover - unused
-        return self.outcome(delivery, [])
-
-    async def notify(self, notification: ChannelNotification) -> SendOutcome:
-        self.calls += 1
-        raise RuntimeError("provider unreachable")
-
-
-class _FakeHooksManager:
-    def __init__(self) -> None:
-        self.events: list[SimpleNamespace] = []
-
-    async def on_event(self, topic, payload, *, tool_kwargs_override=None):
-        self.events.append(SimpleNamespace(topic=topic, payload=payload))
-
-
-class _FailingHooksManager:
-    def __init__(self) -> None:
-        self.calls = 0
-
-    async def on_event(self, topic, payload, *, tool_kwargs_override=None):
-        self.calls += 1
-        raise RuntimeError("hooks down")
+from .._fakes.hooks_manager import FailingHooksManager, RecordingHooksManager
 
 
 class _RoutesManager:
@@ -92,14 +49,14 @@ class _BrokenRoutesManager:
 
 def _line(reply_texts: ReplyTexts | None = None, our_identity: str = "op-1") -> ChannelConversationRoute:
     return ChannelConversationRoute(
+        owner="svc",
         route_name="line-a",
-        door="channel",
+        door="channel:fakechan",
         target_kind="agent",
         target_name="assistant",
-        execution_key="svc",
-        channel="fakechan",
+        runs_as="svc",
         our_identity=our_identity,
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
         reply_texts=reply_texts,
     )
 
@@ -112,21 +69,9 @@ def route_table(monkeypatch):
     return manager
 
 
-@pytest.fixture
-def register_channel(monkeypatch):
-    app._channel_registry.reset()
-
-    def _register(channel):
-        tai42_app.channels.register("fakechan", channel)
-        return channel
-
-    yield _register
-    app._channel_registry.reset()
-
-
 async def test_notify_failure_is_swallowed_and_the_event_still_fires(register_channel, monkeypatch):
-    channel = register_channel(_FailingNotifyChannel())
-    hooks = _FakeHooksManager()
+    channel = register_channel("fakechan", FailingNotifyChannel())
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
 
     # Best-effort: the notify fault never propagates out of the chokepoint.
@@ -146,8 +91,8 @@ async def test_notify_failure_is_swallowed_and_the_event_still_fires(register_ch
 
 
 async def test_emit_failure_is_swallowed_after_the_notice_is_sent(register_channel, monkeypatch):
-    channel = register_channel(_RecordingChannel())
-    hooks = _FailingHooksManager()
+    channel = register_channel("fakechan", NotifyRecordingChannel())
+    hooks = FailingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
 
     # Best-effort: the hooks-manager fault never propagates out of the chokepoint.
@@ -165,12 +110,12 @@ async def test_emit_failure_is_swallowed_after_the_notice_is_sent(register_chann
             message="That attachment could not be received.", recipient="+15550001111", sender_identity="op-1"
         )
     ]
-    assert hooks.calls == 1
+    assert hooks.topics == [INBOUND_REJECTED_EVENT_TOPIC]
 
 
 async def test_unknown_channel_raises_before_any_emit(register_channel, monkeypatch):
-    register_channel(_RecordingChannel())
-    hooks = _FakeHooksManager()
+    register_channel("fakechan", NotifyRecordingChannel())
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
 
     with pytest.raises(KeyError):
@@ -204,8 +149,8 @@ _ROUTE_WORDS = ReplyTexts(
     ],
 )
 async def test_each_refusal_notice_draws_the_route_words(register_channel, monkeypatch, route_table, reason, member):
-    channel = register_channel(_RecordingChannel())
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: _FakeHooksManager())
+    channel = register_channel("fakechan", NotifyRecordingChannel())
+    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: RecordingHooksManager())
     # The identity arrives padded; the route is keyed by its canonical form.
     route_table.routes = {"line-a": _line(_ROUTE_WORDS)}
 
@@ -222,8 +167,8 @@ async def test_each_refusal_notice_draws_the_route_words(register_channel, monke
 
 
 async def test_a_route_without_the_member_sends_the_built_in_notice(register_channel, monkeypatch, route_table):
-    channel = register_channel(_RecordingChannel())
-    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: _FakeHooksManager())
+    channel = register_channel("fakechan", NotifyRecordingChannel())
+    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: RecordingHooksManager())
     route_table.routes = {"line-a": _line(ReplyTexts(rejected_too_large="Ese archivo es demasiado grande."))}
 
     await notify_inbound_rejected(
@@ -241,8 +186,8 @@ async def test_a_route_without_the_member_sends_the_built_in_notice(register_cha
 async def test_an_identity_with_no_route_warns_and_sends_the_built_in_notice(
     register_channel, monkeypatch, route_table, caplog
 ):
-    channel = register_channel(_RecordingChannel())
-    hooks = _FakeHooksManager()
+    channel = register_channel("fakechan", NotifyRecordingChannel())
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     route_table.routes = {"line-a": _line(_ROUTE_WORDS, our_identity="op-2")}
 
@@ -265,8 +210,8 @@ async def test_an_identity_with_no_route_warns_and_sends_the_built_in_notice(
 async def test_a_deployment_without_a_routing_store_warns_and_sends_the_built_in_notice(
     register_channel, monkeypatch, caplog
 ):
-    channel = register_channel(_RecordingChannel())
-    hooks = _FakeHooksManager()
+    channel = register_channel("fakechan", NotifyRecordingChannel())
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     manager = InMemoryConversationsManager(ConversationsSettings())
     monkeypatch.setattr(conversations_cache, "get_conversations_manager", lambda: manager)
@@ -294,8 +239,8 @@ async def test_a_deployment_without_a_routing_store_warns_and_sends_the_built_in
 
 
 async def test_a_route_resolution_fault_propagates_before_any_send(register_channel, monkeypatch):
-    channel = register_channel(_RecordingChannel())
-    hooks = _FakeHooksManager()
+    channel = register_channel("fakechan", NotifyRecordingChannel())
+    hooks = RecordingHooksManager()
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: hooks)
     monkeypatch.setattr(conversations_cache, "get_conversations_manager", lambda: _BrokenRoutesManager())
 

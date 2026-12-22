@@ -30,6 +30,7 @@ from tai42_kit.backend import BackendInspection
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient, SyncRedisClient
 
+from tai42_backend_rq.fire_scheduler import latest_fire_id
 from tai42_backend_rq.job_outcome import (
     JobEnded,
     JobFailed,
@@ -44,7 +45,7 @@ from tai42_backend_rq.liveness import heartbeat_fresh
 from tai42_backend_rq.schedules import scheduler_for
 from tai42_backend_rq.settings import RqSettings, rq_client_kwargs, rq_settings
 
-#: How often a cancel re-reads the status of the job it waits on.
+#: How often a stop re-reads the stopped job's status.
 _POLL_SECONDS = 0.25
 
 
@@ -71,17 +72,17 @@ def _decoded(mapping: dict[Any, Any]) -> dict[str, str]:
 
 
 async def _worker_names(r: Any, settings: RqSettings) -> list[str]:
-    """Every registered worker's bare name (RQ's registry set stores ``rq:worker:<name>`` keys)."""
+    """Every registered worker's bare name, sorted (RQ's registry set stores ``rq:worker:<name>`` keys)."""
     members = await r.smembers(settings.rq_workers_key)
     prefix = settings.rq_worker_key("")
-    return [_text(m).removeprefix(prefix) for m in members]
+    return sorted(_text(m).removeprefix(prefix) for m in members)
 
 
 async def _queue_names(r: Any, settings: RqSettings) -> list[str]:
-    """Every registered queue's bare name (RQ's registry set stores ``rq:queue:<name>`` keys)."""
+    """Every registered queue's bare name, sorted (RQ's registry set stores ``rq:queue:<name>`` keys)."""
     members = await r.smembers(settings.rq_queues_key)
     prefix = settings.rq_queue_key("")
-    return [_text(m).removeprefix(prefix) for m in members]
+    return sorted(_text(m).removeprefix(prefix) for m in members)
 
 
 async def _workers(r: Any, settings: RqSettings, worker_name: str | None) -> list[str]:
@@ -278,25 +279,30 @@ class RqInspection(BackendInspection):
         ``prefork`` worker kills the job's work-horse with ``SIGKILL``, so the job's cleanup does
         not run; a ``solo`` or ``gevent`` worker raises the stop into the job the way its task
         timeout is raised, and the job's async work is cancelled and its cleanup run. A recurring
-        job is taken off the scheduler first, and its current run then follows the same rules, the
-        reply for the run following the scheduler's. A job that has ended is reported with its
+        job is taken off the scheduler first, and its latest fire's job then follows the same rules,
+        the reply for that job following the scheduler's. A job that has ended is reported with its
         status, and a job RQ does not hold as not found.
         """
         async with _sync_redis() as r:
             scheduler = scheduler_for(r)
 
-            def _cancel() -> tuple[bool, bool, JobStatus | None]:
+            def _cancel() -> tuple[bool, str | None, bool, JobStatus | None]:
+                """Whether ``task_id`` is recurring, the id of the job run, whether it was cancelled, its status."""
                 recurring = task_id in scheduler
+                run_id: str | None = task_id
                 if recurring:
                     scheduler.cancel(task_id)
+                    run_id = latest_fire_id(r, task_id)
+                if run_id is None:
+                    return recurring, None, False, None
                 try:
-                    job = Job.fetch(task_id, connection=r)
+                    job = Job.fetch(run_id, connection=r)
                 except NoSuchJobError:
-                    return recurring, False, None
-                return recurring, *_cancel_unclaimed(r, job)
+                    return recurring, run_id, False, None
+                return recurring, run_id, *_cancel_unclaimed(r, job)
 
-            recurring, canceled, status = await asyncio.to_thread(_cancel)
-        if canceled or status is None or status in ENDED_STATUSES:
+            recurring, run_id, canceled, status = await asyncio.to_thread(_cancel)
+        if run_id is None or canceled or status is None or status in ENDED_STATUSES:
             if recurring:
                 return f"Scheduled Task {task_id} canceled"
             if canceled:
@@ -304,7 +310,7 @@ class RqInspection(BackendInspection):
             if status is None:
                 return f"Task {task_id} not found"
             return f"Task {task_id} cannot be canceled (status: {status.value})"
-        run = await _stop(task_id, status) if terminate else _left_to_finish(task_id)
+        run = await _stop(run_id, status) if terminate else _left_to_finish(run_id)
         return f"Scheduled Task {task_id} canceled; {run}" if recurring else run
 
     async def active_tasks(self, worker_name: str | None) -> dict[str, list[dict[str, Any]]]:
@@ -342,20 +348,17 @@ class RqInspection(BackendInspection):
                 reserved[q] = [_text(jid) for jid in await r.lrange(settings.rq_queue_key(q), 0, -1)]
         return reserved
 
-    async def scheduled_tasks(self) -> dict[str, Any]:
-        """Each waiting job id with its ``{"next_run_at_ts"}``.
+    async def scheduled_tasks(self) -> dict[str, float]:
+        """Each ``eta``/``countdown`` job id with the POSIX timestamp it is due at.
 
-        RQ keeps the recurring schedules in the scheduler's zset and the ``eta``/``countdown`` jobs
-        in each queue's scheduled-job registry, so both are read (each scores in epoch seconds).
+        Read from each queue's scheduled-job registry, scored in POSIX seconds.
         """
         settings = rq_settings()
-        scheduled: dict[str, Any] = {}
+        scheduled: dict[str, float] = {}
         async with _async_redis() as r:
-            keys = [settings.rq_scheduler_zset]
-            keys += [settings.rq_scheduled_registry_key(q) for q in await _queue_names(r, settings)]
-            for key in keys:
-                for member, score in await r.zrange(key, 0, -1, withscores=True):
-                    scheduled[_text(member)] = {"next_run_at_ts": float(score)}
+            for q in await _queue_names(r, settings):
+                for member, score in await r.zrange(settings.rq_scheduled_registry_key(q), 0, -1, withscores=True):
+                    scheduled[_text(member)] = float(score)
         return scheduled
 
     async def worker_stats(self, worker_name: str | None) -> dict[str, Any]:

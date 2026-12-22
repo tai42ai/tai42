@@ -65,18 +65,23 @@ and no raised message ever contains the token or the caller's secret. Redirects 
 followed: a 3xx off the pinned host would replay the `Authorization` header to another
 origin, so it surfaces as its own status instead.
 
+## The GitHub connection
+
+The tools act as the caller's GitHub account: the plugin ships the connector `github_tools` (one way:
+paste a GitHub token), and each tool call receives the caller's own connection of it, else the
+deployment's shared one. A call with no connection to act as is refused before any request.
+
 ## Configuration
 
 | Setting | Env var | Default | Purpose |
 | --- | --- | --- | --- |
-| Token | `TOOLS_GITHUB_TOKEN` | — | The GitHub token (`Authorization: Bearer`). Required. |
 | API base | `TOOLS_GITHUB_API_BASE` | `https://api.github.com` | GitHub REST base. Privileged — receives the `Authorization` header. |
 | Request timeout | `TOOLS_GITHUB_REQUEST_TIMEOUT_SECONDS` | `20` | Per-request timeout. |
 
 The token needs the scope GitHub requires to administer repository webhooks
 (`admin:repo_hook` on a classic token, or repository `Webhooks` read/write on a
-fine-grained token). Secrets live only in the environment. A missing or empty token raises
-loudly (fails closed) — never a silently-unauthenticated request.
+fine-grained token). A connection with no token raises loudly (fails closed) — never a
+silently-unauthenticated request.
 
 ## Development
 

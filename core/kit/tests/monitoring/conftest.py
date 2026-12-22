@@ -13,6 +13,7 @@ from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 
 from tai42_kit.monitoring.otel import OtelWriter
+from tai42_kit.time_testing import park_until_blocking
 
 _OTEL_ENV = (
     "OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED",
@@ -77,7 +78,7 @@ class BlockingExporter(SpanExporter):
 
     def export(self, spans: Sequence[ReadableSpan]) -> SpanExportResult:
         self.entered.set()
-        self.release.wait(10)
+        park_until_blocking(self.release)
         self.exported.extend(spans)
         return SpanExportResult.SUCCESS
 

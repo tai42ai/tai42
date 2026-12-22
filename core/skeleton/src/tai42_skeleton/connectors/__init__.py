@@ -1,35 +1,35 @@
-"""Connectors feature — the provider-agnostic OAuth engine.
+"""Connectors feature — the connections the installed items' connectors make, and their resolution.
 
-Domain/wire models + ABCs live in ``tai42_contract.connectors``; this package owns
-the runtime implementation (oauth/, store/, runtime/, service/, stdio/), reached
-on demand by the app and the mcp adapter. Tokens are resolved at call time via
-``runtime.resolver.resolve_managed_auth``. The mcp-resident token-injection glue
-(:mod:`tai42_skeleton.connectors.token_injection`) + the connector-secret log rule
-(:mod:`tai42_skeleton.connectors.meta_log_redactor`) sit alongside the engine.
+Domain/wire models + ABCs live in ``tai42_contract.connectors``; this package owns the runtime
+implementation (oauth/, store/, runtime/, service/, stdio/), reached on demand by the app and the
+mcp adapter. A connection is handed out by the resolver (:mod:`.runtime.resolver`) at the moment
+of use; the mcp-resident token-injection glue (:mod:`tai42_skeleton.connectors.token_injection`)
+and the connector-secret log rule (:mod:`tai42_skeleton.connectors.meta_log_redactor`) sit
+alongside the engine.
 """
 
-from tai42_contract.connectors.errors import ConnectorError
-from tai42_contract.connectors.models import (
-    AuthHealthState,
-    ConnectionRecord,
-    ConnectorRef,
-)
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError, ConnectorError
+from tai42_contract.connectors.models import ConnectionRecord, ConnectorRef
 from tai42_contract.connectors.store import ConnectorTokenStore
 
-from tai42_skeleton.connectors.runtime.resolver import (
+from tai42_skeleton.connectors.runtime.refresh import (
     ConnectorAuthExpiredError,
     ConnectorConnectionError,
     ConnectorInsufficientScopeError,
     ConnectorReconnectRequiredError,
     ConnectorRefreshFailingError,
-    ManagedAuth,
     force_refresh,
-    resolve_managed_auth,
+    serve_record,
+)
+from tai42_skeleton.connectors.runtime.resolver import (
+    resolve_connection,
+    resolve_named_connection,
+    resolve_shared_connection,
 )
 
 __all__ = [
-    "AuthHealthState",
     "ConnectionRecord",
+    "ConnectionRefusedByResolverError",
     "ConnectorAuthExpiredError",
     "ConnectorConnectionError",
     "ConnectorError",
@@ -38,7 +38,9 @@ __all__ = [
     "ConnectorRef",
     "ConnectorRefreshFailingError",
     "ConnectorTokenStore",
-    "ManagedAuth",
     "force_refresh",
-    "resolve_managed_auth",
+    "resolve_connection",
+    "resolve_named_connection",
+    "resolve_shared_connection",
+    "serve_record",
 ]

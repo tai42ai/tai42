@@ -13,7 +13,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
-from tai42_contract.backend import IntervalCadence, ScheduleRecord
+from tai42_contract.backend import IntervalCadence, ScheduleOwnership, ScheduleRecord
 from tai42_contract.conversations import TargetConversationConfig
 from tai42_contract.states import StateBinding
 from tai42_contract.states.errors import TemplateInUseError, TemplateValidationError
@@ -171,8 +171,8 @@ async def test_the_stored_door_bindings_are_read_from_every_holder_family(monkey
 
     async def list_active_bodies() -> dict[str, Any]:
         return {
-            "echo-run": stored_preset_body("echo-run", {"base_tool": "echo", "description": "d", "state_binding": raw}),
-            "plain": stored_preset_body("plain", {"base_tool": "echo", "description": "d"}),
+            "echo-run": stored_preset_body({"base_tool": "echo", "description": "d", "state_binding": raw}),
+            "plain": stored_preset_body({"base_tool": "echo", "description": "d"}),
         }
 
     monkeypatch.setattr(
@@ -196,7 +196,13 @@ async def test_the_stored_door_bindings_are_read_from_every_holder_family(monkey
     async def export() -> list[ScheduleRecord]:
         def record(name: str, kwargs: dict[str, Any]) -> ScheduleRecord:
             return ScheduleRecord(
-                name=name, tool="send", kwargs=kwargs, cadence=IntervalCadence(every=60), enabled=True
+                name=name,
+                target_kind="tool",
+                target_name="send",
+                kwargs=kwargs,
+                cadence=IntervalCadence(every=60),
+                paused=False,
+                ownership=ScheduleOwnership(owner="k-fire", visibility="private", enabled=True, shared_with=None),
             )
 
         return [record("nightly", {SCHEDULE_STATE_BINDING_ARG: raw}), record("unbound", {})]

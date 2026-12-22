@@ -5,7 +5,7 @@ Both are :class:`AsyncTask` subclasses, whose jobs run on long-lived event loops
 host's loop (:class:`~tai42_kit.backend.shared_loop.SharedLoop`), handed to the jobs on the app
 the worker runs by the launch (``share_loop``) and let go by ``close_shared_loop``;
 :func:`~tai42_backend_celery.core.worker_signals.shut_down_jobs` runs both. The kit's
-loop-bound resources (pooled clients, checkpoint savers, stores) are so reused across invocations.
+loop-bound resources (pooled clients, checkpoint savers) are so reused across invocations.
 ``tool_execution`` runs the target tool inside :func:`prevent_celery_stream_capture`. A
 dispatched tool runs once; retries are declared per tool with a ``ToolRetryPolicy`` and applied
 by the platform's dispatch seam, never by Celery.
@@ -123,7 +123,7 @@ class AsyncTask(Task):
     def close_loop(self) -> None:
         """Close the task's own loops, releasing the kit's loop-bound resources on each one first.
 
-        The kit keeps its pooled clients, checkpoint savers and stores per loop, so they are released
+        The kit keeps its pooled clients and checkpoint savers per loop, so they are released
         on it before it goes away. Run as
         the process that ran the jobs stops (:func:`~tai42_backend_celery.core.worker_signals.shut_down_jobs`);
         the next job makes the task's loops anew. The shared loop is the host's, let go by
@@ -146,9 +146,9 @@ class AsyncTask(Task):
             shared.close()
 
 
-async def run_tool(**kwargs: Any) -> Any:
-    """Run the tool the job names (under the ``tool_name_arg`` kwarg) with the rest, as a dispatched job."""
-    return await run_dispatched_tool(kwargs, settings=celery_settings())
+async def run_tool(job_id: str, /, **kwargs: Any) -> Any:
+    """Run the tool the job ``job_id`` names (under the ``tool_name_arg`` kwarg) with the rest, as a dispatched job."""
+    return await run_dispatched_tool(kwargs, job_id=job_id, settings=celery_settings())
 
 
 @celery_app.task(name=CALLBACK_TASK, base=AsyncTask, bind=True)
@@ -163,6 +163,6 @@ def callback_task(self: AsyncTask, result: Any, callback: CallbackSchema) -> Any
 
 @celery_app.task(name=TOOL_EXECUTION_TASK, base=AsyncTask, bind=True)
 def tool_execution(self: AsyncTask, *args: Any, **kwargs: Any) -> Any:
-    """Execute one app tool on the worker (the body of every dispatched task)."""
+    """Execute one app tool on the worker (the body of every dispatched task), as the task its request id names."""
     with prevent_celery_stream_capture():
-        return self.run_async(run_tool(**kwargs))
+        return self.run_async(run_tool(self.request.id, **kwargs))

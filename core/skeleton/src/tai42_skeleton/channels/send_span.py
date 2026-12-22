@@ -30,6 +30,7 @@ from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
 
 from tai42_skeleton.monitoring import get_monitoring
 from tai42_skeleton.monitoring.span_metadata import error_span_metadata
+from tai42_skeleton.runs.recorded_values import error_text
 
 # ``messaging.*`` follow the OpenTelemetry messaging semantic-convention names, so the
 # spans read uniformly across channels on the backend.
@@ -103,7 +104,7 @@ def send_span(
         try:
             yield span
         except Exception as exc:
-            span.update(level=MonitoringLevel.ERROR, status_message=str(exc), metadata=_failure_metadata(exc))
+            span.update(level=MonitoringLevel.ERROR, status_message=error_text(exc), metadata=_failure_metadata(exc))
             raise
 
 

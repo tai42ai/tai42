@@ -22,40 +22,56 @@ from types import SimpleNamespace
 import pytest
 from pydantic import ValidationError
 from tai42_contract.channels import ChannelDelivery, ChannelDeliveryError, ChannelNotification, SendOutcome
-from tai42_contract.conversations import ReplyTo, ReplyToStatus
+from tai42_contract.conversations import ReplyTo, ReplyToStatus, channel_door
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, ResumeItem
 from tai42_contract.states import StateContext, SubjectCandidates
+from tai42_kit.time_testing import park_until, wait_reached
 from tai42_kit.utils.state_context import state_context
-from tests._helpers import AddressingChannel
+from tests._fakes.addressing_channels import AddressingChannel
 
+from tai42_skeleton.conversations import sends as sends_module
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.models import AskReply, AskSend, ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 from tai42_skeleton.conversations.turn import completion_delivery
-from tai42_skeleton.interactions import InteractionStore
+from tai42_skeleton.interactions import InteractionStore, continuation_due, continuation_frame
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.interactions.ask import delivery as ask_delivery
 from tai42_skeleton.interactions.ask import wait as wait_module
+from tai42_skeleton.interactions.ask.prepared import AskShape
+from tai42_skeleton.interactions.ask.session_frames import DeliveryFrames
 from tai42_skeleton.interactions.ask.timing import DeadlineWindow
+from tai42_skeleton.interactions.session_ask import (
+    AnsweredAddress,
+    SessionAskPlace,
+    deliver_session_ask,
+    draft_session_ask,
+)
 from tai42_skeleton.interactions.settings import InteractionsSettings
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import interactions as interaction_ops
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
-from .._helpers import set_public_base_url
+from .._ask_delivery import delivery_window
+from .._deployment_settings import set_public_base_url
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.mcp_surface import remove_every_surface_tool
+from .._fakes.principal_rows import principal_rows
+from .._interactions_store import configure_interactions_store
+from .._refused_characters import refused_characters
 from ._working_signal_support import CountingChannel, actives, install_app, settle, stop_all
-from .conftest import LuaEnv, _channel_route, create_record, keys_naming
+from .conftest import LuaEnv, _channel_route, create_record, keys_naming, past_deadline
 
 _IDENTITY = "+15550001111"
 _ADDRESS = "+15550002222"
 _INTERACTION = "i-1"
 _GROUP = "g-1"
 _CALLER_CONTEXT = StateContext(
-    door="conversation",
+    door="api:conversations-messages",
     candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"person": "pA"}),
+    thread=None,
     actor="u-1",
     turn_id="t-1",
 )
@@ -102,7 +118,7 @@ class _AskChannel(AddressingChannel):
             raise TimeoutError
         if step == "block":
             self.entered.set()
-            await self.release.wait()
+            await park_until(self.release)
         return self.outcome(delivery, [f"ask-{self.calls}"])
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
@@ -112,10 +128,10 @@ class _AskChannel(AddressingChannel):
 @pytest.fixture
 def interactions(monkeypatch, fake_redis, fake_client_ctx):
     """The interaction store, every door that touches it pointed at the one interactions fake."""
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings(delivery_max_attempts=3, delivery_retry_backoff_seconds=0.01)
-    for module in (helper_module, _router(), continuation_module, interaction_ops):
+    for module in (helper_module, _router(), continuation_module, continuation_due, interaction_ops):
         monkeypatch.setattr(module, "client_ctx", fake_client_ctx)
         monkeypatch.setattr(module, "interactions_settings", lambda: settings)
 
@@ -124,16 +140,6 @@ def interactions(monkeypatch, fake_redis, fake_client_ctx):
 
     monkeypatch.setattr(ask_delivery, "emit_delivery_failed", _no_event)
     return SimpleNamespace(settings=settings, store=InteractionStore(settings.key_prefix), fake=fake_redis)
-
-
-def _window(seconds: float) -> DeadlineWindow:
-    now = datetime.now(UTC)
-    return DeadlineWindow(
-        budget=seconds,
-        created_at=now,
-        timeout_at=now + timedelta(seconds=seconds),
-        deadline=asyncio.get_running_loop().time() + seconds,
-    )
 
 
 async def _park(interactions, window: DeadlineWindow, *, expires: bool = False) -> None:
@@ -172,7 +178,7 @@ async def _ask(
 ):
     if lua_env is not None:
         await lua_env.manager.put_route(_channel_route())
-    window = _window(seconds)
+    window = delivery_window(seconds)
     if parked:
         await _park(interactions, window, expires=expires)
     if before is not None:
@@ -187,7 +193,7 @@ async def _ask(
     )
     await ask_delivery.deliver_with_retry(
         channel,
-        frame,
+        DeliveryFrames(first=frame, fallback=None),
         interactions.store,
         window,
         channel="twilio",
@@ -245,8 +251,40 @@ async def test_an_ask_is_one_ask_record_completed_from_its_outcome_with_its_ask_
     assert record.message_id == sending.message_id
     assert record.delivery_status is DeliveryStatus.PROVISIONAL
     assert [sent.provider_message_ids for sent in record.sends] == [["ask-1"]]
-    assert record.ask == AskSend(interaction_id=_INTERACTION, answer_format="text", sensitive=False, attempts=1)
+    assert record.ask == AskSend(
+        interaction_id=_INTERACTION, answer_format="text", sensitive=False, attempts=1, timed_out_attempts=[]
+    )
     assert record.thread_id == route_thread_id("line", _ADDRESS)
+
+
+async def test_a_stranded_ask_never_claims_a_count_of_attempts(lua_env, interactions, monkeypatch):
+    """An attempt went out and its end was never written: the count is unknown, while sending, settled and answered."""
+
+    async def _stopped(*args, **kwargs):
+        return None
+
+    monkeypatch.setattr(sends_module, "_complete", _stopped)
+    channel = _AskChannel("ok")
+    await _ask(lua_env, interactions, channel)
+    assert channel.calls == 1
+
+    seen = [await _the_record(lua_env)]
+    await past_deadline(lua_env, seen[0].message_id)
+    await lua_env.store.settle_due_sends()
+    seen.append(await _the_record(lua_env))
+    assert (await _claim_over_the_channel(interactions, "yes")).status_code == 200
+    seen.append(await _the_record(lua_env))
+
+    assert [record.delivery_status for record in seen] == [
+        DeliveryStatus.SENDING,
+        DeliveryStatus.OUTCOME_UNKNOWN,
+        DeliveryStatus.DELIVERED,
+    ]
+    for record in seen:
+        ask = record.view()["ask"]
+        assert isinstance(ask, dict)
+        assert (ask["attempts"], ask["timed_out_attempts"]) == (None, None)
+        assert record.view()["attempts"] is None
 
 
 async def test_an_ask_whose_every_attempt_raises_ends_one_failed_record(lua_env, interactions):
@@ -296,6 +334,20 @@ async def test_an_ask_with_a_timed_out_attempt_and_no_success_ends_outcome_unkno
     assert any(record.message_id in message and "may have received" in message for message in caplog.messages)
 
 
+class _PublishedSleep:
+    """The delivery module's ``asyncio`` whose ``sleep`` publishes its entry: ``entered`` is set as a backoff begins."""
+
+    def __init__(self) -> None:
+        self.entered = asyncio.Event()
+
+    async def sleep(self, delay: float) -> None:
+        self.entered.set()
+        await asyncio.sleep(delay)
+
+    def __getattr__(self, name: str):
+        return getattr(asyncio, name)
+
+
 async def _cancel(task: asyncio.Task, until) -> None:
     await until()
     task.cancel()
@@ -325,21 +377,13 @@ async def test_a_cancellation_in_the_backoff_ends_by_the_attempt_history(
 ):
     slow = interactions.settings.model_copy(update={"delivery_retry_backoff_seconds": 30})
     monkeypatch.setattr(helper_module, "interactions_settings", lambda: slow)
-    attempted = asyncio.Event()
-
-    async def during(call):
-        attempted.set()
-
-    channel = _AskChannel(first, "ok", during=during)
+    channel = _AskChannel(first, "ok")
+    backoff = _PublishedSleep()
+    monkeypatch.setattr(ask_delivery, "asyncio", backoff)
     task = asyncio.ensure_future(_ask(lua_env, interactions, channel, seconds=600))
 
-    async def in_the_backoff():
-        await attempted.wait()
-        for _ in range(20):
-            await asyncio.sleep(0)
-
     with caplog.at_level(logging.WARNING):
-        await _cancel(task, in_the_backoff)
+        await _cancel(task, lambda: wait_reached(backoff.entered, "the ask's retry backoff"))
 
     assert channel.calls == 1
     record = await _the_record(lua_env)
@@ -349,6 +393,24 @@ async def test_a_cancellation_in_the_backoff_ends_by_the_attempt_history(
     assert record.ask.timed_out_attempts == timed_out
     if timed_out:
         assert any(record.message_id in message and "may have received" in message for message in caplog.messages)
+
+
+@refused_characters
+async def test_an_ask_cancelled_in_its_backoff_ends_failed_with_the_characters_a_store_refuses_replaced(
+    text, held, lua_env, interactions, monkeypatch
+):
+    class _Refusing(_AskChannel):
+        async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
+            raise ChannelDeliveryError(text, retryable=True)
+
+    backoff = _PublishedSleep()
+    monkeypatch.setattr(ask_delivery, "asyncio", backoff)
+    task = asyncio.ensure_future(_ask(lua_env, interactions, _Refusing(), seconds=600))
+    await _cancel(task, lambda: wait_reached(backoff.entered, "the ask's retry backoff"))
+
+    record = await _the_record(lua_env)
+    assert record.delivery_status is DeliveryStatus.FAILED
+    assert record.error == f"ChannelDeliveryError: {held}; the ask was then cancelled (CancelledError)"
 
 
 async def test_an_ask_past_its_timeout_whose_question_is_gone_ends_failed_with_nothing_sent(lua_env, interactions):
@@ -361,7 +423,9 @@ async def test_an_ask_past_its_timeout_whose_question_is_gone_ends_failed_with_n
     assert record.delivery_status is DeliveryStatus.FAILED
     assert record.error == "no delivery attempt went out: the question was answered or gone first"
     assert record.sends == []
-    assert record.ask == AskSend(interaction_id=_INTERACTION, answer_format="text", sensitive=False, attempts=0)
+    assert record.ask == AskSend(
+        interaction_id=_INTERACTION, answer_format="text", sensitive=False, attempts=0, timed_out_attempts=[]
+    )
 
 
 async def test_an_ask_past_its_timeout_answered_first_ends_failed_with_nothing_sent(lua_env, interactions):
@@ -422,7 +486,9 @@ async def test_an_operator_answer_writes_nothing_to_the_ask_record(lua_env, inte
         idle_ttl=86400,
     )
 
-    assert await interaction_ops.answer_interaction(_INTERACTION, "yes") == {
+    with bound_caller_identity("operator", is_admin=True):
+        answered = await interaction_ops.answer_interaction(_INTERACTION, "yes")
+    assert answered == {
         "interaction_id": _INTERACTION,
         "status": "answered",
     }
@@ -437,7 +503,8 @@ async def test_an_operator_answer_leaves_a_provisional_ask_record_provisional(lu
     await _ask(lua_env, interactions, _AskChannel("ok"))
     sent = await _the_record(lua_env)
 
-    await interaction_ops.answer_interaction(_INTERACTION, "yes")
+    with bound_caller_identity("operator", is_admin=True):
+        await interaction_ops.answer_interaction(_INTERACTION, "yes")
 
     after = await _the_record(lua_env)
     assert after == sent
@@ -527,7 +594,7 @@ async def test_a_reply_to_a_sensitive_ask_is_recorded_without_its_body(sensitive
     assert record.ask_reply.medium_message_id == "reply-mid-1"
     body = None if sensitive else "s3cret-reply"
     assert record.ask_reply.answer == body
-    page, unreadable = await lua_env.store.search_route_messages("line", offset=0, limit=10, q="s3cret-reply")
+    page, unreadable = await lua_env.store.search_route_messages("line", limit=10, q="s3cret-reply")
     assert unreadable == 0
     assert [found.message_id for found in page.records] == ([] if sensitive else [record.message_id])
     assert ("s3cret-reply" in json.dumps(record.view())) is not sensitive
@@ -632,7 +699,7 @@ async def _quoting_answer_recorded(interactions) -> None:
 async def _await_the_answer(interactions):
     return await wait_module.await_answer(
         interactions.store,
-        _window(5),
+        delivery_window(5),
         interaction_id=_INTERACTION,
         group=_GROUP,
         reply_key=interactions.store.reply_key(_INTERACTION),
@@ -663,7 +730,7 @@ async def test_a_sync_ask_answered_through_the_door_frames_the_answers_message(l
     install_app(monkeypatch, channel)
 
     async def _target(thread_id: str):
-        return SimpleNamespace(channel="twilio", our_identity=_IDENTITY), _ADDRESS
+        return SimpleNamespace(door=channel_door("twilio"), our_identity=_IDENTITY), _ADDRESS
 
     monkeypatch.setattr(completion_delivery, "resolve_completion_target", _target)
     await _ask(lua_env, interactions, _AskChannel("ok"))
@@ -782,12 +849,7 @@ async def test_a_store_fault_resolving_the_quote_leaves_the_won_claim_answered(
 async def _resume_tool_app():
     from tai42_skeleton.app import instance
 
-    async def _clear() -> None:
-        provider = instance.app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-    await _clear()
+    await remove_every_surface_tool()
     try:
         manifest = Manifest.model_validate(
             {"tools": [{"title": "resume", "module": "tests.app._fixtures.resume_tool"}]}
@@ -796,7 +858,7 @@ async def _resume_tool_app():
             with state_context(_CALLER_CONTEXT):
                 yield
     finally:
-        await _clear()
+        await remove_every_surface_tool()
 
 
 async def test_a_caller_resume_writes_nothing_to_any_send_record(lua_env, interactions, monkeypatch, fake_client_ctx):
@@ -806,10 +868,10 @@ async def test_a_caller_resume_writes_nothing_to_any_send_record(lua_env, intera
     monkeypatch.setattr(visit_module, "interactions_store_configured", lambda: True)
 
     @asynccontextmanager
-    async def _no_identity(identity, *, bound_fingerprint=""):
+    async def _no_identity(identity, *, bound_fingerprint="", door, owner=None):
         yield
 
-    monkeypatch.setattr(continuation_module, "bind_execution_identity", _no_identity)
+    monkeypatch.setattr(continuation_frame, "bind_execution_identity", _no_identity)
     now = datetime.now(UTC)
     await interactions.store.add(
         interactions.fake,
@@ -856,10 +918,9 @@ def _ask_record(**update) -> dict:
     fields = {
         "message_id": "m-1",
         "route_name": "line",
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": route_thread_id("line", _ADDRESS),
         "client_address": _ADDRESS,
-        "channel": "twilio",
         "our_identity": _IDENTITY,
         "origin": "send",
         "sent_by": "ask",
@@ -990,3 +1051,43 @@ async def test_an_asks_send_record_is_found_gone_or_unknown(lua_env, interaction
 
     await lua_env.redis.delete(lua_env.store.settings.keyspace.record_key(record.message_id))
     assert await lua_env.store.ask_send_record(_INTERACTION) == (record.message_id, None)
+
+
+async def test_a_session_s_ask_names_the_session_as_its_own_output_and_no_turn(lua_env, interactions, monkeypatch):
+    from tai42_contract.app import tai42_app
+
+    from tai42_skeleton.app.instance import app as skeleton_app
+
+    principal_rows(monkeypatch, {"alice": "human"})
+    await lua_env.manager.put_route(_channel_route())
+    place = SessionAskPlace(
+        session_id="s-1",
+        owner="alice",
+        identity="svc-key",
+        fingerprint="",
+        state_context=None,
+        address=AnsweredAddress("twilio", _ADDRESS, _IDENTITY),
+    )
+    skeleton_app._channel_registry.reset()
+    try:
+        with tai42_app.bound(skeleton_app):
+            tai42_app.channels.register("twilio", _AskChannel("ok"))
+            draft = await draft_session_ask(
+                place,
+                AskShape(question="proceed?"),
+                answer_format="text",
+                schema=None,
+                verifier=None,
+                expiry_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+            with bound_caller_identity("svc-key"):
+                prepared = await draft.persist()
+            await deliver_session_ask(prepared, "s-1")
+    finally:
+        skeleton_app._channel_registry.reset()
+
+    message_id = await lua_env.redis.get(lua_env.store.settings.keyspace.ask_send_key(draft.interaction_id))
+    record = await lua_env.store.get_record(message_id)
+    assert record is not None
+    assert (record.sent_by, record.answer) == ("ask", "proceed?")
+    assert (record.target_kind, record.target_name, record.turn_message_id) == ("session", "s-1", None)

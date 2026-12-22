@@ -10,11 +10,14 @@ import pytest
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
 from ._manager_fixtures import FakeVersioningPg, _create_versioned, _manifest
 
+pytestmark = pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform")
 
-def test_register_binds_runnable_tool_and_rejects_baked_key(pg: FakeVersioningPg):
+
+def test_register_binds_runnable_tool_and_rejects_baked_key(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             mgr = app.preset_manager
@@ -24,11 +27,11 @@ def test_register_binds_runnable_tool_and_rejects_baked_key(pg: FakeVersioningPg
             # The baked value is served as a fixed constant...
             assert await app.tools.run_tool("paris", {"city": "paris"}) == {"city": "paris", "units": "imperial"}
             # ...and a caller that passes the baked key is REJECTED, never overriding it.
-            with pytest.raises(TypeError):
+            with pytest.raises(ToolArgumentsRefusedError, match=r": unknown field units$"):
                 await app.tools.run_tool("paris", {"city": "paris", "units": "metric"})
             # ``register`` binds the live tool only — it never writes a preset row
             # (boot seeds the default role documents, a different kind).
-            assert [d for d in pg.documents if d["kind"] == "preset"] == []
+            assert [d for d in versioning_pg.documents if d["kind"] == "preset"] == []
 
     asyncio.run(run())
 
@@ -43,10 +46,9 @@ def _secret_manifest() -> Manifest:
     return Manifest.model_validate(_SECRET_MANIFEST)
 
 
-def test_secret_preset_dispatch_returns_wrapper_intact_to_the_seam(pg: FakeVersioningPg):
+def test_secret_preset_dispatch_returns_wrapper_intact_to_the_seam(versioning_pg: FakeVersioningPg):
     # A PRESET over a secret-returning tool run by name through the in-process seam
-    # returns the value with its SecretValue wrapper INTACT — the forwarding fn's
-    # re-entry of the parent tool's convert_result does not reveal in-process. This
+    # returns the value with its SecretValue wrapper INTACT. This
     # is the seam every recorder/adapter masks (and the sync door reveals): its mask
     # is a real transform here, not a no-op over already-revealed plaintext.
     from tai42_contract.secrets import SecretValue, contains_secrets
@@ -62,10 +64,7 @@ def test_secret_preset_dispatch_returns_wrapper_intact_to_the_seam(pg: FakeVersi
     asyncio.run(run())
 
 
-def test_non_secret_preset_has_zero_drift(pg: FakeVersioningPg):
-    # A preset over a NON-secret tool keeps the exact ``_tool_result_value`` path: the
-    # armed gate stows nothing, and both a dict and a scalar preset return their plain
-    # values byte-for-byte, unchanged by the secret gate.
+def test_a_preset_over_a_tool_without_secrets_answers_what_the_tool_answers(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_secret_manifest()):
             mgr = app.preset_manager
@@ -73,14 +72,12 @@ def test_non_secret_preset_has_zero_drift(pg: FakeVersioningPg):
             await mgr.register("shout", "echo", {}, [], "Echo")
 
             assert await app.tools.run_tool("paris", {"city": "x"}) == {"city": "x", "units": "imperial"}
-            # A scalar preset return still unwraps through the wrap_result path to its
-            # bare value — no drift from the gate.
             assert await app.tools.run_tool("shout", {"text": "hi"}) == "hi"
 
     asyncio.run(run())
 
 
-def test_secret_preset_output_schema_validates_revealed_value(pg: FakeVersioningPg):
+def test_secret_preset_output_schema_validates_revealed_value(versioning_pg: FakeVersioningPg):
     # A preset over a secret tool whose output_schema constrains the secret field to a
     # pattern the REAL value satisfies (``^tok-``) but the ``[secret]`` placeholder does
     # not: the guard validates the REVEALED value, so dispatch succeeds and the wrapper
@@ -106,7 +103,7 @@ def test_secret_preset_output_schema_validates_revealed_value(pg: FakeVersioning
     asyncio.run(run())
 
 
-def test_secret_preset_output_schema_rejects_when_real_value_violates(pg: FakeVersioningPg):
+def test_secret_preset_output_schema_rejects_when_real_value_violates(versioning_pg: FakeVersioningPg):
     # The output_schema demands ``minLength: 6`` on the secret field. The REAL token
     # ``tok-x`` (5 chars) VIOLATES it while the ``[secret]`` placeholder (8 chars)
     # SATISFIES it: the guard judges the real value and refuses the call, naming the
@@ -140,10 +137,9 @@ def test_secret_preset_output_schema_rejects_when_real_value_violates(pg: FakeVe
     asyncio.run(run())
 
 
-def test_non_secret_preset_output_schema_validates_structured_content(pg: FakeVersioningPg):
-    # A NON-secret preset's dispatch arms the gate but stows nothing, so the guard
-    # validates the structured content: a conforming result passes
-    # and a violating one is refused loudly, quoting the instance.
+def test_non_secret_preset_output_schema_validates_structured_content(versioning_pg: FakeVersioningPg):
+    # The output schema judges the answer of a preset over a tool without secrets: a conforming
+    # one passes and a violating one is refused loudly, quoting the instance.
     from fastmcp.exceptions import ToolError
 
     conforming = {
@@ -172,7 +168,7 @@ def test_non_secret_preset_output_schema_validates_structured_content(pg: FakeVe
     asyncio.run(run())
 
 
-def test_versioned_preset_runnable_and_typed_schema(pg: FakeVersioningPg):
+def test_versioned_preset_runnable_and_typed_schema(versioning_pg: FakeVersioningPg):
     async def run():
         async with app.app_context(_manifest()):
             await _create_versioned("wv", "weather", {"units": "imperial"}, [])

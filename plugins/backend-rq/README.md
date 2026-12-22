@@ -71,7 +71,9 @@ Importing the package registers, as an import side-effect on the global
   `backend_list_schedules`, `backend_delete_schedule`,
   `backend_export_schedules`, and `backend_import_schedules` are the marker
   tools the host probes for scheduling availability and uses for the backup
-  round-trip.
+  round-trip; the export is entered by the platform's own export and the import
+  by its backup restore, which decides each row first; a direct call to either
+  is refused.
 - **Three BACKEND tool extensions** via `@tai42_app.extensions.extension`:
   `sync_task` (queue and wait for the result), `async_task` (queue and return
   the job id), and `schedule_task` (register a recurring schedule from the
@@ -129,7 +131,7 @@ works anywhere.
   `restarting with process prelude gevent.monkey:patch_all` log line. Every job's
   coroutine then runs on the host's event loop, the one loop the process's OS
   thread runs, beside the process's own work on it (the worker-bus subscription);
-  the kit resources bound to that loop (pooled clients, checkpoint savers, stores)
+  the kit resources bound to that loop (pooled clients, checkpoint savers)
   are the host's, released at its stop. rq's own scheduler, which moves delayed
   (`eta` / `countdown`) jobs onto the queue, runs as a thread of the worker
   process on every pool; on this one a job that holds the CPU stalls the host loop
@@ -156,7 +158,13 @@ works anywhere.
   `TAI_DEFAULT_REDIS_URL`) unless `-u/--url` overrides it. The scheduler loop
   has no reconnect of its own, so the beat rides a Redis outage only within
   `RQ_RETRY_ATTEMPTS`; a longer one ends it. An unknown option is refused
-  before anything connects. Every job it moves onto the queue lands on
+  before anything connects. Each fire of a schedule is a job of its own, its
+  id the schedule's name, `-fire-` and a fresh hex, while the schedule's job
+  stays in the scheduler for the next run; a fire's job requeued after a
+  failure runs under the same id again. A fire's job that succeeds is kept for
+  the worker's result TTL; one that fails is kept, with its result, for the
+  time from its fire to the schedule's next run, or, for a run by hand, to the
+  cadence's next time counted from it. Every job it moves onto the queue lands on
   `tai42_backend_rq.queue.TaskBudgetQueue`, so it is stored with
   `RQ_TASK_TIMEOUT`; the worker runs every job under its own current
   `RQ_TASK_TIMEOUT`.
@@ -269,7 +277,8 @@ Task/worker tools: `backend_task_status`, `backend_task_result` (raises the
 task's stored failure — the persisted traceback text — when the task FAILED; an
 unfinished task replies `Task <id> is not ready (status: <status>)`),
 `backend_cancel_task` (RQ's own `Job.cancel` for a job no worker has claimed; a
-recurring job is first taken off the scheduler. `terminate=True` also stops a
+recurring job is first taken off the scheduler, and its latest fire's job then
+follows the same rules. `terminate=True` also stops a
 running job with RQ's stop-job command; without `terminate` a job that has not
 started is kept from running, and a job a worker has claimed or is running is
 left to finish, its record untouched. A job that ends on the stop is marked
@@ -293,7 +302,9 @@ it reached, and a stop not confirmed within the task timeout says so),
 `description`, `origin` queue, `status`, `enqueued_at` and `started_at` from
 RQ's job record),
 `backend_reserved_tasks` (keyed by queue name — RQ reserves work per queue),
-`backend_scheduled_tasks` (keyed by job id, value carries `next_run_at_ts`),
+`backend_scheduled_tasks` (each job deferred by an `eta` or `countdown`, keyed
+by job id, each carrying its due time as `next_run_at_ts` and `next_run_at_iso`;
+a schedule's next run is `backend_list_schedules`'s),
 `backend_worker_stats` (keyed by worker name), `backend_worker_queues`,
 `backend_ping_worker`, `backend_list_active_workers`. `backend_ping_worker`,
 `backend_active_tasks`, `backend_worker_stats` and `backend_worker_queues`
@@ -302,19 +313,24 @@ take a `worker_name` that narrows the call to one worker.
 Schedule tools: `backend_schedule_exists`, `backend_get_schedule` (the
 contract's `ScheduleDetail`: the listing row plus `args` and `kwargs`),
 `backend_list_schedules` (the contract's `ScheduleListRow`: `name` / `tool` /
-`cadence` / `enabled` / `next_run_at_ts` / `next_run_at_iso` / `error`;
-`enabled` is always true because RQ has no disabled-schedule state),
-`backend_delete_schedule`, `backend_enable_schedule` (writes nothing: every
-stored schedule is enabled; replies `enabled` or `not_found`),
-`backend_disable_schedule` (raises `UnsupportedBackendTool` and leaves the
-schedule as it is — RQ has no disabled-schedule state),
+`cadence` / `paused` / `next_run_at_ts` / `next_run_at_iso` / `error`, and the schedule's
+ownership fields `enabled` / `owner` / `visibility` / `shared_with` /
+`runs_as` / `runs_as_fingerprint` / `transferred_by` / `transferred_at`;
+`paused` is always false because RQ has no paused-schedule state),
+`backend_delete_schedule`, `backend_resume_schedule` (writes nothing: no
+stored schedule is paused; replies `resumed` or `not_found`),
+`backend_pause_schedule` (raises `UnsupportedBackendTool` and leaves the
+schedule as it is — RQ has no paused-schedule state),
 `backend_run_schedule_now`, `backend_update_schedule`,
 `backend_export_schedules`, `backend_import_schedules` (the contract's
 `ScheduleRecord` rows and `ScheduleImportReport`; per-row errors surfaced as
-`{"index", "name", "error"}`, never swallowed; a relative interval or a
-disabled row is a per-row error). A status reply is `{"status", "name"}`; an
-update given no change replies `skipped` with `No changes provided; nothing
-updated.`
+`{"index", "name", "error"}`, never swallowed; a name RQ takes as no job id
+(one holding anything but letters, numbers, underscores and dashes), a cadence
+RQ cannot fire (a relative interval among them) or a paused row is a per-row
+error; the export entered by the platform's own export alone, the import by its
+backup restore alone, a direct call refused). A status reply is
+`{"status", "name"}`; an update given no change replies `skipped` with `No
+changes provided; nothing updated.`
 
 Not supported on RQ (raise `UnsupportedBackendTool`): `backend_registered_tasks`,
 `backend_list_failed_tasks`.

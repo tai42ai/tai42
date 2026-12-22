@@ -15,10 +15,12 @@ uv sync --locked
 
 One clone, one `uv sync`. Workspace members install editable into a single
 `.venv`; sibling `tai42-*` requirements resolve to the in-tree packages, never
-from the index. To iterate on a single package:
+from the index. To iterate on a single package, sync it with the extras its
+row of the member table in `.github/workflows/ci.yml` names (its tests import
+them), then run its checks:
 
 ```bash
-uv sync --locked --package tai42-<name>
+uv sync --locked --package tai42-<name> <the row's --extra flags, if it has any>
 uv run --package tai42-<name> ruff check .
 uv run --package tai42-<name> ruff format --check .
 uv run --package tai42-<name> pyright
@@ -33,13 +35,23 @@ hundreds of false positives. Always run it per package so that member's
 `[tool.pyright]` binds; `scripts/pyright-all.sh` sweeps every member the way CI
 does.
 
+A package whose tests carry the `integration` marker needs the live services or
+accounts they name, and a test selected without its variable fails naming it;
+add `-m "not integration"` where they are not at hand.
+
+The kit's sandbox tests run the exec wrapper and the directory listing under
+busybox as well as the host's own commands, and the exec wrapper under each
+`sh` an image may carry, so they need `busybox`, `dash` and `bash` on the host;
+without one of them its cases fail.
+
 The tests marked `process_namespace` (in `core/kit` and `plugins/sandbox-docker`)
 run the sandbox exec scripts under a real shell. The scripts' `/proc` scan must
-see only the test's own processes, so these tests skip on the host and run in a
-container of their own. The container needs `busybox` and `strace`, as in CI:
-the tests run every scan under busybox `ls` as well as coreutils `ls`, and
-hold the kill's opens with `strace`; without them those cases skip. After the
-member's `uv sync`, this builds that image and runs the tests with the checkout
+see only the test's own processes, so these tests run in a container of their
+own; selected without their variable, they fail naming it, and
+`-m "not process_namespace"` deselects them. The container needs `busybox` and
+`strace`, as in CI: the tests run every scan under busybox `ls` as well as
+coreutils `ls`, and hold the kill's opens with `strace`; without `busybox` or
+`strace` those cases fail. After the member's `uv sync`, this builds that image and runs the tests with the checkout
 and the uv-managed interpreter mounted read-only (for `plugins/sandbox-docker`,
 set `SANDBOX_DOCKER_PROCESS_NAMESPACE=1` and its directory instead):
 
@@ -54,6 +66,16 @@ docker run --init --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$REPO:$REPO:ro" -v "$(uv python dir):$(uv python dir):ro" \
   -w "$REPO/core/kit" process-namespace-tests \
   "$REPO/.venv/bin/python" -m pytest -m process_namespace -p no:cacheprovider --basetemp=/tmp/pt
+```
+
+The test marked `module_isolation` (in `core/skeleton`) imports every skeleton
+module first in a fresh process of its own, which takes minutes of CPU, so it
+runs on its own with `TAI42_SKELETON_MODULE_ISOLATION=1` set, and CI runs it in a
+job of its own; selected without the variable, it fails naming it, and
+`-m "not module_isolation"` deselects it. From `core/skeleton`, this runs it alone:
+
+```bash
+TAI42_SKELETON_MODULE_ISOLATION=1 uv run --package tai42-skeleton pytest -m module_isolation
 ```
 
 ## Dependency resolution
@@ -77,6 +99,7 @@ packages follow as `tai42_<name>`.
 | Distribution — PyPI, `pip install`, dependency pins | `tai42-<name>` |
 | Import package | `tai42_<name>` |
 | Repository path | `core/<name>`, `plugins/<name>`, `e2e` |
+| npm package | `@tai42/e2e-playwright-target`, in `e2e/playwright-target` |
 
 Deliberately neither, and never renamed: the `tai` CLI command (`tai42` is an
 alias), the Prometheus metric namespace (`tai_tool_*`), `TAI_*` environment
@@ -137,6 +160,12 @@ rebase merges.
 release-please is pinned once, in `scripts/release-please/package-lock.json`,
 for both the `release-label` check and the release workflow. Install it with
 `npm ci --prefix scripts/release-please` before running `pytest scripts/tests`.
+
+The npm package `@tai42/e2e-playwright-target` is released by the same release PR and
+tagged `tai42-e2e-playwright-target-v<version>`, which `release-npm.yml` publishes.
+That workflow runs only where the repository variable `NPM_PUBLISH` is `true`, and signs
+in with npm Trusted Publishing or the `NPM_TOKEN` secret. The API-diff gate reads Python
+packages, so it does not cover this one: mark a breaking change to its exports yourself.
 
 ## Cross-repo e2e
 

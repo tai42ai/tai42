@@ -2,45 +2,57 @@
 
 An in-process agent engine drives a bound tool through its handle: the handle carries the full
 registered name, the description and the argument schema the MCP edge advertises, and its
-``invoke`` runs the tool directly (never the ``run_tool`` seam) with the platform's work done
-here — the tier fence, the execution-identity gate, argument validation, the undeclared-park
-refusal, the encoding refusal and secret masking. A transformed tool runs its own transform,
-which validates its arguments. The adaptation to any one engine's tool type
-lives with that engine.
+``invoke`` dispatches the tool through the one ``run_tool`` seam (the gate, the dispatch scope,
+the execution-identity gate, the retry, the undeclared-park refusal) in the handle's own form:
+the registration it runs, what the handle hands of the result
+(:mod:`~tai42_skeleton.tools.binding.client_result`), and the seam's refusal of the call and the
+tool's own failure, its body's or one met making its answer, as a model-visible
+:class:`~tai42_contract.tools.ClientToolError`; every other error, the ask park seam's caller-ask
+refusal among them, propagates raw. The adaptation to any one engine's tool type lives with that
+engine.
 """
 
-import inspect
+from __future__ import annotations
+
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
-from functools import lru_cache
-from typing import Any, cast
+from typing import Any
 
-from fastmcp.server.dependencies import without_injected_parameters
 from fastmcp.tools.base import Tool
 from fastmcp.tools.function_tool import FunctionTool
-from fastmcp.tools.tool_transform import TransformedTool
-from fastmcp.utilities.types import get_cached_typeadapter
-from makefun import create_function
-from pydantic import ValidationError
-from tai42_contract.interactions import ResumeBuffered, RunTerminalFailed, SuspendedInteraction
-from tai42_contract.secrets import mask_secrets
-from tai42_contract.tools import ClientTool, ClientToolError, UndeclaredPauseError, tool_call_frame
+from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
+from tai42_contract.interactions import ParkSignal, RunTerminalFailed
+from tai42_contract.ownership import RecordDisabledError, RecordOutOfReachError
+from tai42_contract.tools import ClientTool, ClientToolError
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.llm.models import check_tool_name
-from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.unset import without_unset
 
+from tai42_skeleton.operations.errors import ForbiddenError, PermissionDeniedError
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.binding.branch import _BranchBindingMixin
+from tai42_skeleton.tools.binding.client_result import handed_result
+from tai42_skeleton.tools.binding.dispatch import _DispatchMixin
+from tai42_skeleton.tools.binding.door_call import ToolFailureNote
 from tai42_skeleton.tools.binding.errors import UnknownToolError
-from tai42_skeleton.tools.binding.resolution import _ResolutionMixin
-from tai42_skeleton.tools.binding.schema import _resolved_signature
-from tai42_skeleton.tools.binding.transformed_run import run_transformed_tool
-from tai42_skeleton.tools.context_bridge import bridge_context
-from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_run_value
-from tai42_skeleton.tools.tier import enforce_run_tier
+from tai42_skeleton.tools.binding.preset_tool import PresetTool
+from tai42_skeleton.tools.dispatch_scope import DispatchScope
+from tai42_skeleton.tools.tool_errors import refusal_words, tool_failure_words
 
 logger = logging.getLogger(__name__)
+
+# The seam's refusals of a call, before the tool's body runs: the tier fence, the caller's reach
+# (a no-caller dispatch, a preset out of reach or disabled), the identity's authorization, the call's
+# connection, and the tool no longer registered under its name.
+_SEAM_REFUSALS = (
+    ForbiddenError,
+    PermissionDeniedError,
+    RecordOutOfReachError,
+    RecordDisabledError,
+    ConnectionRefusedByResolverError,
+    UnknownToolError,
+)
 
 
 @dataclass(frozen=True)
@@ -57,74 +69,71 @@ class BoundClientTool:
         return await self._call(arguments)
 
 
-@lru_cache(maxsize=2048)
-def _argument_validator(resolved_fn: Callable[..., Any]) -> Callable[..., dict[str, Any]]:
-    """A stable wrapper presenting ``resolved_fn``'s signature that returns the validated arguments.
-
-    Validated through fastmcp's process-global ``get_cached_typeadapter`` over the same resolved
-    signature the ``run_tool`` seam validates against, so a call is accepted or refused exactly as
-    there. Keyed on ``resolved_fn`` (fastmcp's process-cached ``without_injected_parameters`` wrapper),
-    so one wrapper serves every call.
-    """
-
-    def collect(**kwargs: Any) -> dict[str, Any]:
-        return kwargs
-
-    return create_function(
-        _resolved_signature(resolved_fn),
-        cast(Callable[[Any], Any], collect),
-        func_name=makefun_func_name(resolved_fn.__name__),
-    )
-
-
-def _validated_arguments(tool_name: str, target: Callable[..., Any], arguments: dict[str, Any]) -> dict[str, Any]:
-    """``arguments`` validated against ``target``'s signature; a refusal is the model-visible error."""
-    try:
-        return get_cached_typeadapter(_argument_validator(target)).validate_python(arguments)
-    except ValidationError as exc:
-        raise ClientToolError(tool_name, f"Error calling tool {tool_name!r}: invalid arguments: {exc}") from exc
-
-
-def _refuse_unencodable_client_result(tool_name: str, result: Any) -> None:
-    """Raise a model-visible :class:`ClientToolError` if ``result`` cannot be JSON-encoded.
-
-    The RAW return takes the reduction and the check a ``run_tool`` value takes
-    (:func:`tool_run_value`), so a pydantic/dataclass return cannot slip a surrogate through
-    un-walked; a refusal reaches the model as a named tool error identifying the tool and the JSON
-    path, never a crash when an engine later encodes the value.
-    """
-    try:
-        tool_run_value(tool_name, result)
-    except ToolResultEncodingError as exc:
-        raise ClientToolError(tool_name, str(exc)) from exc
-
-
-async def _invoke_tool_body(target: Callable[..., Any], kwargs: dict[str, Any], tool_name: str) -> Any:
-    """Invoke the tool BODY and map its OWN failure to a model-visible :class:`ClientToolError`.
+def _tool_failure_error(tool_name: str, exc: Exception) -> ClientToolError:
+    """The model-visible :class:`ClientToolError` for the tool's OWN failure ``exc``, its body's or its answer's.
 
     A driver's FAILED terminal RAISES :class:`RunTerminalFailed` carrying the outcome WHOLE: an
     agent loop reads a tool failure as TEXT, so the whole opaque outcome is rendered as JSON text
-    (the contract helper, reading no key inside it, naming no engine). Any other body failure
-    becomes the generic named tool error. Only the body's own failure is caught here;
-    ``CancelledError``/``BaseException`` pass through untouched, and the surrounding machinery
-    (identity gate, validation, park refusal, masking) is never mislabeled as a tool that failed.
-    An undeclared park refused by a dispatch inside the body propagates raw, never as a tool error.
+    (the contract helper, reading no key inside it, naming no engine). A platform refusal the body
+    met, and a refusal of the tool's own arguments or answer, answers the refusal's words; a tool
+    error it raised answers its own words. None is logged as a failure. Any other failure of the
+    tool becomes the generic named tool error.
     """
-    try:
-        result = target(**kwargs)
-        if inspect.isawaitable(result):
-            result = await result
-    except UndeclaredPauseError:
-        raise
-    except RunTerminalFailed as exc:
-        raise ClientToolError(tool_name, failed_outcome_text(exc.outcome)) from exc
-    except Exception as exc:
-        logger.warning("in-process tool %r failed: %s", tool_name, exc, exc_info=exc)
-        raise ClientToolError(tool_name, f"Error calling tool {tool_name!r}: {exc}") from exc
-    return result
+    if isinstance(exc, RunTerminalFailed):
+        return ClientToolError(tool_name, failed_outcome_text(exc.outcome))
+    if refusal_words(tool_name, exc) is None:
+        logger.warning("in-process tool %r failed: %s", tool_name, error_text(exc), exc_info=exc)
+    return ClientToolError(tool_name, tool_failure_words(tool_name, exc))
 
 
-class _ClientToolsMixin(_ResolutionMixin, _BranchBindingMixin):
+class _ClientToolCall:
+    """One client-tool handle's call in the handle's own form, as the ``run_tool`` seam dispatches it.
+
+    Remembers the tool's own last failure, its body's or one met making its answer, so the handle maps
+    that failure — and nothing of the seam around it (the gate, the identity gate, the park refusal) — to a
+    model-visible tool error once the seam's retry has spent its attempts; and what the handle hands of the
+    run that settled, :attr:`handed`.
+    An undeclared park and the ask park seam's caller-ask refusal
+    (:class:`~tai42_contract.interactions.CallerAskNoLanding`) met in the body are no failure of its own:
+    both propagate raw.
+    """
+
+    def __init__(self, binding: _ClientToolsMixin, tool_obj: Tool) -> None:
+        """Bind the handle's tool, the registration the handle was built over."""
+        self._binding = binding
+        self._tool_obj = tool_obj
+        self.tool_failure = ToolFailureNote()
+        self.handed: Any = None
+
+    async def target(self, resolved: Tool | None) -> Tool:
+        """The tool the handle was built over, or under a bound identity the LIVE one of its name, ``resolved``.
+
+        Under an identity the registration decided about is the one that runs — a handle outlives an agent turn,
+        and a preset re-based or deleted mid-turn would otherwise run its stale body; a vanished registration
+        fails loudly as an unknown tool.
+        """
+        if self._binding._bound_execution_identity() is None:
+            return self._tool_obj
+        if resolved is None:
+            raise UnknownToolError(self._tool_obj.name)
+        return resolved
+
+    async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
+        """Run ``tool``'s in-process body once on ``arguments``."""
+        return await self.tool_failure.run_body(self._tool_obj.name, tool, self._binding._app.fastmcp, arguments)
+
+    async def answer(self, tool: Tool, returned: Any) -> Any:
+        """The run's value of ``returned``, noting a failure to make it as the tool's own."""
+        return await self.tool_failure.make_answer(self._tool_obj.name, tool, returned)
+
+    async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
+        """Make what the handle hands of the run, a park signal excepted, and record the run."""
+        if not isinstance(value, ParkSignal):
+            self.handed = handed_result(tool, returned, value)
+        scope.observe(value)
+
+
+class _ClientToolsMixin(_DispatchMixin, _BranchBindingMixin):
     """Binds registered tools as framework-neutral handles an in-process agent engine invokes."""
 
     async def get_client_tools(self, names: list[str] | None = None) -> list[ClientTool]:
@@ -155,77 +164,34 @@ class _ClientToolsMixin(_ResolutionMixin, _BranchBindingMixin):
         return handles
 
     def _client_call(self, tool_obj: Tool) -> Callable[[Mapping[str, Any]], Awaitable[Any]]:
-        """The call one handle's ``invoke`` runs.
+        """The call one handle's ``invoke`` runs: a dispatch of the tool through the ``run_tool`` seam.
 
-        A ``FunctionTool`` runs its ``fn`` with the fastmcp-injected Context/``Depends`` params
-        stripped, so the arguments validate against the real user parameters and the injected
-        ones resolve at call time; the body runs under ``bridge_context`` so an injected
-        ``ctx.elicit()`` / ``ctx.sample()`` resolves through the platform bridges. A
-        ``TransformedTool`` runs through :func:`run_transformed_tool`, and its own transform is the
-        one validator of its arguments. Anything else raises loudly.
-
-        The call opens this tool's own call frame (a PUSH of its name, so an ask it raises records
-        it in ``asked_by``), enforces the run-time tier fence through the SAME ``enforce_run_tier``
-        the ``run_tool`` seam uses, and gates on the execution identity under the tool's registered
-        name. Under a bound identity the tool is re-resolved from the name LIVE, so the registration
-        decided about is the one that runs — a handle outlives an agent turn, and a preset re-based
-        or deleted mid-turn would otherwise run its stale body; a vanished registration fails
-        loudly as an unknown tool.
-
-        The body path is the direct body path by design: no ``run_tool`` seam, no retry policy and
-        no dispatch-scope row, because the agent run tool that drives the engine is itself the
-        recorded dispatch.
+        The seam gates, scopes, authorizes and retries it and refuses an undeclared park; the
+        handle's own form (:class:`_ClientToolCall`) says which registration runs and makes what it
+        hands of the result. The tool's own failure, its body's or one met making its answer, and the
+        seam's refusal of the call (:data:`_SEAM_REFUSALS`, in the seam's own words, chained from its
+        error) reach the model as a :class:`ClientToolError`; every other error of the seam propagates
+        raw, the ask park seam's caller-ask refusal among them. A park signal is returned as it is. The
+        model never sees a secret value: the engine feeds a result to the model, its checkpoint and its
+        trace, so a wrapped secret is masked before it leaves here.
         """
-        bound_body = self._client_body(tool_obj)
         name = tool_obj.name
+        if not isinstance(tool_obj, FunctionTool | PresetTool):
+            raise TypeError(
+                f"cannot bind {type(tool_obj).__name__} {name!r} as a client tool: "
+                "expected a FunctionTool or PresetTool"
+            )
 
         async def call(arguments: Mapping[str, Any]) -> Any:
-            supplied = without_unset(arguments)
-            with tool_call_frame(name=name):
-                await enforce_run_tier(self._app, name)
-                body = bound_body
-                execution_identity = self._bound_execution_identity()
-                if execution_identity is not None:
-                    body = self._client_body(await self._resolve_run_target(name))
-                    await self._authorize_execution_dispatch(execution_identity, name, supplied)
-                result = await body(name, supplied)
-                # Only a tool that declares it can pause may return a park signal. Refused RAW,
-                # never a ClientToolError: an undeclared park is a registration fault the model
-                # must not retry around (a retry would fire the body a second time).
-                if isinstance(result, (SuspendedInteraction, ResumeBuffered)):
-                    if not await self.pauses(name):
-                        raise UndeclaredPauseError(name)
-                    return result
-                _refuse_unencodable_client_result(name, result)
-                # The model never sees a secret value: the engine feeds a result to the model, its
-                # checkpoint and its trace, so a wrapped secret is masked before it leaves here.
-                return mask_secrets(result)
+            door_call = _ClientToolCall(self, tool_obj)
+            try:
+                result = await self.run_tool(name, without_unset(arguments), door_call=door_call)
+            except Exception as exc:
+                if door_call.tool_failure.is_noted(exc):
+                    raise _tool_failure_error(name, exc) from exc
+                if isinstance(exc, _SEAM_REFUSALS):
+                    raise ClientToolError(name, str(exc)) from exc
+                raise
+            return result if isinstance(result, ParkSignal) else door_call.handed
 
         return call
-
-    def _client_body(self, tool_obj: Tool) -> Callable[[str, dict[str, Any]], Awaitable[Any]]:
-        """The run of ``tool_obj`` over the supplied arguments, its own failure a :class:`ClientToolError`."""
-        fastmcp = self._app.fastmcp
-        if isinstance(tool_obj, TransformedTool):
-            transformed = tool_obj
-
-            async def run_transformed(tool_name: str, supplied: dict[str, Any]) -> Any:
-                async def run(**kwargs: Any) -> Any:
-                    return await run_transformed_tool(fastmcp, transformed, kwargs)
-
-                return await _invoke_tool_body(run, supplied, tool_name)
-
-            return run_transformed
-        if not isinstance(tool_obj, FunctionTool):
-            raise TypeError(
-                f"cannot bind {type(tool_obj).__name__} {tool_obj.name!r} as a client tool: "
-                "expected a FunctionTool or TransformedTool"
-            )
-        target = without_injected_parameters(tool_obj.fn)
-
-        async def run_function(tool_name: str, supplied: dict[str, Any]) -> Any:
-            with bridge_context(fastmcp):
-                kwargs = _validated_arguments(tool_name, target, supplied)
-                return await _invoke_tool_body(target, kwargs, tool_name)
-
-        return run_function

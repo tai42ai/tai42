@@ -11,7 +11,8 @@ The contract here is the CALL SHAPE and the two value types it exchanges (:class
 and :class:`ParkedEntry`); the implementation lives in the skeleton. The resume/take items a door
 passes are :class:`~tai42_contract.interactions.door_contract.ResumeItem` /
 :class:`~tai42_contract.interactions.door_contract.TakeItem`; a still-suspended partial resume it
-gets back is a :class:`~tai42_contract.interactions.models.ResumeBuffered`.
+gets back is a :class:`~tai42_contract.interactions.models.ResumeBuffered`, and one with no end to deliver a
+:class:`~tai42_contract.interactions.models.ResumeHandedOff`.
 """
 
 from __future__ import annotations
@@ -22,7 +23,7 @@ from typing import TYPE_CHECKING, Annotated, Any, Final, Literal, Protocol, fina
 from pydantic import BaseModel, ConfigDict, Field, SerializerFunctionWrapHandler, model_serializer
 
 from tai42_contract.errors import ErrorKind
-from tai42_contract.interactions.models import SuspendedInteraction
+from tai42_contract.interactions.models import ResumeBuffered, SuspendedInteraction
 
 if TYPE_CHECKING:
     from collections.abc import Awaitable, Callable, Mapping
@@ -164,7 +165,10 @@ class VisitOutcome(BaseModel):
     ``result``), ``asks`` (caller asks parked — their full entries in ``asks`` AND the re-park
     sentinel over every still-open id of the step in ``suspended``, so a caller passing the step up
     hands back the sentinel itself), ``parked`` (only user asks left, the sentinel alone in
-    ``suspended``), or ``none`` (nothing ran, or the run handed back :data:`NO_RUN_RESULT`).
+    ``suspended``; or the step waits with nothing to answer now, ``suspended`` a
+    :class:`~tai42_contract.interactions.ResumeBuffered` with no id, and its deadline), or ``none``
+    (nothing ran, the run handed back :data:`NO_RUN_RESULT`, or the resume has no end to deliver:
+    :class:`~tai42_contract.interactions.ResumeHandedOff`).
     """
 
     action: Literal["resumed", "taken", "started", "none"]
@@ -172,7 +176,7 @@ class VisitOutcome(BaseModel):
     kind: Literal["result", "asks", "parked", "none"]
     result: Any = None
     asks: list[ParkedEntry] = []
-    suspended: SuspendedInteraction | None = None
+    suspended: SuspendedInteraction | ResumeBuffered | None = None
 
 
 class RunResultAnswer(BaseModel, frozen=True):
@@ -191,10 +195,14 @@ class RunAsksAnswer(BaseModel, frozen=True):
 
 
 class RunParkedAnswer(BaseModel, frozen=True):
-    """A run that parked on asks only someone else answers: the re-park sentinel alone."""
+    """A run that parked with nothing for its caller to answer.
+
+    ``suspended`` is the re-park sentinel over the asks someone else answers, or a ``ResumeBuffered`` with no id where
+    no question is open now: the run waits on, till its ``expiry_at``.
+    """
 
     kind: Literal["parked"] = "parked"
-    suspended: SuspendedInteraction
+    suspended: SuspendedInteraction | ResumeBuffered
 
 
 class RunNoneAnswer(BaseModel, frozen=True):
@@ -289,6 +297,20 @@ class Visit(Protocol):
         ...
 
 
+@dataclass(frozen=True, slots=True)
+class ToolHandOver:
+    """A record's fire at a ``tool`` target: the :class:`Visit` request the hand-over drives it through, as given."""
+
+    target_name: str
+    cancel: list[str]
+    resume: list[ResumeItem | TakeItem]
+    start: Callable[[Mapping[str, Any]], Awaitable[Any]] | None
+    extras: Mapping[str, Any]
+    state_binding: StateBinding | None = None
+    receives_outcome: bool = True
+    on_act: Callable[[VisitAct], Awaitable[None]] | None = None
+
+
 __all__ = [
     "NO_RUN_RESULT",
     "NoRunResult",
@@ -302,6 +324,7 @@ __all__ = [
     "RunParkedAnswer",
     "RunResultAnswer",
     "SettleVisitClaim",
+    "ToolHandOver",
     "UndeclaredExtrasKeyError",
     "Visit",
     "VisitAct",

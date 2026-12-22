@@ -32,6 +32,7 @@ from tai42_skeleton.marketplace.errors import (
     VersionRefusedError,
 )
 from tai42_skeleton.marketplace.settings import marketplace_settings
+from tai42_skeleton.runs.recorded_values import error_text
 
 
 class RegistryClient:
@@ -187,7 +188,9 @@ class RegistryClient:
             async with client_ctx(HttpxClient, timeout=marketplace_settings().request_timeout_s) as http:
                 response = await http.request(method, url, params=params, json=json)
         except httpx.HTTPError as exc:
-            raise RegistryUnreachableError(f"marketplace registry unreachable at {self._base_url}: {exc}") from exc
+            raise RegistryUnreachableError(
+                f"marketplace registry unreachable at {self._base_url}: {error_text(exc)}"
+            ) from exc
 
         if not response.is_success:
             message = _error_message(response)

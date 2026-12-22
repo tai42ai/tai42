@@ -12,6 +12,7 @@ from starlette.responses import FileResponse, Response
 from tai42_contract.app import DeclaredRouteMetadata, tai42_app
 from tai42_kit.conversations.entry_params import OverBoundParamsMode, bound_entry_params
 
+from tai42_channel_web.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_web.page import (
     HTML_CONTENT_TYPE,
     PAGE_CSP,
@@ -43,6 +44,8 @@ from tai42_channel_web.store.registrations import SessionRecordError, resolve_se
 from tai42_channel_web.store.words import get_words
 from tai42_channel_web.words import WebWords, page_refusal
 
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
+
 logger = logging.getLogger(__name__)
 
 # Minting a session is a state change, so only a top-level navigation may do it: a
@@ -54,7 +57,7 @@ _NOT_A_NAVIGATION_CODE = "not_a_navigation"
 _HASHED_ASSET_CACHE = "public, max-age=31536000, immutable"
 
 # What an anonymous visitor is told when the bundle on disk is unusable. The path
-# and the build step stay in the log — a public door names no server path.
+# and the build step stay in the log — a public route names no server path.
 _PAGE_UNAVAILABLE = "the chat page is unavailable"
 
 # The page door's refusals, as the pages a browser renders instead of a raw body. Each
@@ -104,7 +107,7 @@ def _read_link_params(
         return {}, _refusal_page(_words_page(words, "link_invalid", _LINK_PARAMS_INVALID_CODE), 400)
     candidate = {key: value for key, value in pairs if key not in _RESERVED_QUERY_PARAMS}
     try:
-        return bound_entry_params(candidate, mode=OverBoundParamsMode.REFUSE, door="web") or {}, None
+        return bound_entry_params(candidate, mode=OverBoundParamsMode.REFUSE, door=CHANNEL_DOOR_NAME) or {}, None
     except ValueError as exc:
         logger.warning("web chat page refused link params for identity %s: %s", identity, exc)
         return {}, _refusal_page(_words_page(words, "link_invalid", _LINK_PARAMS_INVALID_CODE), 400)
@@ -126,6 +129,7 @@ async def _entry_gate_refusal(
 
 @tai42_app.http.custom_route(
     "/chat/{identity}",
+    door=CHANNEL_DOOR_NAME,
     methods=["GET"],
     summary="Serve the public chat page for a web route",
     tags=["channels"],
@@ -231,6 +235,7 @@ async def web_chat_page(request: Request) -> Response:
 
 @tai42_app.http.custom_route(
     "/assets/{file}",
+    door=CHANNEL_DOOR_NAME,
     methods=["GET"],
     summary="Serve a built chat page asset",
     tags=["channels"],

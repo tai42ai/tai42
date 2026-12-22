@@ -14,13 +14,18 @@ import tai42_channel_twilio
 from tai42_channel_twilio import TwilioChannel
 
 
-def test_importing_register_registers_channel_and_route(stub_app):
+def _import_register_module(stub_app) -> None:
+    """(Re-)import the register module and its route module so their side-effects fire freshly."""
     sys.modules.pop("tai42_channel_twilio.register", None)
     sys.modules.pop("tai42_channel_twilio.inbound", None)
     stub_app.channels.registered.clear()
+    stub_app.channels.declared_doors.clear()
     stub_app.http.routes.clear()
-
     importlib.import_module("tai42_channel_twilio.register")
+
+
+def test_importing_register_registers_channel_and_route(stub_app):
+    _import_register_module(stub_app)
 
     assert list(stub_app.channels.registered) == ["twilio"]
     assert isinstance(stub_app.channels.registered["twilio"], TwilioChannel)
@@ -28,6 +33,17 @@ def test_importing_register_registers_channel_and_route(stub_app):
     assert paths == {"/inbound", "/status"}
     assert len(stub_app.http.routes) == 2
     assert all(route.methods == ["POST"] and route.authed is None for route in stub_app.http.routes)
+
+
+def test_both_routes_register_under_the_channel_door(stub_app):
+    _import_register_module(stub_app)
+
+    # The inbound messages and the delivery-status callback are both called by Twilio itself.
+    assert {route.path: route.door for route in stub_app.http.routes} == {
+        "/inbound": "channel:twilio",
+        "/status": "channel:twilio",
+    }
+    assert stub_app.channels.declared_doors == [("twilio", "tai42_channel_twilio.inbound")]
 
 
 def test_the_registered_channel_declares_an_identity_hint(stub_app):

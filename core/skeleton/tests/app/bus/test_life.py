@@ -4,11 +4,9 @@ writes, the departure announce, and the life's end (``leave_census``) after the 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import json
 import logging
 import threading
-import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -19,13 +17,16 @@ from fakeredis import aioredis
 from redis.exceptions import ConnectionError as RedisConnectionError
 from redis.exceptions import ReadOnlyError, ResponseError
 from tai42_contract.backend import PROCESS_PRELUDE_ENV
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking, poll_until, poll_until_blocking
 
 import tai42_skeleton.app.bus as bus_module
+import tai42_skeleton.app.bus.life as life_module
 from tai42_skeleton.app.bus import OpOutcome, WorkerBus, WorkerKind, WorkerState, _PresenceValue
 from tai42_skeleton.app.bus.life import _Heartbeat
-from tai42_skeleton.app.bus.models import heartbeat_interval
+from tai42_skeleton.app.bus.models import WorkerRow
 from tai42_skeleton.app.bus.ops import ReloadConfig
 from tai42_skeleton.config.deployment_env import published_env_readers
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from ..._fakes.kit_redis import KitFakeRedis
 from .conftest import (
@@ -35,22 +36,38 @@ from .conftest import (
     _spawn_subscriber,
     _start,
     _stop,
-    _until,
     make_bus,
+    record_client_opens,
 )
 
 _RELOAD = ReloadConfig(op="reload_config")
 
 
+# The cadence a test's heartbeat beats at, while its claim's TTL outlasts the test.
+_FAST_BEAT_S = 0.02
+
+
+def _fast_beats(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Beat every heartbeat the test starts at :data:`_FAST_BEAT_S`, whatever its TTL."""
+    monkeypatch.setattr(life_module, "heartbeat_interval", lambda _ttl: _FAST_BEAT_S)
+
+
+def _counted_beats(bus: WorkerBus, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """The ``beat_at`` of each presence write ``bus``'s heartbeat makes on its own thread, appended as it lands."""
+    beats: list[str] = []
+    real_set = bus._set_presence
+
+    async def counting_set(r: Any, presence_key: str, presence: _PresenceValue) -> None:
+        await real_set(r, presence_key, presence)
+        if threading.current_thread() is not threading.main_thread():
+            beats.append(presence.beat_at)
+
+    monkeypatch.setattr(bus, "_set_presence", counting_set)
+    return beats
+
+
 def _live_heartbeat_threads() -> list[threading.Thread]:
     return [t for t in threading.enumerate() if t.name.startswith("tai-worker-bus-heartbeat-")]
-
-
-async def _end_subscription(task: asyncio.Task[None]) -> None:
-    """The subscription's deliberate end alone: cancel its task and await it."""
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError):
-        await task
 
 
 # -- slot claim / generation / ownership (compare-token) ----------------------
@@ -142,18 +159,25 @@ async def test_establish_identity_keeps_held_claim_but_remints_a_lost_one(
 
 
 async def test_claim_survives_a_subscription_loop_stall(
-    wire_bus_client: None, server: fakeredis.FakeServer, caplog: pytest.LogCaptureFixture
+    wire_bus_client: None,
+    server: fakeredis.FakeServer,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # An op callback that blocks the subscription loop's thread synchronously for longer
-    # than the claim TTL (a config reload's rebuild) keeps the claim and the presence row:
-    # the heartbeat renews from its own thread, so the worker keeps its life and resyncs once.
-    ttl = 0.6
-    worker = make_bus(heartbeat_ttl=ttl)
-    publisher = make_bus(heartbeat_ttl=ttl, apply_timeout=5.0)
+    # An op callback that blocks the subscription loop's thread synchronously across heartbeat
+    # beats (a config reload's rebuild) keeps the claim and the presence row: the heartbeat
+    # renews from its own thread, so the worker keeps its life and resyncs once.
+    _fast_beats(monkeypatch)
+    worker = make_bus()
+    ttl = worker._settings.heartbeat_ttl
+    publisher = make_bus(apply_timeout=WAIT_TIMEOUT_S)
+    beats = _counted_beats(worker, monkeypatch)
     readies: list[str] = []
 
     async def stall(_op: dict, *, deadline: float) -> None:
-        time.sleep(ttl * 2.5)
+        # Held until the heartbeat beat on its own thread three times while this one is held.
+        held_at = len(beats)
+        poll_until_blocking(lambda: len(beats) >= held_at + 3)
 
     async def on_ready() -> None:
         readies.append("ready")
@@ -162,12 +186,13 @@ async def test_claim_survives_a_subscription_loop_stall(
     probe: Any = aioredis.FakeRedis(server=server, decode_responses=True)
     try:
         with caplog.at_level(logging.WARNING):
-            await asyncio.wait_for(_until(lambda: len(readies) >= 1), timeout=3.0)
+            await poll_until(lambda: len(readies) >= 1)
             first = worker.identity
             assert (first.name, first.generation) == ("serve-1", 1)
             result = await publisher.publish(_RELOAD, targets=[first.name], local=None)
             # The next beat after the stall must still find the claim held.
-            await asyncio.sleep(ttl)
+            after_the_stall = len(beats)
+            await poll_until(lambda: len(beats) > after_the_stall)
 
         assert [(r.name, r.outcome) for r in result.results] == [(first.name, OpOutcome.applied)]
         assert (worker.identity.name, worker.identity.generation) == ("serve-1", 1)
@@ -193,16 +218,7 @@ async def test_heartbeat_beats_off_the_subscription_loop(
     monkeypatch.delenv(PROCESS_PRELUDE_ENV, raising=False)
     opened: list[tuple[str, bool]] = []
 
-    @asynccontextmanager
-    async def spy(client_cls, settings=None, *, fresh: bool = False, **kw) -> AsyncIterator[KitFakeRedis]:
-        opened.append((threading.current_thread().name, fresh))
-        client = KitFakeRedis(server=server, decode_responses=True)
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_module, "client_ctx", spy)
+    record_client_opens(monkeypatch, server, lambda fresh: opened.append((threading.current_thread().name, fresh)))
     worker = make_bus(heartbeat_ttl=0.3)
     beats: list[tuple[asyncio.AbstractEventLoop, str]] = []
     real_heartbeat = worker._heartbeat_loop
@@ -214,7 +230,7 @@ async def test_heartbeat_beats_off_the_subscription_loop(
     monkeypatch.setattr(worker, "_heartbeat_loop", recording_heartbeat)
     task = _start(worker, _noop_op)
     try:
-        await asyncio.wait_for(_until(lambda: bool(beats)), timeout=3.0)
+        await poll_until(lambda: bool(beats))
         loop, thread_name = beats[0]
         assert loop is not asyncio.get_running_loop()
         assert thread_name == "tai-worker-bus-heartbeat-serve-1"
@@ -231,16 +247,7 @@ async def test_under_a_process_prelude_the_heartbeat_beats_as_a_task_of_the_subs
     monkeypatch.setenv(PROCESS_PRELUDE_ENV, "gevent")
     opened: list[bool] = []
 
-    @asynccontextmanager
-    async def spy(client_cls, settings=None, *, fresh: bool = False, **kw) -> AsyncIterator[KitFakeRedis]:
-        opened.append(fresh)
-        client = KitFakeRedis(server=server, decode_responses=True)
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_module, "client_ctx", spy)
+    record_client_opens(monkeypatch, server, opened.append)
     worker = make_bus(heartbeat_ttl=0.3)
     beats: list[tuple[asyncio.AbstractEventLoop, threading.Thread]] = []
     real_heartbeat = worker._heartbeat_loop
@@ -252,7 +259,7 @@ async def test_under_a_process_prelude_the_heartbeat_beats_as_a_task_of_the_subs
     monkeypatch.setattr(worker, "_heartbeat_loop", recording_heartbeat)
     task = _start(worker, _noop_op)
     try:
-        await asyncio.wait_for(_until(lambda: bool(beats)), timeout=3.0)
+        await poll_until(lambda: bool(beats))
         assert beats[0] == (asyncio.get_running_loop(), threading.current_thread())
         assert _live_heartbeat_threads() == []
         assert True in opened
@@ -269,8 +276,8 @@ async def test_a_heartbeat_stopped_before_its_body_starts_never_runs_it() -> Non
     heartbeat = _Heartbeat("tai-worker-bus-heartbeat-test", main)
     heartbeat.request_stop()
     heartbeat.start()
-    await asyncio.wait_for(asyncio.wrap_future(heartbeat.done), timeout=2.0)
-    heartbeat.join(2.0)
+    await asyncio.wait_for(asyncio.wrap_future(heartbeat.done), timeout=WAIT_TIMEOUT_S)
+    poll_until_blocking(lambda: heartbeat.thread is None or not heartbeat.thread.is_alive())
     assert ran == []
     assert heartbeat.done.exception() is None
 
@@ -285,13 +292,13 @@ async def test_a_heartbeat_that_returns_cleanly_is_a_loud_failure(caplog: pytest
 
     heartbeat = _Heartbeat("tai-worker-bus-heartbeat-test", main)
     heartbeat.start()
-    await asyncio.wait_for(asyncio.wrap_future(heartbeat.done), timeout=2.0)
+    await asyncio.wait_for(asyncio.wrap_future(heartbeat.done), timeout=WAIT_TIMEOUT_S)
     with caplog.at_level(logging.ERROR):
         failure = bus._heartbeat_failure(heartbeat, "serve-1")
     assert isinstance(failure, RuntimeError)
     assert "returned without an error" in str(failure)
     assert any("presence heartbeat for serve-1 stopped" in r.getMessage() for r in caplog.records)
-    heartbeat.join(2.0)
+    poll_until_blocking(lambda: heartbeat.thread is None or not heartbeat.thread.is_alive())
 
 
 async def test_a_heartbeat_failing_while_its_stop_is_pending_is_logged(caplog: pytest.LogCaptureFixture) -> None:
@@ -305,7 +312,7 @@ async def test_a_heartbeat_failing_while_its_stop_is_pending_is_logged(caplog: p
     heartbeat = _Heartbeat("tai-worker-bus-heartbeat-test", main)
     bus._heartbeat = heartbeat
     heartbeat.start()
-    await asyncio.wait_for(_until(heartbeat.done.done), timeout=2.0)
+    await poll_until(heartbeat.done.done)
     with caplog.at_level(logging.ERROR):
         await bus._stop_heartbeat()
     assert heartbeat.thread is not None
@@ -323,12 +330,12 @@ async def test_a_heartbeat_thread_that_overruns_its_stop_is_logged_and_left(capl
     release = threading.Event()
 
     async def main() -> None:
-        release.wait(5.0)
+        park_until_blocking(release)
 
     heartbeat = _Heartbeat("tai-worker-bus-heartbeat-test", main)
     bus._heartbeat = heartbeat
     heartbeat.start()
-    await asyncio.wait_for(_until(lambda: heartbeat._task is not None), timeout=2.0)
+    await poll_until(lambda: heartbeat._task is not None)
     try:
         with caplog.at_level(logging.ERROR):
             await bus._stop_heartbeat()
@@ -338,7 +345,7 @@ async def test_a_heartbeat_thread_that_overruns_its_stop_is_logged_and_left(capl
         assert heartbeat.thread.is_alive()
     finally:
         release.set()
-        heartbeat.join(5.0)
+        poll_until_blocking(lambda: heartbeat.thread is None or not heartbeat.thread.is_alive())
 
 
 # -- presence writes: atomic row + index, renew-gated -----------------------------
@@ -525,8 +532,8 @@ async def test_mark_recycling_swallows_a_transport_blip(
 async def test_a_leaving_whose_announce_hit_a_transport_blip_reaches_the_row_on_the_next_beat(
     wire_bus_client: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ttl = 0.6
-    bus = make_bus(heartbeat_ttl=ttl, drain=630.0)
+    _fast_beats(monkeypatch)
+    bus = make_bus(drain=630.0)
     task, identity = await _spawn_subscriber(bus, _noop_op)
     real_renew = bus._renew_claim
 
@@ -538,13 +545,15 @@ async def test_a_leaving_whose_announce_hit_a_transport_blip_reaches_the_row_on_
     monkeypatch.setattr(bus, "_renew_claim", a_renew_whose_connection_drops_on_the_announce)
     try:
         await bus.mark_recycling()
-        async with asyncio.timeout(ttl * 3):
-            while True:
-                row = {r.name: r for r in await bus.census()}[identity.name]
-                if row.state is WorkerState.recycling:
-                    break
-                await asyncio.sleep(0.02)
-        assert row.drain_seconds == 630.0
+
+        async def the_row() -> WorkerRow:
+            return {r.name: r for r in await bus.census()}[identity.name]
+
+        async def the_row_reads_recycling() -> bool:
+            return (await the_row()).state is WorkerState.recycling
+
+        await poll_until(the_row_reads_recycling)
+        assert (await the_row()).drain_seconds == 630.0
     finally:
         await _stop(task)
 
@@ -583,8 +592,8 @@ async def test_a_second_departure_announce_writes_nothing_and_keeps_the_first_dr
 async def test_the_life_outlives_the_subscription_until_it_leaves_the_census(
     wire_bus_client: None, server: fakeredis.FakeServer, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    ttl = 0.6
-    bus = make_bus(heartbeat_ttl=ttl)
+    _fast_beats(monkeypatch)
+    bus = make_bus()
     task, ident = await _spawn_subscriber(bus, _noop_op)
     settings = bus._settings
     presence_key = settings.presence_key(ident.name)
@@ -598,7 +607,7 @@ async def test_the_life_outlives_the_subscription_until_it_leaves_the_census(
     monkeypatch.setattr(bus, "_release_claim", recording_release)
     probe: Any = aioredis.FakeRedis(server=server, decode_responses=True)
     try:
-        await _end_subscription(task)
+        await cancel_and_wait(task)
 
         # The subscription's deliberate end leaves the life in place: the claim, the row, its
         # index member, and one heartbeat still beating.
@@ -606,10 +615,12 @@ async def test_the_life_outlives_the_subscription_until_it_leaves_the_census(
         assert ident.name in await probe.smembers(settings.presence_index)
         before = json.loads(await probe.get(presence_key))["beat_at"]
         assert len(_live_heartbeat_threads()) == 1
-        # Longer than one TTL: an unrefreshed row and claim would have expired by now.
-        await asyncio.sleep(ttl + heartbeat_interval(ttl))
-        assert json.loads(await probe.get(presence_key))["beat_at"] > before
-        assert bus_module.presence_fresh(await probe.pttl(presence_key), ttl)
+
+        async def a_beat_refreshed_the_row() -> bool:
+            return json.loads(await probe.get(presence_key))["beat_at"] > before
+
+        await poll_until(a_beat_refreshed_the_row)
+        assert bus_module.presence_fresh(await probe.pttl(presence_key), settings.heartbeat_ttl)
         assert await probe.get(settings.slot_key(ident.name)) == bus._claim_token
     finally:
         # The life's end, which the stop runs after its shutdown handlers.
@@ -640,13 +651,13 @@ async def test_a_heartbeat_that_ends_after_the_subscription_is_logged_when_it_en
     assert heartbeat is not None
     caplog.set_level(logging.ERROR, logger="tai42_skeleton.app.bus.life")
     try:
-        await _end_subscription(task)
+        await cancel_and_wait(task)
         # The slot is lost: the next beat's renew misses and the heartbeat ends with SlotLostError.
         probe: Any = aioredis.FakeRedis(server=server, decode_responses=True)
         await probe.delete(bus._settings.slot_key(ident.name))
         await probe.aclose()
         # The end is logged by a callback on ``done``, which runs after ``done`` resolves.
-        await asyncio.wait_for(_until(lambda: any(r.levelno == logging.ERROR for r in caplog.records)), timeout=2.0)
+        await poll_until(lambda: any(r.levelno == logging.ERROR for r in caplog.records))
 
         assert heartbeat.done.done()
         errors = [r for r in caplog.records if r.levelno == logging.ERROR]
@@ -669,7 +680,7 @@ async def test_leaving_the_census_leaves_a_reclaimed_slot_and_its_row_untouched(
     presence_key = settings.presence_key(ident.name)
     probe: Any = aioredis.FakeRedis(server=server, decode_responses=True)
     try:
-        await _end_subscription(task)
+        await cancel_and_wait(task)
         # A later life already holds the slot and wrote its own row.
         await probe.set(settings.slot_key(ident.name), "foreign-token", px=15000)
         await probe.set(presence_key, '{"new":"holder"}', px=15000)
@@ -701,7 +712,7 @@ async def test_leaving_the_census_leaves_the_keys_to_their_ttl_on_a_transport_er
         raise RedisConnectionError("claim release lost its connection")
 
     try:
-        await _end_subscription(task)
+        await cancel_and_wait(task)
         monkeypatch.setattr(bus, "_release_claim", blip)
     finally:
         with caplog.at_level(logging.WARNING):
@@ -762,7 +773,7 @@ async def test_leaving_the_census_leaves_the_row_to_its_ttl_on_a_presence_delete
     task, ident = await _spawn_subscriber(bus, _noop_op)
     settings = bus._settings
     try:
-        await _end_subscription(task)
+        await cancel_and_wait(task)
         _wire_a_presence_delete_raising(
             monkeypatch, server, RedisConnectionError("presence delete lost its connection")
         )
@@ -783,7 +794,7 @@ async def test_leaving_the_census_raises_a_presence_delete_error_that_is_not_a_t
     # Only a transport blip is left to the TTL; any other failure of a leave step is the stop's to raise.
     bus = make_bus(heartbeat_ttl=5.0)
     task, _ident = await _spawn_subscriber(bus, _noop_op)
-    await _end_subscription(task)
+    await cancel_and_wait(task)
     _wire_a_presence_delete_raising(monkeypatch, server, ResponseError("a server-side error on the delete"))
 
     with pytest.raises(ResponseError, match="a server-side error on the delete"):
@@ -802,7 +813,7 @@ async def test_leaving_the_census_raises_a_claim_release_error_that_is_not_a_tra
     async def a_release_the_replica_refuses(*_a: object, **_k: object) -> bool:
         raise ReadOnlyError("You can't write against a read only replica.")
 
-    await _end_subscription(task)
+    await cancel_and_wait(task)
     monkeypatch.setattr(bus, "_release_claim", a_release_the_replica_refuses)
 
     with pytest.raises(ReadOnlyError):
@@ -850,16 +861,16 @@ async def test_a_transport_exit_stops_the_heartbeat_and_leaves_the_keys_to_their
     caplog.set_level(logging.INFO, logger="tai42_skeleton.app.bus.subscribe")
     task = _start(bus, _noop_op, on_ready)
     try:
-        await asyncio.wait_for(_until(lambda: len(readies) == 1), timeout=2.0)
+        await poll_until(lambda: len(readies) == 1)
         first = bus.identity
         server.connected = False
         # The connection's end drops its presence as its last step, after stopping the heartbeat.
-        await asyncio.wait_for(_until(lambda: bus._presence is None), timeout=3.0)
+        await poll_until(lambda: bus._presence is None)
         assert _live_heartbeat_threads() == []
         assert bus._heartbeat is None
         assert any("transport exit" in r.getMessage() and "left to their TTL" in r.getMessage() for r in caplog.records)
         server.connected = True
-        await asyncio.wait_for(_until(lambda: len(readies) == 2), timeout=3.0)
+        await poll_until(lambda: len(readies) == 2)
         assert (bus.identity.name, bus.identity.generation) == (first.name, first.generation)
     finally:
         await _stop(task)

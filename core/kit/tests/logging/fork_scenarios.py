@@ -41,7 +41,6 @@ import socket
 import subprocess
 import sys
 import threading
-import time
 import traceback
 import warnings
 from collections.abc import Callable
@@ -52,6 +51,7 @@ from typing import TextIO
 from tai42_kit.logging import fork_safety
 from tai42_kit.logging.fork_report_text import _headline
 from tai42_kit.logging.fork_safety import install_logging_fork_safety
+from tai42_kit.time_testing import condition_holds_within_bound_blocking, park_until_blocking, poll_until_blocking
 
 # The line the writer thread is inside when the door forks: far larger than any pipe's buffer,
 # so the writer blocks in ``write(2)`` holding its stream's buffer lock until the pipe is drained.
@@ -60,9 +60,6 @@ _PAYLOAD = "W" * (1 << 20)
 _CHILD_LINE = "child line"
 # The line the finalising child prints to ``sys.stderr``.
 _CHILD_PRINT = "child print"
-# Budget for the writer to fill the pipe, for the child to exit, and for the writer to finish once
-# the pipe drains (generous: each takes milliseconds).
-_BUDGET = 10.0
 # Poll interval for the conditions with no event to wait on.
 _POLL = 0.001
 # One report: its headline, the indented line of each failure, and the newline that ends it; a
@@ -162,14 +159,14 @@ def _start_the_writer(log: logging.Logger, stream: TextIO) -> threading.Thread:
     """Start a thread logging ``_PAYLOAD`` and return once it is blocked inside ``stream``'s write."""
     writer = threading.Thread(target=log.warning, args=(_PAYLOAD,), daemon=True)
     writer.start()
-    deadline = time.monotonic() + _BUDGET
-    while True:
+
+    def blocked_in_write() -> bool:
         _, writable, _ = select.select([], [stream.fileno()], [], 0)
-        if not writable and writer.is_alive():
-            return writer
-        if time.monotonic() > deadline:
-            raise RuntimeError("the writer thread never filled the pipe")
-        time.sleep(_POLL)
+        return not writable and writer.is_alive()
+
+    if not condition_holds_within_bound_blocking(blocked_in_write):
+        raise RuntimeError("the writer thread never filled the pipe")
+    return writer
 
 
 class _Drain:
@@ -190,7 +187,7 @@ class _Drain:
         self._thread.start()
 
     def _read(self) -> None:
-        self._forked.wait()
+        park_until_blocking(self._forked)
         while not self._stopped.is_set():
             if select.select([self._read_fd], [], [], _POLL)[0]:
                 self._data += os.read(self._read_fd, 1 << 16)
@@ -201,21 +198,16 @@ class _Drain:
     def stop(self) -> bytes:
         """Stop reading once the pipe is empty and return every byte read."""
         self._stopped.set()
-        self._thread.join()
+        poll_until_blocking(lambda: not self._thread.is_alive())
         return bytes(self._data)
 
 
 def _exit_code_within_budget(child: _Child) -> int | None:
     """The child's exit code, or ``None`` for a child still alive at the budget, which is killed and reaped."""
-    deadline = time.monotonic() + _BUDGET
-    while time.monotonic() < deadline:
-        exit_code = child.exit_code()
-        if exit_code is not None:
-            return exit_code
-        time.sleep(_POLL)
+    if condition_holds_within_bound_blocking(lambda: child.exit_code() is not None):
+        return child.exit_code()
     os.kill(child.pid, signal.SIGKILL)
-    while child.exit_code() is None:
-        time.sleep(_POLL)
+    poll_until_blocking(lambda: child.exit_code() is not None)
     return None
 
 
@@ -241,7 +233,7 @@ def _fork_while_a_writer_holds_the_lock(
     writer = _start_the_writer(log, stream)
     child = door(log)
     exit_code = _exit_code_within_budget(child)
-    writer.join(_BUDGET)
+    poll_until_blocking(lambda: not writer.is_alive())
     # The child's short writes are atomic, but may land between two writes of the payload.
     data = drain.stop().decode(stream.encoding)
     child_line, child_print = f"{_CHILD_LINE}\n", f"{_CHILD_PRINT}\n"
@@ -263,6 +255,12 @@ def _os_fork_child(in_child: Callable[[], None]) -> _Child:
     if pid == 0:
         in_child()
     return _Child(pid, _waitpid_exit_code(pid))
+
+
+def _subprocess_child(preexec: Callable[[], None]) -> _Child:
+    """Start an empty Python through ``subprocess``, its ``preexec_fn`` ``preexec``."""
+    process = subprocess.Popen([sys.executable, "-c", ""], preexec_fn=preexec)
+    return _Child(process.pid, process.poll)
 
 
 def _log_the_child_line_and_exit(log: logging.Logger) -> None:
@@ -293,12 +291,9 @@ def a_child_os_fork_makes_logs_prints_and_finalises() -> Result:
 
 def a_subprocess_logs_from_its_preexec_fn() -> Result:
     """``subprocess`` with a ``preexec_fn`` that logs through the held handler; ``Popen`` must return."""
-
-    def door(log: logging.Logger) -> _Child:
-        process = subprocess.Popen([sys.executable, "-c", ""], preexec_fn=lambda: log.warning(_CHILD_LINE))
-        return _Child(process.pid, process.poll)
-
-    return _fork_while_a_writer_holds_the_lock(door, _Held.FILE_STREAM)
+    return _fork_while_a_writer_holds_the_lock(
+        lambda log: _subprocess_child(lambda: log.warning(_CHILD_LINE)), _Held.FILE_STREAM
+    )
 
 
 def a_fork_context_process_logs_and_returns() -> Result:
@@ -329,12 +324,9 @@ def a_child_os_fork_exits_while_another_thread_holds_a_stderr_it_cannot_rebuild(
 
 def a_subprocess_starts_while_another_thread_holds_a_stderr_it_cannot_rebuild() -> Result:
     """``subprocess`` with a ``preexec_fn`` that writes nothing while ``lastResort`` holds a utf-16 ``sys.stderr``."""
-
-    def door(log: logging.Logger) -> _Child:
-        process = subprocess.Popen([sys.executable, "-c", ""], preexec_fn=lambda: None)
-        return _Child(process.pid, process.poll)
-
-    return _fork_while_a_writer_holds_the_lock(door, _Held.STDERR_THROUGH_LAST_RESORT, "utf-16")
+    return _fork_while_a_writer_holds_the_lock(
+        lambda log: _subprocess_child(lambda: None), _Held.STDERR_THROUGH_LAST_RESORT, "utf-16"
+    )
 
 
 # A handler the hook cannot rebuild, a stream over a socket, so the child's hook has a failure to
@@ -357,12 +349,7 @@ def a_child_os_fork_exits_while_another_thread_holds_the_buffer_beneath_stderr(h
 def a_subprocess_starts_while_another_thread_holds_the_buffer_beneath_stderr(held: str) -> Result:
     """``subprocess`` with a ``preexec_fn`` that writes nothing while ``lastResort`` holds that buffer."""
     _a_handler_over_a_socket()
-
-    def door(log: logging.Logger) -> _Child:
-        process = subprocess.Popen([sys.executable, "-c", ""], preexec_fn=lambda: None)
-        return _Child(process.pid, process.poll)
-
-    return _fork_while_a_writer_holds_the_lock(door, _Held[held])
+    return _fork_while_a_writer_holds_the_lock(lambda log: _subprocess_child(lambda: None), _Held[held])
 
 
 _SCENARIOS: dict[str, Callable[..., Result]] = {

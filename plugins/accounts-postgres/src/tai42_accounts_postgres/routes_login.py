@@ -20,6 +20,8 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.accounts import LoginSession
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 from tai42_kit.utils.client_address import XFF_HEADER, client_bucket
 
 # Arms the accounts backup-section on_startup hook. Homed HERE (a manifest-loaded
@@ -37,6 +39,17 @@ from tai42_accounts_postgres.hashing import (
 from tai42_accounts_postgres.rate_limit import RateLimitedError, RateLimiter
 from tai42_accounts_postgres.route_wire import error_response, parse_body
 from tai42_accounts_postgres.settings import accounts_settings
+
+#: The plugin's public door: the pre-auth password login and invite acceptance.
+PUBLIC_PLUGIN_DOOR = DoorDeclaration(
+    name="plugin:tai42/accounts-postgres:public",
+    identity="public",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner="tai42/accounts-postgres",
+)
+register_door(PUBLIC_PLUGIN_DOOR)
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +115,7 @@ def _hash_capacity_response() -> JSONResponse:
 
 @tai42_app.http.custom_route(
     "/password",
+    door=PUBLIC_PLUGIN_DOOR.name,
     methods=["POST"],
     summary="Log in with email and password",
     tags=["login"],
@@ -153,6 +167,7 @@ async def login_password(request: Request) -> Response:
 
 @tai42_app.http.custom_route(
     "/invite/accept",
+    door=PUBLIC_PLUGIN_DOOR.name,
     methods=["POST"],
     summary="Accept an invite and set a password",
     tags=["login"],
@@ -181,7 +196,7 @@ async def login_invite_accept(request: Request) -> Response:
 
     user_id = await service.invites_store().consume(service.invite_token_hash(body.invite_token), _now())
     if user_id is None:
-        logger.warning("accounts: invite consume miss (unknown/expired/consumed) from ip=%s", ip)
+        logger.warning("accounts: invite consume miss (unknown/expired/consumed/password already set) from ip=%s", ip)
         # A replayed or guessed invite is a security signal — throttle per IP.
         try:
             await _limiter().record_failure(None, ip)

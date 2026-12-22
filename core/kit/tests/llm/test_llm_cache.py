@@ -6,10 +6,6 @@ and the builder is invoked exactly once per distinct key. ``_build_llm`` /
 ``_build_embedding`` are monkeypatched so no provider package or network is hit.
 """
 
-import pytest
-
-pytest.importorskip("langgraph")
-
 from pydantic import SecretStr
 
 from tai42_kit.llm import classifier, embedding, models

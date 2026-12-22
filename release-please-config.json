@@ -602,6 +602,15 @@
       "exclude-paths": [
         "e2e/tests"
       ]
+    },
+    "e2e/playwright-target": {
+      "release-type": "node",
+      "package-name": "@tai42/e2e-playwright-target",
+      "component": "tai42-e2e-playwright-target",
+      "skip-changelog": true,
+      "exclude-paths": [
+        "e2e/playwright-target/tests"
+      ]
     }
   }
 }

@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from tai42_contract.channels import InboundAnswerOutcome
 from tai42_contract.conversations import InboundRejectionReason
+from tai42_kit.clients.testing import queued_response
 
 import tai42_channel_whatsapp.inbound  # noqa: F401  (route registration side-effect)
 
@@ -24,7 +25,6 @@ from .conftest import (
     _seed_pending,
     interactive_payload,
     message_payload,
-    response,
     signed_request,
 )
 
@@ -47,13 +47,13 @@ async def test_inbound_unknown_type_records_marker_before_type_drop(
     handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx
 ):
     # A participant who sent an unmodelled type still opened Meta's window: the marker is
-    # written even though that message itself is dropped (no bridge turn; the delivery stays claimed).
+    # written even though that message itself is dropped (no bridge turn).
     result = await handler(signed_request(message_payload(msg_type="system")))
 
     assert result.status_code == 200
     assert _CONTACT_KEY in fake_redis.store  # marker written before the type drop
     assert stub_app.conversations.accept_calls == []  # unmodelled type dropped
-    assert _SEEN_KEY in fake_redis.store  # claimed before processing, kept since nothing raised
+    assert fake_redis.store[_SEEN_KEY] == "done"  # handled: a redelivery is skipped
 
 
 async def test_inbound_interactive_tap_records_known_contact_marker(
@@ -127,7 +127,7 @@ async def test_read_receipt_delivery_failure_is_logged_and_batch_survives(
     # A 5xx on the read-receipt send is classified by `send_request` into ChannelDeliveryError,
     # caught, and logged at WARNING — the inbound still 200-acks (never a 5xx that
     # would make Meta redeliver the whole batch) and the message still bridges.
-    fake_httpx.typing_response = response(500, text="messages endpoint down")
+    fake_httpx.typing_response = queued_response(500, text="messages endpoint down")
 
     with caplog.at_level("WARNING"):
         result = await handler(signed_request(message_payload(text="looks good")))
@@ -214,14 +214,14 @@ async def test_non_content_notice_type_stays_info_only(
     msg_type: str, handler, stub_app, fake_redis: FakeRedis, fake_httpx: FakeHttpx, caplog: pytest.LogCaptureFixture
 ):
     # A vendor non-content notification (system / welcome-request) is not participant content:
-    # logged at INFO and never replied to; its delivery stays claimed so a redelivery does nothing.
+    # logged at INFO, never replied to; its wamid is handled, so a redelivery is skipped.
     with caplog.at_level("INFO"):
         result = await handler(signed_request(message_payload(msg_type=msg_type)))
 
     assert result.status_code == 200
     assert stub_app.conversations.rejected_calls == []
     assert stub_app.conversations.accept_calls == []
-    assert _SEEN_KEY in fake_redis.store
+    assert fake_redis.store[_SEEN_KEY] == "done"
     assert any(
         record.levelname == "INFO" and msg_type in record.getMessage() and "unhandled" in record.getMessage()
         for record in caplog.records

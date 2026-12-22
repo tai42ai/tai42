@@ -15,13 +15,11 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
 
 import pytest
-import tai42_kit.db.migrations as kit_migrations
 from click.testing import CliRunner
 from tai42_cli import app as app_module
 from tai42_kit.clients import PostgresConnectionSettings
@@ -50,9 +48,13 @@ from tai42_skeleton.marketplace.compat import (
 
 from . import _hook_editable
 from ._hook_editable import DIST, TOOLS_MODULE, TOP_LEVEL
+from .conftest import report_every_migration_pending
 
 _COMPATIBLE = ">=0.1,<1000"
 _INCOMPATIBLE = ">=999"
+
+
+pytestmark = pytest.mark.usefixtures("activated_modules_forgotten")
 
 
 @pytest.fixture(autouse=True)
@@ -70,12 +72,6 @@ def _default_database(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
 @pytest.fixture(params=_hook_editable.SHAPES)
 def shape(request: pytest.FixtureRequest) -> str:
     return request.param
-
-
-@pytest.fixture(autouse=True)
-def _forget_activated_modules() -> Iterator[None]:
-    yield
-    _hook_editable.forget_modules()
 
 
 def _install(
@@ -141,21 +137,7 @@ def test_incompatible_plugin_is_refused_before_its_spec_is_read(
 async def test_boot_gate_checks_the_chain(
     monkeypatch: pytest.MonkeyPatch, hook_plugin: _hook_editable.HookInstall
 ) -> None:
-    checked: list[MigrationEntry] = []
-
-    async def status(entries: list[MigrationEntry]) -> list[ComponentStatus]:
-        checked.extend(entries)
-        return [
-            ComponentStatus(
-                component=entry.component,
-                applied_versions=(),
-                pending=tuple(discover_migrations(entry.migrations_dir)),
-                mismatches=(),
-            )
-            for entry in entries
-        ]
-
-    monkeypatch.setattr(kit_migrations, "migration_status", status)
+    checked = report_every_migration_pending(monkeypatch)
     monkeypatch.setattr(boot_gate, "component_store_configured", lambda component: component == DIST)
     monkeypatch.setattr(boot_gate, "component_store_settings", lambda component: SimpleNamespace(pg_dsn="runtime"))
 

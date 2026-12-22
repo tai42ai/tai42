@@ -47,7 +47,7 @@ from tai42_skeleton.config.boundary import EnvKeyClasses, counting_diff_keys
 from tai42_skeleton.config.deployment_env import resolve_deployment_ownership
 from tai42_skeleton.config.recycle_policy import bus_reaching_keys
 from tai42_skeleton.config.service import ConfigService
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
+from tai42_skeleton.db import SKELETON_COMPONENT
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -66,13 +66,9 @@ from tai42_skeleton.operations.response_models.config import (
     ProfileVersionView,
     ProfileWriteResult,
 )
+from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.settings.env_secret_marks import SECRET_MARKS_ENV_VAR, merge_secret_marks, parse_secret_marks
 from tai42_skeleton.settings_profiles.store import SettingsProfileStoreView, settings_profile_store
-
-# The 501 an OFF-store profile door carries: the versioned-document store is absent,
-# so a profile write/read is a capability the deployment lacks (not a transient 503).
-_PROFILE_STORE_NOUN = "versioned-document store"
-_PROFILE_STORE_CODE = "versioning-not-configured"
 
 
 class ProfileRollback(BaseModel):
@@ -84,16 +80,6 @@ class ProfileRollback(BaseModel):
 def _profile_store() -> SettingsProfileStoreView:
     """The active settings-profile store view over the generic versioned store."""
     return settings_profile_store()
-
-
-def _require_profile_store() -> None:
-    """Refuse a profile door cleanly (501) on a store-less deploy.
-
-    The same predicate the preset doors gate on — rather than open an absent Postgres and fail with an
-    opaque 500.
-    """
-    if not component_store_configured(SKELETON_COMPONENT):
-        raise NotSupportedError(not_configured_message(_PROFILE_STORE_NOUN), extra={"code": _PROFILE_STORE_CODE})
 
 
 def _recycle_class_keys(keys: Iterable[str]) -> list[str]:
@@ -141,7 +127,7 @@ async def get_profile(name: str) -> dict[str, Any]:
     This authed ``secret``-fenced door round-trips values through the editor; masking is display-side only,
     never on the wire. 404 for an absent name.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         body = await _profile_store().get_active_body(name)
     except SettingsProfileNotFoundError as exc:
@@ -162,19 +148,22 @@ async def put_profile(name: str, description: str, env: dict[str, str], secret_k
     Returns ``{ok: true, version}`` — NEVER the stored body, so a secret never re-emits on the write path.
     A reserved ``@``-prefixed name is a loud 400. The profile's DECLARED env is run through the shared
     boundary validator (``ConfigService.validate_profile_env``): a payload carrying an X-band key, setting a
-    key the deployment sets to a value other than its stored one, or leaving a manifest ``!ENV`` marker
-    dangling is refused at save time, naming the key.
+    key the deployment sets to a value other than its stored one, holding a value its settings group
+    refuses, or leaving a manifest ``!ENV`` marker dangling is refused at save time, naming the key, or the
+    group where it refuses its settings as a whole. What is already stored is not held against the profile:
+    a group that cannot be read under the env stored now refuses only what it names of the settings the
+    profile changes.
     """
     if name.startswith(RESERVED_PROFILE_PREFIX):
         raise BadRequestError(
             f"settings profile name {name!r} is reserved: "
             f"names starting with {RESERVED_PROFILE_PREFIX!r} are not allowed"
         )
-    _require_profile_store()
+    require_versioned_store()
     body = SettingsProfileBody(description=description, env=env, secret_keys=secret_keys)
-    # Refuse a profile that carries a deployment X-band key, sets a key the deployment sets,
-    # or leaves a dangling !ENV marker BEFORE it is persisted — the same replace-semantics validation the apply pipeline
-    # runs, so an unappliable profile is never committed.
+    # Refuse a profile that carries a deployment X-band key, sets a key the deployment sets, holds a
+    # value its settings group refuses, or leaves a dangling !ENV marker BEFORE it is persisted — the same
+    # replace-semantics validation the apply pipeline runs, judged against the env stored now.
     with translate_config_invariants(BadRequestError):
         try:
             service = ConfigService.from_app()
@@ -203,6 +192,7 @@ async def put_profile(name: str, description: str, env: dict[str, str], secret_k
 @operation(
     summary="Delete a settings profile",
     tags=["config"],
+    destructive=True,
     errors=[NotFoundError, NotSupportedError],
     response_model=OkResult,
 )
@@ -211,7 +201,7 @@ async def delete_profile(name: str) -> dict[str, Any]:
 
     404 for an absent name.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         await _profile_store().soft_delete(name)
     except SettingsProfileNotFoundError as exc:
@@ -236,7 +226,7 @@ async def diff_profile(name: str) -> dict[str, Any]:
     upfront, named: the changed bus-reaching keys, and the keys the deployment sets that the profile
     sets to a value other than the stored one. 404 for an absent name.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         body = await _profile_store().get_active_body(name)
     except SettingsProfileNotFoundError as exc:
@@ -289,7 +279,7 @@ async def list_profile_versions(name: str) -> list[dict[str, Any]]:
 
     404 for an absent name.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         versions = await _profile_store().list_versions(name)
     except SettingsProfileNotFoundError as exc:
@@ -311,7 +301,7 @@ async def get_profile_version(name: str, version: str) -> dict[str, Any]:
     The body is ``{description, env, secret_keys}``. A non-integer segment is a 400, an unknown version
     a 404.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         version_num = int(version)
     except ValueError as exc:
@@ -342,7 +332,7 @@ async def rollback_profile(name: str, version: int) -> dict[str, Any]:
     Returns ``{ok: true, version}``. 404 for an absent name or version. A store-only re-point — the live
     process is realigned by a later apply, not by this door.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         record = await _profile_store().rollback(name, version)
     except SettingsProfileVersionNotFoundError as exc:
@@ -360,8 +350,9 @@ async def _save_previous_version(stored_env: dict[str, str]) -> None:
     the deployment sets later is refused on ``@previous`` as on any profile. The snapshot has
     the shape of every other profile: ``env`` is the band's rows without the secret-marks
     variable, ``secret_keys`` the band's own stored marks, so applying it (:func:`_profile_env`)
-    writes the band back exactly. Never carries env VALUES onto any report — this is a store
-    write, not a response.
+    writes the band back exactly; that apply does not judge the values, so one its settings group
+    refuses is restored too, except one of the settings the validation itself reads. Never
+    carries env VALUES onto any report — this is a store write, not a response.
     """
     store = _profile_store()
     body = SettingsProfileBody(
@@ -415,15 +406,19 @@ async def apply_profile(name: str) -> Any:
     ``fanout`` says what the reload broadcast reached. ``fresh`` is the per-kind new ready lives
     observed since the pre-apply snapshot, capacity evidence never claimed as any target's
     successor. ``refused`` is ``[]``:
-    a refusal (X-band key, a key the deployment sets, dangling ``!ENV``, a bus-reaching key no
-    recycle can carry) aborts upfront with a loud 400 naming the key, before anything is snapshotted, built,
-    or persisted. ``awaiting_respawn`` names the workers (name + keys) still awaiting a respawn
+    a refusal (X-band key, a key the deployment sets, a value its settings group refuses, dangling
+    ``!ENV``, a bus-reaching key no recycle can carry) aborts upfront with a loud 400 naming the key, or
+    the group where it refuses its settings as a whole, before anything is snapshotted, built, or
+    persisted. ``@previous`` is applied without that check of values: it puts back an env that stood
+    before. A bad value of the few settings the server reads to check a write at all, the worker
+    bus's among them, still refuses it. ``awaiting_respawn`` names the workers (name + keys) still awaiting a respawn
     after the roll — when it converged, only the workers whose reload failed at their epoch
     build: the stored config did not build on them and a restart may fail the same way, so the
-    roll leaves them running and lists them. ``span_release_error`` is ``null`` when the config
-    store released its exclusive write span after the env persisted, otherwise the store's error:
-    the env is persisted and the broadcast and roll reported here still ran, but the store may still
-    hold its write span until this worker exits. When the applier's own row reports a
+    roll leaves them running and lists them. ``span_release_error`` is ``null`` when the write
+    released everything it held after the env persisted, otherwise it names each release that
+    failed — the config store's write span, the stored files' records hold — with its error: the
+    env is persisted and the broadcast and roll reported here still ran, but what failed to release
+    may stay held until this worker exits. When the applier's own row reports a
     serve-affecting recycle key (or its state is unknown) and the roll converged, the applier's
     OWN recycle is armed as a post-reply graceful self-exit
     — after the HTTP body flushes, or once a projected tool call (MCP, ``tai tools run``, an
@@ -444,7 +439,7 @@ async def apply_profile(name: str) -> Any:
     the generation it ran on: a later call on the same session fails (streamable HTTP answers it 404,
     and an SSE session's stream closes), so the client starts a new session to go on.
     """
-    _require_profile_store()
+    require_versioned_store()
     try:
         body = await _profile_store().get_active_body(name)
     except SettingsProfileNotFoundError as exc:
@@ -452,7 +447,9 @@ async def apply_profile(name: str) -> Any:
     with translate_config_invariants(BadRequestError):
         try:
             outcome = await ConfigService.from_app().apply_replace_env(
-                _profile_env(body), save_previous=_save_previous_version
+                _profile_env(body),
+                save_previous=_save_previous_version,
+                judge_setting_values=name != PREVIOUS_PROFILE_NAME,
             )
         except ValueError as exc:
             raise BadRequestError(str(exc)) from exc

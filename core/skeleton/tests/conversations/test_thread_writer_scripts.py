@@ -14,7 +14,7 @@ import json
 import re
 
 import pytest
-from tai42_contract.conversations import CrossTargetMergeError, PersonAddress
+from tai42_contract.conversations import API_CONVERSATIONS_MESSAGES_DOOR_NAME, CrossTargetMergeError, PersonAddress
 
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.persons import PairingTarget, PersonErasingError, _address_key_of, thread_door
@@ -75,7 +75,7 @@ def test_the_door_names_the_target_and_the_door_address_the_person_store_keys():
     assert json.loads(thread_door(ROUTE, T_A) or "") == ["agent", "echo", _address_key_of(channel_address(A))]
     api = _api_route("chat")
     client = _api_client_address("caller/1", "end-user-1")
-    api_address = PersonAddress(door="api", address=client, routes=["chat"], linked_at=NOW)
+    api_address = PersonAddress(door="api:conversations-messages", address=client, routes=["chat"], linked_at=NOW)
     assert json.loads(thread_door(api, route_thread_id("chat", client)) or "") == [
         "agent",
         "echo",
@@ -376,6 +376,36 @@ async def test_a_refused_link_leaves_the_absorbed_ids_and_pointers(line, refusal
     assert (await into(line, "q"), await into(line, "r")) == (None, "q")
 
 
+async def test_a_link_keeps_one_address_string_on_one_channel_under_two_identities(line):
+    # A channel address is keyed by its door, its address and our_identity: one handle texted at
+    # two identities of one channel is two addresses, so the link folds both in.
+    await seed(line, "p", channel_address(A), age_days=2)
+    await seed(line, "q", channel_address(A, "+15550001112"), age_days=1)
+
+    survivor = await line.manager.persons.merge("p", "q")
+
+    assert {(addr.door, addr.address, addr.our_identity) for addr in survivor.addresses} == {
+        ("channel:twilio", A, IDENTITY),
+        ("channel:twilio", A, "+15550001112"),
+    }
+
+
+async def test_a_link_of_two_api_addresses_with_one_address_string_is_refused(line):
+    # An api address carries no our_identity, so one address string on the api door is one address.
+    def api_address() -> PersonAddress:
+        return PersonAddress(
+            door=API_CONVERSATIONS_MESSAGES_DOOR_NAME, address="alice/user-1", routes=["chat"], linked_at=NOW
+        )
+
+    await seed(line, "p", api_address(), age_days=2)
+    await seed(line, "q", api_address(), age_days=1)
+
+    with pytest.raises(RuntimeError, match="owned by both persons"):
+        await line.manager.persons.merge("p", "q")
+
+    assert await line.redis.exists(line.store.settings.keyspace.person_key("q")) == 1
+
+
 async def test_the_ensure_unlink_and_locale_change_leave_every_pointer_and_stamp(line):
     persons = line.manager.persons
     await seed(line, "p", channel_address(A), age_days=2)
@@ -388,7 +418,7 @@ async def test_the_ensure_unlink_and_locale_change_leave_every_pointer_and_stamp
     assert (existing.person_id, created) == ("p", False)
     await persons.set_locale("p", "en")
     await persons.set_locale("p", None)
-    await persons.detach("p", door="channel", channel="twilio", our_identity=IDENTITY, address=B)
+    await persons.detach("p", door="channel:twilio", our_identity=IDENTITY, address=B)
 
     assert (await into(line, "q"), await absorbed(line, "p"), await stamps(line)) == before
 
@@ -488,7 +518,7 @@ async def test_the_recorded_routes_are_read_with_the_addresses_and_left_by_every
 
     assert read.thread_routes == {"p": ["line", "line-x"], "q": ["line", "line-y"]}
     await persons.set_locale("p", "en")
-    await persons.detach("p", door="channel", channel="twilio", our_identity=IDENTITY, address=C)
+    await persons.detach("p", door="channel:twilio", our_identity=IDENTITY, address=C)
     await line.store.drop_thread("line", person_thread_id("p"))
     assert (await _recorded(line, "p"), await _recorded(line, "q")) == ({"line-x"}, {"line-y"})
     assert await persons.mark_erasing("p") is True

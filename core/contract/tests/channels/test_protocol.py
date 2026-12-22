@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -235,13 +236,13 @@ def test_signal_working_is_optional_and_does_not_tighten_the_check():
     assert not hasattr(Channel, "signal_working")
 
 
-def test_withdraw_is_optional_and_does_not_tighten_the_check():
-    from tai42_contract.channels import Channel, ChannelDelivery, ChannelNotification, ChannelWithdrawal
+def test_settle_is_optional_and_does_not_tighten_the_check():
+    from tai42_contract.channels import Channel, ChannelDelivery, ChannelNotification, ChannelSettlement
 
-    # ``withdraw`` follows the optional-member convention: not a Protocol member, so a
-    # channel that keeps nothing withdrawable omits it and is still a Channel; a channel
-    # that declares it is read the same way, with ``getattr(channel, "withdraw", None)``.
-    class _NoWithdraw:
+    # ``settle`` follows the optional-member convention: not a Protocol member, so a
+    # channel that keeps and shows nothing of a question omits it and is still a Channel; a
+    # channel that declares it is read the same way, with ``getattr(channel, "settle", None)``.
+    class _NoSettle:
         def resolve_address(self, recipient: str | None, sender_identity: str | None) -> Any:
             return _address()
 
@@ -251,20 +252,23 @@ def test_withdraw_is_optional_and_does_not_tighten_the_check():
         async def notify(self, notification: ChannelNotification) -> Any:
             return _outcome()
 
-    class _WithWithdraw(_NoWithdraw):
+    class _WithSettle(_NoSettle):
         def __init__(self) -> None:
-            self.withdrawn: list[ChannelWithdrawal] = []
+            self.settled: list[ChannelSettlement] = []
 
-        async def withdraw(self, withdrawal: ChannelWithdrawal) -> None:
-            self.withdrawn.append(withdrawal)
+        async def settle(self, settlement: ChannelSettlement) -> None:
+            self.settled.append(settlement)
 
-    no_withdraw = _NoWithdraw()
-    with_withdraw = _WithWithdraw()
-    assert isinstance(no_withdraw, Channel)
-    assert isinstance(with_withdraw, Channel)
-    assert getattr(no_withdraw, "withdraw", None) is None
-    member = getattr(with_withdraw, "withdraw", None)
+    no_settle = _NoSettle()
+    with_settle = _WithSettle()
+    assert isinstance(no_settle, Channel)
+    assert isinstance(with_settle, Channel)
+    assert getattr(no_settle, "settle", None) is None
+    member = getattr(with_settle, "settle", None)
     assert member is not None
-    asyncio.run(member(ChannelWithdrawal(interaction_id="int-1", recipient="alice")))
-    assert with_withdraw.withdrawn == [ChannelWithdrawal(interaction_id="int-1", recipient="alice")]
-    assert not hasattr(Channel, "withdraw")
+    settlement = ChannelSettlement(
+        interaction_id="int-1", recipient="alice", timeout_at=datetime(2030, 1, 1, tzinfo=UTC), end="answered"
+    )
+    asyncio.run(member(settlement))
+    assert with_settle.settled == [settlement]
+    assert not hasattr(Channel, "settle")

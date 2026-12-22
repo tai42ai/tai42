@@ -26,12 +26,19 @@ _SCOPES = {"page", "member_row", "invite_row"}
 
 
 def _assert_rows_carry_provider_name(directory: dict[str, Any], provider_name: str) -> None:
-    """Every member and invite row carries the owning provider's declared name.
+    """Every provider's member row and every invite row carries the owning provider's declared name.
 
-    One accounts provider owns every row here, so each row names the same provider the
-    catalog's actions name.
+    One accounts provider owns every provider's row here, so each names the same provider the
+    catalog's actions name. A person the platform holds — a ``human`` principal no provider
+    lists — has a row with no provider: its ``provider_name`` and ``handle`` null, no actions.
     """
-    for row in [*directory["members"], *directory["invites"]]:
+    provider_rows = [row for row in directory["members"] if row["handle"] is not None]
+    for row in directory["members"]:
+        if row["handle"] is None:
+            assert row["provider_name"] is None, row
+            assert row["email"] is None, row
+            assert row["action_keys"] == [], row
+    for row in [*provider_rows, *directory["invites"]]:
         assert isinstance(row["provider_name"], str), row
         assert row["provider_name"].strip(), row
         assert row["provider_name"] == provider_name, (row, provider_name)

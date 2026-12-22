@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
 
 import anyio
 import pytest
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import in_virtual_time
 
 import tai42_skeleton.connectors.runtime.locks as locks
 from tai42_skeleton.connectors.runtime.locks import (
@@ -55,11 +56,7 @@ class FakeRedis:
 @pytest.fixture
 def install_redis(monkeypatch):
     def _install(redis):
-        @asynccontextmanager
-        async def fake_client_ctx(client_cls, settings=None, **kwargs):
-            yield redis
-
-        monkeypatch.setattr(locks, "client_ctx", fake_client_ctx)
+        monkeypatch.setattr(locks, "client_ctx", client_ctx_yielding(redis))
         return redis
 
     return _install
@@ -222,6 +219,7 @@ async def _hold_until_cancelled() -> None:
         await asyncio.sleep(10)
 
 
+@in_virtual_time
 async def test_a_body_cancelled_by_wait_for_gives_the_key_back(install_redis):
     redis = install_redis(SlowReleaseRedis())
     with pytest.raises(TimeoutError):
@@ -230,6 +228,7 @@ async def test_a_body_cancelled_by_wait_for_gives_the_key_back(install_redis):
     assert await _acquire(CID) is not None
 
 
+@in_virtual_time
 async def test_a_body_cancelled_by_an_anyio_scope_gives_the_key_back(install_redis):
     redis = install_redis(SlowReleaseRedis())
     with anyio.move_on_after(0.05) as scope:
@@ -239,6 +238,7 @@ async def test_a_body_cancelled_by_an_anyio_scope_gives_the_key_back(install_red
     assert await _acquire(CID) is not None
 
 
+@in_virtual_time
 async def test_a_release_that_never_answers_ends_at_its_deadline(install_redis, monkeypatch, caplog):
     redis = install_redis(SlowReleaseRedis(release_delay=30))
     monkeypatch.setattr(locks, "RELEASE_DEADLINE_SECONDS", 0.1)
@@ -246,7 +246,7 @@ async def test_a_release_that_never_answers_ends_at_its_deadline(install_redis, 
     with caplog.at_level(logging.WARNING, logger=locks.__name__):
         async with connection_lock(CID):
             pass
-    assert asyncio.get_running_loop().time() - started < 1.0
+    assert asyncio.get_running_loop().time() - started == pytest.approx(locks.RELEASE_DEADLINE_SECONDS)
     assert redis.value is not None  # left to its expiry
     assert any("will expire via PX" in record.message for record in caplog.records)
 

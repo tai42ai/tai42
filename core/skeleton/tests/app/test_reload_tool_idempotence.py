@@ -21,6 +21,8 @@ from __future__ import annotations
 
 import asyncio
 
+import pytest
+
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 
@@ -39,6 +41,7 @@ _MANIFEST = Manifest.model_validate(
 )
 
 
+@pytest.mark.usefixtures("as_the_platform")
 def test_start_is_idempotent_for_the_component_surface():
     """A second ``start()`` while the tool, prompt, resource, and resource template
     are already registered — the re-fire a reload performs, with no caller-side

@@ -6,9 +6,10 @@ name: fleet-e2e
 # tested source sha. This checks that sha out (pinning the source repo) and runs
 # this repo's harness at the tai42 ref the payload declares (default main), so a
 # paired change is tested tree-against-tree. It runs the browser suite — with the
-# marketplace-gated legs (`TAI_E2E_MARKETPLACE=1`) for the marketplace repo — and
-# posts a `fleet-e2e` commit status back to the source sha. Branch protection on
-# the source repo requires that status, so this is the gate.
+# marketplace-gated legs (`TAI_E2E_MARKETPLACE=1`) and the registry's public site
+# (`TAI_E2E_MARKETPLACE_SITE=1`) for the marketplace repo — and posts a `fleet-e2e`
+# commit status back to the source sha. Branch protection on the source repo
+# requires that status, so this is the gate.
 #
 # The allowlist is these two front-end repos — every packaged member lives in
 # this repo and gates through the in-repo ci.yml, so there is nothing else to
@@ -114,8 +115,8 @@ jobs:
         if: env.TAI_E2E_TARGET == ''
       - name: Resolve the source repo and marketplace gate
         # The marketplace repo runs the marketplace-gated legs
-        # (TAI_E2E_MARKETPLACE=1); tai-studio runs the plain studio browser suite.
-        # An unknown repo fails loudly.
+        # (TAI_E2E_MARKETPLACE=1) and its site's specs (TAI_E2E_MARKETPLACE_SITE=1);
+        # tai-studio runs the plain studio browser suite. An unknown repo fails loudly.
         id: src
         env:
           SRC_REPO: ${{ github.event.client_payload.repo }}
@@ -126,12 +127,16 @@ jobs:
             tai-marketplace)
               echo "marketplace=true" >> "$GITHUB_OUTPUT"
               echo "TAI_E2E_MARKETPLACE=1" >> "$GITHUB_ENV"
+              echo "TAI_E2E_MARKETPLACE_SITE=1" >> "$GITHUB_ENV"
               # Dispatch the source sha under test to the harness so the registry
               # boots at that exact commit (not the checked-in pin). Same sha guard
               # the status/checkout steps apply — a malformed ref never reaches the
               # install spec.
               [[ "$SRC_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad sha: $SRC_REF"; exit 1; }
-              echo "TAI_E2E_MARKETPLACE_REF=$SRC_REF" >> "$GITHUB_ENV" ;;
+              echo "TAI_E2E_MARKETPLACE_REF=$SRC_REF" >> "$GITHUB_ENV"
+              # The dispatched sha lives under this repository's own owner, the one
+              # its status is posted to.
+              echo "TAI_E2E_MARKETPLACE_OWNER=$GITHUB_REPOSITORY_OWNER" >> "$GITHUB_ENV" ;;
             tai-studio)
               echo "marketplace=false" >> "$GITHUB_OUTPUT" ;;
             *) echo "::error::source repo not in fleet: $SRC_REPO"; exit 1 ;;
@@ -140,7 +145,7 @@ jobs:
         if: env.TAI_E2E_TARGET == '' && steps.src.outputs.marketplace == 'true'
         env:
           MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-        run: git config --global url."https://x-access-token:${MP_TOKEN}@github.com/tai42ai/".insteadOf "https://github.com/tai42ai/"
+        run: git config --global url."https://x-access-token:${MP_TOKEN}@github.com/${TAI_E2E_MARKETPLACE_OWNER}/".insteadOf "https://github.com/${TAI_E2E_MARKETPLACE_OWNER}/"
       - name: Sync the locked venv
         # The registry is not in the lock; a marketplace leg installs it out-of-band
         # at boot into its OWN dedicated venv from its pinned ref (see
@@ -160,10 +165,18 @@ jobs:
         env:
           SRC_REPO: ${{ github.event.client_payload.repo }}
           SRC_REF: ${{ github.event.client_payload.ref }}
+          # A dispatched sha lives under this repository's own owner; an undispatched
+          # tai-studio is read from the owner the repository variable names.
+          STUDIO_OWNER: ${{ github.event.client_payload.repo != 'tai-studio' && vars.TAI_E2E_REPO_OWNER || github.repository_owner }}
         run: |
           set -euo pipefail
           [[ "$SRC_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad sha: $SRC_REF"; exit 1; }
-          git clone https://github.com/tai42ai/tai-studio
+          if ! git clone "https://github.com/${STUDIO_OWNER}/tai-studio"; then
+            # A dispatched tai-studio is read from this repository's owner, not the variable's.
+            [ "$SRC_REPO" = "tai-studio" ] ||
+              echo "::error::could not clone ${STUDIO_OWNER}/tai-studio; if that owner has none, set the repository variable TAI_E2E_REPO_OWNER to the owner of a tai-studio repository"
+            exit 1
+          fi
           if [ "$SRC_REPO" = "tai-studio" ]; then
             # Fetch the commit itself: a clone carries only what its refs reach, so a
             # dispatched sha whose branch has since moved on or gone is absent from the
@@ -188,21 +201,18 @@ jobs:
             echo ""
             echo "Browser suite ran against tai-studio @ \`$studio_sha\`."
           } >> "$GITHUB_STEP_SUMMARY"
-      - name: Clone tai-marketplace (dispatched sha when marketplace-dispatched, else main)
+      - name: Clone tai-marketplace at the dispatched sha
         if: env.TAI_E2E_TARGET == '' && steps.src.outputs.marketplace == 'true'
         env:
           MP_TOKEN: ${{ secrets.RELEASE_PLEASE_TOKEN }}
-          SRC_REPO: ${{ github.event.client_payload.repo }}
           SRC_REF: ${{ github.event.client_payload.ref }}
         run: |
           set -euo pipefail
           [[ "$SRC_REF" =~ ^[0-9a-f]{40}$ ]] || { echo "::error::bad sha: $SRC_REF"; exit 1; }
-          git clone "https://x-access-token:${MP_TOKEN}@github.com/tai42ai/tai-marketplace"
-          if [ "$SRC_REPO" = "tai-marketplace" ]; then
-            # Fetch the commit itself, for the same reason as the studio clone above.
-            git -C tai-marketplace fetch origin "$SRC_REF"
-            git -C tai-marketplace checkout --detach "$SRC_REF"
-          fi
+          git clone "https://x-access-token:${MP_TOKEN}@github.com/${GITHUB_REPOSITORY_OWNER}/tai-marketplace"
+          # Fetch the commit itself, for the same reason as the studio clone above.
+          git -C tai-marketplace fetch origin "$SRC_REF"
+          git -C tai-marketplace checkout --detach "$SRC_REF"
       - name: Build the Studio SPA
         uses: ./.github/actions/studio-spa
         with:

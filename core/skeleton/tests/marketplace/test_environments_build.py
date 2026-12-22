@@ -7,11 +7,14 @@ real virtual environment.
 
 from __future__ import annotations
 
-import os
 import re
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
+from tai42_kit.capability_testing import argv_without_capabilities
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tests._fakes.plugin_environment_dists import LayingPip
 
 from tai42_skeleton.marketplace.compat import declared_compat, running_contract_version
@@ -36,10 +39,22 @@ from tai42_skeleton.marketplace.errors import (
     UndeclaredServerCommandError,
 )
 
+from ._environment_builds import build_ids
+
 _SUBJECT = "cannot install tai42/toolbox 1.0.0"
 _SERVER_SUBJECT = "cannot install tai42/srv 1.0.0"
 # The server packages the install store holds once a build is in use.
 _SERVERS = ("tai42-srv", "tai42-other")
+# Builds an empty plugin layer in the plugins directory its first argument names, its refusals opened
+# by its second.
+_LAYER_BUILD = """\
+import asyncio, sys
+from pathlib import Path
+from tai42_skeleton.marketplace.environments.build import build_layer
+from tai42_skeleton.marketplace.pip import run_pip
+
+asyncio.run(build_layer(Path(sys.argv[1]), [], pip_runner=run_pip, subject=sys.argv[2]))
+"""
 
 
 def _pin(
@@ -49,11 +64,6 @@ def _pin(
         input=BuildInput(ref=f"tai42/{name}", package=f"tai42-{name}", version=version, source=source, sha256=sha256),
         artifact_ref=None if source == "pypi" else f"https://codeload.github.com/tai42ai/{name}/tar.gz/refs/tags/v1",
     )
-
-
-def _builds(environment_root: Path) -> list[str]:
-    builds = environment_root / "builds"
-    return sorted(entry.name for entry in builds.iterdir()) if builds.is_dir() else []
 
 
 # -- the plugin layer ------------------------------------------------------------------
@@ -74,7 +84,7 @@ async def test_the_layer_is_one_pip_call_of_every_pin_constrained_to_the_image(t
     assert pip.constraints == [expected]
     # The build was renamed into place with its record, written last.
     assert build.path == layer_dir(tmp_path).build(build.build_id)
-    assert _builds(layer_dir(tmp_path).root) == [build.build_id]
+    assert build_ids(layer_dir(tmp_path).root) == [build.build_id]
     record = read_build_record(build.path)
     assert record is not None
     assert [item.label() for item in record.inputs] == ["tai42/a 1.0.0", "tai42/b 2.0.0"]
@@ -150,7 +160,7 @@ async def test_pip_finding_no_resolution_is_a_dependency_conflict_naming_pip_s_r
         f"{_SUBJECT}: its dependencies conflict with the installed plugins or this image — ERROR: Cannot install"
     )
     assert "Collecting x" not in str(caught.value)
-    assert _builds(layer_dir(tmp_path).root) == []
+    assert build_ids(layer_dir(tmp_path).root) == []
 
 
 async def test_any_other_pip_failure_raises_as_pip_reported_it(tmp_path: Path) -> None:
@@ -161,7 +171,7 @@ async def test_any_other_pip_failure_raises_as_pip_reported_it(tmp_path: Path) -
 
     assert "No matching distribution" in caught.value.output
 
-    assert _builds(layer_dir(tmp_path).root) == []
+    assert build_ids(layer_dir(tmp_path).root) == []
 
 
 async def test_a_layer_holding_an_image_distribution_is_refused(tmp_path: Path) -> None:
@@ -175,7 +185,7 @@ async def test_a_layer_holding_an_image_distribution_is_refused(tmp_path: Path) 
         r"this image provides pytest \1 and a plugin cannot replace it",
         str(caught.value),
     )
-    assert _builds(layer_dir(tmp_path).root) == []
+    assert build_ids(layer_dir(tmp_path).root) == []
 
 
 async def test_a_layer_requirement_neither_the_layer_nor_the_image_meets_is_refused(tmp_path: Path) -> None:
@@ -188,7 +198,7 @@ async def test_a_layer_requirement_neither_the_layer_nor_the_image_meets_is_refu
         f"{_SUBJECT}: tai42-a 1.0.0 requires tai42-absent-dependency>=1; "
         "neither the plugin layer nor the image provides tai42-absent-dependency"
     )
-    assert _builds(layer_dir(tmp_path).root) == []
+    assert build_ids(layer_dir(tmp_path).root) == []
 
 
 async def test_a_github_pin_installs_its_archive_kept_by_content_hash(
@@ -221,14 +231,25 @@ async def test_a_github_pin_without_its_recorded_archive_raises(tmp_path: Path) 
         await build_layer(tmp_path, [_pin("a", source="github")], pip_runner=LayingPip(), subject=_SUBJECT)
 
 
-@pytest.mark.skipif(os.geteuid() == 0, reason="root writes through directory permissions")
-async def test_an_unwritable_plugins_directory_raises_naming_it(tmp_path: Path) -> None:
+def test_an_unwritable_plugins_directory_raises_naming_it(tmp_path: Path) -> None:
     tmp_path.chmod(0o500)
     try:
-        with pytest.raises(PluginsDirError, match=rf"plugins directory {re.escape(str(tmp_path))} is not writable"):
-            await build_layer(tmp_path, [], pip_runner=LayingPip(), subject=_SUBJECT)
+        build = subprocess.run(
+            argv_without_capabilities([sys.executable, "-c", _LAYER_BUILD, str(tmp_path), _SUBJECT]),
+            capture_output=True,
+            text=True,
+            timeout=WAIT_TIMEOUT_S,
+            check=False,
+        )
     finally:
         tmp_path.chmod(0o700)
+
+    assert build.returncode == 1, build.stderr
+    assert re.fullmatch(
+        rf"tai42_skeleton\.marketplace\.errors\.PluginsDirError: plugins directory {re.escape(str(tmp_path))} "
+        r"is not writable: \[Errno 13\] Permission denied: .*",
+        build.stderr.splitlines()[-1],
+    )
 
 
 # -- a server package's environment --------------------------------------------------------
@@ -265,7 +286,7 @@ async def test_a_failed_server_build_deletes_its_directory(tmp_path: Path) -> No
             tmp_path, _pin("srv"), servers=_SERVERS, pip_runner=LayingPip(fail="boom"), subject=_SERVER_SUBJECT
         )
 
-    assert _builds(server_dir(tmp_path, "tai42-srv").root) == []
+    assert build_ids(server_dir(tmp_path, "tai42-srv").root) == []
 
 
 @pytest.mark.parametrize("command", [None, "python"], ids=["pip-fails", "undeclared-command"])
@@ -289,7 +310,7 @@ async def test_a_refused_server_build_beside_a_built_environment_keeps_it(tmp_pa
             tmp_path, _server_pin("python"), servers=_SERVERS, pip_runner=_server_pip(), subject=_SERVER_SUBJECT
         )
 
-    assert _builds(server_dir(tmp_path, "tai42-srv").root) == [built.build_id]
+    assert build_ids(server_dir(tmp_path, "tai42-srv").root) == [built.build_id]
 
 
 def _server_pin(*commands: str) -> PluginPin:
@@ -319,7 +340,7 @@ async def test_a_server_build_whose_every_command_is_a_console_script_of_its_pac
     )
 
     assert read_build_record(build.path) is not None
-    assert _builds(server_dir(tmp_path, "tai42-srv").root) == [build.build_id]
+    assert build_ids(server_dir(tmp_path, "tai42-srv").root) == [build.build_id]
 
 
 @pytest.mark.parametrize("command", ["python", "dep-tool", "bin/srv-mcp"])
@@ -339,7 +360,7 @@ async def test_a_server_command_that_is_not_a_console_script_of_its_package_is_r
         f"tai42/srv: mcp-server item srv_1 names command {command!r}, which is not a console script of package "
         "tai42-srv (its scripts: srv-mcp); an mcp-server command is a console script the package declares"
     )
-    assert _builds(server_dir(tmp_path, "tai42-srv").root) == []
+    assert build_ids(server_dir(tmp_path, "tai42-srv").root) == []
 
 
 # -- console scripts another server package exposes ---------------------------------------
@@ -376,7 +397,7 @@ async def test_a_server_package_declaring_a_script_another_server_exposes_is_ref
         "— uninstall the plugin that provides tai42-srv first, or choose a release that does not declare 'srv-mcp'"
     )
     assert not server_dir(tmp_path, "tai42-other").root.exists()
-    assert _builds(server_dir(tmp_path, "tai42-srv").root) == [first]
+    assert build_ids(server_dir(tmp_path, "tai42-srv").root) == [first]
 
 
 async def test_updating_a_server_package_keeps_its_own_script_names(tmp_path: Path) -> None:

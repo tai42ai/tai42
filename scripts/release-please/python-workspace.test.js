@@ -40,6 +40,32 @@ class TagReleases extends LocalGitHub {
 
 const VERSIONS = {core: '1.0.0', 'dep-a': '2.0.0', 'dep-b': '3.1.0', leaf: '0.5.0'};
 
+// The packages of the release-please config: every unit of VERSIONS, python by default.
+const PACKAGES = Object.fromEntries(Object.keys(VERSIONS).map(name => [name, {'package-name': name, component: name}]));
+
+function releaseConfig(packages) {
+  return JSON.stringify({
+    'release-type': 'python',
+    'include-component-in-tag': true,
+    'draft-pull-request': true,
+    plugins: [{type: 'python-workspace'}],
+    packages,
+  });
+}
+
+// A pending commit that adds a node package, never released, to the config and the manifest.
+const NODE_PACKAGE = {
+  message: 'feat: add the helper package',
+  files: {
+    'release-please-config.json': releaseConfig({
+      ...PACKAGES,
+      'core/helper': {'release-type': 'node', 'package-name': '@acme/helper', component: 'helper', 'skip-changelog': true},
+    }),
+    '.release-please-manifest.json': JSON.stringify({...VERSIONS, 'core/helper': '0.0.0'}),
+    'core/helper/package.json': '{\n  "name": "@acme/helper",\n  "version": "0.0.0"\n}\n',
+  },
+};
+
 const repositories = [];
 after(() => {
   for (const repo of repositories) fs.rmSync(repo, {recursive: true, force: true});
@@ -60,15 +86,8 @@ function repository(pending) {
       fs.writeFileSync(path.join(repo, file), content);
     }
   };
-  const packages = Object.fromEntries(Object.keys(VERSIONS).map(name => [name, {'package-name': name, component: name}]));
   write({
-    'release-please-config.json': JSON.stringify({
-      'release-type': 'python',
-      'include-component-in-tag': true,
-      'draft-pull-request': true,
-      plugins: [{type: 'python-workspace'}],
-      packages,
-    }),
+    'release-please-config.json': releaseConfig(PACKAGES),
     '.release-please-manifest.json': JSON.stringify(VERSIONS),
     ...Object.fromEntries(
       Object.entries(VERSIONS).map(([name, version]) => [
@@ -160,6 +179,27 @@ test('a member already in the release is not released twice and carries the rang
   assert.deepEqual(released(pr), {core: '2.0.0', 'dep-a': '2.0.1', 'dep-b': '3.2.0'});
   assert.deepEqual(calls[0], {core: '2.0.0', 'dep-b': '3.2.0'});
   assert.match(pr.body.releaseData.find(data => data.component === 'dep-b').notes, /dep-b\/pyproject\.toml/);
+});
+
+test('a node package is released beside the workspace and the query is not asked about it', async () => {
+  const repo = repository([...CORE_MAJOR, NODE_PACKAGE]);
+  const {calls, query} = stubQuery(() => [{path: 'dep-a', changes: [CORE_RANGE]}]);
+  const pr = await releasePullRequest(repo, query);
+  assert.deepEqual(released(pr), {core: '2.0.0', 'dep-a': '2.0.1', helper: '1.0.0'});
+  assert.deepEqual(calls, [{core: '2.0.0'}, {core: '2.0.0', 'dep-a': '2.0.1'}]);
+  assert.equal(manifestVersions(pr)['core/helper'], '1.0.0');
+  assert.equal(manifestVersions(pr)['dep-a'], '2.0.1');
+  const versionUpdate = pr.updates.find(u => u.path === 'core/helper/package.json');
+  assert.equal(JSON.parse(versionUpdate.updater.updateContent('{"version": "0.0.0"}')).version, '1.0.0');
+});
+
+test('a release of a node package alone asks nothing and opens the one release pull request', async () => {
+  const repo = repository([NODE_PACKAGE]);
+  const {calls, query} = stubQuery(() => []);
+  const pr = await releasePullRequest(repo, query);
+  assert.deepEqual(released(pr), {helper: '1.0.0'});
+  assert.deepEqual(calls, []);
+  assert.equal(pr.headRefName, 'release-please--branches--main');
 });
 
 test('a unit with moved ranges outside the release-please config is refused loudly', async () => {

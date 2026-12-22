@@ -1,22 +1,12 @@
-"""A conversation AGENT route whose target config carries a state binding.
+"""A conversation route onto a session, its target config carrying a state binding, on the fake kind.
 
-The binding attaches a state with no ``subject_expr``, so the record lands under the visitor's
-thread. Its injection writes the agent's ``system_message`` (a field of the agent's run-tool input)
-from the record before the run; its update writes the run's value (``.``) and the injected input
-(``$input``) back to the record after a clean end. The scripted model answers the same whatever its
-input, so the injection is observed through the record the update writes, never through the reply.
+The binding attaches a state with no ``subject_expr``, so the record lands under the address's thread. Its injection
+writes the session's input ``text`` from the record before the turn; its update writes the turn's answer (``.``) back
+to the record after it. The template's script shows the thread lines the session was handed, so a line it neither
+produced nor received — an operator's send on the thread — reaches its next turn once.
 
-Legs:
-
-* a plain turn: the reply posts, and the record holds the agent's answer and the injected system
-  message — one update;
-* a parked turn applies nothing while it is parked; answering the park resumes the run, the resumed
-  answer posts to the visitor, and the record then holds the resumed answer — one more update, the
-  binding carried from the start to the resume;
-* a second answer to the resolved park is refused, and the record is unchanged.
-
-Gated on the module-capable checkpoint Redis, as the agent park/deliver spec: an agent run is
-park-capable only on a durable checkpoint provider.
+Legs: a route whose ``agent`` target opens a session per address, over two turns with an operator's send between them;
+and a route naming a session of its owner.
 """
 
 from __future__ import annotations
@@ -25,137 +15,111 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.llmstub import LlmStub
-from tai42_e2e.settings import HarnessSettings
-from tai42_e2e.webchat import WebChatClient
+from tai42_e2e.api_routes import api_route, route_message
+from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.session_deadline import SESSION_DEADLINE
+from tai42_e2e.session_rows import state
+from tai42_e2e.session_setup import template
+from tai42_e2e.state_records import declare_state, record_writes, thread_record_path, wait_record
 
-from ._agent_target_park_support import (
-    PARK_AGENT,
-    PARK_EXPIRY_SECONDS,
-    open_agent_target_web_visitor,
-    park_agent_target_message,
-    park_keys,
-)
 from ._bridge_support import BridgeHarness
-from ._state_record_support import declare_state, record_path, record_writes, wait_record, wait_subjects
 
-pytestmark = [
-    pytest.mark.needs(
-        "kind:channels:web",
-        "kind:identity",
-        "probe-tools",
-        "helper:llm",
-        "setting:agent",
-        "setting:checkpoint:redis",
-        "setting:conversations",
-        "setting:park_agent",
-        "setting:router:states",
-        "setting:seeded-access-control",
-        "store:redis",
-        "topology:replicas",
-    ),
-    pytest.mark.backendless,
-    pytest.mark.skipif(
-        HarnessSettings().is_real("llm"),
-        reason="scripted llm_stub is the 'llm' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
-]
-
-# The system message the injection writes while the record holds no ``note``.
-_DEFAULT_NOTE = "e2e binding note"
-_INJECTION_JQ = f'{{content: (.note // "{_DEFAULT_NOTE}")}}'
-_UPDATE_JQ = (
-    '[{op: "set", path: ["last"], value: .}, {op: "set", path: ["seen_note"], value: $input.system_message.content}]'
+pytestmark = pytest.mark.needs(
+    "kind:identity",
+    "setting:agent-kind:e2e-fake-kind",
+    "setting:conversations",
+    "setting:router:states",
+    "setting:seeded-access-control",
+    "store:redis",
 )
-_PROPERTIES = {"note": {"type": "string"}, "last": {"type": "string"}, "seen_note": {"type": "string"}}
+
+_SHOW_UNSEEN = {"show_unseen": True}
+# The injection prefixes the turn's text with the record's ``last`` ("none" before any write); the update stores the
+# turn's answer as ``last``.
+_INJECTION_JQ = r'"\(.last // "none")|\($input.text)"'
+_UPDATE_JQ = '[{op: "set", path: ["last"], value: .}]'
 
 
-def _binding(state: str) -> dict[str, object]:
+def _binding(state_name: str) -> dict[str, object]:
     return {
         "states": [
             {
-                "state": state,
-                "input_injections": [{"jq": {"content": _INJECTION_JQ}, "into": "system_message"}],
+                "state": state_name,
+                "input_injections": [{"jq": {"content": _INJECTION_JQ}, "into": "text"}],
                 "updates": [{"jq": {"content": _UPDATE_JQ}}],
             }
         ]
     }
 
 
-async def _reply(web: WebChatClient, answer: str) -> None:
-    delivered = await web.frames(
-        until=lambda event, data: event == "chat.message" and data["direction"] == "out" and answer in data["text"],
-        deadline=60.0,
+async def _owner(bridge: BridgeHarness, uniq: Callable[[str], str], tag: str) -> tuple[str, ApiClient]:
+    """A key of its own and its client: the route runs as it and the session is its."""
+    runs_as = uniq(f"{tag}-exec")
+    return runs_as, bridge.api(token=await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"]))
+
+
+async def _bound(api: ApiClient, uniq: Callable[[str], str], kind: str, name: str) -> str:
+    """Declare a thread-keyed state and bind it, as the target's owner, on the target ``(kind, name)``; its name."""
+    state_name = uniq(f"{kind}_binding_status")
+    await declare_state(api, state_name, "thread", {"last": {"type": "string"}})
+    await api.put(
+        f"/api/conversation-configs/{kind}/{name}",
+        json={"multichannel": False, "greeting_template": None, "state_binding": _binding(state_name)},
     )
-    out_texts = [data["text"] for event, data in delivered if event == "chat.message" and data["direction"] == "out"]
-    assert any(text.strip() == answer for text in out_texts), f"the reply was not {answer!r}, saw {out_texts!r}"
+    saved = await api.get(f"/api/conversation-configs/{kind}/{name}")
+    assert saved["state_binding"]["states"][0]["state"] == state_name
+    return state_name
 
 
-async def test_agent_route_binding_applies_once_per_clean_end_and_holds_through_a_park(
-    agent_route_bridge: BridgeHarness, llm_stub: LlmStub, uniq: Callable[[str], str]
+async def _last_is(api: ApiClient, path: str, value: str, turn: str) -> None:
+    await wait_record(api, path, lambda record: record["data"].get("last") == value, f"{turn}'s update never landed")
+
+
+async def test_an_agent_route_s_session_turns_inject_update_and_are_handed_an_operator_s_line_once(
+    bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
-    bridge = agent_route_bridge
-    api = bridge.api()
-    state = uniq("agent_binding_status")
-    await declare_state(api, state, "thread", _PROPERTIES)
-    # An agent target's config accepts a state binding and reads it back.
-    await bridge.set_target_config(target_kind="agent", target_name=PARK_AGENT, state_binding=_binding(state))
-    saved = await api.get(f"/api/conversation-configs/agent/{PARK_AGENT}")
-    assert saved["state_binding"]["states"][0]["state"] == state
+    runs_as, api = await _owner(bridge, uniq, "sb-agent")
+    agent = await template(api, uniq, kind_settings=_SHOW_UNSEEN)
+    state_name = await _bound(api, uniq, "agent", agent)
+    route = uniq("sb-route").replace("_", "-")
+    await api_route(api, route, "agent", agent, runs_as)
+    user = uniq("sb-user")
 
-    plain_answer = uniq("ab-plain")
-    resumed_answer = uniq("ab-resumed")
-    llm_stub.script(
-        [
-            {"content": plain_answer},
-            {
-                "tool_call": {
-                    "name": "e2e_agent_async_ask",
-                    "arguments": {"question": uniq("ab-q"), "expiry_seconds": PARK_EXPIRY_SECONDS},
-                }
-            },
-            {"content": resumed_answer},
-        ]
+    # Turn 1: no record yet, so the injection prefixes "none"; the update stores the session's answer.
+    thread_id = (await route_message(api, route, user, "a", wait_seconds=0))["thread_id"]
+    path = await thread_record_path(api, state_name)
+    first = "echo: none|a"
+    await _last_is(api, path, first, "turn 1")
+
+    # An operator's line on the thread is the one line the session neither produced nor received.
+    await bridge.api().post(
+        f"/api/conversations/{route}/thread/messages", json={"thread_id": thread_id, "text": "from the operator"}
     )
 
-    web = await open_agent_target_web_visitor(bridge, uniq, "abind")
+    # Turn 2: the injection reads turn 1's update; the session is handed the operator's line.
+    await route_message(api, route, user, "b", wait_seconds=0)
+    second = f"echo: {first}|b [assistant: from the operator]"
+    await _last_is(api, path, second, "turn 2")
 
-    # A plain turn: the reply posts and the update writes the run's answer and the injected input.
-    assert (await web.send(uniq("ab-msg"))).status_code == 200
-    await _reply(web, plain_answer)
-    subject = (await wait_subjects(api, state, 1))[0]["subject"]
-    assert subject["kind"] == "thread"
-    path = record_path(state, subject)
-    plain = await wait_record(
-        api, path, lambda record: record["data"].get("last") == plain_answer, "the plain turn's update never landed"
-    )
-    assert plain["data"]["seen_note"] == _DEFAULT_NOTE
+    # Turn 3: the operator's line was handed once.
+    await route_message(api, route, user, "c", wait_seconds=0)
+    await _last_is(api, path, f"echo: {second}|c", "turn 3")
+    assert len(await record_writes(api, path)) == 3, "each turn applies its binding's updates exactly once"
+
+
+async def test_a_session_route_s_turn_injects_and_updates_through_the_session_s_binding(
+    bridge: BridgeHarness, uniq: Callable[[str], str]
+) -> None:
+    runs_as, api = await _owner(bridge, uniq, "sb-session")
+    agent = await template(api, uniq)
+    session = await api.post("/api/sessions", json={"agent": agent})
+    await state(api, session["id"], "idle", deadline=SESSION_DEADLINE)
+    state_name = await _bound(api, uniq, "session", session["id"])
+    route = uniq("sb-session-route").replace("_", "-")
+    await api_route(api, route, "session", session["id"], runs_as)
+
+    await route_message(api, route, uniq("sb-user"), "x", wait_seconds=0)
+
+    path = await thread_record_path(api, state_name)
+    await _last_is(api, path, "echo: none|x", "the turn")
     assert len(await record_writes(api, path)) == 1
-
-    # A parked turn applies nothing while it is parked.
-    interaction_id = await park_agent_target_message(bridge, web, uniq("ab-park"), park_keys(bridge))
-    parked = await api.get(path)
-    assert parked["data"] == plain["data"]
-    assert parked["seq"] == plain["seq"]
-
-    # The answer resumes the run: the resumed answer posts, and the binding carried from the start
-    # applies its update once over the resumed value.
-    answered = await bridge.api(port=bridge.stack.port_a).post(
-        f"/api/interactions/{interaction_id}/answer", json={"answer": "resume-me"}
-    )
-    assert answered["status"] == "answered"
-    await _reply(web, resumed_answer)
-    resumed = await wait_record(
-        api, path, lambda record: record["data"].get("last") == resumed_answer, "the resumed run's update never landed"
-    )
-    assert resumed["data"]["seen_note"] == _DEFAULT_NOTE
-    assert len(await record_writes(api, path)) == 2
-
-    # The resolved park refuses a second answer, and the record is unchanged.
-    late = await bridge.api(port=bridge.stack.port_a).request_raw(
-        "POST", f"/api/interactions/{interaction_id}/answer", json={"answer": "resume-me"}
-    )
-    assert late.status_code == 409, late.text
-    after = await api.get(path)
-    assert after["seq"] == resumed["seq"]
-    assert len(await record_writes(api, path)) == 2

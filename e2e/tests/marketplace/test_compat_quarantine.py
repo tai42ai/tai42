@@ -3,7 +3,7 @@
 
 A core upgrade strands an installed plugin whose declared contract range excludes the
 running contract: a core upgrade leaves the layer holding it; boot refuses until
-``tai plugins rebuild``, which leaves the plugin out of the layer and reports it; the
+``tai marketplace rebuild``, which leaves the plugin out of the layer and reports it; the
 inventory then shows it incompatible, and upgrade-all reports the honest
 ``no-compatible-version`` outcome — this module's registry publishes ONLY the narrow-range
 zeta 0.2.0, so no published version supports the running core.
@@ -34,20 +34,20 @@ from pathlib import Path
 import pytest
 from tai42_skeleton.marketplace.environments.layout import BuildInput
 
-from tai42_e2e import Infra, diagnostics
-from tai42_e2e.booting import allocate_and_build
+from tai42_e2e import Infra
+from tai42_e2e.booting import allocate_and_build, boot_seeded_stack, seed_nothing
 from tai42_e2e.catalog_seed import assert_zeta_ranges_bracket_running_contract, seed_zeta_listing
 from tai42_e2e.fixture_catalog import ZETA_INCOMPAT_VERSION, ZETA_PACKAGE, ZETA_REF, ZETA_TOOLS_MODULE
 from tai42_e2e.manifests import build_marketplace_quarantine_stack, build_marketplace_stack
 from tai42_e2e.marketplace import MarketplaceService
+from tai42_e2e.marketplace_installed import installed_payload, installed_refs
 from tai42_e2e.pkgsource import BuiltWheel, FixturePackageIndex
 from tai42_e2e.plugin_layer import lay_wheel_as_current_layer, record_install_row
 from tai42_e2e.stack import TaiStack
 
 from ._market_support import (
+    FIXTURE_INDEX_LEG,
     compat_block,
-    installed_payload,
-    installed_refs,
     layer_holds,
     outcomes_by_ref,
     run_rebuild,
@@ -55,6 +55,7 @@ from ._market_support import (
 )
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "store:postgres",
@@ -107,11 +108,11 @@ def _forge_strand(stack: TaiStack, narrow_wheel: BuiltWheel) -> None:
 
 
 def _rebuilt(stack: TaiStack, home: Path) -> subprocess.CompletedProcess[str]:
-    """Run ``tai plugins rebuild`` for ``stack``, raising with its output when it fails."""
+    """Run ``tai marketplace rebuild`` for ``stack``, raising with its output when it fails."""
     rebuilt = run_rebuild(stack, home)
     if rebuilt.returncode != 0:
         raise RuntimeError(
-            f"tai plugins rebuild failed (exit {rebuilt.returncode}): {rebuilt.stdout}\n{rebuilt.stderr}"
+            f"tai marketplace rebuild failed (exit {rebuilt.returncode}): {rebuilt.stdout}\n{rebuilt.stderr}"
         )
     return rebuilt
 
@@ -158,13 +159,14 @@ def strand_recovery(
 ) -> Iterator[StrandRecovery]:
     """The marketplace stack (zeta NOT wired into the manifest) stranded by a core upgrade and
     recovered: zeta's layer and row are forged under the running stack, a fresh serve start
-    is attempted, ``tai plugins rebuild`` runs, and serve starts again."""
-    root = tmp_path_factory.mktemp("marketplace-stranded")
-    resources, config = allocate_and_build(
-        infra, root, build_marketplace_stack, _resource_kwargs(marketplace_service, package_index), False
-    )
-    stack = TaiStack(config, infra, resources, root)
-    with stack, diagnostics.track(stack):
+    is attempted, ``tai marketplace rebuild`` runs, and serve starts again."""
+    with boot_seeded_stack(
+        infra,
+        tmp_path_factory.mktemp("marketplace-stranded"),
+        build_marketplace_stack,
+        seed_nothing,
+        resource_kwargs=_resource_kwargs(marketplace_service, package_index),
+    ) as (stack, _):
         _forge_strand(stack, narrow_only_zeta_registry)
         refusal: str | None = None
         try:
@@ -194,7 +196,7 @@ async def test_a_core_upgrade_strands_the_plugin_until_rebuild(strand_recovery: 
     # The stack then starts and serves, with zeta still recorded but not in the layer.
     stack = strand_recovery.stack
     assert not layer_holds(stack, ZETA_PACKAGE)
-    assert ZETA_REF in await installed_refs(stack)
+    assert ZETA_REF in await installed_refs(stack.api())
 
 
 async def test_incompatible_installed_manifest_plugin_aborts_boot(quarantine_boot_stack: TaiStack) -> None:
@@ -216,7 +218,7 @@ async def test_upgrade_all_reports_no_compatible_version(strand_recovery: Strand
     # — no published zeta version supports the running contract in this module's registry —
     # so it says so per ref instead of failing the batch or silently skipping the row.
     stranded_stack = strand_recovery.stack
-    before = await installed_payload(stranded_stack)
+    before = await installed_payload(stranded_stack.api())
     row = {r["ref"]: r for r in before["installed"]}[ZETA_REF]
     assert row["version"] == ZETA_INCOMPAT_VERSION
     compat = compat_block(row)
@@ -230,7 +232,7 @@ async def test_upgrade_all_reports_no_compatible_version(strand_recovery: Strand
     assert outcomes[ZETA_REF]["detail"]
 
     # The sweep touched nothing: the row and its incompatible verdict are unchanged.
-    after = await installed_payload(stranded_stack)
+    after = await installed_payload(stranded_stack.api())
     after_row = {r["ref"]: r for r in after["installed"]}[ZETA_REF]
     assert after_row["version"] == ZETA_INCOMPAT_VERSION
     assert compat_block(after_row)["status"] == "incompatible"

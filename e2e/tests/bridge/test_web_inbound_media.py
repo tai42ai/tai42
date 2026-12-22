@@ -12,10 +12,9 @@ A GET of the served url then returns the exact bytes with the sniffed ``Content-
 an attachment. Rejections are loud typed refusals; an unreferenced upload expires past its pending
 TTL, after which its bytes stay 404 and a bind refuses.
 
-Driven end to end over the live web-media stack (the web channel's public doors + the redis
+Driven end to end over the live web-media stack (the web channel's public routes + the redis
 conversations backend a bridged turn accepts into + storage-local as the blob provider + a real
-tool-target turn recording the payload it saw). The turn target is a tool dispatched by expression,
-so no LLM is involved.
+tool-target turn recording the payload it saw). The turn target is a tool dispatched by expression.
 """
 
 from __future__ import annotations
@@ -23,7 +22,8 @@ from __future__ import annotations
 import json
 import secrets
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from typing import cast
 
 import pytest
@@ -31,14 +31,13 @@ import redis as redis_lib
 from tai42_kit.conversations.inbound_media import inbound_media_placeholder
 
 from tai42_e2e.channel_stubs import TINY_PDF, TINY_PNG
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.waiting import wait_for_async
-from tai42_e2e.webchat import WebChatClient
 
-from ._bridge_support import MEDIA_REF_RE, BridgeHarness, wait_probe_record
+from ._bridge_support import MEDIA_REF_RE, BridgeHarness, open_visitor
 
-# The web-media stack boots twilio + whatsapp on their in-process stubs and scripts no LLM; a real
-# selection breaks the stubs, so the module steps aside when TAI_E2E_REAL names any of them.
+# The web-media stack boots twilio + whatsapp on their in-process stubs; a real
+# selection breaks the stubs, so the module is left out of the run when TAI_E2E_REAL names any of them.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:web",
@@ -48,10 +47,7 @@ pytestmark = [
         "setting:seeded-access-control",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("twilio", "whatsapp", "llm")),
-        reason="the web-media stubs are the mock leg; real legs run under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio", "whatsapp"),
 ]
 
 # The tool payload the bridged turn dispatches, recorded as one JSON string: the turn text, the
@@ -83,21 +79,13 @@ async def _create_tool_web_route(web_media: BridgeHarness, uniq: Callable[[str],
     await web_media.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr=_PAYLOAD_EXPR.format(probe=probe),
         reply_expr='"ok"',
     )
     return identity, probe
-
-
-async def _open_visitor(web_media: BridgeHarness, identity: str) -> WebChatClient:
-    """Open the chat page as a first-time visitor and adopt the minted, registered session."""
-    base_url = web_media.stack.origin(web_media.stack.port_b)
-    web, page = await WebChatClient.open_page(base_url, identity, store_url=web_media.stack.resources.redis_url)
-    assert page.status_code == 200, page.text
-    return web
 
 
 def _inbound_media_frame(frames: list[tuple[str, dict]]) -> dict | None:
@@ -113,17 +101,30 @@ def _cid() -> str:
     return secrets.token_urlsafe(16)
 
 
-def _expiry_score(web_media: BridgeHarness, media_id: str) -> float | None:
-    """The durable pending-horizon score for ``media_id`` (epoch seconds), or ``None`` once the
-    reaper has reclaimed the record — the same expiry index the seam's bind check reads."""
+@contextmanager
+def _media_meta(web_media: BridgeHarness) -> Iterator[tuple[redis_lib.Redis, str]]:
+    """A sync client on the stack's conversations Redis and the ingest's ``media-meta`` key prefix."""
     prefix = web_media.stack.config.env["CONVERSATIONS_PREFIX"]
     client = redis_lib.Redis.from_url(web_media.stack.resources.redis_url, decode_responses=True)
     try:
-        # redis-py types every command as the sync/async union; this client is sync.
-        score = cast("float | None", client.zscore(f"{prefix}:media-meta:expiry", media_id))
+        yield client, f"{prefix}:media-meta"
     finally:
         client.close()
-    return score
+
+
+def _expiry_score(web_media: BridgeHarness, media_id: str) -> float | None:
+    """The durable pending-horizon score for ``media_id`` (epoch seconds), or ``None`` once the
+    reaper has reclaimed the record — the same expiry index the seam's bind check reads."""
+    with _media_meta(web_media) as (client, keys):
+        # redis-py types every command as the sync/async union; this client is sync.
+        return cast("float | None", client.zscore(f"{keys}:expiry", media_id))
+
+
+def _holder(web_media: BridgeHarness, media_id: str) -> tuple[str, str]:
+    """``(pending, bound_record_id)`` of ``media_id``'s stored ownership state."""
+    with _media_meta(web_media) as (client, keys):
+        pending, holder = cast("list[str]", client.hmget(f"{keys}:{media_id}", ["pending", "bound_record_id"]))
+    return pending, holder
 
 
 @pytest.mark.needs("kind:storage")
@@ -131,7 +132,7 @@ async def test_upload_returns_pending_served_ref_that_404s_before_the_send_binds
     web_media: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     identity, _probe = await _create_tool_web_route(web_media, uniq, "up")
-    web = await _open_visitor(web_media, identity)
+    web = await open_visitor(web_media, identity)
 
     accepted = await web.upload(TINY_PNG, "photo.png", "image/png")
     assert accepted.status_code == 200, accepted.text
@@ -155,7 +156,7 @@ async def test_blank_text_send_binds_the_attachment_and_renders_media_only(
     web_media: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     identity, probe = await _create_tool_web_route(web_media, uniq, "blank")
-    web = await _open_visitor(web_media, identity)
+    web = await open_visitor(web_media, identity)
 
     up = (await web.upload(TINY_PNG, "photo.png", "image/png")).json()["data"]
     media_id, url = up["media_id"], up["url"]
@@ -173,7 +174,7 @@ async def test_blank_text_send_binds_the_attachment_and_renders_media_only(
 
     # The bridged turn carries the typed attachment AND the parity params, both keyed on the SERVED id;
     # the turn text is the media placeholder (accept refuses blank text).
-    recorded = await wait_probe_record(web_media, probe)
+    recorded = await wait_decoded_records(web_media.stack, probe)
     assert len(recorded) == 1, recorded
     seen = json.loads(recorded[0]["value"])
     assert seen["au"] == url, seen
@@ -200,7 +201,7 @@ async def test_captioned_send_carries_the_caption_as_the_turn_text(
     web_media: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     identity, probe = await _create_tool_web_route(web_media, uniq, "cap")
-    web = await _open_visitor(web_media, identity)
+    web = await open_visitor(web_media, identity)
 
     caption = uniq("cap-text")
     up = (await web.upload(TINY_PNG, "photo.png", "image/png")).json()["data"]
@@ -214,7 +215,7 @@ async def test_captioned_send_carries_the_caption_as_the_turn_text(
     assert frame["text"] == caption
     assert frame["media"] == [{"kind": "image", "url": url}], frame
 
-    recorded = await wait_probe_record(web_media, probe)
+    recorded = await wait_decoded_records(web_media.stack, probe)
     seen = json.loads(recorded[0]["value"])
     assert seen["m"] == caption, seen
     assert seen["au"] == url, seen
@@ -226,7 +227,7 @@ async def test_document_send_serves_as_a_download_attachment(
     web_media: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     identity, _probe = await _create_tool_web_route(web_media, uniq, "doc")
-    web = await _open_visitor(web_media, identity)
+    web = await open_visitor(web_media, identity)
 
     up = (await web.upload(TINY_PDF, "document.pdf", "application/pdf")).json()["data"]
     assert up["kind"] == "document"
@@ -260,7 +261,7 @@ async def test_a_body_over_the_route_bound_is_refused_by_the_body_limit(
     backstop's own 413 (no ``code``, naming the route's declared limit) — distinct from the seam's
     ``media_too_large``."""
     identity, _probe = await _create_tool_web_route(web_media, uniq, "toobig")
-    web = await _open_visitor(web_media, identity)
+    web = await open_visitor(web_media, identity)
 
     max_cap = int(web_media.stack.config.env["MEDIA_INGEST_MAX_VIDEO_BYTES"])
     over_bound = await web.upload(b"\x00" * (max_cap * 2), "big.bin", "application/octet-stream")
@@ -277,7 +278,7 @@ async def test_an_over_image_cap_png_under_the_route_bound_is_refused_by_the_sea
     """A PNG over the image cap but UNDER the route's body bound reaches the ingest seam, which refuses
     it mid-stream with 413 ``media_too_large`` (the derived kind's own tighter cap)."""
     identity, _probe = await _create_tool_web_route(web_media, uniq, "bigimg")
-    web = await _open_visitor(web_media, identity)
+    web = await open_visitor(web_media, identity)
 
     image_cap = int(web_media.stack.config.env["MEDIA_INGEST_MAX_IMAGE_BYTES"])
     oversized_png = TINY_PNG + b"\x00" * (image_cap + 512 - len(TINY_PNG))
@@ -291,7 +292,7 @@ async def test_an_html_body_declared_as_an_image_is_refused_as_a_disallowed_type
     web_media: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     identity, _probe = await _create_tool_web_route(web_media, uniq, "html")
-    web = await _open_visitor(web_media, identity)
+    web = await open_visitor(web_media, identity)
 
     refused = await web.upload(b"<!DOCTYPE html><html><body>x</body></html>", "fake.png", "image/png")
     assert refused.status_code == 415, refused.text
@@ -303,7 +304,7 @@ async def test_upload_is_unavailable_without_a_blob_provider(
     web_media_no_store: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     identity, _probe = await _create_tool_web_route(web_media_no_store, uniq, "nostore")
-    web = await _open_visitor(web_media_no_store, identity)
+    web = await open_visitor(web_media_no_store, identity)
 
     refused = await web.upload(TINY_PNG, "photo.png", "image/png")
     assert refused.status_code == 503, refused.text
@@ -314,7 +315,7 @@ async def test_an_unknown_attachment_id_refuses_the_send_as_unbindable(
     web_media: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     identity, _probe = await _create_tool_web_route(web_media, uniq, "unk")
-    web = await _open_visitor(web_media, identity)
+    web = await open_visitor(web_media, identity)
 
     # A valid-shape 43-char id nothing minted — binds to nothing.
     unknown = secrets.token_urlsafe(32)
@@ -324,20 +325,31 @@ async def test_an_unknown_attachment_id_refuses_the_send_as_unbindable(
 
 
 @pytest.mark.needs("kind:storage")
-async def test_the_same_attachment_in_a_second_message_is_already_bound(
+async def test_an_attachment_a_first_message_holds_is_carried_by_a_second_by_its_id(
     web_media: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
-    identity, _probe = await _create_tool_web_route(web_media, uniq, "reuse")
-    web = await _open_visitor(web_media, identity)
+    identity, probe = await _create_tool_web_route(web_media, uniq, "reuse")
+    web = await open_visitor(web_media, identity)
 
-    media_id = (await web.upload(TINY_PNG, "photo.png", "image/png")).json()["data"]["media_id"]
+    up = (await web.upload(TINY_PNG, "photo.png", "image/png")).json()["data"]
+    media_id, url = up["media_id"], up["url"]
     first = await web.send("first", attachment_ids=[media_id], client_message_id=_cid())
     assert first.status_code == 200, first.text
+    held = _holder(web_media, media_id)
+    assert held[0] == "0", held
 
-    # A DIFFERENT message (a fresh retry key → a fresh provider message id) cannot re-use the id.
+    # A DIFFERENT message (a fresh retry key → a fresh provider message id) carries the media by its id;
+    # the first message's record keeps holding it.
     second = await web.send("second", attachment_ids=[media_id], client_message_id=_cid())
-    assert second.status_code == 409, second.text
-    assert second.json()["code"] == "media_already_bound", second.text
+    assert second.status_code == 200, second.text
+    assert second.json()["data"]["message_id"] != first.json()["data"]["message_id"]
+    assert _holder(web_media, media_id) == held
+
+    recorded = await wait_decoded_records(web_media.stack, probe, count=2)
+    assert [json.loads(record["value"])["au"] for record in recorded] == [url, url], recorded
+    served = await web.get_media(url)
+    assert served.status_code == 200, served.text
+    assert served.content == TINY_PNG
 
 
 @pytest.mark.needs("kind:storage")
@@ -345,7 +357,7 @@ async def test_a_retry_with_the_same_client_message_id_binds_idempotently_into_o
     web_media: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     identity, _probe = await _create_tool_web_route(web_media, uniq, "retry")
-    web = await _open_visitor(web_media, identity)
+    web = await open_visitor(web_media, identity)
 
     media_id = (await web.upload(TINY_PNG, "photo.png", "image/png")).json()["data"]["media_id"]
     cid = _cid()
@@ -377,7 +389,7 @@ async def test_an_unreferenced_upload_expires_after_the_pending_ttl(
 ) -> None:
     web_media = web_media_expiry
     identity, _probe = await _create_tool_web_route(web_media, uniq, "expire")
-    web = await _open_visitor(web_media, identity)
+    web = await open_visitor(web_media, identity)
 
     up = (await web.upload(TINY_PNG, "photo.png", "image/png")).json()["data"]
     media_id, url = up["media_id"], up["url"]

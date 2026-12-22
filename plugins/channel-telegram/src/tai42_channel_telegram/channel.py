@@ -85,7 +85,7 @@ from tai42_contract.channels import (
 )
 from tai42_contract.interactions import CALLBACK_LINK_FORMATS
 from tai42_contract.interactions.models import MediaItem
-from tai42_kit.conversations.pending_reply import reply_lifetime_seconds
+from tai42_kit.conversations.pending_reply import PendingReplyExistsError, reply_lifetime_seconds
 from tai42_kit.settings import NotConfiguredError, require, require_secret
 
 from tai42_channel_telegram.client import call_method, send_chat_action
@@ -347,6 +347,11 @@ class TelegramChannel:
         # the deadline; a budget spent mid-send, or an anchor already held, is refused.
         try:
             await telegram_correlation_store.reserve(scoped_correlation_key(str(chat_id), str(message_id)), entry)
+        except PendingReplyExistsError as exc:
+            raise ChannelDeliveryError(
+                f"question {delivery.interaction_id} was sent (message_id={message_id}) but its anchor is "
+                f"already held by another pending ask; the reply cannot be routed"
+            ) from exc
         except Exception as exc:
             raise ChannelDeliveryError(
                 f"question {delivery.interaction_id} was sent (message_id={message_id}) but its "

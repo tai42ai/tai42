@@ -1,7 +1,7 @@
 """The reserved park markers' vocabulary: the wire form of a park signal where the object cannot travel.
 
-A ``SuspendedInteraction`` and a ``ResumeBuffered`` are kept by TYPE in process. Where a tool result
-is serialized — a resuming driver reading a serialized tool output, an MCP ``tools/call`` result —
+A ``SuspendedInteraction``, a ``ResumeBuffered`` and a ``ResumeHandedOff`` are kept by TYPE in process.
+Where a tool result is serialized — a resuming driver reading a serialized tool output, an MCP ``tools/call`` result —
 each travels as a reserved marker dict instead. This module holds each marker's reserved key, its
 JSON Schema (what an MCP edge advertises beside a pausing tool's declared output) and the error a
 malformed marker raises. Each marker's builder and strict reader are ``tai42_kit.interactions.park_marker``.
@@ -14,6 +14,8 @@ from typing import Any, Final
 __all__ = [
     "RESUME_BUFFERED_MARKER_KEY",
     "RESUME_BUFFERED_MARKER_SCHEMA",
+    "RESUME_HANDED_OFF_MARKER_KEY",
+    "RESUME_HANDED_OFF_MARKER_SCHEMA",
     "SUSPENDED_INTERACTION_MARKER_KEY",
     "SUSPENDED_INTERACTION_MARKER_SCHEMA",
     "MalformedParkMarkerError",
@@ -64,10 +66,11 @@ class MalformedParkMarkerError(ValueError):
     """
 
 
-# The reserved key the wire form of a :class:`~tai42_contract.interactions.models.ResumeBuffered`
-# carries: a resume that left sibling asks of the same step open, serialized where the object
-# itself cannot travel (an MCP ``tools/call`` result). Like the suspended-interaction marker it is a
-# non-terminal park signal, never the tool's output.
+# The reserved key the wire form of a
+# :class:`~tai42_contract.interactions.models.ResumeBuffered` carries: a resume that left
+# questions its run waits on open, the run's own or those of the runs nested in it, serialized
+# where the object itself cannot travel (an MCP ``tools/call`` result). Like the
+# suspended-interaction marker it is a non-terminal park signal, never the tool's output.
 RESUME_BUFFERED_MARKER_KEY: Final[str] = "tai42:resume_buffered"
 
 
@@ -84,5 +87,21 @@ RESUME_BUFFERED_MARKER_SCHEMA: Final[dict[str, Any]] = {
         }
     },
     "required": [RESUME_BUFFERED_MARKER_KEY],
+    "additionalProperties": False,
+}
+
+
+# The reserved key the wire form of a :class:`~tai42_contract.interactions.models.ResumeHandedOff` carries: a resume
+# that has no end to deliver. It holds nothing, and is no more the tool's output than the other two markers.
+RESUME_HANDED_OFF_MARKER_KEY: Final[str] = "tai42:resume_handed_off"
+
+
+# The JSON Schema of exactly what the kit's ``resume_handed_off_marker`` emits, advertised as the other markers' are.
+RESUME_HANDED_OFF_MARKER_SCHEMA: Final[dict[str, Any]] = {
+    "type": "object",
+    "properties": {
+        RESUME_HANDED_OFF_MARKER_KEY: {"type": "object", "properties": {}, "additionalProperties": False},
+    },
+    "required": [RESUME_HANDED_OFF_MARKER_KEY],
     "additionalProperties": False,
 }

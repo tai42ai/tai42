@@ -7,7 +7,8 @@ variables its door provides as arguments. The file joins the jq library at the p
 platform derives from the template's name, so the programs evaluate through
 ``…/template-jq/{program}``. A replace without the jq file is verified against the library
 without that file and refused while the document still calls its defs, writing nothing; the
-template's delete removes its file with the document.
+template's delete removes its file from the library with the document, so a template calling its
+defs is refused after it.
 """
 
 from __future__ import annotations
@@ -17,10 +18,6 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.stack import TaiStack
-
-
-def _template_file_id(template: str) -> str:
-    return f"jq-library/state-templates/{template}.jq"
 
 
 @pytest.mark.needs("kind:states", "kind:storage")
@@ -64,13 +61,11 @@ async def test_a_template_jq_file_installs_evaluates_and_leaves_with_its_templat
         },
     )
     saved = await api.put(f"/api/state-templates/{template}", json={"document": document, "jq": jq_file})
-    # The response is the document; the read answers the upload's shape; the jq file is stored at its derived place.
+    # The response is the document; the read answers the upload's shape, its jq file read from its derived place.
     assert saved["template_jq"]["add"]["jq"] == {"content": f"{prefix}_add($input)"}
     read = await api.get(f"/api/state-templates/{template}")
     assert read["document"]["template_jq"] == saved["template_jq"]
     assert read["jq"] == jq_file
-    stored = await api.get(f"/api/storage/entries/{_template_file_id(template)}")
-    assert (stored["kind"], stored["content"]) == ("text", jq_file)
 
     # -- the template's programs evaluate through the defs of its jq file -------
     await api.put(f"/api/states/{state}/attachments/{template}", json={"path": ["box"]})
@@ -86,12 +81,15 @@ async def test_a_template_jq_file_installs_evaluates_and_leaves_with_its_templat
     assert f"{prefix}_" in refused.text
     assert "is not defined" in refused.text
     # Nothing was written: the file stays and the programs still evaluate through it.
-    stored = await api.get(f"/api/storage/entries/{_template_file_id(template)}")
-    assert stored["content"] == jq_file
+    assert (await api.get(f"/api/state-templates/{template}"))["jq"] == jq_file
     assert (await api.get(f"{record}/template-jq/at_least?min=1"))["value"] is True
 
     # -- the template's delete removes its jq file with the document -------------
     await api.delete(f"/api/states/{state}/attachments/{template}", json={"migration": {"program": "del(.box)"}})
     await api.delete(f"/api/state-templates/{template}")
     await api.get(f"/api/state-templates/{template}", expect=404)
-    await api.get(f"/api/storage/resources/{_template_file_id(template)}/stat", expect=404)
+    calling = {**document, "name": uniq("calling-tmpl").replace("_", "-")}
+    refused = await api.request_raw("PUT", f"/api/state-templates/{calling['name']}", json={"document": calling})
+    assert refused.status_code == 422, refused.text
+    assert f"{prefix}_" in refused.text
+    assert "is not defined" in refused.text

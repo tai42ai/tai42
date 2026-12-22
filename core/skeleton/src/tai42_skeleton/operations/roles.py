@@ -14,33 +14,32 @@ to classify and the surface is already reachable by anyone.
 from __future__ import annotations
 
 from collections.abc import Mapping
+from contextlib import AsyncExitStack
 from typing import Any, Literal, cast, get_args
 
 from pydantic import BaseModel, Field
 from tai42_contract.access_control import UNIVERSAL_SCOPE
 from tai42_contract.access_control.models import RoleDefinition
 from tai42_contract.template import TemplatedText
+from tai42_contract.versioning import VersionedStoreTransaction
 from tai42_contract.versioning.errors import DocumentExistsError, DocumentNotFoundError, DocumentVersionNotFoundError
-from tai42_kit.template.references import assert_templates_stored
 from tai42_kit.utils.data.jq_util import compile_check
 
 from tai42_skeleton.access_control.role_audit import role_audit
+from tai42_skeleton.access_control.role_surface import editor_jq, grantable_feature_tags, viewer_jq
 from tai42_skeleton.access_control.roles import (
     RESERVED_ADMIN_ROLE,
     ROLE_POINTER_KEY,
-    editor_jq,
-    grantable_feature_tags,
+    hold_role_condition_files,
     role_store,
     role_write_transaction,
-    viewer_jq,
 )
 from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.decorator import operation
 from tai42_skeleton.operations.errors import BadRequestError, ConflictError, ForbiddenError, NotFoundError
 from tai42_skeleton.operations.response_models.roles import RoleDeleted, RoleVersionsView
-from tai42_skeleton.operations.storage_provider import storage_provider
-from tai42_skeleton.template.stored_refs import condition_template_refs
 
 # The base-tier jq a NEW role inherits from its ``base_tier`` — resolved SERVER-SIDE from
 # the seeded builders, NEVER accepted as raw jq from the operator. ``admin`` is reserved
@@ -49,7 +48,6 @@ from tai42_skeleton.template.stored_refs import condition_template_refs
 _BASE_TIER_BUILDERS = {"editor": editor_jq, "viewer": viewer_jq}
 
 _GrantLevel = Literal["none", "read", "write"]
-_GrantMap = dict[str, _GrantLevel]
 _GRANT_LEVELS = frozenset(get_args(_GrantLevel))
 
 
@@ -125,21 +123,20 @@ async def _resolved_create(name: str, description: str, base_tier: str, grants: 
     _validate_grants(grants)
     condition = _BASE_TIER_BUILDERS[base_tier]()
     # Belt-and-suspenders lock-out guard: the resolved base jq compiles cleanly (a
-    # non-compiling base would deny every request the role governs). The grant LEVELS are
-    # already the validated ``none``/``read``/``write`` Literal (the request model / the
-    # RoleDefinition validator enforce it), so the cast only re-narrows the value type.
+    # non-compiling base would deny every request the role governs).
     await compile_check(condition)
-    try:
-        return RoleDefinition(
-            name=name,
-            description=description,
-            base_tier=base_tier,
-            scopes=[UNIVERSAL_SCOPE],
-            grants=cast("_GrantMap", dict(grants)),
-            condition=TemplatedText(content=condition),
-        )
-    except ValueError as exc:
-        raise BadRequestError(str(exc)) from exc
+    return validate_body(
+        RoleDefinition,
+        {
+            "name": name,
+            "description": description,
+            "base_tier": base_tier,
+            "scopes": [UNIVERSAL_SCOPE],
+            "grants": dict(grants),
+            "condition": TemplatedText(content=condition),
+        },
+        "role",
+    )
 
 
 @operation(
@@ -356,30 +353,36 @@ async def rollback_role(name: str, version: int) -> dict[str, Any]:
     """Re-point a role's active version to a prior one (LIVE — holders follow on their next request).
 
     Admin-only; the reserved ``admin`` role has no editable history. A target version whose
-    ``condition`` names a stored template id the store lacks is refused (400) and nothing is
-    re-pointed. Bumps the version and audits.
+    ``condition`` names a stored template id the store lacks, or a stored file not shared with
+    everyone, is refused (400) and nothing is re-pointed. Bumps the version and audits.
     """
     caller = await resolve_caller()
     require_admin(caller)
     if name == RESERVED_ADMIN_ROLE:
         raise ForbiddenError("the 'admin' role is reserved and permanent; it has no editable history")
-    # The locking read, the re-point, the target-version read, and the audit append all
-    # ride ONE transaction on ONE connection. ``before`` is the active body captured (and
-    # row-locked) BEFORE the re-point so the audit records the truly current body and the
-    # re-point cannot race a concurrent edit; ``after`` is the target version's (immutable)
-    # body. Neither read opens a second pooled connection; the bump follows the commit.
-    async with role_write_transaction() as tx:
-        try:
-            before = await role_store().get_active_body(name, tx=tx, for_update=True)
-        except DocumentNotFoundError as exc:
-            raise NotFoundError(f"unknown role: {name!r}") from exc
+    # The target-version read, the locking read, the re-point and the audit append all ride
+    # ONE transaction on ONE connection. ``after`` is the target version's (immutable) body;
+    # the stored files its condition names are held from their check, before the role's row
+    # lock, through the commit and its bump — the record-then-row order every hold of a role's
+    # files takes.
+    # ``before`` is the active body captured (and row-locked) BEFORE the re-point so the audit
+    # records the truly current body and the re-point cannot race a concurrent edit.
+    async with AsyncExitStack() as file_hold, role_write_transaction(released_after_bump=file_hold) as tx:
         try:
             after = (await role_store().get_version(name, version, tx=tx)).body
         except DocumentVersionNotFoundError as exc:
+            await _locked_active_body(name, tx)
             raise NotFoundError(f"role {name!r} has no version {version}") from exc
-        await assert_templates_stored(
-            storage_provider(), condition_template_refs(after.get("condition")), BadRequestError
-        )
+        await file_hold.enter_async_context(hold_role_condition_files(name, after.get("condition"), BadRequestError))
+        before = await _locked_active_body(name, tx)
         await role_store().rollback(name, version, tx=tx)
         await role_audit().record(name, "rollback", caller.caller_id, before, after, tx=tx)
     return after
+
+
+async def _locked_active_body(name: str, tx: VersionedStoreTransaction) -> dict[str, Any]:
+    """Role ``name``'s active body, its row locked in ``tx``; an unknown role is a ``404``."""
+    try:
+        return await role_store().get_active_body(name, tx=tx, for_update=True)
+    except DocumentNotFoundError as exc:
+        raise NotFoundError(f"unknown role: {name!r}") from exc

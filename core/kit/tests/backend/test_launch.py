@@ -19,6 +19,7 @@ from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, Progre
 
 from tai42_kit.backend import DRAIN_MARGIN_SECONDS, ManagedBackend
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 from .fakes import (
     FakeApp,
@@ -214,7 +215,7 @@ async def test_a_ready_app_lets_the_body_run(app: FakeApp) -> None:
     assert await running_runtime(FakeOnLoopWorker) is runtime
 
     runtime.release()
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
     assert runtime.calls == ["build", "run", "drained", "aclose"]
 
 
@@ -230,7 +231,7 @@ async def test_an_on_loop_body_runs_on_the_serving_loop(app: FakeApp) -> None:
     assert runtime.body_thread is threading.main_thread()
 
     runtime.release()
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
 
 async def test_a_blocking_body_runs_on_a_dedicated_daemon_thread(app: FakeApp) -> None:
@@ -249,7 +250,7 @@ async def test_a_blocking_body_runs_on_a_dedicated_daemon_thread(app: FakeApp) -
     assert thread is not threading.main_thread()
 
     runtime.release()
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
 
 async def test_an_inline_body_blocks_the_loop_and_is_wired_to_nothing() -> None:
@@ -274,10 +275,6 @@ async def test_an_inline_body_blocks_the_loop_and_is_wired_to_nothing() -> None:
     assert runtime.calls == ["build", "run", "drained", "aclose"]
 
 
-# How long the interruptible inline body waits for its interrupt before returning on its own.
-_INLINE_BODY_BOUND_SECONDS = 5.0
-
-
 async def test_an_inline_body_runs_under_the_default_dispositions_of_the_stop_signals() -> None:
     # A host subscribes the stop signals on the chain before it launches. An inline body blocks
     # the loop, so no chain subscriber could run until it returned; for its span the stop signals
@@ -295,7 +292,9 @@ async def test_an_inline_body_runs_under_the_default_dispositions_of_the_stop_si
             try:
                 self._enter_body()
                 body_started.set()
-                threading.Event().wait(timeout=_INLINE_BODY_BOUND_SECONDS)
+                # Only the interrupt ends this wait. A blocked lock wait misses a signal that lands
+                # just before it blocks; a poll runs the handler of one at its next slice.
+                poll_until_blocking(lambda: False)
             except KeyboardInterrupt:
                 cls.interrupted = True
             self._leave_body()
@@ -304,7 +303,7 @@ async def test_an_inline_body_runs_under_the_default_dispositions_of_the_stop_si
         runtimes: ClassVar[_Runtimes] = {"scheduler": _InterruptibleScheduler}
 
     def _interrupt_once_the_body_runs() -> None:
-        if body_started.wait(timeout=_INLINE_BODY_BOUND_SECONDS):
+        if body_started.wait(timeout=WAIT_TIMEOUT_S):
             os.kill(os.getpid(), signal.SIGINT)
 
     host_fired = asyncio.Event()
@@ -313,7 +312,7 @@ async def test_an_inline_body_runs_under_the_default_dispositions_of_the_stop_si
         sender = threading.Thread(target=_interrupt_once_the_body_runs, name="interrupt-sender")
         sender.start()
         await _SchedulerBackend().launch(["scheduler"])
-        sender.join()
+        await poll_until(lambda: not sender.is_alive())
 
         runtime = _InterruptibleScheduler.latest
         assert runtime is not None
@@ -327,7 +326,7 @@ async def test_an_inline_body_runs_under_the_default_dispositions_of_the_stop_si
         # the host's subscriber again.
         assert _chain_signals_installed()
         os.kill(os.getpid(), signal.SIGINT)
-        await asyncio.wait_for(host_fired.wait(), timeout=5)
+        await asyncio.wait_for(host_fired.wait(), timeout=WAIT_TIMEOUT_S)
     finally:
         for subscription in host:
             subscription.cancel()
@@ -384,7 +383,7 @@ async def test_a_blocking_body_that_raises_surfaces_on_the_loop(app: FakeApp) ->
     app.lifecycle.mark_ready()
 
     with pytest.raises(RuntimeError, match="the engine died on its own thread"):
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
     runtime = _FailingThreadWorker.latest
     assert runtime is not None

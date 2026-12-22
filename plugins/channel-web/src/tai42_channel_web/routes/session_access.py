@@ -119,7 +119,7 @@ async def _mint_session(
 def _client_bucket(request: Request) -> str:
     """The accountable network client bucket for a request.
 
-    The same value the public-door rate limiter derives, keyed on the network peer, never
+    The same value the public-route rate limiter derives, keyed on the network peer, never
     a resettable visitor id. It is what the turn cap and the entry-gate throttle hold
     accountable.
     """

@@ -1,91 +1,235 @@
 """Async local-filesystem driver: raw file I/O rooted at a base path.
 
-Every path is resolved under ``root`` and rejected if it escapes the boundary.
+Every path is resolved under ``root`` and rejected if it escapes the boundary or lies in the
+store's own directory of partial uploads. A write lands whole: its bytes go to a new file in
+that directory, which then replaces the object in one rename, so a reader of the object sees it
+as it stood or the new one entire. A path that names no regular file names no object.
 """
 
 from __future__ import annotations
 
 import asyncio
+import errno
 import logging
 import os
-import shutil
 import stat
-from collections.abc import Callable
+import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
+from typing import Final
 
 import aiofiles
 from tai42_contract.storage import StoragePathConflictError, directory_prefix
 
 logger = logging.getLogger(__name__)
 
+#: The store's own directory under the root, holding each upload until it replaces its object whole.
+PARTIAL_UPLOADS_DIRECTORY: Final = ".tai42-storage-local-partial"
+
+#: A system call found no directory where its path needs one: an entry on the way that is a file
+#: or any other non-directory, or a symbolic link the kernel cannot follow.
+_NO_DIRECTORY_ON_THE_WAY: Final = (errno.ENOTDIR, errno.ELOOP)
+
+
+@contextmanager
+def _missing_unless_object(path: str) -> Iterator[None]:
+    """Raise ``FileNotFoundError`` naming ``path`` where the filesystem finds no file there.
+
+    Nothing there, a directory, a path under a file and a link the kernel cannot follow all
+    answer so, never with the host path.
+    """
+    try:
+        yield
+    except OSError as exc:
+        if exc.errno not in (errno.ENOENT, errno.EISDIR, *_NO_DIRECTORY_ON_THE_WAY):
+            raise
+        raise FileNotFoundError(f"Object not found: {path}") from exc
+
 
 class AsyncLocalDriver:
     """Async local-filesystem storage driver rooted at a base path, refusing any escape."""
 
     def __init__(self, root_path: str, create_dirs: bool):
-        """Bind the driver to ``root_path``, creating parent dirs on write when ``create_dirs`` is set."""
+        """Bind the driver to ``root_path``; ``create_dirs`` says who makes the directories a key needs.
+
+        Set, the store makes missing parent directories on write and removes the ones a delete
+        empties. Off, the store makes and removes no directory a key needs: every such directory is
+        the operator's to make. The store's own directory of partial uploads is its own either way.
+        """
         self.root_path = root_path
         self.create_dirs = create_dirs
-        # Test seam only: a hook invoked between an empty-directory emptiness scan and
-        # its removal, so a racing write can be exercised. ``None`` in every real use.
-        self._before_empty_dir_removal: Callable[[], None] | None = None
 
-    async def _resolve_under_root(self, path: str) -> tuple[Path, Path]:
-        """Resolve the root and ``path`` beneath it, refusing an escape."""
-        return await asyncio.to_thread(self._resolve, path)
+    def _prepare_write_target(self, path: str) -> Path:
+        """Resolve ``path`` for writing: the root a directory, every parent a directory, the id free to hold a file.
 
-    async def _prepare_write_target(self, path: str) -> Path:
-        """Resolve ``path`` for writing, refusing a file/directory id collision.
-
-        Files and directories share one id space here: an id that still names a
-        non-empty directory cannot also become a file, and an id nested beneath an
-        id already held as a file cannot be created. Either collision raises
-        :class:`StoragePathConflictError` naming the stored ids in the way. An id
-        naming an empty leftover directory tree has that tree removed so the id is
-        free to hold a file, and parents are created when ``create_dirs`` is set.
+        Files and directories share one id space: an id that still names a directory holding
+        entries cannot become a file, and an id beneath an id held as a file or any other
+        non-directory cannot be made; either raises :class:`StoragePathConflictError` naming the
+        stored ids in the way. An id naming an empty leftover directory tree has that tree
+        removed. Missing parents are made where ``create_dirs`` is set. Each pass reads every
+        entry by itself and runs again only where one of its system calls contradicts an earlier
+        one of the same pass, so a pass over a tree no other actor changes always ends.
         """
-
-        def _prepare() -> Path:
-            root, target = self._resolve(path)
-            if target.is_dir():
-                contained = sorted(p.relative_to(root).as_posix() for p in target.rglob("*") if p.is_file())
-                if contained:
-                    raise StoragePathConflictError(path, contained)
-                self._remove_empty_dir_tree(root, target, path)
-            if self.create_dirs:
-                try:
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                except (NotADirectoryError, FileExistsError) as exc:
-                    blocker = self._blocking_ancestor_id(root, target)
-                    if blocker is None:
-                        raise
-                    raise StoragePathConflictError(path, [blocker]) from exc
-            return target
-
-        return await asyncio.to_thread(_prepare)
-
-    def _remove_empty_dir_tree(self, root: Path, target: Path, path: str) -> None:
-        """Remove the empty directory tree at ``target``, deepest-first, ``rmdir`` only.
-
-        ``rmdir`` refuses a non-empty directory, so a file that races in after the
-        emptiness scan makes the removal fail without destroying anything: the
-        survivors are named in a :class:`StoragePathConflictError` instead of being
-        silently wiped by an ``rmtree``. Removing the store root is refused, mirroring
-        :meth:`delete_dir`.
-        """
+        root, target = self._resolve(path)
         if target == root:
             raise ValueError(f"Refusing to remove the storage root (path resolves to it): {path}")
-        # A test seam: a hook fired between the emptiness scan and the removal,
-        # so a file racing into the tree can be exercised deterministically.
-        if self._before_empty_dir_removal is not None:
-            self._before_empty_dir_removal()
-        subdirs = sorted((p for p in target.rglob("*") if p.is_dir()), key=lambda p: len(p.parts), reverse=True)
-        for directory in (*subdirs, target):
+        while True:
+            self._root_stands(root)
+            if self._parents_stand(root, target, path) and self._target_id_free(root, target, path):
+                return target
+
+    def _root_stands(self, root: Path) -> None:
+        """Refuse a root that is no directory, making a missing one where ``create_dirs`` is set.
+
+        Either refusal is the store's configuration: ``RuntimeError``, naming no host path.
+        """
+        cause: OSError | None = None
+        try:
+            if stat.S_ISDIR(os.stat(root).st_mode):
+                return
+        except FileNotFoundError as exc:
+            if not self.create_dirs:
+                raise RuntimeError("the storage root does not exist and the store does not create directories") from exc
             try:
-                directory.rmdir()
+                os.makedirs(root, exist_ok=True)
+            except OSError as made:
+                if made.errno not in (errno.EEXIST, *_NO_DIRECTORY_ON_THE_WAY):
+                    raise
+                cause = made
+            else:
+                return
+        except OSError as exc:
+            if exc.errno not in _NO_DIRECTORY_ON_THE_WAY:
+                raise
+            cause = exc
+        raise RuntimeError("the storage root is not a directory") from cause
+
+    def _parents_stand(self, root: Path, target: Path, path: str) -> bool:
+        """``True`` once every parent of ``target`` below ``root`` is a directory; ``False`` where the tree changed.
+
+        A parent that is a file or any other non-directory is the id in the way:
+        :class:`StoragePathConflictError` naming it. A missing parent is made where ``create_dirs``
+        is set; otherwise ``ValueError`` naming ``path``.
+        """
+        parent = target.parent
+        if parent == root:
+            return True
+        try:
+            info = os.stat(parent)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, *_NO_DIRECTORY_ON_THE_WAY):
+                raise
+        else:
+            if stat.S_ISDIR(info.st_mode):
+                return True
+            raise StoragePathConflictError(path, [parent.relative_to(root).as_posix()])
+        return self._ancestors_stand(root, parent, path)
+
+    def _ancestors_stand(self, root: Path, parent: Path, path: str) -> bool:
+        """Read each ancestor from below ``root`` down to ``parent`` by itself, making the missing ones.
+
+        ``True`` once all are directories; ``False`` where the tree changed. The first that is no
+        directory is the id in the way: :class:`StoragePathConflictError` naming it.
+        """
+        relative = parent.relative_to(root).parts
+        for depth in range(1, len(relative) + 1):
+            ancestor = root.joinpath(*relative[:depth])
+            try:
+                info = os.lstat(ancestor)
+            except FileNotFoundError as exc:
+                if not self._make_missing_parent(ancestor, path, exc):
+                    return False
+                continue
             except OSError as exc:
-                survivors = sorted(p.relative_to(root).as_posix() for p in target.rglob("*") if p.is_file())
-                raise StoragePathConflictError(path, survivors) from exc
+                if exc.errno not in _NO_DIRECTORY_ON_THE_WAY:
+                    raise
+                # An ancestor read as a directory a step ago is no directory now.
+                return False
+            if not stat.S_ISDIR(info.st_mode):
+                raise StoragePathConflictError(path, [ancestor.relative_to(root).as_posix()])
+        return True
+
+    def _make_missing_parent(self, ancestor: Path, path: str, missing: FileNotFoundError) -> bool:
+        """Make the parent ``ancestor`` read as missing; ``False`` where the tree changed since the read.
+
+        Refused with ``ValueError`` naming ``path`` where ``create_dirs`` is not set.
+        """
+        if not self.create_dirs:
+            raise ValueError(
+                f"No directory for {path}: a parent is missing and the store does not create directories"
+            ) from missing
+        try:
+            os.mkdir(ancestor)
+        except OSError as exc:
+            if exc.errno not in (errno.EEXIST, errno.ENOENT, *_NO_DIRECTORY_ON_THE_WAY):
+                raise
+            # Made, removed or replaced by another actor since the read.
+            return False
+        return True
+
+    def _target_id_free(self, root: Path, target: Path, path: str) -> bool:
+        """``True`` once nothing or a replaceable non-directory stands at ``target``; ``False`` where the tree changed.
+
+        A directory there is removed where its tree holds only directories; one holding any other
+        entry raises :class:`StoragePathConflictError` naming those entries.
+        """
+        try:
+            info = os.lstat(target)
+        except FileNotFoundError:
+            return True
+        except OSError as exc:
+            if exc.errno not in _NO_DIRECTORY_ON_THE_WAY:
+                raise
+            return False
+        if not stat.S_ISDIR(info.st_mode):
+            return True
+        try:
+            directories, in_the_way = self._scan_directory_tree(root, target)
+        except OSError as exc:
+            if exc.errno not in (errno.ENOENT, *_NO_DIRECTORY_ON_THE_WAY):
+                raise
+            return False
+        if in_the_way:
+            raise StoragePathConflictError(path, sorted(in_the_way))
+        return self._remove_empty_directory_tree(target, directories)
+
+    @staticmethod
+    def _scan_directory_tree(root: Path, top: Path) -> tuple[list[Path], list[str]]:
+        """The directories under ``top``, each listed after its parent, and the store ids of every other entry there.
+
+        An entry is a directory by its own type alone: a link to a directory is an entry in the way.
+        """
+        directories: list[Path] = []
+        in_the_way: list[str] = []
+        pending = [top]
+        while pending:
+            with os.scandir(pending.pop()) as entries:
+                for entry in entries:
+                    if entry.is_dir(follow_symlinks=False):
+                        directories.append(Path(entry.path))
+                        pending.append(Path(entry.path))
+                    else:
+                        in_the_way.append(Path(entry.path).relative_to(root).as_posix())
+        return directories, in_the_way
+
+    @staticmethod
+    def _remove_empty_directory_tree(top: Path, directories: list[Path]) -> bool:
+        """Remove ``directories``, then ``top``, every child before its parent; ``False`` where the tree changed.
+
+        ``rmdir`` only: it refuses a directory that is not empty, so an entry racing in survives.
+        """
+        for directory in (*reversed(directories), top):
+            try:
+                os.rmdir(directory)
+            except FileNotFoundError:
+                # Already removed by another writer of this id.
+                continue
+            except OSError as exc:
+                if exc.errno in (errno.ENOTEMPTY, errno.EEXIST, *_NO_DIRECTORY_ON_THE_WAY):
+                    return False
+                raise
+        return True
 
     def _resolve(self, path: str) -> tuple[Path, Path]:
         root = Path(self.root_path).resolve()
@@ -93,27 +237,74 @@ class AsyncLocalDriver:
         # Boundary check, not a string prefix, so a sibling path can't escape the root.
         if not full_path.is_relative_to(root):
             raise ValueError(f"Path {path} is outside the storage root")
+        if full_path.is_relative_to(root / PARTIAL_UPLOADS_DIRECTORY):
+            raise ValueError(f"Path {path} is in the storage's own directory of partial uploads")
         return root, full_path
 
-    @staticmethod
-    def _blocking_ancestor_id(root: Path, target: Path) -> str | None:
-        """The store id of the nearest ancestor of ``target`` that exists as a non-directory.
+    def _object_at(self, path: str) -> tuple[Path, Path, int]:
+        """The root, the resolved path and the byte size of the regular file ``path`` names.
 
-        A file or a device — the one blocking a directory from being created for
-        ``target``; ``None`` when the walk reaches the root with nothing blocking.
+        Anything else there — nothing, a directory, a path under a file, a device — is no object:
+        ``FileNotFoundError`` naming ``path``.
         """
-        for ancestor in target.parents:
-            if ancestor == root:
-                break
-            if ancestor.exists() and not ancestor.is_dir():
-                return ancestor.relative_to(root).as_posix()
-        return None
+        root, target = self._resolve(path)
+        with _missing_unless_object(path):
+            info = os.stat(target)
+        if not stat.S_ISREG(info.st_mode):
+            raise FileNotFoundError(f"Object not found: {path}")
+        return root, target, info.st_size
+
+    def _new_partial_path(self) -> Path:
+        """A fresh path in the store's own directory of partial uploads, the directory made on first use."""
+        directory = Path(self.root_path).resolve() / PARTIAL_UPLOADS_DIRECTORY
+        directory.mkdir(exist_ok=True)
+        return directory / uuid.uuid4().hex
+
+    def _place(self, path: str, partial: Path, target: Path) -> None:
+        """Rename ``partial`` over ``target``, preparing the target again where the tree is no longer as prepared."""
+        while True:
+            try:
+                os.replace(partial, target)
+            except OSError as exc:
+                if exc.errno not in (errno.ENOENT, errno.EISDIR, *_NO_DIRECTORY_ON_THE_WAY) or not partial.exists():
+                    raise
+            else:
+                return
+            # Each retry follows a change of the tree under the write: its parent removed or no
+            # longer a directory, or its target now a directory.
+            target = self._prepare_write_target(path)
+
+    async def _write_whole(self, path: str, data: bytes) -> None:
+        """Write ``data`` as the object at ``path``, replacing any object there in one rename.
+
+        Where the tree changes under the write, the placement prepares again. A write that fails
+        before its rename leaves the object as it stood; a cancel that reaches the write after the
+        rename ran leaves the new object entire. Either way the partial file is removed and the error
+        raised; a failure to remove it raises in its place, from the write's error.
+        """
+
+        def _prepare() -> tuple[Path, Path]:
+            return self._prepare_write_target(path), self._new_partial_path()
+
+        target, partial = await asyncio.to_thread(_prepare)
+        try:
+            async with aiofiles.open(partial, mode="xb") as f:
+                await f.write(data)
+            await asyncio.to_thread(self._place, path, partial, target)
+        except BaseException as exc:
+            # Removed on the loop, so a cancelled write still removes it; absent once the rename
+            # moved it, or where its open failed.
+            try:
+                partial.unlink(missing_ok=True)
+            except OSError as removal_error:
+                raise removal_error from exc
+            raise
 
     @staticmethod
     def _prune_empty_parents(root: Path, target: Path) -> None:
-        """Remove now-empty directories from ``target``'s parent up to the store root.
+        """Remove now-empty directories from ``target``'s parent up to the store root, never the root.
 
-        Never including the root, so a delete leaves no empty scaffolding.
+        They are the store's own scaffolding, made where ``create_dirs`` is set.
         """
         for parent in target.parents:
             if parent == root:
@@ -126,49 +317,39 @@ class AsyncLocalDriver:
 
     async def read_file(self, path: str) -> str:
         """Read the UTF-8 text file at ``path``; an id that is not a regular file is not found."""
-        _, target = await self._resolve_under_root(path)
-        await asyncio.to_thread(self._regular_file_size, target, path)
-        async with aiofiles.open(target, encoding="utf-8") as f:
-            return await f.read()
+
+        def _read() -> str:
+            _, target, _ = self._object_at(path)
+            with _missing_unless_object(path), open(target, encoding="utf-8") as f:
+                return f.read()
+
+        return await asyncio.to_thread(_read)
 
     async def write_file(self, path: str, content: str) -> None:
         """Write ``content`` as UTF-8 text to ``path``, resolving id collisions."""
-        target = await self._prepare_write_target(path)
-        async with aiofiles.open(target, mode="w", encoding="utf-8") as f:
-            await f.write(content)
+        await self._write_whole(path, content.encode("utf-8"))
 
     async def read_bytes(self, path: str) -> bytes:
         """Read the raw bytes of the file at ``path``; an id that is not a regular file is not found."""
-        _, target = await self._resolve_under_root(path)
-        await asyncio.to_thread(self._regular_file_size, target, path)
-        async with aiofiles.open(target, mode="rb") as f:
-            return await f.read()
 
-    def _regular_file_size(self, target: Path, path: str) -> int:
-        """The byte size of ``target``, raising ``FileNotFoundError`` unless it is a regular file.
+        def _read() -> bytes:
+            _, target, _ = self._object_at(path)
+            with _missing_unless_object(path), open(target, "rb") as f:
+                return f.read()
 
-        A directory, an id under a file and a missing id are each not an object.
-        """
-        try:
-            info = os.stat(target)
-        except NotADirectoryError as exc:
-            raise FileNotFoundError(f"Object not found: {path}") from exc
-        if not stat.S_ISREG(info.st_mode):
-            raise FileNotFoundError(f"Object not found: {path}")
-        return info.st_size
+        return await asyncio.to_thread(_read)
 
     async def stat_size(self, path: str) -> int:
-        """The byte size of the file at ``path``; a directory is not an object."""
-        _, target = await self._resolve_under_root(path)
-        return await asyncio.to_thread(self._regular_file_size, target, path)
+        """The byte size of the file at ``path``."""
+        _, _, size = await asyncio.to_thread(self._object_at, path)
+        return size
 
     async def read_range(self, path: str, start: int, length: int) -> bytes:
         """At most ``length`` bytes of the file at ``path`` from byte ``start``; ``b""`` past the end."""
-        _, target = await self._resolve_under_root(path)
 
         def _read() -> bytes:
-            self._regular_file_size(target, path)
-            with open(target, "rb") as f:
+            _, target, _ = self._object_at(path)
+            with _missing_unless_object(path), open(target, "rb") as f:
                 f.seek(start)
                 return f.read(length)
 
@@ -176,38 +357,17 @@ class AsyncLocalDriver:
 
     async def write_bytes(self, path: str, data: bytes) -> None:
         """Write ``data`` bytes to ``path``, resolving id collisions."""
-        target = await self._prepare_write_target(path)
-        async with aiofiles.open(target, mode="wb") as f:
-            await f.write(data)
+        await self._write_whole(path, data)
 
     async def delete_file(self, path: str) -> None:
-        """Delete the file at ``path`` and prune now-empty parents."""
-        root, target = await self._resolve_under_root(path)
+        """Delete the file at ``path``; where the store makes directories, prune the parents the delete empties."""
 
         def _remove() -> None:
-            target.unlink()
-            self._prune_empty_parents(root, target)
-
-        await asyncio.to_thread(_remove)
-
-    async def delete_dir(self, path: str) -> None:
-        """Delete the directory tree at ``path`` and prune now-empty parents."""
-        root, target = await self._resolve_under_root(path)
-        if target == root:
-            raise ValueError(f"Refusing to delete the storage root (path resolves to it): {path}")
-
-        def _on_rmtree_error(func: object, failed_path: str, exc: BaseException) -> None:
-            # Tolerate a file vanishing mid-delete (idempotent); re-raise anything else loudly.
-            if isinstance(exc, FileNotFoundError):
-                logger.info("Path %s already gone during dir delete of %s; skipping", failed_path, path)
-                return
-            raise exc
-
-        def _remove() -> None:
-            if not target.is_dir():
-                raise FileNotFoundError(f"Storage directory not found: {path}")
-            shutil.rmtree(target, onexc=_on_rmtree_error)
-            self._prune_empty_parents(root, target)
+            root, target, _ = self._object_at(path)
+            with _missing_unless_object(path):
+                target.unlink()
+            if self.create_dirs:
+                self._prune_empty_parents(root, target)
 
         await asyncio.to_thread(_remove)
 
@@ -230,7 +390,9 @@ class AsyncLocalDriver:
             results: list[str] = []
             if not start.is_dir():
                 return results
-            for dirpath, _, files in os.walk(start):
+            for dirpath, dirnames, files in os.walk(start):
+                if Path(dirpath) == root and PARTIAL_UPLOADS_DIRECTORY in dirnames:
+                    dirnames.remove(PARTIAL_UPLOADS_DIRECTORY)
                 for file in files:
                     full_path = Path(dirpath) / file
                     rel_path = full_path.relative_to(root)

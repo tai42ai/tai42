@@ -204,7 +204,6 @@ class _AttachmentMixin(_StatesServiceBase):
         body: AttachBody,
         *,
         origin: WriteOrigin | None = None,
-        skip_reconcilers: bool = False,
     ) -> StateAttached:
         """Attach a template on a state.
 
@@ -216,12 +215,10 @@ class _AttachmentMixin(_StatesServiceBase):
         reconcilers and the attach write share ONE transaction, so a reconciler's record writes
         commit with the attach or roll back together with a refusal, and are judged with the rest.
         ``body.options`` is a per-operation directive bag passed to the reconcilers, never stored.
-        ``skip_reconcilers`` (backup restore only) runs the validators but not the
-        reconcilers — a restored attachment is a snapshot, not a re-attach. The state's pending
-        saves are applied first; the validators and reconcilers read the committed records of the
-        subjects held by a failed save or by a reply's outcome, and the held saves are returned. The admission and the
-        write run under the attachments lock, so what the validators judge cannot change before
-        the write.
+        The state's pending saves are applied first; the validators and reconcilers read the committed
+        records of the subjects held by a failed save or by a reply's outcome, and the held saves are
+        returned. The admission and the write run under the attachments lock, so what the validators
+        judge cannot change before the write.
         """
         self._ensure_available()
         options = dict(body.options or {})
@@ -238,19 +235,18 @@ class _AttachmentMixin(_StatesServiceBase):
                 )
 
             async with self._store.begin() as conn:
-                if not skip_reconcilers:
-                    await self._run_attach_reconcilers(
-                        self._attach_reconcilers.all(),
-                        state,
-                        admitted.template_doc,
-                        "attach",
-                        path=admitted.path,
-                        parameters=admitted.resolved,
-                        previous_declarations=None,
-                        new_declarations=admitted.declarations,
-                        options=options,
-                        conn=conn,
-                    )
+                await self._run_attach_reconcilers(
+                    self._attach_reconcilers.all(),
+                    state,
+                    admitted.template_doc,
+                    "attach",
+                    path=admitted.path,
+                    parameters=admitted.resolved,
+                    previous_declarations=None,
+                    new_declarations=admitted.declarations,
+                    options=options,
+                    conn=conn,
+                )
                 saved = await self.apply_schema_change(
                     admitted.change,
                     write_row=write_row,
@@ -315,15 +311,13 @@ class _AttachmentMixin(_StatesServiceBase):
         declarations: dict[str, Any],
         *,
         options: dict[str, Any] | None = None,
-        skip_reconcilers: bool = False,
     ) -> list[HeldPendingSave]:
         """Rewrite an attachment's declarations, which the effective schema does not depend on.
 
         Re-runs every registered attach validator and reconciler before the write. The reconcilers
         and the write share ONE transaction. ``options`` is a per-operation directive bag
         passed to the reconcilers, never stored; the platform's own reads its ``close`` key, the
-        close input that closes the records the new declarations orphan. ``skip_reconcilers``
-        (backup restore only) runs the validators but not the reconcilers. The state's pending saves
+        close input that closes the records the new declarations orphan. The state's pending saves
         are applied first; the saves held by a failed save or by a reply's outcome are returned.
         Runs under the attachments lock.
         """
@@ -346,19 +340,18 @@ class _AttachmentMixin(_StatesServiceBase):
                 await self._store.update_attachment_declarations(state, template_name, declarations, conn=conn)
 
             async with self._store.begin() as conn:
-                if not skip_reconcilers:
-                    await self._run_attach_reconcilers(
-                        self._attach_reconcilers.all(),
-                        state,
-                        template_doc,
-                        "update_declarations",
-                        path=path,
-                        parameters=dict(row["parameters"] or {}),
-                        previous_declarations=dict(row["declarations"] or {}),
-                        new_declarations=declarations,
-                        options=options,
-                        conn=conn,
-                    )
+                await self._run_attach_reconcilers(
+                    self._attach_reconcilers.all(),
+                    state,
+                    template_doc,
+                    "update_declarations",
+                    path=path,
+                    parameters=dict(row["parameters"] or {}),
+                    previous_declarations=dict(row["declarations"] or {}),
+                    new_declarations=declarations,
+                    options=options,
+                    conn=conn,
+                )
                 saved = await self.apply_schema_change(
                     SchemaChange(
                         state=state,

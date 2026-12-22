@@ -11,7 +11,7 @@ chokepoint, which caps, sniffs,
 stores, and mints a served ``{MEDIA_ROUTE_PREFIX}{id}`` reference. The bridged turn then carries
 BOTH the typed :class:`MediaItem` ``attachments`` entry and the parity ``media_*`` params off that
 one ingest. A transient fetch fault (a 5xx, a timeout, a torn read) raises so the webhook returns
-non-2xx and Meta redelivers (the raise releases the wamid's claim); a permanent fault
+non-2xx and Meta redelivers (idempotent through the message's ``wamid`` claim); a permanent fault
 (the media is gone, over the cap, a disallowed type, or no store) rejects with a participant notice
 and, when a caption rode with it, bridges the caption as a text-only turn so no message is lost.
 Inbound LOCATION has a fully in-contract typed shape (:class:`LocationElement`) and lands on
@@ -36,7 +36,8 @@ from tai42_kit.conversations.inbound_media import build_inbound_media_params, in
 from tai42_kit.net import MediaFetchError
 from tai42_kit.net.media_faults import MEDIA_FETCH_AND_INGEST_FAULTS, media_fault_is_transient, media_rejection_reason
 
-from tai42_channel_whatsapp.correlation import claim_inbound
+from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
+from tai42_channel_whatsapp.correlation import claim_delivery, settle_delivery
 from tai42_channel_whatsapp.inbound.answers import bridge_inbound
 from tai42_channel_whatsapp.inbound.params import MessageContext, merged_params
 from tai42_channel_whatsapp.media_download import fetch_media_metadata, media_endpoint_host, open_media_download
@@ -78,8 +79,8 @@ async def handle_media(
         ingested = await _fetch_and_ingest(media, kind, wa_id, wamid)
     except MEDIA_FETCH_AND_INGEST_FAULTS as exc:
         if media_fault_is_transient(exc):
-            # Transient (a 5xx/timeout/torn read): 5xx the webhook so Meta redelivers — the raise
-            # releases the wamid's claim, so the redelivery is re-processed rather than deduped away.
+            # Transient (a 5xx/timeout/torn read): 5xx the webhook so Meta redelivers — the wamid's
+            # claim is released, so the redelivery is re-processed rather than deduped away.
             raise
         reason = media_rejection_reason(exc)
         await _reject_media(
@@ -97,7 +98,7 @@ async def handle_media(
 
     text = caption or inbound_media_placeholder(kind, filename=ingested.item.filename, voice=voice)
     media_params = build_inbound_media_params(
-        door="whatsapp",
+        door=CHANNEL_DOOR_NAME,
         kind=kind,
         media_id=ingested.media_id,
         mime_type=ingested.mime,
@@ -163,19 +164,19 @@ async def _reject_media(
 ) -> None:
     """Reject an inbound media the platform could not receive, notifying the participant once.
 
-    Tells the participant once via the rejection facet. The notice is guarded by its own claim
-    (``f"{wamid}:rejected"`` — which cannot collide with a bare wamid, as wamids carry no colon),
-    taken before the chokepoint runs and kept once it returns: a redelivery driven by a retryable
-    fault in the caption's bridge never repeats the notice. The chokepoint logs a failed send of the
-    notice and does not raise, so it is not sent again; a fault the chokepoint propagates (a
-    route-resolution store fault) releases the claim, so the redelivery notifies. When a caption rode with the
-    media its text is not lost — it bridges as a text-only turn carrying the generic kind +
-    declared-mime params (no served id, sha, size, or filename: the media does not exist). With no
-    caption the notice is the whole outcome.
+    Tells the participant once via the rejection facet. The notice is claimed under its own
+    delivery key (``f"{wamid}:rejected"`` — which cannot collide with a bare wamid, as wamids carry
+    no colon) and marked handled once the chokepoint returns: a redelivery driven by a retryable
+    fault in the caption's bridge never repeats the notice. The chokepoint logs a failed send of
+    the notice and does not raise, so it is not sent again; a fault the chokepoint propagates (a
+    route-resolution store fault) releases the notice's claim, so the redelivery notifies. When a
+    caption rode with the media its text is not lost — it bridges as a text-only turn carrying the
+    generic kind + declared-mime params (no served id, sha, size, or filename: the media does not
+    exist). With no caption the notice is the whole outcome.
     """
-    notice_key = f"{wamid}:rejected"
-    async with claim_inbound(notice_key) as claimed:
-        if claimed:
+    claim = await claim_delivery(f"{wamid}:rejected")
+    if claim is not None:
+        async with settle_delivery(claim):
             await tai42_app.conversations.notify_inbound_rejected(
                 channel_id="whatsapp",
                 recipient=wa_id,
@@ -184,7 +185,7 @@ async def _reject_media(
                 reason=reason,
             )
     if caption:
-        media_params = build_inbound_media_params(door="whatsapp", kind=kind, mime_type=declared_mime)
+        media_params = build_inbound_media_params(door=CHANNEL_DOOR_NAME, kind=kind, mime_type=declared_mime)
         await bridge_inbound(
             phone_number_id,
             wa_id,
@@ -263,8 +264,8 @@ async def handle_contacts(
     text = ", ".join(names) if names else "[contact card]"
 
     contact_params: dict[str, str] = {}
-    put_entry_param(contact_params, "contacts_count", str(len(contacts)), door="whatsapp")
-    put_entry_param(contact_params, "contacts", json.dumps(contacts, ensure_ascii=False), door="whatsapp")
+    put_entry_param(contact_params, "contacts_count", str(len(contacts)), door=CHANNEL_DOOR_NAME)
+    put_entry_param(contact_params, "contacts", json.dumps(contacts, ensure_ascii=False), door=CHANNEL_DOOR_NAME)
     await bridge_inbound(
         phone_number_id,
         wa_id,
@@ -291,8 +292,8 @@ async def handle_reaction(
     text = emoji.strip() if isinstance(emoji, str) and emoji.strip() else "[reaction removed]"
 
     reaction_params: dict[str, str] = {}
-    put_entry_param(reaction_params, "reaction_emoji", emoji, door="whatsapp")
-    put_entry_param(reaction_params, "reaction_message_id", reaction.get("message_id"), door="whatsapp")
+    put_entry_param(reaction_params, "reaction_emoji", emoji, door=CHANNEL_DOOR_NAME)
+    put_entry_param(reaction_params, "reaction_message_id", reaction.get("message_id"), door=CHANNEL_DOOR_NAME)
     await bridge_inbound(
         phone_number_id,
         wa_id,

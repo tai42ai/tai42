@@ -29,6 +29,7 @@ from tai42_skeleton.app.bus.models import OpOutcome
 from tai42_skeleton.app.bus.ops import CarryRoll, CarryRollReply, ReleaseRoll, carry_roll_reply, release_roll_reply
 from tai42_skeleton.config.recycle_policy import UNREACHABLE_REPORT, recycle_decision
 from tai42_skeleton.config.recycle_roll import Orchestrate, roll_decided
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from tai42_kit.utils.run_bound import RunBound
@@ -181,7 +182,7 @@ async def _carry_in_this_member(app: TaiMCP, op: CarryRoll, member: str) -> obje
     try:
         return await app.carry_roll(op)
     except Exception as error:
-        _raise_not_handed(member, op, f"its app did not take the op: {type(error).__name__}: {error}")
+        _raise_not_handed(member, op, f"its app did not take the op: {named_error_text(error)}")
 
 
 def _release_in_this_member(app: TaiMCP, op: CarryRoll) -> Callable[[], Awaitable[None]]:
@@ -245,7 +246,7 @@ async def _release_answer(bus: WorkerBus, member: str, op: ReleaseRoll, bound: R
     except Exception as error:
         if window.expired():
             return "the wait for its answer reached the run's bound"
-        return f"the bus failed: {type(error).__name__}: {error}"
+        return f"the bus failed: {named_error_text(error)}"
     if not result.reachable:
         return f"the bus is unreachable: {result.error}"
     row = next((r for r in result.results if r.name == member), None)
@@ -275,7 +276,7 @@ async def _send_to_member(bus: WorkerBus, op: CarryRoll, member: str) -> object:
     try:
         result = await bus.publish(op, targets=[member], local=None)
     except Exception as error:
-        _raise_unknown(member, op, f"the bus failed: {type(error).__name__}: {error}", cause=error)
+        _raise_unknown(member, op, f"the bus failed: {named_error_text(error)}", cause=error)
     if not result.reachable:
         # The transport failed somewhere in the publish: the op may have gone out before it did.
         _raise_unknown(member, op, f"the bus is unreachable: {result.error}")

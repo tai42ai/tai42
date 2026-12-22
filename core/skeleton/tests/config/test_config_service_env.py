@@ -1,12 +1,10 @@
 """Unit oracles for :class:`~tai42_skeleton.config.service.ConfigService` — the env doors:
 ``apply_env_change`` (an env override) and ``apply_env_and_change`` (the combined
-env-write + manifest-mutate seam), plus connector-secret stickiness across a dropped oauth
-connector.
+env-write + manifest-mutate seam), plus ``apply_replace``.
 
 The combined-op tests assert env-first/manifest-second ordering, the no-rollback orphan
 contract, the external-store 409 replay writing the env exactly once, and the process-wide
-lock serializing a concurrent secret-marks append; the stickiness tests assert a leaving
-``client_secret_env`` name is folded into the stored marks so its value stays masked.
+lock serializing a concurrent secret-marks append.
 """
 
 from __future__ import annotations
@@ -17,32 +15,33 @@ import logging
 from typing import TYPE_CHECKING, Any
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 # Imported for its registration side effect: the env doors classify a change by the live
 # registry, and the backend group's ``BACKEND_MANIFEST_KEY`` is recycle-class.
 import tai42_skeleton.backend.settings  # noqa: F401
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.bus import WorkerIdentity, WorkerKind
+from tai42_skeleton.app.bus import WorkerKind
 from tai42_skeleton.app.recycle import RECYCLED, TIMED_OUT, RecycleError, RecycleReport, RecycleRow, RecycleStop
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import OrphanEnvWriteError
+from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
+from .._deployment_env import recapture_deployment_env
 from .._fakes.bus import FakeBus
-from .._fakes.combo_check_app import booted_check_app, clean_server
-from .._helpers import recapture_deployment_env
+from .._fakes.combo_check_app import booted_check_app
+from .._fakes.mcp_surface import clean_server
+from .._worker_bus import disable_bus, enable_bus
 from .fake_pipeline import (
-    ComboChecks,
     FakeConfigStore,
+    FakeLiveSurfaceChecks,
     FakeReloadAdmin,
+    ForkChildBus,
+    MovedBus,
     RetryingConfigStore,
-    _no_bus,
-    _none_descriptor,
-    _oauth_descriptor,
     _orchestrate_spy,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
     _service,
-    _with_bus,
 )
 
 if TYPE_CHECKING:
@@ -57,7 +56,7 @@ pytestmark = pytest.mark.usefixtures("writer_exit_edge")
 
 
 async def test_apply_env_change_writes_reloads_broadcasts(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, bus = _service(store)
 
@@ -77,7 +76,7 @@ async def test_a_derived_env_change_derives_from_a_write_that_landed_while_it_wa
 ) -> None:
     # The combined op holds the write exclusion across its yielding prepare; the derived
     # change queued behind it derives its marks from the env that op wrote, so both stand.
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service_a, _admin_a, _bus_a = _service(store)
     service_b, admin_b, _bus_b = _service(store)
@@ -91,7 +90,7 @@ async def test_a_derived_env_change_derives_from_a_write_that_landed_while_it_wa
             service_a.apply_env_and_change(_marks_appending_prepare("KEY_A")),
             service_b.apply_derived_env_change(_append_key_b),
         ),
-        10,
+        WAIT_TIMEOUT_S,
     )
 
     assert store.env["TAI_ENV_SECRET_KEYS"] == "KEY_A,KEY_B"
@@ -99,7 +98,7 @@ async def test_a_derived_env_change_derives_from_a_write_that_landed_while_it_wa
 
 
 async def test_a_derived_env_change_whose_derive_raises_writes_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, _bus = _service(store)
 
@@ -117,7 +116,7 @@ async def test_apply_env_change_refuses_setting_a_key_the_deployment_sets(monkey
     # The deployment env's value wins at every boot and reload, so a stored value for the same
     # key would never take effect: the write is refused upfront, naming the key and where it
     # changes, and nothing is written.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("DEPLOYED_KEY", "from-deployment")
     recapture_deployment_env()
     store = FakeConfigStore(manifest={"mcp": []}, env={})
@@ -136,7 +135,7 @@ async def test_apply_env_change_refuses_setting_a_key_the_deployment_sets(monkey
 async def test_a_derived_env_change_refuses_setting_a_key_the_deployment_sets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("DEPLOYED_KEY", "from-deployment")
     recapture_deployment_env()
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
@@ -158,7 +157,7 @@ async def test_apply_env_change_refuses_a_settings_key_the_deployment_sets_under
 ) -> None:
     # The settings layer reads env names case-insensitively, so a lower-cased deployment name
     # sets the field and its upper-cased stored copy is refused the same way.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("tai_bus_heartbeat_ttl", "15")
     recapture_deployment_env()
     store = FakeConfigStore(manifest={"mcp": []}, env={})
@@ -174,7 +173,7 @@ async def test_apply_env_change_removes_a_stored_copy_of_a_key_the_deployment_se
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The stored copy never counts; removing it is allowed.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("DEPLOYED_KEY", "from-deployment")
     recapture_deployment_env()
     store = FakeConfigStore(manifest={"mcp": []}, env={"DEPLOYED_KEY": "stale", "EXISTING": "1"})
@@ -192,7 +191,7 @@ async def test_apply_env_change_carries_an_unchanged_stored_copy_of_a_key_the_de
 ) -> None:
     # A read-modify-write round-trip re-sends every stored key: an unchanged value is no change,
     # so the write beside it lands.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("DEPLOYED_KEY", "from-deployment")
     recapture_deployment_env()
     store = FakeConfigStore(manifest={"mcp": []}, env={"DEPLOYED_KEY": "stale"})
@@ -206,7 +205,7 @@ async def test_apply_env_change_carries_an_unchanged_stored_copy_of_a_key_the_de
 
 async def test_apply_env_change_sets_a_key_the_deployment_leaves_empty(monkeypatch: pytest.MonkeyPatch) -> None:
     # An empty container value is read as absent, so the key is the stored env's to set.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("EMPTY_IN_CONTAINER", "")
     recapture_deployment_env()
     store = FakeConfigStore(manifest={"mcp": []}, env={})
@@ -221,7 +220,7 @@ async def test_apply_env_change_sets_a_key_the_deployment_leaves_empty(monkeypat
 async def test_apply_env_change_refuses_the_bus_url(monkeypatch: pytest.MonkeyPatch) -> None:
     # The bus URL reaches the worker bus itself: a recycle can never carry it, so it is
     # refused, naming the key.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"TAI_BUS_REDIS_URL": "redis://localhost:6379/0"})
     service, admin, bus = _service(store)
 
@@ -236,7 +235,7 @@ async def test_apply_env_change_refuses_the_bus_url(monkeypatch: pytest.MonkeyPa
 async def test_apply_env_change_carries_an_unchanged_recycle_class_key(monkeypatch: pytest.MonkeyPatch) -> None:
     # A read-modify-write round-trip re-sends every stored key: an unchanged recycle-class
     # value is no change, so no recycle is rolled for it.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"TAI_BUS_HEARTBEAT_TTL": "15"})
     orch, seen = _orchestrate_spy()
     service, admin, _bus = _service(store, orchestrate=orch)
@@ -280,7 +279,7 @@ class _OrderedBus(FakeBus):
 async def test_apply_env_change_rolls_a_recycle_for_a_recycle_class_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     events: list[str] = []
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
     orch, seen = _orchestrate_spy()
@@ -304,7 +303,7 @@ async def test_apply_env_change_rolls_a_recycle_for_a_recycle_class_key(
 
 
 async def test_apply_env_change_of_hot_keys_only_rolls_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
     orch, seen = _orchestrate_spy()
     service, _admin, _bus = _service(store, bus=FakeBus(origin="serve-writer"), orchestrate=orch)
@@ -317,11 +316,11 @@ async def test_apply_env_change_of_hot_keys_only_rolls_nothing(monkeypatch: pyte
 
 
 async def test_apply_env_and_change_rolls_a_recycle_for_a_recycle_class_key(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
     orch, seen = _orchestrate_spy()
     service, _admin, _bus = _service(
-        store, admin=_moved_admin(), bus=_MovedBus(origin="serve-writer", remotes=["serve-b"]), orchestrate=orch
+        store, admin=_moved_admin(), bus=MovedBus(_MOVED, origin="serve-writer", remotes=["serve-b"]), orchestrate=orch
     )
 
     result = await service.apply_env_and_change(
@@ -336,7 +335,7 @@ async def test_apply_env_and_change_rolls_a_recycle_for_a_recycle_class_key(monk
 async def test_a_stopped_env_change_roll_returns_the_partial_report_and_arms_no_self_exit(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
     detail = "old life still present after 30s"
     partial = RecycleReport(
@@ -345,7 +344,7 @@ async def test_a_stopped_env_change_roll_returns_the_partial_report_and_arms_no_
     )
     orch, _seen = _orchestrate_spy(raises=RecycleError(f"recycle: {detail}", partial))
     service, _admin, _bus = _service(
-        store, admin=_moved_admin(), bus=_MovedBus(origin="serve-writer", remotes=["serve-b"]), orchestrate=orch
+        store, admin=_moved_admin(), bus=MovedBus(_MOVED, origin="serve-writer", remotes=["serve-b"]), orchestrate=orch
     )
 
     with caplog.at_level(logging.ERROR):
@@ -358,10 +357,12 @@ async def test_a_stopped_env_change_roll_returns_the_partial_report_and_arms_no_
 
 
 async def test_an_env_change_roll_raising_with_no_recorded_stop_escapes(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
     orch, _seen = _orchestrate_spy(raises=RecycleError("recycle: contract violation", RecycleReport()))
-    service, _admin, _bus = _service(store, bus=_MovedBus(origin="serve-writer", remotes=["serve-b"]), orchestrate=orch)
+    service, _admin, _bus = _service(
+        store, bus=MovedBus(_MOVED, origin="serve-writer", remotes=["serve-b"]), orchestrate=orch
+    )
 
     # The roll raises after the env persisted: the door raises the landed change's error, the
     # roll's raise its cause and named on its report, and the error's roll still lists serve-b,
@@ -386,15 +387,6 @@ async def test_an_env_change_roll_raising_with_no_recorded_stop_escapes(monkeypa
 _MOVED = {"status": "ok", "env_keys": 1, "awaiting_respawn": ["BACKEND_MANIFEST_KEY"]}
 
 
-class _MovedBus(FakeBus):
-    """A fake bus whose every sibling answers the reload with the fact that its env moved."""
-
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
-        for name in kwargs.get("remotes") or []:
-            self.remote_payloads[name] = dict(_MOVED)
-
-
 def _moved_admin() -> Any:
     from .fake_pipeline import FakeReloadAdmin
 
@@ -404,11 +396,11 @@ def _moved_admin() -> Any:
 async def test_a_converged_env_change_roll_leaves_nobody_awaiting_a_respawn(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
     orch, _seen = _orchestrate_spy()
     service, _admin, _bus = _service(
-        store, admin=_moved_admin(), bus=_MovedBus(origin="serve-writer", remotes=["serve-b"]), orchestrate=orch
+        store, admin=_moved_admin(), bus=MovedBus(_MOVED, origin="serve-writer", remotes=["serve-b"]), orchestrate=orch
     )
 
     with caplog.at_level(logging.ERROR):
@@ -421,7 +413,7 @@ async def test_a_converged_env_change_roll_leaves_nobody_awaiting_a_respawn(
 async def test_a_stopped_env_change_roll_leaves_the_unreached_and_the_writer_awaiting(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
     partial = RecycleReport(
         rows=[
@@ -437,7 +429,7 @@ async def test_a_stopped_env_change_roll_leaves_the_unreached_and_the_writer_awa
         stopped=RecycleStop(kind="serve", name="serve-b", detail="slow"),
     )
     orch, _seen = _orchestrate_spy(raises=RecycleError("recycle: slow", partial))
-    bus = _MovedBus(origin="serve-writer", remotes=["serve-b", "serve-c"])
+    bus = MovedBus(_MOVED, origin="serve-writer", remotes=["serve-b", "serve-c"])
     service, _admin, _bus = _service(store, admin=_moved_admin(), bus=bus, orchestrate=orch)
 
     with caplog.at_level(logging.ERROR):
@@ -456,10 +448,10 @@ async def test_a_stopped_env_change_roll_leaves_the_unreached_and_the_writer_awa
 async def test_a_hot_change_restarts_a_sibling_whose_env_moved_out_of_band(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "NEW"})
     orch, seen = _orchestrate_spy()
-    bus = _MovedBus(origin="serve-writer", remotes=["serve-b", "serve-c"])
+    bus = MovedBus(_MOVED, origin="serve-writer", remotes=["serve-b", "serve-c"])
     bus.remote_payloads["serve-c"] = {"status": "ok", "env_keys": 1, "awaiting_respawn": []}
     service, _admin, _bus = _service(store, bus=bus, orchestrate=orch)
 
@@ -477,26 +469,6 @@ async def test_a_hot_change_restarts_a_sibling_whose_env_moved_out_of_band(
     assert "confirmed clean, left running: serve-c" in caplog.text
 
 
-class _ForkChildBus(_MovedBus):
-    """A forked job child's bus: a non-member acting for its member parent ``backend-1``.
-
-    The census carries the member parent and a serve sibling, never the child; the parent
-    answers the published reload as a sibling, stating the moved key as every reload does.
-    """
-
-    def __init__(self) -> None:
-        super().__init__(origin="backend-1/fork-7", remotes=["backend-1", "serve-1"])
-        self._identity = WorkerIdentity(
-            name="backend-1/fork-7", kind=WorkerKind.backend, pid=7, generation=0, member=False
-        )
-        self._member = WorkerIdentity(name="backend-1", kind=WorkerKind.backend, pid=1, generation=3)
-
-    async def census(self) -> list[Any]:
-        rows = await super().census()
-        backend = rows[1].model_copy(update={"kind": WorkerKind.backend, "generation": 3})
-        return [backend, rows[2]]
-
-
 async def test_an_env_change_in_a_forked_job_child_applies_nothing_locally_and_acts_for_its_member(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -505,12 +477,12 @@ async def test_an_env_change_in_a_forked_job_child_applies_nothing_locally_and_a
     # takes no self entry from it: it reloads nothing, publishes with no local result, and the
     # member parent converges as a sibling. The writer is that member: excluded from the roll at
     # its own generation, reported self-deferred, and never left awaiting a respawn.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
     orch, seen = _orchestrate_spy(
         RecycleReport(rows=[RecycleRow(name="serve-1", kind="serve", generation_before=1, status=RECYCLED)])
     )
-    bus = _ForkChildBus()
+    bus = ForkChildBus(_MOVED)
     service, admin, _bus = _service(store, admin=_moved_admin(), bus=bus, orchestrate=orch)
 
     with caplog.at_level(logging.ERROR):
@@ -531,11 +503,11 @@ async def test_an_env_change_in_a_forked_job_child_applies_nothing_locally_and_a
     assert [r for r in caplog.records if r.levelno == logging.ERROR] == []
 
 
-class _CountingMovedBus(_MovedBus):
+class _CountingMovedBus(MovedBus):
     """A moved-env bus that counts its census reads: each write's ownership read and each recycle pin."""
 
-    def __init__(self, **kwargs: Any) -> None:
-        super().__init__(**kwargs)
+    def __init__(self, moved: dict[str, Any], **kwargs: Any) -> None:
+        super().__init__(moved, **kwargs)
         self.census_reads = 0
 
     async def census(self) -> list[Any]:
@@ -558,11 +530,11 @@ def _counting(
 async def test_a_reapply_that_continues_a_converged_change_decides_again_from_its_own_report(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
     spy, seen = _orchestrate_spy()
     orch, rolls = _counting(spy)
-    bus = _CountingMovedBus(origin="serve-writer", remotes=["serve-b"])
+    bus = _CountingMovedBus(_MOVED, origin="serve-writer", remotes=["serve-b"])
     service, _admin, _bus = _service(store, admin=_moved_admin(), bus=bus, orchestrate=orch)
     prior = await service.apply_env_change({"BACKEND_MANIFEST_KEY": "NEW"})
     # The first roll restarted serve-b under the new env; the writer still awaits its own exit.
@@ -590,7 +562,7 @@ async def test_a_reapply_that_continues_a_converged_change_decides_again_from_it
 async def test_a_reapply_that_continues_a_stopped_change_names_the_unreached_and_the_writer(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
     partial = RecycleReport(
         rows=[
@@ -606,7 +578,7 @@ async def test_a_reapply_that_continues_a_stopped_change_names_the_unreached_and
         stopped=RecycleStop(kind="serve", name="serve-b", detail="slow"),
     )
     orch, _seen = _orchestrate_spy(raises=RecycleError("recycle: slow", partial))
-    bus = _MovedBus(origin="serve-writer", remotes=["serve-b", "serve-c"])
+    bus = MovedBus(_MOVED, origin="serve-writer", remotes=["serve-b", "serve-c"])
     service, _admin, _bus = _service(store, admin=_moved_admin(), bus=bus, orchestrate=orch)
     prior = await service.apply_env_change({"BACKEND_MANIFEST_KEY": "NEW"})
     caplog.clear()
@@ -624,7 +596,7 @@ async def test_a_local_reload_failure_still_rolls_and_raises_with_the_roll(monke
 
     from .fake_pipeline import FakeReloadAdmin
 
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "OLD"})
     orch, seen = _orchestrate_spy()
     admin = FakeReloadAdmin(raise_reload=RuntimeError("boom"))
@@ -647,7 +619,7 @@ async def test_a_local_reload_failure_still_rolls_and_raises_with_the_roll(monke
 async def test_a_reapply_after_a_failed_change_restarts_every_worker_still_reporting_the_moved_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"BACKEND_MANIFEST_KEY": "NEW"})
     orch, seen = _orchestrate_spy()
     bus = FakeBus(origin="serve-writer", remotes=["serve-b", "serve-c"])
@@ -670,7 +642,7 @@ async def test_a_reapply_after_a_failed_change_restarts_every_worker_still_repor
 
 
 async def test_apply_env_and_change_refuses_the_bus_url(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"TAI_BUS_REDIS_URL": "redis://localhost:6379/0"})
     service, admin, _bus = _service(store)
 
@@ -689,7 +661,7 @@ async def test_apply_env_and_change_refuses_setting_a_key_the_deployment_sets(
 ) -> None:
     # The combined door (a secret env value plus its manifest marker) is refused the same way:
     # neither the env nor the manifest is written.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("DEPLOYED_TOKEN", "from-deployment")
     recapture_deployment_env()
     store = FakeConfigStore(manifest={"mcp": []}, env={})
@@ -733,7 +705,7 @@ def _prepare(
 async def test_apply_env_and_change_writes_env_and_mutates_manifest_consistently(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, _bus = _service(store)
 
@@ -755,7 +727,7 @@ async def test_apply_env_and_change_manifest_failure_leaves_orphan_no_rollback(
     # persist failure AFTER the env write does NOT roll the env back — the env write STANDS as
     # an inert, re-runnable orphan — and the op raises loudly (OrphanEnvWriteError) NAMING the
     # orphan env key AND the manifest pointer, stating the env write stands / re-run.
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
 
     class FailingMutateStore(FakeConfigStore):
         def mutate_manifest(self, mutator: Callable[[dict[str, Any]], None]) -> dict[str, Any]:
@@ -790,7 +762,7 @@ async def test_apply_env_and_change_external_store_409_replay_writes_env_once(mo
     # An external store's optimistic-concurrency retry re-runs the manifest mutator (RetryingConfigStore
     # discards a first attempt). The env write is OUTSIDE that replayed span, so it happens
     # exactly once — env + manifest stay consistent on a 409 replay, no double env write.
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     store = RetryingConfigStore(manifest={"mcp": []}, env={})
     service, _admin, _bus = _service(store)
 
@@ -804,7 +776,7 @@ async def test_apply_env_and_change_external_store_409_replay_writes_env_once(mo
 async def test_apply_env_and_change_refuses_x_band_env_key_before_any_write(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, _admin, _bus = _service(store)
 
@@ -824,7 +796,7 @@ async def test_apply_env_and_change_refuses_dangling_marker_before_any_write(
 ) -> None:
     # The mutator writes an `!ENV ${MISSING}` marker but the env changes do not supply
     # MISSING → dangling, refused before any write (naming the var).
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service, _admin, _bus = _service(store)
 
@@ -862,7 +834,7 @@ async def test_apply_env_and_change_lock_serializes_concurrent_marks_append(
     # process-wide (CLASS-level) config-write lock must serialize the read→write span so BOTH
     # marks survive. Two separate ConfigService instances (as ``from_app`` builds per call)
     # over ONE shared store prove the lock is shared across instances, not per-instance.
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service_a, admin_a, _bus_a = _service(store)
     service_b, admin_b, _bus_b = _service(store)
@@ -883,103 +855,21 @@ async def test_apply_env_and_change_lock_serializes_concurrent_marks_append(
 
 
 # ---------------------------------------------------------------------------
-# Connector-secret stickiness across removal
+# apply_replace
 # ---------------------------------------------------------------------------
 
 
-async def test_apply_change_dropping_oauth_connector_persists_its_secret_mark(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _with_bus(monkeypatch)
-    store = FakeConfigStore(manifest={"connectors": [_oauth_descriptor("acme")]}, env={})
+async def test_apply_replace_deletes_an_omitted_section(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A hand ``manifest replace`` that omits a top-level section DELETES it (the delegated
+    # replace-as-mutator is clear()+update(), never a merge), and writes no env.
+    enable_bus(monkeypatch)
+    store = FakeConfigStore(manifest={"mcp": [{"title": "srv", "config": {"url": "http://x"}}]}, env={})
     service, _admin, _bus = _service(store)
 
-    def drop(document: dict[str, Any]) -> None:
-        document["connectors"] = []
-
-    await service.apply_change(drop)
-
-    # The connector is gone, but its client_secret_env name is now in the stored marks so
-    # the orphaned value keeps its mask (the value itself is never deleted).
-    assert store.manifest["connectors"] == []
-    assert "ACME_CLIENT_SECRET" in store.env["TAI_ENV_SECRET_KEYS"].split(",")
-
-
-async def test_update_to_none_kind_keeps_the_dropped_secret_name_marked(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # An oauth->none update keeps the connector id but drops its client_secret_env NAME; the
-    # name must still be persisted into the marks (a set difference of NAMES, not of ids).
-    _with_bus(monkeypatch)
-    store = FakeConfigStore(manifest={"connectors": [_oauth_descriptor("acme")]}, env={})
-    service, _admin, _bus = _service(store)
-
-    def to_none(document: dict[str, Any]) -> None:
-        document["connectors"] = [_none_descriptor("acme")]
-
-    await service.apply_change(to_none)
-
-    assert store.manifest["connectors"][0]["kind"] == "none"
-    assert "ACME_CLIENT_SECRET" in store.env["TAI_ENV_SECRET_KEYS"].split(",")
-
-
-async def test_apply_change_not_dropping_a_connector_writes_no_marks(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A manifest change that drops NO oauth connector never touches the marks var (no env
-    # write) — the plain apply_change path.
-    _with_bus(monkeypatch)
-    store = FakeConfigStore(manifest={"mcp": []}, env={})
-    service, _admin, _bus = _service(store)
-
-    def add(document: dict[str, Any]) -> None:
-        document["mcp"] = [{"title": "srv", "config": {"url": "http://x"}}]
-
-    await service.apply_change(add)
-    assert store.env_writes == []
-    assert "TAI_ENV_SECRET_KEYS" not in store.env
-
-
-async def test_apply_replace_dropping_connector_persists_mark_and_deletes_omitted_section(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # A hand `manifest replace` that drops an oauth connector AND omits another top-level
-    # section: the leaving secret name is persisted, and the omitted section is DELETED (the
-    # delegated replace-as-mutator is clear()+update(), never a merge).
-    _with_bus(monkeypatch)
-    store = FakeConfigStore(
-        manifest={"connectors": [_oauth_descriptor("acme")], "mcp": [{"title": "srv", "config": {"url": "http://x"}}]},
-        env={},
-    )
-    service, _admin, _bus = _service(store)
-
-    # The replacement carries neither the connector nor the mcp section.
     await service.apply_replace({"user_tools": []})
 
-    assert "connectors" not in store.manifest or store.manifest["connectors"] == []
-    assert "mcp" not in store.manifest  # the omitted section was deleted, not merged
-    assert "ACME_CLIENT_SECRET" in store.env["TAI_ENV_SECRET_KEYS"].split(",")
-
-
-async def test_leaving_mark_written_only_when_it_grows_the_stored_set(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The leaving name is ALREADY in the stored marks, so dropping the connector must NOT
-    # rewrite the marks var (no growth).
-    _with_bus(monkeypatch)
-    store = FakeConfigStore(
-        manifest={"connectors": [_oauth_descriptor("acme")]},
-        env={"TAI_ENV_SECRET_KEYS": "ACME_CLIENT_SECRET"},
-    )
-    service, _admin, _bus = _service(store)
-
-    def drop(document: dict[str, Any]) -> None:
-        document["connectors"] = []
-
-    await service.apply_change(drop)
-    # No env write carried the marks var (the set did not grow); the value stands.
-    assert all("TAI_ENV_SECRET_KEYS" not in write for write in store.env_writes)
-    assert store.env["TAI_ENV_SECRET_KEYS"] == "ACME_CLIENT_SECRET"
+    assert "mcp" not in store.manifest
+    assert store.env_writes == []
 
 
 # ---------------------------------------------------------------------------
@@ -990,7 +880,7 @@ async def test_leaving_mark_written_only_when_it_grows_the_stored_set(
 async def test_env_write_setting_an_unknown_owned_name_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_kit.settings import UnknownOwnedSettingError
 
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, _bus = _service(store)
 
@@ -1002,7 +892,7 @@ async def test_env_write_setting_an_unknown_owned_name_is_refused(monkeypatch: p
 
 
 async def test_env_write_deleting_a_stored_unknown_owned_name_passes(monkeypatch: pytest.MonkeyPatch) -> None:
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"INTERACTIONS_TYPO": "x"})
     service, _admin, _bus = _service(store)
 
@@ -1015,7 +905,7 @@ async def test_env_write_deleting_a_stored_unknown_owned_name_passes(monkeypatch
 async def test_combined_env_write_setting_an_unknown_owned_name_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_kit.settings import UnknownOwnedSettingError
 
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={})
     service, _admin, _bus = _service(store)
 
@@ -1066,9 +956,9 @@ def _attach_marked(document: dict[str, Any]) -> None:
 
 
 async def test_apply_env_change_refuses_a_marker_turning_a_setting_refused(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest=copy.deepcopy(_MARKED_COMBO), env={"EXT_L": "ok"})
-    service, admin, bus = _service(store, combo_check=ComboChecks(refuse="x"))
+    service, admin, bus = _service(store, live_surface_checks=FakeLiveSurfaceChecks(refuse="x"))
 
     with pytest.raises(ValueError, match=r"^tools\[a\]\.extensions\[echo\]\[0\]: extension 'refusing'"):
         await service.apply_env_change({"EXT_L": "x"})
@@ -1080,9 +970,9 @@ async def test_apply_env_change_refuses_a_marker_turning_a_setting_refused(monke
 
 
 async def test_apply_env_and_change_refuses_a_combo_the_check_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={}, env={})
-    service, admin, bus = _service(store, combo_check=ComboChecks(refuse="x"))
+    service, admin, bus = _service(store, live_surface_checks=FakeLiveSurfaceChecks(refuse="x"))
 
     with pytest.raises(ValueError, match=r"^tools\[a\]\.extensions\[echo\]\[0\]: extension 'refusing'"):
         await service.apply_env_and_change(_prepare({"EXT_L": "x"}, _attach_marked))
@@ -1094,9 +984,9 @@ async def test_apply_env_and_change_refuses_a_combo_the_check_refuses(monkeypatc
 
 
 async def test_apply_replace_env_refuses_a_combo_the_check_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest=copy.deepcopy(_MARKED_COMBO), env={"EXT_L": "ok"})
-    service, admin, bus = _service(store, combo_check=ComboChecks(refuse="x"))
+    service, admin, bus = _service(store, live_surface_checks=FakeLiveSurfaceChecks(refuse="x"))
     snapshots: list[dict[str, str]] = []
 
     async def save_previous(stored: dict[str, str]) -> None:
@@ -1117,10 +1007,10 @@ async def test_apply_replace_env_refuses_a_combo_the_check_refuses(monkeypatch: 
 
 @pytest.mark.usefixtures(clean_server.__name__)
 async def test_the_live_check_refuses_an_env_change_its_factory_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     async with booted_check_app():
         store = FakeConfigStore(manifest=copy.deepcopy(_MARKED_COMBO), env={"EXT_L": "ok"})
-        service, admin, _bus = _service(store, combo_check=instance.app.extensions)
+        service, admin, _bus = _service(store, live_surface_checks=ServingSideChecks(instance.app))
 
         with pytest.raises(ValueError, match="bad label") as caught:
             await service.apply_env_change({"EXT_L": "x"})

@@ -1,6 +1,6 @@
 """What a conversation turn holds for its reply's outcome, on a real database.
 
-Held at stage (checked, keyed), written as one ``awaiting_outcome`` pending save in the turn's save
+Held at stage (checked), written as one ``awaiting_outcome`` pending save in the turn's save
 transaction, ordered in each record key's FIFO, released with the reply's first announced status and
 applied with it, finished unmade, moved to the resumer's turn parked, and listed and discarded at
 the operator door while it awaits the outcome. Calls held the same way run with the status.
@@ -8,6 +8,8 @@ the operator door while it awaits the outcome. Calls held the same way run with 
 
 from __future__ import annotations
 
+import asyncio
+import contextvars
 import time
 import uuid
 from typing import Any
@@ -17,7 +19,6 @@ from tai42_contract.states import AttachBody, OutcomeWriteRefusedError, StateTem
 from tai42_contract.states.errors import DeferredCallRefusedError, StatePendingSaveFailedError, ValueValidationError
 from tai42_contract.states.models import (
     StateBatchWrite,
-    StateDoor,
     WriteOrigin,
 )
 
@@ -31,9 +32,13 @@ from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.states.outbox.keys import record_key, subject_key_of
 from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
-from .conftest import OutboxBed, ProbeKind, execute, hold_on_outcome, mark_write, new_turn, on_turn
+from ..conftest import REAL_POSTGRES_FIXTURES, ProbeKind
+from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, on_turn
 
-pytestmark = pytest.mark.integration
+pytestmark = [
+    pytest.mark.integration,
+    REAL_POSTGRES_FIXTURES,
+]
 
 
 async def _rows(turn_id: str) -> list[tuple[Any, ...]]:
@@ -73,7 +78,7 @@ async def _note(bed: OutboxBed, key: str = "t1") -> dict[str, Any] | None:
 
 async def test_a_held_set_is_one_awaiting_row_after_the_save_and_keyed_on_the_turn(marks: OutboxBed) -> None:
     turn = new_turn()
-    with on_turn(turn):
+    with on_turn(turn, run="run-1"):
         async with marks.svc.open_unit() as unit:
             await unit.stage([marks.write(marks.subject("other"), [{"op": "set", "path": ["n"], "value": 5}])])
             await unit.stage([], on_outcome=[mark_write(marks), mark_write(marks)])
@@ -92,10 +97,7 @@ async def test_a_held_set_is_one_awaiting_row_after_the_save_and_keyed_on_the_tu
     assert subject_key_of(marks.subject()) in subject_keys
     assert targets == sorted(set(targets))
     assert run_id == "run-1"
-    op_ids = [item["write"]["op_id"] for item in records]
-    assert op_ids[0].startswith(f"{turn}:outcome:")
-    assert [op_id.rsplit(":", 1)[1] for op_id in op_ids] == ["0", "1"]
-    assert op_ids[0].rsplit(":", 1)[0] == op_ids[1].rsplit(":", 1)[0]
+    assert [item["write"]["op_id"] for item in records] == [None, None]
     assert all(item["completed_origin"]["turn_id"] == turn for item in records)
     # Nothing of the held write is applied before the outcome.
     assert await _stored(marks) == []
@@ -138,12 +140,12 @@ async def test_a_discarded_unit_drops_the_held_writes(marks: OutboxBed) -> None:
 @pytest.mark.parametrize(
     ("door", "turn_id", "match"),
     [
-        ("api", "turn-x", r"needs a conversation turn.*door: api\)"),
-        ("conversation", None, r"door: conversation, no turn"),
+        ("api:tools", None, r"needs a conversation turn.*door: api:tools, no turn\)"),
+        ("channel:twilio", None, r"door: channel:twilio, no turn"),
     ],
 )
 async def test_a_write_off_a_conversation_turn_is_refused(
-    marks: OutboxBed, door: StateDoor, turn_id: str | None, match: str
+    marks: OutboxBed, door: str, turn_id: str | None, match: str
 ) -> None:
     with on_turn(turn_id, door=door):
         async with marks.svc.open_unit() as unit:
@@ -153,10 +155,13 @@ async def test_a_write_off_a_conversation_turn_is_refused(
 
 
 async def test_a_write_with_no_state_context_is_refused(marks: OutboxBed) -> None:
-    async with marks.svc.open_unit() as unit:
-        with pytest.raises(OutcomeWriteRefusedError, match=r"door: none"):
-            await unit.stage([], on_outcome=[mark_write(marks)])
-        await unit.discard()
+    async def hold() -> None:
+        async with marks.svc.open_unit() as unit:
+            with pytest.raises(OutcomeWriteRefusedError, match=r"door: none"):
+                await unit.stage([], on_outcome=[mark_write(marks)])
+            await unit.discard()
+
+    await asyncio.create_task(hold(), context=contextvars.Context())
 
 
 @pytest.mark.parametrize(
@@ -380,7 +385,7 @@ async def test_a_released_calls_only_rows_age_counts_from_its_release(
     turn = new_turn()
     with on_turn(turn):
         async with marks.svc.open_unit() as unit:
-            await unit.defer_call_on_outcome("nudge", {"x": 1}, run_id=marks.state)
+            await unit.defer_call_on_outcome("nudge", {"x": 1})
             await unit.commit()
     await execute(
         "UPDATE state_outbox SET created_at = clock_timestamp() - interval '1 hour' WHERE turn_id = %s", (turn,)
@@ -396,14 +401,17 @@ async def test_a_released_calls_only_rows_age_counts_from_its_release(
     assert await _calls_age(marks) < 60
 
 
-async def test_a_turn_holding_the_same_writes_twice_applies_them_once(marks: OutboxBed) -> None:
+@pytest.mark.parametrize(("op_id", "applied"), [(None, 2), ("mine", 1)])
+async def test_a_write_two_units_of_a_turn_hold_is_applied_once_per_unit_unless_its_author_keys_it(
+    marks: OutboxBed, op_id: str | None, applied: int
+) -> None:
     turn = new_turn()
-    # A re-driven turn holds the same writes again under the same turn.
-    await hold_on_outcome(marks, turn, mark_write(marks))
-    await hold_on_outcome(marks, turn, mark_write(marks))
+    write = mark_write(marks).model_copy(update={"op_id": None if op_id is None else f"{op_id}-{turn}"})
+    await hold_on_outcome(marks, turn, write)
+    await hold_on_outcome(marks, turn, write)
     await outcome_mod.release_outcome_writes(turn, "delivered")
     assert await _rows(turn) == []
-    assert await _note(marks) == {"m": {"note": "asked:delivered", "n": 1}}
+    assert await _note(marks) == {"m": {"note": "asked:delivered", "n": applied}}
 
 
 async def test_a_younger_save_waits_behind_the_awaiting_row_and_applies_after_its_release(marks: OutboxBed) -> None:
@@ -551,10 +559,9 @@ async def test_a_parked_turns_rows_moved_to_a_resumer_whose_reply_is_refused_are
     refused = ConversationRecord(
         message_id=resumer,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=route_thread_id("line", "+15550002222"),
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         origin="client",
         inbound_text="yes",
@@ -578,7 +585,7 @@ async def test_a_held_call_runs_with_the_status_after_the_release(marks: OutboxB
     turn = new_turn()
     with on_turn(turn):
         async with marks.svc.open_unit() as unit:
-            await unit.defer_call_on_outcome("nudge", {"x": 1}, run_id="run-1")
+            await unit.defer_call_on_outcome("nudge", {"x": 1})
             result = await unit.commit()
     assert (result.outbox_id, result.outcome_calls) == (None, 1)
     [(row_id, status, _landed, records, calls)] = await _rows(turn)
@@ -622,10 +629,10 @@ async def test_a_held_call_of_an_unmade_turn_never_runs(marks: OutboxBed, probe:
 async def test_a_failing_held_call_fails_the_row_and_the_next_entry_names_it(
     marks: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    async def _notify(message: str, *, save_id: int) -> None:
+    async def _notify(message: str, *, save_id: int, run_id: str | None) -> None:
         return None
 
-    monkeypatch.setattr(loud_mod, "notify_operators", _notify)
+    monkeypatch.setattr(loud_mod, "notify_failed_save", _notify)
     probe.raises = DeferredCallRefusedError("refused")
     turn = new_turn()
     with on_turn(turn):
@@ -639,7 +646,7 @@ async def test_a_failing_held_call_fails_the_row_and_the_next_entry_names_it(
         "failed",
         "calls",
     )
-    with on_turn(None, door="api"), pytest.raises(StatePendingSaveFailedError) as raised:
+    with on_turn(None, door="api:tools"), pytest.raises(StatePendingSaveFailedError) as raised:
         async with run_entry_drain():
             pytest.fail("the body must not run on a failed save")
     assert raised.value.extra == {"save_id": str(row_id)}
@@ -648,12 +655,12 @@ async def test_a_failing_held_call_fails_the_row_and_the_next_entry_names_it(
 @pytest.mark.parametrize(
     ("door", "turn_id", "arguments", "match"),
     [
-        ("api", "turn-x", {}, r"needs a conversation turn.*door: api\)"),
-        ("conversation", "turn-x", {"status": "sent"}, "must not carry 'status'"),
+        ("api:tools", None, {}, r"needs a conversation turn.*door: api:tools, no turn\)"),
+        ("channel:twilio", "turn-x", {"status": "sent"}, "must not carry 'status'"),
     ],
 )
 async def test_a_call_the_outcome_cannot_complete_is_refused(
-    marks: OutboxBed, probe: ProbeKind, door: StateDoor, turn_id: str, arguments: dict[str, Any], match: str
+    marks: OutboxBed, probe: ProbeKind, door: str, turn_id: str | None, arguments: dict[str, Any], match: str
 ) -> None:
     with on_turn(turn_id, door=door):
         async with marks.svc.open_unit() as unit:
@@ -675,7 +682,7 @@ async def test_the_operator_door_lists_and_discards_a_row_awaiting_its_outcome(
 
     from tai42_skeleton.states.service import pending_saves as pending_mod
 
-    monkeypatch.setattr(pending_mod, "notify_operators", _notify)
+    monkeypatch.setattr(pending_mod, "notify_failed_save", _notify)
     turn = new_turn()
     await hold_on_outcome(marks, turn, mark_write(marks))
     [(row_id, *_rest)] = await _rows(turn)
@@ -692,7 +699,9 @@ async def test_the_operator_door_lists_and_discards_a_row_awaiting_its_outcome(
     assert discarded is not None
     assert discarded.id == row_id
     assert await _rows(turn) == []
-    assert notified == [f"Pending state save {row_id} was discarded; its writes and calls will never be applied."]
+    assert notified == [
+        f"Pending state save {row_id} was discarded: what it had not applied is dropped, records already applied stay."
+    ]
 
 
 async def test_a_released_row_is_not_discarded(marks: OutboxBed, monkeypatch: pytest.MonkeyPatch) -> None:

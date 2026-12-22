@@ -52,28 +52,22 @@ def mcp_entry_items(spec: PluginSpec) -> list[PluginItem]:
     return items
 
 
-def connector_provider_ids(spec: PluginSpec) -> list[str]:
-    """The ids of the connector providers the spec writes into the manifest ``connectors`` list, in order."""
-    ids: list[str] = []
-    for item in spec.provides:
-        binding = KIND_MANIFEST_BINDINGS.get(item.kind)
-        provider = item.provider
-        if (
-            binding is not None
-            and binding.mode == "descriptor_entry"
-            and provider is not None
-            and provider.id not in ids
-        ):
-            ids.append(provider.id)
-    return ids
+def declared_connector_id(item: PluginItem) -> str | None:
+    """The id of the connector ``item`` ships or uses, or ``None`` when it declares none."""
+    return item.connector.id if item.connector is not None else item.uses_connector
+
+
+def shipped_connector_ids(spec: PluginSpec) -> list[str]:
+    """The ids of the connectors the spec's items ship, in order."""
+    return [item.connector.id for item in spec.provides if item.connector is not None]
 
 
 def env_manifest_pointer(spec: PluginSpec) -> str:
-    """The manifest field(s) the spec's DATA items bind into (``mcp`` / ``connectors``), joined.
+    """The manifest field(s) the spec's DATA items bind into (``mcp`` or ``skills``), joined.
 
     The pointer named in a combined-op orphan report. A spec never mixes mcp-server with
-    other kinds and every connector item binds to ``connectors``, so this is a single field
-    in practice; ``manifest`` when the spec has no data item.
+    other kinds, so this is a single field in practice; ``manifest`` when the spec has no
+    data item.
     """
     fields: list[str] = []
     for item in spec.provides:

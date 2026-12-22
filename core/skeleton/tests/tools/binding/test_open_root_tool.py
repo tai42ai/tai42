@@ -9,7 +9,6 @@ named in a JSON object and is refused when the tool is built.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Iterator
 from typing import Any
 
 import pytest
@@ -19,18 +18,14 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.binding.schema import _derive_output_schema
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
+from ..._fakes.mcp_surface import clean_server
 
-@pytest.fixture(autouse=True)
-def _clean_server() -> Iterator[None]:
-    async def _clear() -> None:
-        for tool in list(await app._fast_mcp.local_provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
+pytestmark = [
+    pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 
 def test_an_open_root_tool_advertises_and_keeps_its_undeclared_keys() -> None:
@@ -44,9 +39,11 @@ def test_an_open_root_tool_advertises_and_keeps_its_undeclared_keys() -> None:
 
             parameters = (await app.tools.get_tool("collect")).parameters
             result = await app.tools.run_tool("collect", {"a": "x", "k": 1})
-            with pytest.raises(ValidationError) as excinfo:
+            with pytest.raises(ToolArgumentsRefusedError) as excinfo:
                 await app.tools.run_tool("collect", {"a": "x", "k": "s"})
-            assert excinfo.value.errors()[0]["loc"][-1] == "k"
+            refused = excinfo.value.__cause__
+            assert isinstance(refused, ValidationError)
+            assert refused.errors()[0]["loc"][-1] == "k"
             return parameters, result
 
     parameters, result = asyncio.run(run())

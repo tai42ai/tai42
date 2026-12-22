@@ -16,12 +16,11 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.state_records import declare_state, record_writes, thread_record_path, wait_record
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import BridgeHarness
-from ._state_record_support import declare_state, record_path, record_writes, wait_record, wait_subjects
 
-# A tool target dispatches directly — no scripted-LLM turn runs, so the 'llm' seam is unused.
 pytestmark = pytest.mark.needs(
     "kind:channels:web",
     "kind:identity",
@@ -70,12 +69,12 @@ async def test_tool_route_binding_injects_from_the_record_and_updates_it_from_th
 
     identity = uniq("tb-site").replace("_", "-")
     route_name = uniq("tb-route").replace("_", "-")
-    execution_key = uniq("tb-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("tb-runs-as")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool=_ECHO_TOOL,
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="web",
         our_identity=identity,
         start_expr="{payload: .message}",
@@ -94,10 +93,7 @@ async def test_tool_route_binding_injects_from_the_record_and_updates_it_from_th
     first_value = f"none|{first}"
     await _reply(web, first_value)
 
-    subject = (await wait_subjects(api, state, 1))[0]["subject"]
-    # The binding named no subject: the record keys on the participant's thread.
-    assert subject["kind"] == "thread"
-    path = record_path(state, subject)
+    path = await thread_record_path(api, state)
     await wait_record(
         api, path, lambda record: record["data"].get("last") == first_value, "turn 1's update never landed"
     )

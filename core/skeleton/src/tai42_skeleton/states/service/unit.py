@@ -1,4 +1,4 @@
-"""The unit of work over the states facet — staging, projection-served reads, one pending save.
+"""The unit of work over the states facet — staging, projection-served reads, pending saves.
 
 A caller opens a unit for a scope it owns and stages write sets against it. Each staged batch is
 projected with the SAME applier the persisted write path runs (the composing-shape refusal, the
@@ -21,16 +21,21 @@ announced delivery status (:mod:`tai42_skeleton.states.service.outcome_hold`).
 ``commit`` writes every staged write and deferred call durably as ONE pending save
 (:mod:`tai42_skeleton.states.outbox`) and returns the provisional results; the save is applied
 after the caller returns through :meth:`StatesService._commit_writes`; what is held for the
-outcome is written in the same transaction, as a row awaiting it. Per subject, the already
+outcome is written in the same transaction, as a row awaiting it. A commit under a ``set_key``
+records the key in that transaction, and writes nothing where the key is recorded. Per subject, the already
 validated projected document is written under a compare-and-set on the base ``seq`` and the
 declaration ``version`` it was staged under; a moved base, a moved version or a ledger conflict
 replays that subject's writes through the store's apply path instead, validated once per staged
-batch. ``discard`` drops the staging. A unit neither committed nor discarded when its scope ends
-is discarded at teardown and the discard is logged.
+batch. ``save_staged`` writes what is staged so far as a pending save of its own and leaves the unit
+open: its staging starts again from the store, whose next read of a saved subject waits for the save,
+and ``commit`` writes the rest. The deferred calls and what is held for the outcome stay on the unit
+until its commit. ``discard`` drops the staging. A unit neither committed nor discarded when its
+scope ends is discarded at teardown and the discard is logged.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import time
 from contextlib import AbstractAsyncContextManager, asynccontextmanager
@@ -40,19 +45,21 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.states.errors import InvalidPathError
 from tai42_contract.states.models import ApplyResult, StateSubject, UnitCommitResult
-from tai42_contract.states.unit import StateUnitClosedError
+from tai42_contract.states.ops import validate_op
+from tai42_contract.states.unit import StateUnitClosedError, StateUnitSaveFailedError
+from tai42_kit.states.apply import apply_ops as apply_path_ops
+from tai42_kit.states.apply import guard_skip_rows, partition_guarded
 from tai42_kit.states.record_validation import validate_document
 
+from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.states.outbox.calls import deferred_call_kind
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.outbox.keys import record_key
 from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem, OutboxPending, OutboxSubject
-from tai42_skeleton.states.paths import apply_ops as apply_path_ops
-from tai42_skeleton.states.paths import partition_guarded, validate_op
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.outcome_hold import OutcomeHold
 from tai42_skeleton.states.service.staging import StagedItemRecord, StagedReplace, outbox_item
-from tai42_skeleton.states.store.trace import _refuse_composing_shape, guard_skip_rows, stamp_trace, trace_stamp
+from tai42_skeleton.states.store.trace import _refuse_composing_shape, stamp_trace, trace_stamp
 from tai42_skeleton.states.store.writes import ProjectedWrite
 
 if TYPE_CHECKING:
@@ -94,8 +101,9 @@ class _StateUnit:
     and its provisional sequence, the base committed views read once per touched subject, the
     per-state apply context (declaration version, subject kinds, entry), the ``op_id`` set that
     makes a staged replay answer ``applied=False``, the deferred calls and the writes held for the
-    reply's outcome. Not thread-safe: one unit belongs to one scope,
-    driven from one task.
+    reply's outcome. One unit belongs to one scope on one event loop. The scope's tasks may stage,
+    save and commit at once: each such act ends before the next starts, so a refused batch rolls
+    back itself alone and a save writes whole batches.
     """
 
     def __init__(self, service: _StatesServiceBase) -> None:
@@ -112,9 +120,20 @@ class _StateUnit:
         self._calls: list[OutboxCall] = []
         self._outcome = OutcomeHold(service)
         self._closed = False
+        self._save_failure: BaseException | None = None
+        self._saved_subject_keys: set[str] = set()
+        self._staging = asyncio.Lock()
 
     # -- lifecycle guards ----------------------------------------------------
+    def _ensure_no_failed_save(self) -> None:
+        if self._save_failure is not None:
+            raise StateUnitSaveFailedError(
+                "a save of this unit of work failed and ended it, its staging dropped: "
+                f"{named_error_text(self._save_failure)}"
+            ) from self._save_failure
+
     def _ensure_open(self) -> None:
+        self._ensure_no_failed_save()
         if self._closed:
             raise StateUnitClosedError("this unit of work is already committed or discarded")
 
@@ -149,45 +168,47 @@ class _StateUnit:
         Each touched subject's document is validated once. The hold runs last and changes nothing
         until every held write is validated, so a refused hold leaves only the projection to roll back.
         """
-        self._ensure_open()
-        snapshot = self._snapshot()
-        batch = self._next_batch()
-        try:
-            out: list[ApplyResult] = []
-            touched: dict[_SubjectKey, tuple[str, StateSubject]] = {}
-            for item in writes:
-                record = await self._stage_one(item, batch)
-                self._staged.append(item)
-                self._records.append(record)
-                out.append(record.provisional)
-                if record.applied_ops:
-                    touched[self._key(item.state, item.subject)] = (item.state, item.subject)
-            for key, (state, subject) in touched.items():
-                _version, _kinds, entry = await self._apply_context(state)
-                validate_document(entry.validator, self._projected[key], where=_subject_where(state, subject))
-            if on_outcome:
-                await self._outcome.hold(list(on_outcome), self._apply_context)
-        except BaseException:
-            self._restore(snapshot)
-            raise
-        return out
+        async with self._staging:
+            self._ensure_open()
+            snapshot = self._snapshot()
+            batch = self._next_batch()
+            try:
+                out: list[ApplyResult] = []
+                touched: dict[_SubjectKey, tuple[str, StateSubject]] = {}
+                for item in writes:
+                    record = await self._stage_one(item, batch)
+                    self._staged.append(item)
+                    self._records.append(record)
+                    out.append(record.provisional)
+                    if record.applied_ops:
+                        touched[self._key(item.state, item.subject)] = (item.state, item.subject)
+                for key, (state, subject) in touched.items():
+                    _version, _kinds, entry = await self._apply_context(state)
+                    validate_document(entry.validator, self._projected[key], where=_subject_where(state, subject))
+                if on_outcome:
+                    await self._outcome.hold(list(on_outcome), self._apply_context)
+            except BaseException:
+                self._restore(snapshot)
+                raise
+            return out
 
     async def stage_replace(
         self, state: str, subject: StateSubject, data: dict[str, Any], origin: WriteOrigin
     ) -> ApplyResult:
         """Stage a whole-document replace, projecting ``data`` as the subject's document for later reads."""
-        self._ensure_open()
-        snapshot = self._snapshot()
-        batch = self._next_batch()
-        item = StagedReplace(state=state, subject=subject, data=data, origin=origin)
-        try:
-            record = await self._project_replace(item, batch)
-        except BaseException:
-            self._restore(snapshot)
-            raise
-        self._staged.append(item)
-        self._records.append(record)
-        return record.provisional
+        async with self._staging:
+            self._ensure_open()
+            snapshot = self._snapshot()
+            batch = self._next_batch()
+            item = StagedReplace(state=state, subject=subject, data=data, origin=origin)
+            try:
+                record = await self._project_replace(item, batch)
+            except BaseException:
+                self._restore(snapshot)
+                raise
+            self._staged.append(item)
+            self._records.append(record)
+            return record.provisional
 
     def _next_batch(self) -> int:
         batch = self._batches
@@ -215,6 +236,9 @@ class _StateUnit:
     async def _stage_one(self, item: StateBatchWrite, batch: int) -> StagedItemRecord:
         _version, subject_kinds, _entry = await self._apply_context(item.state)
         await self._service._validate_subject_admitted(subject_kinds, item.state, item.subject)
+        # The base the commit compares against is read before a program reads the record, so a write landing between
+        # the two moves the base and the commit runs the program again over it.
+        await self._base_view(item.state, item.subject)
         if item.ops is not None:
             if not isinstance(item.ops, list):
                 raise InvalidPathError("ops must be a list of operations")
@@ -323,7 +347,7 @@ class _StateUnit:
         return candidate
 
     # -- deferred calls -------------------------------------------------------
-    async def defer_call(self, tool: str, arguments: dict[str, Any], *, run_id: str | None = None) -> None:
+    async def defer_call(self, tool: str, arguments: dict[str, Any]) -> None:
         """Stage a call of ``tool`` with ``arguments`` to run after the unit's pending save applies.
 
         The registered ``tool`` call kind captures it with the caller's identity, state context,
@@ -331,17 +355,17 @@ class _StateUnit:
         """
         self._ensure_open()
         payload = await deferred_call_kind("tool").capture(tool, arguments)
-        self._calls.append(OutboxCall(kind="tool", target=tool, payload=payload, run_id=run_id))
+        self._calls.append(OutboxCall(kind="tool", target=tool, payload=payload))
 
     # -- calls held for the reply's outcome ----------------------------------
-    async def defer_call_on_outcome(self, tool: str, arguments: dict[str, Any], *, run_id: str | None = None) -> None:
+    async def defer_call_on_outcome(self, tool: str, arguments: dict[str, Any]) -> None:
         """Capture a call of ``tool`` with ``arguments`` to run when this turn's reply reaches its first status.
 
         That status is handed in the arguments under ``status``. Captured as :meth:`defer_call`
         captures; dropped with the unit on discard; written at commit, in the pending save's transaction.
         """
         self._ensure_open()
-        await self._outcome.hold_call(tool, arguments, run_id=run_id)
+        await self._outcome.hold_call(tool, arguments)
 
     # -- commit / discard ----------------------------------------------------
     def pending_save(self) -> tuple[list[OutboxItem], list[OutboxSubject], list[OutboxCall], list[ApplyResult]]:
@@ -362,18 +386,38 @@ class _StateUnit:
             )
         return items, list(subjects.values()), list(self._calls), [r.provisional for r in self._records]
 
-    async def commit(self) -> UnitCommitResult:
-        self._ensure_open()
+    async def commit(self, *, set_key: str | None = None) -> UnitCommitResult:
+        """Write the staging not saved yet as one pending save, and what is held for the outcome, in one transaction.
+
+        ``set_key`` names the whole as one write set: recorded with it, and where it is recorded already nothing is
+        written and every staged write answers unapplied.
+        """
         # The outbox imports the unit's staging shapes; the unit reaches it at commit.
         from tai42_skeleton.states.outbox.enqueue import dispatch_pending_save, insert_pending_save
 
-        items, subjects, calls, provisional = self.pending_save()
-        held = self._outcome.sets
-        outcome_writes = self._outcome.write_count()
-        outcome_calls = self._outcome.call_count()
-        row_id = await insert_pending_save(self._service, items, subjects, calls, held=held)
-        self._closed = True
-        self._clear()
+        async with self._staging:
+            self._ensure_open()
+            items, subjects, calls, provisional = self.pending_save()
+            held = self._outcome.sets
+            outcome_writes = self._outcome.write_count()
+            outcome_calls = self._outcome.call_count()
+            inserted = await insert_pending_save(
+                self._service,
+                items,
+                subjects,
+                calls,
+                held=held,
+                set_key=set_key,
+                saved_before=self._saved_subject_keys,
+            )
+            self._closed = True
+            self._clear()
+        if not inserted.written:
+            logger.info("states unit of work: write set %s is already written; nothing of this commit is", set_key)
+            return UnitCommitResult(
+                results=[ApplyResult(applied=False, data=None, seq=None, skipped=[]) for _ in provisional]
+            )
+        row_id = inserted.row_id
         if row_id is None:
             return UnitCommitResult(results=provisional, outcome_writes=outcome_writes, outcome_calls=outcome_calls)
         await dispatch_pending_save(self._service, row_id, has_records=bool(items), has_calls=bool(calls))
@@ -384,6 +428,34 @@ class _StateUnit:
             outcome_writes=outcome_writes,
             outcome_calls=outcome_calls,
         )
+
+    async def save_staged(self) -> UnitCommitResult:
+        """Write what is staged so far as one pending save and go on from the store; an empty result where none is.
+
+        The deferred calls and what is held for the reply's outcome stay for the commit, whose save is
+        ordered after this one on its subjects, so the calls run only once this save is applied. A save that
+        fails, a cancelled one included, may have landed, so it is never tried again: the unit ends
+        with it, and every later act on the unit raises :class:`StateUnitSaveFailedError` from its error.
+        """
+        # The outbox imports the unit's staging shapes; the unit reaches it at a save.
+        from tai42_skeleton.states.outbox.enqueue import dispatch_pending_save, insert_staged_save
+
+        async with self._staging:
+            self._ensure_no_failed_save()
+            if self._closed or not self._staged:
+                return UnitCommitResult()
+            items, subjects, _calls, provisional = self.pending_save()
+            try:
+                saved = await insert_staged_save(self._service, items, subjects)
+            except BaseException as exc:
+                self._save_failure = exc
+                self._closed = True
+                self._clear()
+                raise
+            self._saved_subject_keys |= saved.subject_keys
+            self._clear_staging()
+        await dispatch_pending_save(self._service, saved.row_id, has_records=True, has_calls=False)
+        return UnitCommitResult(results=provisional, outbox_id=str(saved.row_id))
 
     async def discard(self) -> None:
         self._ensure_open()
@@ -413,11 +485,17 @@ class _StateUnit:
     def _clear(self) -> None:
         self._calls.clear()
         self._outcome.clear()
+        self._clear_staging()
+
+    def _clear_staging(self) -> None:
+        """Drop the staged writes with everything read and projected for them."""
         self._staged.clear()
         self._records.clear()
         self._staged_op_ids.clear()
         self._projected.clear()
         self._proj_seq.clear()
+        self._base.clear()
+        self._contexts.clear()
 
     # -- refused-batch rollback ----------------------------------------------
     def _snapshot(self) -> dict[str, Any]:
@@ -473,16 +551,39 @@ class _UnitMixin(_StatesServiceBase):
         self._ensure_available()
         return _open_unit(self)
 
-    async def enqueue_batch(self, items: Sequence[StateBatchWrite]) -> UnitCommitResult:
-        """Stage ``items`` into a fresh unit and enqueue it as one pending save; nothing for no items.
+    async def save_staged(self) -> UnitCommitResult:
+        """Save what the ambient unit has staged so far, the unit left open; an empty result where there is nothing."""
+        unit = current_state_unit()
+        return UnitCommitResult() if unit is None else await unit.save_staged()
+
+    async def write_set_recorded(self, set_key: str) -> bool:
+        """Whether the write set ``set_key`` names is recorded in the ledger, as written or as closed."""
+        self._ensure_available()
+        return await self._store.op_applied(set_key)
+
+    async def record_write_set(self, set_key: str) -> None:
+        """Close the write set ``set_key`` names: record it in the ledger in a transaction of its own, writing nothing.
+
+        A commit under ``set_key`` that is under way ends first; where it wrote the set, the set stays written.
+        """
+        self._ensure_available()
+        async with self._store.begin() as conn:
+            await self._store.record_write_set(set_key, conn=conn)
+
+    async def enqueue_batch(
+        self, items: Sequence[StateBatchWrite], *, on_outcome: Sequence[StateBatchWrite] = ()
+    ) -> UnitCommitResult:
+        """Stage ``items`` into a fresh unit and enqueue it as one pending save.
+
+        ``on_outcome`` is held for the turn's reply. Nothing is enqueued for no items.
 
         The unit is BOUND as the ambient unit while it stages, so an item's update program reads
         the projection the earlier items of the batch leave, exactly as a bound caller's unit does.
         """
-        if not items:
+        if not items and not on_outcome:
             return UnitCommitResult(results=[])
         async with self.open_unit() as unit:
-            await unit.stage(list(items))
+            await unit.stage(list(items), on_outcome=on_outcome)
             return await unit.commit()
 
     async def _commit_writes(

@@ -15,7 +15,6 @@ from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import BridgeHarness, wait_probe_entries
@@ -35,19 +34,6 @@ def _base_url(bridge: BridgeHarness) -> str:
     return bridge.stack.origin(bridge.stack.port_b)
 
 
-async def _wait_record_count(bridge: BridgeHarness, key: str, count: int, *, deadline: float = 20.0) -> list[dict]:
-    """Wait until the ``e2e_record`` list under ``key`` holds ``count`` entries; assert it
-    settled at exactly ``count`` and return them decoded."""
-
-    async def probe() -> list[dict] | None:
-        records = bridge.stack.records(key)
-        return [json.loads(raw) for raw in records] if len(records) >= count else None
-
-    entries = await wait_for_async(probe, deadline=deadline, message=f"fewer than {count} records under {key!r}")
-    assert len(entries) == count, f"expected exactly {count} records under {key!r}, saw {len(entries)}"
-    return entries
-
-
 pytestmark = pytest.mark.needs("kind:identity", "probe-tools", "setting:conversations", "setting:seeded-access-control")
 
 
@@ -65,7 +51,7 @@ async def test_channel_route_start_expr_reads_its_own_route_name(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr=_record_expr(json.dumps(probe), ".route"),
@@ -75,7 +61,7 @@ async def test_channel_route_start_expr_reads_its_own_route_name(
     web, _page = await WebChatClient.open_page(_base_url(bridge), identity, store_url=bridge.stack.resources.redis_url)
     assert (await web.send(uniq("rk-ch-msg"))).status_code == 200
 
-    (entry,) = await _wait_record_count(bridge, probe, 1)
+    (entry,) = await wait_probe_entries(bridge, probe, 1, deadline=20.0)
     assert entry["value"] == route_name
 
 
@@ -96,7 +82,7 @@ async def test_api_routes_sharing_a_tool_are_told_apart_by_the_route_key(
         await bridge.create_tool_api_route(
             route_name=route_name,
             tool="e2e_record",
-            execution_key=exec_key,
+            runs_as=exec_key,
             callback_url=_UNREACHABLE_CALLBACK,
             start_expr=_record_expr(json.dumps(probe), ".route"),
             reply_expr="null",

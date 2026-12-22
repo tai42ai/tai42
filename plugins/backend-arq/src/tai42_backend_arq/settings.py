@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import traceback
+from collections.abc import Callable
 from typing import Any
 
 import orjson
@@ -33,6 +34,7 @@ from tai42_contract.secrets import SecretValue
 from tai42_kit.backend import BackendDispatchSettings
 from tai42_kit.clients import RedisConnectionSettingsBase
 from tai42_kit.settings import TaiBaseSettings, settings_cache
+from tai42_kit.utils.json_bytes import json_bytes
 
 # Marker key of the tagged in-place description an unserializable value serializes to.
 UNSERIALIZABLE_KEY = "__tai_unserializable__"
@@ -98,16 +100,21 @@ def _revive_failure(tag: dict[str, Any]) -> BaseException:
     return TaskFailedError(tag["type"], tag["repr"], tag["traceback"])
 
 
+def stored_json(value: Any, *, fallback: Callable[[Any], Any] | None = None) -> bytes:
+    """``value`` as the JSON bytes this backend stores, pydantic-aware; a value with no JSON form raises."""
+    return json_bytes(to_jsonable_python(value, fallback=fallback))
+
+
 def job_serializer(payload: Any) -> bytes:
-    """Serialize a job payload to JSON bytes (pydantic-aware, via orjson).
+    """Serialize a job payload to JSON bytes (pydantic-aware).
 
     In a result payload, a value JSON cannot encode serializes to its tagged
     description instead of failing the whole payload. Job payloads stay strict:
     an unserializable argument raises (arq's ``SerializationError`` at enqueue).
     """
     if _is_result_payload(payload):
-        return orjson.dumps(to_jsonable_python(payload, fallback=_describe_unserializable))
-    return orjson.dumps(to_jsonable_python(payload))
+        return stored_json(payload, fallback=_describe_unserializable)
+    return stored_json(payload)
 
 
 def job_deserializer(data: bytes) -> Any:
@@ -135,12 +142,14 @@ class ArqRedisSettings(RedisConnectionSettingsBase):
 
     model_config = SettingsConfigDict(env_prefix="ARQ_")
 
+    # A running worker keeps the pool it built at boot.
     redis_url: str | None = Field(
         default="redis://localhost:6379/0",
         description=(
             "Redis URL of the arq task queue; unset falls back to TAI_DEFAULT_REDIS_URL, and with neither set the "
             "default applies."
         ),
+        json_schema_extra={"reload": "recycle"},
     )
     socket_connect_timeout: float | None = Field(
         default=1,
@@ -207,10 +216,6 @@ class ArqSettings(BackendDispatchSettings, TaiBaseSettings):
     def arq_schedule_lock_key(self, name: str) -> str:
         """The Redis lock key serializing writers of the schedule named ``name``."""
         return f"{self.arq_prefix}lock:schedule:{name}"
-
-    def arq_schedule_recovery_lock_key(self, name: str) -> str:
-        """The Redis lock key serializing recovery of the schedule named ``name``."""
-        return f"{self.arq_prefix}schedule_recovery_lock:{name}"
 
 
 @settings_cache

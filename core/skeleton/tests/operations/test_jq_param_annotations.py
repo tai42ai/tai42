@@ -37,8 +37,9 @@ from tai42_skeleton.operations.response_models.api_keys import TokenPayloadRow
 from tai42_skeleton.operations.response_models.presets import PresetRecordView
 
 # Operation parameters typed TemplatedText that hold something other than jq: a JSON Schema
-# document (a preset's input/output schema) or a Jinja template (render_template's text).
-_NON_JQ_TEMPLATED_PARAMS = frozenset({"input_schema", "output_schema", "text"})
+# document (a preset's input/output schema, a model call's response_format) or a Jinja template
+# (render_template's text, a model call's instructions).
+_NON_JQ_TEMPLATED_PARAMS = frozenset({"input_schema", "output_schema", "text", "instructions", "response_format"})
 
 _ACCESS_CONDITION = AccessPolicy.model_json_schema()["properties"]["condition"][EXPRESSION_ANNOTATION_KEY]
 

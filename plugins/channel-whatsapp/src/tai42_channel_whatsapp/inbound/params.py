@@ -57,6 +57,8 @@ from typing import Any
 
 from tai42_kit.conversations.entry_params import put_entry_param
 
+from tai42_channel_whatsapp.channel_door import CHANNEL_DOOR_NAME
+
 logger = logging.getLogger(__name__)
 
 _REFERRAL_PARAM_KEYS: dict[str, str] = {
@@ -93,7 +95,7 @@ def _message_context_params(message: dict[str, Any]) -> dict[str, str]:
     referral = message.get("referral")
     if isinstance(referral, dict):
         for field, key in _REFERRAL_PARAM_KEYS.items():
-            put_entry_param(params, key, referral.get(field), door="whatsapp")
+            put_entry_param(params, key, referral.get(field), door=CHANNEL_DOOR_NAME)
     return params
 
 

@@ -6,16 +6,13 @@ whose input the reply's first announced delivery status completes, under
 incomplete input allows — the state, the subject, the program and its declared params with the
 outcome key counted as present — and is never projected; it is applied as written once the status
 is set. A held call is captured with the caller's identity, state context, run attribution and
-trace, as a deferred call is. A write without an ``op_id`` is keyed on the turn and the write
-itself, so a re-driven turn that holds the same writes again applies them once. A turn that parks
-settles them on the record that carries its reply; while it is parked they hold nothing up, and a
-read of their subject sees the record without them.
+trace, as a deferred call is. A held write carries an ``op_id`` only where its author gives one.
+A turn that parks settles them on the record that carries its reply; while it is parked they hold
+nothing up, and a read of their subject sees the record without them.
 """
 
 from __future__ import annotations
 
-import hashlib
-import json
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -42,41 +39,24 @@ if TYPE_CHECKING:
 class HeldOutcomeSet:
     """Everything one unit holds for one turn's reply outcome: the awaiting row it is written as.
 
+    ``run_id`` is the runs-index row of the outermost dispatch that first held for the turn.
     ``subject_keys`` holds the turn's candidate subjects; the row is keyed on them and on each held
     write's subject, its canonical and its aliases when it is written.
     """
 
     turn_id: str
+    run_id: str | None
     trace_id: str | None
     parent_span_id: str | None
     writes: list[OutboxItem] = field(default_factory=list[OutboxItem])
     calls: list[OutboxCall] = field(default_factory=list[OutboxCall])
     subject_keys: set[str] = field(default_factory=set[str])
 
-    @property
-    def run_id(self) -> str | None:
-        """The run that held it: the first held write's ``run_id``, else the first call's."""
-        for item in self.writes:
-            if item.write is not None and item.write.origin.run_id is not None:
-                return item.write.origin.run_id
-        return next((call.run_id for call in self.calls if call.run_id is not None), None)
-
-
-def _write_digest(write: StateBatchWrite) -> str:
-    """A digest of what the write does: its state, subject, program and input."""
-    body = {
-        "state": write.state,
-        "subject": write.subject.model_dump(mode="json"),
-        "template_jq": write.template_jq,
-        "input": write.input,
-    }
-    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":")).encode()).hexdigest()[:32]
-
 
 def _turn_context(what: str) -> tuple[StateContext, str]:
     """The ambient conversation turn's context and id; refused off a conversation turn."""
     ctx = current_state_context()
-    if ctx is None or ctx.door != "conversation" or ctx.turn_id is None:
+    if ctx is None or ctx.turn_id is None:
         door = "none" if ctx is None else ctx.door
         raise OutcomeWriteRefusedError(
             f"a {what} on the reply's outcome needs a conversation turn; this run has no reply to deliver "
@@ -119,20 +99,19 @@ class OutcomeHold:
             parent = current_trace_parent()
             held = HeldOutcomeSet(
                 turn_id=turn_id,
+                run_id=ctx.run,
                 trace_id=parent.trace_id if parent is not None else None,
                 parent_span_id=parent.parent_span_id if parent is not None else None,
             )
             self._sets[turn_id] = held
-        held.subject_keys.update(subject_keys_of(ctx.candidates))
+        held.subject_keys.update(subject_keys_of(ctx.addressed_subjects()))
         return held
 
     async def hold(self, writes: list[StateBatchWrite], apply_context: ApplyContextOf) -> None:
         """Validate ``writes`` and hold them for the turn's reply outcome; all or nothing."""
         ctx, turn_id = _turn_context("write")
-        stamped: list[StateBatchWrite] = []
         for write in writes:
             await self._check(write, apply_context)
-            stamped.append(write if write.op_id is not None else self._keyed(turn_id, write, stamped))
         items = [
             OutboxItem(
                 kind="batch",
@@ -140,13 +119,13 @@ class OutcomeHold:
                 completed_origin=self._service._complete_origin(write.origin),
                 batch=self._holds,
             )
-            for write in stamped
+            for write in writes
         ]
         self._holds += 1
         held = self._set_for(ctx, turn_id)
         held.writes.extend(items)
 
-    async def hold_call(self, tool: str, arguments: dict[str, Any], *, run_id: str | None) -> None:
+    async def hold_call(self, tool: str, arguments: dict[str, Any]) -> None:
         """Capture a call of ``tool`` with ``arguments`` and hold it for the turn's reply outcome."""
         ctx, turn_id = _turn_context("call")
         if OUTCOME_STATUS_KEY in arguments:
@@ -155,14 +134,7 @@ class OutcomeHold:
                 f"(tool {tool!r})"
             )
         payload = await deferred_call_kind("tool").capture(tool, arguments)
-        self._set_for(ctx, turn_id).calls.append(OutboxCall(kind="tool", target=tool, payload=payload, run_id=run_id))
-
-    def _keyed(self, turn_id: str, write: StateBatchWrite, pending: list[StateBatchWrite]) -> StateBatchWrite:
-        """``write`` keyed ``<turn>:outcome:<digest>:<n>``; ``n`` counts the same write held before it in the unit."""
-        prefix = f"{turn_id}:outcome:{_write_digest(write)}:"
-        held = [item.write for s in self._sets.values() for item in s.writes if item.write is not None] + pending
-        occurrence = sum(1 for w in held if w.op_id is not None and w.op_id.startswith(prefix))
-        return write.model_copy(update={"op_id": f"{prefix}{occurrence}"})
+        self._set_for(ctx, turn_id).calls.append(OutboxCall(kind="tool", target=tool, payload=payload))
 
     async def _check(self, write: StateBatchWrite, apply_context: ApplyContextOf) -> None:
         """Refuse a write the outcome cannot complete; check its state, subject and program."""
@@ -182,10 +154,11 @@ class OutcomeHold:
             )
         version, subject_kinds, _entry = await apply_context(write.state)
         await self._service._validate_subject_admitted(subject_kinds, write.state, write.subject)
-        template, _version, _path, _parameters, _declarations, program = await self._service._resolve_template_jq(
+        document, template_version, body, *_attachment, program = await self._service._resolve_template_jq(
             write.state, version, write.template_jq, purpose="update"
         )
-        declared = list(template.template_jq[program].params)
+        template = await self._service._template_at(document.name, template_version, body)
+        declared = list((template.template_jq or {})[program].params)
         if not declared:
             return
         refusal = outcome_program_refusal(declared)

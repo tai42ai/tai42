@@ -1,12 +1,12 @@
 """The setup-door gate (secure-by-default).
 
-A fresh deployment with access control ON and no principal yet has no authenticated
-door to initialize itself. This module is the gate for the public ``POST /api/setup``
-door that creates the owner: the effective token is an operator-set ``TAI_SETUP_TOKEN``
-or, absent that, an auto-generated token fixed once at startup via ``SET NX`` on the
-shared access-control Redis (every worker agrees on one value; only the winner logs it,
-and ``NX`` makes that a once-per-deployment line — a later boot finds it set and neither
-regenerates nor re-logs). ``TAI_SETUP_OPEN`` disables the gate for local/dev.
+A fresh deployment with access control ON holds no principal but the deployment's own and
+has no authenticated door to initialize itself. This module is the gate for the public
+``POST /api/setup`` door that creates the owner: the effective token is an operator-set
+``TAI_SETUP_TOKEN`` or, absent that, an auto-generated token fixed once at startup via
+``SET NX`` on the shared access-control Redis (every worker agrees on one value; only the
+winner logs it, and ``NX`` makes that a once-per-deployment line — a later boot finds it set
+and neither regenerates nor re-logs). ``TAI_SETUP_OPEN`` disables the gate for local/dev.
 
 The token is READ per request, never generated per request; generation and the single
 log line happen once at startup in :func:`ensure_setup_token`.
@@ -88,13 +88,13 @@ async def ensure_setup_token() -> None:
     set, so it neither regenerates nor re-logs. Read, never regenerated, on every subsequent
     request.
 
-    While ``TAI_SETUP_OPEN`` is set and no principal exists, the gate is ungated: warn
+    While ``TAI_SETUP_OPEN`` is set and no added principal exists, the gate is ungated: warn
     loudly every boot so a deployment never silently ships an open setup door.
     """
     settings = access_control_settings()
     setup = setup_settings()
     if setup.open:
-        if settings.enable and not await _any_principal_exists_quietly():
+        if settings.enable and not await _deployment_known_initialised():
             logger.warning(
                 "setup: TAI_SETUP_OPEN is set — POST /api/setup accepts ANY token and initializes "
                 "the deployment without one; unset it outside local/dev"
@@ -121,14 +121,21 @@ async def ensure_setup_token() -> None:
         )
 
 
-async def _any_principal_exists_quietly() -> bool:
-    """Best-effort principal-existence read for the open-window warning; a store fault never breaks boot."""
+async def _deployment_known_initialised() -> bool:
+    """Whether an added principal is read to exist, for the open-door warning.
+
+    A store fault is logged as a warning and answers ``False``, so the open-door warning is
+    still given: the warning errs toward being shown, and the fault never breaks boot.
+    """
     from tai42_skeleton.access_control import management
 
     try:
-        return await management.any_principal_exists()
+        return await management.any_added_principal_exists()
     except Exception:
-        logger.debug("setup: could not read principal existence for the open-window warning", exc_info=True)
+        logger.warning(
+            "setup: could not read whether the deployment is initialised; warning of the open setup door regardless",
+            exc_info=True,
+        )
         return False
 
 
@@ -172,7 +179,8 @@ async def setup_lock() -> AsyncIterator[None]:
 
     Acquires ``setup_lock_key`` with ``SET NX`` (TTL-bounded, so a crashed holder cannot
     deadlock the door forever) and releases it — only if still owned — on exit, so a failed
-    setup frees the lock for a clean retry. A caller that cannot acquire it raises
+    setup frees the lock for a clean retry; a release that fails is logged and the lock ends at its
+    TTL, so what the block did or raised stands. A caller that cannot acquire it raises
     :class:`SetupContendedError`: another setup is mid-mint, so exactly one ever passes the
     check-and-mint.
     """
@@ -185,10 +193,14 @@ async def setup_lock() -> AsyncIterator[None]:
         try:
             yield
         finally:
-            stored = await awaited(r.get(settings.setup_lock_key))
-            held = stored.decode() if isinstance(stored, bytes) else stored
-            if held == owner:
-                await awaited(r.delete(settings.setup_lock_key))
+            try:
+                stored = await awaited(r.get(settings.setup_lock_key))
+                held = stored.decode() if isinstance(stored, bytes) else stored
+                if held == owner:
+                    await awaited(r.delete(settings.setup_lock_key))
+            except Exception:
+                # The lock ends at its TTL, so what the block did stands without the release.
+                logger.warning("setup: the mint lock was not released; it ends at its lifetime", exc_info=True)
 
 
 async def setup_throttle_locked(client_ip: str) -> bool:
@@ -221,12 +233,21 @@ async def record_setup_failure(client_ip: str) -> None:
 
 
 async def clear_setup_failures(client_ip: str) -> None:
-    """Reset an IP's failure counter and backoff lock after a successful setup."""
+    """Reset an IP's failure counter and backoff lock after a successful setup.
+
+    A failure is logged and the setup stands: both keys end at their TTL.
+    """
     settings = access_control_settings()
-    async with client_ctx(RedisClient, settings.redis) as r:
-        await awaited(
-            r.delete(
-                f"{settings.setup_throttle_fail_prefix}{client_ip}",
-                f"{settings.setup_throttle_lock_prefix}{client_ip}",
+    try:
+        async with client_ctx(RedisClient, settings.redis) as r:
+            await awaited(
+                r.delete(
+                    f"{settings.setup_throttle_fail_prefix}{client_ip}",
+                    f"{settings.setup_throttle_lock_prefix}{client_ip}",
+                )
             )
+    except Exception:
+        # Both keys end at their TTL, so the setup stands without the reset.
+        logger.warning(
+            "setup: the failure counter of ip=%s was not reset; it ends at its lifetime", client_ip, exc_info=True
         )

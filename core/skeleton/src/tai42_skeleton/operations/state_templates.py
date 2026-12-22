@@ -13,7 +13,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from pydantic import ValidationError
 from tai42_contract.errors import UnavailableError
 from tai42_contract.states import StateTemplateDocument, WriteOrigin
 from tai42_kit.utils.data.jq_errors import JqLibraryError
@@ -26,6 +25,7 @@ from tai42_skeleton.operations import (
     ValidationRejectedError,
     operation,
 )
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.response_models.states import (
     StateDeleteResult,
     StateTemplateCatalog,
@@ -101,10 +101,9 @@ async def put_state_template(
     parameters, and emits that part in the new shape. Every state is rewritten in one transaction, or nothing changes.
     ``version`` answers the template's new version and ``migrated`` how many documents were rewritten over all states.
     """
-    try:
-        doc = StateTemplateDocument.model_validate({**document, "name": name})
-    except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid template document: {exc.errors(include_url=False)}") from exc
+    doc = validate_body(
+        StateTemplateDocument, {**document, "name": name}, "template document", error=ValidationRejectedError
+    )
     rewrite = parse_migration(migration)
     with states_door(), _library_door():
         async with template_door():

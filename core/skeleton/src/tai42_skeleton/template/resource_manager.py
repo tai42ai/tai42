@@ -17,7 +17,7 @@ import itertools
 import threading
 from collections.abc import Awaitable, Callable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import AbstractAsyncContextManager, contextmanager
 from typing import Any
 
 from jinja2 import FunctionLoader, TemplateNotFound
@@ -32,14 +32,14 @@ from tai42_contract.template import (
     TemplateRenderError,
 )
 from tai42_contract.tools import ReferenceHolder
+from tai42_kit.media import MediaBlock
 from tai42_kit.template.path_guard import UnsafeTemplatePathError, safe_template_path
 from tai42_kit.utils.single_flight import SingleFlight
 
 from tai42_skeleton.template.dependency_preload import DependencyPreload
 from tai42_skeleton.template.errors import NoStorageProviderError
-from tai42_skeleton.template.include_reach import reaches, roots_reaching
+from tai42_skeleton.template.include_reach import reached_from, reaches, roots_reaching_each
 from tai42_skeleton.template.input_schema import template_input_schema, undeclared_variables
-from tai42_skeleton.template.media import MediaBlock
 from tai42_skeleton.template.reads import RecordingEnvironment, record_template_read, template_reads
 from tai42_skeleton.template.render_cache import (
     CompiledCacheInfo,
@@ -51,7 +51,8 @@ from tai42_skeleton.template.render_cache import (
 from tai42_skeleton.template.render_locale import compiled_for_locale, list_format, locale_variant_ids, with_locale
 from tai42_skeleton.template.settings import template_cache_settings
 from tai42_skeleton.template.sources import SourceLoader
-from tai42_skeleton.template.store_writes import StoreWrites
+from tai42_skeleton.template.store_writes import HeldThroughStore, StoreWrites, WriteJudgment
+from tai42_skeleton.template.stored_uses import StoredUses
 
 #: The process-wide source of :attr:`ResourceManager.epoch`: never reset, so every manager built in
 #: this process (at boot or after a reload) carries a value no earlier manager had.
@@ -66,8 +67,10 @@ def _guarded_id(template_id: str) -> str:
         raise TemplateNotFoundError(str(exc)) from exc
 
 
-def _engine(load: Callable[[str], str | None], **options: Any) -> RecordingEnvironment:
-    """The sandboxed engine every render runs in, resolving its dependencies through ``load``.
+def _engine(
+    load: Callable[[str], str | None], check_load: Callable[[str], None], **options: Any
+) -> RecordingEnvironment:
+    """The sandboxed engine every render runs in, resolving through ``load`` each dependency ``check_load`` passes.
 
     Template text is an authoring surface (hook condition/expr, stored/inline renders), so the
     sandbox blocks dunder and unsafe-callable access: a traversal like
@@ -75,7 +78,7 @@ def _engine(load: Callable[[str], str | None], **options: Any) -> RecordingEnvir
     primitives. The locale-aware list formatter reads the render's resolved locale from the reserved
     context key, never a template arg. ``options`` are the engine's own (its cache size).
     """
-    env = RecordingEnvironment(loader=FunctionLoader(load), **options)
+    env = RecordingEnvironment(loader=FunctionLoader(load), check_load=check_load, **options)
     env.filters["list_format"] = list_format
     return env
 
@@ -106,6 +109,13 @@ class ResourceManager:
     its local cache evictions. A cache of renders made through a manager keys on both, so a rebuilt
     manager or an evicted stored template re-renders. Every eviction seam ends by calling
     ``on_evicted`` with what it dropped, after every cache of the manager is dropped.
+
+    Every stored id a render, a fetch, a schema read or a source load reads is checked by a
+    :class:`StoredUses` from ``stored_uses`` first, before any cache or shared read answers it: its
+    check raises ``FileNotFoundError`` for an id the reader may not use, which then answers as one
+    not stored, and is never remembered absent. A render reads, before its first check, what the
+    checks of its locale probes and of the closure they name by literal names need in one read,
+    and once its dependencies are loaded the part of that closure not read yet in one more.
     """
 
     def __init__(
@@ -114,28 +124,36 @@ class ResourceManager:
         *,
         on_evicted: Callable[[TemplateEviction], None],
         held_templates: Callable[[], Awaitable[dict[str, list[ReferenceHolder]]]],
-        write_refused_by: Callable[[str, str | bytes], Awaitable[list[ReferenceHolder]]],
+        held_through_store: HeldThroughStore,
+        write_referee: Callable[[str, str | bytes], Awaitable[WriteJudgment]],
+        stored_uses: Callable[[], StoredUses],
     ):
         """Wire the sandboxed Jinja environment and the render caches from settings.
 
         ``provider`` is the Storage backend, or ``None`` when none is registered; ``on_evicted``
         receives every eviction this manager applies; ``held_templates`` answers every held stored
         id with its holders, the check every delete reads first, walked forward from the held ids
-        (:meth:`roots_reaching`); ``write_refused_by`` answers every holder of a stored id that
-        refuses a new content for it, the check every write reads first.
+        (:meth:`roots_reaching_each`), never reading the ids the check judges first, with the holders
+        ``held_through_store`` answers for each deleted id;
+        ``write_referee`` reads the records of the holders of a stored id and answers the judgment of
+        a new content for it, the check every write reads first (:class:`StoreWrites`);
+        ``stored_uses`` starts the use check of one render or one read of a stored id as a source.
         """
         self._provider = provider
         self._on_evicted = on_evicted
         self._held_templates = held_templates
-        self._write_refused_by = write_refused_by
+        self._held_through_store = held_through_store
+        self._write_referee = write_referee
+        self._stored_uses = stored_uses
         self.epoch: int = next(_EPOCHS)
         self.generation: int = 0
-        self._env = _engine(self._sync_loader)
+        self._env = _engine(self._sync_loader, self._check_dependency)
 
-        # The render a rendering thread runs, with the loop that drives it and the dependencies
-        # loaded before it began: any other {% include %}/{% extends %} dependency loads on that
-        # loop, through its pooled storage client. ``loader_fault`` holds the exception the
-        # loader let through during the current render, which is never the author's.
+        # The render a rendering thread runs, with the loop that drives it, the dependencies
+        # loaded before it began and the use check of its stored ids: any other
+        # {% include %}/{% extends %} dependency loads on that loop, through its pooled storage
+        # client. ``loader_fault`` holds the exception the loader let through during the current
+        # render, which is never the author's.
         self._render_loop = threading.local()
         self._loads_in_flight: SingleFlight[str, str] = SingleFlight()
         # Renders run on threads of their own, never the loop's default pool: a render waits on a
@@ -150,12 +168,13 @@ class ResourceManager:
         self._preloads: set[DependencyPreload] = set()
 
         self._render_cache = RenderCache(self._env, self._load_by_id, template_cache_settings())
-        self._sources = SourceLoader(lambda: self.provider)
+        self._sources = SourceLoader(lambda: self.provider, self._check_use_alone)
         self._store_writes = StoreWrites(
             lambda: self.provider,
             held_templates=self._held_templates,
-            roots_reaching=self.roots_reaching,
-            write_refused_by=self._write_refused_by,
+            roots_reaching_each=self.roots_reaching_each,
+            held_through_store=self._held_through_store,
+            write_referee=self._write_referee,
             evict_id=self.evict_compiled,
             evict_dir=self.evict_dir,
         )
@@ -182,17 +201,21 @@ class ResourceManager:
         return self._provider
 
     @contextmanager
-    def _render_scope(self, loop: asyncio.AbstractEventLoop, preload: DependencyPreload) -> Iterator[None]:
+    def _render_scope(
+        self, loop: asyncio.AbstractEventLoop, preload: DependencyPreload, uses: StoredUses
+    ) -> Iterator[None]:
         """Mark this render thread as inside a render whose dependencies load on ``loop``.
 
         ``loop`` is the loop that awaits the render: the render runs on a thread of its own, and
         each {% include %}/{% extends %} dependency ``preload`` does not answer is loaded on
-        ``loop`` while the thread waits for it. The loader's fault mark is cleared on entry and
-        exit, so a pooled thread never carries one into its next render.
+        ``loop`` while the thread waits for it; ``uses`` checks each dependency the render tries.
+        The loader's fault mark is cleared on entry and exit, so a pooled thread never carries one
+        into its next render.
         """
         self._render_loop.active = True
         self._render_loop.loop = loop
         self._render_loop.preload = preload
+        self._render_loop.uses = uses
         self._render_loop.loader_fault = None
         try:
             yield
@@ -200,9 +223,10 @@ class ResourceManager:
             self._render_loop.active = False
             self._render_loop.loop = None
             self._render_loop.preload = None
+            self._render_loop.uses = None
             self._render_loop.loader_fault = None
 
-    async def _render(self, compiled: CompiledTemplate, context: dict[str, Any]) -> str:
+    async def _render(self, compiled: CompiledTemplate, context: dict[str, Any], uses: StoredUses) -> str:
         """Load ``compiled``'s dependencies, then render it on a thread of its own, sorting what fails.
 
         The dependencies load before the render begins (:class:`DependencyPreload`); a load failure
@@ -220,7 +244,7 @@ class ResourceManager:
         preload = DependencyPreload(self._render_cache, self._load_by_id)
 
         def _render_on_thread() -> str:
-            with self._render_scope(loop, preload):
+            with self._render_scope(loop, preload, uses):
                 try:
                     return compiled.template.render(**context)
                 except Exception as exc:
@@ -233,6 +257,7 @@ class ResourceManager:
         self._preloads.add(preload)
         try:
             await preload.load(compiled.references.literal)
+            await uses.read(self._render_cache.closure(compiled.references.literal))
             # The render runs in a copy of the caller's context, as ``asyncio.to_thread`` runs it.
             rendering = self._render_threads.submit(contextvars.copy_context().run, _render_on_thread)
         except BaseException:
@@ -246,6 +271,37 @@ class ResourceManager:
         self._loads_in_flight.detach(matches)
         for preload in list(self._preloads):
             preload.forget(matches)
+
+    async def _check_stored(self, template_id: str, uses: StoredUses) -> None:
+        """Ask ``uses`` to check the stored ``template_id``; an id it refuses as not stored is not found."""
+        try:
+            await uses.check(template_id)
+        except FileNotFoundError as exc:
+            raise TemplateNotFoundError(f"Template '{template_id}' not found.") from exc
+
+    async def _check_use_alone(self, template_id: str) -> None:
+        await self._stored_uses().check(template_id)
+
+    def _check_dependency(self, template_id: str) -> None:
+        """Ask the render's use check of a dependency the render tries, on the loop that drives the render.
+
+        An id it refuses as not stored raises Jinja's ``TemplateNotFound``, so
+        ``{% include ... ignore missing %}`` passes over it; every other refusal is marked as the
+        loader's fault for :meth:`_render` and propagates as itself. Called outside a render it
+        raises ``RuntimeError``.
+        """
+        if not getattr(self._render_loop, "active", False):
+            raise RuntimeError(
+                f"template dependency '{template_id}' was resolved outside a render: a dependency resolves only "
+                "while render_by_id or render_templated_text drives the render"
+            )
+        try:
+            asyncio.run_coroutine_threadsafe(self._render_loop.uses.check(template_id), self._render_loop.loop).result()
+        except FileNotFoundError as exc:
+            raise TemplateNotFound(template_id) from exc
+        except Exception as exc:
+            self._render_loop.loader_fault = exc
+            raise
 
     async def _load_by_id(self, template_id: str) -> str:
         """Read a template by its bare storage id, root-contained.
@@ -317,8 +373,9 @@ class ResourceManager:
         """Return the raw (uncompiled) template text for ``template_id``.
 
         A missing template raises :class:`~tai42_contract.template.TemplateNotFoundError` rather
-        than leaking storage's ``FileNotFoundError``.
+        than leaking storage's ``FileNotFoundError``; so does an id the use check refuses as not stored.
         """
+        await self._check_stored(template_id, self._stored_uses())
         try:
             return await self._load_by_id(template_id)
         except FileNotFoundError as exc:
@@ -421,14 +478,23 @@ class ResourceManager:
             probes = [guarded] if locale is None else locale_variant_ids(guarded, locale)
             for candidate in probes:
                 record_template_read(candidate)
-            compiled = await compiled_for_locale(template_id, locale, self._render_cache.compiled)
+            uses = self._stored_uses()
+            await uses.read(self._render_cache.closure(frozenset(probes)))
+            compiled = await compiled_for_locale(
+                template_id, locale, lambda candidate: self._checked_compiled(candidate, uses)
+            )
         except TemplateRenderError as exc:
             raise _refusal(template_id, exc, rendering=False) from exc
         try:
             context = with_locale(kwargs or {}, locale)
-            return await self._render(compiled, context)
+            return await self._render(compiled, context, uses)
         except TemplateRenderError as exc:
             raise _refusal(template_id, exc, rendering=True) from exc
+
+    async def _checked_compiled(self, template_id: str, uses: StoredUses) -> CompiledTemplate:
+        """The compiled stored ``template_id``, once ``uses`` passes it."""
+        await self._check_stored(template_id, uses)
+        return await self._render_cache.compiled(template_id)
 
     async def render_standing_in(self, text: TemplatedText, standing_in: Mapping[str, str]) -> str:
         """Render ``text`` as :meth:`render_templated_text` would with no locale, were ``standing_in`` stored.
@@ -437,15 +503,21 @@ class ResourceManager:
         stored body, or as an ``{% include %}``/``{% extends %}``/``{% import %}`` target at any
         depth; every other id is read as stored. The render runs in an engine of its own that caches
         nothing, so no engine-cached text of those ids is read and no ``standing_in`` text is cached
-        for a later render. A refusal names ``text`` as :meth:`render_templated_text`'s does. A store
-        write reads it to judge texts before writing them.
+        for a later render. Every other id is checked by the use check as that render checks it; a
+        ``standing_in`` text is not. A refusal names ``text`` as :meth:`render_templated_text`'s
+        does. A store write reads it to judge texts before writing them.
         """
 
         def load(name: str) -> str | None:
             standing = standing_in.get(name)
             return standing if standing is not None else self._sync_loader(name)
 
-        env = _engine(load, cache_size=0)
+        def check_load(name: str) -> None:
+            if name not in standing_in:
+                self._check_dependency(name)
+
+        env = _engine(load, check_load, cache_size=0)
+        uses = self._stored_uses()
         try:
             if text.id is None:
                 source = text.content
@@ -454,6 +526,7 @@ class ResourceManager:
             elif (standing := standing_in.get(_guarded_id(text.id))) is not None:
                 source = standing
             else:
+                await self._check_stored(text.id, uses)
                 try:
                     source = await self._load_by_id(text.id)
                 except FileNotFoundError as exc:
@@ -463,7 +536,7 @@ class ResourceManager:
         except TemplateRenderError as exc:
             raise _refusal(text.id, exc, rendering=False) from exc
         try:
-            return await self._render(compiled, with_locale(text.kwargs, None))
+            return await self._render(compiled, with_locale(text.kwargs, None), uses)
         except TemplateRenderError as exc:
             raise _refusal(text.id, exc, rendering=True) from exc
 
@@ -512,12 +585,25 @@ class ResourceManager:
             await self.render_standing_in(text, standing_in)
         return path in reads
 
-    async def roots_reaching(self, roots: frozenset[str], targets: frozenset[str]) -> frozenset[str]:
-        """Every text of ``roots`` that includes, extends or imports one of ``targets`` by a literal name, at any depth.
+    async def roots_reaching_each(
+        self, roots: frozenset[str], targets: frozenset[str], unread: frozenset[str]
+    ) -> dict[str, frozenset[str]]:
+        """The texts of ``roots`` that include, extend or import each of ``targets`` by a literal name, keyed by target.
 
-        Reads only the texts ``roots`` reach, never a listing of the store.
+        At any depth, through the texts read. Reads only the texts ``roots`` reach, never an id of
+        ``unread`` and never a listing of the store.
         """
-        return await roots_reaching(roots, targets, lambda template_id: self._references_of(template_id, {}))
+        return await roots_reaching_each(
+            roots, targets, unread, lambda template_id: self._references_of(template_id, {})
+        )
+
+    async def reached_from(self, roots: Mapping[str, str]) -> frozenset[str]:
+        """Every id the texts ``roots`` give by id include, extend or import by a literal name, at any depth.
+
+        Each root's given text is read in place of the stored one; nothing else is read but what they reach,
+        never a listing of the store.
+        """
+        return await reached_from(frozenset(roots), lambda template_id: self._references_of(template_id, roots))
 
     async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
         """Render ``text`` — its stored resource by ``id``, else its inline ``content``.
@@ -543,7 +629,7 @@ class ResourceManager:
             context = with_locale(text.kwargs, locale)
             loop = asyncio.get_running_loop()
             compiled = await loop.run_in_executor(self._render_threads, self._render_cache.inline, content)
-            return await self._render(compiled, context)
+            return await self._render(compiled, context, self._stored_uses())
         except TemplateRenderError as exc:
             raise _refusal(None, exc, rendering=False) from exc
 
@@ -560,6 +646,7 @@ class ResourceManager:
             return content
         if template_id is None:
             raise ValueError("You must provide either a template or a template_id.")
+        await self._check_stored(template_id, self._stored_uses())
         try:
             return await self._load_by_id(template_id)
         except FileNotFoundError as exc:
@@ -602,52 +689,63 @@ class ResourceManager:
         """
         await self._store_writes.upload_bytes(path, data, content_type)
 
-    async def list_resources(self, directory: str | None = None) -> list[str]:
-        """List every stored resource path in the storage provider, or only those beneath ``directory``.
+    async def delete_object(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
+        """Delete the stored object at ``path`` unless a stored object still names it.
 
-        A ``directory`` is listed by the provider itself (``Storage.list(directory)``), so
-        only that directory's objects are read; a blank one raises ``ValueError``.
-        """
-        return await self.provider.list(directory)
-
-    async def delete_object(self, path: str) -> None:
-        """Delete the stored object at ``path`` unless a stored object still names it, directly or through a text.
-
-        Every delete of a stored object goes through here or :meth:`delete_template_dir`. A text
-        that includes, extends or imports ``path`` at any depth passes its holders on to it.
+        Every delete of a stored object goes through here, :meth:`delete_objects` or
+        :meth:`delete_template_dir`. A text that includes, extends or imports ``path`` at any depth
+        passes its holders on to it.
         A held object raises :class:`~tai42_skeleton.template.errors.StoredObjectHeldError`
         naming its holders and deletes nothing; a holder that cannot be read raises
-        :class:`~tai42_skeleton.template.errors.HolderUnreadableError`; a missing object raises
-        ``FileNotFoundError``.
+        :class:`~tai42_skeleton.template.errors.HolderUnreadableError`; a process no start armed to
+        read the holders raises :class:`~tai42_skeleton.template.errors.StoredFileHoldUnreadableError`;
+        a missing object raises ``FileNotFoundError``. ``standing`` is entered first: the held check and the provider's
+        delete run inside it, so the holders are read while the stored files' records are locked.
         """
-        await self._store_writes.delete_object(path)
+        await self._store_writes.delete_object(path, standing=standing)
 
-    async def refuse_held_object(self, path: str) -> None:
-        """Raise what :meth:`delete_object` raises for ``path`` while a stored object names it; delete nothing.
+    async def delete_objects(self, paths: list[str], *, standing: AbstractAsyncContextManager[object]) -> None:
+        """Delete the stored objects at ``paths`` unless a stored object still names one of them.
 
-        :class:`~tai42_skeleton.template.errors.StoredObjectHeldError` naming the holders, or
-        :class:`~tai42_skeleton.template.errors.HolderUnreadableError` when a holder cannot be read.
+        The set is held-checked inside ``standing`` before any is deleted, as
+        :meth:`refuse_held_objects` checks it, a refusal deleting and evicting nothing; the set is deleted in one
+        provider call, an object already absent being deleted already, and each path's compiled
+        entry evicted on every exit of that call.
         """
-        await self._store_writes.refuse_held_object(path)
+        await self._store_writes.delete_objects(paths, standing=standing)
 
-    async def delete_template(self, path: str) -> None:
+    async def refuse_held_objects(self, paths: list[str]) -> None:
+        """Raise what :meth:`delete_object` raises for the first held path of ``paths``; delete nothing.
+
+        :class:`~tai42_skeleton.template.errors.StoredObjectHeldError` naming the holders,
+        :class:`~tai42_skeleton.template.errors.HolderUnreadableError` when a holder cannot be read, or
+        :class:`~tai42_skeleton.template.errors.StoredFileHoldUnreadableError` in a process no start
+        armed to read the holders.
+        """
+        await self._store_writes.refuse_held_objects(paths)
+
+    async def delete_template(self, path: str, *, standing: AbstractAsyncContextManager[object]) -> None:
         """Delete the stored template at ``path`` and evict its compiled entry.
 
-        Idempotent: an already-absent template is a no-op. A held template is refused by
-        :meth:`delete_object`.
+        The entry is evicted on every exit past the held check — the delete, the absent no-op, the
+        provider's failure — before ``standing`` exits. Idempotent: an already-absent template is a
+        no-op that still completes ``standing``'s body. ``standing`` is entered, and a held template
+        refused inside it, as :meth:`delete_object` does.
         """
-        await self._store_writes.delete_template(path)
+        await self._store_writes.delete_template(path, standing=standing)
 
-    async def delete_template_dir(self, path: str) -> None:
-        """Delete every stored template under ``path/`` and evict their compiled entries.
+    async def delete_template_dir(
+        self, path: str, ids: list[str], *, standing: AbstractAsyncContextManager[object]
+    ) -> None:
+        """Delete the stored objects ``ids`` under ``path/`` and evict every compiled entry under it.
 
         A ``path`` naming the store root raises ``ValueError`` before any read. Refused with
         :class:`~tai42_skeleton.template.errors.StoredObjectHeldError`, deleting and evicting
-        nothing, when a stored object names any object under ``path/``, directly or through a text
-        that reaches it. Eviction
-        runs even on a partial-delete failure. A failure once the provider's deletion may have
-        begun is raised as :class:`~tai42_skeleton.template.errors.PartialDirectoryDeleteError`
-        with the provider's failure as its cause; the provider's own pre-deletion
-        ``FileNotFoundError``/``ValueError`` propagate as they are.
+        nothing, when a stored object names any of ``ids``, directly or through a text that reaches
+        it. The set is deleted in one provider call. ``standing`` is entered first and the held
+        check runs inside it, as :meth:`delete_object` runs it. Eviction runs on every exit past the
+        held check, before ``standing`` exits: a failure of that call is raised as
+        :class:`~tai42_skeleton.template.errors.PartialDirectoryDeleteError` with the provider's
+        failure as its cause, the render state under the directory already evicted.
         """
-        await self._store_writes.delete_template_dir(path)
+        await self._store_writes.delete_template_dir(path, ids, standing=standing)

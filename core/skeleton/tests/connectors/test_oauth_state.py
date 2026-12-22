@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-
 import pytest
 from tai42_contract.connectors.service import FlowOperation
+from tai42_kit.clients.testing import client_ctx_yielding
 
 import tai42_skeleton.connectors.oauth.state as state_mod
 from tai42_skeleton.connectors.oauth import state
@@ -175,25 +174,24 @@ class _FakeRedis:
 def fake_redis(monkeypatch):
     redis = _FakeRedis()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield redis
-
-    monkeypatch.setattr(state_mod, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(state_mod, "client_ctx", client_ctx_yielding(redis))
     return redis
 
 
 def _flow_state() -> OAuthFlowState:
     return OAuthFlowState(
         flow_id=FLOW_ID,
-        provider_id="acme",
-        alias="work",
+        connector_id="acme",
+        owner="user:alice",
+        way="signin",
         requested_scopes=["mail.read"],
         enabled_sub_services=["mail"],
         pkce_verifier="verifier",
-        return_url="/connectors",
+        return_url="/connections",
         redirect_uri="https://app.example.com/oauth-bridge.html",
         operation=FlowOperation.CONNECT,
+        issuer="https://acme.test",
+        client_id="client-123",
     )
 
 
@@ -210,7 +208,7 @@ async def test_get_and_delete_round_trip(fake_redis):
     loaded = await state.get_and_delete(FLOW_ID)
     assert loaded is not None
     assert loaded.flow_id == FLOW_ID
-    assert loaded.provider_id == "acme"
+    assert (loaded.connector_id, loaded.owner, loaded.way) == ("acme", "user:alice", "signin")
     # The authorize-time redirect_uri survives the round-trip so the token
     # exchange can re-send it byte-identically (RFC 6749).
     assert loaded.redirect_uri == "https://app.example.com/oauth-bridge.html"

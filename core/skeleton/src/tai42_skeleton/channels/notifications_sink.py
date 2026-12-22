@@ -1,73 +1,57 @@
-"""The internal notifications sink — where ``notify_user(channel=None)`` writes a message with no channel.
+"""The internal notifications sink — the one pipeline every writer of the in-app feed lands through.
 
-Storage is Redis, reusing the interactions connection
-(``interactions_settings().redis``, the ``INTERACTIONS_REDIS_*`` env). The feed
-key is scoped by the interactions ``key_prefix`` (default ``interactions:``) —
-``{key_prefix}notifications:feed`` — exactly as :class:`InteractionStore` scopes
-its own keys, so two deployments sharing one interactions Redis under distinct
-``INTERACTIONS_KEY_PREFIX`` values keep separate feeds and never leak
-notifications across deployments. Each notification is one JSON record — ``id``,
-``message``, ``recipient``, an optional ``audience`` identity, the optional richer-send
-forms ``media`` (a list of ``MediaItem`` dicts) / ``template`` (a ``ChannelTemplate``
-dict) / ``options`` (a list of ``Option`` dicts) / ``location`` (a ``LocationElement`` dict) /
-``sections`` (a list of ``OptionSection`` dicts) / ``header`` (a ``MediaItem`` dict) /
-``footer`` (a plain string) / ``schema`` (an ask-less form's
-answer-schema dict) / ``data`` (its per-send ``FormData`` prefill/options dict) / ``pages`` (its
-stepped ``FormPage`` list) — ``schema`` and its ``data``/``pages`` present only via the channel
-path's audience feed write (the sink door refuses a channel-less form), and a server-side
-``created_at`` —
-pushed onto that per-deployment list; the read path returns the list newest-first — the
-rich fields (``media`` alongside the message) are STORED and RETURNED by the read doors,
-and rendering them is the host inbox's own surface, not a guarantee this platform makes.
-``media`` is stored RAW (kept as the caller passed it, so a ``data:`` image is returned
-inline under whatever CSP the host applies), never substituted to a served reference —
-the shared feed carries no TTL to bound a served key's lifetime.
+Storage is Redis, reusing the interactions connection (``interactions_settings().redis``, the
+``INTERACTIONS_REDIS_*`` env), every key scoped by the interactions ``key_prefix`` (default
+``interactions:``) exactly as :class:`InteractionStore` scopes its own, so two deployments
+sharing one interactions Redis under distinct ``INTERACTIONS_KEY_PREFIX`` values keep separate
+feeds. A notification is one JSON record — ``id``, ``message``, ``recipient`` (a channel
+delivery address), ``audience`` (the principal it is addressed to), ``owner`` (the acting
+principal of its write), ``key`` (the key the write acted as), ``about`` (the thing it names:
+``{"kind", "name"}`` for a record of a registered kind, ``{"run"}`` for a run), the optional
+richer-send forms ``media`` / ``template`` / ``options`` / ``location`` / ``sections`` /
+``header`` / ``footer`` / ``schema`` / ``data`` / ``pages`` / ``wording``, and a server-side
+``created_at``. The rich fields are stored and returned as given; rendering them is the host
+inbox's own surface. ``media`` is stored raw, never substituted to a served reference — the
+deployment-wide feed carries no TTL to bound a served key's lifetime.
 
-The feed is a bounded newest-first ring buffer: every write caps it (LTRIM) at
-``channels_settings().notifications_feed_max`` entries, keeping the newest N
-and evicting older ones by design, so the feed key cannot grow without limit.
-This is a deliberate, documented retention policy — an explicit product bound,
-not a silent truncation of an error. The SHARED feed key carries NO TTL by
-design — an unbounded lifetime, so a quiet period never drops the operator
-inbox. Only the per-``audience`` feed keys carry a rolling TTL
-(``channels_settings().notifications_feed_ttl_seconds``), refreshed on
-every push, so a key minted one-per-distinct-identity cannot accumulate forever
-(see the per-key detail below).
+A record lands, in one pipeline, on the per-identity feed
+``{key_prefix}notifications:identity:{id}`` of each of its readers — its ``owner``, its
+addressee, the owner of the thing it names, the key that wrote it and the key a named run ran
+as — one push per distinct identity, and on the deployment-wide feed
+``{key_prefix}notifications:feed`` where it is addressed to nobody or to a service principal,
+whose feed nothing reads. The writer hands the address resolved where the principal's row
+stood (:class:`~tai42_skeleton.access_control.write_audience.Addressee`) and names no feed; the
+sink looks no principal up. A reader reads its own feed and, for an administrator, the
+deployment-wide one; post-filtering a shared bounded feed is never done — it would silently
+truncate a reader's own record out of the window before the filter ran.
 
-``audience`` is the IDENTITY (a user_id) whose in-app inbox shows a record,
-distinct from ``recipient`` (a channel delivery ADDRESS). When set, the record is
-ALSO pushed onto a PER-IDENTITY feed ``{key_prefix}notifications:audience:{audience}``
-(its own bounded LTRIM, mirroring the shared feed) so a restricted caller reads a
-COMPLETE window of its own records that other identities' volume can never trim
-out — the notifications analog of the tool-runs per-identity index. That
-per-identity key also carries a rolling EXPIRE (``CHANNELS_NOTIFICATIONS_FEED_TTL_SECONDS``)
-refreshed on every push, so a key minted one-per-distinct-identity and read
-non-destructively cannot accumulate forever — exactly as the tool-runs per-identity
-index expires. The shared feed key is deliberately NOT expired: a TTL there could
-drop the operator inbox after a quiet period. A broadcast (no audience) touches only
-the shared feed. Post-filtering the shared bounded feed by ``audience`` is forbidden:
-it would silently truncate a restricted caller's own record out of the LTRIM window
-before the filter ran.
+Every feed is a bounded newest-first ring: each push trims it (LTRIM) to
+``channels_settings().notifications_feed_max`` entries, a documented retention bound, not a
+silent truncation of an error. A per-identity feed carries a rolling TTL
+(``channels_settings().notifications_feed_ttl_seconds``) refreshed on every push, so a key
+minted one-per-distinct-identity cannot accumulate forever; the deployment-wide feed carries
+none, so a quiet period never drops it.
 
-Loud by contract: a Redis failure or a malformed stored record propagates — no
-swallowed error, no silent fallback. The retention cap above is the one bound the
-sink applies on purpose; every error path still surfaces loudly.
+Loud by contract: a Redis failure or a malformed stored record propagates — no swallowed error,
+no silent fallback.
 """
 
 from __future__ import annotations
 
 import json
 import uuid
-from collections.abc import Awaitable
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
 from redis.asyncio import Redis
+from tai42_contract.access_control.models import reads_its_own_feed
 from tai42_contract.channels import ChannelTemplate, Option, OptionSection
 from tai42_contract.interactions.models import FormData, FormPage, LocationElement, MediaItem, Wording
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.channels.settings import channels_settings
 from tai42_skeleton.interactions.settings import (
     INTERACTIONS_NOT_CONFIGURED_CODE,
@@ -76,57 +60,73 @@ from tai42_skeleton.interactions.settings import (
     interactions_store_configured,
 )
 
-# The sink's suffix within the shared interactions key namespace. The feed key is
-# ``{key_prefix}notifications:feed`` — the interactions ``key_prefix`` threads
-# per-deployment isolation through, just as it does for the interactions keys.
-_FEED_SUFFIX = "notifications:feed"
-# The per-identity feed suffix: ``{key_prefix}notifications:audience:{audience}``,
-# the window a restricted caller reads (its own complete slice).
-_AUDIENCE_FEED_SUFFIX = "notifications:audience:"
+# The deployment-wide feed: ``{key_prefix}notifications:feed``.
+_DEPLOYMENT_FEED_SUFFIX = "notifications:feed"
+# A reader's own feed: ``{key_prefix}notifications:identity:{id}``.
+_IDENTITY_FEED_SUFFIX = "notifications:identity:"
+
+
+def notification_id(*parts: str) -> str:
+    """A writer-given notification id: ``uuid5(NAMESPACE_URL, …)`` over ``parts`` joined by a newline.
+
+    No part may hold a newline, so two writers' part lists never fold under one id, and a second
+    write of one notification is the same id to the read.
+    """
+    for part in parts:
+        if "\n" in part:
+            raise ValueError(f"notification id part {part!r} holds a newline")
+    return str(uuid.uuid5(uuid.NAMESPACE_URL, "\n".join(parts)))
+
+
+@dataclass(frozen=True, slots=True)
+class NotificationSubject:
+    """The thing a notice is about, with its readers for it: the thing's owner at the write and a run's key."""
+
+    about: dict[str, str]
+    owner: str | None = None
+    key: str | None = None
+
+    @classmethod
+    def record(cls, kind: str, name: str, *, owner: str | None) -> NotificationSubject:
+        """A record of the registered kind ``kind`` named ``name``, owned by ``owner`` at the write."""
+        return cls(about={"kind": kind, "name": name}, owner=owner)
+
+    @classmethod
+    def run(cls, run_id: str, *, principal: str | None, key: str | None) -> NotificationSubject:
+        """The run of the runs index's row ``run_id``, run as ``principal`` and, key-bound, ``key``."""
+        return cls(about={"run": run_id}, owner=principal, key=key)
 
 
 class NotificationSink:
-    """Redis-backed store for internal notifications: append one record, read the feed newest-first.
+    """Redis-backed store for internal notifications: land one record on its readers' feeds, read a reader's.
 
-    The feed key is built from the interactions ``key_prefix``
-    (``{key_prefix}notifications:feed``), mirroring how
-    :class:`~tai42_skeleton.interactions.store.InteractionStore` prefixes its keys,
-    so per-deployment isolation on a shared Redis holds. Operations take the redis
-    client as an argument (also mirroring ``InteractionStore``); each caller opens
-    it from the interactions settings via
-    ``client_ctx(RedisClient, interactions_settings().redis)``.
-
-    ``max_feed_length`` is the ring-buffer bound: each :meth:`record` write LTRIMs
-    the feed to this many newest entries. It is supplied at construction from
-    ``channels_settings().notifications_feed_max``.
-
-    ``audience_feed_ttl_seconds`` is the idle TTL refreshed on the PER-AUDIENCE feed
-    key on every push (from ``channels_settings().notifications_feed_ttl_seconds``),
-    so a per-identity key minted one-per-distinct-audience cannot accumulate forever.
-    The shared feed key is deliberately NOT expired — a TTL there could drop the
-    operator inbox after a quiet period.
+    Operations take the redis client as an argument (mirroring ``InteractionStore``); each caller
+    opens it via ``client_ctx(RedisClient, interactions_settings().redis)``. ``max_feed_length`` is
+    every feed's ring bound; ``identity_feed_ttl_seconds`` the rolling TTL of a per-identity feed.
     """
 
-    def __init__(self, key_prefix: str, max_feed_length: int, audience_feed_ttl_seconds: int) -> None:
-        """Build a sink over ``key_prefix`` with the ring-buffer bound and per-audience TTL."""
+    def __init__(self, key_prefix: str, max_feed_length: int, identity_feed_ttl_seconds: int) -> None:
+        """Build a sink over ``key_prefix`` with the ring bound and the per-identity feed TTL."""
         self._prefix = key_prefix
-        self._feed_key = f"{key_prefix}{_FEED_SUFFIX}"
+        self._deployment_feed_key = f"{key_prefix}{_DEPLOYMENT_FEED_SUFFIX}"
         self._max_feed_length = max_feed_length
-        self._audience_feed_ttl_seconds = audience_feed_ttl_seconds
+        self._identity_feed_ttl_seconds = identity_feed_ttl_seconds
 
-    def _audience_feed_key(self, audience: str) -> str:
-        return f"{self._prefix}{_AUDIENCE_FEED_SUFFIX}{audience}"
+    def _identity_feed_key(self, identity: str) -> str:
+        return f"{self._prefix}{_IDENTITY_FEED_SUFFIX}{identity}"
+
+    def _landing_feeds(
+        self, address: Addressee | None, owner: str | None, key: str | None, subject: NotificationSubject | None
+    ) -> tuple[list[str], bool]:
+        """The per-identity feed keys a record lands on, each once, and whether it lands deployment-wide."""
+        deployment_wide = address is None or not reads_its_own_feed(address.kind)
+        readers = [owner, None if deployment_wide or address is None else address.principal, key]
+        if subject is not None:
+            readers += [subject.owner, subject.key]
+        identities = dict.fromkeys(reader for reader in readers if reader is not None)
+        return [self._identity_feed_key(identity) for identity in identities], deployment_wide
 
     def _queue_push_bounded(self, pipe: Any, feed_key: str, payload: str, ttl_seconds: int | None = None) -> None:
-        """Queue a bounded LPUSH+LTRIM of ``payload`` onto ``feed_key`` (with an optional EXPIRE).
-
-        Queues the LPUSH plus an LTRIM to the newest ``max_feed_length`` entries — the
-        bounded newest-first ring buffer — onto ``pipe``. When ``ttl_seconds`` is set, a
-        rolling EXPIRE is queued too, so a per-audience feed key (minted
-        one-per-distinct-identity, read non-destructively) cannot accumulate forever; the
-        shared feed passes no TTL. The eviction is the intended retention cap, NOT a
-        silent truncation of an error.
-        """
         pipe.lpush(feed_key, payload)
         pipe.ltrim(feed_key, 0, self._max_feed_length - 1)
         if ttl_seconds is not None:
@@ -137,8 +137,12 @@ class NotificationSink:
         r: Redis,
         message: str,
         recipient: str | None,
-        audience: str | None = None,
         *,
+        address: Addressee | None = None,
+        owner: str | None = None,
+        key: str | None = None,
+        subject: NotificationSubject | None = None,
+        notification_id: str | None = None,
         media: list[dict] | None = None,
         template: dict | None = None,
         options: list[dict] | None = None,
@@ -151,38 +155,23 @@ class NotificationSink:
         pages: list[dict] | None = None,
         wording: dict | None = None,
     ) -> dict:
-        """Append one notification and return the stored record.
+        """Land one notification on every feed its readers read, in one pipeline, and return the stored record.
 
-        The id and the ``created_at`` timestamp are minted here (server-side), never
-        supplied by the caller.
-
-        The record always lands on the shared feed (a bounded newest-first ring
-        buffer). When ``audience`` is set, the SAME record is ALSO pushed onto that
-        identity's per-identity feed (its own bounded ring), so a restricted caller
-        reads a complete window of its own records. ``recipient`` is untouched — a
-        channel delivery address, orthogonal to the ``audience`` identity.
-
-        ``media`` / ``template`` / ``options`` / ``location`` / ``sections`` / ``header`` /
-        ``footer`` / ``schema`` / ``data`` / ``pages`` are the OPTIONAL richer-send forms
-        the notification carried (already JSON-serialized by the caller — a list of
-        ``MediaItem`` dicts, a ``ChannelTemplate`` dict, a list of ``Option`` dicts, a
-        ``LocationElement`` dict, a list of ``OptionSection`` dicts, a header ``MediaItem`` dict,
-        a plain ``footer`` string, an ask-less form's answer-schema dict, its per-send
-        ``FormData`` dict and a list of ``FormPage`` dicts), stored
-        alongside the message and returned by the read doors — rendering them is the host
-        inbox's own surface. ``None`` for each keeps the plain record shape. A ``schema`` —
-        and with it any ``data``/``pages`` — reaches here only from the CHANNEL path's audience
-        feed write (feed parity with the delivered form); the sink door itself refuses a
-        channel-less form notification.
-
-        Both feed writes are issued in ONE pipeline executed once, so a failure can
-        never land the record on one feed but not the other.
+        ``id`` is a fresh uuid unless the writer gives ``notification_id``; ``created_at`` is
+        minted here. ``address`` is the principal addressed (``None``: nobody), ``owner`` and
+        ``key`` the acting principal and key of the write (``None`` on the platform's own), and
+        ``subject`` the thing the notice names. The rich forms arrive JSON-serialized and are
+        stored as given. One pipeline executed once, so a failure never lands the record on
+        some of its feeds and not the others.
         """
         record = {
-            "id": str(uuid.uuid4()),
+            "id": notification_id if notification_id is not None else str(uuid.uuid4()),
             "message": message,
             "recipient": recipient,
-            "audience": audience,
+            "audience": address.principal if address is not None else None,
+            "owner": owner,
+            "key": key,
+            "about": subject.about if subject is not None else None,
             "media": media,
             "template": template,
             "options": options,
@@ -197,37 +186,33 @@ class NotificationSink:
             "created_at": datetime.now(UTC).isoformat(),
         }
         payload = json.dumps(record)
+        identity_feeds, deployment_wide = self._landing_feeds(address, owner, key, subject)
         pipe = r.pipeline()
-        self._queue_push_bounded(pipe, self._feed_key, payload)
-        if audience is not None:
-            # Operators still see everything on the shared feed; this extra push is
-            # what makes the record complete on the addressed identity's own feed
-            # regardless of others' volume. The per-identity key carries a rolling TTL
-            # (the shared feed does not) so an idle identity's key cannot leak forever.
-            self._queue_push_bounded(pipe, self._audience_feed_key(audience), payload, self._audience_feed_ttl_seconds)
+        for feed_key in identity_feeds:
+            self._queue_push_bounded(pipe, feed_key, payload, self._identity_feed_ttl_seconds)
+        if deployment_wide:
+            self._queue_push_bounded(pipe, self._deployment_feed_key, payload)
         await pipe.execute()
         return record
 
-    async def read(self, r: Redis) -> list[dict]:
-        """Return every stored notification on the SHARED feed, newest-first.
+    async def read(self, r: Redis, identity: str, *, deployment_wide: bool) -> list[dict]:
+        """``identity``'s feed and, with ``deployment_wide``, the deployment-wide one: newest-first, each ``id`` once.
 
         A malformed stored record raises out of ``json.loads`` rather than being skipped.
         """
-        return await self._read_feed(r, self._feed_key)
-
-    async def read_for(self, r: Redis, audience: str) -> list[dict]:
-        """Return the records on ``audience``'s per-identity feed, newest-first.
-
-        The complete window a restricted caller reads, never truncated by other
-        identities' volume (never a post-filter over the shared feed).
-        """
-        return await self._read_feed(r, self._audience_feed_key(audience))
-
-    async def _read_feed(self, r: Redis, feed_key: str) -> list[dict]:
-        # redis-py's async stubs type ``lrange`` with the sync (non-awaitable)
-        # return; at runtime it is awaitable, so the cast bridges the stub.
-        raw_items = await cast("Awaitable[list[str]]", r.lrange(feed_key, 0, -1))
-        return [json.loads(item) for item in raw_items]
+        feed_keys = [self._identity_feed_key(identity)]
+        if deployment_wide:
+            feed_keys.append(self._deployment_feed_key)
+        pipe = r.pipeline()
+        for feed_key in feed_keys:
+            pipe.lrange(feed_key, 0, -1)
+        feeds = cast("list[list[str]]", await pipe.execute())
+        by_id: dict[str, dict] = {}
+        for raw_items in feeds:
+            for item in raw_items:
+                stored = json.loads(item)
+                by_id.setdefault(stored["id"], stored)
+        return sorted(by_id.values(), key=lambda stored: stored["created_at"], reverse=True)
 
 
 def _notification_sink() -> NotificationSink:
@@ -241,8 +226,12 @@ def _notification_sink() -> NotificationSink:
 async def record_notification(
     message: str,
     recipient: str | None = None,
-    audience: str | None = None,
     *,
+    address: Addressee | None = None,
+    owner: str | None = None,
+    key: str | None = None,
+    subject: NotificationSubject | None = None,
+    notification_id: str | None = None,
     media: list[MediaItem] | None = None,
     template: ChannelTemplate | None = None,
     options: list[Option] | None = None,
@@ -255,17 +244,11 @@ async def record_notification(
     pages: list[FormPage] | None = None,
     wording: Wording | None = None,
 ) -> dict:
-    """Write one notification to the internal sink and return the stored record.
+    """Write one notification through the sink's one pipeline and return the stored record.
 
-    Opens the interactions Redis connection and delegates to
-    :meth:`NotificationSink.record`. When ``audience`` is set the record also lands
-    on that identity's per-identity feed.
-    ``media``/``template``/``options``/``location``/``sections``/``header``/``footer``/``schema``/
-    ``data``/``pages`` are the OPTIONAL richer-send forms (already contract-validated by the
-    caller); they are JSON-serialized here and stored on the record (``footer`` and ``schema`` are
-    stored as the plain string/dict they already are). ``wording`` (the per-send catalogue of the
-    notification's platform-drawn texts) is display content stored the same way (feed parity with
-    the channel the send reached). Every Redis or serialization failure propagates loudly.
+    The sole writer of the feed: opens the interactions Redis connection and delegates to
+    :meth:`NotificationSink.record`. The rich forms (already contract-validated by the caller)
+    are JSON-serialized here. Every Redis or serialization failure propagates loudly.
     """
     # The in-app feed is interactions-Redis-backed, so every feed write refuses with
     # the feature's named 501 when the store is unconfigured — this is the sole writer
@@ -283,7 +266,11 @@ async def record_notification(
             r,
             message,
             recipient,
-            audience=audience,
+            address=address,
+            owner=owner,
+            key=key,
+            subject=subject,
+            notification_id=notification_id,
             media=[item.model_dump(mode="json") for item in media] if media is not None else None,
             template=template.model_dump(mode="json") if template is not None else None,
             options=[option.model_dump(mode="json") for option in options] if options is not None else None,
@@ -298,16 +285,11 @@ async def record_notification(
         )
 
 
-async def read_notifications(audience: str | None = None) -> list[dict]:
-    """Return the internal sink's notifications, newest-first.
+async def read_notifications(identity: str, *, deployment_wide: bool) -> list[dict]:
+    """``identity``'s feed and, with ``deployment_wide``, the deployment-wide one, newest-first, each ``id`` once.
 
-    Opens the interactions Redis connection and delegates to
-    :meth:`NotificationSink.read` (the shared feed) or, when ``audience`` is set,
-    :meth:`NotificationSink.read_for` (that identity's per-identity feed). Every
-    Redis or serialization failure propagates loudly.
+    Every Redis or serialization failure propagates loudly.
     """
     sink = _notification_sink()
     async with client_ctx(RedisClient, interactions_settings().redis) as r:
-        if audience is not None:
-            return await sink.read_for(r, audience)
-        return await sink.read(r)
+        return await sink.read(r, identity, deployment_wide=deployment_wide)

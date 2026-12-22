@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from typing import Any
 
 import pytest
 from starlette.requests import Request
@@ -12,22 +11,12 @@ from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.routers import setup as setup_router
 
+from .._http_requests import http_request
+
 
 def _request(*, client: tuple[str, int] | None, headers: dict[str, str] | None = None) -> Request:
     payload = json.dumps({"setup_token": "t", "owner_display_name": "Owner"}).encode()
-    scope: dict[str, Any] = {
-        "type": "http",
-        "method": "POST",
-        "path": "/api/setup",
-        "query_string": b"",
-        "headers": [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()],
-        "client": client,
-    }
-
-    async def _receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    return Request(scope, _receive)
+    return http_request("POST", "/api/setup", body=payload, headers=headers, client=client)
 
 
 @pytest.fixture

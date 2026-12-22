@@ -40,6 +40,7 @@ from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from typing import Any, Literal
 
+from tai42_contract.conversations import door_channel
 from tai42_contract.interactions import get_park_completion
 from tai42_contract.tools import get_run_delivery_id
 
@@ -178,8 +179,9 @@ class _RunSignal:
 
     def open_turn(self, record: ConversationRecord, channel: Any, expiry: float) -> None:
         """Know the turn's user at once and open its first stretch as its target starts running."""
-        assert record.channel is not None  # noqa: S101 (start_turn starts no loop without a channel)
-        self.target = (record.channel, record.our_identity, record.client_address)
+        channel_name = door_channel(record.door)
+        assert channel_name is not None  # noqa: S101 (start_turn starts no loop without a channel)
+        self.target = (channel_name, record.our_identity, record.client_address)
         self._configure(channel, expiry)
         self._open_stretch()
 
@@ -210,12 +212,13 @@ class _RunSignal:
                 exc_info=True,
             )
             return False
-        if route.channel is None:
+        channel_name = door_channel(route.door)
+        if channel_name is None:
             return False
-        found = _signal_channel(route.channel, self.run_id)
+        found = _signal_channel(channel_name, self.run_id)
         if found is None:
             return False
-        self.target = (route.channel, identity, address)
+        self.target = (channel_name, identity, address)
         self._configure(*found)
         return True
 
@@ -441,9 +444,10 @@ def start_turn(record: ConversationRecord) -> None:
     try:
         if conversations_settings().working_signal_max_seconds <= 0:
             return
-        if record.channel is None:
+        channel_name = door_channel(record.door)
+        if channel_name is None:
             return
-        found = _signal_channel(record.channel, record.message_id)
+        found = _signal_channel(channel_name, record.message_id)
         if found is None:
             return
         if record.message_id in _SIGNALS:
@@ -543,18 +547,15 @@ def stop(run_id: str) -> None:
 def current_run_id() -> str | None:
     """The id of the reply the running work owes its user, or ``None`` when it owes none.
 
-    A conversation turn binds one of the conversation completion tools on the park completion,
-    its context carrying the turn record's ``message_id``: the turn's reply is that record. Any
+    A conversation turn binds the tool completion on the park completion, its context carrying the
+    turn record's ``message_id``: the turn's reply is that record. Any
     other run with a delivery identity owes the reply its completion record carries, keyed by
     :func:`run_completion_id`.
     """
-    from tai42_skeleton.conversations.turn.completion_delivery import (
-        COMPLETION_TOOL_NAME,
-        DELIVER_TOOL_COMPLETION_NAME,
-    )
+    from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 
     completion = get_park_completion()
-    if completion.tool in (COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME):
+    if completion.tool == DELIVER_TOOL_COMPLETION_NAME:
         message_id = (completion.context or {}).get("message_id")
         if isinstance(message_id, str):
             return message_id

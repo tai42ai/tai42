@@ -176,7 +176,9 @@ async def test_a_quoting_tap_carries_its_reply_id_and_the_quoted_id(
 
 
 def _dropped(unit: str) -> float:
-    return REGISTRY.get_sample_value("tai_entry_params_dropped_total", {"door": "whatsapp", "unit": unit}) or 0.0
+    return (
+        REGISTRY.get_sample_value("tai_entry_params_dropped_total", {"door": "channel:whatsapp", "unit": unit}) or 0.0
+    )
 
 
 async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(
@@ -201,7 +203,7 @@ async def test_an_over_bound_params_set_bridges_without_params_and_is_counted(
     assert call["text"] == "hi"
     assert call["params"] is None
     assert _dropped("set") == before + 1
-    assert [r for r in caplog.records if "whatsapp entry params dropped" in r.getMessage()]
+    assert [r for r in caplog.records if "channel:whatsapp entry params dropped" in r.getMessage()]
 
 
 async def test_oversized_param_value_is_dropped_not_5xx(
@@ -226,6 +228,6 @@ async def test_oversized_param_value_is_dropped_not_5xx(
     # The per-value drop is a WARNING naming the door and the key, never the value, and is counted.
     drops = [r for r in caplog.records if r.levelname == "WARNING" and "referral_headline" in r.getMessage()]
     assert len(drops) == 1
-    assert "whatsapp" in drops[0].getMessage()
+    assert "channel:whatsapp" in drops[0].getMessage()
     assert "x" * 600 not in drops[0].getMessage()
     assert _dropped("value") == before + 1

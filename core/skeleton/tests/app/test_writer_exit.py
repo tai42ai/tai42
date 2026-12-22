@@ -17,8 +17,9 @@ import asyncio
 from typing import cast
 
 import pytest
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from tai42_skeleton.app.bus import WorkerBus, WorkerIdentity, WorkerKind
+from tai42_skeleton.app.bus import WorkerBus
 from tai42_skeleton.app.writer_exit import (
     WRITER_EXIT_REASON,
     WorkerLeavingError,
@@ -27,7 +28,7 @@ from tai42_skeleton.app.writer_exit import (
     writer_exit_scope,
 )
 
-from .._fakes.bus import FakeBus
+from .._fakes.bus import FakeBus, fork_child_bus
 
 
 def _bus() -> FakeBus:
@@ -117,7 +118,7 @@ async def test_a_scope_settling_inside_one_that_already_owes_hands_it_its_debt()
         with writer_exit_scope() as inner:
             _owe(bus, "a tool's change under the route")
             # Waiting here for the route's hold would never end: the route answers after this.
-            await asyncio.wait_for(inner.settle(), timeout=1)
+            await asyncio.wait_for(inner.settle(), timeout=WAIT_TIMEOUT_S)
         assert bus.exit_requests == []
         assert bus.deferred_exits == ["the route's own change", "a tool's change under the route"]
         await outer.settle()
@@ -205,8 +206,7 @@ async def test_a_config_door_reached_under_a_scope_holding_the_exit_takes_no_fur
 
 
 async def test_a_config_door_on_a_process_that_owns_no_exit_requires_no_hold() -> None:
-    bus = FakeBus(origin="backend-1/fork-7", remotes=["backend-1"])
-    bus._identity = WorkerIdentity(name="backend-1/fork-7", kind=WorkerKind.backend, pid=7, generation=0, member=False)
+    bus = fork_child_bus()
 
     with writer_exit_scope():
         require_writer_exit_held(cast("WorkerBus", bus), "the env change")
@@ -231,7 +231,7 @@ async def test_a_scope_owing_the_exit_inside_one_that_only_holds_it_hands_it_the
         with writer_exit_scope() as inner:
             _owe(bus, "a tool's change under the route")
             # Waiting here for the route's hold would never end: the route answers after this.
-            await asyncio.wait_for(inner.settle(), timeout=1)
+            await asyncio.wait_for(inner.settle(), timeout=WAIT_TIMEOUT_S)
         assert bus.exit_requests == []
         await outer.settle()
 

@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from tai42_contract.conversations import channel_door
 from tai42_contract.interactions import (
     NO_RUN_RESULT,
     DeliveryAddress,
@@ -21,18 +22,20 @@ from tai42_contract.interactions import (
     reset_park_completion,
     set_park_completion,
 )
+from tai42_contract.states import StateContext
 
 from tai42_skeleton.conversations import working_signal
-from tai42_skeleton.conversations.turn.completion_delivery import COMPLETION_TOOL_NAME
+from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.interactions import continuation as continuation_module
 from tai42_skeleton.interactions.run_completion import run_completion_id
 from tai42_skeleton.interactions.store import InteractionStore
 
-from ._continuation_support import async_req, configure_interactions_store, make_wired
+from .._interactions_store import configure_interactions_store
+from ._continuation_support import async_req, make_wired, record_frame_binds
 
 RUN_DELIVERY = "rd-ws"
 THREAD = "bridge:line:+15550002222"
-ADDRESS = DeliveryAddress(tool="probe_deliver", context={"route_name": "line"}, thread_id=THREAD)
+ADDRESS = DeliveryAddress(tool="probe_deliver", context={"route_name": "line"})
 # A drive that left a sibling open: non-terminal, so nothing is delivered.
 _BUFFERED = ResumeBuffered(remaining_ids=["q2"])
 
@@ -44,6 +47,7 @@ def _interactions_store_configured(monkeypatch):
 
 @pytest.fixture
 def wired(monkeypatch, fake_redis, fake_client_ctx):
+    record_frame_binds(monkeypatch)
     return make_wired(monkeypatch, fake_redis, fake_client_ctx)
 
 
@@ -79,7 +83,7 @@ def signal(monkeypatch) -> _Signal:
 
 
 def _continuation(signal: _Signal, outcome: Any = None, *, raises: Exception | None = None):
-    async def _run(identity, fingerprint, tool, interaction_id, answer, *args, **kwargs):
+    async def _run(tool, interaction_id, answer, *args, **kwargs):
         signal.events.append(("drive", interaction_id))
         if raises is not None:
             raise raises
@@ -107,6 +111,7 @@ async def _drive(
     delivery: DeliveryAddress | None = ADDRESS,
     run_delivery_id: str | None = RUN_DELIVERY,
     receives_outcome: bool = False,
+    park_thread: str | None = THREAD,
 ) -> Any:
     return await continuation_module.drive_and_deliver(
         wired.store,
@@ -115,9 +120,10 @@ async def _drive(
         tool="resume_tool",
         interaction_id=interaction_id,
         answer="yes",
+        answered_by="alice",
         reply_to_medium_message_id=None,
         params=None,
-        park_context=None,
+        park_context=StateContext(door=channel_door("line"), candidates=None, thread=park_thread),
         resumer_context=None,
         park_asked_by=("main",),
         delivery=delivery,
@@ -139,7 +145,7 @@ async def test_the_runs_open_questions_are_its_pending_parks_but_the_named_one(w
         InteractionResponse(interaction_id="q2", answer="y", answered_by="op", answered_at=now),
         "ag",
         60,
-        continuation_due_ttl=3600,
+        continuation_horizon=3600,
         continuation_first_attempt_at_ms=int(now.timestamp() * 1000) + 10_000,
     )
 
@@ -179,6 +185,7 @@ async def test_a_receiverless_drive_that_raises_releases_the_signal_and_keeps_it
             "identity": "svc-key",
             "fingerprint": "fp-1",
             "answer": "null",
+            "answered_by": "alice",
             "attempts": "0",
         },
     )
@@ -192,15 +199,15 @@ async def test_a_receiverless_drive_that_raises_releases_the_signal_and_keeps_it
 
 
 @pytest.mark.parametrize(
-    ("delivery", "run_delivery_id"),
-    [(DeliveryAddress(tool="probe_deliver", context=None, thread_id=None), RUN_DELIVERY), (ADDRESS, None)],
+    ("park_thread", "run_delivery_id"),
+    [(None, RUN_DELIVERY), (THREAD, None)],
     ids=["no-thread", "no-run-delivery"],
 )
 async def test_a_drive_of_a_run_with_no_thread_or_no_delivery_identity_holds_nothing(
-    wired, signal, monkeypatch, delivery, run_delivery_id
+    wired, signal, monkeypatch, park_thread, run_delivery_id
 ):
     monkeypatch.setattr(continuation_module, "_run_continuation", _continuation(signal, _BUFFERED))
-    await _drive(wired, delivery=delivery, run_delivery_id=run_delivery_id)
+    await _drive(wired, park_thread=park_thread, run_delivery_id=run_delivery_id)
     assert [e[0] for e in signal.events if e[0] in ("hold", "release")] == []
 
 
@@ -226,7 +233,7 @@ async def test_a_failed_read_of_the_runs_open_questions_is_logged_and_the_drive_
 
 @contextlib.contextmanager
 def _turn(message_id: str):
-    token = set_park_completion(COMPLETION_TOOL_NAME, {"message_id": message_id}, thread_id=THREAD)
+    token = set_park_completion(DELIVER_TOOL_COMPLETION_NAME, {"message_id": message_id})
     try:
         yield
     finally:

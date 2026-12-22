@@ -11,15 +11,16 @@ import logging
 import pytest
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
 from tai42_contract.manifest.errors import McpListingUnavailableError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.app.lifecycle import mcp_probe as mcp_probe_module
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 
 from ...connectors.credential_path import bind_as_serving, job_loop, on_loop, owner_loop
-from ._doubles import _cfg, _failed_row, _mixin
+from ..conftest import record_reload_gate_at_apply
+from ._doubles import _cfg, _failed_row
 from ._late_starts import (
     _CountingListing,
     _listing_of_rebuild,
@@ -28,7 +29,6 @@ from ._late_starts import (
     _SequencedListing,
     _slow_mixin,
     _SlowListing,
-    _until,
 )
 
 # -- a start the rebuild stops waiting for is recorded ``starting`` -----------------------------
@@ -52,7 +52,7 @@ def test_a_start_past_the_reload_wait_is_recorded_starting_and_not_cancelled(sho
             "MCP server 'svc' start still in progress after 0.1s; "
             "it continues up to the start budget 10.0s; it binds once its start lists its tools"
         )
-        _until(lambda: "svc" not in m._failed_mcps)
+        poll_until_blocking(lambda: "svc" not in m._failed_mcps)
         assert not server.cancelled.is_set()
 
 
@@ -64,7 +64,7 @@ def test_a_starting_record_logs_at_info_that_the_server_binds_once_its_start_lis
     with owner_loop() as loop, caplog.at_level(logging.INFO, logger=mcp_probe_module.__name__):
         bind_as_serving(m, loop)
         _rebuild_listing(m, loop)
-        _until(lambda: "svc" not in m._failed_mcps)
+        poll_until_blocking(lambda: "svc" not in m._failed_mcps)
     [record] = [r for r in caplog.records if "start still in progress" in r.getMessage()]
     assert record.levelno == logging.INFO
     assert record.getMessage() == (
@@ -89,7 +89,7 @@ def test_a_start_that_completes_after_the_reload_wait_binds_through_the_apply_se
         bind_as_serving(m, loop)
         _rebuild_listing(m, loop)
         assert m._failed_mcps["svc"]["category"] == "starting"
-        _until(lambda: "svc" not in m._failed_mcps)
+        poll_until_blocking(lambda: "svc" not in m._failed_mcps)
     assert applied == ["svc"]
     assert m._mcp_bound_tools["svc"] == {"svc_t"}
 
@@ -97,19 +97,12 @@ def test_a_start_that_completes_after_the_reload_wait_binds_through_the_apply_se
 def test_a_late_start_outcome_is_applied_as_a_reload_body(short_reload_wait, monkeypatch):
     server = _SlowListing(0.4)
     m = _slow_mixin(monkeypatch, server)
-    reloading: list[bool] = []
-    apply = m._apply_probe_outcome
-
-    async def recording_apply(title, config, outcome, *, awaited):
-        reloading.append(reload_gate.reloading)
-        return await apply(title, config, outcome, awaited=awaited)
-
-    monkeypatch.setattr(m, "_apply_probe_outcome", recording_apply)
+    reloading = record_reload_gate_at_apply(monkeypatch, m)
     with owner_loop() as loop:
         bind_as_serving(m, loop)
         _rebuild_listing(m, loop)
         assert m._failed_mcps["svc"]["category"] == "starting"
-        _until(lambda: "svc" not in m._failed_mcps)
+        poll_until_blocking(lambda: "svc" not in m._failed_mcps)
     assert reloading == [True]
     assert m._mcp_bound_tools["svc"] == {"svc_t"}
 
@@ -121,7 +114,7 @@ def test_a_late_failure_is_recorded_through_the_failed_record(short_reload_wait,
         bind_as_serving(m, loop)
         _rebuild_listing(m, loop)
         assert m._failed_mcps["svc"]["category"] == "starting"
-        _until(lambda: m._failed_mcps["svc"]["category"] != "starting")
+        poll_until_blocking(lambda: m._failed_mcps["svc"]["category"] != "starting")
     assert m._failed_mcps["svc"] == _failed_row(category="unreachable", message="Connection closed")
     assert "svc" not in m._mcp_bound_tools
 
@@ -150,7 +143,7 @@ def test_a_late_outcome_for_a_title_no_longer_as_probed_is_not_applied(
         bind_as_serving(m, loop)
         _rebuild_listing(m, loop)
         m._manifest = Manifest.model_validate(manifest_after)
-        _until(lambda: any("probe outcome not applied" in r.getMessage() for r in caplog.records))
+        poll_until_blocking(lambda: any("probe outcome not applied" in r.getMessage() for r in caplog.records))
     [skipped] = [r.getMessage() for r in caplog.records if "probe outcome not applied" in r.getMessage()]
     assert skipped == expected_log
     assert m._failed_mcps["svc"]["category"] == "error"
@@ -193,8 +186,10 @@ def test_a_late_outcome_after_the_serving_loop_was_unbound_is_logged_at_error_na
         _rebuild_listing(m, loop)
         assert m._failed_mcps["svc"]["category"] == "starting"
         m.unbind_serving_loop()
-        assert server.listed.wait(5)
-        _until(lambda: any(r.levelno == logging.ERROR and "'svc'" in r.getMessage() for r in caplog.records))
+        assert server.listed.wait(WAIT_TIMEOUT_S)
+        poll_until_blocking(
+            lambda: any(r.levelno == logging.ERROR and "'svc'" in r.getMessage() for r in caplog.records)
+        )
     [record] = [r for r in caplog.records if r.levelno == logging.ERROR and "'svc'" in r.getMessage()]
     assert record.getMessage() == (
         "MCP server 'svc' finished starting after its caller stopped waiting, but no serving loop "
@@ -226,7 +221,7 @@ def test_a_late_outcome_is_applied_on_the_serving_loop_from_no_callers_context(s
     with owner_loop() as loop, job_loop() as job:
         bind_as_serving(m, loop)
         job.run(reload_gate.run(request, reimports=False))
-        _until(lambda: seen != [])
+        poll_until_blocking(lambda: seen != [])
     assert seen == [("<none>", loop)]
 
 
@@ -243,7 +238,7 @@ def test_a_rebuild_driven_from_a_job_loop_binds_its_late_start_with_the_job_loop
         bind_as_serving(m, loop)
         assert job.run(reload_gate.run(functools.partial(_listing_of_rebuild, m), reimports=False)) == []
         assert m._failed_mcps["svc"]["category"] == "starting"
-        _until(lambda: "svc" not in m._failed_mcps)
+        poll_until_blocking(lambda: "svc" not in m._failed_mcps)
         assert m._mcp_bound_tools["svc"] == {"svc_t"}
 
 
@@ -255,7 +250,7 @@ def test_a_reload_from_the_serving_loop_after_a_job_driven_rebuild_binds_and_joi
     with owner_loop() as loop, job_loop() as job:
         bind_as_serving(m, loop)
         job.run(reload_gate.run(functools.partial(_listing_of_rebuild, m), reimports=False))
-        result = on_loop(loop, reload_gate.run(functools.partial(m._reload_mcp, "svc"), reimports=False), timeout=5)
+        result = on_loop(loop, reload_gate.run(functools.partial(m._reload_mcp, "svc"), reimports=False))
         assert result["status"] == "ok"
         assert m._mcp_bound_tools["svc"] == {"svc_t"}
 
@@ -301,7 +296,7 @@ def test_a_late_start_that_binds_retains_its_listing_for_the_read(short_reload_w
         bind_as_serving(m, loop)
         _rebuild_listing(m, loop)
         assert m._failed_mcps["svc"]["category"] == "starting"
-        _until(lambda: "svc" not in m._failed_mcps)
+        poll_until_blocking(lambda: "svc" not in m._failed_mcps)
         rows = on_loop(loop, m._advertised_mcp_tools("svc"))
     assert [row["name"] for row in rows] == ["svc_t"]
     assert server.started == 1
@@ -318,7 +313,7 @@ def test_a_new_generation_holds_no_listing_until_its_own_build_lists(short_reloa
             on_loop(loop, m._advertised_mcp_tools("svc"))
         assert caught.value.cause == "not_loaded"
         _rebuild_listing(m, loop)
-        _until(lambda: "svc" not in m._failed_mcps)
+        poll_until_blocking(lambda: "svc" not in m._failed_mcps)
         rows = on_loop(loop, m._advertised_mcp_tools("svc"))
     assert [row["name"] for row in rows] == ["svc_t"]
     assert server.started == 2
@@ -335,11 +330,11 @@ def test_an_older_generations_late_outcome_leaves_the_record_of_the_newer_genera
         _rebuild_listing(m, loop)
         _next_generation(m)
         _rebuild_listing(m, loop)
-        _until(lambda: any("not applied" in r.getMessage() for r in caplog.records))
+        poll_until_blocking(lambda: any("not applied" in r.getMessage() for r in caplog.records))
         assert m._failed_mcps["svc"]["category"] == "starting"
         [skipped] = [r.getMessage() for r in caplog.records if "not applied" in r.getMessage()]
         assert skipped == "MCP server 'svc': probe outcome not applied — its failed record waits on another start"
-        _until(lambda: "svc" not in m._failed_mcps)
+        poll_until_blocking(lambda: "svc" not in m._failed_mcps)
     assert m._mcp_bound_tools["svc"] == {"svc_t"}
 
 
@@ -355,7 +350,7 @@ def test_a_late_start_whose_bind_fails_records_the_bind_failure(short_reload_wai
         bind_as_serving(m, loop)
         _rebuild_listing(m, loop)
         assert m._failed_mcps["svc"]["category"] == "starting"
-        _until(lambda: m._failed_mcps["svc"]["category"] != "starting")
+        poll_until_blocking(lambda: m._failed_mcps["svc"]["category"] != "starting")
     assert m._failed_mcps["svc"] == _failed_row(
         category="error", message="binding broke at https://***@mcp.example/mcp"
     )
@@ -371,34 +366,14 @@ def test_an_older_reprobe_failure_leaves_the_newer_starts_record_and_that_start_
     with caplog.at_level(logging.INFO), owner_loop() as loop:
         bind_as_serving(m, loop)
         reprobe = asyncio.run_coroutine_threadsafe(m._probe_and_apply_failed({"svc": _cfg("svc")}), loop)
-        _until(lambda: len(server.listings) == 1)
+        poll_until_blocking(lambda: len(server.listings) == 1)
         _next_generation(m)
         _rebuild_listing(m, loop)
         assert m._failed_mcps["svc"]["category"] == "starting"
-        reprobe.result(5)
+        reprobe.result(WAIT_TIMEOUT_S)
         assert m._failed_mcps["svc"]["category"] == "starting"
-        _until(lambda: "svc" not in m._failed_mcps)
+        poll_until_blocking(lambda: "svc" not in m._failed_mcps)
     assert m._mcp_bound_tools["svc"] == {"svc_t"}
     assert [r.getMessage() for r in caplog.records if "not applied" in r.getMessage()] == [
         "MCP server 'svc': probe outcome not applied — its failed record waits on another start"
     ]
-
-
-def test_a_late_starts_credential_demand_is_noted_on_the_core_that_launched_it(short_reload_wait, monkeypatch):
-    async def demanding_listing(config, listing, list_tools):
-        await asyncio.sleep(0.3)
-        listing.credential_demanded = True
-        raise ConnectionError("Connection closed")
-
-    monkeypatch.setattr(mcp_probe_module, "list_with_managed_auth", demanding_listing)
-    m = _mixin(_cfg("svc"))
-    monkeypatch.setattr(instance, "_app", m)
-    launching = m._serving_core
-    with owner_loop() as loop:
-        bind_as_serving(m, loop)
-        with pytest.raises(McpStartPending):
-            on_loop(loop, m._probe_mcp(_cfg("svc"), wait=0.05))
-        m._scaffold_core = next_core = m._build_serving_core()
-        _until(lambda: "svc" in launching._mcp_credential_demanded | next_core._mcp_credential_demanded)
-    assert launching._mcp_credential_demanded == {"svc"}
-    assert next_core._mcp_credential_demanded == set()

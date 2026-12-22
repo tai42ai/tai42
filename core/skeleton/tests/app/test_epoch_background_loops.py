@@ -15,7 +15,6 @@ a store during the test.
 from __future__ import annotations
 
 import asyncio
-import os
 
 import pytest
 from tai42_kit.settings import reset_all_settings
@@ -26,28 +25,13 @@ from tai42_skeleton.conversations import delivery_sweep as delivery_sweep_module
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace import advisories as advisories_module
 
+from ._stored_config import stub_stored_config
 
-@pytest.fixture(autouse=True)
-def _restore_process_env():
-    """A successful build+swap leaves its applied env live in ``os.environ``. Snapshot and
-    restore it around each test, and reset the epoch's loaded-key set + the settings cache."""
-    from tai42_skeleton.app import applied_env
-
-    snapshot = dict(os.environ)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
-    reset_all_settings()
+pytestmark = pytest.mark.usefixtures("process_env_restored")
 
 
 # The marketplace router is listed so the advisories operation stays served across the reload.
 _MANIFEST = {"default_routers": "none", "routers_modules": ["tai42_skeleton.routers.marketplace"]}
-
-
-def _patch_reload(monkeypatch, *, manifest: dict, env: dict[str, str]) -> None:
-    monkeypatch.setattr(app.config.config_manager, "read_manifest", lambda: manifest)
-    monkeypatch.setattr(app.config.config_manager, "read_env", lambda: env)
 
 
 def test_advisories_poll_and_delivery_sweep_survive_a_reload(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -87,7 +71,7 @@ def test_advisories_poll_and_delivery_sweep_survive_a_reload(monkeypatch: pytest
             assert sweep_boot.get_loop() is serving_loop
 
             # Drive a REAL reload through the gate (collapses onto build_and_swap_epoch).
-            _patch_reload(monkeypatch, manifest=dict(_MANIFEST), env={"ACCESS_CONTROL_ENABLE": "false"})
+            stub_stored_config(monkeypatch, manifest=dict(_MANIFEST), env={"ACCESS_CONTROL_ENABLE": "false"})
             await reload_gate.run(app.admin.reload_config, reimports=True)
 
             # Both loops are STILL running after the reload — re-established as fresh tasks

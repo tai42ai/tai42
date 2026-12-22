@@ -8,9 +8,6 @@ operation it is raised as it is.
 from __future__ import annotations
 
 import pytest
-
-pytest.importorskip("redis")
-
 from redis.exceptions import ConnectionError as RedisConnectionError
 
 from ._redis_kit_connections import UNDIALLED, async_kit_connection, sync_kit_connection

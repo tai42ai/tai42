@@ -37,7 +37,7 @@ RQ_TASK_OPTS: Mapping[str, Any] = {}
 
 
 class RqTaskDoor:
-    """Queue a dispatched tool on RQ and poll its job for the result."""
+    """Queue a dispatched tool on RQ and wait for its job's end."""
 
     @property
     def task_opts(self) -> Mapping[str, Any]:

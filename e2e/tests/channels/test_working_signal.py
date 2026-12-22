@@ -20,7 +20,6 @@ bridged turn open past several refresh intervals.
 
 from __future__ import annotations
 
-import json
 import math
 from collections.abc import Callable
 
@@ -28,6 +27,7 @@ import pytest
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
 from tai42_e2e.manifests.bridge import WORKING_SIGNAL_CAPPED_MAX_SECONDS, WORKING_SIGNAL_STUB_EXPIRY_SECONDS
+from tai42_e2e.probe_records import decoded_records
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -65,30 +65,29 @@ async def _mint_key(stack: TaiStack, user_id: str) -> None:
 
 
 async def _create_channel_tool_route(
-    stack: TaiStack, *, route_name: str, execution_key: str, channel: str, our_identity: str, start_expr: str
+    stack: TaiStack, *, route_name: str, runs_as: str, channel: str, our_identity: str, start_expr: str
 ) -> None:
     await stack.api(stack.port_b).post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "channel",
+            "door": f"channel:{channel}",
             "target_kind": "tool",
             "target_name": "e2e_overlap_probe",
-            "execution_key": execution_key,
-            "channel": channel,
+            "runs_as": runs_as,
             "our_identity": our_identity,
             "start_expr": {"content": start_expr},
         },
     )
 
 
-async def _create_api_tool_route(stack: TaiStack, *, route_name: str, execution_key: str, start_expr: str) -> None:
+async def _create_api_tool_route(stack: TaiStack, *, route_name: str, runs_as: str, start_expr: str) -> None:
     await stack.api(stack.port_b).post(
         f"/api/conversations/{route_name}",
         json={
-            "door": "api",
+            "door": "api:conversations-messages",
             "target_kind": "tool",
             "target_name": "e2e_overlap_probe",
-            "execution_key": execution_key,
+            "runs_as": runs_as,
             "callback_url": _UNREACHABLE_CALLBACK,
             "start_expr": {"content": start_expr},
         },
@@ -125,7 +124,7 @@ async def _drive_stub_inbound(
 
 def _signal_records(stack: TaiStack, recipient: str) -> list[dict]:
     """Every ``signal_working`` call recorded for one participant, oldest first."""
-    return [json.loads(raw) for raw in stack.records(f"working_signal:{recipient}")]
+    return decoded_records(stack, f"working_signal:{recipient}")
 
 
 def _active_count(records: list[dict]) -> int:
@@ -138,7 +137,7 @@ def _all_signal_recipients(stack: TaiStack) -> set[str]:
     for key in stack.record_keys():
         if not key.startswith("working_signal:"):
             continue
-        recipients.update(json.loads(raw)["recipient"] for raw in stack.records(key))
+        recipients.update(record["recipient"] for record in decoded_records(stack, key))
     return recipients
 
 
@@ -174,18 +173,18 @@ async def test_working_signal_refreshes_over_a_long_turn_then_stops_at_the_first
 ) -> None:
     stack, root_token = working_signal_stack
     route_name = uniq("wsig-route").replace("_", "-")
-    execution_key = uniq("wsig-exec")
+    runs_as = uniq("wsig-exec")
     our_identity = uniq("wsig-id").replace("_", "-")
     client_address = uniq("wsigclient").replace("_", "-")
     provider_message_id = uniq("wsigpmid").replace("_", "-")
     medium_message_id = uniq("wsigmid").replace("_", "-")
     marker = uniq("wsig-barrier")
 
-    await _mint_key(stack, execution_key)
+    await _mint_key(stack, runs_as)
     await _create_channel_tool_route(
         stack,
         route_name=route_name,
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="stub_working",
         our_identity=our_identity,
         start_expr=_overlap_start_expr(marker, hold_seconds=4.0),
@@ -231,18 +230,18 @@ async def test_a_low_ceiling_caps_the_working_signal_count(
 ) -> None:
     stack, root_token = working_signal_capped_stack
     route_name = uniq("wsigcap-route").replace("_", "-")
-    execution_key = uniq("wsigcap-exec")
+    runs_as = uniq("wsigcap-exec")
     our_identity = uniq("wsigcap-id").replace("_", "-")
     client_address = uniq("wsigcapclient").replace("_", "-")
     provider_message_id = uniq("wsigcappmid").replace("_", "-")
     medium_message_id = uniq("wsigcapmid").replace("_", "-")
     marker = uniq("wsigcap-barrier")
 
-    await _mint_key(stack, execution_key)
+    await _mint_key(stack, runs_as)
     await _create_channel_tool_route(
         stack,
         route_name=route_name,
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="stub_working",
         our_identity=our_identity,
         # Held far longer than the ceiling, so an uncapped loop would refresh ~6 times.
@@ -286,18 +285,18 @@ async def test_no_working_signal_when_the_channel_advertises_no_expiry(
 ) -> None:
     stack, root_token = working_signal_stack
     route_name = uniq("wsigoff-route").replace("_", "-")
-    execution_key = uniq("wsigoff-exec")
+    runs_as = uniq("wsigoff-exec")
     our_identity = uniq("wsigoff-id").replace("_", "-")
     client_address = uniq("wsigoffclient").replace("_", "-")
     provider_message_id = uniq("wsigoffpmid").replace("_", "-")
     medium_message_id = uniq("wsigoffmid").replace("_", "-")
     marker = uniq("wsigoff-barrier")
 
-    await _mint_key(stack, execution_key)
+    await _mint_key(stack, runs_as)
     await _create_channel_tool_route(
         stack,
         route_name=route_name,
-        execution_key=execution_key,
+        runs_as=runs_as,
         channel="stub_working_off",
         our_identity=our_identity,
         start_expr=_overlap_start_expr(marker, hold_seconds=2.0),
@@ -326,15 +325,15 @@ async def test_api_door_turn_never_starts_a_working_signal(
 ) -> None:
     stack, _root_token = working_signal_stack
     route_name = uniq("wsigapi-route").replace("_", "-")
-    execution_key = uniq("wsigapi-exec")
+    runs_as = uniq("wsigapi-exec")
     external_user_id = uniq("wsigapi-user").replace("_", "-")
     marker = uniq("wsigapi-barrier")
 
-    await _mint_key(stack, execution_key)
+    await _mint_key(stack, runs_as)
     await _create_api_tool_route(
         stack,
         route_name=route_name,
-        execution_key=execution_key,
+        runs_as=runs_as,
         start_expr=_overlap_start_expr(marker, hold_seconds=0.0),
     )
 
@@ -344,7 +343,7 @@ async def test_api_door_turn_never_starts_a_working_signal(
     )
     caller = stack.api(stack.port_b).with_token(created["api_key"])
 
-    # The api door builds its record with no channel, so the loop's ``record.channel is None`` gate
+    # The api door names no channel, so the loop's ``door_channel(record.door) is None`` gate
     # returns before it starts — the turn runs and answers with no working signal. A signal for
     # it would be addressed to its composed address, which embeds the external user id.
     data = await caller.post(

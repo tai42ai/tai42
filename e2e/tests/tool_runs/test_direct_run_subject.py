@@ -3,7 +3,7 @@ indexes under it.
 
 The synchronous run-tool door (``POST /api/run-tool``) and the background submit door
 (``POST /api/tool-runs``) both accept a ``{tool_name, arguments, subject}`` body and deposit the
-same ``door="api"`` state context, so a tool whose ``ask(mode="async")`` parks lands the park on
+same ``api:tools`` state context with that subject, so a tool whose ``ask(mode="async")`` parks lands the park on
 the named subject and a later run on that same subject finds it, while a run on a different
 subject does not.
 
@@ -21,7 +21,7 @@ from typing import Any
 import pytest
 
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e.tool_runs import await_status, run_result, submit
 
 pytestmark = pytest.mark.needs("kind:interactions", "probe-tools")
 
@@ -35,26 +35,15 @@ def _subject(key: str) -> dict[str, str]:
     return {"target_kind": "agent", "target_name": "a-42", "kind": "job", "key": key}
 
 
-async def _run_tool(api: Any, tool_name: str, arguments: dict[str, Any], subject: dict[str, str]) -> Any:
-    """The finished run's own value: the sync door's answer must be a ``result``."""
-    answer = await api.post(
-        "/api/run-tool",
-        json={"tool_name": tool_name, "arguments": arguments, "subject": subject},
-        expect=200,
-    )
-    assert answer["kind"] == "result", answer
-    return answer["result"]
-
-
 async def _parked_ids(api: Any, subject: dict[str, str]) -> list[str]:
     """The ids ``list_parked`` reports for ``subject`` — the platform's own subject-scoped read,
     driven through the run-tool door so it runs under that subject's deposited context."""
-    entries = await _run_tool(api, "list_parked", {}, subject)
+    entries = await run_result(api, "list_parked", {}, subject)
     return [entry["id"] for entry in entries]
 
 
 async def _parked_entry(api: Any, subject: dict[str, str], interaction_id: str) -> dict[str, Any] | None:
-    entries = await _run_tool(api, "list_parked", {}, subject)
+    entries = await run_result(api, "list_parked", {}, subject)
     return next((entry for entry in entries if entry["id"] == interaction_id), None)
 
 
@@ -64,7 +53,7 @@ async def test_sync_run_tool_door_carries_subject(replicas_stack: TaiStack, uniq
     other = _subject(uniq("other"))
     marker = uniq("sync-park")
 
-    parked = await _run_tool(
+    parked = await run_result(
         api, "e2e_async_park_driver", {"question": marker, "expiry_seconds": _PARK_EXPIRY_SECONDS}, subject
     )
     interaction_id = parked["interaction_id"]
@@ -86,22 +75,11 @@ async def test_background_submit_door_carries_subject(replicas_stack: TaiStack, 
     other = _subject(uniq("other"))
     marker = uniq("bg-park")
 
-    submitted = await api.post(
-        "/api/tool-runs",
-        json={
-            "tool_name": "e2e_async_park_driver",
-            "arguments": {"question": marker, "expiry_seconds": _PARK_EXPIRY_SECONDS},
-            "subject": subject,
-        },
-        expect=202,
+    run_id = await submit(
+        api, "e2e_async_park_driver", {"question": marker, "expiry_seconds": _PARK_EXPIRY_SECONDS}, subject
     )
-    run_id = submitted["run_id"]
 
-    async def _terminal() -> dict[str, Any] | None:
-        view = await api.get(f"/api/tool-runs/{run_id}")
-        return view if view["status"] == "succeeded" else None
-
-    view = await wait_for_async(_terminal, deadline=15.0, message=f"background run {run_id} never succeeded")
+    view = await await_status(api, run_id, "succeeded", deadline=15.0)
     interaction_id = view["result"]["interaction_id"]
 
     # The submit door indexed the park under the named subject; the same subject lists it.

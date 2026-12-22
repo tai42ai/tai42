@@ -26,6 +26,16 @@ from .._fixtures.reload import reload_with
 from ._doubles import _cfg, _FakeMcpTool, _Mixin
 
 
+def _boot(manifest: Manifest) -> None:
+    """Enter the process app's context on ``manifest``; a start that refuses raises out of it."""
+
+    async def run() -> None:
+        async with app.app_context(manifest):
+            pass  # pragma: no cover — every caller's start refuses before the body runs
+
+    asyncio.run(run())
+
+
 def test_webhook_verifier_modules_import_registers_verifier():
     # A manifest ``webhook_verifier_modules`` entry is imported at app load like
     # the lifecycle modules; its import-time register(...) side-effect lands in
@@ -47,14 +57,10 @@ def test_webhook_verifier_modules_import_failure_aborts_boot():
     # shared abort seam, naming the module, its kind and the reason.
     manifest = Manifest.model_validate({"webhook_verifier_modules": ["totally_bogus_verifier_pkg"]})
 
-    async def run():
-        async with app.app_context(manifest):
-            pass  # pragma: no cover — start() fails before the body runs
-
     with pytest.raises(
         CorePluginBootError, match="webhook_verifier plugin 'totally_bogus_verifier_pkg' failed to import"
     ):
-        asyncio.run(run())
+        _boot(manifest)
 
 
 def test_channel_modules_import_registers_channel():
@@ -78,12 +84,8 @@ def test_channel_modules_import_failure_aborts_boot():
     # module, its kind and the reason — the server never comes up missing a channel.
     manifest = Manifest.model_validate({"channel_modules": ["totally_bogus_channel_pkg"]})
 
-    async def run():
-        async with app.app_context(manifest):
-            pass  # pragma: no cover — start() fails before the body runs
-
     with pytest.raises(CorePluginBootError, match="channel plugin 'totally_bogus_channel_pkg' failed to import"):
-        asyncio.run(run())
+        _boot(manifest)
 
 
 def test_reload_dropping_channel_module_unregisters_channel():
@@ -203,18 +205,74 @@ def test_start_imports_lifecycle_router_and_middleware_modules():
     asyncio.run(run())
 
 
+_NESTED_PACKAGE_ROW = {"title": "nested", "module": "tests.app._fixtures.nested_tools"}
+_NESTED_SUBMODULE_ROW = {"title": "nested-inner", "module": "tests.app._fixtures.nested_tools.inner"}
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [(_NESTED_PACKAGE_ROW, _NESTED_SUBMODULE_ROW), (_NESTED_SUBMODULE_ROW, _NESTED_PACKAGE_ROW)],
+    ids=["package-first", "submodule-first"],
+)
+def test_a_package_row_and_its_submodules_row_import_the_submodule_once_per_pass(rows):
+    # A second import of the submodule would register ``nested_greet`` twice and abort boot.
+    manifest = Manifest.model_validate({"tools": list(rows)})
+
+    async def run():
+        async with app.app_context(manifest):
+            assert "nested_greet" in await app.tools.get_tools()
+            await reload_with(app, manifest)
+            assert "nested_greet" in await app.tools.get_tools()
+
+    asyncio.run(run())
+
+
+_SIDE_EFFECT_PACKAGE = "tests.app._fixtures.side_effect_pkg"
+_SIDE_EFFECT_CHILD = "tests.app._fixtures.side_effect_pkg.child"
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [(_SIDE_EFFECT_PACKAGE, _SIDE_EFFECT_CHILD), (_SIDE_EFFECT_CHILD, _SIDE_EFFECT_PACKAGE)],
+    ids=["package-first", "submodule-first"],
+)
+def test_each_module_body_runs_once_per_pass_whichever_row_comes_first(rows):
+    # The probe by the absolute name the package's modules resolve it under.
+    counter_probe = importlib.import_module("tests.app._fixtures.counter_probe")
+    for name in [name for name in sys.modules if name.startswith(_SIDE_EFFECT_PACKAGE)]:
+        del sys.modules[name]
+    manifest = Manifest.model_validate({"lifecycle_modules": list(rows)})
+
+    def assert_one_run_each_and_the_tree_linked() -> None:
+        assert sorted(counter_probe.MODULE_RUNS) == [
+            "side_effect_pkg",
+            "side_effect_pkg.child",
+            "side_effect_pkg.sibling",
+        ]
+        package = sys.modules[_SIDE_EFFECT_PACKAGE]
+        child = sys.modules[_SIDE_EFFECT_CHILD]
+        assert package.child is child
+        assert child.sibling is package.sibling
+        counter_probe.MODULE_RUNS.clear()
+
+    async def run():
+        counter_probe.MODULE_RUNS.clear()
+        async with app.app_context(manifest):
+            assert_one_run_each_and_the_tree_linked()
+            await reload_with(app, manifest)
+            assert_one_run_each_and_the_tree_linked()
+
+    asyncio.run(run())
+
+
 def test_start_aborts_on_broken_additive_module():
     # An additive manifest module that fails to import aborts boot through the shared
     # abort seam, naming the module, its kind and the reason — the operator declared
     # it, so it cannot load is corrupt configuration, not a degradation to serve around.
     manifest = Manifest.model_validate({"lifecycle_modules": ["totally_bogus_pkg_xyz"]})
 
-    async def run():
-        async with app.app_context(manifest):
-            pass  # pragma: no cover — start() fails before the body runs
-
     with pytest.raises(CorePluginBootError, match="lifecycle plugin 'totally_bogus_pkg_xyz' failed to import"):
-        asyncio.run(run())
+        _boot(manifest)
 
 
 def test_start_aborts_on_broken_scalar_slot_module():
@@ -222,12 +280,21 @@ def test_start_aborts_on_broken_scalar_slot_module():
     # server cannot run without it, and the typed error names the slot and the module.
     manifest = Manifest.model_validate({"monitoring_module": "totally_bogus_pkg_xyz"})
 
-    async def run():
-        async with app.app_context(manifest):
-            pass  # pragma: no cover — start() fails before the body runs
-
     with pytest.raises(CorePluginBootError, match="monitoring plugin 'totally_bogus_pkg_xyz' failed to import"):
-        asyncio.run(run())
+        _boot(manifest)
+
+
+def _imports_recorded(mp: pytest.MonkeyPatch) -> list[str]:
+    """Every module the lifecycle imports from now on, in order; each import still runs."""
+    real_import = lifecycle_module.import_package_modules
+    imported: list[str] = []
+
+    def _spy_import(module, *args, **kwargs):
+        imported.append(module)
+        return real_import(module, *args, **kwargs)
+
+    mp.setattr(lifecycle_module, "import_package_modules", _spy_import)
+    return imported
 
 
 def _incompatible_module_compat(target: str):
@@ -247,26 +314,14 @@ def test_start_aborts_on_incompatible_additive_module_without_importing():
     # plugin is exactly what misbehaves): the module's code never runs, and the typed
     # error carries the verdict text.
     manifest = Manifest.model_validate({"lifecycle_modules": ["tests.app._fixtures.lifecycle_reg"]})
-    real_import = lifecycle_module.import_or_reload_package
-
-    imported: list[str] = []
-
-    def _spy_import(module, *args, **kwargs):
-        imported.append(module)
-        return real_import(module, *args, **kwargs)
-
-    async def run():
-        async with app.app_context(manifest):
-            pass  # pragma: no cover — start() fails before the body runs
-
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(mkt_compat, "module_compat", _incompatible_module_compat("tests.app._fixtures.lifecycle_reg"))
-        mp.setattr(lifecycle_module, "import_or_reload_package", _spy_import)
+        imported = _imports_recorded(mp)
         with pytest.raises(
             CorePluginBootError,
             match=r"lifecycle plugin .* is incompatible.*needs tai42-contract <0\.2",
         ):
-            asyncio.run(run())
+            _boot(manifest)
     assert "tests.app._fixtures.lifecycle_reg" not in imported
 
 
@@ -274,26 +329,14 @@ def test_start_aborts_on_incompatible_scalar_slot_without_importing():
     # An incompatible scalar slot aborts boot BEFORE the import, on the same seam, with
     # the typed error naming the slot and the verdict.
     manifest = Manifest.model_validate({"monitoring_module": "totally_bogus_pkg_xyz"})
-    real_import = lifecycle_module.import_or_reload_package
-
-    imported: list[str] = []
-
-    def _spy_import(module, *args, **kwargs):
-        imported.append(module)
-        return real_import(module, *args, **kwargs)
-
-    async def run():
-        async with app.app_context(manifest):
-            pass  # pragma: no cover — start() fails before the body runs
-
     with pytest.MonkeyPatch.context() as mp:
         mp.setattr(mkt_compat, "module_compat", _incompatible_module_compat("totally_bogus_pkg_xyz"))
-        mp.setattr(lifecycle_module, "import_or_reload_package", _spy_import)
+        imported = _imports_recorded(mp)
         with pytest.raises(
             CorePluginBootError,
             match=r"monitoring plugin 'totally_bogus_pkg_xyz' is incompatible.*needs tai42-contract <0\.2",
         ):
-            asyncio.run(run())
+            _boot(manifest)
     assert "totally_bogus_pkg_xyz" not in imported
 
 
@@ -302,12 +345,8 @@ def test_start_aborts_on_broken_extensions_module():
     # validation runs, naming the module, its kind and the reason.
     manifest = Manifest.model_validate({"extensions_modules": ["totally_bogus_ext_pkg"]})
 
-    async def run():
-        async with app.app_context(manifest):
-            pass  # pragma: no cover — start() fails before the body runs
-
     with pytest.raises(CorePluginBootError, match="extensions plugin 'totally_bogus_ext_pkg' failed to import"):
-        asyncio.run(run())
+        _boot(manifest)
 
 
 def test_missing_requested_extension_aborts_boot():
@@ -326,12 +365,8 @@ def test_missing_requested_extension_aborts_boot():
         }
     )
 
-    async def run():
-        async with app.app_context(manifest):
-            pass  # pragma: no cover — start() fails before the body runs
-
     with pytest.raises(TaiValidationError, match="phantom_ext"):
-        asyncio.run(run())
+        _boot(manifest)
 
 
 def test_start_aborts_on_broken_tools_module():
@@ -346,12 +381,8 @@ def test_start_aborts_on_broken_tools_module():
         }
     )
 
-    async def run():
-        async with app.app_context(manifest):
-            pass  # pragma: no cover — start() fails before the body runs
-
     with pytest.raises(CorePluginBootError, match="tools plugin 'totally_bogus_tools_pkg' failed to import"):
-        asyncio.run(run())
+        _boot(manifest)
 
 
 def test_cross_owner_route_collision_keeps_its_type_through_the_seam():
@@ -370,14 +401,10 @@ def test_cross_owner_route_collision_keeps_its_type_through_the_seam():
             "one owner per route shape; remap the mount base to resolve"
         )
 
-    async def run():
-        async with app.app_context(manifest):
-            pass  # pragma: no cover — start() aborts before the body runs
-
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(lifecycle_module, "import_or_reload_package", _collide)
+        mp.setattr(lifecycle_module, "import_package_modules", _collide)
         with pytest.raises(CrossOwnerRouteCollisionError, match="remap the mount base to resolve"):
-            asyncio.run(run())
+            _boot(manifest)
 
 
 def test_non_collision_registration_error_is_wrapped_as_boot_abort():
@@ -389,14 +416,10 @@ def test_non_collision_registration_error_is_wrapped_as_boot_abort():
     def _boom(module, *args, **kwargs):
         raise RuntimeError("registration blew up")
 
-    async def run():
-        async with app.app_context(manifest):
-            pass  # pragma: no cover — start() aborts before the body runs
-
     with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(lifecycle_module, "import_or_reload_package", _boom)
+        mp.setattr(lifecycle_module, "import_package_modules", _boom)
         with pytest.raises(CorePluginBootError, match=r"lifecycle plugin .* failed to import: .*registration blew up"):
-            asyncio.run(run())
+            _boot(manifest)
 
 
 def test_start_refuses_incompatible_channel_plugin_before_reading_its_spec(
@@ -416,14 +439,10 @@ def test_start_refuses_incompatible_channel_plugin_before_reading_its_spec(
     importlib.invalidate_caches()
     manifest = Manifest.model_validate({"channel_modules": [_chain_plugin.TOOLS_MODULE]})
 
-    async def run():
-        async with app.app_context(manifest):
-            pass  # pragma: no cover — start() fails before the body runs
-
     with pytest.raises(
         CorePluginBootError,
         match=rf"channel plugin '{_chain_plugin.TOOLS_MODULE}' is incompatible.*"
         rf"{_chain_plugin.DIST} requires tai42-contract >=999",
     ):
-        asyncio.run(run())
+        _boot(manifest)
     assert _chain_plugin.TOP_LEVEL not in sys.modules

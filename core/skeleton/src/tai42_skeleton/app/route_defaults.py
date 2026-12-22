@@ -24,7 +24,7 @@ is reachable even in a ``"none"`` boot.
 Membership of the two tiers is EVERY module under ``tai42_skeleton.routers`` that
 registers an HTTP route, EXCEPT the SPA catch-all (force-appended last, never in
 either tuple) and the route-less helper modules (``_tool_call``,
-``metrics_settings``, ``observability_support``, ``tool_runs_settings``,
+``metrics_settings``, ``observability_query``, ``observability_views``, ``tool_runs_settings``,
 ``prometheus``, ``paths``). ``tests/app/test_route_defaults.py`` re-derives that set by
 iterating the real package and asserts the union of ``DEFAULT_API_ROUTERS``,
 ``CORE_API_ROUTERS`` and {``STUDIO_SPA_ROUTER``} equals it, so a newly-added
@@ -60,7 +60,7 @@ CORE_API_ROUTERS: tuple[str, ...] = (
     "tai42_skeleton.routers.well_known",
 )
 
-# The 37 route-registering API router modules mounted by default under
+# The 41 route-registering API router modules mounted by default under
 # ``"all"``/``"api"``. Ordered alphabetically; among these each owns a distinct
 # ``/api/*`` (or ``/health``/``/ready``/``/metrics``) prefix, so their relative order is
 # not load-bearing — only the SPA catch-all's last position is.
@@ -72,27 +72,33 @@ DEFAULT_API_ROUTERS: tuple[str, ...] = (
     "tai42_skeleton.routers.channels",
     "tai42_skeleton.routers.checkpoints",
     "tai42_skeleton.routers.config",
-    "tai42_skeleton.routers.connectors",
+    "tai42_skeleton.routers.connections",
     "tai42_skeleton.routers.conversations",
+    "tai42_skeleton.routers.doors",
     "tai42_skeleton.routers.extensions",
     "tai42_skeleton.routers.health",
     "tai42_skeleton.routers.hooks",
     "tai42_skeleton.routers.interactions",
+    "tai42_skeleton.routers.limits",
     "tai42_skeleton.routers.jq_library",
     "tai42_skeleton.routers.login",
     "tai42_skeleton.routers.manifest",
     "tai42_skeleton.routers.marketplace",
+    "tai42_skeleton.routers.media",
     "tai42_skeleton.routers.member_actions",
     "tai42_skeleton.routers.members",
     "tai42_skeleton.routers.metrics",
+    "tai42_skeleton.routers.model_call",
     "tai42_skeleton.routers.notifications",
     "tai42_skeleton.routers.observability",
+    "tai42_skeleton.routers.ownership",
     "tai42_skeleton.routers.presets",
     "tai42_skeleton.routers.principals",
     "tai42_skeleton.routers.resources",
     "tai42_skeleton.routers.runs",
     "tai42_skeleton.routers.sandbox",
     "tai42_skeleton.routers.schedules",
+    "tai42_skeleton.routers.sessions",
     "tai42_skeleton.routers.setup",
     "tai42_skeleton.routers.states",
     "tai42_skeleton.routers.storage",

@@ -25,9 +25,8 @@ from tai42_skeleton.marketplace.errors import RegistryResponseError, RegistryUnr
 # Pinned to the enum below so it cannot silently drift from the source of truth.
 _VALID_KINDS = {
     "tool",
-    "agent",
+    "agent-kind",
     "extension",
-    "connector",
     "channel",
     "backend",
     "storage",
@@ -40,6 +39,7 @@ _VALID_KINDS = {
     "router",
     "middleware",
     "mcp-server",
+    "skill",
 }
 
 

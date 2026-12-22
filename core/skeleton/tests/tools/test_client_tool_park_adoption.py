@@ -3,8 +3,8 @@
 A tool that async-parks returns the ``SuspendedInteraction`` sentinel; the handle returns it as it
 is — adopting it (this run's own park, a chained park on the call, or a refusal) is the agent
 engine's adapter's decision, made over the owner the sentinel carries. So the producers are pinned
-here: the real ``ask`` stamps the continuation bound around it, an agent run parked at its tool face
-stamps none, and a nested driver's park keeps its own owner. The handle also opens the tool's own
+here: the real ``ask`` stamps the continuation bound around it, and a nested driver's park keeps its
+own owner. The handle also opens the tool's own
 call frame, so an ask it raises records the tool in ``asked_by``.
 """
 
@@ -21,22 +21,17 @@ from tai42_contract.interactions import (
     set_resume_continuation_tool,
 )
 from tai42_contract.tools import TOOL_META_PAUSES, current_call_chain, tool_call_frame
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.mcp_surface import clean_server
 
-@pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
+pytestmark = [
+    pytest.mark.usefixtures("door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 
 def test_the_handle_opens_the_push_frame_of_the_tool() -> None:
@@ -97,7 +92,7 @@ def test_a_real_ask_park_carries_the_continuation_bound_around_it() -> None:
                 # The identity an async park records its continuation under, bound around the
                 # ask ONLY: bound any wider it would send the dispatch through the live-fire
                 # entitlement gate, which is not what this test exercises.
-                identity = set_execution_identity(CallerIdentity(user_id="svc", execution_key_fingerprint="fp"))
+                identity = set_execution_identity(CallerIdentity(user_id="svc", key_fingerprint="fp"))
                 try:
                     return await ask(q, mode="async", expiry_at=datetime.now(UTC) + timedelta(hours=1))
                 finally:
@@ -120,30 +115,9 @@ def test_a_real_ask_park_carries_the_continuation_bound_around_it() -> None:
     assert result.caller_interaction_ids == []
 
 
-def test_an_agent_run_parked_at_its_tool_face_carries_no_owner() -> None:
-    # The parked run holds its own resume state, so the sentinel its tool face mints names no
-    # owner: no caller may adopt it.
-    async def run() -> Any:
-        manifest = Manifest.model_validate(
-            {"agents": [{"title": "agents", "module": "tests.agent._fixtures", "include": ["parking"]}]}
-        )
-        async with app.app_context(manifest):
-            [handle] = await app.tools.get_client_tools(["parking"])
-            token = set_resume_continuation_tool("agent_resume")
-            try:
-                return await handle.invoke({"text": "hi"})
-            finally:
-                reset_resume_continuation_tool(token)
-
-    result = asyncio.run(run())
-    assert isinstance(result, SuspendedInteraction)
-    assert result.resume_owner is None
-
-
 def _with_interactions_store(run: Any) -> Any:
     """Drive ``run`` with the interactions store pointed at an in-memory fakeredis, so the
     real ``ask`` persists its park without a live server."""
-    import contextlib
 
     from fakeredis import aioredis
 
@@ -152,9 +126,7 @@ def _with_interactions_store(run: Any) -> Any:
 
     redis = aioredis.FakeRedis(decode_responses=True)
 
-    @contextlib.asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield redis
+    fake_client_ctx = client_ctx_yielding(redis)
 
     settings = InteractionsSettings(redis={"redis_url": "redis://fake"})  # type: ignore[arg-type]
     real_ctx, real_settings = helper_module.client_ctx, helper_module.interactions_settings

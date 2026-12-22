@@ -70,6 +70,33 @@ async def test_every_kind_round_trips(writer: OtelWriter, reader: InMemoryOtelRe
     assert obs.end is not None
 
 
+async def test_a_promoted_value_that_is_no_string_round_trips(writer: OtelWriter, reader: InMemoryOtelReader):
+    span = writer.open_span(
+        name="r",
+        kind=SpanKind.CHAIN,
+        trace_context=TraceContext(trace_id=_TRACE, parent_span_id=_PARENT),
+        metadata={TIMING_METADATA_KEY: {"ms": 3}},
+    )
+    span.end()
+    writer.flush()
+    obs = await reader.get_observation(_TRACE, span.id)
+    assert obs.metadata == {"tai42.timing": {"ms": 3}}
+
+
+@pytest.mark.parametrize("value", ["42", "true", "null", '{"a": 1}', "plain"])
+async def test_a_promoted_string_round_trips_as_that_string(writer: OtelWriter, reader: InMemoryOtelReader, value: str):
+    span = writer.open_span(
+        name="r",
+        kind=SpanKind.CHAIN,
+        trace_context=TraceContext(trace_id=_TRACE, parent_span_id=_PARENT),
+        metadata={TIMING_METADATA_KEY: value},
+    )
+    span.end()
+    writer.flush()
+    obs = await reader.get_observation(_TRACE, span.id)
+    assert obs.metadata == {"tai42.timing": value}
+
+
 async def test_error_status_round_trips(writer: OtelWriter, reader: InMemoryOtelReader):
     writer.record_span(
         name="e",
@@ -148,15 +175,9 @@ async def test_absent_trace_and_observation(writer: OtelWriter, reader: InMemory
         await reader.get_observation("f" * 32, "0" * 16)
 
 
-async def test_list_and_aggregate_reads_are_not_supported(reader: InMemoryOtelReader):
+async def test_window_and_aggregate_reads_are_not_supported(reader: InMemoryOtelReader):
     now = datetime.now(UTC)
     assert reader.metrics_capability().measures == frozenset()
-    assert reader.list_capability().sort_fields == frozenset()
-    assert reader.max_page_size() >= 1
-    with pytest.raises(MonitoringReadNotSupportedError):
-        await reader.list_traces()
-    with pytest.raises(MonitoringReadNotSupportedError):
-        await reader.export_traces(max_rows=10)
     with pytest.raises(MonitoringReadNotSupportedError):
         await reader.list_spans_in_window(now, now)
     with pytest.raises(MonitoringReadNotSupportedError):

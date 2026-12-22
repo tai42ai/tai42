@@ -14,9 +14,3 @@ categories: [integrations]
 tags: [mcp-server]
 permissions: {network: false, subprocess: false, filesystem: false}
 provides:
-  - kind: mcp-server
-    name: acme
-    description: Sample hosted MCP server for Acme.
-    mcp:
-      type: http
-      url: https://example.invalid/mcp

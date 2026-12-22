@@ -32,6 +32,7 @@ from tai42_kit.interactions import offered_picks
 from tai42_kit.utils.data.form_text import render_form_text
 
 from tai42_channel_slack.blocks import decode_reply_value, is_option_tap, is_reply_action
+from tai42_channel_slack.channel_door import CHANNEL_DOOR_NAME, CHANNEL_NAME
 from tai42_channel_slack.client import open_modal_view, update_modal_view
 from tai42_channel_slack.correlation import get_form_record, slack_form_correlation_store
 from tai42_channel_slack.form_answer import extract_answer
@@ -48,6 +49,8 @@ from tai42_channel_slack.forms import (
 from tai42_channel_slack.inbound.routing import bridge_message, recipient_channels, resolve_answer
 from tai42_channel_slack.inbound.verification import InboundRejectedError, read_verified_body
 from tai42_channel_slack.settings import slack_settings
+
+tai42_app.channels.declare_door(CHANNEL_NAME, __name__)
 
 logger = logging.getLogger(__name__)
 
@@ -70,6 +73,7 @@ _REACTION_FAILURE_TEXT = "Sorry, this form could not be updated right now. Pleas
 
 @tai42_app.http.custom_route(
     "/interactive",
+    door=CHANNEL_DOOR_NAME,
     methods=["POST"],
     summary="Slack interactivity door (Block Kit form modals, signature-authenticated)",
     tags=["channels"],

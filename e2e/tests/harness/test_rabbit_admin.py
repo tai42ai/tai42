@@ -18,6 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from types import SimpleNamespace
 
 import pytest
+from tai42_kit.time_testing import park_until_blocking
 
 from tai42_e2e.rabbitx import RabbitAdmin, broker_user
 from tai42_e2e.topology import InfraUnavailableError
@@ -49,7 +50,7 @@ class _ManagementStub:
 
             def do_DELETE(self) -> None:
                 stub.held_since = time.monotonic()
-                stub.release.wait()
+                park_until_blocking(stub.release)
                 stub.deleted.add(self.path.rsplit("/", 1)[-1])
                 self.send_response(204)
                 self.end_headers()

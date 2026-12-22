@@ -14,3 +14,12 @@ class OrphanEnvWriteError(RuntimeError):
     (not a ``ValueError``) so the op layer does not fold it into a 400 — a partial
     failure is loud, not a client input error.
     """
+
+
+class ManifestSchemaError(ValueError):
+    """The resolved manifest projection breaks the ``Manifest`` schema.
+
+    The message names each declared field path beside its rule and never a resolved value. A
+    ``ValueError`` so an operation's ``except ValueError`` answers it as a 400; typed so a writer that
+    composed the document itself can tell a schema break from a refusal of the caller's input.
+    """

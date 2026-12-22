@@ -1,13 +1,11 @@
 """The shared reply-window store: advance a pair's close time atomically, read it back as a ``ReplyWindow``.
 
 Every test runs on ``fakeredis`` (with Lua) and, as an ``integration`` case, on a real Redis: set
-``TAI42_KIT_REAL_REDIS_URL`` to any Redis >= 6.2 (``SET ... PXAT``). Without it the real leg
-skips visibly with the reason.
+``TAI42_KIT_REAL_REDIS_URL`` to any Redis >= 6.2 (``SET ... PXAT``). Selected without it, the real leg fails.
 """
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta, timezone
@@ -21,7 +19,8 @@ from tai42_contract.channels import ReplyWindow
 
 from tai42_kit.conversations.reply_window import advance_reply_window, read_reply_window
 
-REAL_REDIS_ENV = "TAI42_KIT_REAL_REDIS_URL"
+from ..env_gated_tiers import require_real_redis  # noqa: TID252 shared across the suite's packages
+
 DAY = 86_400
 NOW = datetime(2026, 10, 22, 12, 0, 0, 123_000, tzinfo=UTC)
 
@@ -34,10 +33,7 @@ def _ms(value: datetime) -> int:
 @pytest.fixture(params=["fake", "fake-bytes", pytest.param("real", marks=pytest.mark.integration)])
 async def redis(request: pytest.FixtureRequest) -> AsyncIterator[Any]:
     if request.param == "real":
-        url = os.environ.get(REAL_REDIS_ENV)
-        if not url:
-            pytest.skip(f"real-Redis reply-window leg is opt-in: set {REAL_REDIS_ENV} to a Redis >= 6.2")
-        client = aredis.from_url(url, decode_responses=True)
+        client = aredis.from_url(require_real_redis("SET ... PXAT on a Redis >= 6.2"), decode_responses=True)
     else:
         client = fakeredis.FakeAsyncRedis(decode_responses=request.param == "fake")
     try:

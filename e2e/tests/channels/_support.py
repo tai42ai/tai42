@@ -13,7 +13,7 @@ correlation-key prefix.
 has no vendor, no operator recipient policy and no signed inbound door, so the
 shared specs' allowlist/signature/notify assertions describe machinery it does not
 have. It is driven by ``test_web_public_chat`` instead, through the plugin's own
-public doors — see that class for the hook-by-hook account of what does not apply.
+public routes — see that class for the hook-by-hook account of what does not apply.
 
 This module is imported by both ``conftest.py`` (for the fixtures) and the spec
 modules (``from _support import ...``); the test dir carries no package
@@ -23,12 +23,11 @@ path — never as ``tests.channels.conftest`` (that name does not resolve here).
 
 from __future__ import annotations
 
-import asyncio
-import contextlib
 import json
 import uuid
 from typing import cast
 
+import pytest
 import redis as redis_lib
 from fastmcp.client.client import CallToolResult
 
@@ -40,18 +39,6 @@ from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
 # ---- MCP + interactions observation helpers -----------------------------
-
-
-async def cancel_and_join(task: asyncio.Task) -> None:
-    """Cancel a still-running ask/probe task and await it, so its ``async with
-    stack.mcp(...)`` context unwinds promptly and no "task was destroyed while
-    pending" / "exception was never retrieved" warning leaks into the failure
-    output when an assertion trips before the task was awaited."""
-    if task.done():
-        return
-    task.cancel()
-    with contextlib.suppress(asyncio.CancelledError, Exception):
-        await task
 
 
 async def await_true(fn: object, *, deadline: float, message: str):
@@ -70,52 +57,6 @@ def tool_content_text(result: CallToolResult) -> str:
     class does not survive MCP serialization; the stable message substring does);
     on a success result it carries the tool's return string."""
     return json.dumps([block.model_dump(mode="json") for block in (result.content or [])])
-
-
-async def _pending_items(stack: TaiStack, port: int, *, timeout: float = 3.0) -> list[dict]:
-    """One read of the paged pending-list door on ``port`` — every pending item."""
-    import httpx
-
-    url = f"{stack.origin(port)}/api/interactions"
-    async with httpx.AsyncClient(timeout=timeout) as client:
-        resp = await client.get(url, params={"page": 1, "pageSize": 200})
-        resp.raise_for_status()
-        return list(resp.json()["data"]["items"])
-
-
-async def find_add(stack: TaiStack, port: int, question: str, *, deadline: float = 8.0) -> dict:
-    """Poll the paged pending-list door on ``port`` until an item whose payload carries
-    ``question`` appears; return the whole parsed item object."""
-    import httpx
-
-    async def probe() -> dict | None:
-        try:
-            items = await _pending_items(stack, port, timeout=2.0)
-        except httpx.HTTPError:
-            return None
-        for item in items:
-            if question in json.dumps(item):
-                return item
-        return None
-
-    found = await wait_for_async(probe, deadline=deadline, message=f"list item for {question!r} never appeared")
-    assert found is not None
-    return found
-
-
-async def find_pending(stack: TaiStack, port: int, question: str, *, deadline: float = 8.0) -> str:
-    """Poll the paged pending-list door on ``port`` until a pending interaction whose
-    payload carries ``question`` appears; return its id."""
-    data = await find_add(stack, port, question, deadline=deadline)
-    found = data.get("interaction_id") or data.get("id")
-    assert found is not None
-    return found
-
-
-async def is_pending(stack: TaiStack, port: int, question: str) -> bool:
-    """Whether a pending interaction carrying ``question`` is in the paged list on
-    ``port`` right now (one read, no wait)."""
-    return any(question in json.dumps(item) for item in await _pending_items(stack, port))
 
 
 def count_correlation_keys(stack: TaiStack, prefix: str) -> int:
@@ -366,7 +307,7 @@ class TwilioCase(ChannelCase):
 
 
 class WebChannelCase(ChannelCase):
-    """The web channel, driven through the plugin's OWN public doors — there is no vendor
+    """The web channel, driven through the plugin's OWN public routes — there is no vendor
     and so no recording stub: the transcript stream the plugin writes is the delivered
     message. The visitor holds one credential, the secret token in their
     ``tai_web_session`` cookie; the conversation address that token is registered against
@@ -382,7 +323,7 @@ class WebChannelCase(ChannelCase):
       web address is a visitor's own registered session, not an operator-chosen
       destination, so there is nothing to allowlist.
     * ``secret_env`` / ``build_reply`` / ``assert_inbound_forwarded`` — there is no signed
-      inbound door. An answer is POSTed to the public answer door under the session cookie,
+      inbound door. An answer is POSTed to the public answer route under the session cookie,
       and the fail-closed negatives are a missing cookie and an unregistered token (both
       401) and another visitor's registered session (404), not a bad signature.
     * ``outbound_recipient`` — a transcript entry names no recipient: the pair
@@ -459,6 +400,17 @@ CASE_CLASSES: dict[str, type[ChannelCase]] = {
     "twilio": TwilioCase,
     "web": WebChannelCase,
 }
+
+#: The channels a ``channel_case`` runs over, each on its recording stub.
+STUBBED_CHANNELS = ("telegram", "slack", "twilio")
+
+#: The ``channel_case`` of a spec that reads its delivery off the channel's stub: each channel's case is the mock leg
+#: of its seam, since under a real selection the plugin talks to the live vendor and the send never lands on the stub.
+STUB_DELIVERY_CASES = pytest.mark.parametrize(
+    "channel_case",
+    [pytest.param(name, marks=pytest.mark.leg("mock", name)) for name in STUBBED_CHANNELS],
+    indirect=True,
+)
 
 
 async def post_inbound(stack: TaiStack, path: str, inbound: SignedInbound):

@@ -50,6 +50,14 @@ _BUILTIN_ROWS: list[dict[str, str]] = [
         "description": "Ask a human a question mid-run and block until they answer.",
     },
     {
+        "name": "interaction_answer",
+        "kind": "tool",
+        "package": "tai42-skeleton",
+        "source": "builtin",
+        "module": "tai42_skeleton.tools.builtin.interactions",
+        "description": "Answer a pending question addressed to you through the answer door.",
+    },
+    {
         "name": "list_parked",
         "kind": "tool",
         "package": "tai42-skeleton",
@@ -130,14 +138,6 @@ _BUILTIN_ROWS: list[dict[str, str]] = [
         "description": "Mint a single-use pair code for a channel conversation.",
     },
     {
-        "name": "set_conversation_mode",
-        "kind": "tool",
-        "package": "tai42-skeleton",
-        "source": "builtin",
-        "module": "tai42_skeleton.tools.builtin.set_conversation_mode",
-        "description": "Flip the current conversation between agent and manual control.",
-    },
-    {
         "name": "send_conversation_message",
         "kind": "tool",
         "package": "tai42-skeleton",
@@ -152,6 +152,22 @@ _BUILTIN_ROWS: list[dict[str, str]] = [
         "source": "builtin",
         "module": "tai42_skeleton.tools.builtin.doors",
         "description": "Deliver a structured event to a conversation thread under the deployment's own identity.",
+    },
+    {
+        "name": "session_wait",
+        "kind": "tool",
+        "package": "tai42-skeleton",
+        "source": "builtin",
+        "module": "tai42_skeleton.tools.builtin.sessions",
+        "description": "Wait for the state of the turn an input started: its end or the question it waits on.",
+    },
+    {
+        "name": "connection_request",
+        "kind": "tool",
+        "package": "tai42-skeleton",
+        "source": "builtin",
+        "module": "tai42_skeleton.tools.builtin.connections",
+        "description": "Ask the session's owner to connect a service, and wait until they have.",
     },
     {
         "name": "sandbox_exec",

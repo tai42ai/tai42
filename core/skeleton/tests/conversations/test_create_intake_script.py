@@ -10,13 +10,13 @@ from __future__ import annotations
 import logging
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
 from fakeredis import aioredis
 from tai42_contract.conversations import ConversationEvent, ConversationEventSubmission
 from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -25,12 +25,10 @@ from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn.operator_send import operator_send
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
 from .conftest import (
-    EchoAgent,
     FakeChannel,
     FakeManager,
     _accepting_callback,
@@ -39,11 +37,13 @@ from .conftest import (
     _channel_route,
     _connected,
     _settle,
+    _store,
     _tool_api_route,
     _tool_channel_route,
     _wire,
     _wire_tool,
     create_record,
+    echo,
 )
 from .conftest import (
     _store as _conversation_store,
@@ -71,19 +71,11 @@ async def lua_redis(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[_CountingR
     client = _CountingRedis(decode_responses=True)
     await client.set(ConversationsSettings().keyspace.route_key("line"), "{}")
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        yield client
-
-    monkeypatch.setattr(records_module, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(records_module, "client_ctx", client_ctx_yielding(client))
     try:
         yield client
     finally:
         await client.aclose()
-
-
-def _store() -> ConversationRecordStore:
-    return ConversationRecordStore(ConversationsSettings())
 
 
 def _s() -> ConversationsSettings:
@@ -95,10 +87,9 @@ def _intake(message_id: str) -> ConversationRecord:
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=_THREAD,
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         provider_message_id="PID1",
         origin="client",
@@ -241,17 +232,17 @@ class _SiteCounts:
 
 
 @pytest.fixture
-def sites(env: FakeRecordRedis) -> _SiteCounts:
-    return _SiteCounts(env)
+def sites(conversations_env: FakeRecordRedis) -> _SiteCounts:
+    return _SiteCounts(conversations_env)
 
 
 def _echo(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire_tool(monkeypatch, echo)
 
 
-async def test_the_channel_door_creates_claims_and_refreshes_in_one_script(env, sites, monkeypatch):
+async def test_the_channel_door_creates_claims_and_refreshes_in_one_script(conversations_env, sites, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     _echo(monkeypatch)
 
     await turn_module.accept(
@@ -269,9 +260,9 @@ async def test_the_channel_door_creates_claims_and_refreshes_in_one_script(env, 
     assert (sites.creates, sites.claims, sites.mode_expires) == (1, 0, 0)
 
 
-async def test_a_channel_redelivery_that_loses_the_claim_writes_no_record(env, sites, monkeypatch):
+async def test_a_channel_redelivery_that_loses_the_claim_writes_no_record(conversations_env, sites, monkeypatch):
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     _echo(monkeypatch)
     first = await turn_module.accept(
         "twilio",
@@ -286,7 +277,7 @@ async def test_a_channel_redelivery_that_loses_the_claim_writes_no_record(env, s
     await _settle()
     # A concurrent attempt for the same pair commits between this attempt's fast-path read and
     # its create: the read finds no owner, the claim already stands when the create runs.
-    await env.set(_s().keyspace.dedupe_key("twilio", "PID2"), first)
+    await conversations_env.set(_s().keyspace.dedupe_key("twilio", "PID2"), first)
 
     async def no_owner_yet(self: ConversationRecordStore, channel_name: str, provider_message_id: str) -> None:
         return None
@@ -311,11 +302,11 @@ async def test_a_channel_redelivery_that_loses_the_claim_writes_no_record(env, s
     assert await _all_record_ids(_conversation_store()) == [first]
 
 
-async def test_both_shed_sites_create_and_claim_in_one_script(env, sites, monkeypatch):
+async def test_both_shed_sites_create_and_claim_in_one_script(conversations_env, sites, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
     _echo(monkeypatch)
 
     for index in range(3):  # a turn, then the slow-down reply, then a silent shed
@@ -334,9 +325,9 @@ async def test_both_shed_sites_create_and_claim_in_one_script(env, sites, monkey
     assert (sites.creates, sites.claims, sites.mode_expires) == (3, 0, 0)
 
 
-async def test_the_api_door_creates_and_refreshes_in_one_script(env, sites, monkeypatch):
-    _wire(monkeypatch, FakeManager(_api_route()))
-    env.seed_route("chat")
+async def test_the_api_door_creates_and_refreshes_in_one_script(conversations_env, sites, monkeypatch):
+    _wire(monkeypatch, FakeManager(_api_route(target_kind="tool")))
+    conversations_env.seed_route("chat")
     _echo(monkeypatch)
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
 
@@ -348,9 +339,9 @@ async def test_the_api_door_creates_and_refreshes_in_one_script(env, sites, monk
     assert (sites.creates, sites.claims, sites.mode_expires) == (1, 0, 0)
 
 
-async def test_the_operator_send_creates_and_refreshes_in_one_script(env, sites, monkeypatch):
+async def test_the_operator_send_creates_and_refreshes_in_one_script(conversations_env, sites, monkeypatch):
     channel = FakeChannel()
-    route = _channel_route()
+    route = _channel_route(target_kind="tool")
     _wire(monkeypatch, FakeManager(route), channel)
     _echo(monkeypatch)
 
@@ -362,28 +353,10 @@ async def test_the_operator_send_creates_and_refreshes_in_one_script(env, sites,
     assert (sites.creates, sites.claims, sites.mode_expires) == (1, 0, 0)
 
 
-async def test_the_agent_completion_creates_and_refreshes_in_one_script(env, sites, monkeypatch):
-    channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-
-    with delivery_fire("c-agent"):
-        await turn_module.deliver_agent_completion(
-            thread_id=_THREAD,
-            inbound_kind="message",
-            target_name="echo",
-            completion_id="c-agent",
-            result="done",
-            status=PARK_COMPLETION_SUCCEEDED,
-        )
-    await _settle()
-
-    assert (sites.creates, sites.claims, sites.mode_expires) == (1, 0, 0)
-
-
-async def test_the_tool_completion_creates_and_refreshes_in_one_script(env, sites, monkeypatch):
+async def test_the_tool_completion_creates_and_refreshes_in_one_script(conversations_env, sites, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route(reply_expr=".result.reply // null")), channel)
-    env.seed_route("tool-line")
+    conversations_env.seed_route("tool-line")
 
     with delivery_fire("c-tool"):
         await turn_module.deliver_tool_completion(
@@ -399,9 +372,9 @@ async def test_the_tool_completion_creates_and_refreshes_in_one_script(env, site
     assert (sites.creates, sites.claims, sites.mode_expires) == (1, 0, 0)
 
 
-async def test_the_event_door_creates_claims_and_refreshes_in_one_script(env, sites, monkeypatch):
+async def test_the_event_door_creates_claims_and_refreshes_in_one_script(conversations_env, sites, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
-    env.seed_route("tool-api")
+    conversations_env.seed_route("tool-api")
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, lambda kw: "ok")
     await turn_module.submit_api_message("tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected)

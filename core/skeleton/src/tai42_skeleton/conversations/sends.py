@@ -8,8 +8,10 @@ out, the send runs, and the record is completed from the send's :class:`SendOutc
 A send is attributed to the thread an inbound from its participant would use: the route bound to
 the send's channel and identity, then the participant's thread on it (the linked person's
 thread for a linked address). A send inside a turn to that turn's own participant is placed in
-the turn's thread and names the turn in ``turn_message_id``. A send with no route, or on a
-deployment with no conversations store, is outside any conversation and goes out unrecorded.
+the turn's thread and names the turn in ``turn_message_id``. A session's own send (its ask)
+names the session as its target, so the thread reads it as the session's own output. A send
+with no route, or on a deployment with no conversations store, is outside any conversation and
+goes out unrecorded.
 """
 
 from __future__ import annotations
@@ -19,10 +21,10 @@ import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
-from uuid import uuid4
 
 from tai42_contract.channels import Channel, ChannelAddress, ChannelDeliveryError, ChannelNotification, SendOutcome
-from tai42_contract.conversations import AnswerPart, current_conversation_turn
+from tai42_contract.conversations import AnswerPart, channel_door, current_conversation_turn, door_channel
+from tai42_contract.interactions import MediaItem
 from tai42_contract.monitoring import MonitoringLevel
 
 from tai42_skeleton.channels.registry import resolve_channel
@@ -37,9 +39,11 @@ from tai42_skeleton.conversations.models import (
 )
 from tai42_skeleton.conversations.outbound_order import ordered_send
 from tai42_skeleton.conversations.record_send import SendEndStatus, SendPlacement, send_placement_warning
+from tai42_skeleton.conversations.send_media import SendClaim, open_send_claim, send_route
 from tai42_skeleton.conversations.send_scope import send_scope
 from tai42_skeleton.conversations.settings import conversations_settings
 from tai42_skeleton.monitoring import get_monitoring
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from tai42_contract.conversations import ConversationRoute
@@ -75,7 +79,7 @@ class SendAttempts:
     def failed(self, error: BaseException, *, timed_out: bool) -> None:
         """Record the current attempt's failure; ``timed_out`` when it passed its bound unanswered."""
         self.in_flight = False
-        self.last_error = _error_text(error)
+        self.last_error = named_error_text(error)
         if timed_out:
             self.timed_out.append(self.count)
 
@@ -99,14 +103,14 @@ class _Placement:
     turn_message_id: str | None
 
 
-def _error_text(error: BaseException) -> str:
-    detail = str(error)
-    return f"{type(error).__name__}: {detail}" if detail else type(error).__name__
-
-
 def notification_part(notification: ChannelNotification) -> AnswerPart:
     """The :class:`AnswerPart` a notification's content surface records as."""
     return AnswerPart.model_validate({name: getattr(notification, name) for name in AnswerPart.model_fields})
+
+
+def notification_media(notification: ChannelNotification) -> list[MediaItem]:
+    """The media a notification carries, as its record names them."""
+    return _parts_media([notification_part(notification)])
 
 
 async def _thread_for(route: ConversationRoute, address: str) -> str:
@@ -114,9 +118,6 @@ async def _thread_for(route: ConversationRoute, address: str) -> str:
 
     multichannel = await _multichannel_context(
         route,
-        door="channel",
-        channel=route.channel,
-        our_identity=route.our_identity,
         address=address,
         accountable=address,
     )
@@ -132,7 +133,7 @@ async def _attribute(store: ConversationRecordStore, route: ConversationRoute, a
     if turn is not None and turn.route_name == route.route_name:
         lead = await store.get_record(turn.message_id)
         if lead is not None and lead.route_name == route.route_name and lead.client_address == client_address:
-            thread_id = turn.thread_id
+            thread_id = lead.thread_id
             turn_message_id = turn.message_id
     if route.our_identity is None:
         raise RuntimeError(f"conversations: channel route {route.route_name!r} carries no our_identity")
@@ -145,34 +146,36 @@ async def _attribute(store: ConversationRecordStore, route: ConversationRoute, a
     )
 
 
-async def _route_for(channel: str, our_identity: str) -> ConversationRoute | None:
-    from tai42_skeleton.conversations.turn.errors import ConversationRouteResolutionError
-    from tai42_skeleton.conversations.turn.routing import _resolve_channel_route
-
-    try:
-        return await _resolve_channel_route(channel, canonical_address(our_identity))
-    except ConversationRouteResolutionError:
-        return None
-
-
 def _answer_fields(parts: list[AnswerPart]) -> tuple[str, list[AnswerPart] | None]:
     from tai42_skeleton.conversations.turn.record import _answer_fields as answer_fields
 
     return answer_fields(parts)
 
 
+def _parts_media(parts: list[AnswerPart]) -> list[MediaItem]:
+    from tai42_skeleton.conversations.turn.message_media import parts_media
+
+    return parts_media(parts)
+
+
 def _begin_record(
-    placement: _Placement, *, channel: str, parts: list[AnswerPart], sent_by: SentBy, ask: AskSend | None
+    placement: _Placement,
+    *,
+    message_id: str,
+    channel: str,
+    parts: list[AnswerPart],
+    sent_by: SentBy,
+    ask: AskSend | None,
+    session_id: str | None,
 ) -> ConversationRecord:
     answer, answer_parts = _answer_fields(parts)
     now = time.time()
     return ConversationRecord(
-        message_id=str(uuid4()),
+        message_id=message_id,
         route_name=placement.route.route_name,
-        door="channel",
+        door=channel_door(channel),
         thread_id=placement.thread_id,
         client_address=placement.client_address,
-        channel=channel,
         our_identity=placement.our_identity,
         origin="send",
         sent_by=sent_by,
@@ -183,13 +186,15 @@ def _begin_record(
         answer_parts=answer_parts,
         delivery_status=DeliveryStatus.SENDING,
         ask=ask,
+        target_kind=None if session_id is None else "session",
+        target_name=session_id,
         created_at=now,
         updated_at=now,
     )
 
 
 def _who(record: ConversationRecord) -> str:
-    return f"send record {record.message_id} on {record.channel} to {record.client_address}"
+    return f"send record {record.message_id} on {door_channel(record.door)} to {record.client_address}"
 
 
 def _log_placement(record: ConversationRecord, placement: SendPlacement) -> None:
@@ -204,6 +209,25 @@ def _log_placement(record: ConversationRecord, placement: SendPlacement) -> None
             placement.detail,
             placement.detail,
         )
+
+
+def _log_early_receipts(record: ConversationRecord, placement: SendPlacement) -> None:
+    """One line per message of ``record`` the channel reported before the send returned."""
+    for provider_message_id, status in placement.receipts.items():
+        if status is DeliveryStatus.FAILED:
+            logger.error(
+                "conversations: %s: the channel reported message %r FAILED before the send returned; the record is "
+                "written %s",
+                _who(record),
+                provider_message_id,
+                placement.detail,
+            )
+        else:
+            logger.info(
+                "conversations: %s: the channel reported message %r delivered before the send returned",
+                _who(record),
+                provider_message_id,
+            )
 
 
 async def _complete(
@@ -251,10 +275,11 @@ async def _complete(
         )
         get_monitoring().writer.update_current_span(
             level=MonitoringLevel.ERROR,
-            status_message=f"{_who(begun)} not completed after the send was accepted: {_error_text(exc)}",
+            status_message=f"{_who(begun)} not completed after the send was accepted: {named_error_text(exc)}",
         )
         return
     _log_placement(completed, result)
+    _log_early_receipts(completed, result)
     if result.code in (0, 1) and result.detail == DeliveryStatus.PROVISIONAL.value:
         from tai42_skeleton.conversations import delivery as _pkg
 
@@ -304,6 +329,8 @@ async def recorded_send(
     bound: float,
     ask: AskSend | None = None,
     attempts: SendAttempts | None = None,
+    session_id: str | None = None,
+    claim: SendClaim | None = None,
 ) -> SendOutcome | None:
     """Record ``send`` as a send record, record first, and return what it returned.
 
@@ -319,6 +346,12 @@ async def recorded_send(
     An ask passes its :class:`AskSend` and the :class:`SendAttempts` its retry loop reports to;
     ``send`` is that whole loop, which bounds each attempt itself and returns ``None`` when the
     question was answered or gone before an attempt succeeded. Its record ends by its attempts.
+    ``session_id`` names the session whose own words the send carries; its record names that
+    session as its target.
+
+    ``claim`` is the claim its caller opened on the media the send names, before it wrote anything of the send; with
+    none, the recorder opens it from ``parts``. It is settled once the record is written, before anything is sent, and
+    released where the send ends first; a media the send may not name refuses it with nothing written or sent.
 
     A send with no route, or with no conversations store, goes out unrecorded and unbounded.
     With a store, a send on a channel that confirms delivery by receipt first holds for the
@@ -328,29 +361,36 @@ async def recorded_send(
     before anything is sent.
     """
     _check_ask(ask, attempts)
-    if conversations_settings().in_memory:
-        logger.debug("conversations: no conversations store; %s send on %r goes out unrecorded", sent_by, channel)
-        return await send()
-    store = cache.get_conversations_manager().records
-    return await ordered_send(
-        store,
-        channel_obj,
-        channel_name=channel,
-        our_identity=canonical_address(address.our_identity),
-        client_address=canonical_address(address.address),
-        own_previous=None,
-        send=lambda: _record_and_send(
+    if claim is None:
+        claim = await open_send_claim(_parts_media(parts), channel=channel, resolve_address=lambda: address)
+    try:
+        if conversations_settings().in_memory:
+            logger.debug("conversations: no conversations store; %s send on %r goes out unrecorded", sent_by, channel)
+            return await send()
+        store = cache.get_conversations_manager().records
+        return await ordered_send(
             store,
-            channel=channel,
-            address=address,
-            parts=parts,
-            sent_by=sent_by,
-            send=send,
-            bound=bound,
-            ask=ask,
-            attempts=attempts,
-        ),
-    )
+            channel_obj,
+            channel_name=channel,
+            our_identity=canonical_address(address.our_identity),
+            client_address=canonical_address(address.address),
+            own_previous=None,
+            send=lambda: _record_and_send(
+                store,
+                channel=channel,
+                address=address,
+                parts=parts,
+                sent_by=sent_by,
+                send=send,
+                bound=bound,
+                ask=ask,
+                attempts=attempts,
+                session_id=session_id,
+                claim=claim,
+            ),
+        )
+    finally:
+        await claim.release()
 
 
 async def _record_and_send(
@@ -364,9 +404,11 @@ async def _record_and_send(
     bound: float,
     ask: AskSend | None,
     attempts: SendAttempts | None,
+    session_id: str | None,
+    claim: SendClaim,
 ) -> SendOutcome | None:
     """Write the send record, run ``send`` under it and complete the record; with no route, send unrecorded."""
-    route = await _route_for(channel, address.our_identity)
+    route = claim.route or await send_route(channel, address.our_identity)
     if route is None:
         logger.debug(
             "conversations: no channel route for %r identity %r; %s send goes out unrecorded",
@@ -376,9 +418,18 @@ async def _record_and_send(
         )
         return await send()
     placement = await _attribute(store, route, address.address)
-    begun = _begin_record(placement, channel=channel, parts=parts, sent_by=sent_by, ask=ask)
+    begun = _begin_record(
+        placement,
+        message_id=claim.message_id,
+        channel=channel,
+        parts=parts,
+        sent_by=sent_by,
+        ask=ask,
+        session_id=session_id,
+    )
     settle_deadline = begun.created_at + bound + store.settings.delivery_claim_lease_seconds
     await store.begin_send_record(begun, route=route, settle_deadline=settle_deadline)
+    await claim.settle()
     if ask is not None and attempts is not None:
         return await _run_ask(store, begun, route, send, ask, attempts)
     return await _run_single(store, begun, route, send, bound)
@@ -405,7 +456,7 @@ async def _run_single(
             outcome = await send()
     except TimeoutError as exc:
         if not scope.expired():
-            await _end(store, begun, status=DeliveryStatus.FAILED, error=_error_text(exc), ask=None)
+            await _end(store, begun, status=DeliveryStatus.FAILED, error=named_error_text(exc), ask=None)
             raise
         error = f"the send did not answer within {bound:g}s; the outcome is unknown"
         logger.warning("conversations: %s: %s; not re-sent", _who(begun), error)
@@ -415,11 +466,12 @@ async def _run_single(
             retryable=False,
         ) from exc
     except Exception as exc:
-        await _end(store, begun, status=DeliveryStatus.FAILED, error=_error_text(exc), ask=None)
+        await _end(store, begun, status=DeliveryStatus.FAILED, error=named_error_text(exc), ask=None)
         raise
     except BaseException as exc:
         error = (
-            f"the send was cancelled while the medium call was in flight ({_error_text(exc)}); the outcome is unknown"
+            f"the send was cancelled while the medium call was in flight ({named_error_text(exc)}); "
+            "the outcome is unknown"
         )
         logger.warning("conversations: %s: %s; not re-sent", _who(begun), error)
         await _end(store, begun, status=DeliveryStatus.OUTCOME_UNKNOWN, error=error, ask=None)
@@ -465,13 +517,13 @@ async def _run_ask(
     try:
         outcome = await send()
     except Exception as exc:
-        await _end_by_history(store, begun, ask, attempts, error=_error_text(exc))
+        await _end_by_history(store, begun, ask, attempts, error=named_error_text(exc))
         raise
     except BaseException as exc:
         if attempts.in_flight:
             error = (
                 f"the ask was cancelled while delivery attempt {attempts.count} was in flight "
-                f"({_error_text(exc)}); the outcome is unknown"
+                f"({named_error_text(exc)}); the outcome is unknown"
             )
             logger.warning("conversations: %s: %s; not re-sent", _who(begun), error)
             _warn_timed_out(begun, ask, attempts, "the participant may have received the question")
@@ -479,7 +531,7 @@ async def _run_ask(
         else:
             last = attempts.last_error or "no attempt went out"
             await _end_by_history(
-                store, begun, ask, attempts, error=f"{last}; the ask was then cancelled ({_error_text(exc)})"
+                store, begun, ask, attempts, error=f"{last}; the ask was then cancelled ({named_error_text(exc)})"
             )
         raise
     if outcome is None:
@@ -520,4 +572,4 @@ async def send_recorded(
     return outcome
 
 
-__all__ = ["SendAttempts", "notification_part", "recorded_send", "send_recorded"]
+__all__ = ["SendAttempts", "notification_media", "notification_part", "recorded_send", "send_recorded"]

@@ -11,15 +11,13 @@ record store is broken).
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from typing import Any
-
 import pytest
 from redis.exceptions import ResponseError
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.identity import AuthIdentity
 from tai42_kit.access_control.registry import get_identity_provider_factory
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.utils.data.string_util import hash_api_key
 
 from tai42_identity_redis import redis_api_key_provider as provider_module
@@ -28,26 +26,24 @@ from tai42_identity_redis.redis_api_key_provider import (
     OwnerlessIdentityError,
     RedisApiKeyProvider,
 )
+from tai42_identity_redis.settings import RedisIdentitySettings
 
-from .conftest import FakeRedis, make_client_ctx
+from .conftest import FakeRedis
 
 _KEY_PREFIX = "ac:key:"
 _REVERSE_PREFIX = "ac:management:key:"
 
 
-@dataclass
-class _OwnSettings:
-    """A stand-in for the provider's OWN ``RedisIdentitySettings`` (its key prefix + redis handle)."""
-
-    key_prefix: str = _KEY_PREFIX
-    redis: Any = None
+def _record(raw_key: str) -> str:
+    """The stored name of ``raw_key``'s identity record under the default prefix."""
+    return f"{_KEY_PREFIX}{hash_api_key(raw_key)}"
 
 
-def _provider(fake: FakeRedis, monkeypatch: pytest.MonkeyPatch) -> RedisApiKeyProvider:
+def _provider(fake: FakeRedis, monkeypatch: pytest.MonkeyPatch, prefix: str = "ac:") -> RedisApiKeyProvider:
     # The provider reads its OWN settings (not the injected object), so drive its
     # behaviour by patching the plugin's cached settings accessor.
-    monkeypatch.setattr(provider_module, "client_ctx", make_client_ctx(fake))
-    monkeypatch.setattr(provider_module, "redis_identity_settings", _OwnSettings)
+    monkeypatch.setattr(provider_module, "client_ctx", client_ctx_yielding(fake))
+    monkeypatch.setattr(provider_module, "redis_identity_settings", lambda: RedisIdentitySettings(key_prefix=prefix))
     return RedisApiKeyProvider(object())
 
 
@@ -245,6 +241,27 @@ async def test_update_description_dangling_reverse_lookup_returns_false(monkeypa
     assert await _provider(fake, monkeypatch).update_description("u1", "x") is False
 
 
+@pytest.mark.parametrize("record_alone", [True, False])
+async def test_update_description_record_lost_before_the_write_returns_false(monkeypatch, record_alone):
+    """A record that goes between the read and the write is a miss: ``False``, and no record is made of the
+    description alone."""
+    fake = FakeRedis()
+    provider = _provider(fake, monkeypatch)
+    await provider.provision("u1", "old", owner_user_id="owner-1")
+    read = fake.hgetall
+
+    async def read_then_lose(key):
+        record = await read(key)
+        fake._hashes.pop(key, None)
+        if not record_alone:
+            fake._strings.pop(f"{_REVERSE_PREFIX}u1", None)
+        return record
+
+    monkeypatch.setattr(fake, "hgetall", read_then_lose)
+    assert await provider.update_description("u1", "new") is False
+    assert fake._hashes == {}
+
+
 async def test_update_description_record_without_owner_claim_raises(monkeypatch):
     """A present record carrying no owner claim is an invariant breach: editing its
     description refuses loudly rather than rewriting corrupt storage in place."""
@@ -256,18 +273,53 @@ async def test_update_description_record_without_owner_claim_raises(monkeypatch)
         await _provider(fake, monkeypatch).update_description("u1", "new")
 
 
+# -- has_identity ------------------------------------------------------------
+
+
+async def test_has_identity_reads_one_user_s_record_alone(monkeypatch):
+    """Another user's record, one without its owner claim among them, is never read."""
+    fake = FakeRedis(hashes={f"{_KEY_PREFIX}bad": {"user_id": "u2", "description": "two"}})
+    provider = _provider(fake, monkeypatch)
+    hashed = hash_api_key(await provider.provision("u1", "d", owner_user_id="owner-1"))
+    stored = fake.hgetall
+    read: list[str] = []
+
+    async def watched(key):
+        read.append(key)
+        return await stored(key)
+
+    monkeypatch.setattr(fake, "hgetall", watched)
+    assert await provider.has_identity("u1") is True
+    assert await provider.has_identity("nobody") is False
+    assert read == [f"{_KEY_PREFIX}{hashed}"]
+
+
+async def test_has_identity_dangling_reverse_lookup_returns_false(monkeypatch):
+    fake = FakeRedis(strings={f"{_REVERSE_PREFIX}u1": "deadhash"})
+    assert await _provider(fake, monkeypatch).has_identity("u1") is False
+
+
+async def test_has_identity_record_without_owner_claim_raises(monkeypatch):
+    fake = FakeRedis(
+        strings={f"{_REVERSE_PREFIX}u1": "h1"},
+        hashes={f"{_KEY_PREFIX}h1": {"user_id": "u1", "description": "old"}},
+    )
+    with pytest.raises(OwnerlessIdentityError, match="no owner claim"):
+        await _provider(fake, monkeypatch).has_identity("u1")
+
+
 # -- list_identities ---------------------------------------------------------
 
 
 async def test_list_identities_enumerates_stored_records(monkeypatch):
     fake = FakeRedis(
         hashes={
-            f"{_KEY_PREFIX}h1": {"user_id": "u1", OWNER_USER_ID_CLAIM: "owner-1", "description": "one"},
-            f"{_KEY_PREFIX}h2": {"user_id": "u2", OWNER_USER_ID_CLAIM: "owner-2", "description": "two"},
+            _record("k1"): {"user_id": "u1", OWNER_USER_ID_CLAIM: "owner-1", "description": "one"},
+            _record("k2"): {"user_id": "u2", OWNER_USER_ID_CLAIM: "owner-2", "description": "two"},
             # A record missing a user_id is skipped, not enumerated.
-            f"{_KEY_PREFIX}h3": {"description": "orphan"},
+            _record("k3"): {"description": "orphan"},
             # An empty record (a key deleted between SCAN and read) is skipped too.
-            f"{_KEY_PREFIX}h4": {},
+            _record("k4"): {},
         }
     )
     identities = await _provider(fake, monkeypatch).list_identities()
@@ -280,12 +332,74 @@ async def test_list_identities_record_without_owner_claim_raises(monkeypatch):
     would misread as an orphaned key)."""
     fake = FakeRedis(
         hashes={
-            f"{_KEY_PREFIX}h1": {"user_id": "u1", OWNER_USER_ID_CLAIM: "owner-1", "description": "one"},
-            f"{_KEY_PREFIX}h2": {"user_id": "u2", "description": "two"},
+            _record("k1"): {"user_id": "u1", OWNER_USER_ID_CLAIM: "owner-1", "description": "one"},
+            _record("k2"): {"user_id": "u2", "description": "two"},
         }
     )
     with pytest.raises(OwnerlessIdentityError, match="no owner claim"):
         await _provider(fake, monkeypatch).list_identities()
+
+
+# -- the key prefix ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [("one:", "two:"), ("ac:", "ac:key:"), ("ac:", "ac:management:"), ("a*:", "ab:"), ("[ab]:", "a:")],
+)
+async def test_two_prefixes_on_one_redis_share_no_entry(monkeypatch, first, second):
+    """Each provider mints, lists, edits and revokes the same user id for itself, one prefix beginning with
+    the other or matching it as a glob included."""
+    fake = FakeRedis()
+    one, two = _provider(fake, monkeypatch, first), _provider(fake, monkeypatch, second)
+
+    first_key = await one.provision("bot", "of one", owner_user_id="owner-1")
+    second_key = await two.provision("bot", "of two", owner_user_id="owner-2")
+    assert await one.validate_token(second_key) is None
+    assert await two.validate_token(first_key) is None
+    assert await one.list_identities() == [("bot", "of one")]
+    assert await two.list_identities() == [("bot", "of two")]
+
+    assert await one.update_description("bot", "edited") is True
+    assert await one.list_identities() == [("bot", "edited")]
+    assert await two.list_identities() == [("bot", "of two")]
+
+    assert await one.revoke("bot") is True
+    assert await one.has_identity("bot") is False
+    assert await one.list_identities() == []
+    assert await two.has_identity("bot") is True
+    assert await two.validate_token(second_key) is not None
+    assert await two.revoke("bot") is True
+    assert (fake._strings, fake._hashes) == ({}, {})
+
+
+async def test_a_changed_prefix_leaves_a_user_id_free_to_mint(monkeypatch):
+    fake = FakeRedis()
+    old_key = await _provider(fake, monkeypatch, "old:").provision("bot", "d", owner_user_id="owner-1")
+    provider = _provider(fake, monkeypatch, "new:")
+    assert await provider.validate_token(old_key) is None
+    assert await provider.has_identity("bot") is False
+    assert await provider.revoke("bot") is False
+    new_key = await provider.provision("bot", "d", owner_user_id="owner-1")
+    assert await provider.validate_token(new_key) is not None
+
+
+async def test_every_key_the_provider_names_carries_the_prefix(monkeypatch):
+    fake = FakeRedis()
+    provider = _provider(fake, monkeypatch, "tenant-x:")
+    read: list[str] = []
+    stored = fake.hgetall
+
+    async def watched(key):
+        read.append(key)
+        return await stored(key)
+
+    monkeypatch.setattr(fake, "hgetall", watched)
+    await provider.healthcheck()
+    await provider.provision("u1", "d", owner_user_id="owner-1")
+    names = [*read, *fake._strings, *fake._hashes]
+    assert len(names) == 3
+    assert all(name.startswith("tenant-x:") for name in names), names
 
 
 # -- healthcheck -------------------------------------------------------------
@@ -311,8 +425,8 @@ async def test_healthcheck_propagates_redis_errors(monkeypatch):
 def test_readiness_targets_declares_the_redis_record_store(monkeypatch):
     """The provider declares its own Redis record store as core's ``/ready`` target:
     the ``"access_control"`` label, kit's ``RedisClient``, and its redis settings."""
-    redis_settings = object()  # opaque kit connection settings in production
-    monkeypatch.setattr(provider_module, "redis_identity_settings", lambda: _OwnSettings(redis=redis_settings))
+    settings = RedisIdentitySettings()
+    monkeypatch.setattr(provider_module, "redis_identity_settings", lambda: settings)
     provider = RedisApiKeyProvider(object())
 
     (target,) = provider.readiness_targets()
@@ -320,4 +434,4 @@ def test_readiness_targets_declares_the_redis_record_store(monkeypatch):
     assert target.name == "access_control"
     assert target.client is RedisClient
     # The declared settings are the provider's own redis settings, not a copy.
-    assert target.settings is redis_settings
+    assert target.settings is settings.redis

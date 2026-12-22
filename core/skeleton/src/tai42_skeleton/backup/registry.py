@@ -12,6 +12,8 @@ The per-import ``skip``/``overwrite`` mode rides a request-scoped contextvar, no
 the ``import_section`` signature (which is the vendor-neutral contract shape):
 :func:`import_mode` binds it for a whole import, each mode-aware importer reads it
 via :func:`current_import_mode`. Default ``skip`` (non-destructive) outside any import.
+An importer may defer part of its section to the import's end (:func:`defer_to_import_end`),
+past every section registered after it, whether or not those were selected.
 The payloads of the sections an import restores ride a contextvar the same way
 (:func:`restoring`), so a check made while one section imports can read what another
 section of the same import restores (:func:`restored_view`), made once per import.
@@ -37,6 +39,13 @@ from tai42_contract.backup import BackupSectionInfo, BackupSectionReport
 BackupMode = ScheduleImportMode
 
 _import_mode: ContextVar[BackupMode] = ContextVar("tai42_backup_import_mode", default="skip")
+
+#: The rest of a section an importer defers to the import's end; it adds what it restores to the report it is handed.
+DeferredImport = Callable[[BackupSectionReport], Awaitable[None]]
+
+_deferred_imports: ContextVar[list[tuple[str, DeferredImport]] | None] = ContextVar(
+    "tai42_backup_deferred_imports", default=None
+)
 
 
 @dataclass(frozen=True)
@@ -76,12 +85,38 @@ def current_import_mode() -> BackupMode:
 
 @contextmanager
 def import_mode(mode: BackupMode) -> Iterator[None]:
-    """Bind ``mode`` for the duration of one import, restoring the prior value after."""
+    """Bind ``mode`` and an empty deferred list for the duration of one import, restoring the prior values after."""
     token = _import_mode.set(mode)
+    deferred_token = _deferred_imports.set([])
     try:
         yield
     finally:
+        _deferred_imports.reset(deferred_token)
         _import_mode.reset(token)
+
+
+def defer_to_import_end(section: str, step: DeferredImport) -> None:
+    """Run ``step`` over ``section``'s report once every selected section of the import in progress has run.
+
+    Raises ``RuntimeError`` outside an import (:func:`import_mode`): nothing would run it.
+    """
+    deferred = _deferred_imports.get()
+    if deferred is None:
+        raise RuntimeError(f"backup section {section!r} deferred part of its import outside an import")
+    deferred.append((section, step))
+
+
+def take_deferred_imports() -> list[tuple[str, DeferredImport]]:
+    """The steps the import in progress deferred, in the order deferred, each once.
+
+    Raises ``RuntimeError`` outside an import.
+    """
+    deferred = _deferred_imports.get()
+    if deferred is None:
+        raise RuntimeError("no backup import is in progress")
+    taken = list(deferred)
+    deferred.clear()
+    return taken
 
 
 @contextmanager

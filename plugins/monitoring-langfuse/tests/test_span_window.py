@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from tai42_contract.monitoring import (
+    TIMING_METADATA_KEY,
     MonitoringError,
     MonitoringFilter,
     MonitoringLevel,
@@ -13,6 +16,8 @@ from tai42_contract.monitoring import (
     OrderBy,
     SpanKind,
 )
+from tai42_kit.monitoring.encode import encode_payload
+from tai42_kit.monitoring.otel import OtelWriter
 
 from tai42_monitoring_langfuse.observation_query import EXPAND_METADATA
 
@@ -33,7 +38,11 @@ def _steps(fake):
         tags=["a"],
         input='{"x": 1}',
         output="ok",
-        metadata={"attributes.tai42.metadata": '{"k": "' + "v" * 300 + '"}'},
+        metadata={
+            "attributes.tai42.metadata": '{"k": "' + "v" * 300 + '"}',
+            "attributes.tai42.step_role": '"tool-call"',
+            "resourceAttributes.service.name": "svc",
+        },
     )
     fake.add(
         id="chain",
@@ -50,7 +59,7 @@ def _steps(fake):
         parent_id="root",
         type="SPAN",
         start=T0 + timedelta(seconds=4),
-        metadata={"attributes.tai42.step_role": "grouping"},
+        metadata={"attributes.tai42.step_role": '"grouping"'},
     )
     fake.add(
         id="sub",
@@ -58,7 +67,7 @@ def _steps(fake):
         parent_id="tool",
         type="TOOL",
         start=T0 + timedelta(seconds=5),
-        metadata={"attributes.tai42.step_role": "sub_step"},
+        metadata={"attributes.tai42.step_role": '"sub_step"'},
     )
     fake.add(id="gen", trace_id="t1", parent_id="chain", type="GENERATION", start=T0 + timedelta(seconds=6))
     fake.add(id="evt", trace_id="t1", parent_id="chain", type="EVENT", start=T0 + timedelta(seconds=6))
@@ -77,7 +86,7 @@ async def test_one_item_per_step_newest_first(fake, reader):
     assert tool.tags_available is True
     assert tool.input == {"x": 1}
     assert tool.output == "ok"
-    assert tool.metadata == {"k": "v" * 300}
+    assert tool.metadata == {"k": "v" * 300, "tai42.step_role": "tool-call"}
     assert tool.end == T0 + timedelta(seconds=2)
 
 
@@ -90,7 +99,7 @@ async def test_an_internal_record_is_not_an_item(fake, reader):
         type="CHAIN",
         name="checkpoint:get_tuple",
         start=T0 + timedelta(seconds=5),
-        metadata={"attributes.tai42.step_role": "internal"},
+        metadata={"attributes.tai42.step_role": '"internal"'},
     )
     items = await reader.list_spans_in_window(T0, T1)
     assert [i.id for i in items] == ["other-run", "chain", "tool", "root"]
@@ -195,3 +204,42 @@ async def test_an_unknown_span_sort_is_not_served(fake, reader):
     _steps(fake)
     with pytest.raises(MonitoringReadNotServedError, match="cannot sort on 'cost'"):
         await reader.list_spans_in_window(T0, T1, order_by=OrderBy(field="cost"))
+
+
+async def test_an_item_carries_the_producer_metadata_the_writer_recorded(fake, reader):
+    recorded = {"note": "m" * 588}
+    timing = {"started": "2026-01-01T10:00:00Z", "spans": ["t" * 40 for _ in range(6)]}
+    fake.add(
+        id="echo",
+        trace_id="t1",
+        type="TOOL",
+        start=T0,
+        metadata={
+            "attributes.tai42.metadata": encode_payload(recorded),
+            "attributes.tai42.timing": encode_payload(timing),
+        },
+    )
+    [item] = await reader.list_spans_in_window(T0, T1)
+    assert item.metadata == {**recorded, TIMING_METADATA_KEY: timing}
+
+
+async def test_metadata_nested_past_a_readers_bound_leaves_its_page_readable(fake, reader, monkeypatch):
+    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
+    nested: Any = 1
+    for _ in range(1020):
+        nested = [nested]
+    writer = OtelWriter(exporter=InMemorySpanExporter())
+    for minute, value in enumerate(["short", nested]):
+        attributes = writer.metadata_attributes({"reply": value}, "echo")
+        fake.add(
+            id=f"row-{minute}",
+            trace_id="t1",
+            type="TOOL",
+            start=T0 + timedelta(minutes=minute),
+            metadata={f"attributes.{key}": text for key, text in attributes.items()},
+        )
+    items = await reader.list_spans_in_window(T0, T1)
+    assert {item.id: item.metadata for item in items} == {
+        "row-0": {"reply": "short"},
+        "row-1": {"$tai42_unencodable": "dict"},
+    }

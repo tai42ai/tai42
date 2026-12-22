@@ -3,6 +3,9 @@ import-time contextvar, and the declared-but-unregistered completeness check."""
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
 from tai42_contract.plugins import (
     PluginItem,
@@ -21,23 +24,20 @@ from tai42_skeleton.app.mount_map import (
     build_mount_map,
     current_mount_binding,
     note_registered,
+    packaged_spec_for_module,
+    route_item_modules,
 )
 
+from .._fakes.async_returning import async_returning
+
 _RESERVED = ("/api/auth",)
+
+_PLUGIN_DIST_ROOT = Path(__file__).parent / "_fixtures" / "_plugin_dist"
 
 
 async def _no_overrides() -> dict[str, dict[str, str]]:
     """An override loader with no persisted route mounts."""
     return {}
-
-
-def _overrides(mounts: dict[str, dict[str, str]]):
-    """An override loader yielding ``mounts``."""
-
-    async def load() -> dict[str, dict[str, str]]:
-        return mounts
-
-    return load
 
 
 def _router_spec(
@@ -97,7 +97,7 @@ def _channel_no_routes_spec(module: str = "acme_chan.channel") -> PluginSpec:
 def _packaged(specs: dict[str, PluginSpec], monkeypatch: pytest.MonkeyPatch) -> None:
     """Stub the packaged-spec lookup: module → its PluginSpec, else None."""
     monkeypatch.setattr(
-        "tai42_skeleton.app.mount_map._packaged_spec_for_module",
+        "tai42_skeleton.app.mount_map.packaged_spec_for_module",
         lambda module: specs.get(module),
     )
 
@@ -117,7 +117,9 @@ async def test_packaged_binding_uses_declaration_base_by_default(monkeypatch: py
 async def test_route_mounts_override_the_base(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _router_spec()
     _packaged({"acme_one.router": spec}, monkeypatch)
-    mapping = await build_mount_map(["acme_one.router"], _RESERVED, _overrides({"acme/one": {"web": "relays/web"}}))
+    mapping = await build_mount_map(
+        ["acme_one.router"], _RESERVED, async_returning({"acme/one": {"web": "relays/web"}})
+    )
     binding = mapping["acme_one.router"]
     assert binding.base == "relays/web"
     assert binding.resolved_path("/ping") == "/api/relays/web/ping"
@@ -233,3 +235,20 @@ def test_declared_but_unregistered_route_raises_on_clean_import() -> None:
 def test_bind_module_none_is_a_passthrough() -> None:
     with bind_module(None):
         assert current_mount_binding() is None
+
+
+def test_reading_a_packaged_spec_imports_no_plugin_code(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(_PLUGIN_DIST_ROOT))
+    monkeypatch.delitem(sys.modules, "foreign_role_plugin", raising=False)
+
+    spec = packaged_spec_for_module("foreign_role_plugin.provider")
+
+    assert spec is not None
+    assert spec.ref == "fixture/accounts"
+    assert "foreign_role_plugin" not in sys.modules
+
+
+def test_route_item_modules_are_the_router_and_channel_items_modules(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.syspath_prepend(str(_PLUGIN_DIST_ROOT))
+    assert route_item_modules("foreign_role_plugin") == frozenset({"foreign_role_plugin.routes"})
+    assert route_item_modules("tests.app._fixtures.neutral") == frozenset()

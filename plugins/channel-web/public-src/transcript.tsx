@@ -21,7 +21,7 @@ import { Bubble, type SendStatus } from '@/bubble';
 import { FormCard, type FormCardItem } from '@/form-card';
 import { MediaCard, type MediaCardItem, MediaItems, type SendReply } from '@/media-card';
 import { QuestionCard, type QuestionItem } from '@/question-card';
-import type { MediaItem } from '@/transcript-model';
+import type { MediaItem, SettledEnd } from '@/transcript-model';
 import { UnavailableNotice } from '@/unavailable-notice';
 
 /** How close to the bottom edge (px) still counts as "pinned to the tail". */
@@ -179,8 +179,8 @@ export function buildRows(entries: readonly TranscriptEntry[], now: number): Tra
 
 export interface TranscriptProps {
   readonly entries: readonly TranscriptEntry[];
-  /** Interaction ids settled by a `chat.answered` frame. */
-  readonly answeredIds: ReadonlySet<string>;
+  /** How each settled question ended, by interaction id. */
+  readonly settled: ReadonlyMap<string, SettledEnd>;
   /** The agent is composing a reply — shown as the animated three-dot bubble. */
   readonly typing: boolean;
   /** The backlog has not arrived yet: show the loader, not an empty conversation. */
@@ -202,7 +202,7 @@ export interface TranscriptProps {
 
 export function Transcript({
   entries,
-  answeredIds,
+  settled,
   typing,
   loading,
   locked,
@@ -316,7 +316,7 @@ export function Transcript({
             <EntryRow
               key={row.key}
               row={row}
-              answeredIds={answeredIds}
+              settled={settled}
               locked={locked}
               onAnswer={onAnswer}
               onAnswered={onAnswered}
@@ -348,7 +348,7 @@ export function Transcript({
 
 interface EntryRowProps {
   readonly row: Extract<TranscriptRow, { kind: 'entry' }>;
-  readonly answeredIds: ReadonlySet<string>;
+  readonly settled: ReadonlyMap<string, SettledEnd>;
   readonly locked: boolean;
   readonly onAnswer: (interactionId: string, answer: unknown) => Promise<void>;
   readonly onAnswered: () => void;
@@ -359,7 +359,7 @@ interface EntryRowProps {
 
 function EntryRow({
   row,
-  answeredIds,
+  settled,
   locked,
   onAnswer,
   onAnswered,
@@ -368,7 +368,6 @@ function EntryRow({
   onSubmitForm,
 }: EntryRowProps): ReactElement {
   const { entry, time } = row;
-  const retryId = entry.kind === 'message' ? entry.retryId : null;
   return (
     <div className="tcw-group">
       {time !== null ? (
@@ -385,7 +384,7 @@ function EntryRow({
       {entry.kind === 'question' ? (
         <QuestionCard
           question={entry.question}
-          answered={answeredIds.has(entry.question.interactionId)}
+          settled={settled.get(entry.question.interactionId) ?? null}
           onAnswer={onAnswer}
           onAnswered={onAnswered}
           locked={locked}
@@ -395,29 +394,46 @@ function EntryRow({
       ) : entry.kind === 'form' ? (
         <FormCard item={entry.item} onSubmitForm={onSubmitForm} locked={locked} />
       ) : (
-        <>
-          {entry.media !== null ? (
-            <div
-              className={`tcw-row tcw-row--${entry.direction} tcw-media-${entry.direction} ${
-                row.groupStart ? 'tcw-row--start' : 'tcw-row--continued'
-              }`}
-            >
-              <MediaItems media={entry.media} />
-            </div>
-          ) : null}
-          {entry.text !== '' || entry.status !== null || entry.media === null ? (
-            <Bubble
-              direction={entry.direction}
-              text={entry.text}
-              status={entry.status}
-              error={entry.error}
-              groupStart={entry.media === null && row.groupStart}
-              {...(retryId !== null ? { onRetry: () => onRetry(retryId) } : {})}
-            />
-          ) : null}
-        </>
+        <MessageRow message={entry} groupStart={row.groupStart} onRetry={onRetry} />
       )}
     </div>
+  );
+}
+
+/** One message entry: its attachments above, then its bubble wearing any send status
+ * and, on a failed send, its Retry. */
+function MessageRow({
+  message,
+  groupStart,
+  onRetry,
+}: {
+  readonly message: Extract<TranscriptEntry, { kind: 'message' }>;
+  readonly groupStart: boolean;
+  readonly onRetry: (retryId: string) => void;
+}): ReactElement {
+  const { retryId } = message;
+  return (
+    <>
+      {message.media !== null ? (
+        <div
+          className={`tcw-row tcw-row--${message.direction} tcw-media-${message.direction} ${
+            groupStart ? 'tcw-row--start' : 'tcw-row--continued'
+          }`}
+        >
+          <MediaItems media={message.media} />
+        </div>
+      ) : null}
+      {message.text !== '' || message.status !== null || message.media === null ? (
+        <Bubble
+          direction={message.direction}
+          text={message.text}
+          status={message.status}
+          error={message.error}
+          groupStart={message.media === null && groupStart}
+          {...(retryId !== null ? { onRetry: () => onRetry(retryId) } : {})}
+        />
+      ) : null}
+    </>
   );
 }
 

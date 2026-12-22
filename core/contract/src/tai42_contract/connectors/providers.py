@@ -1,7 +1,7 @@
-"""Provider descriptors — declarative shape of a supported third-party.
+"""The connector block — the recipe a plugin item ships for making a connection.
 
-Pure pydantic models describing a provider, its sub-services, MCP server
-endpoints, OAuth endpoints, and client-supplied config fields. Descriptors are
+Pure pydantic models describing a connector, its ways to connect, its sub-services, MCP
+server endpoints, OAuth sign-in, and the fields a person fills. Descriptors are
 validated when built so a misconfigured provider fails loudly rather than at
 first user click. Every model refuses an unknown key (``extra="forbid"``), naming
 it, so a misspelled field fails loudly instead of being dropped.
@@ -15,12 +15,17 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from tai42_contract.connectors.way_hosts import WayHost, check_way_hosts, unnamed_keys
 from tai42_contract.urls import check_web_url, is_loopback_host
 
-# Canonical slug rule (provider_id, sub_service, config-field key): lowercase,
+# Canonical slug rule (connector id, way id, sub_service, field key): lowercase,
 # must start with a letter, then alphanumerics/underscores. ``connectors.models``
 # imports this — defined here (the lower layer) to avoid an import cycle.
 SLUG_RE = re.compile(r"^[a-z][a-z0-9_]*$")
+
+#: How many connections of a connector a principal may hold: ``one`` (the principal and the
+#: connector identify it) or ``many`` (each chosen by name).
+ConnectorCardinality = Literal["one", "many"]
 
 
 # -- Models ------------------------------------------------------------------
@@ -67,7 +72,7 @@ class McpServerDescriptor(BaseModel):
 
 
 class ConfigFieldSpec(BaseModel):
-    """One client-supplied static config value for a no-auth provider.
+    """One field a person fills when connecting a ``form`` way.
 
     ``target`` picks the injection channel and MUST match the server transport
     (``env`` for stdio, ``header`` for http). ``secret`` flags a value
@@ -98,14 +103,14 @@ class SubServiceDescriptor(BaseModel):
     id: str
     display_name: str
     description: str = ""
-    # Required non-empty for a declared oauth provider, optional for a discovered
-    # one, unused by a no-auth provider. Enforced at the ProviderDescriptor level.
+    # Required non-empty under a declared oauth sign-in, optional under a discovered one,
+    # unused by a form way. Enforced at the ConnectorDescriptor level.
     scopes: list[str] = Field(default_factory=list)
     # Exactly one launch path: either a fully-declared ``mcp_server``, OR a
     # pkg-launched stdio service via ``entry_point`` (the package/console-script,
     # e.g. "tai-mcp-google-gmail") with ``mcp_server`` left unset. In the latter
     # case the engine resolver synthesizes the stdio ``McpServerDescriptor``
-    # (command/args) from the provider's ``pkg_manager`` + this ``entry_point`` —
+    # (command/args) from the connector's ``pkg_manager`` + this ``entry_point`` —
     # so a pure-data plugin never pre-declares a half-built command and the
     # ``McpServerDescriptor`` stdio-requires-command invariant stays total.
     mcp_server: McpServerDescriptor | None = None
@@ -126,12 +131,7 @@ class SubServiceDescriptor(BaseModel):
 
 
 class OAuthEndpoints(BaseModel):
-    """The OAuth endpoint URLs of a DECLARED provider: authorize, token exchange, and optional revoke.
-
-    A provider that carries this block is in declared mode (fixed endpoints, an env client, no
-    discovery); a ``kind == "oauth"`` provider without it is in discovered mode, where the engine
-    reads the endpoints from the authorization server its MCP server names.
-    """
+    """The OAuth endpoint URLs a sign-in declares: authorize, token exchange, and optional revoke."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -140,192 +140,251 @@ class OAuthEndpoints(BaseModel):
     revoke: str | None = None
 
 
-class ProviderDescriptor(BaseModel):
-    """The universal connector-provider contract, registered from the manifest ``connectors`` list at boot/reload.
+def _check_https_issuer(value: str) -> str:
+    check_web_url(value, field="issuer", schemes=("https", "http"))
+    split = urlsplit(value)
+    if split.scheme == "http" and not is_loopback_host(split.hostname or ""):
+        raise ValueError("issuer must be an https URL, or http on a loopback host")
+    return value
 
-    A ``kind == "oauth"`` provider is in exactly one of two modes. Declared: ``oauth`` carries the
-    endpoints and ``client_id_env`` / ``client_secret_env`` name the operator's client. Discovered:
-    ``oauth`` is unset and the engine discovers the authorization server from the one MCP server all
-    sub-services share; the client is either the env client pinned by ``issuer`` to the authorization
-    server it is registered with, or (all three unset) a stored client.
+
+class OAuthSignIn(BaseModel):
+    """The sign-in of an ``oauth`` way; it names no client — the vendor app is the deployment's.
+
+    Declared: ``endpoints`` fixed and ``issuer`` the one sign-in service they belong to. Discovered:
+    both unset, and the engine reads the sign-in services from the connector's one MCP server.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    endpoints: OAuthEndpoints | None = None
+    issuer: str | None = None
+    extra_authorize_params: dict[str, str] = Field(default_factory=dict)
+
+    @field_validator("issuer")
+    @classmethod
+    def _check_issuer(cls, value: str | None) -> str | None:
+        return None if value is None else _check_https_issuer(value)
+
+    @model_validator(mode="after")
+    def _check_mode(self) -> OAuthSignIn:
+        if (self.endpoints is None) != (self.issuer is None):
+            raise ValueError("an oauth sign-in declares its endpoints and its issuer together, or neither")
+        return self
+
+    @property
+    def is_discovered(self) -> bool:
+        """Whether the sign-in is read from the connector's MCP server (no declared endpoints)."""
+        return self.endpoints is None
+
+
+class WayCredential(BaseModel):
+    """What a connection made one way holds, and how it is obtained.
+
+    ``oauth``: a grant obtained through ``oauth`` and no ``fields``. ``form``: the ``fields`` the
+    person fills (a pasted token is a form of one secret field) and no ``oauth``.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["oauth", "form"]
+    oauth: OAuthSignIn | None = None
+    fields: list[ConfigFieldSpec] = Field(default_factory=list[ConfigFieldSpec])
+
+    @model_validator(mode="after")
+    def _check_kind(self) -> WayCredential:
+        if self.kind == "oauth":
+            if self.oauth is None:
+                raise ValueError("an oauth credential requires its oauth sign-in")
+            if self.fields:
+                raise ValueError("an oauth credential takes no fields")
+        elif self.oauth is not None:
+            raise ValueError("a form credential takes no oauth sign-in")
+        keys = [field.key for field in self.fields]
+        if len(keys) != len(set(keys)):
+            raise ValueError("a way's field keys must be unique")
+        return self
+
+
+class ConnectorWay(BaseModel):
+    """One way to connect a connector: its ``id`` (what a connect names), its ``label``, its credential.
+
+    ``hosts`` are the host names a connection made this way reaches from a session, over the way's
+    non-secret fields; only an agent kind's sign-in connector declares them.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     id: str
-    display_name: str
-    description: str = ""
-    icon_url: str | None = None
-    """An ``https://`` URL to the provider's icon, or ``None`` for none; http, relative, or empty is
-    rejected. The catalog serves this value verbatim as a brand mark, the same
-    rule the plugin spec's ``icon`` enforces."""
-    # "oauth": runs the OAuth dance, declared or discovered (see the class docstring).
-    # "none": no-auth — no OAuth, optional client-supplied
-    # ``config_fields``. A descriptor is registered from the manifest
-    # ``connectors`` list at boot/reload, not by any import side effect.
-    kind: Literal["oauth", "none"]
-    # Who curated the provider: "system" for shipped/ops-curated providers,
-    # "community" for marketplace-contributed provider plugins. Orthogonal to
-    # ``kind`` — never a combined tri-state.
-    origin: Literal["system", "community"]
-    # connector_category id grouping the provider in the UI. Shipped builders
-    # set a seed-category literal; known-id validation happens at the
-    # registration boundary, not per-field.
-    category: str
-    oauth: OAuthEndpoints | None = None
-    client_id_env: str | None = None
-    client_secret_env: str | None = None
-    # Discovered mode only: the authorization server the env client is registered with. The env
-    # secret is never sent to an authorization server other than this one.
-    issuer: str | None = None
-    sub_services: dict[str, SubServiceDescriptor]
-    # Provider-neutral package-launch spec for pkg-launched stdio sub-services
-    # (those declaring ``entry_point`` instead of ``mcp_server``). ``pkg_manager``
-    # is the launcher the engine resolver invokes; ``pkg_version`` is an optional
-    # version/ref pin. The descriptor is the universal provider contract — these
-    # are not ``google_``-prefixed; a provider plugin merely fills them.
-    pkg_manager: Literal["uvx", "npx"] | None = None
-    pkg_version: str | None = None
-    # No-auth only: static values the client fills at connect time (env for stdio,
-    # header for http). Empty for oauth.
-    config_fields: list[ConfigFieldSpec] = Field(default_factory=list[ConfigFieldSpec])
-    extra_authorize_params: dict[str, str] = Field(default_factory=dict)
+    label: str = Field(min_length=1)
+    credential: WayCredential
+    hosts: list[WayHost] = Field(default_factory=list[WayHost])
+
+    @field_validator("hosts")
+    @classmethod
+    def _check_hosts(cls, value: list[WayHost]) -> list[WayHost]:
+        return check_way_hosts(value)
 
     @field_validator("id")
     @classmethod
     def _check_id(cls, value: str) -> str:
         if not SLUG_RE.match(value):
-            raise ValueError("provider id must match ^[a-z][a-z0-9_]*$")
+            raise ValueError("way id must match ^[a-z][a-z0-9_]*$")
         return value
 
-    @field_validator("icon_url")
-    @classmethod
-    def _check_icon_url(cls, value: str | None) -> str | None:
-        # The catalog serves this value verbatim as a brand mark; it must be an
-        # ``https://`` URL, the same rule the plugin spec's ``icon`` enforces.
-        if value is None:
-            return None
-        return check_web_url(value, field="icon_url", schemes=("https",))
 
-    @field_validator("issuer")
+def connector_ways_refusal(item: str, connector: ConnectorDescriptor) -> str | None:
+    """The refusal of a connector's ways, naming ``item``; ``None`` when sound.
+
+    A connector declaring no way or one way twice, and a way whose ``hosts`` read a key that is not
+    one of its non-secret fields, are refused.
+    """
+    if not connector.ways:
+        return f"plugin item {item}: connector {connector.id} declares no way"
+    seen: set[str] = set()
+    for way in connector.ways:
+        if way.id in seen:
+            return f"plugin item {item}: connector {connector.id} declares way {way.id} twice"
+        seen.add(way.id)
+        non_secret = {field.key for field in way.credential.fields if not field.secret}
+        unnamed = unnamed_keys(way.hosts, non_secret)
+        if unnamed:
+            return (
+                f"plugin item {item}: connector {connector.id} way {way.id} hosts name {unnamed[0]}, "
+                "which is not a non-secret field of the way"
+            )
+    return None
+
+
+class ConnectorDescriptor(BaseModel):
+    """The connector block an item ships: its ``id``, its ways, and its sub-services.
+
+    ``ways`` are offered in their order; a connection holds exactly one way's values. At most one
+    way is ``oauth``: the connector's vendor app, one per connector, is that way's client.
+    ``sub_services`` are the remote MCP servers or entry points the connector's connections reach
+    (empty for an item that hands the connection to its own client). ``category`` is the seeded
+    connector category the directory groups the connector under.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    category: str = "other"
+    ways: list[ConnectorWay] = Field(default_factory=list[ConnectorWay])
+    sub_services: dict[str, SubServiceDescriptor] = Field(default_factory=dict)
+    # Provider-neutral package-launch spec for pkg-launched stdio sub-services
+    # (those declaring ``entry_point`` instead of ``mcp_server``): the launcher and an
+    # optional version/ref pin.
+    pkg_manager: Literal["uvx", "npx"] | None = None
+    pkg_version: str | None = None
+
+    @field_validator("id")
     @classmethod
-    def _check_issuer(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        check_web_url(value, field="issuer", schemes=("https", "http"))
-        split = urlsplit(value)
-        if split.scheme == "http" and not is_loopback_host(split.hostname or ""):
-            raise ValueError("issuer must be an https URL, or http on a loopback host")
+    def _check_id(cls, value: str) -> str:
+        if not SLUG_RE.match(value):
+            raise ValueError("connector id must match ^[a-z][a-z0-9_]*$")
         return value
-
-    @property
-    def is_discovered(self) -> bool:
-        """Whether this is an OAuth provider in discovered mode (no declared ``oauth`` endpoints)."""
-        return self.kind == "oauth" and self.oauth is None
-
-    @property
-    def discovery_url(self) -> str:
-        """The one MCP server URL every sub-service of a discovered provider shares.
-
-        Raises ``RuntimeError`` for a declared or no-auth provider (a caller bug: only a discovered
-        provider is discovered).
-        """
-        if not self.is_discovered:
-            raise RuntimeError(f"provider {self.id!r} is not discovered (declared or no-auth): it has no discovery URL")
-        first = next(iter(self.sub_services.values()))
-        if first.mcp_server is None or first.mcp_server.url is None:
-            raise RuntimeError(f"discovered provider {self.id!r} has no http mcp_server url")
-        return first.mcp_server.url
 
     @field_validator("sub_services")
     @classmethod
     def _check_sub_services(cls, value: dict[str, SubServiceDescriptor]) -> dict[str, SubServiceDescriptor]:
-        if not value:
-            raise ValueError("provider must declare at least one sub-service")
         for key, sub in value.items():
             if key != sub.id:
                 raise ValueError(f"sub_services key {key!r} must match sub.id {sub.id!r}")
         return value
 
+    def way(self, way_id: str) -> ConnectorWay | None:
+        """The way ``way_id`` names, or ``None`` when the connector declares none of that id."""
+        return next((way for way in self.ways if way.id == way_id), None)
+
+    @property
+    def oauth_way(self) -> ConnectorWay | None:
+        """The connector's one ``oauth`` way, or ``None`` when every way is a form."""
+        return next((way for way in self.ways if way.credential.kind == "oauth"), None)
+
+    @property
+    def sign_in(self) -> OAuthSignIn | None:
+        """The sign-in of the connector's ``oauth`` way, or ``None`` when it has none."""
+        way = self.oauth_way
+        return None if way is None else way.credential.oauth
+
+    @property
+    def is_discovered(self) -> bool:
+        """Whether the connector's sign-in is discovered from its MCP server."""
+        sign_in = self.sign_in
+        return sign_in is not None and sign_in.is_discovered
+
+    @property
+    def discovery_url(self) -> str:
+        """The one MCP server URL every sub-service of a discovered sign-in shares.
+
+        Raises ``RuntimeError`` for a connector whose sign-in is not discovered (a caller bug).
+        """
+        if not self.is_discovered:
+            raise RuntimeError(f"connector {self.id!r} has no discovered sign-in: it has no discovery URL")
+        first = next(iter(self.sub_services.values()))
+        if first.mcp_server is None or first.mcp_server.url is None:
+            raise RuntimeError(f"connector {self.id!r} has no http mcp_server url")
+        return first.mcp_server.url
+
     def _check_entry_point_launcher(self) -> None:
-        # A pkg-launched stdio sub-service (entry_point, no mcp_server) needs the
-        # provider's launcher to synthesize its command.
         if any(sub.entry_point for sub in self.sub_services.values()) and not self.pkg_manager:
-            raise ValueError("provider with a pkg-launched (entry_point) sub-service requires pkg_manager")
+            raise ValueError("a connector with a pkg-launched (entry_point) sub-service requires pkg_manager")
 
-    def _check_declared_invariants(self) -> None:
-        if not self.client_id_env or not self.client_secret_env:
-            raise ValueError("oauth provider requires client_id_env + client_secret_env")
-        if self.issuer is not None:
-            raise ValueError("a declared oauth provider (with oauth endpoints) must not set issuer")
-        if self.config_fields:
-            raise ValueError("oauth provider must not declare config_fields")
-        for sub in self.sub_services.values():
-            if not sub.scopes:
-                raise ValueError(f"oauth sub-service {sub.id!r} scopes must be non-empty")
-
-    def _check_discovered_invariants(self) -> None:
-        urls: set[str] = set()
-        for sub in self.sub_services.values():
-            server = sub.mcp_server
-            if server is None or server.type != "http" or server.url is None:
+    def _check_sign_in(self) -> None:
+        oauth_ways = [way for way in self.ways if way.credential.kind == "oauth"]
+        if len(oauth_ways) > 1:
+            raise ValueError(f"connector {self.id!r} declares more than one oauth way; its vendor app serves one")
+        sign_in = self.sign_in
+        if sign_in is None:
+            return
+        if sign_in.is_discovered:
+            urls: set[str] = set()
+            for sub in self.sub_services.values():
+                server = sub.mcp_server
+                if server is None or server.type != "http" or server.url is None:
+                    raise ValueError(
+                        f"a discovered sign-in: sub-service {sub.id!r} must declare an http mcp_server "
+                        "(no entry_point or stdio)"
+                    )
+                urls.add(server.url)
+            if len(urls) != 1:
                 raise ValueError(
-                    f"discovered oauth provider: sub-service {sub.id!r} must declare an http mcp_server "
-                    "(no entry_point or stdio)"
+                    f"a discovered sign-in: the sub-services must share one mcp_server url (got {sorted(urls)})"
                 )
-            urls.add(server.url)
-        if len(urls) != 1:
-            raise ValueError(
-                f"discovered oauth provider: all sub-services must share one mcp_server url (got {sorted(urls)})"
-            )
-        client_fields = (self.client_id_env, self.client_secret_env, self.issuer)
-        if any(client_fields) and not all(client_fields):
-            raise ValueError(
-                "discovered oauth provider: client_id_env, client_secret_env and issuer must be all set or all "
-                "unset (all set: an env client pinned to its authorization server; all unset: a stored client)"
-            )
-        if self.config_fields:
-            raise ValueError("oauth provider must not declare config_fields")
+        else:
+            for sub in self.sub_services.values():
+                if not sub.scopes:
+                    raise ValueError(f"oauth sub-service {sub.id!r} scopes must be non-empty")
 
-    def _check_noauth_invariants(self) -> None:
-        if self.oauth is not None:
-            raise ValueError("no-auth provider must not set oauth endpoints")
-        if self.client_id_env or self.client_secret_env:
-            raise ValueError("no-auth provider must not set client creds envs")
-        if self.issuer is not None:
-            raise ValueError("no-auth provider must not set issuer")
-        # config_fields.target must match the transport channel of EVERY
-        # sub-service (stdio->env, http/ws->header). A no-auth provider with
-        # config_fields must therefore expose a single transport channel.
-        keys = [field.key for field in self.config_fields]
-        if len(keys) != len(set(keys)):
-            raise ValueError("config_fields keys must be unique")
+    def _check_form_targets(self) -> None:
+        # A form field's ``target`` must match the transport channel of every sub-service
+        # (stdio -> env, http -> header), so a form way over sub-services uses one channel.
+        if not self.sub_services:
+            return
         channels = {
             "env" if (sub.mcp_server is None or sub.mcp_server.type == "stdio") else "header"
             for sub in self.sub_services.values()
         }
-        if self.config_fields:
+        for way in self.ways:
+            if not way.credential.fields:
+                continue
             if len(channels) != 1:
                 raise ValueError(
-                    "no-auth provider with config_fields must use one transport "
-                    f"channel across sub-services (got {sorted(channels)})"
+                    f"way {way.id!r} with fields must reach one transport channel across sub-services "
+                    f"(got {sorted(channels)})"
                 )
             channel = next(iter(channels))
-            for field in self.config_fields:
+            for field in way.credential.fields:
                 if field.target != channel:
                     raise ValueError(
-                        f"config_field {field.key!r} target {field.target!r} must "
-                        f"match the transport channel {channel!r}"
+                        f"way {way.id!r} field {field.key!r} target {field.target!r} must match the "
+                        f"transport channel {channel!r}"
                     )
 
     @model_validator(mode="after")
-    def _check_kind_invariants(self) -> ProviderDescriptor:
+    def _check_recipe(self) -> ConnectorDescriptor:
         self._check_entry_point_launcher()
-        if self.kind == "oauth":
-            if self.oauth is None:
-                self._check_discovered_invariants()
-            else:
-                self._check_declared_invariants()
-        else:  # kind == "none"
-            self._check_noauth_invariants()
+        self._check_sign_in()
+        self._check_form_targets()
         return self

@@ -19,6 +19,7 @@ from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.errors import OperationFailedError
 from tai42_skeleton.operations.presets import fanout
 
+from ..._fakes.preset_ownership import DEPLOYMENT_PRESET_FIELDS
 from .conftest import _create, _manifest
 
 Event = tuple[str, ...]
@@ -109,7 +110,7 @@ def _record_fanout(monkeypatch: pytest.MonkeyPatch, events: list[Event]) -> None
 # -- rename: new-name validity precedes every existence/state check ----------
 
 
-def test_rename_invalid_new_name_precedes_not_found_400(pg) -> None:
+def test_rename_invalid_new_name_precedes_not_found_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # A MISSING preset with an INVALID new name is a 400 "invalid preset name",
@@ -124,7 +125,7 @@ def test_rename_invalid_new_name_precedes_not_found_400(pg) -> None:
 # -- rename: typed store errors + compensate branches ------------------------
 
 
-def test_rename_store_exists_maps_409(pg, monkeypatch) -> None:
+def test_rename_store_exists_maps_409(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("old", fixed_kwargs={"units": "v"})
@@ -139,7 +140,7 @@ def test_rename_store_exists_maps_409(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_rename_store_name_conflict_maps_409(pg, monkeypatch) -> None:
+def test_rename_store_name_conflict_maps_409(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             await _create("old", fixed_kwargs={"units": "v"})
@@ -154,7 +155,7 @@ def test_rename_store_name_conflict_maps_409(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_rename_compensates_and_maps_exists_on_reload_failure(pg, monkeypatch) -> None:
+def test_rename_compensates_and_maps_exists_on_reload_failure(versioning_pg, monkeypatch) -> None:
     cascaded: list[Event] = []
 
     async def run() -> None:
@@ -176,7 +177,7 @@ def test_rename_compensates_and_maps_exists_on_reload_failure(pg, monkeypatch) -
     asyncio.run(run())
 
 
-def test_rename_compensates_and_maps_name_conflict_on_reload_failure(pg, monkeypatch) -> None:
+def test_rename_compensates_and_maps_name_conflict_on_reload_failure(versioning_pg, monkeypatch) -> None:
     cascaded: list[Event] = []
 
     async def run() -> None:
@@ -198,7 +199,7 @@ def test_rename_compensates_and_maps_name_conflict_on_reload_failure(pg, monkeyp
 # -- rename: the rename cascades and their undo --------------------------------
 
 
-def test_rename_calls_every_cascade_once_per_tool_pair_after_the_new_name_binds(pg, monkeypatch) -> None:
+def test_rename_calls_every_cascade_once_per_tool_pair_after_the_new_name_binds(versioning_pg, monkeypatch) -> None:
     events: list[Event] = []
 
     async def run() -> None:
@@ -227,7 +228,7 @@ def test_rename_calls_every_cascade_once_per_tool_pair_after_the_new_name_binds(
 
 
 @pytest.mark.usefixtures("admin_caller")
-def test_rename_runs_no_cascade_when_a_referee_holds(pg, monkeypatch) -> None:
+def test_rename_runs_no_cascade_when_a_referee_holds(versioning_pg, monkeypatch) -> None:
     events: list[Event] = []
     holder = ReferenceHolder(
         kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly' fires 'greet'"
@@ -253,7 +254,7 @@ def test_rename_runs_no_cascade_when_a_referee_holds(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_rename_cascade_failure_unwinds_and_maps_500(pg, monkeypatch) -> None:
+def test_rename_cascade_failure_unwinds_and_maps_500(versioning_pg, monkeypatch) -> None:
     events: list[Event] = []
 
     async def run() -> None:
@@ -293,7 +294,7 @@ def test_rename_cascade_failure_unwinds_and_maps_500(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_rename_cascade_undo_re_keys_every_applied_call_back_latest_first(pg, monkeypatch) -> None:
+def test_rename_cascade_undo_re_keys_every_applied_call_back_latest_first(versioning_pg, monkeypatch) -> None:
     events: list[Event] = []
 
     async def run() -> None:
@@ -332,7 +333,7 @@ def test_rename_cascade_undo_re_keys_every_applied_call_back_latest_first(pg, mo
     asyncio.run(run())
 
 
-def test_rename_cascade_undo_stopped_by_a_re_key_back_names_that_step(pg, monkeypatch, caplog) -> None:
+def test_rename_cascade_undo_stopped_by_a_re_key_back_names_that_step(versioning_pg, monkeypatch, caplog) -> None:
     events: list[Event] = []
 
     async def run() -> None:
@@ -364,7 +365,7 @@ def test_rename_cascade_undo_stopped_by_a_re_key_back_names_that_step(pg, monkey
     asyncio.run(run())
 
 
-def test_rename_cascade_undo_stopped_by_the_unbind_names_that_step(pg, monkeypatch, caplog) -> None:
+def test_rename_cascade_undo_stopped_by_the_unbind_names_that_step(versioning_pg, monkeypatch, caplog) -> None:
     events: list[Event] = []
 
     async def run() -> None:
@@ -395,7 +396,7 @@ def test_rename_cascade_undo_stopped_by_the_unbind_names_that_step(pg, monkeypat
     asyncio.run(run())
 
 
-def test_rename_cascade_undo_failure_names_the_step(pg, monkeypatch, caplog) -> None:
+def test_rename_cascade_undo_failure_names_the_step(versioning_pg, monkeypatch, caplog) -> None:
     events: list[Event] = []
 
     async def run() -> None:
@@ -425,7 +426,7 @@ def test_rename_cascade_undo_failure_names_the_step(pg, monkeypatch, caplog) -> 
     asyncio.run(run())
 
 
-def test_rename_cascade_raising_before_any_applied_unbinds_and_re_points_only(pg, monkeypatch) -> None:
+def test_rename_cascade_raising_before_any_applied_unbinds_and_re_points_only(versioning_pg, monkeypatch) -> None:
     events: list[Event] = []
 
     async def run() -> None:
@@ -451,12 +452,14 @@ def test_rename_cascade_raising_before_any_applied_unbinds_and_re_points_only(pg
 # -- delete: conflicted hard-delete failure ----------------------------------
 
 
-def test_delete_conflicted_hard_delete_failure_reraises(pg, monkeypatch) -> None:
+def test_delete_conflicted_hard_delete_failure_reraises(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # A stored preset whose NAME is a live tool rehydrates into quarantine.
             body = PresetBody(base_tool="echo", description="d", fixed_kwargs={}, extensions=[])
-            await instance.app.versioning.store.create("preset", "weather", body.model_dump())
+            await instance.app.versioning.store.create(
+                "preset", "weather", body.model_dump(), ownership=DEPLOYMENT_PRESET_FIELDS
+            )
             await instance.app.preset_manager.rehydrate()
             assert instance.app.preset_manager.is_quarantined("weather")
 

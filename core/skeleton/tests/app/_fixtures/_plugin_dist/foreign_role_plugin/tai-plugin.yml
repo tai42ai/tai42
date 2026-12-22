@@ -1,0 +1,26 @@
+spec_version: 1
+namespace: fixture
+name: accounts
+package: fixture-accounts
+version: 1.0.0
+description: A fixture plugin with a non-route identity item and a router item in one package.
+license: MIT
+contract: '>=1'
+categories:
+  - identity
+provides:
+  - kind: identity
+    name: accounts
+    module: foreign_role_plugin.provider
+    description: The fixture identity provider.
+  - kind: router
+    name: login
+    module: foreign_role_plugin.routes
+    description: The fixture login routes.
+    routes:
+      base: login
+      paths:
+        - path: /session
+          methods:
+            - POST
+          public: true

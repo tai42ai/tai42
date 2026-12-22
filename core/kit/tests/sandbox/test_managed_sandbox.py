@@ -1,182 +1,282 @@
-"""``ManagedSandbox`` ledger, TTL, reap, and orphan-recovery bookkeeping.
+"""``ManagedSandbox`` over its ledger and a provider's primitives: its reads, its clock, and the ends of its sessions.
 
-Everything here is the SHIPPED base's own logic, exercised through the fake's
-primitives: the ledger and its workspace index, the ``remove_workspace``
-distinction reap and destroy carry, idempotent teardown, and the loud orphan
-audit.
+Which disks the reap, the destroy and the sleep each keep, what a repeated end does, and the
+compute each ends where a peer slept and woke the session since the handle was made.
 """
 
 from __future__ import annotations
 
-import logging
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.sandbox import (
+    SandboxActsFailedError,
     SandboxError,
+    SandboxRefusedError,
     SandboxSessionNotFoundError,
-    SandboxSessionSpec,
     SandboxSpecRejectedError,
+    SandboxVerbNotSupportedError,
 )
 
-from tai42_kit.sandbox import (
-    LABEL_DURABILITY,
-    LABEL_SANDBOX,
-    LABEL_WORKSPACE,
-    ManagedSandbox,
-    permissive_policy,
-)
+from tai42_kit.sandbox import KitSandboxSession, ListedCompute, ManagedSandbox
+from tai42_kit.sandbox.conformance_harness import raising, raising_on, with_permissive_policy, wrapped_primitive
+from tai42_kit.sandbox.markers import MARKER_SANDBOX
 
-from .fakes import FakeSandbox
+from .fakes import FakeSandbox, session_spec
 
 
-def _spec(**overrides: object) -> SandboxSessionSpec:
-    base: dict[str, object] = {
-        "image": "fake:image",
-        "workspace_key": "ws",
-        "durability": "ephemeral",
-        "network": "egress",
-        "ttl_seconds": 300,
-    }
-    base.update(overrides)
-    return SandboxSessionSpec(**base)  # pyright: ignore[reportArgumentType]
+def _computes_of(sandbox: FakeSandbox, workspace_key: str) -> list[object]:
+    return [obj.provider_ref["id"] for obj in sandbox.objects_of(workspace_key)]
 
 
-def _bound() -> FakeSandbox:
-    sandbox = FakeSandbox()
-    sandbox.bind_policy(permissive_policy())
-    return sandbox
+def _acts(sandbox: FakeSandbox, name: str) -> list[object]:
+    return [subject for act, subject in sandbox.acts if act == name]
 
 
-async def test_create_registers_in_the_ledger_and_workspace_index() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="alpha"))
-
-    assert await sandbox.get_session(session.id) is session
-    assert sandbox._by_workspace["alpha"] == {session.id}
-
-
-async def test_standard_labels_are_stamped_on_the_effective_spec() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="alpha", labels={"team": "x"}))
-
-    # The provider-facing effective spec carries the reserved markers...
-    labels = sandbox.created_specs[-1].labels
-    assert labels[LABEL_SANDBOX] == "1"
-    assert labels[LABEL_WORKSPACE] == "alpha"
-    assert labels[LABEL_DURABILITY] == "ephemeral"
-    assert labels["team"] == "x"
-
-    # ...but info().labels round-trips ONLY the consumer's labels, never the markers.
-    assert sandbox.session_info(session.id).labels == {"team": "x"}
-    # info().image surfaces the requested image reference (policy never rewrites it).
-    assert sandbox.session_info(session.id).image == "fake:image"
+# -- the reads ----------------------------------------------------------------------------------
 
 
 async def test_a_consumer_label_in_the_reserved_namespace_is_rejected_loudly() -> None:
-    sandbox = _bound()
-    with pytest.raises(SandboxSpecRejectedError):
-        await sandbox.create_session(_spec(workspace_key="alpha", labels={LABEL_SANDBOX: "spoof"}))
-
-    # Rejected at the chokepoint, BEFORE the provider primitive runs.
+    sandbox = with_permissive_policy(FakeSandbox())
+    with pytest.raises(SandboxSpecRejectedError, match="which is kit-owned"):
+        await sandbox.create_session(session_spec(workspace_key="alpha", labels={MARKER_SANDBOX: "spoof"}))
     assert sandbox.created_specs == []
 
 
 async def test_get_session_raises_not_found_when_absent() -> None:
-    sandbox = _bound()
+    sandbox = with_permissive_policy(FakeSandbox())
     with pytest.raises(SandboxSessionNotFoundError):
         await sandbox.get_session("nope")
 
 
+async def test_the_info_of_an_absent_session_is_refused() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    with pytest.raises(SandboxSessionNotFoundError, match="nope"):
+        await sandbox.session_info("nope")
+
+
 async def test_list_sessions_reports_every_live_session() -> None:
-    sandbox = _bound()
-    first = await sandbox.create_session(_spec(workspace_key="a"))
-    second = await sandbox.create_session(_spec(workspace_key="b"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    first = await sandbox.create_session(session_spec(workspace_key="a"))
+    second = await sandbox.create_session(session_spec(workspace_key="b"))
 
     ids = {info.id for info in await sandbox.list_sessions()}
     assert ids == {first.id, second.id}
 
 
-async def test_reap_destroys_only_expired_and_returns_their_ids() -> None:
-    sandbox = _bound()
-    live = await sandbox.create_session(_spec(workspace_key="live", ttl_seconds=1000))
-    stale = await sandbox.create_session(_spec(workspace_key="stale", ttl_seconds=10))
+async def test_the_default_clock_tracks_wall_time() -> None:
+    class _WallClockSandbox(FakeSandbox):
+        def _now(self) -> datetime:
+            return ManagedSandbox._now(self)
+
+    sandbox = with_permissive_policy(_WallClockSandbox())
+    before = datetime.now(UTC)
+    session = await sandbox.create_session(session_spec(ttl_seconds=300))
+    info = await session.info()
+    after = datetime.now(UTC)
+    assert before <= info.created_at <= after
+    assert info.expires_at is not None
+    assert before <= info.expires_at - timedelta(seconds=300) <= after
+
+
+# -- the reap -----------------------------------------------------------------------------------
+
+
+async def test_reap_ends_only_the_expired_keeps_their_disks_and_returns_their_ids() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    live = await sandbox.create_session(session_spec(workspace_key="live", ttl_seconds=1000))
+    stale = await sandbox.create_session(session_spec(workspace_key="stale", ttl_seconds=10))
+    stale_computes = _computes_of(sandbox, "stale")
 
     sandbox.clock += timedelta(seconds=100)
     reaped = await sandbox.reap()
 
     assert reaped == [stale.id]
-    assert (stale.id, False) in sandbox.destroyed  # reap preserves the workspace
-    assert await sandbox.get_session(live.id) is live
+    assert _acts(sandbox, "destroy compute") == stale_computes
+    assert _acts(sandbox, "remove disk") == []
+    assert (await sandbox.get_session(live.id)).id == live.id
     with pytest.raises(SandboxSessionNotFoundError):
         await sandbox.get_session(stale.id)
 
 
+async def test_a_reap_whose_first_end_raises_ends_every_other_expired_session_then_raises() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    for key in ("a", "b", "c"):
+        await sandbox.create_session(session_spec(workspace_key=key, ttl_seconds=10))
+    failing, *others = await sandbox.session_ledger.list_rows()
+    failure = SandboxError("destroy failed")
+
+    sandbox.clock += timedelta(seconds=60)
+    with (
+        wrapped_primitive(sandbox, "_destroy_compute", raising_on(failing.provider_ref, failure)),
+        pytest.raises(SandboxActsFailedError) as raised,
+    ):
+        await sandbox.reap()
+
+    assert raised.value.exceptions == (failure,)
+    assert failure.__notes__ == [f"the act that failed: the reap of {failing.id} on workspace {failing.workspace_key}"]
+    assert raised.value.__notes__ == [f"made: {row.id}" for row in others]
+    assert [row.id for row in await sandbox.session_ledger.list_rows()] == [failing.id]
+    assert [obj.workspace_key for obj in sandbox.objects.values()] == [failing.workspace_key]
+
+
+async def test_a_reap_whose_end_fails_raises_a_failure_of_the_verb() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    await sandbox.create_session(session_spec(workspace_key="failing-reap", ttl_seconds=10))
+    sandbox.clock += timedelta(seconds=60)
+
+    with (
+        wrapped_primitive(sandbox, "_destroy_compute", raising(SandboxError("destroy failed"))),
+        pytest.raises(SandboxError) as raised,
+    ):
+        await sandbox.reap()
+
+    assert not isinstance(raised.value, SandboxRefusedError)
+    assert error_kind(raised.value) is ErrorKind.UPSTREAM_ERROR
+    assert raised.group_contains(SandboxError, match=r"^destroy failed", depth=1)
+
+
 async def test_reap_preserves_a_persistent_workspace() -> None:
-    sandbox = _bound()
-    first = await sandbox.create_session(_spec(workspace_key="keep", durability="persistent", ttl_seconds=1))
+    sandbox = with_permissive_policy(FakeSandbox())
+    first = await sandbox.create_session(session_spec(workspace_key="keep", durability="persistent", ttl_seconds=1))
     await first.put_file("data.txt", b"kept")
 
     sandbox.clock += timedelta(seconds=10)
     await sandbox.reap()
 
-    second = await sandbox.create_session(_spec(workspace_key="keep", durability="persistent"))
+    second = await sandbox.create_session(session_spec(workspace_key="keep", durability="persistent"))
     assert await second.get_file("data.txt") == b"kept"
 
 
+# -- the destroy and the sleep ------------------------------------------------------------------
+
+
 async def test_destroy_session_removes_the_workspace_and_is_idempotent() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="gone", durability="persistent"))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="gone", durability="persistent"))
     await session.put_file("data.txt", b"bytes")
+    computes = _computes_of(sandbox, "gone")
 
-    await sandbox.destroy_session(session.id)
-    assert (session.id, True) in sandbox.destroyed
-    assert "gone" not in sandbox._by_workspace
+    for _ in range(2):
+        await sandbox.destroy_session(session.id)
+        assert _acts(sandbox, "destroy compute") == computes
+        assert _acts(sandbox, "remove disk") == [("gone", "workspace"), ("gone", "home")]
+        assert await sandbox.session_ledger.read_workspace_row("gone") is None
 
-    # Idempotent on an already-gone session: no raise, no second teardown.
-    await sandbox.destroy_session(session.id)
-    assert sandbox.destroyed.count((session.id, True)) == 1
-
-    replacement = await sandbox.create_session(_spec(workspace_key="gone", durability="persistent"))
+    replacement = await sandbox.create_session(session_spec(workspace_key="gone", durability="persistent"))
     with pytest.raises(SandboxError):
         await replacement.get_file("data.txt")
 
 
-async def test_recover_orphans_logs_loudly_and_returns_them(caplog: pytest.LogCaptureFixture) -> None:
-    sandbox = FakeSandbox(orphans=["orphan-a", "orphan-b"])
-    with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.base"):
-        recovered = await sandbox.recover_orphans()
-
-    assert recovered == ["orphan-a", "orphan-b"]
-    assert "orphan-a" in caplog.text
-    assert "orphan-b" in caplog.text
+async def test_a_sleep_of_a_gone_session_is_refused() -> None:
+    with pytest.raises(SandboxSessionNotFoundError, match="sbx-gone"):
+        await with_permissive_policy(FakeSandbox()).sleep_session("sbx-gone")
 
 
-async def test_recover_orphans_is_silent_when_none_remain(caplog: pytest.LogCaptureFixture) -> None:
-    sandbox = FakeSandbox()
-    with caplog.at_level(logging.WARNING, logger="tai42_kit.sandbox.base"):
-        assert await sandbox.recover_orphans() == []
-    assert caplog.records == []
+class _LackingDiskRemovalSandbox(FakeSandbox):
+    """The fake without the disk removal primitive: the base's refusing default stands."""
+
+    _remove_disk = ManagedSandbox._remove_disk
 
 
-def test_forgetting_an_unknown_session_is_a_no_op() -> None:
-    # Defensive: the internal forget never assumes the id is still present.
-    sandbox = FakeSandbox()
-    sandbox._forget("never-existed")
-    assert sandbox._ledger == {}
+async def test_a_peer_s_destroy_that_needs_the_lacking_disk_removal_primitive_is_refused_before_it_ends_anything() -> (
+    None
+):
+    sandbox = with_permissive_policy(_LackingDiskRemovalSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="peer-lacking", durability="persistent"))
+    await session.put_file("kept.txt", b"kept")
+    objects_before = dict(sandbox.objects)
+    peer = with_permissive_policy(sandbox.peer())
+
+    with pytest.raises(SandboxVerbNotSupportedError) as refused:
+        await peer.destroy_session(session.id)
+
+    assert str(refused.value) == "remove_workspace: not supported by _LackingDiskRemovalSandbox"
+    assert (await session.info()).state == "running"
+    assert sandbox.objects == objects_before
+
+    await peer.destroy_session(session.id, remove_workspace=False)
+
+    assert await sandbox.session_ledger.read_workspace_row("peer-lacking") is None
+    assert sandbox.objects_of("peer-lacking") == []
+    assert b"kept" in sandbox.disks_of("peer-lacking")[0].values()
 
 
-async def test_the_default_clock_tracks_wall_time() -> None:
-    # The fake overrides the clock; the shipped base reads real UTC time. A create
-    # with the real clock stamps expires_at at ttl seconds past a near-now instant.
-    class _WallClockSandbox(FakeSandbox):
-        def _now(self) -> datetime:
-            return ManagedSandbox._now(self)
+async def test_a_peer_s_destroy_of_an_ephemeral_session_on_a_provider_lacking_the_disk_removal_primitive_ends_it() -> (
+    None
+):
+    sandbox = with_permissive_policy(_LackingDiskRemovalSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="peer-lacking-eph"))
 
-    sandbox = _WallClockSandbox()
-    sandbox.bind_policy(permissive_policy())
-    before = datetime.now(UTC)
-    session = await sandbox.create_session(_spec(ttl_seconds=300))
+    await with_permissive_policy(sandbox.peer()).destroy_session(session.id)
+
+    assert await sandbox.session_ledger.read_workspace_row("peer-lacking-eph") is None
+    assert sandbox.objects_of("peer-lacking-eph") == []
+
+
+async def _woken_by_a_peer(workspace_key: str) -> tuple[FakeSandbox, KitSandboxSession, list[object]]:
+    """A worker's session a peer slept and woke since, and the ids of its computes now."""
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key=workspace_key, durability="persistent"))
+    await session.put_file("kept.txt", b"kept")
+    first = _computes_of(sandbox, workspace_key)
+    peer = with_permissive_policy(sandbox.peer())
+    await peer.sleep_session(session.id)
+    woken = await peer.create_session(session_spec(workspace_key=workspace_key, durability="persistent"))
+    assert woken.id == session.id
+    computes = _computes_of(sandbox, workspace_key)
+    assert computes != first
+    return sandbox, session, computes
+
+
+async def test_a_destroy_of_a_session_a_peer_slept_and_woke_ends_the_woken_compute_with_the_row() -> None:
+    sandbox, session, woken = await _woken_by_a_peer("woken-destroy")
+
+    await session.destroy()
+
+    assert await sandbox.session_ledger.read_row(session.id) is None
+    assert _acts(sandbox, "destroy compute") == woken
+    assert "woken-destroy" not in sandbox._persistent
+
+
+async def test_a_sleep_of_a_session_a_peer_slept_and_woke_stops_the_woken_compute() -> None:
+    sandbox, session, woken = await _woken_by_a_peer("woken-sleep")
+
+    await sandbox.sleep_session(session.id)
+
     info = await session.info()
-    assert before <= info.created_at <= datetime.now(UTC)
-    assert info.expires_at == info.created_at + timedelta(seconds=300)
+    assert (info.state, info.state_cause) == ("asleep", "sleep")
+    assert _acts(sandbox, "destroy compute") == woken
+    assert b"kept" in sandbox.disks_of("woken-sleep")[0].values()
+
+
+async def test_a_reap_of_a_session_a_peer_slept_and_woke_sleeps_it_and_ends_the_woken_compute() -> None:
+    sandbox, session, woken = await _woken_by_a_peer("woken-reap")
+    sandbox.clock += timedelta(seconds=600)
+
+    assert await sandbox.reap() == [session.id]
+
+    assert (await session.info()).state == "asleep"
+    assert _acts(sandbox, "destroy compute") == woken
+    assert "woken-reap" in sandbox._persistent
+
+
+# -- the recovery's return ----------------------------------------------------------------------
+
+
+async def test_recover_orphans_ends_each_compute_with_no_row_and_returns_an_act_for_each() -> None:
+    sandbox = FakeSandbox(
+        orphans=[
+            ListedCompute(
+                workspace_key=key, durability="persistent", row_id=None, provider_ref={"id": f"compute-of-{key}"}
+            )
+            for key in ("orphan-a", "orphan-b")
+        ]
+    )
+    assert len(await sandbox.recover_orphans()) == 2
+    assert sandbox.orphans == []
+
+
+async def test_recover_orphans_returns_no_act_when_none_remain() -> None:
+    assert await FakeSandbox().recover_orphans() == []

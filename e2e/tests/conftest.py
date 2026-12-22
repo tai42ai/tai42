@@ -10,30 +10,33 @@ Redis logical DB, so tests in one module never see another's state."""
 
 from __future__ import annotations
 
-import base64
+import asyncio
+import functools
 import os
 import secrets
 from collections.abc import Callable, Iterator
+from pathlib import Path
 
-import psycopg
 import pytest
 from psycopg import sql
 
-from tai42_e2e import Infra, StackResources, diagnostics
-from tai42_e2e.booting import allocate_and_build, boot_stack
+from tai42_e2e import Infra, StackResources
+from tai42_e2e.booting import boot_seeded_stack, boot_stack, connector_keys
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio, FakeWhatsApp
+from tai42_e2e.connections import connect_shared
 from tai42_e2e.llmstub import LlmStub
 from tai42_e2e.manifests import (
+    OWNERSHIP_MEMBERS,
     POSTGRES_MCP_PROBE_ROW_NAME,
     POSTGRES_MCP_PROBE_SCHEMA,
     POSTGRES_MCP_PROBE_TABLE,
+    STRIPE_CONNECTOR,
+    build_access_controlled_doors_stack,
     build_accounts_fresh_stack,
     build_accounts_stack,
-    build_agent_async_park_stack,
-    build_agent_route_park_stack,
-    build_agents_redis_stack,
     build_agents_stack,
     build_api_router_stack,
+    build_async_park_authz_stack,
     build_async_park_stack,
     build_auth_stack,
     build_bare_stack,
@@ -43,13 +46,14 @@ from tai42_e2e.manifests import (
     build_caller_sweep_stack,
     build_channel_stack,
     build_claude_agent_stack,
-    build_connectors_stack,
+    build_claude_docker_stack,
+    build_claude_gateway_stack,
+    build_connections_stack,
     build_core_stack,
     build_dead_collector_monitoring_stack,
-    build_deep_agent_durable_stack,
     build_default_router_stack,
     build_discovered_connectors_stack,
-    build_door_schedule_stack,
+    build_doors_stack,
     build_embed_prefix_stack,
     build_embed_stack,
     build_extensions_stack,
@@ -60,17 +64,27 @@ from tai42_e2e.manifests import (
     build_monitoring_stack,
     build_off_stack,
     build_owned_keys_stack,
+    build_ownership_idle_stack,
+    build_ownership_no_accounts_stack,
+    build_ownership_stack,
     build_postgres_mcp_stack,
     build_projection_authz_stack,
     build_projection_stack,
     build_recycle_stack,
     build_replicas_stack,
+    build_route_park_stack,
+    build_runs_scope_stack,
     build_sandbox_local_claude_stack,
-    build_sandbox_local_deep_stack,
     build_sandbox_local_stack,
     build_sandbox_stack,
     build_schedule_stack,
     build_seams_stack,
+    build_session_routes_stack,
+    build_sessions_clock_stack,
+    build_sessions_retention_stack,
+    build_sessions_stack,
+    build_sessions_takeover_stack,
+    build_sessions_without_public_address_stack,
     build_setup_stack,
     build_shipped_connectors_stack,
     build_sse_auth_stack,
@@ -80,19 +94,25 @@ from tai42_e2e.manifests import (
     build_web_media_stack,
     build_working_signal_capped_stack,
     build_working_signal_stack,
+    stripe_connection_fields,
 )
 from tai42_e2e.manifests.monitoring import compose_monitoring_resources
 from tai42_e2e.oauth_idp import OAuthIdp
+from tai42_e2e.principals import ensure_members_principals
 from tai42_e2e.pytest_plugin import gated_collect_ignore
 from tai42_e2e.recording_proxy import RecordingConnectProxy, TargetServer
+from tai42_e2e.refusing_proxy import RefusingProxy
 from tai42_e2e.seeding import (
     seed_admin_bypass_authz,
+    seed_bootstrap_key,
     seed_bridge_authz,
     seed_projection_authz,
     seed_stripe_authz,
 )
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.stack_postgres import connect_service_postgres
+from tai42_e2e.started_servers import started
 from tai42_e2e.stripe_stub import FakeStripe
 from tai42_e2e.topology import StackConfig
 from tai42_e2e.variants import Variants
@@ -117,42 +137,27 @@ collect_ignore_glob: list[str] = gated_collect_ignore(
 
 @pytest.fixture(scope="session")
 def llm_stub() -> Iterator[LlmStub]:
-    stub = LlmStub()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from started(LlmStub())
 
 
 @pytest.fixture(scope="session")
 def target_server() -> Iterator[TargetServer]:
-    server = TargetServer()
-    server.start()
-    try:
-        yield server
-    finally:
-        server.stop()
+    yield from started(TargetServer())
 
 
 @pytest.fixture(scope="session")
 def connect_proxy() -> Iterator[RecordingConnectProxy]:
-    proxy = RecordingConnectProxy()
-    proxy.start()
-    try:
-        yield proxy
-    finally:
-        proxy.stop()
+    yield from started(RecordingConnectProxy())
+
+
+@pytest.fixture(scope="session")
+def refusing_proxy() -> Iterator[RefusingProxy]:
+    yield from started(RefusingProxy())
 
 
 @pytest.fixture(scope="session")
 def oauth_idp() -> Iterator[OAuthIdp]:
-    idp = OAuthIdp()
-    idp.start()
-    try:
-        yield idp
-    finally:
-        idp.stop()
+    yield from started(OAuthIdp())
 
 
 @pytest.fixture(scope="session")
@@ -160,45 +165,25 @@ def fake_telegram() -> Iterator[FakeTelegram]:
     """In-process recording stub of the Telegram Bot API (the channel profile's
     ``CHANNEL_TELEGRAM_API_BASE_URL`` target). Session-scoped like the other net
     fixtures; the channel test modules reset it per test and filter by ``uniq``."""
-    stub = FakeTelegram()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from started(FakeTelegram())
 
 
 @pytest.fixture(scope="session")
 def fake_slack() -> Iterator[FakeSlack]:
     """In-process recording stub of the Slack Web + Events API."""
-    stub = FakeSlack()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from started(FakeSlack())
 
 
 @pytest.fixture(scope="session")
 def fake_twilio() -> Iterator[FakeTwilio]:
     """In-process recording stub of the Twilio REST Messages API."""
-    stub = FakeTwilio()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from started(FakeTwilio())
 
 
 @pytest.fixture(scope="session")
 def fake_whatsapp() -> Iterator[FakeWhatsApp]:
     """In-process recording stub of the Meta WhatsApp (Graph) API."""
-    stub = FakeWhatsApp()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from started(FakeWhatsApp())
 
 
 @pytest.fixture(scope="session")
@@ -206,20 +191,14 @@ def fake_stripe() -> Iterator[FakeStripe]:
     """In-process recording stub of Stripe's Checkout Session REST API (the payments
     stack's ``STRIPE_API_BASE`` target). Session-scoped like the other net fixtures; the
     payment test module resets it between its two tests."""
-    stub = FakeStripe()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from started(FakeStripe())
 
 
 # ---- resource allocation + stack boot ----------------------------------
 
 # The allocate-build-boot orchestration lives in the harness library so a per-suite
-# conftest can reuse it without a cross-conftest import. Aliased to the private names the
+# conftest can reuse it without a cross-conftest import. Aliased to the private name the
 # fixtures below call.
-_allocate_and_build = allocate_and_build
 _boot = boot_stack
 
 
@@ -299,9 +278,8 @@ def replicas_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> It
 
 
 @pytest.fixture(scope="module")
-def recycle_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(infra, tmp_path_factory.mktemp("recycle"), build_recycle_stack, resource_kwargs=resource_kwargs)
+def recycle_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    yield from _boot(infra, tmp_path_factory.mktemp("recycle"), build_recycle_stack)
 
 
 @pytest.fixture(scope="module")
@@ -309,6 +287,13 @@ def async_park_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> 
     """REPLICAS, no backend — the async ``ask`` park lifecycle stack (park on A,
     resolve on B via an answer or the 1s expiry reaper)."""
     yield from _boot(infra, tmp_path_factory.mktemp("async-park"), build_async_park_stack)
+
+
+@pytest.fixture(scope="module")
+def async_park_authz_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The async-park stack with access control ON, its stack token the seeded root key — the
+    park rebind under a restricted key, answered by another identity."""
+    yield from _boot(infra, tmp_path_factory.mktemp("async-park-authz"), build_async_park_authz_stack, seed_auth=True)
 
 
 @pytest.fixture(scope="module")
@@ -348,9 +333,9 @@ def setup_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Itera
 def fresh_setup_stack(fresh_stack) -> TaiStack:
     """A function-scoped, un-initialized setup stack for the setup-door lifecycle specs.
 
-    The setup door is ONE-SHOT (409 once a principal exists) and its per-IP throttle keys
-    on the shared loopback peer, so a scenario that initializes or floods the gate needs a
-    pristine deployment of its OWN — a module-scoped stack would leak that state to the next
+    The setup door is ONE-SHOT (409 once a principal other than the deployment's own exists) and
+    its per-IP throttle keys on the shared loopback peer, so a scenario that initializes or floods
+    the gate needs a pristine deployment of its OWN — a module-scoped stack would leak that state to the next
     spec (and the split matrix gives no ordering guarantee). Each call builds a fresh
     ``build_setup_stack`` torn down at test end."""
     return fresh_stack(build_setup_stack)
@@ -363,6 +348,137 @@ def owned_keys_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> 
     (``seed_auth=True``); the accounts provider adds the human-session mint path the
     suite provisions owners through, alongside the identity provider that answers keys."""
     yield from _boot(infra, tmp_path_factory.mktemp("owned-keys"), build_owned_keys_stack, seed_auth=True)
+
+
+@pytest.fixture(scope="module")
+def sessions_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp) -> Iterator[TaiStack]:
+    """The template family's stack with the sessions and media doors over the fake sandbox provider and the
+    fake kinds: the home of every set that drives a session. The kind's connections are signed in through the
+    stub sign-in service, over random connector keys. Seeded with a root key (``seed_auth=True``)."""
+    resource_kwargs = {
+        "idp_base_url": oauth_idp.base_url,
+        **connector_keys(),
+    }
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("sessions"),
+        build_sessions_stack,
+        resource_kwargs=resource_kwargs,
+        seed_auth=True,
+    )
+
+
+def _boot_ownership(
+    infra: Infra,
+    root: Path,
+    builder: Callable[[StackResources, Variants], StackConfig],
+    resource_kwargs: dict[str, str] | None = None,
+) -> Iterator[TaiStack]:
+    """Boot an ownership stack seeded with a root key, holding every principal its neutral provider lists:
+    ``OWNERSHIP_MEMBERS``'s principals, editors, created through the principals door before any case runs."""
+    with boot_seeded_stack(
+        infra, root, builder, functools.partial(seed_bootstrap_key, infra), resource_kwargs=resource_kwargs
+    ) as (stack, _):
+        asyncio.run(ensure_members_principals(stack.api(), OWNERSHIP_MEMBERS))
+        yield stack
+
+
+@pytest.fixture(scope="module")
+def ownership_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp) -> Iterator[TaiStack]:
+    """The session-routes stack with the ownership door and the fixture's owned kinds:
+    the home of the administrator's acts and of an ended principal's. Its connections are signed in through the stub
+    sign-in service."""
+    resource_kwargs = {
+        "idp_base_url": oauth_idp.base_url,
+        **connector_keys(),
+    }
+    yield from _boot_ownership(
+        infra, tmp_path_factory.mktemp("ownership"), build_ownership_stack, resource_kwargs=resource_kwargs
+    )
+
+
+@pytest.fixture(scope="module")
+def ownership_idle_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The ownership stack whose idle sessions sleep within seconds: a session's wake comes after an administrator's
+    act on its sources."""
+    yield from _boot_ownership(infra, tmp_path_factory.mktemp("ownership-idle"), build_ownership_idle_stack)
+
+
+@pytest.fixture(scope="module")
+def ownership_no_accounts_stack(
+    infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp
+) -> Iterator[TaiStack]:
+    """The ownership stack with no accounts provider, whose one administrator is the seeded root principal: it
+    restarts with access control off. Its connections are signed in through the stub sign-in service."""
+    resource_kwargs = {
+        "idp_base_url": oauth_idp.base_url,
+        **connector_keys(),
+    }
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("ownership-no-accounts"),
+        build_ownership_no_accounts_stack,
+        resource_kwargs=resource_kwargs,
+        seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def sessions_takeover_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack whose holders' leases lapse and are taken over by the walk within seconds."""
+    yield from _boot(infra, tmp_path_factory.mktemp("sessions-takeover"), build_sessions_takeover_stack, seed_auth=True)
+
+
+@pytest.fixture(scope="module")
+def session_routes_stack(
+    infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp
+) -> Iterator[TaiStack]:
+    """The take-over stack with the conversation routes and the recording channels: a route-opened session's home,
+    its holder lost within a case. Its connections are made over random connector keys. Seeded with a root key
+    (``seed_auth=True``)."""
+    resource_kwargs = {
+        "idp_base_url": oauth_idp.base_url,
+        **connector_keys(),
+    }
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("session-routes"),
+        build_session_routes_stack,
+        resource_kwargs=resource_kwargs,
+        seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def sessions_clock_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack whose sessions sleep and expire within seconds, its walk every second."""
+    yield from _boot(infra, tmp_path_factory.mktemp("sessions-clock"), build_sessions_clock_stack, seed_auth=True)
+
+
+@pytest.fixture(scope="module")
+def sessions_retention_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The clock stack whose ended sessions are removed within seconds of their end."""
+    yield from _boot(
+        infra, tmp_path_factory.mktemp("sessions-retention"), build_sessions_retention_stack, seed_auth=True
+    )
+
+
+@pytest.fixture(scope="module")
+def sessions_without_public_address_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack with no deployment public address, where the machinery refuses an ``external`` ask."""
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("sessions-without-public-address"),
+        build_sessions_without_public_address_stack,
+        seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def runs_scope_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The owned-keys deployment with the seams probes and a recording monitoring backend — the
+    runs index read under each caller's scope. Seeded like ``owned_keys_stack``."""
+    yield from _boot(infra, tmp_path_factory.mktemp("runs-scope"), build_runs_scope_stack, seed_auth=True)
 
 
 @pytest.fixture(scope="module")
@@ -393,7 +509,7 @@ def channel_stack(
     """REPLICAS, no backend worker, all four channel plugins loaded (telegram, slack,
     twilio, web) — the channel cross-worker loop / allowlist / notify / config-error
     home. Points each vendor plugin's outbound API base URL at that medium's in-process
-    stub; web has no vendor, so its own public doors are the medium."""
+    stub; web has no vendor, so its own public routes are the medium."""
     resource_kwargs = {
         "telegram_api_base_url": fake_telegram.api_base_url,
         "slack_api_base_url": fake_slack.api_base_url,
@@ -402,11 +518,60 @@ def channel_stack(
     yield from _boot(infra, tmp_path_factory.mktemp("channel"), build_channel_stack, resource_kwargs=resource_kwargs)
 
 
+def _bridge_profile(
+    infra: Infra,
+    tmp_path_factory: pytest.TempPathFactory,
+    fake_twilio: FakeTwilio,
+    fake_whatsapp: FakeWhatsApp,
+    builder: Callable[[StackResources, Variants], StackConfig],
+    name: str,
+) -> Iterator[tuple[TaiStack, str]]:
+    """Boot one bridge profile ``builder`` renders, its twilio + whatsapp outbound on their stubs, seeded with
+    the bridge's keys and route table; yields ``(stack, root_token)``."""
+    resource_kwargs = {
+        "twilio_api_base_url": fake_twilio.api_base_url,
+        "whatsapp_api_base_url": fake_whatsapp.api_base_url,
+    }
+    with boot_seeded_stack(
+        infra,
+        tmp_path_factory.mktemp(name),
+        builder,
+        functools.partial(seed_bridge_authz, infra),
+        resource_kwargs=resource_kwargs,
+    ) as booted:
+        yield booted
+
+
+def _media_bridge_profile(
+    infra: Infra,
+    tmp_path_factory: pytest.TempPathFactory,
+    vendors: tuple[FakeTelegram, FakeSlack, FakeTwilio, FakeWhatsApp],
+    builder: Callable[[StackResources, Variants], StackConfig],
+    name: str,
+) -> Iterator[tuple[TaiStack, str]]:
+    """Boot one media-bridge profile ``builder`` renders, its four vendor channels' outbound on their stubs,
+    seeded as :func:`_bridge_profile`; yields ``(stack, root_token)``."""
+    fake_telegram, fake_slack, fake_twilio, fake_whatsapp = vendors
+    resource_kwargs = {
+        "telegram_api_base_url": fake_telegram.api_base_url,
+        "slack_api_base_url": fake_slack.api_base_url,
+        "twilio_api_base_url": fake_twilio.api_base_url,
+        "whatsapp_api_base_url": fake_whatsapp.api_base_url,
+    }
+    with boot_seeded_stack(
+        infra,
+        tmp_path_factory.mktemp(name),
+        builder,
+        functools.partial(seed_bridge_authz, infra),
+        resource_kwargs=resource_kwargs,
+    ) as booted:
+        yield booted
+
+
 @pytest.fixture(scope="module")
 def bridge_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
@@ -414,78 +579,25 @@ def bridge_stack(
 
     REPLICAS + backend + metrics, access control ON, the redis conversations backend, the
     memory checkpoint provider, the twilio + whatsapp + web channel plugins (twilio/whatsapp
-    outbound pointed at their in-process stubs; web has no vendor — its public chat doors ARE
-    the medium), and the ``tools_agent`` + ``langchain_deep_agent`` agents on
-    the scripted LLM stub. Seeded BEFORE boot with a root ``*`` key and a route table that
-    pins the unauthenticated channel webhook doors + the readiness probes public and maps
+    outbound pointed at their in-process stubs; web has no vendor — its public chat routes ARE
+    the medium), and the fake agent kind, whose session's turn answers its input's text back.
+    Seeded BEFORE boot with a root ``*`` key and a route table that
+    pins the unauthenticated channel webhook routes + the readiness probes public and maps
     every other path to the ``e2e-all`` scope the root satisfies and tests mint against."""
-    resource_kwargs = {
-        "llm_base_url": llm_stub.base_url,
-        "twilio_api_base_url": fake_twilio.api_base_url,
-        "whatsapp_api_base_url": fake_whatsapp.api_base_url,
-    }
-    root = tmp_path_factory.mktemp("bridge")
-    resources, config = _allocate_and_build(infra, root, build_bridge_stack, resource_kwargs, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_bridge_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    # The access-controlled stack fences its MCP and API surfaces, so the stack's own clients
-    # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
-        yield stack, root_token
-
-
-def _working_signal_profile(
-    infra: Infra,
-    tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
-    fake_twilio: FakeTwilio,
-    fake_whatsapp: FakeWhatsApp,
-    builder: Callable[[StackResources, Variants], StackConfig],
-    name: str,
-) -> Iterator[tuple[TaiStack, str]]:
-    """Boot one working-signal profile, yielding ``(stack, root_token)``.
-
-    Same as ``bridge_stack`` (REPLICAS + backend + metrics, access control ON, the redis
-    conversations backend the bridged turn accepts into) with the counting stub channels added by
-    ``builder``. Seeded before boot with a root ``*`` key and the bridge route table, exactly as
-    ``bridge_stack``."""
-    resource_kwargs = {
-        "llm_base_url": llm_stub.base_url,
-        "twilio_api_base_url": fake_twilio.api_base_url,
-        "whatsapp_api_base_url": fake_whatsapp.api_base_url,
-    }
-    root = tmp_path_factory.mktemp(name)
-    resources, config = _allocate_and_build(infra, root, builder, resource_kwargs, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_bridge_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    # The access-controlled stack fences its MCP and API surfaces, so the stack's own clients
-    # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
-        yield stack, root_token
+    yield from _bridge_profile(infra, tmp_path_factory, fake_twilio, fake_whatsapp, build_bridge_stack, "bridge")
 
 
 @pytest.fixture(scope="module")
 def working_signal_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
     """The bridge profile carrying the working-signal counting stub channels, default refresh
     ceiling — the stop-at-first-send, opt-out, and api-door legs."""
-    yield from _working_signal_profile(
-        infra, tmp_path_factory, llm_stub, fake_twilio, fake_whatsapp, build_working_signal_stack, "working-signal"
+    yield from _bridge_profile(
+        infra, tmp_path_factory, fake_twilio, fake_whatsapp, build_working_signal_stack, "working-signal"
     )
 
 
@@ -493,15 +605,13 @@ def working_signal_stack(
 def working_signal_capped_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
     """The working-signal profile with a LOW refresh ceiling — the ceiling-caps-the-count leg."""
-    yield from _working_signal_profile(
+    yield from _bridge_profile(
         infra,
         tmp_path_factory,
-        llm_stub,
         fake_twilio,
         fake_whatsapp,
         build_working_signal_capped_stack,
@@ -513,7 +623,6 @@ def working_signal_capped_stack(
 def media_bridge_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_telegram: FakeTelegram,
     fake_slack: FakeSlack,
     fake_twilio: FakeTwilio,
@@ -528,33 +637,14 @@ def media_bridge_stack(
     every channel. Seeded before boot with a root ``*`` key and the bridge route table (the shared
     ``/api/channels/*`` public rule covers the telegram + slack inbound doors), exactly as
     ``bridge_stack``."""
-    resource_kwargs = {
-        "llm_base_url": llm_stub.base_url,
-        "telegram_api_base_url": fake_telegram.api_base_url,
-        "slack_api_base_url": fake_slack.api_base_url,
-        "twilio_api_base_url": fake_twilio.api_base_url,
-        "whatsapp_api_base_url": fake_whatsapp.api_base_url,
-    }
-    root = tmp_path_factory.mktemp("media-bridge")
-    resources, config = _allocate_and_build(infra, root, build_media_bridge_stack, resource_kwargs, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_bridge_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    # The access-controlled stack fences its MCP and API surfaces, so the stack's own clients
-    # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
-        yield stack, root_token
+    vendors = (fake_telegram, fake_slack, fake_twilio, fake_whatsapp)
+    yield from _media_bridge_profile(infra, tmp_path_factory, vendors, build_media_bridge_stack, "media-bridge")
 
 
 @pytest.fixture(scope="module")
 def media_bridge_no_store_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_telegram: FakeTelegram,
     fake_slack: FakeSlack,
     fake_twilio: FakeTwilio,
@@ -565,92 +655,37 @@ def media_bridge_no_store_stack(
     Identical to ``media_bridge_stack`` but the ``storage_module`` is dropped, so the ingest
     chokepoint raises ``MediaStoreUnavailableError`` and the channel rejects the media with the
     ``could_not_receive`` notice + event — the store-unavailable rejection leg."""
-    resource_kwargs = {
-        "llm_base_url": llm_stub.base_url,
-        "telegram_api_base_url": fake_telegram.api_base_url,
-        "slack_api_base_url": fake_slack.api_base_url,
-        "twilio_api_base_url": fake_twilio.api_base_url,
-        "whatsapp_api_base_url": fake_whatsapp.api_base_url,
-    }
-    root = tmp_path_factory.mktemp("media-bridge-nostore")
-    resources, config = _allocate_and_build(infra, root, build_media_bridge_no_store_stack, resource_kwargs, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_bridge_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
-        yield stack, root_token
-
-
-def _web_media_profile(
-    infra: Infra,
-    tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
-    fake_twilio: FakeTwilio,
-    fake_whatsapp: FakeWhatsApp,
-    builder: Callable[[StackResources, Variants], StackConfig],
-    name: str,
-) -> Iterator[tuple[TaiStack, str]]:
-    """Boot one web-media profile, yielding ``(stack, root_token)``.
-
-    Same as ``bridge_stack`` (REPLICAS + backend + metrics, access control ON, the redis
-    conversations backend the bridged turn accepts into, and the storage-local blob provider the
-    ingest chokepoint writes through — the web channel's public chat + upload doors ARE the medium)
-    with the profile's ``MEDIA_INGEST_*`` bounds pinned by ``builder``. Seeded before boot with a
-    root ``*`` key and the bridge route table, exactly as ``bridge_stack``."""
-    resource_kwargs = {
-        "llm_base_url": llm_stub.base_url,
-        "twilio_api_base_url": fake_twilio.api_base_url,
-        "whatsapp_api_base_url": fake_whatsapp.api_base_url,
-    }
-    root = tmp_path_factory.mktemp(name)
-    resources, config = _allocate_and_build(infra, root, builder, resource_kwargs, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_bridge_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    # The access-controlled stack fences its MCP and API surfaces, so the stack's own clients
-    # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
-        yield stack, root_token
+    vendors = (fake_telegram, fake_slack, fake_twilio, fake_whatsapp)
+    yield from _media_bridge_profile(
+        infra, tmp_path_factory, vendors, build_media_bridge_no_store_stack, "media-bridge-nostore"
+    )
 
 
 @pytest.fixture(scope="module")
 def web_media_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
     """The bridge profile tuned for the WEB inbound-media suite: the per-kind byte caps pinned
     small; the pending TTL and reaper cadence at the operator defaults."""
-    yield from _web_media_profile(
-        infra, tmp_path_factory, llm_stub, fake_twilio, fake_whatsapp, build_web_media_stack, "web-media"
-    )
+    yield from _bridge_profile(infra, tmp_path_factory, fake_twilio, fake_whatsapp, build_web_media_stack, "web-media")
 
 
 @pytest.fixture(scope="module")
 def web_media_expiry_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
     """The web-media profile with a SHORT pending-upload TTL and a low reaper cadence — the
     unreferenced-upload expiry leg, kept off the shared profile so no upload-then-send leg races
     the reaper."""
-    yield from _web_media_profile(
+    yield from _bridge_profile(
         infra,
         tmp_path_factory,
-        llm_stub,
         fake_twilio,
         fake_whatsapp,
         build_web_media_expiry_stack,
@@ -662,17 +697,15 @@ def web_media_expiry_stack(
 def web_media_no_store_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
     fake_twilio: FakeTwilio,
     fake_whatsapp: FakeWhatsApp,
 ) -> Iterator[tuple[TaiStack, str]]:
     """The web-media profile with NO blob provider registered, so the ingest chokepoint raises
     ``MediaStoreUnavailableError`` and the upload door answers 503 ``media_store_unavailable`` —
     the upload store-unavailable leg."""
-    yield from _web_media_profile(
+    yield from _bridge_profile(
         infra,
         tmp_path_factory,
-        llm_stub,
         fake_twilio,
         fake_whatsapp,
         build_web_media_no_store_stack,
@@ -688,30 +721,30 @@ def stripe_stack(
 ) -> Iterator[tuple[TaiStack, str]]:
     """The Stripe payments profile, yielding ``(stack, root_token)``.
 
-    REPLICAS + access control ON, no backend/metrics, the stripe verifier + the three
-    stripe tools + the ask_external extension. The three payment secrets/coordinates ride
-    in as resources — the webhook-signing secret the test holds and signs with, the one
-    bridge-callback secret both the door and the bridge read, and the FakeStripe origin the
-    tools' ``STRIPE_API_BASE`` points at. Seeded BEFORE boot with a root ``*`` key and a
-    route table; the webhook ingress, the callback door and the readiness probes are public
-    by their own ``authed=False`` declaration and need no row, exactly as ``bridge_stack``."""
+    REPLICAS + access control ON, no backend/metrics, the stripe verifier + the stripe
+    tools + the ask_external extension. The payment secrets/coordinates ride in as
+    resources — the webhook-signing secret the test holds and signs with, the one
+    bridge-callback secret both the door and the bridge read, the FakeStripe origin the
+    tools' ``STRIPE_API_BASE`` points at, and the stack's connector keys. Seeded BEFORE
+    boot with a root ``*`` key and a route table; the webhook ingress, the callback
+    route and the readiness probes are public by their own ``authed=False`` declaration
+    and need no row, exactly as ``bridge_stack``. After boot the root makes the
+    ``stripe`` connection and shares it with the deployment, so every principal a case
+    acts as — the root, a hook's ``runs_as`` key — is handed its key."""
     resource_kwargs = {
         "stripe_webhook_secret": secrets.token_hex(16),
         "bridge_callback_secret": secrets.token_hex(16),
         "stripe_stub_base": fake_stripe.api_base_url,
+        **connector_keys(),
     }
-    root = tmp_path_factory.mktemp("notifications")
-    resources, config = _allocate_and_build(infra, root, build_stripe_stack, resource_kwargs, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_stripe_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    # The access-controlled stack fences its MCP and API surfaces, so the stack's own clients
-    # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
+    with boot_seeded_stack(
+        infra,
+        tmp_path_factory.mktemp("notifications"),
+        build_stripe_stack,
+        functools.partial(seed_stripe_authz, infra),
+        resource_kwargs=resource_kwargs,
+    ) as (stack, root_token):
+        asyncio.run(connect_shared(stack.api(port=stack.port_a), STRIPE_CONNECTOR, stripe_connection_fields()))
         yield stack, root_token
 
 
@@ -725,19 +758,26 @@ def schedule_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> It
 
 
 @pytest.fixture(scope="module")
-def door_schedule_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """REPLICAS backend + scheduler with access control ON and the in-process conversation door
-    tools + the ``schedule_task`` branch — the home of the keyless-fire door refusal. Seeded with a
-    root key (``seed_auth=True``) so the create door authenticates; the keyless recurring FIRE runs
-    in the worker with no bound execution identity, and its door call is refused under the gate."""
-    yield from _boot(infra, tmp_path_factory.mktemp("door-schedule"), build_door_schedule_stack, seed_auth=True)
+def doors_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """Every router module over a backend with its scheduler, access control off, the stub channel
+    and the fixture plugin's owned kinds registered — every door declared and fired, every owned
+    kind served, each act bound as the ``deployment`` principal."""
+    yield from _boot(infra, tmp_path_factory.mktemp("doors"), build_doors_stack)
+
+
+@pytest.fixture(scope="module")
+def access_controlled_doors_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The doors stack with access control ON, its stack token the seeded root key — each door's
+    acting principal under a key, and the ownership rule with a key acting."""
+    yield from _boot(infra, tmp_path_factory.mktemp("gated-doors"), build_access_controlled_doors_stack, seed_auth=True)
 
 
 @pytest.fixture(scope="session")
 def seams_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """MULTIWORKER(1) + backend stack carrying the seams fixture (preset seed + rename
-    referee + invocation probe) plus the ``schedule_task`` probe branch — the home of the
-    rename-integrity referee legs and the invocation-seam legs. Session-scoped so the two
+    referee + invocation probe) plus the ``schedule_task`` probe branch and the undeclared
+    parking probe's ``chain`` branch — the home of the rename-integrity referee legs, the
+    invocation-seam legs and the undeclared-park refusal legs. Session-scoped so the two
     read-only referee/invocation suites share ONE boot (each creates uniquely-named
     resources); the seed-lifecycle legs boot their own store-backed / store-off stacks
     through ``fresh_stack``."""
@@ -745,124 +785,55 @@ def seams_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Itera
 
 
 @pytest.fixture(scope="module")
-def agents_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(infra, tmp_path_factory.mktemp("agents"), build_agents_stack, resource_kwargs=resource_kwargs)
+def agents_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    yield from _boot(infra, tmp_path_factory.mktemp("agents"), build_agents_stack)
 
 
 @pytest.fixture(scope="module")
-def agents_redis_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
-    """REPLICAS agents stack on the production-default langgraph ``redis``
-    checkpoint/store provider. Gated on the module-capable checkpoint Redis: when
-    ``TAI_E2E_CHECKPOINT_REDIS_URL`` is unset the module skips with the compose
-    hint (``infra.checkpoint_redis`` is None)."""
-    if infra.checkpoint_redis is None:
-        pytest.skip(
-            "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
-        )
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(
-        infra,
-        tmp_path_factory.mktemp("agents-redis"),
-        build_agents_redis_stack,
-        resource_kwargs=resource_kwargs,
-        allocate_checkpoint_db=True,
-    )
-
-
-@pytest.fixture(scope="module")
-def agent_async_park_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
-) -> Iterator[TaiStack]:
-    """REPLICAS agents stack on the redis checkpoint provider plus the durable agent park
-    index — the AGENT async ``ask`` park lifecycle (a ``tools_agent`` run parks on A,
-    resolves on B via an answer or the 1s expiry reaper). Gated on the module-capable
-    checkpoint Redis, like ``agents_redis_stack``."""
-    if infra.checkpoint_redis is None:
-        pytest.skip(
-            "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
-        )
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(
-        infra,
-        tmp_path_factory.mktemp("agent-async-park"),
-        build_agent_async_park_stack,
-        resource_kwargs=resource_kwargs,
-        allocate_checkpoint_db=True,
-    )
-
-
-@pytest.fixture(scope="module")
-def agent_route_park_stack(
+def route_park_stack(
     infra: Infra,
     tmp_path_factory: pytest.TempPathFactory,
-    llm_stub: LlmStub,
 ) -> Iterator[tuple[TaiStack, str]]:
-    """The bridge profile on DURABLE agent state, yielding ``(stack, root_token)`` — a
-    conversation AGENT route whose target async-parks and delivers its resumed answer back
-    through ``conversation_deliver``.
+    """The route-park profile (``build_route_park_stack``), yielding ``(stack, root_token)``: its web
+    route doors park caller asks in-process.
 
-    Seeded before boot exactly like ``bridge_stack`` (access control is ON here too), and gated
-    on the module-capable checkpoint Redis like ``agent_async_park_stack``: an agent run is
-    park-capable only on a durable checkpoint provider."""
-    if infra.checkpoint_redis is None:
-        pytest.skip(
-            "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
-        )
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    root = tmp_path_factory.mktemp("agent-route-park")
-    resources, config = _allocate_and_build(infra, root, build_agent_route_park_stack, resource_kwargs, True)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = seed_bridge_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    # The access-controlled stack fences its MCP and API surfaces, so the stack's own clients
-    # (``stack.mcp`` / ``stack.api`` with the stack token) carry the root token.
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
-        yield stack, root_token
+    Seeded before boot exactly like ``bridge_stack`` (access control is ON here too)."""
+    with boot_seeded_stack(
+        infra,
+        tmp_path_factory.mktemp("route-park"),
+        build_route_park_stack,
+        functools.partial(seed_bridge_authz, infra),
+    ) as booted:
+        yield booted
 
 
 @pytest.fixture(scope="module")
-def connectors_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp) -> Iterator[TaiStack]:
+def connections_stack(
+    infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_idp: OAuthIdp
+) -> Iterator[TaiStack]:
     resource_kwargs = {
         "idp_base_url": oauth_idp.base_url,
-        # The connector crypto settings decode these with STANDARD base64
-        # (``b64decode(validate=True)``, KEK to exactly 32 bytes), so mint padded
-        # standard-base64 keys, not ``token_urlsafe`` which fails that strict decode.
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        **connector_keys(),
     }
     yield from _boot(
-        infra, tmp_path_factory.mktemp("connectors"), build_connectors_stack, resource_kwargs=resource_kwargs
+        infra, tmp_path_factory.mktemp("connections"), build_connections_stack, resource_kwargs=resource_kwargs
     )
 
 
 @pytest.fixture(scope="module")
-def oauth_mcp_env_server() -> Iterator[OAuthMcpServer]:
-    """The OAuth MCP fixture the discovered-servers profile's hand-written env-client descriptor pins."""
-    server = OAuthMcpServer()
-    server.start()
-    try:
-        yield server
-    finally:
-        server.stop()
+def oauth_mcp_profile_server() -> Iterator[OAuthMcpServer]:
+    """The OAuth MCP fixture the discovered-servers profile's fixture items are installed over."""
+    yield from started(OAuthMcpServer())
 
 
 @pytest.fixture(scope="module")
 def discovered_connectors_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_mcp_env_server: OAuthMcpServer
+    infra: Infra, tmp_path_factory: pytest.TempPathFactory, oauth_mcp_profile_server: OAuthMcpServer
 ) -> Iterator[TaiStack]:
-    """REPLICAS with access control ON, for MCP servers added by their address (the provider door)."""
+    """REPLICAS with access control ON, for MCP servers installed from their address (the provider door)."""
     resource_kwargs = {
-        "oauth_mcp_base_url": oauth_mcp_env_server.base_url,
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
+        "oauth_mcp_base_url": oauth_mcp_profile_server.base_url,
+        **connector_keys(),
     }
     yield from _boot(
         infra,
@@ -875,37 +846,24 @@ def discovered_connectors_stack(
 
 @pytest.fixture(scope="module")
 def shipped_connectors_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """The stack registering the four shipped OAuth connector descriptors (google,
-    atlassian, slack, github) from the manifest ``connectors`` field.
-    Its connector crypto reads the KEK and state-HMAC key as STANDARD base64
-    (``b64decode(validate=True)``, KEK to exactly 32 bytes), so mint padded
-    standard-base64 keys, not ``token_urlsafe`` which fails that strict decode."""
-    resource_kwargs = {
-        "connectors_kek": base64.b64encode(secrets.token_bytes(32)).decode(),
-        "connectors_state_hmac_key": base64.b64encode(secrets.token_bytes(32)).decode(),
-    }
+    """The stack installing the four shipped OAuth connector items (google, atlassian,
+    slack, github), their connectors written into the manifest ``connectors`` field."""
     yield from _boot(
         infra,
         tmp_path_factory.mktemp("shipped-connectors"),
         build_shipped_connectors_stack,
-        resource_kwargs=resource_kwargs,
+        resource_kwargs=connector_keys(),
     )
 
 
 def _seed_postgres_mcp_probe(resources: StackResources) -> None:
-    """Create the probe relation + one known row in the stack's Postgres clone. The dynamic
+    """Create the probe relation + one known row in the stack's service database. The dynamic
     Postgres MCP child introspects the LIVE schema at startup, so the table must exist BEFORE
     the stack boots (and thus before the mount's child launches) for its CRUD tools to be
     generated and discovered — the seed row is what the round-trip test reads back."""
     table = sql.Identifier(POSTGRES_MCP_PROBE_SCHEMA, POSTGRES_MCP_PROBE_TABLE)
     with (
-        psycopg.connect(
-            host=resources.pg_host,
-            port=resources.pg_port,
-            user=resources.pg_user,
-            password=resources.pg_password,
-            dbname=resources.pg_db,
-        ) as conn,
+        connect_service_postgres(resources) as conn,
         conn.cursor() as cur,
     ):
         cur.execute(sql.SQL("CREATE TABLE {} (id bigserial PRIMARY KEY, name text NOT NULL)").format(table))
@@ -917,17 +875,16 @@ def _seed_postgres_mcp_probe(resources: StackResources) -> None:
 def postgres_mcp_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The stack mounting the dynamic Postgres MCP server (``tai42-mcp-dynamic-postgres``) as a stdio
     child over the manifest ``mcp`` seam, exposing its generated per-table CRUD tools through
-    the harness. A known probe table is seeded into the isolated clone BEFORE boot (the child
-    introspects the schema at startup), so the mount discovers its tools when the app comes up."""
-    root = tmp_path_factory.mktemp("postgres-mcp")
-    resources, config = _allocate_and_build(infra, root, build_postgres_mcp_stack, None, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        _seed_postgres_mcp_probe(resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    with stack, diagnostics.track(stack):
+    the harness. The child connects to the stack's own empty service database, created and dropped with
+    the stack; a known probe table is seeded there BEFORE boot (the child introspects the schema at
+    startup), so the mount discovers its tools when the app comes up."""
+    with boot_seeded_stack(
+        infra,
+        tmp_path_factory.mktemp("postgres-mcp"),
+        build_postgres_mcp_stack,
+        _seed_postgres_mcp_probe,
+        allocate_service_pg_db=True,
+    ) as (stack, _):
         yield stack
 
 
@@ -949,8 +906,7 @@ def memory_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iter
 
 @pytest.fixture(scope="module")
 def monitoring_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
-    # The compose monitoring profile's coordinates, plus the scripted LLM stub the
-    # reference agent's run drives.
+    # The compose monitoring profile's coordinates, and the scripted model a model call asks.
     resource_kwargs = {**compose_monitoring_resources(os.environ), "llm_base_url": llm_stub.base_url}
     yield from _boot(
         infra, tmp_path_factory.mktemp("monitoring"), build_monitoring_stack, resource_kwargs=resource_kwargs
@@ -958,14 +914,11 @@ def monitoring_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm
 
 
 @pytest.fixture(scope="module")
-def dead_collector_monitoring_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
-) -> Iterator[TaiStack]:
+def dead_collector_monitoring_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The monitoring stack exporting to an address nothing listens on: every export fails."""
     resource_kwargs = {
         **compose_monitoring_resources(os.environ),
         "otel_traces_endpoint": "http://127.0.0.1:9/v1/traces",
-        "llm_base_url": llm_stub.base_url,
     }
     yield from _boot(
         infra,
@@ -991,18 +944,13 @@ def projection_authz_stack(
     ``(stack, root_token, limited_token)``. The route table + the two principals are
     seeded BEFORE boot (readiness probes are denied until the table pins them
     public), exactly as ``boot_stack``'s bootstrap seed runs pre-boot."""
-    root = tmp_path_factory.mktemp("projection-authz")
-    resources, config = _allocate_and_build(infra, root, build_projection_authz_stack, None, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token, limited_token = seed_projection_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    with stack:
-        stack.auth_token = root_token
-        with diagnostics.track(stack):
-            yield stack, root_token, limited_token
+    with boot_seeded_stack(
+        infra,
+        tmp_path_factory.mktemp("projection-authz"),
+        build_projection_authz_stack,
+        functools.partial(seed_projection_authz, infra),
+    ) as (stack, (root_token, limited_token)):
+        yield stack, root_token, limited_token
 
 
 @pytest.fixture(scope="module")
@@ -1016,18 +964,13 @@ def admin_bypass_authz_stack(
     — so the middleware's CASE-A super-admin carve-out is exercised on a real route, the
     one path no catch-all-seeding stack can reach. Seeded BEFORE boot (readiness probes
     are denied until the table pins them public), exactly as ``projection_authz_stack``."""
-    root = tmp_path_factory.mktemp("admin-bypass-authz")
-    resources, config = _allocate_and_build(infra, root, build_projection_authz_stack, None, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        admin_token, scoped_token = seed_admin_bypass_authz(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    with stack:
-        stack.auth_token = admin_token
-        with diagnostics.track(stack):
-            yield stack, admin_token, scoped_token
+    with boot_seeded_stack(
+        infra,
+        tmp_path_factory.mktemp("admin-bypass-authz"),
+        build_projection_authz_stack,
+        functools.partial(seed_admin_bypass_authz, infra),
+    ) as (stack, (admin_token, scoped_token)):
+        yield stack, admin_token, scoped_token
 
 
 # ---- sandbox / agent-implementation stacks ------------------------------
@@ -1037,88 +980,73 @@ def admin_bypass_authz_stack(
 def sandbox_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """MULTIWORKER(1), no backend — the deterministic sandbox-kind surface over the process-based
     fake provider (the ``e2e_sandbox_probe`` + ``sandbox_exec`` doors, the kit conformance through
-    the running SUT). Single worker so the probe's process-level session registry is coherent."""
+    the running SUT). Single worker, so every probe call lands on the worker holding its session."""
     yield from _boot(infra, tmp_path_factory.mktemp("sandbox"), build_sandbox_stack)
 
 
 @pytest.fixture(scope="module")
 def sandbox_local_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
-    """MULTIWORKER(1), no backend — the REAL direct/host ``sandbox-local`` provider (host-subprocess
-    exec, host-dir workspaces, no docker). The sandbox-kind doors against the real provider."""
+    """MULTIWORKER(1), no backend — the REAL ``sandbox-local`` provider (a namespace per session on
+    the host over host-directory disks, no docker). The sandbox-kind doors against the real provider."""
     yield from _boot(infra, tmp_path_factory.mktemp("sandbox-local"), build_sandbox_local_stack)
 
 
 @pytest.fixture(scope="module")
-def sandbox_local_deep_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
-) -> Iterator[TaiStack]:
-    """The ``sandbox-local`` provider plus the ``langchain_deep_agent`` entry — the deep agent runs
-    end to end under the direct/host provider on the scripted LLM stub (deterministic)."""
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(
-        infra,
-        tmp_path_factory.mktemp("sandbox-local-deep"),
-        build_sandbox_local_deep_stack,
-        resource_kwargs=resource_kwargs,
-    )
-
-
-@pytest.fixture(scope="module")
-def sandbox_local_claude_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
-) -> Iterator[TaiStack]:
-    """The ``sandbox-local`` provider plus the ``claude_code`` entry — the direct-mode claude leg,
-    which runs its one real turn only under TAI_E2E_REAL (gated on ``ANTHROPIC_API_KEY``)."""
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
+def sandbox_local_claude_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack with the ``claude_code`` kind over the ``sandbox-local`` provider: a session runs the
+    real engine on its owner's connection, and under ``TAI_E2E_REAL=claude_agent`` on the Anthropic key. Its
+    connections are made over random connector keys. Seeded with a root key (``seed_auth=True``)."""
     yield from _boot(
         infra,
         tmp_path_factory.mktemp("sandbox-local-claude"),
         build_sandbox_local_claude_stack,
-        resource_kwargs=resource_kwargs,
+        resource_kwargs=connector_keys(),
+        seed_auth=True,
     )
 
 
 @pytest.fixture(scope="module")
-def claude_agent_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub) -> Iterator[TaiStack]:
-    """MULTIWORKER(1), no backend — the ``claude_code`` agent over the process-based fake sandbox,
-    with the fixture monitoring backend for the attribution/cost leg. A scripted runner is selected
-    per test via ``SANDBOX_FAKE_RUNNER``; the real leg (``TAI_E2E_REAL=claude_agent``) runs the real
-    materialized payload instead."""
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
-    yield from _boot(
-        infra, tmp_path_factory.mktemp("claude-agent"), build_claude_agent_stack, resource_kwargs=resource_kwargs
-    )
-
-
-@pytest.fixture
-def checkpoint_redis_configured(infra: Infra) -> None:
-    """Skip, with the compose hint, a test that boots its own stack on the module-capable checkpoint
-    Redis (``fresh_stack(..., allocate_checkpoint_db=True)``) when that Redis is not configured, the
-    same gate the checkpoint-Redis stack fixtures apply."""
-    if infra.checkpoint_redis is None:
-        pytest.skip(
-            "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
-        )
-
-
-@pytest.fixture(scope="module")
-def deep_agent_durable_stack(
-    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub
+def claude_agent_stack(
+    infra: Infra, tmp_path_factory: pytest.TempPathFactory, llm_stub: LlmStub, refusing_proxy: RefusingProxy
 ) -> Iterator[TaiStack]:
-    """REPLICAS + redis checkpoint + fake persistent sandbox — the ``langchain_deep_agent`` durable
-    parity home (workspace-survives-turn, cross-worker resume, the per-workspace lease). Gated on
-    the module-capable checkpoint Redis, like ``agent_async_park_stack``."""
-    if infra.checkpoint_redis is None:
-        pytest.skip(
-            "checkpoint Redis not configured; set TAI_E2E_CHECKPOINT_REDIS_URL and start "
-            "`docker compose --profile agents-redis up -d`"
-        )
-    resource_kwargs = {"llm_base_url": llm_stub.base_url}
+    """The sessions stack with the ``claude_code`` kind over the fake sandbox provider: the engine and Claude Code
+    run as they ship, their model calls answered by ``llm_stub``, which a case scripts, and every other call refused
+    by ``refusing_proxy``. Under ``TAI_E2E_REAL=claude_agent`` the model calls reach Anthropic, on the Anthropic key.
+    Its connections are made over random connector keys. Seeded with a root key (``seed_auth=True``)."""
     yield from _boot(
         infra,
-        tmp_path_factory.mktemp("deep-agent-durable"),
-        build_deep_agent_durable_stack,
-        resource_kwargs=resource_kwargs,
-        allocate_checkpoint_db=True,
+        tmp_path_factory.mktemp("claude-agent"),
+        build_claude_agent_stack,
+        resource_kwargs={
+            **connector_keys(),
+            "anthropic_base_url": llm_stub.root_url,
+            "refusing_proxy_url": refusing_proxy.url,
+        },
+        seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def claude_gateway_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack with the ``claude_code`` kind over the fake sandbox provider, the real engine reaching its
+    model through a gateway. Real legs only. Seeded with a root key (``seed_auth=True``)."""
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("claude-gateway"),
+        build_claude_gateway_stack,
+        resource_kwargs=connector_keys(),
+        seed_auth=True,
+    )
+
+
+@pytest.fixture(scope="module")
+def claude_docker_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
+    """The sessions stack with the ``claude_code`` kind over the docker sandbox provider, the real engine run on the
+    published image, the limits doors mounted. Real legs only. Seeded with a root key (``seed_auth=True``)."""
+    yield from _boot(
+        infra,
+        tmp_path_factory.mktemp("claude-docker"),
+        build_claude_docker_stack,
+        resource_kwargs=connector_keys(),
+        seed_auth=True,
     )

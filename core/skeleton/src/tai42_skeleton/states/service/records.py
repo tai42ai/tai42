@@ -34,8 +34,11 @@ from tai42_contract.states.models import (
     WriteOrigin,
     WritesPage,
 )
+from tai42_contract.states.ops import validate_op
 from tai42_contract.states.pending import HeldPendingSave, PruneResult, RecordCheckPage
 from tai42_contract.states.validation import RecordCheckItem, RecordValidation
+from tai42_kit.model_refusals import refusals_text
+from tai42_kit.states.apply import guard_skip_rows
 from tai42_kit.states.record_validation import document_reasons
 
 from tai42_skeleton.states.db import states_settings
@@ -44,16 +47,13 @@ from tai42_skeleton.states.outbox.drain import (
     drain_for_erase,
     drain_records,
     drain_state,
-    drain_state_rows,
     drained,
 )
 from tai42_skeleton.states.outbox.keys import record_key
-from tai42_skeleton.states.paths import validate_op
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.rows import _page_limit, _subject_from_row
 from tai42_skeleton.states.service.unit import current_state_unit
-from tai42_skeleton.states.store import make_cursor, store_settings_retention
-from tai42_skeleton.states.store.trace import guard_skip_rows
+from tai42_skeleton.states.store import make_cursor, make_row_cursor, split_row_cursor, store_settings_retention
 
 logger = logging.getLogger(__name__)
 
@@ -388,8 +388,8 @@ class _RecordMixin(_StatesServiceBase):
     ) -> dict[str, Any]:
         """Content search — the subjects whose record data CONTAINS ``filters``.
 
-        ``filters`` is a JSONB containment document, matched with ``data @> filters``. A non-object
-        or empty ``filters`` is a loud client error.
+        ``filters`` is a JSONB containment document, matched with ``data::jsonb @> filters``. A
+        non-object or empty ``filters`` is a loud client error.
         """
         self._ensure_available()
         page = _page_limit(limit)
@@ -475,17 +475,13 @@ class _RecordMixin(_StatesServiceBase):
         """One keyset page of ``subject``'s audit trail, newest first.
 
         The ``items`` (each a write with its completed origin and touched paths) and the
-        ``next_cursor`` the next call pages from (the last row's id when the page is full, else
+        ``next_cursor`` the next call pages from (the last row's place when the page is full, else
         ``None``).
         """
         self._ensure_available()
         page = _page_limit(limit)
-        if cursor is not None:
-            try:
-                int(cursor)
-            except (TypeError, ValueError):
-                raise ValueValidationError(f"writes cursor must be a row id (an integer), got {cursor!r}") from None
-        rows = await drained(self, lambda: self._store.writes(state, subject, limit=page, cursor=cursor))
+        before = None if cursor is None else split_row_cursor(cursor)
+        rows = await drained(self, lambda: self._store.writes(state, subject, limit=page, before=before))
         items = [
             WriteEntry(
                 seq=row["seq"] if row["seq"] is not None else 0.0,
@@ -503,7 +499,7 @@ class _RecordMixin(_StatesServiceBase):
             )
             for row in rows
         ]
-        next_cursor = str(rows[-1]["id"]) if len(rows) == page else None
+        next_cursor = make_row_cursor(rows[-1]["id"]) if len(rows) == page else None
         return WritesPage(items=items, next_cursor=next_cursor)
 
     async def prune_expired(self) -> PruneResult:
@@ -513,8 +509,8 @@ class _RecordMixin(_StatesServiceBase):
         scheduled sweep is the ledger's only prune, so a deployment that never runs it keeps a
         growing ``state_applied_ops`` exactly as it keeps un-pruned records. A misconfigured
         global default is refused loudly before any delete; a failing prune raises. Every state's
-        pending saves are applied first; a subject held by a failed save or by a reply's
-        outcome keeps its record.
+        pending saves are applied first; a record that a save not yet applied writes is kept, a parked
+        save's is not.
 
         Returns the per-state record removal counts and the held saves it skipped.
         """
@@ -527,11 +523,10 @@ class _RecordMixin(_StatesServiceBase):
                 f"STATES_DEFAULT_RETENTION_DAYS must be a positive integer ≤ {MAX_RETENTION_DAYS} or unset, "
                 f"got {default!r}"
             )
-        held_rows = []
+        held: list[HeldPendingSave] = []
         for state in await self._store.outbox_unapplied_states():
-            held_rows.extend(await drain_state_rows(self, state, _deadline(), held="skip", scan="retention prune"))
-        held_records = sorted({k for _held, row in held_rows for k in row.record_keys})
-        counts = await self._store.prune_expired(default, held_record_keys=held_records)
+            held.extend(await drain_state(self, state, _deadline(), held="skip", scan="retention prune"))
+        counts = await self._store.prune_expired(default)
         op_pruned = await self._store.prune_ops(store_settings_retention())
         if counts or op_pruned:
             logger.info(
@@ -540,7 +535,7 @@ class _RecordMixin(_StatesServiceBase):
                 len(counts),
                 op_pruned,
             )
-        return PruneResult(pruned=counts, held=[held for held, _row in held_rows])
+        return PruneResult(pruned=counts, held=held)
 
     async def restore_records(
         self, state: str, rows: Sequence[dict[str, Any]], *, origin: WriteOrigin, overwrite: bool
@@ -577,7 +572,7 @@ class _RecordMixin(_StatesServiceBase):
                 raise SubjectRefusedError(
                     f"restore row {index}: malformed subject "
                     f"{row.get('target_kind')!r}/{row.get('target_name')!r}/"
-                    f"{row.get('subject_kind')!r}/{row.get('subject_key')!r}: {exc}"
+                    f"{row.get('subject_kind')!r}/{row.get('subject_key')!r}: {refusals_text(StateSubject, exc)}"
                 ) from exc
             try:
                 await self._validate_subject_admitted(subject_kinds, state, subject)

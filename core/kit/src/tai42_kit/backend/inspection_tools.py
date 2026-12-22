@@ -10,6 +10,8 @@ each with one argument list on every backend; a ``worker_name`` the backend cann
 
 from typing import Any
 
+from tai42_contract.backend import ScheduledTask
+
 from tai42_kit.backend.job_context import assert_not_in_job
 from tai42_kit.backend.tool_surface import NOT_READY, UnsupportedBackendTool, backend_tool
 
@@ -66,8 +68,8 @@ class BackendInspection:
         """The tasks taken off the queue and waiting for a free worker slot."""
         raise self._unsupported("backend_reserved_tasks")
 
-    async def scheduled_tasks(self) -> dict[str, Any]:
-        """The tasks waiting for a later time."""
+    async def scheduled_tasks(self) -> dict[str, float]:
+        """The tasks waiting for a later time: each by its id, with the POSIX timestamp it is due at."""
         raise self._unsupported("backend_scheduled_tasks")
 
     async def registered_tasks(self, worker_name: str | None) -> dict[str, Any]:
@@ -158,9 +160,11 @@ def register_inspection_tools(inspection: BackendInspection, module: str) -> Non
         return await inspection.reserved_tasks()
 
     @tool
-    async def backend_scheduled_tasks() -> dict[str, Any]:
-        """List the tasks waiting for a later time (an ``eta`` or ``countdown``)."""
-        return await inspection.scheduled_tasks()
+    async def backend_scheduled_tasks() -> dict[str, ScheduledTask]:
+        """List each task deferred by an ``eta`` or ``countdown``, by its id, with its due time."""
+        return {
+            task_id: ScheduledTask(next_run_at_ts=ts) for task_id, ts in (await inspection.scheduled_tasks()).items()
+        }
 
     @tool
     async def backend_registered_tasks(worker_name: str | None = None) -> dict[str, Any]:

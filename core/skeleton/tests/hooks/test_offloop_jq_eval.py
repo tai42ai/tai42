@@ -11,8 +11,6 @@ from tai42_contract.hooks import HookParams
 from tai42_contract.template import TemplatedText
 
 import tai42_skeleton.hooks.managers.base_hooks_manager as bhm
-from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
-from tai42_skeleton.hooks.settings import HooksSettings
 
 
 async def test_condition_and_expr_evaluate_through_the_compute_worker_helper(hook_runs, make_app, monkeypatch):
@@ -26,15 +24,16 @@ async def test_condition_and_expr_evaluate_through_the_compute_worker_helper(hoo
     monkeypatch.setattr(bhm, "run_jq_first", _spy)
 
     app = make_app()
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(
         HookParams(
+            owner="k-fire",
             name="c",
             topic="t",
-            tool="noop",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="noop",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             condition=TemplatedText(content='.status == "ready"'),
             start_expr=TemplatedText(content="{id: .id}"),
         )
@@ -51,16 +50,17 @@ async def test_condition_and_expr_evaluate_through_the_compute_worker_helper(hoo
 
 async def test_fire_time_jq_error_is_not_swallowed(hook_runs, make_app, caplog):
     app = make_app()
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(
         # Compiles at register time, raises at evaluation (string -> number).
         HookParams(
+            owner="k-fire",
             name="bad",
             topic="t",
-            tool="noop",
-            execution_key="k-fire",
-            execution_key_fingerprint="fp-fire",
+            target_kind="tool",
+            target_name="noop",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
             condition=TemplatedText(content=".x | tonumber"),
         )
     )

@@ -24,9 +24,9 @@ from typing import Any, cast
 
 import pytest
 from redis.exceptions import ResponseError
-from tai42_contract.app import tai42_app
 from tai42_kit.backend.job_run import dispatched_job
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time
 from tai42_kit.utils.run_bound import bounded_run
 
 # ``bus_settings`` is imported for its registration side effect: TAI_BUS_* are recycle-class.
@@ -50,8 +50,7 @@ from tai42_skeleton.tools.turn_budget import turn_budget
 
 from .._fakes.bus import FakeBus
 
-# A dispatched job admits itself on the bound app's lifecycle.
-tai42_app.bind(instance.app)
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 _KEY = "TAI_BUS_HEARTBEAT_TTL"
 _CHANGE = "this config change"
@@ -274,7 +273,7 @@ def turn_timeout(monkeypatch: pytest.MonkeyPatch) -> Any:
 async def test_a_change_in_a_live_callers_turn_hands_its_roll_off_only_under_an_armed_turn_budget(
     monkeypatch: pytest.MonkeyPatch, turn_timeout: Any, budget: str | None, deferred_to: str | None
 ) -> None:
-    # Every live-caller door (MCP, ``tai tools run``, an agent run, a preset) runs its turn
+    # Every live caller's tool call reaches ``run_tool``, whose dispatch scope runs the turn
     # through ``turn_budget``: an armed budget bounds the turn, so its change hands the roll to
     # the member it runs in; with no budget set the turn is unbounded and rolls where it decides.
     turn_timeout(budget)
@@ -322,9 +321,13 @@ async def test_a_bounded_child_hands_a_roll_with_only_the_writer_to_restart_to_i
     assert op.writer_exits is True
 
 
+# The bound the member runs under: its turn's budget, or its job's.
+_BOUND_S = 0.2
+
+
 @asynccontextmanager
 async def _under_turn_budget(turn_timeout: Any) -> AsyncIterator[None]:
-    turn_timeout("0.2")
+    turn_timeout(str(_BOUND_S))
     async with turn_budget():
         yield
 
@@ -332,12 +335,13 @@ async def _under_turn_budget(turn_timeout: Any) -> AsyncIterator[None]:
 @asynccontextmanager
 async def _under_job_budget(_turn_timeout: Any) -> AsyncIterator[None]:
     # An in-process backend job runs its tool in ``dispatched_job`` under the backend's job budget.
-    async with dispatched_job(budget=0.2):
-        async with asyncio.timeout(0.2):
+    async with dispatched_job(budget=_BOUND_S):
+        async with asyncio.timeout(_BOUND_S):
             yield
 
 
 @pytest.mark.parametrize("bound", [_under_turn_budget, _under_job_budget], ids=["turn-budget", "job-budget"])
+@in_virtual_time
 async def test_a_bounded_member_hands_off_a_writer_only_roll_so_its_exit_never_waits_under_the_bound(
     monkeypatch: pytest.MonkeyPatch, turn_timeout: Any, bound: Any
 ) -> None:
@@ -785,7 +789,7 @@ async def test_a_release_whose_answer_does_not_come_by_the_bound_is_cut_there_wi
     bus = _ChildBus(answer=_carrying(), release=None)
 
     with caplog.at_level(logging.ERROR), writer_exit_scope():
-        async with asyncio.timeout(5), bounded_run(0.1):
+        async with asyncio.timeout(WAIT_TIMEOUT_S), bounded_run(0.1):
             await _decide(bus, _report(sibling_keys=[_KEY]), _never_rolls([]))
 
     (message,) = [record.getMessage() for record in caplog.records if record.levelno >= logging.ERROR]

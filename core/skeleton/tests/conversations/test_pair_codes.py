@@ -15,19 +15,12 @@ from tai42_skeleton.conversations.pair_codes import _INVALID_CODE, ConversationP
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations.errors import NotSupportedError
 
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .conftest import store_on_fake_redis
+from .fake_record_redis import FakeRecordRedis
+
+pytestmark = pytest.mark.usefixtures("redis_conversations_backend")
 
 _CODE_RE = re.compile(r"^LINK-[A-Z0-9]{8}$")
-
-
-@pytest.fixture(autouse=True)
-def _redis_backend(monkeypatch):
-    monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
-
-
-def _store(monkeypatch, fake: FakeRecordRedis) -> ConversationPairCodeStore:
-    monkeypatch.setattr(pair_codes_module, "client_ctx", make_record_client_ctx(fake))
-    return ConversationPairCodeStore(ConversationsSettings())
 
 
 def _conversation(**over) -> MintingConversation:
@@ -35,8 +28,7 @@ def _conversation(**over) -> MintingConversation:
         "target_kind": "agent",
         "target_name": "assistant",
         "route_name": "line-a",
-        "door": "channel",
-        "channel": "twilio",
+        "door": "channel:twilio",
         "our_identity": "+15550001111",
         "address": "+15550002222",
     }
@@ -55,7 +47,7 @@ def _pin_codes(monkeypatch, *codes: str) -> None:
 @pytest.mark.asyncio
 async def test_mint_returns_well_formed_code_and_expiry(monkeypatch):
     fake = FakeRecordRedis()
-    store = _store(monkeypatch, fake)
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPairCodeStore)
 
     code, _expires_at = await store.mint(_conversation())
     assert _CODE_RE.match(code)
@@ -66,7 +58,7 @@ async def test_mint_returns_well_formed_code_and_expiry(monkeypatch):
 @pytest.mark.asyncio
 async def test_redeem_returns_the_full_minting_conversation(monkeypatch):
     fake = FakeRecordRedis()
-    store = _store(monkeypatch, fake)
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPairCodeStore)
     conversation = _conversation(route_name="line-xyz", address="+19998887777")
 
     code, _ = await store.mint(conversation)
@@ -78,7 +70,7 @@ async def test_redeem_returns_the_full_minting_conversation(monkeypatch):
 @pytest.mark.asyncio
 async def test_redeem_burns_single_use(monkeypatch):
     fake = FakeRecordRedis()
-    store = _store(monkeypatch, fake)
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPairCodeStore)
 
     code, _ = await store.mint(_conversation())
     await store.redeem(code)
@@ -94,7 +86,7 @@ async def test_redeem_burns_single_use(monkeypatch):
 @pytest.mark.asyncio
 async def test_second_mint_rotates_and_invalidates_the_first(monkeypatch):
     fake = FakeRecordRedis()
-    store = _store(monkeypatch, fake)
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPairCodeStore)
     _pin_codes(monkeypatch, "LINK-AAAAAAAA", "LINK-BBBBBBBB")
 
     first, _ = await store.mint(_conversation())
@@ -110,7 +102,7 @@ async def test_second_mint_rotates_and_invalidates_the_first(monkeypatch):
 @pytest.mark.asyncio
 async def test_rotation_is_scoped_per_conversation(monkeypatch):
     fake = FakeRecordRedis()
-    store = _store(monkeypatch, fake)
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPairCodeStore)
     _pin_codes(monkeypatch, "LINK-AAAAAAAA", "LINK-BBBBBBBB")
 
     # Two DIFFERENT minting conversations each keep their own open code; neither rotates the
@@ -127,7 +119,7 @@ async def test_rotation_is_scoped_per_conversation(monkeypatch):
 @pytest.mark.asyncio
 async def test_concurrent_double_redeem_admits_one_winner(monkeypatch):
     fake = FakeRecordRedis()
-    store = _store(monkeypatch, fake)
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPairCodeStore)
     code, _ = await store.mint(_conversation())
 
     async def _try() -> object:
@@ -149,7 +141,7 @@ async def test_concurrent_double_redeem_admits_one_winner(monkeypatch):
 @pytest.mark.asyncio
 async def test_expired_code_redeems_as_invalid(monkeypatch):
     fake = FakeRecordRedis()
-    store = _store(monkeypatch, fake)
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPairCodeStore)
     settings = ConversationsSettings()
 
     code, _ = await store.mint(_conversation())
@@ -163,7 +155,7 @@ async def test_expired_code_redeems_as_invalid(monkeypatch):
 @pytest.mark.asyncio
 async def test_unknown_code_redeems_as_invalid(monkeypatch):
     fake = FakeRecordRedis()
-    store = _store(monkeypatch, fake)
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPairCodeStore)
     with pytest.raises(PairCodeInvalidError) as exc:
         await store.redeem("LINK-ZZZZZZZZ")
     # The unknown reply is byte-identical to the expired/already-redeemed one (no oracle).
@@ -173,7 +165,7 @@ async def test_unknown_code_redeems_as_invalid(monkeypatch):
 @pytest.mark.asyncio
 async def test_mint_raises_after_two_entropy_collisions(monkeypatch):
     fake = FakeRecordRedis()
-    store = _store(monkeypatch, fake)
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPairCodeStore)
     settings = ConversationsSettings()
     # Pin every generated code to one already present in the keyspace, so both mint attempts
     # collide and the store raises rather than looping.
@@ -190,7 +182,7 @@ async def test_mint_raises_after_two_entropy_collisions(monkeypatch):
 @pytest.mark.asyncio
 async def test_raw_code_is_never_stored_under_any_key(monkeypatch):
     fake = FakeRecordRedis()
-    store = _store(monkeypatch, fake)
+    store = store_on_fake_redis(monkeypatch, fake, ConversationPairCodeStore)
 
     code, _ = await store.mint(_conversation())
 

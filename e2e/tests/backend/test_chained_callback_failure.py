@@ -14,8 +14,8 @@ through the platform door end-to-end and proves three properties on a real worke
   the successful predecessor is absent from that listing.
 
 ``backend_list_failed_tasks`` raises ``NotImplementedError`` on rq and celery (no
-queryable failed-task index), so that direct read is asserted on arq alone, guarded by
-the live backend kind — never a swallowed exception. On rq and celery the honest
+queryable failed-task index), so that direct read is its own spec, run on the arq
+backend alone. On rq and celery the honest
 propagation of the broken callback into each backend's own failed-job machinery is
 carried by their per-backend unit suites; here the backend-agnostic properties above
 hold on every leg.
@@ -24,6 +24,7 @@ hold on every leg.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from typing import Any
 
 import pytest
@@ -79,32 +80,38 @@ async def _dispatch(mcp: Any, payload: str, callback: dict[str, Any] | None = No
     )
 
 
-async def test_failed_chained_callback_is_isolated_and_never_wedges_the_worker(core_stack: TaiStack) -> None:
-    backend = core_stack.infra.variants.backend.name
-    # The callback runs e2e_fail; the jq expr builds a constant {message: <marker>} over
-    # the predecessor result, so the follow-up raises ValueError(<marker>).
-    callback = {"tool": "e2e_fail", "expr": {"content": f'{{message: "{_FAILURE_MARKER}"}}'}}
+def _failing_callback(marker: str) -> dict[str, Any]:
+    """A chained callback running ``e2e_fail``: its jq expr builds a constant ``{message: <marker>}``
+    over the predecessor result, so the follow-up raises ``ValueError(<marker>)``."""
+    return {"tool": "e2e_fail", "expr": {"content": f'{{message: "{marker}"}}'}}
 
+
+async def test_failed_chained_callback_is_isolated_and_never_wedges_the_worker(core_stack: TaiStack) -> None:
     async with core_stack.mcp() as mcp:
         # The predecessor SUCCEEDS: the sync call returns its own result, the chained
         # follow-up's failure notwithstanding.
-        predecessor = await _dispatch(mcp, "predecessor-ok", callback)
+        predecessor = await _dispatch(mcp, "predecessor-ok", _failing_callback(_FAILURE_MARKER))
         assert _scalar(predecessor) == "predecessor-ok", predecessor
 
         # The failed follow-up did not wedge the worker: a later dispatch still returns.
         follow_up = await _dispatch(mcp, "worker-still-dispatching")
         assert _scalar(follow_up) == "worker-still-dispatching", follow_up
 
-        if backend != "arq":
-            pytest.skip(
-                f"{backend}: backend_list_failed_tasks raises NotImplementedError — no queryable "
-                "failed-task index; the honest failure propagation is proven by this backend's unit suite"
-            )
+
+@pytest.mark.variants(backend=("arq",), reason="only the arq backend keeps a queryable failed-task index")
+async def test_failed_chained_callback_is_listed_with_its_error_and_not_its_predecessor(
+    core_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    marker = uniq(_FAILURE_MARKER)
+    payload = uniq("predecessor-ok")
+    async with core_stack.mcp() as mcp:
+        predecessor = await _dispatch(mcp, payload, _failing_callback(marker))
+        assert _scalar(predecessor) == payload, predecessor
 
         async def failed_callback_row() -> dict[str, Any] | None:
             listed = await mcp.call_tool("backend_list_failed_tasks")
             for row in _rows(listed):
-                if _FAILURE_MARKER in str(row.get("error", "")):
+                if marker in str(row.get("error", "")):
                     return row
             return None
 
@@ -114,9 +121,9 @@ async def test_failed_chained_callback_is_isolated_and_never_wedges_the_worker(c
             deadline=_FAILED_LISTING_DEADLINE,
             message="the failed chained callback never surfaced on backend_list_failed_tasks",
         )
-        assert _FAILURE_MARKER in row["error"], row
+        assert marker in row["error"], row
 
         # The predecessor's own success is not in the failed listing — the failure row is
         # the callback job, not the predecessor.
         final = _rows(await mcp.call_tool("backend_list_failed_tasks"))
-        assert not any("predecessor-ok" in str(r.get("error", "")) for r in final), final
+        assert not any(payload in str(r.get("error", "")) for r in final), final

@@ -18,6 +18,8 @@ from tai42_skeleton.states.service import StatesService
 
 from .fake_service_store import _STATE, FakeStatesStore, _subject
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 _ORIGIN = WriteOrigin(consumer="c")
 
 

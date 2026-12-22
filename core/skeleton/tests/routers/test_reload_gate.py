@@ -17,7 +17,6 @@ process-wide :data:`reload_gate` singleton the routers import.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import threading
@@ -31,12 +30,12 @@ from fastmcp.exceptions import ToolError
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_kit.fork_gate import fork_gate
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE, ReloadGate, reload_gate
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.app.sessions import ReloadRejectionMiddleware
-from tai42_skeleton.routers import agents as agents_router
 from tai42_skeleton.routers import backup as backup_router
 from tai42_skeleton.routers import config as config_router
 from tai42_skeleton.routers import health as health_router
@@ -48,31 +47,15 @@ from tai42_skeleton.routers import tool_runs as tool_runs_router
 from tai42_skeleton.routers import tools as tools_router
 
 from .._fakes.bus import FakeBus
-from .._fakes.mcp_listing import no_mcp_listing
-from .._fakes.write_span import ExclusiveWriteStore
-
-
-def _dummy_req(**path_params: Any) -> Request:
-    """A stand-in request for a handler that rejects before touching the request
-    (the gate check short-circuits ahead of any body/path-param read)."""
-    return cast(Request, SimpleNamespace(path_params=path_params))
-
-
-def _json(resp: Any) -> dict[str, Any]:
-    return json.loads(bytes(resp.body))
+from .._fakes.projected_tools import projected_operation_tools
+from .._http_requests import http_request, path_params_request
+from .._http_responses import response_json
+from ..app._admitted_request import served_request
+from ._env_config_store import EnvConfigStore, EnvReloadAdmin
 
 
 def _body_req(body: bytes, path: str) -> Request:
-    scope = {"type": "http", "method": "POST", "path": path, "headers": [], "query_string": b""}
-    delivered = {"done": False}
-
-    async def receive() -> dict[str, Any]:
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
+    return http_request("POST", path, body=body, after_body="disconnect")
 
 
 class _FakeTools:
@@ -93,7 +76,7 @@ async def test_reject_response_is_retriable_503() -> None:
     resp = reload_gate.reject_response()
     assert resp.status_code == 503
     assert resp.headers["Retry-After"] == "5"
-    assert _json(resp) == {"error": REJECT_MESSAGE, "reloading": True}
+    assert response_json(resp) == {"error": REJECT_MESSAGE, "reloading": True}
 
 
 # -- run() awaits its body on the running loop --------------------------------
@@ -191,13 +174,11 @@ async def test_a_reimporting_reload_a_job_runs_does_not_wait_on_that_jobs_span(
         ran.set()
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
-        async with fork_gate.job_span_async(timeout=5.0):
-            started = time.monotonic()
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             await gate.run(body, reimports=True)
-            waited = time.monotonic() - started
 
+    # A body that waited on the job's span would wait out its WAIT_TIMEOUT_S, logging the quiesce error.
     assert ran.is_set()
-    assert waited < 3.0
     assert not caplog.records
     assert not fork_gate.blocked
 
@@ -209,37 +190,35 @@ async def test_two_jobs_running_a_reimporting_reload_at_once_do_not_hold_each_ot
     fork gate while the second waits for that lock with its own job span open. The first
     reload's body starts at once, with no quiesce error, and then the second runs."""
     gate = ReloadGate()
-    entered: dict[str, float] = {}
+    entered: list[str] = []
     first_holds_the_lock = asyncio.Event()
-    started = time.monotonic()
 
     async def body(name: str) -> None:
-        entered[name] = time.monotonic() - started
+        entered.append(name)
 
     async def first_job() -> None:
-        async with fork_gate.job_span_async(timeout=5.0):
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
 
             async def reload() -> None:
                 await gate.run(lambda: body("first"), reimports=True)
 
             task = asyncio.create_task(reload())
-            while not gate.reloading:
-                await asyncio.sleep(0.01)
+            await poll_until(lambda: gate.reloading)
             first_holds_the_lock.set()
             await task
 
     async def second_job() -> None:
-        async with fork_gate.job_span_async(timeout=5.0):
-            await first_holds_the_lock.wait()
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
+            await wait_reached(first_holds_the_lock, "the first job's hold of the reload lock")
             await gate.run(lambda: body("second"), reimports=True)
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         second = asyncio.create_task(second_job())
-        await asyncio.sleep(0.05)
-        await asyncio.wait_for(asyncio.gather(first_job(), second), 60.0)
+        await poll_until(lambda: fork_gate.live_spans == 1)  # the second job's span is open
+        await asyncio.wait_for(asyncio.gather(first_job(), second), WAIT_TIMEOUT_S)
 
-    assert entered["first"] < 3.0
-    assert entered["second"] >= entered["first"]
+    # A first body that waited on the second job's span would log the quiesce error.
+    assert entered == ["first", "second"]
     assert not caplog.records
     assert not fork_gate.blocked
 
@@ -280,7 +259,7 @@ async def test_the_gate_excludes_holders_on_two_loops_in_two_threads() -> None:
             windows.append((started, time.monotonic()))
 
     async def second() -> None:
-        assert await asyncio.to_thread(first_holds.wait, 5.0)
+        assert await asyncio.to_thread(first_holds.wait, WAIT_TIMEOUT_S)
         seen_reloading.append(gate.reloading)
         async with gate.driving():
             started = time.monotonic()
@@ -289,7 +268,7 @@ async def test_the_gate_excludes_holders_on_two_loops_in_two_threads() -> None:
 
     threads = [_on_a_loop_of_its_own(first), _on_a_loop_of_its_own(second)]
     for thread, _ in threads:
-        await asyncio.to_thread(thread.join, 10.0)
+        await poll_until(lambda thread=thread: not thread.is_alive())
     assert [errors for _, errors in threads] == [[], []]
     assert seen_reloading == [True]
     (first_start, first_end), (second_start, _) = windows
@@ -314,7 +293,7 @@ async def test_a_second_loop_touching_the_gate_keeps_the_first_loops_hold() -> N
 
     async with gate.driving():
         thread, errors = _on_a_loop_of_its_own(other_loop)
-        assert await asyncio.to_thread(asking.wait, 5.0)
+        assert await asyncio.to_thread(asking.wait, WAIT_TIMEOUT_S)
         await asyncio.sleep(0.2)
         assert gate.reloading
         second = asyncio.create_task(second_holder())
@@ -322,8 +301,8 @@ async def test_a_second_loop_touching_the_gate_keeps_the_first_loops_hold() -> N
         assert gate.reloading
         assert order == []
         order.append("first holder released")
-    await asyncio.wait_for(second, 10.0)
-    await asyncio.to_thread(thread.join, 10.0)
+    await asyncio.wait_for(second, WAIT_TIMEOUT_S)
+    await poll_until(lambda: not thread.is_alive())
     assert errors == []
     assert order[0] == "first holder released"
     assert sorted(order[1:]) == ["other loop held", "second holder held"]
@@ -348,14 +327,14 @@ async def test_a_job_on_its_own_loop_running_a_reimporting_reload_beside_another
         windows[name] = (began, time.monotonic() - started)
 
     async def second_reload() -> None:
-        await _until(lambda: gate.reloading)
+        await poll_until(lambda: gate.reloading)
         await gate.run(lambda: body("second"), reimports=True)
 
     errors: list[BaseException] = []
 
     def second_job() -> None:
         try:
-            with fork_gate.job_span(timeout=5.0):
+            with fork_gate.job_span(timeout=WAIT_TIMEOUT_S):
                 asyncio.run(second_reload())
         except BaseException as exc:
             errors.append(exc)
@@ -363,23 +342,20 @@ async def test_a_job_on_its_own_loop_running_a_reimporting_reload_beside_another
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         second = threading.Thread(target=second_job, name="test-second-job")
         second.start()
-        await asyncio.sleep(0.05)
-        async with fork_gate.job_span_async(timeout=5.0):
-            await asyncio.wait_for(gate.run(lambda: body("first"), reimports=True), 60.0)
-        await asyncio.to_thread(second.join, 60.0)
+        await poll_until(lambda: fork_gate.live_spans == 1)  # the second job's span is open
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
+            await asyncio.wait_for(gate.run(lambda: body("first"), reimports=True), WAIT_TIMEOUT_S)
+        await poll_until(lambda: not second.is_alive())
 
     assert errors == []
-    first_began, first_ended = windows["first"]
-    assert first_began < 3.0
+    _, first_ended = windows["first"]
     assert windows["second"][0] >= first_ended
     assert not caplog.records
     assert not fork_gate.blocked
 
 
-async def _until(condition: Callable[[], bool]) -> None:
-    async with asyncio.timeout(5.0):
-        while not condition():
-            await asyncio.sleep(0.01)
+# The queued job's own timeout, which runs out while the re-importing reload holds the lock.
+_QUEUED_JOB_TIMEOUT_S = 0.2
 
 
 @pytest.mark.parametrize("stop", ["timeout", "cancel"])
@@ -396,19 +372,19 @@ async def test_a_job_whose_wait_for_the_reload_lock_stops_early_runs_on_only_aft
 
     async def body() -> None:
         in_body.set()
-        await asyncio.wait_for(may_end.wait(), 10.0)
+        await asyncio.wait_for(may_end.wait(), WAIT_TIMEOUT_S)
         body_ended.set()
 
     async def nothing() -> None:
         return None
 
     async def job() -> None:
-        async with fork_gate.job_span_async(timeout=5.0):
+        async with fork_gate.job_span_async(timeout=WAIT_TIMEOUT_S):
             span_open.set()
-            await lock_held.wait()
+            await wait_reached(lock_held, "the reload lock's hold")
             try:
                 if stop == "timeout":
-                    async with asyncio.timeout(0.2):
+                    async with asyncio.timeout(_QUEUED_JOB_TIMEOUT_S):
                         await gate.run(nothing, reimports=True)
                 else:
                     await gate.run(nothing, reimports=True)
@@ -417,20 +393,19 @@ async def test_a_job_whose_wait_for_the_reload_lock_stops_early_runs_on_only_aft
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         queued = asyncio.create_task(job())
-        await span_open.wait()
+        await wait_reached(span_open, "the job's span")
         reload = asyncio.create_task(gate.run(body, reimports=True))
-        while not gate.reloading:
-            await asyncio.sleep(0.01)
+        await poll_until(lambda: gate.reloading)
         lock_held.set()
-        await asyncio.wait_for(in_body.wait(), 3.0)
+        await asyncio.wait_for(in_body.wait(), WAIT_TIMEOUT_S)
         if stop == "cancel":
             queued.cancel()
         await asyncio.sleep(0.5)
         assert seen == []
         may_end.set()
-        await asyncio.wait_for(reload, 10.0)
+        await asyncio.wait_for(reload, WAIT_TIMEOUT_S)
         with pytest.raises(TimeoutError if stop == "timeout" else asyncio.CancelledError):
-            await asyncio.wait_for(queued, 10.0)
+            await asyncio.wait_for(queued, WAIT_TIMEOUT_S)
 
     assert seen == [True]
     assert not caplog.records
@@ -448,28 +423,26 @@ async def test_gated_routes_reject_while_reloading(monkeypatch: pytest.MonkeyPat
     async def _assert_rejected(resp: Any) -> None:
         assert resp.status_code == 503
         assert resp.headers["Retry-After"] == "5"
-        assert _json(resp) == {"error": REJECT_MESSAGE, "reloading": True}
+        assert response_json(resp) == {"error": REJECT_MESSAGE, "reloading": True}
 
     async with reload_gate.driving():
         assert reload_gate.reloading
         # A run surface.
         await _assert_rejected(await tools_router.run_tool(_body_req(b"{}", "/api/run-tool")))
         await _assert_rejected(await tool_runs_router.submit_run(_body_req(b"{}", "/api/tool-runs")))
-        await _assert_rejected(await agents_router.run_agent(_dummy_req(name="a")))
-        await _assert_rejected(await agents_router.run_authored_agent(_dummy_req(name="a")))
         # A live-registry mutation.
         await _assert_rejected(await sub_mcp_router.register_sub_mcp(_body_req(b"{}", "/api/sub-mcp")))
-        await _assert_rejected(await sub_mcp_router.unregister_sub_mcp(_dummy_req(slug="s")))
+        await _assert_rejected(await sub_mcp_router.unregister_sub_mcp(path_params_request(slug="s")))
         await _assert_rejected(await presets_router.create_preset(_body_req(b"{}", "/api/presets")))
         await _assert_rejected(await backup_router.import_backup(_body_req(b"{}", "/api/backup/import")))
         # The schedule create/delete doors dispatch a tool run through the same
         # run-tool seam, so they are gated too (the read-only list/datetime are not).
         await _assert_rejected(await schedules_router.create_schedule(_body_req(b"{}", "/api/schedules")))
-        await _assert_rejected(await schedules_router.delete_schedule(_dummy_req(schedule_name="s")))
+        await _assert_rejected(await schedules_router.delete_schedule(path_params_request(schedule_name="s")))
         # A reload-trigger route — a second reload gets the same 503, never a queue.
         await _assert_rejected(await config_router.write_env(_body_req(b"{}", "/api/config/env")))
         await _assert_rejected(await manifest_router.set_mcp_config(_body_req(b"{}", "/api/mcp-config")))
-        await _assert_rejected(await manifest_router.reload_mcp(_dummy_req(title="gh")))
+        await _assert_rejected(await manifest_router.reload_mcp(path_params_request(title="gh")))
 
     # Released: a run surface is past the gate again — the request reaches normal
     # handling (here a 400 for the missing tool name), not the 503 rejection.
@@ -487,7 +460,6 @@ async def test_a_hold_that_only_waits_or_reads_closes_no_door(monkeypatch: pytes
     from tai42_contract.manifest import ApiToolsConfig
 
     from tai42_skeleton.operations import OperationRegistry, operation
-    from tai42_skeleton.operations.projection import project_operations
 
     registry = OperationRegistry()
 
@@ -495,17 +467,7 @@ async def test_a_hold_that_only_waits_or_reads_closes_no_door(monkeypatch: pytes
     async def gated_op() -> dict[str, str]:
         return {"status": "ok"}
 
-    projected: dict[str, Any] = {}
-
-    class _Tools:
-        def tool(self, *, force: Any, name: str, tags: Any, annotations: Any) -> Callable[[Any], Any]:
-            def decorator(func: Any) -> Any:
-                projected[name] = func
-                return func
-
-            return decorator
-
-    project_operations(SimpleNamespace(tools=_Tools()), ApiToolsConfig(include=["gated_op"]), registry=registry)
+    projected = projected_operation_tools(registry, ApiToolsConfig(include=["gated_op"]))
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=_FakeTools({})))
     calls: list[str] = []
 
@@ -526,6 +488,7 @@ async def test_a_hold_that_only_waits_or_reads_closes_no_door(monkeypatch: pytes
 # -- the serving loop is NOT frozen during a reload --------------------------
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_serving_loop_not_frozen_during_reload(monkeypatch: pytest.MonkeyPatch) -> None:
     """While a reload holds the gate and its body awaits on the serving loop, /health and a
     read-only GET both answer 200 on that same, still-running loop."""
@@ -539,20 +502,20 @@ async def test_serving_loop_not_frozen_during_reload(monkeypatch: pytest.MonkeyP
         body_loop["loop"] = asyncio.get_running_loop()
         entered.set()
         # Await until the test lets go, leaving the serving loop free the whole time.
-        await asyncio.wait_for(release.wait(), 5.0)
+        await asyncio.wait_for(release.wait(), WAIT_TIMEOUT_S)
         return {"status": "ok", "env_keys": 3, "awaiting_respawn": []}
 
     task = asyncio.create_task(reload_gate.run(awaiting_reload, reimports=True))
     try:
-        await asyncio.wait_for(entered.wait(), 5.0)
+        await asyncio.wait_for(entered.wait(), WAIT_TIMEOUT_S)
         assert reload_gate.reloading
         # The serving loop keeps answering while the reload's body awaits on it.
         health_resp = await health_router.health_check(cast(Request, object()))
         assert health_resp.status_code == 200
         assert bytes(health_resp.body) == b"OK"
-        listing = await tools_router.list_tools(_dummy_req())
+        listing = await tools_router.list_tools(path_params_request())
         assert listing.status_code == 200
-        assert _json(listing) == {"data": ["a", "b"]}
+        assert response_json(listing) == {"data": ["a", "b"]}
     finally:
         release.set()
         result = await task
@@ -641,45 +604,13 @@ def test_reload_rejection_middleware_registered_on_server() -> None:
 # -- real reload-through-gate result shape -----------------------------------
 
 
-class _FakeConfigManager(ExclusiveWriteStore):
-    def __init__(self) -> None:
-        super().__init__()
-        self._env: dict[str, str] = {}
-        self.written: list[dict[str, str]] = []
-
-    def read_env(self) -> dict[str, str]:
-        return self._env
-
-    def read_manifest_preserved(self) -> dict[str, str]:
-        # No backend registered, so the env-change invariant has nothing to reject.
-        return {}
-
-    def write_env(self, config: dict[str, str]) -> None:
-        self.written.append(config)
-        self._env = {**self._env, **config}
-
-
-class _FakeAdmin:
-    def __init__(self, manager: _FakeConfigManager) -> None:
-        self._manager = manager
-        self.reloads = 0
-        self.reload_loop: asyncio.AbstractEventLoop | None = None
-
-    async def reload_config(self) -> dict[str, Any]:
-        self.reloads += 1
-        self.reload_loop = asyncio.get_running_loop()
-        return {"status": "ok", "env_keys": len(self._manager._env), "awaiting_respawn": []}
-
-    served_mcp_names = staticmethod(no_mcp_listing)
-
-
 # The handler is called below the HTTP edge a request runs under.
 @pytest.mark.usefixtures("writer_exit_edge")
 async def test_write_env_reloads_through_gate_same_result_shape(monkeypatch: pytest.MonkeyPatch) -> None:
     """``POST /api/config/env`` awaits its reload through the gate on the serving loop
     and returns the reload result under a ``{"data": <reload result>}`` envelope."""
-    manager = _FakeConfigManager()
-    admin = _FakeAdmin(manager)
+    manager = EnvConfigStore()
+    admin = EnvReloadAdmin(manager)
     monkeypatch.setattr(
         tai42_app,
         "_impl",
@@ -695,7 +626,7 @@ async def test_write_env_reloads_through_gate_same_result_shape(monkeypatch: pyt
     resp = await config_router.write_env(_body_req(b'{"env": {"NEW": "val"}}', "/api/config/env"))
 
     assert resp.status_code == 200
-    assert _json(resp) == {
+    assert response_json(resp) == {
         "data": {
             "status": "ok",
             "env_keys": 1,
@@ -717,16 +648,6 @@ async def test_write_env_reloads_through_gate_same_result_shape(monkeypatch: pyt
 # -- the work engaged with the gate, recorded on its generation ----------------
 
 
-def _serve_on(epoch: Any, body: Any) -> asyncio.Task[None]:
-    """Serve ``body`` as one HTTP request admitted on ``epoch`` by the real admission wrapper."""
-    from tai42_skeleton.app.admission import EpochAdmissionApp
-
-    async def _app(scope: Any, receive: Any, send: Any) -> None:
-        await body()
-
-    return asyncio.create_task(EpochAdmissionApp(_app, epoch)({"type": "http"}, None, None))  # type: ignore[arg-type]
-
-
 async def test_driving_records_the_request_as_waiting_then_driving_until_it_finishes() -> None:
     from tai42_skeleton.app.epoch import Epoch
 
@@ -739,21 +660,22 @@ async def test_driving_records_the_request_as_waiting_then_driving_until_it_fini
         async with reload_gate.driving():
             inside.set()
         after_gate.set()
-        await finish.wait()
+        await park_until(finish)
 
     async with reload_gate.synchronized():
-        request = _serve_on(epoch, _body)
-        while not epoch.waiting:
-            await asyncio.sleep(0)
+        request = served_request(epoch, _body)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not epoch.waiting:
+                await asyncio.sleep(0)
         # Waiting: it cannot move, so it is out of the in-flight count; not yet driving.
         assert (len(epoch.waiting), epoch.driving, epoch.in_flight) == (1, set(), 0)
         # The holder only synchronizes: it applies no reload.
         assert not reload_gate.reloading
-    await inside.wait()
+    await wait_reached(inside, "the body")
     (state,) = epoch.driving
     # Driving: out of the in-flight count, no longer waiting.
     assert (epoch.waiting, epoch.in_flight, state.slot_released) == (set(), 0, True)
-    await after_gate.wait()
+    await wait_reached(after_gate, "the request past the gate")
     assert epoch.driving == {state}, "a driver stays recorded after the gated body until its request ends"
     assert not reload_gate.reloading
     finish.set()
@@ -771,15 +693,16 @@ async def test_synchronized_records_the_request_as_waiting_only_while_it_waits()
     async def _body() -> None:
         async with reload_gate.synchronized():
             inside.set()
-            await finish.wait()
+            await park_until(finish)
 
     async with reload_gate.synchronized():
-        request = _serve_on(epoch, _body)
-        while not epoch.waiting:
-            await asyncio.sleep(0)
+        request = served_request(epoch, _body)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not epoch.waiting:
+                await asyncio.sleep(0)
         # Waiting: out of the in-flight count while it cannot move.
         assert epoch.in_flight == 0
-    await inside.wait()
+    await wait_reached(inside, "the body")
     # Holding the gate as a pass-through: ordinary in-flight work again.
     assert (epoch.waiting, epoch.driving, epoch.in_flight) == (set(), set(), 1)
     finish.set()
@@ -797,9 +720,10 @@ async def test_a_waiter_cancelled_on_the_gate_leaves_no_record() -> None:
             raise AssertionError("never acquires")  # pragma: no cover
 
     async with reload_gate.synchronized():
-        request = _serve_on(epoch, _body)
-        while not epoch.waiting:
-            await asyncio.sleep(0)
+        request = served_request(epoch, _body)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not epoch.waiting:
+                await asyncio.sleep(0)
         request.cancel()
         with pytest.raises(asyncio.CancelledError):
             await request

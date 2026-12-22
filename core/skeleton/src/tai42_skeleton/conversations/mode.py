@@ -23,7 +23,6 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Literal
 
-from tai42_contract.agent import Agent
 from tai42_contract.conversations import CONVERSATION_MODES, ConversationMode, ConversationRoute
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
@@ -147,55 +146,9 @@ async def default_mode_for_routes(manager: BaseConversationsManager, route_names
     return "agent"
 
 
-def supports_thread_append(agent: Agent) -> bool:
-    """Whether ``agent`` implements :meth:`Agent.append_thread_messages` rather than the ABC default.
-
-    A memoryless target (the default) has no thread memory to feed, so its turns skip the
-    memory catch-up; a memory-holding target has the thread's unseen exchanges appended once,
-    right before its run.
-    """
-    return type(agent).append_thread_messages is not Agent.append_thread_messages
-
-
-class NoBridgeTurnError(RuntimeError):
-    """``set_conversation_mode`` was called with no bridge turn in flight, so there is no conversation.
-
-    There is no current conversation whose mode to set — a builtin used outside an agent
-    turn refuses loudly rather than acting on nothing. Programmatic callers set a
-    thread's mode through the ``PUT /thread/mode`` door instead, which names its thread
-    explicitly.
-    """
-
-
-async def set_current_thread_mode(mode: str) -> ConversationMode:
-    """Set the CURRENT bridge turn's thread mode to ``mode``, returning the stored value.
-
-    The feature body behind the ``set_conversation_mode`` builtin tool.
-
-    Reads the turn-scoped bridge context an agent turn establishes and keys the mode override
-    on its ``thread_id`` (the same thread the turn ran on, and the next one reads). Called
-    outside a bridge turn (no context) it raises :class:`NoBridgeTurnError`; a ``mode`` outside
-    the vocabulary is a loud ``ValueError``.
-    """
-    checked = _validate_mode(mode)
-    from tai42_skeleton.conversations.cache import get_conversations_manager
-    from tai42_skeleton.conversations.turn_context import current_bridge_turn
-
-    context = current_bridge_turn()
-    if context is None:
-        raise NoBridgeTurnError(
-            "set_conversation_mode was called outside a bridge turn; there is no current conversation whose "
-            "mode to set. Set a thread's mode through the PUT /thread/mode door instead."
-        )
-    return await get_conversations_manager().modes.set_mode(context.thread_id, checked)
-
-
 __all__ = [
     "ConversationModeStore",
-    "NoBridgeTurnError",
     "default_mode",
     "default_mode_for_routes",
     "effective_mode",
-    "set_current_thread_mode",
-    "supports_thread_append",
 ]

@@ -8,16 +8,15 @@ import base64
 
 import pytest
 from fastmcp.utilities.types import Image
-from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.template import ImageReference
 
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 from tai42_skeleton.template import sources as sources_mod
-from tai42_skeleton.template.media import MediaBlock
 
-from .._fakes.listing import keys_under
-from .._fakes.template_holders import app_held_templates, app_write_refused_by
+from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.stored_use import EveryStoredIdUsable
+from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 
 # A 1x1 transparent PNG — real bytes so Magika classifies it as an image.
 _PNG = base64.b64decode(
@@ -25,57 +24,20 @@ _PNG = base64.b64decode(
 )
 
 
-class _BinStorage(Storage):
-    """A binary-native in-memory store (path -> bytes)."""
-
-    def __init__(self, items: dict[str, bytes] | None = None) -> None:
-        self.items: dict[str, bytes] = dict(items or {})
-
-    async def load(self, path: str) -> str:
-        try:
-            return self.items[path].decode("utf-8")
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(sorted(self.items), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        self.items[path] = content.encode("utf-8")
-
-    async def delete(self, path: str) -> None:
-        self.items.pop(path, None)
-
-    async def delete_dir(self, path: str) -> None:
-        prefix = path.rstrip("/") + "/"
-        for key in [k for k in self.items if k.startswith(prefix)]:
-            del self.items[key]
-
-    async def load_bytes(self, path: str) -> bytes:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
-
-    async def stat(self, path: str) -> ObjectStat:
-        import mimetypes
-
-        content_type, _ = mimetypes.guess_type(path)
-        return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
-
-
 def _manager(items: dict[str, bytes] | None = None) -> ResourceManager:
+    return _manager_over(InMemoryBytesStorage(items))
+
+
+def _manager_over(store: InMemoryBytesStorage) -> ResourceManager:
     registry = StorageRegistry()
-    store = _BinStorage(items)
     registry.register_storage(lambda: store)  # type: ignore[arg-type]
     return ResourceManager(
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
+        stored_uses=EveryStoredIdUsable,
     )
 
 
@@ -100,8 +62,9 @@ async def test_load_data_uri_is_decoded() -> None:
 
 
 async def test_load_storage_id_reads_bytes_and_mime() -> None:
-    manager = _manager({"docs/note.txt": b"body"})
-    data, mime = await manager.load("docs/note.txt")
+    store = InMemoryBytesStorage()
+    store.put("docs/note.txt", b"body", "text/plain")
+    data, mime = await _manager_over(store).load("docs/note.txt")
     assert data == b"body"
     assert mime == "text/plain"
 
@@ -169,8 +132,9 @@ async def test_resolve_image_non_image_data_uri_raises() -> None:
 
 
 async def test_resolve_image_storage_id_emits_base64_data_uri() -> None:
-    manager = _manager({"logo.png": _PNG})
-    ref = await manager.resolve_image("logo.png")
+    store = InMemoryBytesStorage()
+    store.put("logo.png", _PNG, "image/png")
+    ref = await _manager_over(store).resolve_image("logo.png")
     expected = "data:image/png;base64," + base64.b64encode(_PNG).decode("ascii")
     assert ref == ImageReference(url=expected, mime="image/png")
 
@@ -193,8 +157,3 @@ async def test_resolve_image_non_image_bytes_raises() -> None:
     manager = _manager()
     with pytest.raises(ValueError, match="requires an image"):
         await manager.resolve_image(b"just some plain text bytes, not an image")
-
-
-def test_media_block_alias_covers_fastmcp_union() -> None:
-    # ``MediaBlock`` is the fastmcp media union used for isinstance narrowing.
-    assert isinstance(Image(data=_PNG, format="png"), MediaBlock)

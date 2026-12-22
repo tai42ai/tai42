@@ -18,12 +18,16 @@ from tai42_contract.plugins import PluginSpec
 from tai42_skeleton.marketplace.compat import registry_range_admits, running_contract_version
 from tai42_skeleton.marketplace.errors import (
     ContractIncompatibleError,
+    InstallStateError,
     LocalStateError,
     MalformedRefError,
     RegistryResponseError,
     VersionRefusedError,
 )
 from tai42_skeleton.marketplace.store import InstallRecord
+
+#: The source an install from an MCP server's address records; such a row has no registry listing.
+ADDRESS_SOURCE = "address"
 
 
 def prepare_resolved(resolved: dict[str, Any]) -> tuple[PluginSpec, str]:
@@ -106,6 +110,38 @@ def parse_ref(ref: str) -> tuple[str, str]:
     if namespace != namespace.lower() or name != name.lower():
         raise MalformedRefError(f"ref must be lowercase 'namespace/name', got {ref!r}")
     return namespace, name
+
+
+def registry_listing(row: InstallRecord) -> tuple[str, str] | None:
+    """The ``(namespace, name)`` of ``row``'s registry listing; ``None`` for an install from an address.
+
+    A stored ref that does not parse is corrupt local state (:class:`LocalStateError`, a 500).
+    """
+    if row.source == ADDRESS_SOURCE:
+        return None
+    try:
+        return parse_ref(row.ref)
+    except MalformedRefError as exc:
+        raise LocalStateError(f"the stored ref {row.ref!r} is corrupt") from exc
+
+
+def no_registry_listing_message(ref: str) -> str:
+    """The words saying ``ref``, an install from an address, has no registry listing."""
+    return f"{ref} was installed from an address and has no registry listing"
+
+
+def listing_for_resolve(ref: str, row: InstallRecord | None) -> tuple[str, str]:
+    """The ``(namespace, name)`` a registry resolve of ``ref`` names; ``row`` is ``ref``'s install, if any.
+
+    An installed ``ref`` names its :func:`registry_listing`, refused where it has none
+    (:class:`InstallStateError`, a 409); a ``ref`` naming no install is parsed by :func:`parse_ref`.
+    """
+    if row is None:
+        return parse_ref(ref)
+    listing = registry_listing(row)
+    if listing is None:
+        raise InstallStateError(no_registry_listing_message(ref))
+    return listing
 
 
 def spec_from_row(row: InstallRecord) -> PluginSpec:

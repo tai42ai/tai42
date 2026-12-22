@@ -16,82 +16,52 @@ from typing import Any
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.identity import ApiKeyIdentityProvider
 from tai42_contract.app.responses import FanoutSummary
-from tai42_kit.access_control import registry
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
 from tai42_skeleton.access_control import backup as ac_backup
-from tai42_skeleton.access_control import store as store_module
+from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import backup as backup_ops
 from tai42_skeleton.operations.backup import import_backup
 
-from .._fakes.recording_storage import RecordingStorage
-from ..access_control.conftest import FakeAccessControlPg, make_pg_ctx
+from .._deployment_settings import turn_default_database_on
+from .._fakes.memory_storage import InMemoryBytesStorage
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_file_ownership import (
+    FailingHolds,
+    MemoryStoredFileOwnership,
+    install_stored_file_ownership,
+)
+from .._identity_provider import install_sole_identity_provider
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    SpyApiKeyProvider,
+    install_access_control_pg,
+    install_access_control_redis,
+)
 from ..access_control.conftest import FakeRedis as FakeAccessControlRedis
-from ..access_control.conftest import make_client_ctx as make_access_control_client_ctx
-
-
-class _SpyProvider(ApiKeyIdentityProvider):
-    """In-memory api-key identity provider modelling the record store the real
-    ``tai42-identity-redis`` plugin owns, so the section can be driven without a plugin."""
-
-    def __init__(self) -> None:
-        self.identities: dict[str, str] = {}
-        self.provision_owners: dict[str, str | None] = {}
-
-    async def validate_token(self, token: str):  # pragma: no cover - unused here
-        return None
-
-    async def provision(self, user_id: str, description: str, *, owner_user_id: str | None = None) -> str:
-        self.provision_owners[user_id] = owner_user_id
-        self.identities[user_id] = description
-        return f"sk-{user_id}"
-
-    async def revoke(self, user_id: str) -> bool:  # pragma: no cover - unused here
-        return self.identities.pop(user_id, None) is not None
-
-    async def update_description(self, user_id: str, description: str) -> bool:  # pragma: no cover - unused here
-        if user_id not in self.identities:
-            return False
-        self.identities[user_id] = description
-        return True
-
-    async def list_identities(self) -> list[tuple[str, str]]:
-        return list(self.identities.items())
-
-
-@pytest.fixture(autouse=True)
-def _isolate_identity_registry():
-    saved = dict(registry._PROVIDERS._generation.committed())
-    try:
-        yield
-    finally:
-        registry._PROVIDERS._generation.committed().clear()
-        registry._PROVIDERS._generation.committed().update(saved)
 
 
 @pytest.fixture
 def pg(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
     """The policy store over a fake Postgres, wired through the store module's seam."""
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+    turn_default_database_on(monkeypatch)
     fake = FakeAccessControlPg()
     # The owner principal every minted/re-minted key in this suite belongs to.
     fake.add_principal("owner-1", kind="human", display_name="Owner One")
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
+    install_access_control_pg(monkeypatch, fake)
     return fake
 
 
 @pytest.fixture
-def provider(monkeypatch: pytest.MonkeyPatch) -> _SpyProvider:
+def provider(monkeypatch: pytest.MonkeyPatch) -> SpyApiKeyProvider:
     """Register a spy as the default ``"redis"`` provider and wire the AC Redis the
     context delete + version bump touch."""
-    spy = _SpyProvider()
-    registry._PROVIDERS._generation.committed()["redis"] = lambda _settings: spy
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_access_control_client_ctx(FakeAccessControlRedis()))
-    monkeypatch.setattr(policy_version, "client_ctx", make_access_control_client_ctx(FakeAccessControlRedis()))
+    spy = SpyApiKeyProvider()
+    install_sole_identity_provider(spy)
+    install_access_control_redis(monkeypatch, FakeAccessControlRedis())
     return spy
 
 
@@ -107,7 +77,7 @@ def _token(user_id: str, description: str = "restored", owner: str = "owner-1") 
 
 
 async def test_import_re_mints_an_orphan_and_leaves_its_policy_unchanged(
-    pg: FakeAccessControlPg, provider: _SpyProvider
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
 ) -> None:
     owner = "owner-1"
     policy_data = {KEY_FINGERPRINT_CLAIM: "fp-1", OWNER_USER_ID_CLAIM: owner}
@@ -126,7 +96,7 @@ async def test_import_re_mints_an_orphan_and_leaves_its_policy_unchanged(
     assert pg.policy_body("orphan") == body_before
 
 
-async def test_import_skips_a_live_key(pg: FakeAccessControlPg, provider: _SpyProvider) -> None:
+async def test_import_skips_a_live_key(pg: FakeAccessControlPg, provider: SpyApiKeyProvider) -> None:
     await api_key_lifecycle.add_user_api_key("live", "live-desc", ["*"], owner_user_id="owner-1")
     report = await ac_backup.import_access_control({"tokens": [_token("live")]}, "skip")
     # Policy AND identity present: left in place, never re-minted.
@@ -136,7 +106,9 @@ async def test_import_skips_a_live_key(pg: FakeAccessControlPg, provider: _SpyPr
     assert provider.identities["live"] == "live-desc"
 
 
-async def test_import_skips_an_account_row_without_minting(pg: FakeAccessControlPg, provider: _SpyProvider) -> None:
+async def test_import_skips_an_account_row_without_minting(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
     pg.add_policy("account", scopes=["hooks"])
     report = await ac_backup.import_access_control({"tokens": [_token("account")]}, "skip")
     # A role-assigned account row (no fingerprint, no identity) is never overwritten with a key.
@@ -146,7 +118,7 @@ async def test_import_skips_an_account_row_without_minting(pg: FakeAccessControl
     assert pg.policy_body("account")["scopes"] == ["hooks"]
 
 
-async def test_import_mints_an_absent_token(pg: FakeAccessControlPg, provider: _SpyProvider) -> None:
+async def test_import_mints_an_absent_token(pg: FakeAccessControlPg, provider: SpyApiKeyProvider) -> None:
     report = await ac_backup.import_access_control({"tokens": [_token("fresh")]}, "skip")
     # No policy row for this user id: a brand-new key is minted.
     assert report.created == 1
@@ -158,7 +130,9 @@ async def test_import_mints_an_absent_token(pg: FakeAccessControlPg, provider: _
 # -- principals travel with the section --------------------------------------
 
 
-async def test_export_carries_principals_with_their_policy(pg: FakeAccessControlPg, provider: _SpyProvider) -> None:
+async def test_export_carries_principals_with_their_policy(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
     pg.add_policy("owner-1", scopes=["*"])
     doc = await ac_backup.export_access_control()
     assert len(doc["principals"]) == 1
@@ -171,7 +145,7 @@ async def test_export_carries_principals_with_their_policy(pg: FakeAccessControl
     assert exported["policy"]["scopes"] == ["*"]
 
 
-async def test_import_restores_principals_before_tokens(pg: FakeAccessControlPg, provider: _SpyProvider) -> None:
+async def test_import_restores_principals_before_tokens(pg: FakeAccessControlPg, provider: SpyApiKeyProvider) -> None:
     # A fresh principal (owner-2) and a key owned by it: the principal is created FIRST so
     # the token's owner-required mint finds it provisioned.
     payload = {
@@ -198,8 +172,64 @@ async def test_import_restores_principals_before_tokens(pg: FakeAccessControlPg,
     assert any(row["user_id"] == "k1" for row in report.details["new_api_keys"])
 
 
+def _archived_principal(user_id: str, kind: str, scopes: list[str]) -> dict[str, Any]:
+    return {
+        "user_id": user_id,
+        "kind": kind,
+        "display_name": user_id,
+        "created_by": None,
+        "disabled": False,
+        "created_at": None,
+        "policy": {"scopes": scopes, "policy_data": {}, "condition": None},
+    }
+
+
+async def test_import_restores_the_deployment_s_own_principal_from_its_archive_row(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
+    payload = {"principals": [_archived_principal("deployment", "deployment", [])], "tokens": []}
+    report = await ac_backup.import_access_control(payload, "skip")
+    assert report.errors == []
+    restored = pg.principal("deployment")
+    assert restored is not None
+    assert (restored["kind"], restored["display_name"], restored["created_by"]) == ("deployment", "deployment", None)
+    assert pg.policy_body("deployment") == {"scopes": [], "policy_data": {}, "condition": None}
+
+
+async def test_import_refuses_an_admin_policy_on_the_deployment_s_own_archive_row(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
+    payload = {"principals": [_archived_principal("deployment", "deployment", ["*"])], "tokens": []}
+    report = await ac_backup.import_access_control(payload, "skip")
+    assert pg.principal("deployment") is None
+    assert pg.policy("deployment") is None
+    refusal = "principal 'deployment' is the deployment's own and is never made an admin"
+    assert report.errors == [f"principal 'deployment': {refusal}"]
+
+
+async def test_import_refuses_the_deployment_s_id_under_another_kind(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
+    payload = {"principals": [_archived_principal("deployment", "service", [])], "tokens": []}
+    report = await ac_backup.import_access_control(payload, "skip")
+    assert pg.principal("deployment") is None
+    refusal = "principal id 'deployment' is the deployment's own; choose another id"
+    assert report.errors == [f"principal 'deployment': {refusal}"]
+
+
+async def test_import_refuses_the_deployment_kind_under_another_id(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
+    payload = {"principals": [_archived_principal("bot-2", "deployment", [])], "tokens": []}
+    report = await ac_backup.import_access_control(payload, "skip")
+    assert pg.principal("bot-2") is None
+    assert pg.policy("bot-2") is None
+    refusal = "principal kind 'deployment' is the deployment's own alone; 'bot-2' cannot take it"
+    assert report.errors == [f"principal 'bot-2': {refusal}"]
+
+
 async def test_import_restores_a_key_owned_by_a_disabled_principal(
-    pg: FakeAccessControlPg, provider: _SpyProvider, monkeypatch: pytest.MonkeyPatch
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A key keeps living when its owner principal is disabled after the mint, so an archive
     # can hold a disabled principal with a key it owns. The restore re-mints that key while
@@ -221,7 +251,7 @@ async def test_import_restores_a_key_owned_by_a_disabled_principal(
     owner_disabled_at_mint: list[bool] = []
     spy_provision = provider.provision
 
-    async def _provision(user_id: str, description: str, *, owner_user_id: str | None = None) -> str:
+    async def _provision(user_id: str, description: str, *, owner_user_id: str) -> str:
         owner_disabled_at_mint.append(pg.principal("owner-2")["disabled"])
         return await spy_provision(user_id, description, owner_user_id=owner_user_id)
 
@@ -237,7 +267,7 @@ async def test_import_restores_a_key_owned_by_a_disabled_principal(
 
 
 async def test_an_import_that_raises_at_a_key_mint_leaves_an_archived_disabled_principal_disabled(
-    pg: FakeAccessControlPg, provider: _SpyProvider, monkeypatch: pytest.MonkeyPatch
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # A provider fault at the key mint propagates out of the import; the principal restored
     # before it keeps the archived disabled state rather than coming back enabled.
@@ -267,7 +297,7 @@ async def test_an_import_that_raises_at_a_key_mint_leaves_an_archived_disabled_p
 
 
 async def test_import_reports_a_mapping_of_a_route_public_by_its_declaration(
-    pg: FakeAccessControlPg, provider: _SpyProvider
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
 ) -> None:
     # The scope writer refuses a declared-public route; the restore names it and restores the rest.
     pg.add_route("/api/things", "things")
@@ -280,7 +310,7 @@ async def test_import_reports_a_mapping_of_a_route_public_by_its_declaration(
     assert pg.route("/api/x")["scope_id"] == "things"
 
 
-async def test_import_existing_principal_is_a_clean_skip(pg: FakeAccessControlPg, provider: _SpyProvider) -> None:
+async def test_import_existing_principal_is_a_clean_skip(pg: FakeAccessControlPg, provider: SpyApiKeyProvider) -> None:
     # owner-1 already exists (seeded): a restore never overwrites the identity.
     payload = {
         "principals": [
@@ -301,7 +331,9 @@ async def test_import_existing_principal_is_a_clean_skip(pg: FakeAccessControlPg
     assert pg.principal("owner-1")["display_name"] == "Owner One"  # untouched
 
 
-async def test_import_principal_keeps_a_surviving_policy_row(pg: FakeAccessControlPg, provider: _SpyProvider) -> None:
+async def test_import_principal_keeps_a_surviving_policy_row(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
     # A Redis-only loss recovered from Postgres: the principal row is gone but its policy
     # row survives. The restore creates the principal row and KEEPS the live policy (the
     # Postgres rows are the source of truth), never raising on the existing policy.
@@ -332,7 +364,7 @@ async def test_import_principal_keeps_a_surviving_policy_row(pg: FakeAccessContr
 
 
 async def test_import_ownerless_token_is_a_loud_per_token_error(
-    pg: FakeAccessControlPg, provider: _SpyProvider
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
 ) -> None:
     # A minted token with no owner claim is an ownerless key row: a loud per-token error,
     # never re-minted ownerless.
@@ -344,8 +376,19 @@ async def test_import_ownerless_token_is_a_loud_per_token_error(
     assert "k1" not in provider.identities
 
 
+async def test_import_token_whose_condition_is_no_templated_text_is_a_per_token_error_naming_the_rule(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
+    payload = {"tokens": [_token("k1") | {"condition": {"content": 1}}]}
+    report = await ac_backup.import_access_control(payload, "skip")
+    assert report.created == 0
+    assert report.skipped == 1
+    assert report.errors == ["token 'k1': content: Input should be a valid string"]
+    assert "k1" not in provider.identities
+
+
 async def test_import_token_carrying_a_disabled_claim_is_a_loud_per_token_error(
-    pg: FakeAccessControlPg, provider: _SpyProvider
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
 ) -> None:
     # A key has no ``disabled`` state of its own (it is revoked; a principal is disabled
     # through its own archive entry), so the mint refuses the claim and nothing is restored.
@@ -400,13 +443,15 @@ async def _seed_export_fixture(pg: FakeAccessControlPg) -> None:
     )
 
 
-async def test_export_is_byte_equal_to_the_golden_document(pg: FakeAccessControlPg, provider: _SpyProvider) -> None:
+async def test_export_is_byte_equal_to_the_golden_document(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
+) -> None:
     await _seed_export_fixture(pg)
     doc = await ac_backup.export_access_control()
     assert json.dumps(doc, sort_keys=True) == _GOLDEN_EXPORT
 
 
-async def test_export_default_policy_body_is_a_fresh_copy(pg: FakeAccessControlPg, provider: _SpyProvider) -> None:
+async def test_export_default_policy_body_is_a_fresh_copy(pg: FakeAccessControlPg, provider: SpyApiKeyProvider) -> None:
     pg.add_principal("bare-2", kind="service", display_name="Bare Two")
     doc = await ac_backup.export_access_control()
     exported = next(p for p in doc["principals"] if p["user_id"] == "bare-2")
@@ -426,17 +471,13 @@ class _Recorder:
 
 _RECORDED_STORE_METHODS = (
     "get_principal",
-    "create_principal",
-    "get_policy_body",
-    "create_policy",
-    "set_principal_disabled",
     "add_url_to_scope",
     "pin_route_public",
 )
 
 
 @pytest.fixture
-def recorder(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, provider: _SpyProvider) -> _Recorder:
+def recorder(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, provider: SpyApiKeyProvider) -> _Recorder:
     rec = _Recorder()
     for name in _RECORDED_STORE_METHODS:
         original = getattr(PostgresAccessControlStore, name)
@@ -449,6 +490,13 @@ def recorder(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, provider:
             return _spy
 
         monkeypatch.setattr(PostgresAccessControlStore, name, _make(name, original))
+    restore_principal = management.restore_principal
+
+    async def _restore_principal(*args: Any) -> dict[str, Any]:
+        rec.calls.append(("restore_principal", *args))
+        return await restore_principal(*args)
+
+    monkeypatch.setattr(management, "restore_principal", _restore_principal)
     original_bump = policy_version.bump_policy_version
 
     async def _bump() -> int | None:
@@ -459,6 +507,9 @@ def recorder(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, provider:
     return rec
 
 
+_ALLOW_ALL_POLICY = {"scopes": ["*"], "policy_data": {}, "condition": None}
+
+
 def _principal_entry(user_id: str, *, disabled: bool = False, policy: dict[str, Any] | None = None) -> dict[str, Any]:
     return {
         "user_id": user_id,
@@ -467,7 +518,7 @@ def _principal_entry(user_id: str, *, disabled: bool = False, policy: dict[str, 
         "created_by": "owner-1",
         "disabled": disabled,
         "created_at": None,
-        "policy": policy if policy is not None else {"scopes": ["*"], "policy_data": {}, "condition": None},
+        "policy": policy if policy is not None else _ALLOW_ALL_POLICY,
     }
 
 
@@ -481,10 +532,7 @@ async def test_restore_store_calls_in_order_with_one_bump_at_the_end(recorder: _
     assert report.errors == []
     assert recorder.calls == [
         ("get_principal", "p-new"),
-        ("create_principal", "p-new", "service", "p-new", "owner-1"),
-        ("get_policy_body", "p-new"),
-        ("create_policy", "p-new", ["*"], {}, None),
-        ("set_principal_disabled", "p-new", True),
+        ("restore_principal", "p-new", "service", "p-new", "owner-1", _ALLOW_ALL_POLICY, True),
         ("add_url_to_scope", "things", "/api/things", None),
         ("bump",),
     ]
@@ -513,8 +561,6 @@ async def test_disabled_only_restore_flips_the_principal_and_bumps_once(
     payload = {"principals": [_principal_entry("p-dis", disabled=True, policy={"scopes": [], "policy_data": {}})]}
     report = await ac_backup.import_access_control(payload, "skip")
     assert report.created == 1
-    assert ("set_principal_disabled", "p-dis", True) in recorder.calls
-    assert not any(call[0] == "create_policy" for call in recorder.calls)
     assert [call for call in recorder.calls if call == ("bump",)] == [("bump",)]
     assert pg.principal("p-dis")["disabled"] is True
     assert pg.policy_body("p-dis")["policy_data"] == {"role": "editor", "disabled": True}
@@ -528,7 +574,6 @@ async def test_enabled_restore_drops_a_marker_carried_by_the_archived_policy(
     payload = {"principals": [_principal_entry("p-on", disabled=False, policy=policy)]}
     report = await ac_backup.import_access_control(payload, "skip")
     assert report.errors == []
-    assert ("set_principal_disabled", "p-on", False) in recorder.calls
     assert pg.principal("p-on")["disabled"] is False
     assert pg.policy_body("p-on")["policy_data"] == {"role": "editor"}
 
@@ -540,7 +585,6 @@ async def test_enabled_restore_clears_a_stale_marker_on_a_surviving_policy_row(
     payload = {"principals": [_principal_entry("p-live", disabled=False)]}
     report = await ac_backup.import_access_control(payload, "skip")
     assert report.created == 1
-    assert not any(call[0] == "create_policy" for call in recorder.calls)
     assert pg.principal("p-live")["disabled"] is False
     assert pg.policy_body("p-live")["policy_data"] == {"role": "editor"}
 
@@ -552,45 +596,30 @@ async def test_existing_principal_restore_writes_nothing_and_does_not_bump(recor
     assert recorder.calls == [("get_principal", "owner-1")]
 
 
-# -- the three management wrappers each record their change --------------------
+# -- the restore's write records its change ------------------------------------
 
 
 async def _bumps_of(recorder: _Recorder) -> int:
     return sum(1 for call in recorder.calls if call == ("bump",))
 
 
-async def test_create_principal_row_marks_the_batch_changed(recorder: _Recorder, pg: FakeAccessControlPg) -> None:
+async def test_restore_principal_marks_the_batch_changed(recorder: _Recorder, pg: FakeAccessControlPg) -> None:
     async with policy_version.policy_write_batch():
-        await management.create_principal_row("w-1", "service", "W One", "owner-1")
+        await management.restore_principal("w-1", "service", "W One", "owner-1", {"scopes": ["*"]}, True)
         assert await _bumps_of(recorder) == 0
     assert await _bumps_of(recorder) == 1
     assert pg.principal("w-1")["created_by"] == "owner-1"
+    assert pg.principal("w-1")["disabled"] is True
+    assert pg.policy_body("w-1") == {"scopes": ["*"], "policy_data": {"disabled": True}, "condition": None}
 
 
-async def test_create_principal_policy_marks_the_batch_changed(recorder: _Recorder, pg: FakeAccessControlPg) -> None:
-    async with policy_version.policy_write_batch():
-        await management.create_principal_policy("w-2", ["*"], {"k": "v"}, None)
-        assert await _bumps_of(recorder) == 0
+async def test_restore_principal_bumps_once_at_once_outside_a_batch(
+    recorder: _Recorder, pg: FakeAccessControlPg
+) -> None:
+    await management.restore_principal("w-3", "service", "W Three", None, {"scopes": []}, False)
     assert await _bumps_of(recorder) == 1
-    assert pg.policy_body("w-2") == {"scopes": ["*"], "policy_data": {"k": "v"}, "condition": None}
-
-
-async def test_set_principal_disabled_row_marks_the_batch_changed(recorder: _Recorder, pg: FakeAccessControlPg) -> None:
-    pg.add_policy("owner-1", scopes=["*"])
-    async with policy_version.policy_write_batch():
-        await management.set_principal_disabled_row("owner-1", True)
-        assert await _bumps_of(recorder) == 0
-    assert await _bumps_of(recorder) == 1
-    assert pg.principal("owner-1")["disabled"] is True
-
-
-async def test_each_wrapper_bumps_at_once_outside_a_batch(recorder: _Recorder, pg: FakeAccessControlPg) -> None:
-    await management.create_principal_row("w-3", "service", "W Three", None)
-    assert await _bumps_of(recorder) == 1
-    await management.create_principal_policy("w-3", [], {}, None)
-    assert await _bumps_of(recorder) == 2
-    await management.set_principal_disabled_row("w-3", True)
-    assert await _bumps_of(recorder) == 3
+    assert pg.principal("w-3")["disabled"] is False
+    assert pg.policy_body("w-3") == {"scopes": [], "policy_data": {}, "condition": None}
 
 
 # -- a stored template id a restored condition names -------------------------
@@ -599,11 +628,12 @@ _ACL_LINE = "stored id 'jq/acl' at condition is not a stored template"
 
 
 @pytest.fixture
-def store(monkeypatch: pytest.MonkeyPatch) -> RecordingStorage:
+def store(monkeypatch: pytest.MonkeyPatch) -> InMemoryBytesStorage:
     """An empty content store installed as the app's provider, serving the store section and the id check."""
-    storage = RecordingStorage()
+    storage = InMemoryBytesStorage()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", storage)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", None)
+    install_stored_file_ownership(monkeypatch, MemoryStoredFileOwnership())
     return storage
 
 
@@ -624,7 +654,7 @@ def _gated_token(user_id: str) -> dict[str, Any]:
 
 
 async def test_import_reports_a_token_naming_an_id_the_store_lacks(
-    pg: FakeAccessControlPg, provider: _SpyProvider, store: RecordingStorage
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: InMemoryBytesStorage
 ) -> None:
     report = await ac_backup.import_access_control({"tokens": [_gated_token("k-gated")]}, "skip")
     assert report.errors == [f"token 'k-gated': {_ACL_LINE}"]
@@ -634,7 +664,7 @@ async def test_import_reports_a_token_naming_an_id_the_store_lacks(
 
 
 async def test_import_reports_a_principal_naming_an_id_the_store_lacks(
-    pg: FakeAccessControlPg, provider: _SpyProvider, store: RecordingStorage
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: InMemoryBytesStorage
 ) -> None:
     report = await ac_backup.import_access_control({"principals": [_gated_principal("owner-2")]}, "skip")
     assert report.errors == [f"principal 'owner-2': {_ACL_LINE}"]
@@ -644,7 +674,7 @@ async def test_import_reports_a_principal_naming_an_id_the_store_lacks(
 
 
 async def test_import_leaves_no_principal_row_when_its_policy_is_refused(
-    pg: FakeAccessControlPg, provider: _SpyProvider
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
 ) -> None:
     entry = _principal_entry("owner-2", policy={"scopes": ["no-such-scope"], "policy_data": {}, "condition": None})
     report = await ac_backup.import_access_control({"principals": [entry]}, "skip")
@@ -655,23 +685,165 @@ async def test_import_leaves_no_principal_row_when_its_policy_is_refused(
     assert pg.policy("owner-2") is None
 
 
-async def test_a_template_in_the_same_archive_restores_before_the_rows_naming_it(
-    pg: FakeAccessControlPg, provider: _SpyProvider, store: RecordingStorage, monkeypatch: pytest.MonkeyPatch
-) -> None:
+def _archive_with_acl(ownership: dict[str, Any]) -> dict[str, Any]:
+    """An archive whose principal and token name ``jq/acl``, its storage section carrying it under ``ownership``."""
+    return {
+        "version": 1,
+        "sections": {
+            "access_control": {"principals": [_gated_principal("owner-2")], "tokens": [_gated_token("k-gated")]},
+            "storage": {
+                "jq/acl": {
+                    "content_text": ".context.ok",
+                    "content_type": "text/plain",
+                    "ownership": ownership,
+                }
+            },
+        },
+    }
+
+
+@pytest.fixture
+def local_evict(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _local_evict() -> FanoutSummary:
         return FanoutSummary(mode="local-only")
 
     monkeypatch.setattr(backup_ops, "_evict_templates_fleetwide", _local_evict)
-    document = {
-        "version": 1,
-        "sections": {
-            "access_control": {"principals": [_gated_principal("owner-2")], "tokens": [_gated_token("k-gated")]},
-            "storage": {"jq/acl": {"content_text": ".context.ok", "content_type": "text/plain"}},
-        },
-    }
+
+
+@pytest.mark.usefixtures("process_app_bound")
+@pytest.mark.usefixtures("local_evict")
+async def test_a_file_shared_with_everyone_in_the_same_archive_restores_before_the_rows_naming_it(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: InMemoryBytesStorage
+) -> None:
+    document = _archive_with_acl({"owner": "owner-1", "visibility": "shared", "shared_with": "*"})
     result = await import_backup(document, ["access_control", "storage"])
     assert result.sections["storage"].errors == []
     assert result.sections["access_control"].errors == []
     assert pg.principal("owner-2") is not None
     assert pg.policy_body("owner-2")["condition"] == {"id": "jq/acl"}
     assert provider.identities["k-gated"] == "restored"
+
+
+@pytest.mark.usefixtures("local_evict")
+@pytest.mark.parametrize(
+    "ownership", [{"owner": "owner-1"}, {"owner": "owner-1", "visibility": "shared", "shared_with": ["owner-3"]}]
+)
+@pytest.mark.usefixtures("process_app_bound")
+async def test_a_restored_principal_naming_a_file_the_archive_leaves_not_shared_with_everyone_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    store: InMemoryBytesStorage,
+    ownership: dict[str, Any],
+) -> None:
+    set_ownership_gate(monkeypatch, enable=True)
+    result = await import_backup(_archive_with_acl(ownership), ["access_control", "storage"])
+    assert result.sections["storage"].errors == []
+    assert result.sections["access_control"].errors == [
+        "principal 'owner-2': principal owner-2 names file jq/acl, which is not shared with everyone",
+        f"token 'k-gated': {_ACL_LINE}",
+    ]
+    assert pg.principal("owner-2") is None
+    assert pg.policy("owner-2") is None
+    assert "k-gated" not in provider.identities
+
+
+@pytest.mark.usefixtures("process_app_bound")
+@pytest.mark.usefixtures("local_evict")
+async def test_with_access_control_off_a_restored_principal_naming_the_one_principal_s_private_file_restores(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, store: InMemoryBytesStorage
+) -> None:
+    result = await import_backup(_archive_with_acl({"owner": "deployment"}), ["access_control", "storage"])
+    assert result.sections["storage"].errors == []
+    assert result.sections["access_control"].errors == []
+    assert pg.policy("owner-2") is not None
+    assert provider.identities["k-gated"] == "restored"
+
+
+# -- a principal's restore: its row, its policy and its flag in one guarded transaction ---------
+
+
+@pytest.fixture
+def everyone_acl(monkeypatch: pytest.MonkeyPatch) -> MemoryStoredFileOwnership:
+    """``jq/acl`` recorded as ``x``'s stored file shared with everyone, access control on."""
+    set_ownership_gate(monkeypatch, enable=True)
+    staged = MemoryStoredFileOwnership()
+    staged.own("jq/acl", "x", visibility="shared", shared_with="*")
+    return staged
+
+
+async def test_a_restore_whose_hold_s_release_raises_after_its_commit_raises_with_the_principal_landed(
+    monkeypatch: pytest.MonkeyPatch,
+    recorder: _Recorder,
+    pg: FakeAccessControlPg,
+    everyone_acl: MemoryStoredFileOwnership,
+) -> None:
+    install_stored_file_ownership(monkeypatch, FailingHolds(everyone_acl, "exit"))
+    entry = {**_gated_principal("p-gated"), "disabled": True}
+
+    with pytest.raises(ConnectionError, match=FailingHolds.EXIT_ERROR):
+        await ac_backup.import_access_control({"principals": [entry]}, "skip")
+
+    assert pg.principal("p-gated")["disabled"] is True
+    assert pg.policy_body("p-gated") == {
+        "scopes": ["*"],
+        "policy_data": {"disabled": True},
+        "condition": {"id": "jq/acl"},
+    }
+    assert await _bumps_of(recorder) == 1
+
+
+async def test_a_restore_whose_policy_the_hold_refuses_reports_it_and_leaves_nothing_and_no_bump(
+    monkeypatch: pytest.MonkeyPatch, recorder: _Recorder, pg: FakeAccessControlPg
+) -> None:
+    set_ownership_gate(monkeypatch, enable=True)
+    private = MemoryStoredFileOwnership()
+    private.own("jq/acl", "x")
+    install_stored_file_ownership(monkeypatch, private)
+
+    report = await ac_backup.import_access_control({"principals": [_gated_principal("p-gated")]}, "skip")
+
+    assert report.errors == [
+        "principal 'p-gated': principal p-gated names file jq/acl, which is not shared with everyone"
+    ]
+    assert pg.principal("p-gated") is None
+    assert pg.policy("p-gated") is None
+    assert await _bumps_of(recorder) == 0
+
+
+async def test_a_restore_of_a_principal_with_no_archived_policy_writes_the_default_policy_and_bumps_once(
+    recorder: _Recorder, pg: FakeAccessControlPg
+) -> None:
+    entry = {**_principal_entry("p-bare"), "policy": None}
+
+    report = await ac_backup.import_access_control({"principals": [entry]}, "skip")
+
+    assert report.errors == []
+    assert pg.principal("p-bare") is not None
+    assert pg.policy_body("p-bare") == dict(ac_backup.DEFAULT_POLICY_BODY)
+    assert await _bumps_of(recorder) == 1
+
+
+async def test_a_disabled_restore_sets_the_row_and_the_projection(recorder: _Recorder, pg: FakeAccessControlPg) -> None:
+    report = await ac_backup.import_access_control({"principals": [_principal_entry("p-off", disabled=True)]}, "skip")
+
+    assert report.errors == []
+    assert pg.principal("p-off")["disabled"] is True
+    assert pg.policy_body("p-off")["policy_data"] == {"disabled": True}
+    assert await _bumps_of(recorder) == 1
+
+
+async def test_a_restore_whose_flag_write_raises_leaves_neither_its_row_nor_its_policy(
+    monkeypatch: pytest.MonkeyPatch, recorder: _Recorder, pg: FakeAccessControlPg
+) -> None:
+    async def flag_fails(self: Any, user_id: str, disabled: bool) -> dict[str, Any]:
+        raise ConnectionError("the flag could not be written")
+
+    monkeypatch.setattr(PrincipalGuard, "set_disabled", flag_fails)
+
+    with pytest.raises(ConnectionError, match="could not be written"):
+        await ac_backup.import_access_control({"principals": [_principal_entry("p-off", disabled=True)]}, "skip")
+
+    assert pg.principal("p-off") is None
+    assert pg.policy("p-off") is None
+    assert await _bumps_of(recorder) == 0

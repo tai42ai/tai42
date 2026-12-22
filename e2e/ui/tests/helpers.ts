@@ -31,17 +31,8 @@ export const IDP_PORT = Number(process.env.TAI_E2E_UI_IDP_PORT ?? 8772);
 export const API_KEY =
   TARGET?.key ?? process.env.TAI_E2E_UI_API_KEY ?? 'sk-e2e-ui-DO-NOT-USE-IN-PRODUCTION-000';
 
-/** The scripted-LLM control origin the authored-agent spec drives over HTTP. */
-export const LLM_CONTROL_URL = `http://127.0.0.1:${String(LLM_PORT)}`;
-
 /** The stub OAuth IdP control origin the connectors spec flips its denial knob on. */
 export const IDP_CONTROL_URL = `http://127.0.0.1:${String(IDP_PORT)}`;
-
-/** The pinned port of the OAuth-protected MCP server fixture (its own sign-in service). */
-export const OAUTH_MCP_PORT = Number(process.env.TAI_E2E_UI_OAUTH_MCP_PORT ?? 8773);
-
-/** The fixture's MCP endpoint: the address the connectors spec adds a server by. */
-export const OAUTH_MCP_URL = `http://127.0.0.1:${String(OAUTH_MCP_PORT)}/mcp`;
 
 /**
  * The pinned marketplace coordinates, forwarded to the runner by
@@ -724,7 +715,7 @@ export async function runToolAsync(
 }
 
 /** The visitor's web-session cookie: the plugin mints it on the chat page and every
- * public web door resolves it. It carries a SECRET token only — never the visitor id. */
+ * public web route resolves it. It carries a SECRET token only — never the visitor id. */
 export const WEB_SESSION_COOKIE = 'tai_web_session';
 
 /** The plugin's session-registration key shape: a cookie token resolves to a server-side
@@ -876,7 +867,7 @@ export async function resolveCallbackTicket(interactionId: string): Promise<stri
 
 /** The server-side visitor id a web-session cookie token is registered against — the
  * conversation address a web `ask` names its recipient by (`<identity>:<visitor>`),
- * which the public doors never disclose to the client. Read from the SUT Redis. */
+ * which the public routes never disclose to the client. Read from the SUT Redis. */
 export async function resolveWebVisitorId(token: string): Promise<string> {
   const raw = await redisGet(stackRedisUrl(), `${WEB_SESSION_KEY_PREFIX}${token}`);
   if (raw === null) {

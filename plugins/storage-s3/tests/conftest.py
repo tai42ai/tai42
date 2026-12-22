@@ -13,45 +13,14 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from tai42_contract.app import tai42_app
-
-
-class _ClientCtx:
-    def __init__(self, client: Any) -> None:
-        self._client = client
-
-    async def __aenter__(self) -> Any:
-        return self._client
-
-    async def __aexit__(self, *exc: object) -> bool:
-        return False
-
-
-class _StubClients:
-    def __init__(self) -> None:
-        self.client: Any = None
-
-    def client_ctx(self, client_cls: Any, settings: Any = None, **kwargs: Any) -> _ClientCtx:
-        if self.client is None:
-            raise RuntimeError("test must set stub_clients.client before using the S3 backend")
-        return _ClientCtx(self.client)
-
-
-class _StubStorage:
-    def __init__(self) -> None:
-        self.registered: Any = None
-
-    def register_storage(self, cls: Any = None) -> Any:
-        def decorator(c: Any) -> Any:
-            self.registered = c
-            return c
-
-        return decorator(cls) if cls is not None else decorator
+from tai42_kit.clients.testing import ClientsYieldingOne
+from tai42_kit.plugins.testing import RecordingStorage
 
 
 class _StubApp:
     def __init__(self) -> None:
-        self.storage = _StubStorage()
-        self.clients = _StubClients()
+        self.storage = RecordingStorage()
+        self.clients = ClientsYieldingOne()
 
 
 _stub_app = _StubApp()

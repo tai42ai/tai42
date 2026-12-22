@@ -45,7 +45,8 @@ from tai42_skeleton.marketplace.environments.layout import (
 from tai42_skeleton.marketplace.environments.swap import point_current
 
 from tai42_e2e.binaries import tai_bin
-from tai42_e2e.db_schema import connect, history_components, public_tables
+from tai42_e2e.db_schema import history_components, public_tables
+from tai42_e2e.harness_postgres import connect_harness_postgres
 from tai42_e2e.pg import PostgresAdmin
 from tai42_e2e.settings import HarnessSettings
 
@@ -95,18 +96,6 @@ provides:
       command: tai42-serverprobe-mcp
 migrations: migrations
 """
-
-
-@pytest.fixture(scope="module")
-def harness_settings() -> HarnessSettings:
-    return HarnessSettings()
-
-
-@pytest.fixture(scope="module")
-def pg_admin(harness_settings: HarnessSettings) -> PostgresAdmin:
-    admin = PostgresAdmin(harness_settings)
-    admin.check_reachable()
-    return admin
 
 
 @pytest.fixture
@@ -261,7 +250,7 @@ def test_a_plugin_layer_chain_applies_with_skeleton(
     assert _PROBE_TABLE in public_tables(harness_settings, scratch_db)
 
     # The probe ran from the layer scan, not an install record.
-    with connect(harness_settings, scratch_db) as conn, conn.cursor() as cur:
+    with connect_harness_postgres(harness_settings, scratch_db) as conn, conn.cursor() as cur:
         cur.execute("SELECT count(*) FROM marketplace_installs")
         assert cur.fetchone() == (0,)
 

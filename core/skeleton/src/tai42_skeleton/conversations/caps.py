@@ -120,6 +120,22 @@ class _TokenBucket:
         self.tokens = min(self.tokens, float(per_hour))
 
 
+class TurnSlot:
+    """A turn's place under the global in-flight-turn ceiling, given back once: early, or as its turn ends."""
+
+    __slots__ = ("_release",)
+
+    def __init__(self, release: Callable[[], None] | None) -> None:
+        """Hold the place ``release`` gives back; ``None`` holds none."""
+        self._release = release
+
+    def give_back(self) -> None:
+        """Give the place back to the next waiting turn; a place already given back is left as it is."""
+        release, self._release = self._release, None
+        if release is not None:
+            release()
+
+
 class _ConcurrencyGate:
     """The global in-flight-turn ceiling, admitting waiters in arrival order.
 
@@ -137,12 +153,13 @@ class _ConcurrencyGate:
         self._admit_waiting()
 
     @asynccontextmanager
-    async def held(self) -> AsyncIterator[None]:
+    async def held(self) -> AsyncIterator[TurnSlot]:
         await self._acquire()
+        slot = TurnSlot(self._release)
         try:
-            yield
+            yield slot
         finally:
-            self._release()
+            slot.give_back()
 
     async def _acquire(self) -> None:
         if not self._waiters and self._in_flight < self._limit:
@@ -290,10 +307,13 @@ class TurnCaps:
         self._thread_waiters[thread_id] = waiting + 1
 
     @asynccontextmanager
-    async def run_reserved(self, thread_id: str, *, acquire_timeout_seconds: float | None = None):
+    async def run_reserved(
+        self, thread_id: str, *, acquire_timeout_seconds: float | None = None
+    ) -> AsyncIterator[TurnSlot]:
         """Run a turn holding ``thread_id``'s FIFO lock, its cross-worker lease and a global concurrency slot.
 
-        Releases the reservation :meth:`reserve_thread_slot` took when the body exits.
+        Releases the reservation :meth:`reserve_thread_slot` took when the body exits. The body is given its
+        :class:`TurnSlot`: a turn that gives it back early keeps the thread's order and lease to the body's end.
 
         ``acquire_timeout_seconds=None`` (the background turn caller) waits UNBOUNDED for the
         whole acquisition. A value bounds the ENTIRE acquisition — local FIFO lock, cross-worker
@@ -302,8 +322,8 @@ class TurnCaps:
         bound is disarmed before ``yield``, so it never fires once the turn body is running.
         """
         try:
-            async with self._acquire_thread(thread_id, acquire_timeout_seconds, with_gate=True):
-                yield
+            async with self._acquire_thread(thread_id, acquire_timeout_seconds, with_gate=True) as slot:
+                yield slot
         finally:
             self.release_thread_slot(thread_id)
 
@@ -328,8 +348,13 @@ class TurnCaps:
             self.release_thread_slot(thread_id)
 
     @asynccontextmanager
-    async def _acquire_thread(self, thread_id: str, acquire_timeout_seconds: float | None, *, with_gate: bool):
-        """Take ``thread_id``'s local FIFO lock, its cross-worker lease and, ``with_gate``, a global slot."""
+    async def _acquire_thread(
+        self, thread_id: str, acquire_timeout_seconds: float | None, *, with_gate: bool
+    ) -> AsyncIterator[TurnSlot]:
+        """Take ``thread_id``'s local FIFO lock, its cross-worker lease and, ``with_gate``, a global slot.
+
+        Yields the turn's :class:`TurnSlot`; without the gate it holds no place, as one already given back.
+        """
         lock = self._thread_locks.setdefault(thread_id, asyncio.Lock())
         async with AsyncExitStack() as stack:
             # Local lock FIRST preserves this worker's arrival order; the cross-worker lease
@@ -338,19 +363,20 @@ class TurnCaps:
             # lease across them). The bound wraps them ALL, then exits before the body: a
             # TimeoutError mid-acquire unwinds the stack (each entered context's own cancel-safe
             # release runs) and surfaces the loud 503.
+            slot = TurnSlot(None)
             try:
                 async with asyncio.timeout(acquire_timeout_seconds):
                     await stack.enter_async_context(lock)
                     await stack.enter_async_context(self._lease.held(thread_id))
                     if with_gate:
-                        await stack.enter_async_context(self._gate.held())
+                        slot = await stack.enter_async_context(self._gate.held())
             except TimeoutError as exc:
                 raise ThreadBusyError(
                     f"conversation thread {thread_id!r} is busy with an in-flight turn; the sync "
                     f"door's {acquire_timeout_seconds}s wait to acquire its turn slot elapsed; "
                     f"retry once it drains"
                 ) from exc
-            yield
+            yield slot
 
     def release_thread_slot(self, thread_id: str) -> None:
         """Give back one reservation :meth:`reserve_thread_slot` took, so an aborted accept leaves the FIFO intact."""
@@ -408,5 +434,6 @@ __all__ = [
     "AddressRateLimitedError",
     "ThreadBusyError",
     "TurnCaps",
+    "TurnSlot",
     "get_turn_caps",
 ]

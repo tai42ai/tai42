@@ -35,7 +35,7 @@ def current_record(environment: EnvironmentDir, subject: str) -> CurrentRecord:
 
     A ``current`` build without a record is incomplete, and one whose record is not the
     document a build writes does not read: each is a finding naming the record file and
-    ``tai plugins rebuild``.
+    ``tai marketplace rebuild``.
     """
     build_id = current_build(environment)
     if build_id is None:

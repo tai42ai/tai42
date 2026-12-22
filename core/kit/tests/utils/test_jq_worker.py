@@ -5,8 +5,6 @@ import json
 import pytest
 from pydantic import ValidationError
 
-pytest.importorskip("jq")
-
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import jq_worker
 from tai42_kit.utils.data.jq_errors import JqCacheBoundError, JqCompileError, JqEvaluationError

@@ -27,10 +27,9 @@ def _record(message_id: str, *, address: str = _ADDRESS, **update) -> Conversati
     fields = {
         "message_id": message_id,
         "route_name": "line",
-        "door": "channel",
+        "door": _ROUTE.door,
         "thread_id": route_thread_id("line", address),
         "client_address": address,
-        "channel": _CHANNEL,
         "our_identity": _IDENTITY,
         "origin": "client",
         "inbound_text": f"text of {message_id}",

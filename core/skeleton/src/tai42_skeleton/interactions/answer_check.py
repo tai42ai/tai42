@@ -6,22 +6,31 @@ raising :class:`~tai42_contract.interactions.AnswerMismatchError` on a mismatch 
 ``None`` when the answer conforms. The authenticated answer door, the external/typed callback
 door, a resumed run's ``visit`` and plugins all call this through the
 ``tai42_app.interactions.check_answer`` facet, so every surface applies identical rules per
-format.
+format. ``read_reply_text(question, reply)`` reads a person's typed reply as the answer it gives,
+by that same check, on every door a person answers on.
 """
 
 from __future__ import annotations
 
-from collections.abc import Callable
+import functools
+import json
+import math
+from collections.abc import Callable, Iterator
 from typing import Any
 
+import attrs
 import jsonschema
 from jsonschema.exceptions import best_match
-from jsonschema.validators import validator_for
+from jsonschema.protocols import Validator
+from jsonschema.validators import extend, validator_for
 from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, QuestionFormat
 from tai42_kit.interactions.form_vocabulary import hidden_fields
 
 from tai42_skeleton.interactions.form_shapes import FORM_FORMAT_CHECKER, scan_form_shapes
 from tai42_skeleton.interactions.schema_rules import answer_validator
+
+#: The head every schema refusal of the check opens with.
+_SCHEMA_MISMATCH_HEAD = "answer does not match schema"
 
 
 def _schema_error_field(exc: Exception) -> str | None:
@@ -42,23 +51,79 @@ def _schema_error_field(exc: Exception) -> str | None:
     return None
 
 
+def _schema_error_words(exc: Exception) -> str:
+    """The check's words for a schema fault, with no head and no field."""
+    return getattr(exc, "message", None) or str(exc)
+
+
 def _schema_error_message(exc: Exception) -> str:
     """The mismatch message for a schema failure, naming the failing ANSWER field when the error locates one.
 
     Uses ``_schema_error_field`` so a human on any surface can tell WHICH field failed; a
     pathless fault falls back to the bare message.
     """
-    message = getattr(exc, "message", None) or str(exc)
+    message = _schema_error_words(exc)
     field = _schema_error_field(exc)
     if field is not None:
-        return f"answer does not match schema at {field}: {message}"
-    return f"answer does not match schema: {message}"
+        return f"{_SCHEMA_MISMATCH_HEAD} at {field}: {message}"
+    return f"{_SCHEMA_MISMATCH_HEAD}: {message}"
 
 
-# Failures of validating/parsing untrusted input convert to a loud mismatch; any exception
-# outside these sets is a server bug and propagates. RecursionError covers recursive schemas /
-# deeply-nested answers blowing up the validator.
-_SCHEMA_VALIDATION_ERRORS = (jsonschema.ValidationError, jsonschema.SchemaError, RecursionError)
+class _KeyFault(jsonschema.ValidationError):
+    """A fault the check found in a key of the answer (``propertyNames``), never in a part of it."""
+
+
+@functools.cache
+def _naming_key_faults(validator: type[Validator]) -> type[Validator]:
+    """``validator`` whose ``propertyNames`` faults are :class:`_KeyFault` in any subschema, the check's words kept."""
+    keywords: dict[str, Callable[..., Iterator[_KeyFault]]] = {}
+    judge_keys = validator.VALIDATORS.get("propertyNames")
+    if judge_keys is not None:
+
+        def property_names(checker: Validator, names: Any, instance: Any, schema: Any) -> Iterator[_KeyFault]:
+            for fault in judge_keys(checker, names, instance, schema):
+                yield _KeyFault.create_from(fault)
+
+        keywords["propertyNames"] = property_names
+    naming = extend(validator, keywords)
+
+    def evolve(self: Validator, **changes: Any) -> Validator:
+        # A subschema naming ``$schema`` is judged by the class that dialect names, as jsonschema's
+        # own ``evolve`` picks it, and that class names key faults too.
+        schema = changes.setdefault("schema", self.schema)
+        for field in attrs.fields(type(self)):
+            if field.init:
+                changes.setdefault(field.alias, getattr(self, field.name))
+        return _naming_key_faults(validator_for(schema, default=validator))(**changes)
+
+    naming.evolve = evolve
+    return naming
+
+
+def _judges_a_key(exc: jsonschema.ValidationError) -> bool:
+    """Whether ``exc`` is a fault in a key of the answer: a :class:`_KeyFault` or a fault within one."""
+    fault: object = exc
+    while isinstance(fault, jsonschema.ValidationError):
+        if isinstance(fault, _KeyFault):
+            return True
+        fault = fault.parent
+    return False
+
+
+def _schema_fault(answer: Any, schema: dict) -> Exception | None:
+    """One run of the check of ``answer`` against ``schema``: the fault it finds, or ``None`` where it conforms."""
+    try:
+        # ``jsonschema.validate``'s own steps (the class the schema's ``$schema`` names, its
+        # meta-check, the best-matching fault), with references resolved through
+        # ``SCHEMA_REFS``, which fetches no schema.
+        validator = validator_for(schema, default=jsonschema.Draft202012Validator)
+        validator.check_schema(schema)
+        checker = answer_validator(schema, _naming_key_faults(validator), format_checker=FORM_FORMAT_CHECKER)
+        return best_match(checker.iter_errors(answer))
+    except (jsonschema.SchemaError, RecursionError) as exc:
+        # A malformed schema, and a recursive schema or deeply-nested answer blowing up the
+        # validator, are faults of the untrusted input; any other exception is a server bug.
+        return exc
 
 
 def schema_mismatch(answer: Any, schema: dict) -> tuple[str, str | None] | None:
@@ -67,18 +132,82 @@ def schema_mismatch(answer: Any, schema: dict) -> tuple[str, str | None] | None:
     ``message`` is the mismatch text, ``field`` the failing answer field's dotted path (``None``
     for a root-level or otherwise non-locatable fault). Returns ``None`` when the answer conforms.
     """
-    try:
-        # ``jsonschema.validate``'s own steps (the class the schema's ``$schema`` names, its
-        # meta-check, the best-matching fault), with references resolved through
-        # ``SCHEMA_REFS``, which fetches no schema.
-        validator = validator_for(schema, default=jsonschema.Draft202012Validator)
-        validator.check_schema(schema)
-        error = best_match(answer_validator(schema, validator, format_checker=FORM_FORMAT_CHECKER).iter_errors(answer))
-        if error is not None:
-            raise error
-    except _SCHEMA_VALIDATION_ERRORS as exc:
-        return _schema_error_message(exc), _schema_error_field(exc)
-    return None
+    fault = _schema_fault(answer, schema)
+    if fault is None:
+        return None
+    return _schema_error_message(fault), _schema_error_field(fault)
+
+
+#: What a person's wording of a fault names in place of the part of their reply the check judged.
+_REPLY_NOUN = "the reply"
+
+
+def _parts_of(value: Any, path: tuple[str | int, ...] = ()) -> Iterator[tuple[tuple[str | int, ...], Any]]:
+    """Every part of ``value`` — itself, then each member and item, depth first — with its path."""
+    yield path, value
+    if isinstance(value, dict):
+        for key, member in value.items():
+            yield from _parts_of(member, (*path, key))
+    elif isinstance(value, list):
+        for index, item in enumerate(value):
+            yield from _parts_of(item, (*path, index))
+
+
+def _judged_part_paths(exc: jsonschema.ValidationError, answer: Any) -> list[tuple[str | int, ...]]:
+    """The paths in ``answer`` of the part ``exc`` judged; none where it judged a key.
+
+    The fault's own path where the part there is the judged instance; else every part that is it,
+    since a ``false`` schema's fault carries no path — more than one where the parts share one
+    object (a small number, a short string, ``true``, ``null``).
+    """
+    if _judges_a_key(exc):
+        return []
+    part = answer
+    for step in exc.absolute_path:
+        part = part[step]
+    if part is exc.instance:
+        return [tuple(exc.absolute_path)]
+    return [path for path, found in _parts_of(answer) if found is exc.instance]
+
+
+def _without_echo(message: str, echo: str) -> str:
+    """``message`` with ``echo``, the judged part's ``repr``, put as the noun where it stands as a whole word.
+
+    jsonschema writes a judged instance into its words as a whole ``repr``: at their opening, else
+    once further on (a ``false`` schema's words end with it). Where the words open with it, a later
+    equal word is the schema's (a bound), so the opening alone is replaced.
+    """
+    if message.startswith(f"{echo} "):
+        return f"{_REPLY_NOUN}{message.removeprefix(echo)}"
+    start = message.rfind(f" {echo}")
+    end = start + 1 + len(echo)
+    if start == -1 or (end < len(message) and message[end] != " "):
+        return message
+    return f"{message[: start + 1]}{_REPLY_NOUN}{message[end:]}"
+
+
+def _person_reason(exc: Exception, answer: Any) -> str:
+    """The check's words for ``exc`` worded for the person who gave ``answer``, the reply never repeated.
+
+    No head; ``at <field>: `` where the fault has a field; and the noun in the place of the judged
+    part of the reply.
+    """
+    message = _schema_error_words(exc)
+    located = exc
+    if isinstance(exc, jsonschema.ValidationError):
+        paths = _judged_part_paths(exc, answer)
+        if paths:
+            message = _without_echo(message, repr(exc.instance))
+        if len(paths) == 1:
+            located = jsonschema.ValidationError(message, path=paths[0])
+    field = _schema_error_field(located)
+    return f"at {field}: {message}" if field is not None else message
+
+
+def schema_mismatch_reason(answer: Any, schema: dict) -> str | None:
+    """Validate ``answer`` against ``schema``; return the fault worded for a person, else ``None``."""
+    fault = _schema_fault(answer, schema)
+    return None if fault is None else _person_reason(fault, answer)
 
 
 def _check_text(_question: QuestionFormat, answer: Any) -> Any:
@@ -181,3 +310,67 @@ def check_answer(question: QuestionFormat, answer: Any) -> Any:
     if check is None:
         raise RuntimeError(f"unhandled answer_format: {question.answer_format}")
     return check(question, answer)
+
+
+#: Each reading a person's reply is read in, by the name its reason is led by.
+_TEXT_READING = "as text"
+_VALUE_READING = "as a value"
+
+
+def _parse_reply(reply: str) -> tuple[bool, Any]:
+    """``(True, value)`` for a reply that is a JSON value, ``(False, None)`` otherwise.
+
+    A non-finite number (``NaN``, ``Infinity``, a literal past a float's range) is no JSON value an
+    answer can hold; a value nested past the decoder's depth does not parse.
+    """
+    try:
+        return True, json.loads(reply, parse_constant=_refuse_json_constant, parse_float=_finite_float)
+    except (ValueError, RecursionError):
+        return False, None
+
+
+def _refuse_json_constant(constant: str) -> Any:
+    raise ValueError(f"{constant} is no JSON value")
+
+
+def _finite_float(literal: str) -> float:
+    value = float(literal)
+    if not math.isfinite(value):
+        raise ValueError(f"{literal} is past a float's range")
+    return value
+
+
+def _read_free_reply(question: QuestionFormat, reply: str) -> Any:
+    """A ``free`` ask's reply: the text the check admits, else the JSON value it admits, else a refusal."""
+    schema = (question.format_payload or {}).get("schema")
+    if schema is None:
+        parses, value = _parse_reply(reply)
+        return value if parses else reply
+    text_reason = schema_mismatch_reason(reply, schema)
+    if text_reason is None:
+        return reply
+    parses, value = _parse_reply(reply)
+    reasons = [f"{_TEXT_READING}, {text_reason}"]
+    if parses:
+        value_reason = schema_mismatch_reason(value, schema)
+        if value_reason is None:
+            return value
+        reasons.append(f"{_VALUE_READING}, {value_reason}")
+    raise AnswerMismatchError(f"{_SCHEMA_MISMATCH_HEAD}: {'; '.join(reasons)}")
+
+
+def read_reply_text(question: QuestionFormat, reply: Any) -> Any:
+    """A person's typed ``reply`` to ``question`` read as the answer it gives; ``AnswerMismatchError`` on a refusal.
+
+    A ``text`` ask's reply is the text as given and a ``free`` ask's is read by the ask's own
+    check; every other format takes a value, never a typed reply. The answer returned is then
+    checked as every answer is.
+    """
+    if question.answer_format not in (AnswerFormat.TEXT, AnswerFormat.FREE):
+        fmt = question.answer_format.value
+        article = "an" if fmt[0] in "aeiou" else "a"
+        raise AnswerMismatchError(f"{article} {fmt} ask takes answer, not answer_text")
+    reply = _check_text(question, reply)
+    if question.answer_format is AnswerFormat.TEXT:
+        return reply
+    return _read_free_reply(question, reply)

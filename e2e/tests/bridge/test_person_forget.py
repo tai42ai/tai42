@@ -28,32 +28,29 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
-import os
 import secrets
-import subprocess
-import sys
 from collections.abc import AsyncIterator, Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
-from urllib.parse import quote, urlencode
 
 import pytest
 import redis
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import RouteThreadId, parse_thread_id
 
-from tai42_e2e.binaries import tai_bin
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_TWILIO_FROM,
     BRIDGE_WHATSAPP_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID,
 )
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.tai_cli import run_tai
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
+    ECHO_START,
+    ECHO_TOOL,
     LINK_REPLY_PREFIX,
     LINKED_TEXT,
     SEND_KEY_FAMILIES,
@@ -63,8 +60,10 @@ from ._bridge_support import (
     BridgeHarness,
     extract_pair_code,
     post_inbound,
+    post_twilio_text,
+    post_whatsapp_text,
     redis_keys_naming,
-    script_reply,
+    transcript_path,
     wait_record_key_for_value,
     wait_send_to,
 )
@@ -76,20 +75,15 @@ pytestmark = [
         "kind:identity",
         "probe-tools",
         "mutable",
-        "helper:llm",
         "helper:twilio",
         "helper:whatsapp",
-        "setting:agent",
         "setting:conversations",
         "setting:router:notifications",
         "setting:tool:notify_user",
         "setting:seeded-access-control",
         "store:redis",
     ),
-    pytest.mark.skipif(
-        any(HarnessSettings().is_real(seam) for seam in ("twilio", "whatsapp", "llm")),
-        reason="FakeTwilio + FakeWhatsApp + scripted-LLM are the 'twilio'/'whatsapp'/'llm' mock leg",
-    ),
+    pytest.mark.leg("mock", "twilio", "whatsapp"),
 ]
 
 _TOOL = "e2e_record"
@@ -98,12 +92,7 @@ _TOOL = "e2e_record"
 _PAYLOAD_EXPR = "{key: .person_id, value: .message}"
 
 
-_AGENT = "tools_agent"
 _UNREACHABLE_CALLBACK = "https://127.0.0.1:9/callback"
-
-
-def _transcript_path(route_name: str, thread_id: str) -> str:
-    return f"/api/conversations/{route_name}/transcript?{urlencode({'thread_id': thread_id, 'order': 'asc'})}"
 
 
 async def test_erasing_a_linked_person_forgets_every_person_scoped_store(
@@ -119,7 +108,7 @@ async def test_erasing_a_linked_person_forgets_every_person_scoped_store(
     await bridge.create_tool_channel_route(
         route_name=route_tw,
         tool=_TOOL,
-        execution_key=exec_tw,
+        runs_as=exec_tw,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr=_PAYLOAD_EXPR,
@@ -128,7 +117,7 @@ async def test_erasing_a_linked_person_forgets_every_person_scoped_store(
     await bridge.create_tool_channel_route(
         route_name=route_wa,
         tool=_TOOL,
-        execution_key=exec_wa,
+        runs_as=exec_wa,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
         start_expr=_PAYLOAD_EXPR,
@@ -146,21 +135,13 @@ async def test_erasing_a_linked_person_forgets_every_person_scoped_store(
 async def _erase_a_linked_person(bridge: BridgeHarness, uniq: Callable[[str], str], route_tw: str) -> None:
     port = bridge.stack.port_b
 
-    async def twilio_msg(text: str) -> None:
-        inbound = bridge.twilio_inbound(
-            our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, text=text, port=port
-        )
-        assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
-
-    async def whatsapp_msg(text: str) -> None:
-        inbound = bridge.whatsapp_inbound(
-            phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, text=text
-        )
-        assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound, port=port)).status_code == 200
-
     # Two provisional persons pre-link, then a /link + redeem merges them into one.
-    await twilio_msg(uniq("l25-tw1"))
-    await whatsapp_msg(uniq("l25-wa1"))
+    await post_twilio_text(
+        bridge, uniq("l25-tw1"), our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, port=port
+    )
+    await post_whatsapp_text(
+        bridge, uniq("l25-wa1"), phone_number_id=BRIDGE_WHATSAPP_PHONE_ID, wa_id=BRIDGE_WHATSAPP_CLIENT, port=port
+    )
     link_inbound = bridge.twilio_inbound(
         our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, text="/link", port=port
     )
@@ -176,10 +157,10 @@ async def _erase_a_linked_person(bridge: BridgeHarness, uniq: Callable[[str], st
 
     # A post-link twilio turn writes under the survivor id and keys its aggregated thread.
     marker = uniq("l25-linked")
-    await twilio_msg(marker)
+    await post_twilio_text(bridge, marker, our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, port=port)
     survivor = await wait_record_key_for_value(bridge, marker)
     person_thread = f"bridge:@person:{survivor}"
-    transcript = await bridge.api().get(_transcript_path(route_tw, person_thread))
+    transcript = await bridge.api().get(transcript_path(route_tw, person_thread, order="asc"))
     assert marker in [item["inbound_text"] for item in transcript["items"]], transcript["items"]
 
     # Erase the person: the aggregated thread across both routes, the person row, its index
@@ -202,14 +183,16 @@ async def _erase_a_linked_person(bridge: BridgeHarness, uniq: Callable[[str], st
 
     # (1) the aggregated thread is gone: the transcript is the uniform 404 and the listing no
     # longer carries it.
-    await bridge.api().get(_transcript_path(route_tw, person_thread), expect=404)
+    await bridge.api().get(transcript_path(route_tw, person_thread, order="asc"), expect=404)
     listing = await bridge.api().get(f"/api/conversations/{route_tw}/threads")
     assert person_thread not in [item["thread_id"] for item in listing["items"]]
 
     # (2) the person row + index mappings are gone: the same twilio address now mints a FRESH
     # provisional person, so nothing remembers the erased link.
     reborn_marker = uniq("l25-reborn")
-    await twilio_msg(reborn_marker)
+    await post_twilio_text(
+        bridge, reborn_marker, our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, port=port
+    )
     reborn = await wait_record_key_for_value(bridge, reborn_marker)
     assert reborn != survivor, f"the erased person's id survived into a new turn ({survivor!r})"
 
@@ -313,7 +296,7 @@ class _Linked:
         route_name = parsed.route_name if isinstance(parsed, RouteThreadId) else self.route_tw
 
         async def settled() -> tuple[list[dict[str, Any]]] | None:
-            response = await self.bridge.api().request_raw("GET", _transcript_path(route_name, thread_id))
+            response = await self.bridge.api().request_raw("GET", transcript_path(route_name, thread_id, order="asc"))
             if response.status_code == 404:
                 return ([],)
             assert response.status_code == 200, response.text
@@ -350,13 +333,13 @@ async def _linked_routes(bridge: BridgeHarness, uniq: Callable[[str], str]) -> A
     routes: dict[str, str] = {}
     try:
         for channel, identity in (("twilio", BRIDGE_TWILIO_FROM), ("whatsapp", BRIDGE_WHATSAPP_PHONE_ID)):
-            execution_key = uniq(f"l25-exec-{channel}")
-            await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+            runs_as = uniq(f"l25-exec-{channel}")
+            await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
             routes[channel] = uniq(f"l25-route-{channel}").replace("_", "-")
             await bridge.create_tool_channel_route(
                 route_name=routes[channel],
                 tool=_TOOL,
-                execution_key=execution_key,
+                runs_as=runs_as,
                 channel=channel,
                 our_identity=identity,
                 start_expr=_PAYLOAD_EXPR,
@@ -411,17 +394,6 @@ async def test_erasing_a_person_clears_the_person_it_absorbed(
         assert redis_keys_naming(bridge, [p, q, w], families=_PERSON_FAMILIES) == {}
 
 
-def _run_cli(bridge: BridgeHarness, cwd: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    """``tai --server <replica A> --json <args...>``, authenticated by the root key."""
-    env = {
-        "PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"]),
-        "HOME": str(cwd),
-        "TAI_API_KEY": bridge.root_token,
-    }
-    argv = [tai_bin(), "--server", bridge.stack.origin(bridge.stack.port_a), "--json", *args]
-    return subprocess.run(argv, env=env, cwd=str(cwd), capture_output=True, text=True, timeout=90)
-
-
 async def test_the_cli_erases_a_survivor_with_its_absorbed_ids_and_refuses_an_absorbed_id(
     bridge: BridgeHarness, uniq: Callable[[str], str], tmp_path: Path
 ) -> None:
@@ -431,11 +403,27 @@ async def test_the_cli_erases_a_survivor_with_its_absorbed_ids_and_refuses_an_ab
         q = await linked.write("twilio", q_tw)
         await linked.link(("twilio", p_tw), ("twilio", q_tw))
 
-        refused = await asyncio.to_thread(_run_cli, bridge, tmp_path, "conversations", "delete-person", q)
+        refused = await asyncio.to_thread(
+            run_tai,
+            bridge.stack.origin(bridge.stack.port_a),
+            bridge.root_token,
+            tmp_path,
+            "conversations",
+            "delete-person",
+            q,
+        )
         assert refused.returncode != 0, refused.stdout
         assert f"Error (HTTP 409): {_absorbed_refusal(q, p)}" in refused.stdout + refused.stderr
 
-        erased = await asyncio.to_thread(_run_cli, bridge, tmp_path, "conversations", "delete-person", p)
+        erased = await asyncio.to_thread(
+            run_tai,
+            bridge.stack.origin(bridge.stack.port_a),
+            bridge.root_token,
+            tmp_path,
+            "conversations",
+            "delete-person",
+            p,
+        )
         assert erased.returncode == 0, erased.stderr
         assert json.loads(erased.stdout)["absorbed_person_ids"] == [q]
 
@@ -541,40 +529,42 @@ async def test_erasing_a_person_reaches_a_route_an_unlink_took_off_it(
 async def test_erasing_a_person_clears_a_thread_only_an_operator_send_reached(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
-    await bridge.set_target_config(target_kind="agent", target_name=_AGENT, multichannel=True)
+    await bridge.set_target_config(target_kind="tool", target_name=ECHO_TOOL, multichannel=True)
     identity = _random_twilio_address()
     address = _random_twilio_address()
     routes = [uniq(f"l25-route-{name}").replace("_", "-") for name in ("tw", "r1", "r2")]
-    execution_key = uniq("l25-exec-agent")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
-    await bridge.create_channel_route(
-        route_name=routes[0], agent=_AGENT, execution_key=execution_key, channel="twilio", our_identity=identity
+    runs_as = uniq("l25-exec-echo")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
+    await bridge.create_tool_channel_route(
+        route_name=routes[0],
+        tool=ECHO_TOOL,
+        runs_as=runs_as,
+        channel="twilio",
+        our_identity=identity,
+        start_expr=ECHO_START,
     )
     for route_name in routes[1:]:
-        await bridge.create_api_route(
-            route_name=route_name, agent=_AGENT, execution_key=execution_key, callback_url=_UNREACHABLE_CALLBACK
+        await bridge.create_tool_api_route(
+            route_name=route_name,
+            tool=ECHO_TOOL,
+            runs_as=runs_as,
+            callback_url=_UNREACHABLE_CALLBACK,
+            start_expr=ECHO_START,
         )
     try:
         port = bridge.stack.port_b
 
-        async def twilio_msg(text: str) -> None:
-            inbound = bridge.twilio_inbound(our_identity=identity, client=address, text=text, port=port)
-            assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
-
         first = uniq("l25-first")
-        script_reply(bridge.llm_stub, first)
-        await twilio_msg("hello")
+        await post_twilio_text(bridge, first, our_identity=identity, client=address, port=port)
         await wait_send_to(bridge.fake_twilio, to=address, needle=first)
 
-        principal = uniq("l25-caller")
-        caller = bridge.api(token=await bridge.mint_key(user_id=principal, scopes=["e2e-all"]))
+        caller = bridge.api(token=await bridge.mint_key(user_id=uniq("l25-caller"), scopes=["e2e-all"]))
         end_user = uniq("l25-user")
-        api_address = f"{quote(principal, safe='')}/{end_user}"
-        script_reply(bridge.llm_stub, uniq("l25-api-answer"))
-        await caller.post(
+        api_sent = await caller.post(
             f"/api/conversations/{routes[1]}/messages",
-            json={"external_user_id": end_user, "text": "hello", "wait_seconds": 20},
+            json={"external_user_id": end_user, "text": uniq("l25-api"), "wait_seconds": 20},
         )
+        api_address = api_sent["thread_id"].removeprefix(f"bridge:{routes[1]}:")
         r2_thread = f"bridge:{routes[2]}:{api_address}"
         sent = await bridge.api().post(
             f"/api/conversations/{routes[2]}/thread/messages",
@@ -582,7 +572,7 @@ async def test_erasing_a_person_clears_a_thread_only_an_operator_send_reached(
         )
         assert sent["thread_id"] == r2_thread
 
-        await twilio_msg("/link")
+        await post_twilio_text(bridge, "/link", our_identity=identity, client=address, port=port)
         (link_reply,) = await wait_send_to(bridge.fake_twilio, to=address, needle=LINK_REPLY_PREFIX)
         redeem = await caller.post(
             f"/api/conversations/{routes[1]}/messages",
@@ -591,24 +581,23 @@ async def test_erasing_a_person_clears_a_thread_only_an_operator_send_reached(
         assert redeem["answer"]["answer"] == LINKED_TEXT
 
         async def r2_settled() -> list[dict[str, Any]] | None:
-            items = (await bridge.api().get(_transcript_path(routes[2], r2_thread)))["items"]
+            items = (await bridge.api().get(transcript_path(routes[2], r2_thread, order="asc")))["items"]
             return None if any(item["delivery_status"] == "sending" for item in items) else items
 
         (operator_send,) = await wait_for_async(r2_settled, deadline=15.0, message="the operator send never settled")
         assert operator_send["message_id"] == sent["message_id"]
         api_chat = f"bridge:{routes[1]}:{api_address}"
-        api_items = (await bridge.api().get(_transcript_path(routes[1], api_chat)))["items"]
+        api_items = (await bridge.api().get(transcript_path(routes[1], api_chat, order="asc")))["items"]
 
         # A message after the link keys the person thread, which names the survivor.
         after = uniq("l25-after")
-        script_reply(bridge.llm_stub, after)
-        await twilio_msg("again")
+        await post_twilio_text(bridge, after, our_identity=identity, client=address, port=port)
         await wait_send_to(bridge.fake_twilio, to=address, needle=after)
         listing = (await bridge.api().get(f"/api/conversations/{routes[0]}/threads"))["items"]
         (person_thread,) = [item["thread_id"] for item in listing if item["thread_id"].startswith("bridge:@person:")]
-        person_items = (await bridge.api().get(_transcript_path(routes[0], person_thread)))["items"]
+        person_items = (await bridge.api().get(transcript_path(routes[0], person_thread, order="asc")))["items"]
         twilio_chat = f"bridge:{routes[0]}:{address}"
-        twilio_items = (await bridge.api().get(_transcript_path(routes[0], twilio_chat)))["items"]
+        twilio_items = (await bridge.api().get(transcript_path(routes[0], twilio_chat, order="asc")))["items"]
 
         erased = await bridge.api().delete(
             f"/api/conversations/persons/{person_thread.removeprefix('bridge:@person:')}"
@@ -617,8 +606,8 @@ async def test_erasing_a_person_clears_a_thread_only_an_operator_send_reached(
         assert len(erased["absorbed_person_ids"]) == 1
         assert erased["removed"] == len(person_items) + len(api_items) + len(twilio_items) + 1
         assert redis_keys_naming(bridge, [operator_send["message_id"], r2_thread], families=_THREAD_FAMILIES) == {}
-        await bridge.api().get(_transcript_path(routes[2], r2_thread), expect=404)
-        await bridge.api().get(_transcript_path(routes[0], twilio_chat), expect=404)
+        await bridge.api().get(transcript_path(routes[2], r2_thread, order="asc"), expect=404)
+        await bridge.api().get(transcript_path(routes[0], twilio_chat, order="asc"), expect=404)
     finally:
         for route_name in routes:
             await bridge.api().delete(f"/api/conversations/{route_name}")

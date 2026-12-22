@@ -2,11 +2,12 @@
 
 Read side: a record read or write that meets an unapplied save on its subject applies it first
 (help-along) and runs again; a failed save raises :class:`StatePendingSaveFailedError`, never a
-timeout. A save awaiting its reply's outcome is waited for until the outcome releases it, bounded
-by the drain's deadline. The whole-state scans raise on, skip or count the held saves, and an erase
-drains the subjects it clears. Run side: every run entry waits for the outstanding saves of its door's candidate
-subjects — their records AND their deferred calls — unless the same task already drained them;
-inside a deferred call a drain skips exactly the saves whose calls wait on that call's save.
+timeout. A save awaiting its reply's outcome is waited for until the outcome releases it, and one in
+its backoff until it is due, bounded by the drain's deadline. The whole-state scans raise on, skip or
+count the held saves, and an erase drains the subjects it clears. Run side: every run entry waits
+for the outstanding saves of its door's candidate subjects — their records AND their deferred calls —
+unless the same task already drained them; inside a deferred call a drain skips exactly the saves
+whose calls wait on that call's save.
 """
 
 from __future__ import annotations
@@ -108,14 +109,31 @@ async def _released(service: _StatesServiceBase, row_id: int, deadline: float) -
         await asyncio.sleep(states_settings().outbox_drain_poll_seconds)
 
 
-async def _apply_when_released(service: _StatesServiceBase, row_id: int, deadline: float) -> RowApply:
-    """Apply row ``row_id``'s records, waiting out each save awaiting its reply's outcome that holds it.
+async def _due(outcome: RowApply, deadline: float) -> bool:
+    """Wait out the backoff of a ``retry`` answer, or until the deadline; ``False`` when it has already passed."""
+    if outcome.retry_in is None:
+        raise AssertionError("a retry apply says when the save is due")
+    left = deadline - monotonic()
+    if left <= 0:
+        return False
+    await asyncio.sleep(min(outcome.retry_in, left))
+    return True
 
-    An ``awaiting`` answer comes back only once the deadline has passed.
+
+async def _apply_when_due(service: _StatesServiceBase, row_id: int, deadline: float) -> RowApply:
+    """Apply row ``row_id``'s records, waiting out what holds it: a reply's outcome awaited, or a backoff.
+
+    An ``awaiting`` or a ``retry`` answer comes back only once the deadline has passed.
     """
     while True:
         outcome = await apply_row(service, row_id, deadline=deadline)
-        if outcome.outcome != "awaiting" or not await _released(service, _holder(outcome), deadline):
+        if outcome.outcome == "awaiting":
+            waited = await _released(service, _holder(outcome), deadline)
+        elif outcome.outcome == "retry":
+            waited = await _due(outcome, deadline)
+        else:
+            return outcome
+        if not waited:
             return outcome
 
 
@@ -161,29 +179,29 @@ def _held_save(row: OutboxRow, state: str, held_by: int) -> HeldPendingSave:
     return HeldPendingSave(
         save_id=str(row.id),
         held_by=str(held_by),
-        subjects=[s.canonical for s in row.subjects if s.state == state],
+        subjects=[subject for written, subject in row.written_subjects() if written == state],
     )
 
 
-async def drain_state_rows(
+async def drain_state(
     service: _StatesServiceBase, state: str, deadline: float, *, held: HeldMode, scan: str
-) -> list[tuple[HeldPendingSave, OutboxRow]]:
+) -> list[HeldPendingSave]:
     """Apply every row with unapplied records writing ``state``; meet each held save per ``held``.
 
     A save awaiting its reply's outcome, or held behind one, is waited for until the deadline and
     is held past it. ``raise`` raises on the first held save naming the save that holds it;
     ``skip`` collects them and logs a WARNING naming them (the scan proceeds over committed
-    records); ``count`` collects them for the caller. A row whose help-along apply fails here is
-    collected as held by itself.
+    records); ``count`` collects them for the caller. A row that fails while the scan
+    runs, by its help-along or by another runner, is collected as held by itself.
     """
-    out: list[tuple[HeldPendingSave, OutboxRow]] = []
+    out: list[HeldPendingSave] = []
     for row in await service._store.outbox_unapplied_on_state(state):
         key = row.record_keys[0]
         held_by: int
         if row.status == "failed":
             held_by = row.id
         else:
-            outcome = await _apply_when_released(service, row.id, deadline)
+            outcome = await _apply_when_due(service, row.id, deadline)
             if outcome.outcome in ("applied", "not_pending"):
                 continue
             if outcome.outcome in ("contended", "retry"):
@@ -195,15 +213,15 @@ async def drain_state_rows(
             if held_by == row.id:
                 raise _failed(key, row.id)
             raise _held_behind(key, row.id, held_by)
-        out.append((_held_save(row, state, held_by), row))
+        out.append(_held_save(row, state, held_by))
     if held == "skip" and out:
-        subjects = held_subjects([h for h, _ in out])
+        subjects = held_subjects(out)
         logger.warning(
             "states: %s on state %r skipped %d subject(s) held by pending save(s) %s: %s",
             scan,
             state,
             len(subjects),
-            sorted({h.held_by for h, _ in out}),
+            sorted({h.held_by for h in out}),
             subjects,
         )
     return out
@@ -216,13 +234,6 @@ def held_subjects(held: Sequence[HeldPendingSave]) -> list[dict[str, Any]]:
         for subject in save.subjects:
             seen.setdefault((subject.target_kind, subject.target_name, subject.kind, subject.key), subject.model_dump())
     return list(seen.values())
-
-
-async def drain_state(
-    service: _StatesServiceBase, state: str, deadline: float, *, held: HeldMode, scan: str
-) -> list[HeldPendingSave]:
-    """:func:`drain_state_rows`' held saves."""
-    return [h for h, _ in await drain_state_rows(service, state, deadline, held=held, scan=scan)]
 
 
 # -- the run side -----------------------------------------------------------
@@ -263,7 +274,7 @@ async def run_entry_drain() -> AsyncIterator[None]:
     A mark set by another task (a ``create_task``/``gather`` child inherits a copy of it) never skips a drain.
     """
     ctx = current_state_context()
-    keys = frozenset(subject_keys_of(ctx.candidates)) if ctx is not None and _states_on() else frozenset()
+    keys = frozenset(subject_keys_of(ctx.addressed_subjects())) if ctx is not None and _states_on() else frozenset()
     task = asyncio.current_task()
     if task is None:
         raise RuntimeError("run_entry_drain must run inside an asyncio task")
@@ -423,7 +434,7 @@ async def _wait_calls(
 
 async def _help_along(service: _StatesServiceBase, row_id: int, key: str, deadline: float) -> None:
     """Apply row ``row_id``'s records for a waiting reader; what cannot be applied raises."""
-    outcome = await _apply_when_released(service, row_id, deadline)
+    outcome = await _apply_when_due(service, row_id, deadline)
     if outcome.outcome not in ("applied", "not_pending"):
         _raise_unfinished(key, row_id, outcome)
 
@@ -490,7 +501,7 @@ async def _finish_under_target(
     if current == "parked":
         return save_under_target_line(row_id, current, where)
     if current in ("pending", "awaiting_outcome"):
-        outcome = await _apply_when_released(service, row_id, deadline)
+        outcome = await _apply_when_due(service, row_id, deadline)
         if outcome.outcome == "awaiting":
             return save_under_target_line(_holder(outcome), "awaiting_outcome", where)
         if outcome.outcome == "held":

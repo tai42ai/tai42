@@ -51,37 +51,31 @@ from tai42_skeleton.config.boundary import (
     refuse_incomplete_admin_pair,
     refuse_key_material,
     refuse_unrecyclable_env_change,
-    refuse_unresolved_env,
-    refuse_unset_connector_env,
     refuse_x_band,
 )
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.recycle_policy import X_CLASSIFIED_DEPLOYMENT_BARE_READS
 from tai42_skeleton.config.service import ConfigService
 
-from .._helpers import recapture_deployment_env
+from .._deployment_env import recapture_deployment_env
+from .._worker_bus import enable_bus
 from .fake_pipeline import (
-    ComboChecks,
     FakeConfigStore,
+    FakeLiveSurfaceChecks,
     FakeReloadAdmin,
     RecordingBus,
-    _oauth_descriptor,
 )
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
-
-@pytest.fixture(autouse=True)
-def _reset_settings_after() -> Iterator[None]:
-    yield
-    reset_all_settings()
+    pass
 
 
 def _service(store: FakeConfigStore) -> tuple[ConfigService, FakeReloadAdmin, RecordingBus]:
     admin = FakeReloadAdmin()
     bus = RecordingBus()
-    service = ConfigService(config_manager=store, admin=admin, bus=cast("Any", bus), combo_check=ComboChecks())
+    service = ConfigService(
+        config_manager=store, admin=admin, bus=cast("Any", bus), live_surface_checks=FakeLiveSurfaceChecks()
+    )
     return service, admin, bus
 
 
@@ -107,8 +101,7 @@ _X_KEYS = [
 
 @pytest.mark.parametrize("x_key", _X_KEYS)
 async def test_apply_env_change_refuses_x_band_key(monkeypatch: pytest.MonkeyPatch, x_key: str) -> None:
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, bus = _service(store)
 
@@ -183,8 +176,7 @@ def test_key_material_keys_are_registered_and_not_x_band() -> None:
 async def test_apply_env_change_refuses_changed_key_material_key(monkeypatch: pytest.MonkeyPatch, km_key: str) -> None:
     # SETTING key material to a value different from the current store (here: introducing it
     # into a store that lacks it) is a rotation-via-editor and is refused.
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, bus = _service(store)
 
@@ -206,8 +198,7 @@ async def test_apply_env_change_allows_unchanged_key_material_carry(
     # read-modify-write save re-sends it UNCHANGED (real value from ``GET /api/config/env``)
     # while editing an unrelated key. The change-aware refusal allows the carry, so the save
     # lands — the KEK reaches the store unchanged and the edit applies.
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={km_key: "provisioned", "EDITME": "old"})
     service, _admin, _bus = _service(store)
 
@@ -298,8 +289,7 @@ def test_refuse_incomplete_admin_pair_is_per_name() -> None:
 async def test_apply_env_change_refuses_half_set_admin_pair(monkeypatch: pytest.MonkeyPatch) -> None:
     # Wired into apply_env_change (the plain editor / backup-import path): a change resulting in
     # a half-set admin identity is refused at the validate step before any write.
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, bus = _service(store)
 
@@ -438,126 +428,6 @@ def test_refusal_reports_only_the_dangling_ref() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Unset connector-env refusal + the refuse_unresolved_env wrapper (pure)
-# ---------------------------------------------------------------------------
-
-
-def _oauth_connector(provider_id: str = "acme") -> dict:
-    return {
-        "id": provider_id,
-        "kind": "oauth",
-        "client_id_env": f"{provider_id.upper()}_CLIENT_ID",
-        "client_secret_env": f"{provider_id.upper()}_CLIENT_SECRET",
-    }
-
-
-def test_oauth_connector_with_both_creds_set_passes() -> None:
-    manifest = {"connectors": [_oauth_connector("acme")]}
-    env = {"ACME_CLIENT_ID": "id", "ACME_CLIENT_SECRET": "sec"}
-    refuse_unset_connector_env(manifest, env)  # no raise
-    refuse_unresolved_env(manifest, env)  # no raise
-
-
-def test_oauth_connector_missing_one_cred_is_refused_naming_var_and_pointer() -> None:
-    manifest = {"connectors": [_oauth_connector("acme")]}
-    with pytest.raises(ValueError, match="ACME_CLIENT_SECRET") as exc:
-        refuse_unset_connector_env(manifest, {"ACME_CLIENT_ID": "id"})
-    message = str(exc.value)
-    assert "ACME_CLIENT_SECRET" in message
-    assert "/connectors/0/client_secret_env" in message
-    # The set credential is not named.
-    assert "/connectors/0/client_id_env" not in message
-
-
-def test_none_connector_needs_no_env() -> None:
-    manifest = {"connectors": [{"id": "iota", "kind": "none"}]}
-    refuse_unset_connector_env(manifest, {})  # no raise
-
-
-def test_refuse_unresolved_env_runs_both_refusals() -> None:
-    # A manifest with BOTH a dangling !ENV marker and an unset oauth connector cred:
-    # the wrapper refuses (the marker is scanned first).
-    manifest = {
-        "connectors": [_oauth_connector("acme")],
-        "mcp": [{"title": "s", "config": {"env": {"AUTH": "!ENV ${SECRET_TOKEN}"}}}],
-    }
-    with pytest.raises(ValueError, match="SECRET_TOKEN"):
-        refuse_unresolved_env(manifest, {"ACME_CLIENT_ID": "id", "ACME_CLIENT_SECRET": "sec"})
-    # Marker satisfied but connector cred unset: the wrapper still refuses (connector half).
-    with pytest.raises(ValueError, match="ACME_CLIENT_SECRET"):
-        refuse_unresolved_env(manifest, {"SECRET_TOKEN": "x", "ACME_CLIENT_ID": "id"})
-
-
-def test_refuse_unresolved_env_passes_a_clean_manifest() -> None:
-    manifest = {
-        "connectors": [_oauth_connector("acme")],
-        "mcp": [{"title": "s", "config": {"env": {"AUTH": "!ENV ${SECRET_TOKEN}"}}}],
-    }
-    refuse_unresolved_env(
-        manifest, {"SECRET_TOKEN": "x", "ACME_CLIENT_ID": "id", "ACME_CLIENT_SECRET": "sec"}
-    )  # no raise
-
-
-def test_refuse_unresolved_env_resolves_connectors_against_the_wider_connector_env() -> None:
-    # A whole-env REPLACE models a NARROWED marker band (a dropped stored key must still
-    # dangle) but the connector reads the live process env a profile does not own. Passing the
-    # narrowed band for markers AND the wider connector_env for creds keeps a deployment-supplied
-    # cred (present in connector_env, absent from the marker band) from reading as unset.
-    manifest = {"connectors": [_oauth_connector("acme")]}
-    refuse_unresolved_env(manifest, {}, connector_env={"ACME_CLIENT_ID": "id", "ACME_CLIENT_SECRET": "sec"})  # no raise
-    # Absent from the wider connector_env too: still refused (the guard is not defanged).
-    with pytest.raises(ValueError, match="ACME_CLIENT_SECRET"):
-        refuse_unresolved_env(manifest, {"ACME_CLIENT_ID": "id"}, connector_env={"ACME_CLIENT_ID": "id"})
-
-
-# ---------------------------------------------------------------------------
-# Unset connector-env refusal — the REPLACE path resolves creds against the FULL
-# process env the connector reads at connect time, never the narrowed profile band
-# ---------------------------------------------------------------------------
-
-
-async def test_validate_replace_allows_omitting_a_connector_cred_live_in_process_env(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # An oauth connector's client-credential env is deployment-supplied: it is live in the
-    # process env (and mirrored into the stored env at boot) but a SPARSE settings profile does
-    # not carry it. A whole-env replace DROPS the stored band, so the modeled replace env omits
-    # the cred — yet the connector reads ``os.environ`` at connect time, where it stays live.
-    # The replace must NOT be refused.
-    monkeypatch.setenv("ACME_CLIENT_ID", "id")
-    monkeypatch.setenv("ACME_CLIENT_SECRET", "sec")
-    store = FakeConfigStore(
-        manifest={"connectors": [_oauth_descriptor("acme")]},
-        env={"ACME_CLIENT_ID": "id", "ACME_CLIENT_SECRET": "sec"},
-    )
-    service, _admin, _bus = _service(store)
-
-    await service.validate_profile_env({"APP_FLAG": "v"}, DeploymentOwnership())  # no raise
-
-
-async def test_validate_replace_refuses_a_connector_cred_unset_in_every_source(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    # The guard is not defanged: with the client secret absent from the process env, the stored
-    # band, AND the profile — unset in EVERY source the connector could read at connect time —
-    # the replace is still refused, naming the var and its json-pointer.
-    monkeypatch.setenv("ACME_CLIENT_ID", "id")
-    monkeypatch.delenv("ACME_CLIENT_SECRET", raising=False)
-    store = FakeConfigStore(
-        manifest={"connectors": [_oauth_descriptor("acme")]},
-        env={"ACME_CLIENT_ID": "id"},
-    )
-    service, _admin, _bus = _service(store)
-
-    with pytest.raises(ValueError, match="ACME_CLIENT_SECRET") as exc:
-        await service.validate_profile_env({"APP_FLAG": "v"}, DeploymentOwnership())
-    message = str(exc.value)
-    assert "/connectors/0/client_secret_env" in message
-    # The set credential is not named.
-    assert "/connectors/0/client_id_env" not in message
-
-
-# ---------------------------------------------------------------------------
 # Dangling !ENV refusal — wired into the writer paths
 # ---------------------------------------------------------------------------
 
@@ -630,8 +500,7 @@ async def test_backup_import_setting_key_material_is_refused(monkeypatch: pytest
     # one the store lacks — is refused by the shared validator BY CONSTRUCTION; the KEK never
     # reaches the store, exactly as the env editor and profile paths refuse a key-material
     # change (an unchanged carry would be allowed).
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []}, env={"EXISTING": "1"})
     service, admin, bus = _service(store)
 

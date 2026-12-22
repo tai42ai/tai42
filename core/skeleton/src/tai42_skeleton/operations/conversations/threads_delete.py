@@ -7,11 +7,13 @@ The absolute, idempotent teardown of a thread's checkpoint, answer records and i
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
 from typing import Any
 
 from tai42_contract.conversations import Person
 from tai42_contract.errors import UnavailableError
-from tai42_contract.states import PERSON_KIND
+from tai42_contract.sessions import SessionRecord
+from tai42_contract.states import PERSON_KIND, THREAD_KIND
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.conversations.person_thread import person_routes
@@ -26,18 +28,20 @@ from tai42_skeleton.conversations.thread_ids import (
 from tai42_skeleton.operations import BadRequestError, NotFoundError, operation
 from tai42_skeleton.operations.errors import ConflictError, NotSupportedError
 from tai42_skeleton.operations.response_models.conversations import PersonDeleteResult, ThreadDeleteResult
+from tai42_skeleton.operations.sessions.session_acts import close_refusal, close_refused
 from tai42_skeleton.states import states_store_configured
 
 from .backend import _require_backend, _thread_not_found
 from .models import ThreadDeleteQuery
 from .routes import _validate_route_name
+from .thread_sessions import closable_thread_sessions, close_thread_sessions
 
 # The ``operations.conversations`` package instance THIS submodule belongs to, captured from
 # ``sys.modules`` at import. A registry reload pops and re-imports the whole package, so each
 # generation's submodules bind to their OWN package object here — a stale-but-orphaned handler
 # then still reads (and a test still patches) the same generation it was built with. This is the
 # package-alias test-double seam for ``get_conversations_manager``/``resolve_caller``/
-# ``assert_execution_key_bindable``.
+# ``assert_runs_as_bindable``.
 _pkg = sys.modules["tai42_skeleton.operations.conversations"]
 
 
@@ -73,6 +77,39 @@ async def _thread_delete_routes(thread_id: str, route_name: str) -> list[str]:
     if route_name not in routes:
         raise _thread_not_found(thread_id)
     return sorted(routes)
+
+
+def _erase_close_refusal(person_id: str) -> Callable[[SessionRecord], ConflictError | None]:
+    """The erase's refusal of a session's close: it takes no ``force``, so it names the session's own acts."""
+
+    def refusal(session: SessionRecord) -> ConflictError | None:
+        why = close_refusal(session, force_offered=False)
+        if why is None:
+            return None
+        return ConflictError(
+            f"conversation person {person_id!r} is not erased while its session {session.id} cannot be closed: "
+            f"{why}; stop the session's turn or close it with force, then retry the erase"
+        )
+
+    return refusal
+
+
+async def _refuse_live_intake_then_close_thread_sessions(
+    route_names: list[str],
+    thread_id: str,
+    *,
+    force: bool,
+    refusal: Callable[[SessionRecord], ConflictError | None],
+    in_flight: Callable[[], ConflictError],
+) -> None:
+    """Under the thread's hold, before its teardown: the live-intake guard, then the close of the thread's sessions.
+
+    An intake admitted while the hold was being taken is visible to the guard, so a refusal closes no session.
+    ``in_flight`` is the caller's 409.
+    """
+    if await _require_backend().records.thread_has_live_intake(thread_id):
+        raise in_flight()
+    await close_thread_sessions(route_names, thread_id, force=force, refusal=refusal)
 
 
 async def _clear_subjects(targets: list[tuple[str, str]], subjects: list[tuple[str, str]]) -> int:
@@ -134,7 +171,7 @@ async def _erase_thread_state(
     if not states_store_configured():
         return 0
     targets = dict.fromkeys([*await _route_state_targets(route_names), *also_targets])
-    return await _clear_subjects(list(targets), [("thread", thread_id)])
+    return await _clear_subjects(list(targets), [(THREAD_KIND, thread_id)])
 
 
 async def _erase_person_state(target_kind: str, target_name: str, person_id: str, absorbed_ids: list[str]) -> int:
@@ -152,7 +189,7 @@ async def _erase_person_state(target_kind: str, target_name: str, person_id: str
     subjects: list[tuple[str, str]] = []
     for subject_id in [person_id, *absorbed_ids]:
         await instance.app.states.settle_person_writes(target_kind, target_name, subject_id)
-        subjects += [("thread", person_thread_id(subject_id)), (PERSON_KIND, subject_id)]
+        subjects += [(THREAD_KIND, person_thread_id(subject_id)), (PERSON_KIND, subject_id)]
     return await _clear_subjects([(target_kind, target_name)], subjects)
 
 
@@ -165,12 +202,13 @@ def _not_a_thread_of(thread_id: str, route_name: str) -> BadRequestError:
 
 
 async def _delete_thread_checkpoint(thread_id: str) -> None:
-    """Delete ``thread_id``'s agent checkpoint on the configured provider.
+    """Delete the agent checkpoint named ``thread_id`` on the configured provider.
 
-    The run's actual memory, reached the way the retention sweep reaches it. Every provider's saver
-    must expose ``adelete_thread``; one that does not is a loud 501, never a silent skip that would
-    leave the forgotten thread's memory behind.
+    A provider whose saver does not implement the delete is a loud 501, never a silent skip that would leave the
+    forgotten thread's memory behind. The memories the thread's model-call turns were kept in are
+    :func:`_delete_thread_memories`'s.
     """
+    from tai42_kit.llm.checkpoint import CheckpointDeleteNotSupportedError, delete_checkpoint_thread
     from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
     from tai42_kit.llm.settings import llm_provider_settings
 
@@ -178,32 +216,60 @@ async def _delete_thread_checkpoint(thread_id: str) -> None:
     saver = await checkpoint_registry().get_checkpointer(
         provider=settings.checkpoint, conn_string=settings.checkpoint_conn_string
     )
-    adelete_thread = getattr(saver, "adelete_thread", None)
-    if adelete_thread is None:
-        raise NotSupportedError(
-            f"checkpoint provider {settings.checkpoint!r} exposes no adelete_thread, so a conversation "
-            "thread's memory cannot be forgotten on it"
-        )
-    await adelete_thread(thread_id)
+    try:
+        await delete_checkpoint_thread(saver, thread_id, provider=settings.checkpoint)
+    except CheckpointDeleteNotSupportedError as exc:
+        raise NotSupportedError(str(exc)) from exc
+
+
+async def _delete_thread_memories(thread_id: str) -> None:
+    """Delete every checkpoint thread ``thread_id``'s own record names, on the store recorded with it.
+
+    The record is the only evidence: the route may since be gone, point at another target or be another owner's. It
+    names the store the route's target kept, never one a turn's ``start_expr`` chose: such a turn's thread stands
+    until that store's retention ends. It stands until the thread's indexes are dropped, so a retry finds every memory
+    again. A store that cannot forget, or that the deployment no longer registers, is a loud 501.
+
+    A model call still running on a memory is waited for up to the platform's redelivery horizon, then refused as a
+    409 ``still busy``; one this delete runs inside is a 409 at once; a hold lost while deleting is a 503.
+    """
+    from tai42_kit.llm.checkpoint import CheckpointDeleteNotSupportedError, UnknownCheckpointProviderError
+
+    from tai42_skeleton.operations.model_call.thread_store import CallThread, delete_call_thread
+
+    try:
+        for provider, checkpoint_thread_id in await _require_backend().records.thread_memories(thread_id):
+            await delete_call_thread(CallThread(provider=provider, stored_name=checkpoint_thread_id, given=thread_id))
+    except (CheckpointDeleteNotSupportedError, UnknownCheckpointProviderError) as exc:
+        raise NotSupportedError(str(exc)) from exc
 
 
 async def _tear_down_thread(
-    route_names: list[str], thread_id: str, *, reason: str, also_targets: tuple[tuple[str, str], ...] = ()
+    route_names: list[str],
+    thread_id: str,
+    *,
+    reason: str,
+    also_targets: tuple[tuple[str, str], ...] = (),
+    checkpoint: bool = True,
 ) -> tuple[int, int]:
     """Forget one thread under its FIFO; ``(records removed, state records erased)``.
 
     Cancels every async ``ask`` parked on the thread BEFORE the indexes go, so the forget does not
     orphan a park (its expiry reaper would later fire a continuation into the forgotten thread — a
     delivery retry storm — and its channel correlation would mute the participant's number until the
-    deadline); then deletes its checkpoint, drops its records and indexes on each of ``route_names``,
-    and last forgets its ``thread``-subject declared state (see :func:`_erase_thread_state`). Every
-    step is idempotent, so a retry re-runs it whole.
+    deadline); then deletes its agent checkpoint where ``checkpoint`` (a session holds a session-kind
+    route's memory, so its thread has none) and every memory the thread's record names, whatever the
+    routes target now, drops its records and indexes on each of ``route_names``, and
+    last forgets its ``thread``-subject declared state (see :func:`_erase_thread_state`). Every step is
+    idempotent, so a retry re-runs it whole.
     """
     from tai42_skeleton.interactions.helper import cancel_parks_for_thread
 
     store = _require_backend().records
     await cancel_parks_for_thread(thread_id, reason=reason)
-    await _delete_thread_checkpoint(thread_id)
+    if checkpoint:
+        await _delete_thread_checkpoint(thread_id)
+    await _delete_thread_memories(thread_id)
     removed = 0
     for name in route_names:
         removed += await store.drop_thread(name, thread_id)
@@ -214,16 +280,34 @@ async def _tear_down_thread(
 @operation(
     summary="Delete a conversation thread",
     tags=["conversations"],
+    destructive=True,
     errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, UnavailableError],
     query_model=ThreadDeleteQuery,
     response_model=ThreadDeleteResult,
 )
-async def delete_conversation_thread(route_name: str, thread_id: str) -> dict[str, Any]:
-    """Forget ONE conversation thread: its agent checkpoint, its answer records and its thread indexes.
+async def delete_conversation_thread(route_name: str, thread_id: str, force: bool = False) -> dict[str, Any]:
+    """Forget ONE conversation thread: its checkpoint, its answer records and its thread indexes.
 
     A later message on the same address starts a memory the deleted turns never touched. A LINKED
     person's aggregated ``bridge:@person:{id}`` thread is forgotten across every route index it
     spans.
+
+    On each route the thread spans whose ``agent`` target opens a session per address, the delete is
+    first the close of the session the thread's address goes to, through the one close operation — the session's
+    owner's act: ``404 session <id> is not yours or does not exist`` to every other caller, the close's ``409``
+    while a turn runs or waits or work is open unless ``force`` —, its workspace removed with it. Every such
+    session is checked before any is closed: nothing is closed or forgotten where a close is refused. A session's
+    turn on the thread's message holds the thread's FIFO to its end, so the refusal is answered before the FIFO is
+    waited for, and ``force`` closes the sessions there, which ends the turn; under the FIFO the sessions are
+    reached, checked and closed again, for one a newer message opened or started meanwhile. The session holds that
+    thread's memory, so no agent checkpoint is deleted for it. A route whose target is an existing session closes
+    nothing: the delete waits for that session's turn on the thread's message.
+
+    The conversations the thread's model-call turns were kept in are deleted from the thread's own record of
+    them, whatever the route targets now, each on the store the route's target kept at that turn. A turn whose
+    ``start_expr`` chose another store keeps its conversation there until that store's retention ends. A store
+    that cannot forget, or that the deployment no longer registers, is a loud 501 and the record stands for a
+    retry.
 
     Forgetting is ABSOLUTE: a valid id on its own route always succeeds, even when nothing is
     stored. An aged-out thread whose answer records already expired under the retention TTL,
@@ -236,12 +320,15 @@ async def delete_conversation_thread(route_name: str, thread_id: str) -> dict[st
     404. A turn IN FLIGHT on the thread (an ``accepted`` intake still holding a live lease) is
     a 409: its completion re-writes checkpoint state and re-stamps the indexes behind the
     delete, half-forgetting the memory — retry once it drains. The guard is re-checked under
-    the FIFO, so a turn admitted while the lock is being taken is refused before any teardown,
-    never left to re-create memory behind the delete. A ``route_name`` that is not a valid
-    slug, or a blank ``thread_id``, is a 400.
+    the FIFO, before the sessions' close, so a turn admitted while the lock was being taken is
+    refused before any teardown, never left to re-create memory behind the delete. A ``route_name`` that is not a valid
+    slug is a 400. Over HTTP, a query the door's model refuses (a missing or blank ``thread_id``,
+    a ``force`` that reads as no boolean) is a 422 naming its members; as a tool call, a blank
+    ``thread_id`` is a 400.
 
     Caller authority is the door's grantable write action — the SAME write grant that creates
-    a route deletes routes and forgets threads — never a per-thread owner check.
+    a route deletes routes and forgets threads; closing a session the thread's address goes to is
+    that session's owner's act, a ``404`` to every other caller.
 
     The teardown runs in an order an interruption cannot strand: the checkpoint FIRST — its
     memory is reachable only through the indexes once this call returns, so it must go while
@@ -250,12 +337,22 @@ async def delete_conversation_thread(route_name: str, thread_id: str) -> dict[st
     Idempotent under re-run, so a partial completion is FINISHED by a retry.
 
     The whole teardown runs under the thread's per-thread FIFO (the lock an operator send and
-    an in-flight turn take), so an operator send already in flight on the thread within this
-    worker drains BEFORE the delete rather than half-behind it; a full queue is the loud,
-    retriable 503 that FIFO raises before anything is torn down. As a live-caller sync door the
-    acquisition is bounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly
-    HITL-paused on another worker — is the loud, retriable 503 ``ThreadBusyError`` rather than a
-    block past the proxy timeout.
+    an in-flight turn take, and a session's turn on the thread's message holds), so an operator
+    send already in flight on the thread within this worker drains BEFORE the delete rather than
+    half-behind it; a full queue is the loud, retriable 503 that FIFO raises before anything is
+    torn down. A reply a session still owes the thread's address when the thread is forgotten — the
+    line of a turn ``force`` stopped or that failed, a dropped input's, a final of a turn its engine
+    opened — is sent to the address after the turn's end as every reply is, and its record is a record
+    of the address's conversation from then on, as a later message's is: the thread the address goes by
+    at the send holds it, and nothing of what was forgotten. The wait for the thread's slot is
+    bounded by ``sync_door_wait_seconds``: a wait past it — behind a turn possibly HITL-paused on
+    another worker — is the loud, retriable 503 ``ThreadBusyError``. A session ``force`` closed stays
+    closed where the delete is then refused, and a retry finishes the delete.
+
+    A model call still running on the thread's memory once the slot is held is waited for as a later
+    call waits, up to the platform's redelivery horizon, and then is a 409 ``still busy``. A delete
+    that loses its hold on that memory is a 503 that says to delete again. A delete made by a tool of
+    a call on that thread is refused with a 409: delete it once that call has ended.
 
     Returns ``{"removed", "route_name", "thread_id", "states_erased"}``, where ``removed`` counts
     the answer records this call deleted (0 when a prior run already cleared them, when their rows
@@ -277,17 +374,23 @@ async def delete_conversation_thread(route_name: str, thread_id: str) -> dict[st
     in_flight_409 = f"conversation thread {thread_id!r} has a turn in flight; retry once it drains"
     if await store.thread_has_live_intake(thread_id):
         raise ConflictError(in_flight_409)
+    if force:
+        await close_thread_sessions(route_names, thread_id, force=True, refusal=close_refused)
+    else:
+        await closable_thread_sessions(route_names, thread_id, close_refused)
+    route = await _require_backend().get_route(route_name)
+    session_kind = route is not None and route.target_kind != "tool"
     caps = get_turn_caps()
     caps.reserve_thread_slot(thread_id)
     async with caps.run_reserved(thread_id, acquire_timeout_seconds=caps.settings.sync_door_wait_seconds):
-        # Re-check UNDER the FIFO: an intake admitted between the outer check and taking the
-        # lock is durably visible here, so its turn — queued behind this lock — is refused
-        # before any teardown, never left to run after the delete and re-create the checkpoint.
-        if await store.thread_has_live_intake(thread_id):
-            raise ConflictError(in_flight_409)
+        await _refuse_live_intake_then_close_thread_sessions(
+            route_names, thread_id, force=force, refusal=close_refused, in_flight=lambda: ConflictError(in_flight_409)
+        )
         # The thread's own declared-state memory goes last (``thread``-subject only; state a binding
         # scopes to the ``person`` is cross-thread memory that an "Erase person" clears).
-        removed, states_erased = await _tear_down_thread(route_names, thread_id, reason="thread_deleted")
+        removed, states_erased = await _tear_down_thread(
+            route_names, thread_id, reason="thread_deleted", checkpoint=not session_kind
+        )
     return {"removed": removed, "route_name": route_name, "thread_id": thread_id, "states_erased": states_erased}
 
 
@@ -308,8 +411,9 @@ def _thread_in_flight(person_id: str, thread_id: str) -> ConflictError:
     )
 
 
-def _own_in_flight(person_id: str) -> str:
-    return f"conversation person {person_id!r} has a turn in flight; retry once it drains"
+def _own_in_flight(person_id: str) -> ConflictError:
+    """The 409 for a turn in flight in the thread of the person being erased."""
+    return ConflictError(f"conversation person {person_id!r} has a turn in flight; retry once it drains")
 
 
 def _route_of(thread_id: str) -> str:
@@ -320,22 +424,38 @@ def _route_of(thread_id: str) -> str:
     raise RuntimeError(f"conversations: a writer's threads name {thread_id!r}, which is not route-keyed")
 
 
-async def _check_erase_intake(store: Any, person_id: str, read: PersonEraseRead) -> None:
-    """Raise the 409 of the first thread the erase clears that has a turn in flight, in order.
+async def _erased_threads(person_id: str, read: PersonEraseRead) -> list[tuple[str, list[str]]]:
+    """Each thread the erase clears, with its routes, in order.
 
     The person's own thread, then each absorbed person's thread, then each route thread no writer
     outside the person and the ids it absorbed keeps standing (:meth:`outside_writer`).
     """
-    if await store.thread_has_live_intake(person_thread_id(person_id)):
-        raise ConflictError(_own_in_flight(person_id))
-    for absorbed_id in read.absorbed_ids:
-        if await store.thread_has_live_intake(person_thread_id(absorbed_id)):
-            raise _thread_in_flight(person_id, person_thread_id(absorbed_id))
+    own_threads = [(person_thread_id(each), read.thread_routes[each]) for each in (person_id, *read.absorbed_ids)]
     erased = {person_id, *read.absorbed_ids}
     persons = _require_backend().persons
-    for thread in read.route_threads:
-        if await persons.outside_writer(thread, erased) is None and await store.thread_has_live_intake(thread):
+    route_threads = [
+        (thread, [_route_of(thread)])
+        for thread in read.route_threads
+        if await persons.outside_writer(thread, erased) is None
+    ]
+    return [*own_threads, *route_threads]
+
+
+async def _check_erase(person_id: str, read: PersonEraseRead) -> None:
+    """Raise the first refusal of the erase that its threads show before any of them is held.
+
+    The 409 of the first thread with a turn in flight, then the refusal of the first session the close refuses: a
+    session's turn on a thread's message holds that thread, so under the hold its refusal would be a 503.
+    """
+    store = _require_backend().records
+    threads = await _erased_threads(person_id, read)
+    for thread, _routes in threads:
+        if await store.thread_has_live_intake(thread):
+            if thread == person_thread_id(person_id):
+                raise _own_in_flight(person_id)
             raise _thread_in_flight(person_id, thread)
+    for thread, routes in threads:
+        await closable_thread_sessions(routes, thread, _erase_close_refusal(person_id))
 
 
 async def _clear_absorbed_thread(person_id: str, absorbed_id: str, routes: list[str], caps: Any) -> int:
@@ -348,10 +468,16 @@ async def _clear_absorbed_thread(person_id: str, absorbed_id: str, routes: list[
         raise _thread_in_flight(person_id, thread)
     removed = 0
     async with caps.hold_thread(thread, acquire_timeout_seconds=caps.settings.sync_door_wait_seconds):
-        if await store.thread_has_live_intake(thread):
-            raise _thread_in_flight(person_id, thread)
+        await _refuse_live_intake_then_close_thread_sessions(
+            routes,
+            thread,
+            force=False,
+            refusal=_erase_close_refusal(person_id),
+            in_flight=lambda: _thread_in_flight(person_id, thread),
+        )
         await cancel_parks_for_thread(thread, also_subjects=[(PERSON_KIND, absorbed_id)], reason="person_erased")
         await _delete_thread_checkpoint(thread)
+        await _delete_thread_memories(thread)
         for name in routes:
             removed += await store.drop_thread(name, thread)
     return removed
@@ -364,8 +490,8 @@ async def _clear_route_thread(person: Person, erased: set[str], thread: str, cap
     outside ``erased`` keeps standing is left (``None``) with nothing written to it. Every erase
     sets its mark before it decides on any thread, so of two erases that look at a thread both
     their persons wrote in, the one that looks second sees the other marked and clears it. A thread
-    nothing keeps standing is checked for a live intake before the hold and again under it, then
-    torn down with the teardown a thread delete runs.
+    nothing keeps standing is checked for a live intake before the hold and under it, before its
+    sessions' close, then torn down as a thread delete does.
     """
     manager = _require_backend()
     store, persons = manager.records, manager.persons
@@ -374,8 +500,13 @@ async def _clear_route_thread(person: Person, erased: set[str], thread: str, cap
     async with caps.hold_thread(thread, acquire_timeout_seconds=caps.settings.sync_door_wait_seconds):
         if await persons.outside_writer(thread, erased) is not None:
             return None
-        if await store.thread_has_live_intake(thread):
-            raise _thread_in_flight(person.person_id, thread)
+        await _refuse_live_intake_then_close_thread_sessions(
+            [_route_of(thread)],
+            thread,
+            force=False,
+            refusal=_erase_close_refusal(person.person_id),
+            in_flight=lambda: _thread_in_flight(person.person_id, thread),
+        )
         return await _tear_down_thread(
             [_route_of(thread)],
             thread,
@@ -408,14 +539,21 @@ async def _clear_before_teardown(
 
     The live-intake re-check of the person's own thread (under its FIFO and after the mark: an
     intake admitted while the lock was being taken is refused here, and one after the mark by the
-    create), then the aggregated thread of every person it absorbed, then every route thread the
+    create), the close of the sessions the person's thread goes to (each checked before any
+    closes), then the aggregated thread of every person it absorbed, then every route thread the
     visit lists of the person and the absorbed ids name, each in sorted order and one thread at a
     time, appended to ``visited``. One more read then visits any thread those lists came to name
     meanwhile (a thread an address of theirs first wrote in during the erase).
     """
     person_id = person.person_id
-    if await _require_backend().records.thread_has_live_intake(person_thread_id(person_id)):
-        raise ConflictError(_own_in_flight(person_id))
+    thread_id = person_thread_id(person_id)
+    await _refuse_live_intake_then_close_thread_sessions(
+        read.thread_routes[person_id],
+        thread_id,
+        force=False,
+        refusal=_erase_close_refusal(person_id),
+        in_flight=lambda: _own_in_flight(person_id),
+    )
     removed = 0
     for absorbed_id in read.absorbed_ids:
         removed += await _clear_absorbed_thread(person_id, absorbed_id, read.thread_routes[absorbed_id], caps)
@@ -441,6 +579,7 @@ async def _erase_gone(person_id: str) -> dict[str, Any]:
     thread_id = person_thread_id(person_id)
     await cancel_parks_for_thread(thread_id, also_subjects=[(PERSON_KIND, person_id)], reason="person_erased")
     await _delete_thread_checkpoint(thread_id)
+    await _delete_thread_memories(thread_id)
     return {"person_id": person_id, "removed": 0, "erased": False, "states_erased": 0, "absorbed_person_ids": []}
 
 
@@ -471,6 +610,7 @@ async def _erase_marked(person_id: str, caps: Any) -> dict[str, Any]:
     # under the same per-thread FIFO.
     await cancel_parks_for_thread(thread_id, also_subjects=[(PERSON_KIND, person_id)], reason="person_erased")
     await _delete_thread_checkpoint(thread_id)
+    await _delete_thread_memories(thread_id)
     for name in read.thread_routes[person_id]:
         removed += await store.drop_thread(name, thread_id)
     # The declared-state memory of the person and of every person it absorbed, forgotten BEFORE the
@@ -497,16 +637,27 @@ async def _erase_marked(person_id: str, caps: Any) -> dict[str, Any]:
 @operation(
     summary="Delete a conversation person",
     tags=["conversations"],
-    errors=[BadRequestError, ConflictError, NotSupportedError, UnavailableError],
+    destructive=True,
+    errors=[BadRequestError, ConflictError, NotFoundError, NotSupportedError, UnavailableError],
     response_model=PersonDeleteResult,
 )
 async def delete_conversation_person(person_id: str) -> dict[str, Any]:
     """Erase a LINKED person and every person it absorbed by a link from the bridge's stores.
 
+    - the session the person's address goes to on each of its routes whose ``agent`` target opens a
+      session per address, and on each route of every thread below, closed first through the one close
+      operation, each thread's sessions all checked before any closes — ``404 session <id> is not yours or does
+      not exist`` where the caller does not own one, and a ``409`` naming the session while a turn runs or waits
+      or work is open: stop its turn or close it with force at the session's own doors, then retry. The refusal is
+      answered before any thread is waited for, since a session's turn holds its thread. A route whose target is
+      an existing session closes nothing: the erase waits for that session's turn on the thread's message;
     - the person's aggregated ``bridge:@person:{person_id}`` thread — its agent checkpoint,
-      and across EVERY route the person wrote under (its addresses' routes and the routes its
-      thread's writes recorded) its answer records, per-thread transcript indexes, route-thread
-      index memberships and per-thread mode override (the thread-delete machinery, reused);
+      the conversations its model-call turns were kept in, each on the store the route's target kept
+      (a turn whose ``start_expr`` chose another store keeps its conversation there until that
+      store's retention ends), and across EVERY route the person wrote
+      under (its addresses' routes and the routes its thread's writes recorded) its answer records,
+      per-thread transcript indexes, route-thread index memberships and per-thread mode override (the
+      thread-delete machinery, reused);
     - for every person it absorbed by a ``/link`` (a chain flattened into it): that person's
       aggregated thread the same way;
     - every route-keyed thread, on any route, that only the person and the persons it absorbed
@@ -527,7 +678,8 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
     discards it) are not erased by it.
 
     Caller authority is the door's grantable ``write`` action — the same grant that forgets a
-    thread. IDEMPOTENT and retryable: the erase first sets the person's erase mark under the
+    thread; closing a session the person's address or thread goes to is that session's owner's act,
+    a ``404`` to every other caller. IDEMPOTENT and retryable: the erase first sets the person's erase mark under the
     per-thread FIFO, and from then on every person write refuses the person, its addresses are
     attributed as unlinked and its thread takes no new record; the person row is the durable marker
     of an owed erase and is deleted LAST (atomically with its mark, its index mappings, its
@@ -540,13 +692,19 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
     regardless (it defaults to keep-forever) and the call answers ``erased=false``. An id a
     ``/link`` absorbed into another person is a 409 naming that person (``absorbed_into_person_id``), whose
     erase clears it. A turn IN FLIGHT on a thread the erase clears is a 409 (retry once it drains),
-    re-checked under the thread's FIFO before its teardown so an admitted turn cannot re-create
-    memory behind the erase; a full queue is the retriable 503. As a
-    live-caller sync door every acquisition is bounded by ``sync_door_wait_seconds``: a wait past it
+    re-checked under the thread's FIFO before its sessions' close and its teardown, so an admitted
+    turn cannot re-create memory behind the erase; a full queue is the retriable 503. Every wait
+    for a thread's slot is bounded by ``sync_door_wait_seconds``: a wait past it
     — behind a turn possibly HITL-paused on another worker, behind a turn on an absorbed person's
     thread that holds its lock while it waits for a gate slot, or behind a ``delete-person`` call of
-    an absorbed id — is the loud, retriable 503 ``ThreadBusyError`` rather than a block past the
-    proxy timeout. A blank ``person_id`` is a 400; no backend is a loud 501.
+    an absorbed id — is the loud, retriable 503 ``ThreadBusyError``. A blank ``person_id`` is a 400;
+    no backend is a loud 501.
+
+    A model call still running on the memory of a thread the erase clears is waited for as a later
+    call waits, up to the platform's redelivery horizon, and then is a 409 ``still busy``. An erase
+    that loses its hold on that memory is a 503 that says to delete again. An erase made by a tool of
+    a call on such a thread is refused with the 409 ``thread <thread> is the thread of the call this
+    delete runs inside: delete it once that call has ended``.
 
     Returns ``{"person_id", "removed", "erased", "states_erased", "absorbed_person_ids"}``, where
     ``removed`` counts the answer records this call deleted across the person's routes, in every
@@ -570,7 +728,7 @@ async def delete_conversation_person(person_id: str) -> dict[str, Any]:
     if early.person is None and early.absorbed_into is not None:
         raise _absorbed_into_conflict(person_id, early.absorbed_into)
     if early.person is not None:
-        await _check_erase_intake(manager.records, person_id, early)
+        await _check_erase(person_id, early)
     thread_id = person_thread_id(person_id)
     caps = get_turn_caps()
     caps.reserve_thread_slot(thread_id)

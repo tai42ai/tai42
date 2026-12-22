@@ -14,7 +14,7 @@ import pytest
 from tai42_contract.channels import Channel, LinkOption, OptionSection, ReplyOption
 from tai42_contract.conversations import AnswerPart
 from tai42_contract.interactions.models import LocationElement, MediaItem, MediaKind
-from tests._helpers import AddressingChannel
+from tests._fakes.addressing_channels import AddressingChannel
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations.address import canonical_address
@@ -106,10 +106,9 @@ def _channel_record() -> ConversationRecord:
     return ConversationRecord(
         message_id="m1",
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id="bridge:line:+15550002222",
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         origin="client",
         inbound_text="hi",
@@ -169,7 +168,7 @@ def test_part_notification_form_tag_rides_the_final_chunk_only():
 def test_reply_part_bad_prefill_is_refused_loudly():
     # A tool's reply array whose form part carries a prefill value that fails the
     # schema is refused at the parse seam, so a partly filled form is never stored or sent.
-    from tai42_skeleton.conversations.turn.tool_turn import _checked_reply_parts
+    from tai42_skeleton.conversations.turn.route_reply import _checked_reply_parts
 
     with pytest.raises(ValueError, match="must be a string"):
         _checked_reply_parts([{"message": "fill this in", "schema": _FORM_SCHEMA, "data": {"values": {"name": 42}}}])

@@ -131,6 +131,20 @@ def test_http_timeout_rejects_non_positive(no_slack_env, monkeypatch):
         SlackSettings()
 
 
+def test_dedupe_ttl_default_and_override(no_slack_env, monkeypatch):
+    assert SlackSettings().dedupe_ttl == 172_800
+    monkeypatch.setenv("CHANNEL_SLACK_DEDUPE_TTL", "900")
+    reset_all_settings()
+    assert SlackSettings().dedupe_ttl == 900
+
+
+def test_dedupe_ttl_rejects_non_positive(no_slack_env, monkeypatch):
+    monkeypatch.setenv("CHANNEL_SLACK_DEDUPE_TTL", "0")
+    reset_all_settings()
+    with pytest.raises(ValidationError, match="dedupe_ttl"):
+        SlackSettings()
+
+
 def test_redis_settings_read_url_and_client_kwargs(slack_env):
     settings = SlackRedisSettings()
     assert settings.redis_url == "redis://correlation-store:6379/0"

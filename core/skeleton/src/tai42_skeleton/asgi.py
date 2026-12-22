@@ -21,10 +21,12 @@ sequential lifespans in one process (enter -> exit -> enter) stay legal.
 
 Deliberately CLI-owned and absent here: root-logger configuration (an embedded
 app never touches the host's logging), the Prometheus multiprocess metrics
-environment (the embedded app serves its own in-app ``/metrics`` route in
-IN-PROCESS mode, rendering this process's default registry; it does not set up the
-MULTIPROCESS dir — a separate reader over a shared multiproc dir is yours to run),
-and process-fleet orchestration. Fleet config-reload fan-out is the app's internal
+environment (the embedded app serves its own in-app ``/metrics`` route, rendering
+this process's default registry or, where the host has set
+``PROMETHEUS_MULTIPROC_DIR``, the merged directory; it neither sets that variable nor
+wipes the directory), keeping the worker's inherited descriptors (its listening
+socket, its supervisor's pipes) from the processes it starts, and process-fleet
+orchestration. Fleet config-reload fan-out is the app's internal
 worker bus: an embedded worker joins it like any other process when
 ``TAI_BUS_REDIS_URL`` is set (the rules cannot count sibling processes in an
 embedded host, so set it in any multi-process embed). Sub-MCP registrations are
@@ -33,7 +35,10 @@ sets ``SUB_MCP_REDIS_URL`` (or ``TAI_DEFAULT_REDIS_URL``), and hooks likewise th
 ``HOOKS_REDIS_URL`` (or ``TAI_DEFAULT_REDIS_URL``). The lifespan's workers-need-bus and
 workers-need-stores rules read the worker count ``tai serve`` stamps in ``TAI_SERVE_WORKERS``; an embedded
 host does not set it, so each process counts as one worker and those rules never
-refuse here. The lifespan refuses a manifest that registers a task backend over an
+refuse here — and the stored files' records, kept without the skeleton database by one
+process alone, would be written by every process of the embed: a multi-process embed
+configures the skeleton database (``TAI_DATABASE_<NAME>_PG_PASSWORD``) for them as it sets
+the bus and the stores above. The lifespan refuses a manifest that registers a task backend over an
 in-memory hooks registry at any process count.
 """
 

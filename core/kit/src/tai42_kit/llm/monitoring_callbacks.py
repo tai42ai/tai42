@@ -50,10 +50,10 @@ from tai42_contract.monitoring import (
     Span,
     SpanKind,
     StepRole,
-    TokenUsage,
     TraceContext,
 )
 
+from tai42_kit.llm.model_call_usage import generated_message, model_call_usage
 from tai42_kit.monitoring import escape_pointer_token, payload_ref
 
 __all__ = ["ChainPayloads", "MonitoringCallbackHandler", "declared_chain_payload"]
@@ -200,24 +200,6 @@ def gen_ai_message(message: BaseMessage) -> dict[str, Any]:
     """``message`` in the OpenTelemetry GenAI message shape (``role`` + ``parts``)."""
     role = _ROLES.get(message.type) or str(getattr(message, "role", message.type))
     return {"role": role, "parts": _message_parts(message)}
-
-
-def _usage(response: LLMResult, message: BaseMessage | None) -> TokenUsage | None:
-    usage_metadata = getattr(message, "usage_metadata", None) if message is not None else None
-    if usage_metadata:
-        return TokenUsage(
-            input_tokens=usage_metadata.get("input_tokens"),
-            output_tokens=usage_metadata.get("output_tokens"),
-            total_tokens=usage_metadata.get("total_tokens"),
-        )
-    token_usage = (response.llm_output or {}).get("token_usage")
-    if isinstance(token_usage, Mapping) and token_usage:
-        return TokenUsage(
-            input_tokens=token_usage.get("input_tokens", token_usage.get("prompt_tokens")),
-            output_tokens=token_usage.get("output_tokens", token_usage.get("completion_tokens")),
-            total_tokens=token_usage.get("total_tokens"),
-        )
-    return None
 
 
 def _response_model(response: LLMResult, message: BaseMessage | None) -> str | None:
@@ -526,7 +508,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
             if run is None:
                 return
             generations = response.generations[0] if response.generations else []
-            message = generations[0].message if generations and isinstance(generations[0], ChatGeneration) else None
+            message = generated_message(response)
             output: list[dict[str, Any]] = []
             for generation in generations:
                 info = generation.generation_info or {}
@@ -541,7 +523,7 @@ class MonitoringCallbackHandler(BaseCallbackHandler):
             run.span.update(
                 output=output,
                 model=_response_model(response, message),
-                usage=_usage(response, message),
+                usage=model_call_usage(response),
                 metadata={GENERATION_MESSAGE_METADATA_KEY: message} if message is not None else None,
             )
             if message is not None and self.chain_payloads == "references":

@@ -20,57 +20,47 @@ from urllib.parse import urlencode
 import pytest
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.recorded_sends import wait_one_send
 
-from ._bridge_support import (
-    TWILIO_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    script_reply,
-    wait_twilio_send,
-)
+from ._bridge_support import ECHO_START, ECHO_TOOL, TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, transcript_path
 
+# The route targets the echo tool, whose answer is the message.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:twilio",
         "kind:identity",
-        "helper:llm",
+        "probe-tools",
         "helper:twilio",
-        "setting:agent",
         "setting:conversations",
         "setting:seeded-access-control",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("llm") or HarnessSettings().is_real("twilio"),
-        reason="scripted-LLM + FakeTwilio are the 'llm'/'twilio' mock leg; real under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio"),
 ]
-
-
-def _transcript_path(route_name: str, thread_id: str, **query: object) -> str:
-    q = urlencode({"thread_id": thread_id, **{key: str(value) for key, value in query.items()}})
-    return f"/api/conversations/{route_name}/transcript?{q}"
 
 
 async def _channel_route(bridge: BridgeHarness, uniq: Callable[[str], str]) -> tuple[str, str]:
     route_name = uniq("l14-route").replace("_", "-")
-    execution_key = uniq("l14-exec")
+    runs_as = uniq("l14-exec")
     identity = f"+1555{secrets.randbelow(10**7):07d}"
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
-    await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", execution_key=execution_key, channel="twilio", our_identity=identity
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
+    await bridge.create_tool_channel_route(
+        route_name=route_name,
+        tool=ECHO_TOOL,
+        runs_as=runs_as,
+        channel="twilio",
+        our_identity=identity,
+        start_expr=ECHO_START,
     )
     return route_name, identity
 
 
 async def _two_exchanges(bridge: BridgeHarness, uniq: Callable[[str], str], identity: str) -> list[tuple[str, str]]:
-    exchanges = [(uniq("l14-in1"), uniq("l14-out1")), (uniq("l14-in2"), uniq("l14-out2"))]
-    script_reply(bridge.llm_stub, *[answer for _text, answer in exchanges])
+    exchanges = [(text, text) for text in (uniq("l14-in1"), uniq("l14-in2"))]
     port = bridge.stack.port_b
     for text, answer in exchanges:
         inbound = bridge.twilio_inbound(our_identity=identity, client=BRIDGE_TWILIO_CLIENT, text=text, port=port)
         assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
-        await wait_twilio_send(bridge.fake_twilio, answer)
+        await wait_one_send(bridge.fake_twilio, answer)
     return exchanges
 
 
@@ -112,10 +102,10 @@ async def test_thread_filters_narrow_the_listing_and_the_search(
     # (d) transcript ``q``: a word from the FIRST inbound keeps only that record; a word in no
     # record is an empty page (never a 404, because the thread itself exists).
     needle = exchanges[0][0]
-    filtered = await bridge.api().get(_transcript_path(route_name, thread_id, q=needle))
+    filtered = await bridge.api().get(transcript_path(route_name, thread_id, q=needle))
     assert [item["inbound_text"] for item in filtered["items"]] == [exchanges[0][0]]
     assert filtered["truncated"] is False
-    empty = await bridge.api().get(_transcript_path(route_name, thread_id, q="zzz-nowhere"))
+    empty = await bridge.api().get(transcript_path(route_name, thread_id, q="zzz-nowhere"))
     assert empty["items"] == []
 
     # (e) the route-scoped message search spans the thread's records; a matching word finds the
@@ -123,5 +113,5 @@ async def test_thread_filters_narrow_the_listing_and_the_search(
     found = await bridge.api().get(f"/api/conversations/{route_name}/messages/search?{urlencode({'q': needle})}")
     assert needle in [item["inbound_text"] for item in found["items"]]
     assert found["truncated"] is False
-    # The search is admin-only and ``q`` is required: a bare call is a loud 400.
-    await bridge.api().get(f"/api/conversations/{route_name}/messages/search", expect=400)
+    # The search's ``q`` is required: a bare call is a 422 naming it.
+    await bridge.api().get(f"/api/conversations/{route_name}/messages/search", expect=422)

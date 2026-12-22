@@ -12,18 +12,20 @@ from __future__ import annotations
 import pytest
 
 from tai42_e2e.fixture_catalog import MU_PACKAGE, MU_REF, MU_TOOL, SHAREDLIB_PACKAGE
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.stack import TaiStack
 
 from ._market_support import (
+    FIXTURE_INDEX_LEG,
     MarketInstaller,
     image_holds,
-    installed_refs,
     layer_holds,
     uninstall_and_assert_clean,
     wait_tool_live,
 )
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",
@@ -53,7 +55,7 @@ async def test_an_update_that_drops_a_dependency_removes_it_from_the_layer(
     # The SAME tool answers from mu 0.2.0, the store follows, and the rebuilt layer no
     # longer holds the dependency only mu 0.1.0 needed — nor did the image ever gain it.
     await wait_tool_live(stack, MU_TOOL, dist_version="0.2.0")
-    assert (await installed_refs(stack))[MU_REF]["version"] == "0.2.0"
+    assert (await installed_refs(stack.api()))[MU_REF]["version"] == "0.2.0"
     assert not layer_holds(stack, SHAREDLIB_PACKAGE)
     assert not image_holds(SHAREDLIB_PACKAGE)
 

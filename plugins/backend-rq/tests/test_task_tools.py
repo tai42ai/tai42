@@ -13,6 +13,7 @@ from rq import Queue
 from rq.exceptions import InvalidJobOperation
 from rq.job import Job, JobStatus
 from rq.registry import CanceledJobRegistry, ScheduledJobRegistry
+from tai42_contract.backend import ScheduledTask
 
 from tai42_backend_rq import inspection
 from tai42_backend_rq.schedules import scheduler_for
@@ -36,6 +37,21 @@ tools = backend_tools()
 
 def _fresh_heartbeat() -> str:
     return datetime.now(UTC).isoformat()
+
+
+async def test_workers_and_queues_are_ordered_by_name_whatever_the_set_order(monkeypatch):
+    settings = rq_settings()
+    redis = FakeAsyncRedis(hashes={settings.rq_worker_key(name): {"state": b"idle"} for name in ("a", "b", "c")})
+
+    async def _smembers(key: str) -> list[bytes]:
+        member = {settings.rq_workers_key: settings.rq_worker_key, settings.rq_queues_key: settings.rq_queue_key}[key]
+        return [member(name).encode() for name in ("b", "c", "a")]
+
+    monkeypatch.setattr(redis, "smembers", _smembers)
+    _patch_redis(monkeypatch, redis)
+
+    assert list(await tools.backend_worker_stats()) == ["a", "b", "c"]
+    assert list(await tools.backend_reserved_tasks()) == ["a", "b", "c"]
 
 
 async def test_ping_worker_specific_and_all(monkeypatch):
@@ -72,7 +88,7 @@ async def test_task_result_returns_the_finished_value(rq_server):
 
 
 async def test_task_result_returns_the_latest_run(rq_server):
-    """A recurring job reuses its id; the newest run's result is the task's result."""
+    """A job run again (rq's requeue of it) keeps its id; the newest run's result is the task's result."""
     job = finished_job(rq_server, "old")
     finish(job, "new")
     assert await tools.backend_task_result(job.id) == "new"
@@ -147,8 +163,6 @@ async def test_reserved_scheduled_and_queues(monkeypatch):
         },
         lists={settings.rq_queue_key("default"): [b"j2", b"j3"]},
         zsets={
-            # Recurring schedules and ETA/countdown jobs live in separate
-            # zsets; the scheduled-tasks read merges both.
             settings.rq_scheduler_zset: {"sched-1": 123.0},
             settings.rq_scheduled_registry_key("default"): {"eta-1": 456.0},
         },
@@ -156,10 +170,7 @@ async def test_reserved_scheduled_and_queues(monkeypatch):
     _patch_redis(monkeypatch, redis)
 
     assert await tools.backend_reserved_tasks() == {"default": ["j2", "j3"]}
-    assert await tools.backend_scheduled_tasks() == {
-        "sched-1": {"next_run_at_ts": 123.0},
-        "eta-1": {"next_run_at_ts": 456.0},
-    }
+    assert await tools.backend_scheduled_tasks() == {"eta-1": ScheduledTask(next_run_at_ts=456.0)}
 
     queues = await tools.backend_worker_queues()
     assert queues == {"w1": ["default", "high"], "w2": ["default", "low"]}
@@ -569,6 +580,15 @@ def _recurring(conn: Any) -> Job:
     return scheduler_for(conn).schedule(datetime.now(UTC) + timedelta(minutes=5), "os.getpid", interval=60)
 
 
+def _fired(conn: Any, schedule: Job) -> Job:
+    """Make ``schedule`` due and move its fire onto its queue, as the beat does: the fire's job, one of its own."""
+    scheduler = scheduler_for(conn)
+    scheduler.change_execution_time(schedule, datetime.now(UTC))
+    scheduler.enqueue_job(schedule)
+    (fire_id,) = _queue(conn).job_ids
+    return Job.fetch(fire_id, connection=conn)
+
+
 @pytest.mark.parametrize("terminate", [False, True])
 async def test_cancel_task_cancels_a_recurring_job(rq_server, terminate):
     job = _recurring(rq_server)
@@ -578,32 +598,32 @@ async def test_cancel_task_cancels_a_recurring_job(rq_server, terminate):
     assert job.id not in scheduler_for(rq_server)
 
 
-async def test_cancel_task_cancels_a_recurring_job_and_its_queued_run(rq_server):
+async def test_cancel_task_cancels_a_recurring_job_and_its_queued_fire(rq_server):
     job = _recurring(rq_server)
-    _queue(rq_server).enqueue_job(job)
+    fire = _fired(rq_server, job)
 
     assert await tools.backend_cancel_task(job.id) == f"Scheduled Task {job.id} canceled"
     assert job.id not in scheduler_for(rq_server)
-    assert _canceled(rq_server, job)
+    assert _canceled(rq_server, fire)
 
 
-async def test_cancel_task_without_terminate_leaves_a_recurring_jobs_running_run_to_finish(rq_server):
+async def test_cancel_task_without_terminate_leaves_a_recurring_jobs_running_fire_to_finish(rq_server):
     job = _recurring(rq_server)
-    _queue(rq_server).enqueue_job(job)
-    _start(rq_server, job)
+    fire = _fired(rq_server, job)
+    _start(rq_server, fire)
 
     out = await tools.backend_cancel_task(job.id)
-    assert out == f"Scheduled Task {job.id} canceled; {_left_to_finish(job.id)}"
+    assert out == f"Scheduled Task {job.id} canceled; {_left_to_finish(fire.id)}"
     assert job.id not in scheduler_for(rq_server)
-    assert _status(rq_server, job.id) == JobStatus.STARTED
+    assert _status(rq_server, fire.id) == JobStatus.STARTED
 
 
-async def test_cancel_task_with_terminate_stops_a_recurring_jobs_running_run(rq_server, stops):
+async def test_cancel_task_with_terminate_stops_a_recurring_jobs_running_fire(rq_server, stops):
     job = _recurring(rq_server)
-    _queue(rq_server).enqueue_job(job)
-    _start(rq_server, job)
+    fire = _fired(rq_server, job)
+    _start(rq_server, fire)
 
     out = await tools.backend_cancel_task(job.id, terminate=True)
-    assert out == f"Scheduled Task {job.id} canceled; Task {job.id} stopped"
+    assert out == f"Scheduled Task {job.id} canceled; Task {fire.id} stopped"
     assert job.id not in scheduler_for(rq_server)
-    assert stops == [job.id]
+    assert stops == [fire.id]

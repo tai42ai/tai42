@@ -5,10 +5,11 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.hooks import HookParams, TopicVerifierBinding
+from tests.tools._answer_cases import nested_lists
 
 from tai42_skeleton.backup import webhooks_section
 from tai42_skeleton.backup.registry import import_mode
-from tai42_skeleton.hooks import trigger_links
+from tai42_skeleton.hooks import trigger_link_backup, trigger_links
 from tai42_skeleton.hooks.trigger_links import TriggerLinkError, create_trigger_link, resolve_trigger_token
 
 from .._fakes.binding_save_seam import patch_saved_binding
@@ -19,27 +20,35 @@ from .conftest import _link_record, _wipe
 
 async def test_envelope_roundtrip_timed_and_permanent(store) -> None:
     await store.manager.register(
-        HookParams(name="h1", topic="t", tool="notify", execution_key="k-fire", execution_key_fingerprint="fp")
+        HookParams(
+            owner="deployment",
+            name="h1",
+            topic="t",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     timed = await create_trigger_link(
         topic="t",
         name="timed",
         ttl_seconds=3600,
         tool_kwargs={"k": 1},
-        execution_key="k-fire",
-        execution_key_fingerprint="fp",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by="a",
+        ownership={"owner": "a", "visibility": "private", "shared_with": None, "enabled": True},
     )
     perm = await create_trigger_link(
         topic="t",
         name="perm",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by="a",
+        ownership={"owner": "a", "visibility": "private", "shared_with": None, "enabled": True},
     )
 
     doc = await webhooks_section._export_webhooks()
@@ -54,7 +63,7 @@ async def test_envelope_roundtrip_timed_and_permanent(store) -> None:
     # Both original URLs resolve again, still bound to the key their records named.
     assert (await resolve_trigger_token(timed["token"])).topic == "t"
     restored = await resolve_trigger_token(perm["token"])
-    assert (restored.topic, restored.execution_key) == ("t", "k-fire")
+    assert (restored.topic, restored.runs_as) == ("t", None)
 
 
 async def test_tool_kwargs_survive_roundtrip_and_merge(store) -> None:
@@ -63,10 +72,10 @@ async def test_tool_kwargs_survive_roundtrip_and_merge(store) -> None:
         name="k",
         ttl_seconds=None,
         tool_kwargs={"composed": {"x": 1}},
-        execution_key="k-fire",
-        execution_key_fingerprint="fp",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     doc = await webhooks_section._export_webhooks()
     _wipe(store)
@@ -83,10 +92,10 @@ async def test_import_pre_revocation_export_stays_dead_via_local_tombstone(store
         name="r",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     pre = await webhooks_section._export_webhooks()  # exported while live (no tombstone yet)
     await trigger_links.revoke_trigger_link("r")  # local tombstone now guards it
@@ -102,10 +111,10 @@ async def test_exported_tombstone_restores_and_gates(store) -> None:
         name="r",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     pre = await webhooks_section._export_webhooks()  # pre-revocation (record live, no tombstone)
     await trigger_links.revoke_trigger_link("r")
@@ -136,11 +145,14 @@ async def test_expired_at_import_skipped_and_logged(store, caplog) -> None:
                 "record": {
                     "name": "exp",
                     "topic": "t",
-                    "execution_key": "k-fire",
-                    "execution_key_fingerprint": "fp",
+                    "runs_as": None,
+                    "runs_as_fingerprint": None,
                     "require_api_key": False,
                     "tool_kwargs": None,
-                    "created_by": None,
+                    "owner": "deployment",
+                    "visibility": "private",
+                    "shared_with": None,
+                    "enabled": True,
                     "created_at": "2000-01-01T00:00:00+00:00",
                     "expires_at": "2000-01-02T00:00:00+00:00",
                 },
@@ -160,10 +172,10 @@ async def test_live_name_collision_counts_updated(store) -> None:
         name="shared",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     doc = {
         "hooks": [],
@@ -174,11 +186,14 @@ async def test_live_name_collision_counts_updated(store) -> None:
                 "record": {
                     "name": "shared",
                     "topic": "t",
-                    "execution_key": "k-fire",
-                    "execution_key_fingerprint": "fp",
+                    "runs_as": None,
+                    "runs_as_fingerprint": None,
                     "require_api_key": False,
                     "tool_kwargs": None,
-                    "created_by": None,
+                    "owner": "deployment",
+                    "visibility": "private",
+                    "shared_with": None,
+                    "enabled": True,
                     "created_at": "2026-07-21T00:00:00+00:00",
                     "expires_at": None,
                 },
@@ -201,16 +216,27 @@ async def test_live_name_collision_counts_updated(store) -> None:
 
 async def test_one_hash_two_names_whole_section_refusal_zero_written(store) -> None:
     await store.manager.register(
-        HookParams(name="h", topic="t", tool="notify", execution_key="k-fire", execution_key_fingerprint="fp")
+        HookParams(
+            owner="deployment",
+            name="h",
+            topic="t",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     rec = {
         "name": "",
         "topic": "t",
-        "execution_key": "k-fire",
-        "execution_key_fingerprint": "fp",
+        "runs_as": None,
+        "runs_as_fingerprint": None,
         "require_api_key": False,
         "tool_kwargs": None,
-        "created_by": None,
+        "owner": "deployment",
+        "visibility": "private",
+        "shared_with": None,
+        "enabled": True,
         "created_at": "2026-07-21T00:00:00+00:00",
         "expires_at": None,
     }
@@ -219,9 +245,11 @@ async def test_one_hash_two_names_whole_section_refusal_zero_written(store) -> N
             {
                 "name": "new-hook",
                 "topic": "t",
-                "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "owner": "deployment",
+                "target_kind": "tool",
+                "target_name": "notify",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
             }
         ],
         "trigger_links": [
@@ -242,11 +270,14 @@ async def test_one_hash_two_names_whole_section_refusal_zero_written(store) -> N
 async def test_same_name_twice_last_wins(store) -> None:
     rec = {
         "topic": "t",
-        "execution_key": "k-fire",
-        "execution_key_fingerprint": "fp",
+        "runs_as": None,
+        "runs_as_fingerprint": None,
         "require_api_key": False,
         "tool_kwargs": None,
-        "created_by": None,
+        "owner": "deployment",
+        "visibility": "private",
+        "shared_with": None,
+        "enabled": True,
         "created_at": "2026-07-21T00:00:00+00:00",
         "expires_at": None,
     }
@@ -265,7 +296,7 @@ async def test_same_name_twice_last_wins(store) -> None:
     # H2 is the live record; H1's record was displaced (deleted, NO tombstone).
     assert store.settings.trigger_record_key(h2) in store.redis._strings
     assert store.settings.trigger_record_key(h1) not in store.redis._strings
-    assert trigger_links._as_str(store.redis._get_str(store.settings.trigger_name_key("A"))) == h2
+    assert trigger_links.as_str(store.redis._get_str(store.settings.trigger_name_key("A"))) == h2
     assert store.redis._get_str(store.settings.trigger_tomb_key(h1)) is None
 
 
@@ -276,12 +307,12 @@ async def test_live_index_dup_hash_whole_section_refusal(store) -> None:
         name="A",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
-    live = (await trigger_links.export_trigger_links())["trigger_links"][0]
+    live = (await trigger_link_backup.export_trigger_links())["trigger_links"][0]
     doc = {
         "hooks": [],
         "trigger_links": [{"name": "B", "token_hash": live["token_hash"], "record": {**live["record"], "name": "B"}}],
@@ -302,16 +333,26 @@ async def test_orphan_index_dup_hash_whole_section_refusal_zero_written(store) -
     orphan_hash = "c" * 64
     store.redis._set_str(store.settings.trigger_name_key("A"), orphan_hash)
     await store.manager.register(
-        HookParams(name="h", topic="t", tool="notify", execution_key="k-fire", execution_key_fingerprint="fp")
+        HookParams(
+            owner="deployment",
+            name="h",
+            topic="t",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     doc = {
         "hooks": [
             {
                 "name": "new-hook",
                 "topic": "t",
-                "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "owner": "deployment",
+                "target_kind": "tool",
+                "target_name": "notify",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
             }
         ],
         "trigger_links": [
@@ -321,11 +362,14 @@ async def test_orphan_index_dup_hash_whole_section_refusal_zero_written(store) -
                 "record": {
                     "name": "B",
                     "topic": "t",
-                    "execution_key": "k-fire",
-                    "execution_key_fingerprint": "fp",
+                    "runs_as": None,
+                    "runs_as_fingerprint": None,
                     "require_api_key": False,
                     "tool_kwargs": None,
-                    "created_by": None,
+                    "owner": "deployment",
+                    "visibility": "private",
+                    "shared_with": None,
+                    "enabled": True,
                     "created_at": "2026-07-21T00:00:00+00:00",
                     "expires_at": None,
                 },
@@ -353,7 +397,13 @@ async def test_verifier_binding_round_trips_so_a_verified_topic_stays_verified(s
     )
     await store.manager.register(
         HookParams(
-            name="n1", topic="notifications", tool="notify", execution_key="k-fire", execution_key_fingerprint="fp"
+            owner="deployment",
+            name="n1",
+            topic="notifications",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
         )
     )
 
@@ -411,7 +461,15 @@ async def test_malformed_binding_per_topic_error_rest_restored(store, binding) -
     # malformed binding stored, and never an abort of the records around it.
     doc = {
         "hooks": [
-            {"name": "h", "topic": "t", "tool": "notify", "execution_key": "k-fire", "execution_key_fingerprint": "fp"}
+            {
+                "name": "h",
+                "topic": "t",
+                "owner": "deployment",
+                "target_kind": "tool",
+                "target_name": "notify",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
+            }
         ],
         "topic_verifiers": {"broken": binding, "sound": {"verifier": "hmac", "config": {}}},
         "trigger_links": [],
@@ -433,13 +491,13 @@ async def test_an_offset_less_expires_at_is_a_per_record_error_not_a_torn_sectio
         "hooks": [],
         "topic_verifiers": {},
         "trigger_links": [
-            {"name": "good", "token_hash": "a" * 64, "record": _link_record("good", "k-fire")},
+            {"name": "good", "token_hash": "a" * 64, "record": _link_record("good", None)},
             {
                 "name": "naive",
                 "token_hash": "b" * 64,
-                "record": {**_link_record("naive", "k-fire"), "expires_at": "2030-01-01T00:00:00"},
+                "record": {**_link_record("naive", None), "expires_at": "2030-01-01T00:00:00"},
             },
-            {"name": "after", "token_hash": "c" * 64, "record": _link_record("after", "k-fire")},
+            {"name": "after", "token_hash": "c" * 64, "record": _link_record("after", None)},
         ],
         "tombstones": [],
     }
@@ -460,16 +518,20 @@ async def test_records_on_a_topic_whose_lock_failed_are_refused(store) -> None:
             {
                 "name": "n1",
                 "topic": "notifications",
-                "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "owner": "deployment",
+                "target_kind": "tool",
+                "target_name": "notify",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
             },
             {
                 "name": "other",
                 "topic": "t",
-                "tool": "notify",
-                "execution_key": "k-fire",
-                "execution_key_fingerprint": "fp",
+                "owner": "deployment",
+                "target_kind": "tool",
+                "target_name": "notify",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
             },
         ],
         "topic_verifiers": {"notifications": {"verifier": "", "config": {}}},
@@ -477,9 +539,9 @@ async def test_records_on_a_topic_whose_lock_failed_are_refused(store) -> None:
             {
                 "name": "eventlink",
                 "token_hash": "a" * 64,
-                "record": _link_record("eventlink", "k-fire", topic="notifications"),
+                "record": _link_record("eventlink", None, topic="notifications"),
             },
-            {"name": "otherlink", "token_hash": "b" * 64, "record": _link_record("otherlink", "k-fire")},
+            {"name": "otherlink", "token_hash": "b" * 64, "record": _link_record("otherlink", None)},
         ],
         "tombstones": [],
     }
@@ -493,6 +555,34 @@ async def test_records_on_a_topic_whose_lock_failed_are_refused(store) -> None:
     assert len(report.errors) == 3
     assert report.skipped == 3
     assert report.created == 2
+
+
+async def test_a_lock_or_a_hook_the_store_cannot_read_back_is_a_per_record_error_and_the_rest_is_restored(
+    store,
+) -> None:
+    deep = {"x": nested_lists(230)}
+    target = {"owner": "deployment", "target_kind": "tool", "target_name": "notify"}
+    doc = {
+        "hooks": [
+            {**target, "name": "gated", "topic": "notifications"},
+            {**target, "name": "deep", "topic": "t", "tool_kwargs": deep},
+            {**target, "name": "other", "topic": "t"},
+        ],
+        "topic_verifiers": {"notifications": {"verifier": "hmac", "config": deep}},
+        "trigger_links": [],
+        "tombstones": [],
+    }
+    report = await webhooks_section._import_webhooks(doc)
+
+    lock, gated, hook = report.errors
+    assert lock.startswith(
+        "topic verifier 'notifications': the webhook verifier of topic 'notifications' cannot be stored and read back: "
+    )
+    assert gated.startswith("hook 'gated': topic 'notifications' is not restored")
+    assert hook.startswith("hook 'deep': the hook 'deep' cannot be stored and read back: ")
+    assert (report.created, report.skipped) == (1, 3)
+    assert await store.manager.all_topic_verifiers() == {}
+    assert set(await store.manager.list_hooks()) == {"other"}
 
 
 @pytest.mark.parametrize("topic", ["", 123])
@@ -537,10 +627,10 @@ async def test_restore_into_verified_topic_created_but_resolves_404(store) -> No
         name="v",
         ttl_seconds=None,
         tool_kwargs=None,
-        execution_key="k-fire",
-        execution_key_fingerprint="fp",
+        runs_as=None,
+        runs_as_fingerprint=None,
         require_api_key=False,
-        created_by=None,
+        ownership={"owner": "deployment", "visibility": "private", "shared_with": None, "enabled": True},
     )
     doc = await webhooks_section._export_webhooks()
     _wipe(store)
@@ -557,7 +647,15 @@ async def test_restore_into_verified_topic_created_but_resolves_404(store) -> No
 
 async def test_in_memory_export_truthfully_empty_hooks_unchanged(in_memory_store) -> None:
     await in_memory_store.manager.register(
-        HookParams(name="h1", topic="t", tool="notify", execution_key="k-fire", execution_key_fingerprint="fp")
+        HookParams(
+            owner="deployment",
+            name="h1",
+            topic="t",
+            target_kind="tool",
+            target_name="notify",
+            runs_as=None,
+            runs_as_fingerprint=None,
+        )
     )
     doc = await webhooks_section._export_webhooks()
     assert [h["name"] for h in doc["hooks"]] == ["h1"]
@@ -568,7 +666,15 @@ async def test_in_memory_export_truthfully_empty_hooks_unchanged(in_memory_store
 async def test_in_memory_import_refuses_trigger_portion_hooks_restore(in_memory_store, caplog) -> None:
     doc = {
         "hooks": [
-            {"name": "h1", "topic": "t", "tool": "notify", "execution_key": "k-fire", "execution_key_fingerprint": "fp"}
+            {
+                "name": "h1",
+                "topic": "t",
+                "owner": "deployment",
+                "target_kind": "tool",
+                "target_name": "notify",
+                "runs_as": None,
+                "runs_as_fingerprint": None,
+            }
         ],
         "trigger_links": [
             {
@@ -577,11 +683,14 @@ async def test_in_memory_import_refuses_trigger_portion_hooks_restore(in_memory_
                 "record": {
                     "name": "x",
                     "topic": "t",
-                    "execution_key": "k-fire",
-                    "execution_key_fingerprint": "fp",
+                    "runs_as": None,
+                    "runs_as_fingerprint": None,
                     "require_api_key": False,
                     "tool_kwargs": None,
-                    "created_by": None,
+                    "owner": "deployment",
+                    "visibility": "private",
+                    "shared_with": None,
+                    "enabled": True,
                     "created_at": "2026-07-21T00:00:00+00:00",
                     "expires_at": None,
                 },
@@ -604,9 +713,9 @@ def _bound_hook(name: str, state: str) -> dict:
     return {
         "name": name,
         "topic": "t",
-        "tool": "notify",
-        "execution_key": "k-fire",
-        "execution_key_fingerprint": "fp",
+        "owner": "deployment",
+        "target_kind": "tool",
+        "target_name": "notify",
         "state_binding": {"states": [{"state": state, "subject_expr": {"content": ".x"}, "templates": ["t1"]}]},
     }
 
@@ -615,15 +724,10 @@ def _doc(*hooks: dict) -> dict:
     return {"hooks": list(hooks), "trigger_links": [], "topic_verifiers": {}, "tombstones": []}
 
 
-def _patch_binding_validation(monkeypatch, error_for=None) -> list:
-    """Patch the door save region: record each ``(binding, holder)``, raise ``error_for(binding)``."""
-    return patch_saved_binding(monkeypatch, error_for)
-
-
 async def test_a_refused_binding_is_a_per_hook_rejection_and_a_good_binding_attaches(store, monkeypatch) -> None:
     from tai42_contract.states.errors import StateNotFoundError
 
-    calls = _patch_binding_validation(
+    calls = patch_saved_binding(
         monkeypatch,
         lambda b: StateNotFoundError("state 'ghost' is not declared") if b.states[0].state == "ghost" else None,
     )
@@ -642,7 +746,7 @@ async def test_a_store_fault_during_the_binding_check_fails_the_section(store, m
     from tai42_contract.states import errors as states_errors
 
     fault = getattr(states_errors, fault_class)("store down")
-    _patch_binding_validation(monkeypatch, lambda b: fault)
+    patch_saved_binding(monkeypatch, lambda b: fault)
 
     with pytest.raises(type(fault), match="store down"):
         await webhooks_section._import_webhooks(_doc(_bound_hook("h", "status")))

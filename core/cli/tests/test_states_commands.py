@@ -12,6 +12,7 @@ import json
 import httpx
 import pytest
 
+from .ascii_locale import run_cli_under_ascii_locale
 from .remote_harness import data_response, error_response, run_cli, visible
 
 _RECORD_PATH = "/api/states/status/records/agent/relay/person/alice"
@@ -179,6 +180,7 @@ def test_attachment_referees_prints_one_row_per_holder(monkeypatch: pytest.Monke
                         "name": "p",
                         "locator": {},
                         "summary": "preset 'p' binds template 'counters' on state 'status'",
+                        "owned_kind": "presets",
                     }
                 ],
             }
@@ -186,12 +188,14 @@ def test_attachment_referees_prints_one_row_per_holder(monkeypatch: pytest.Monke
 
     result = run_cli(monkeypatch, handler, ["states", "attachment-referees", "status", "counters"])
     assert result.exit_code == 0, result.output
-    assert result.output.splitlines()[2].split(None, 3) == [
+    row, owned_kind = result.output.splitlines()[2].rsplit(None, 1)
+    assert row.split(None, 3) == [
         "preset",
         "p",
         "{}",
         "preset 'p' binds template 'counters' on state 'status'",
     ]
+    assert owned_kind == "presets"
 
 
 def test_attachment_referees_json_prints_the_raw_body(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -313,16 +317,25 @@ def test_subjects_pages_with_params(monkeypatch: pytest.MonkeyPatch) -> None:
         assert request.method == "GET"
         assert request.url.path == "/api/states/status/subjects"
         assert request.url.params["kind"] == "person"
-        assert request.url.params["limit"] == "2"
+        assert request.url.params["page_size"] == "2"
         assert request.url.params["cursor"] == "c1"
         return data_response({"items": [], "next_cursor": None})
 
     result = run_cli(
         monkeypatch,
         handler,
-        ["states", "subjects", "status", "--kind", "person", "--limit", "2", "--cursor", "c1"],
+        ["states", "subjects", "status", "--kind", "person", "--page-size", "2", "--cursor", "c1"],
     )
     assert result.exit_code == 0, result.output
+
+
+def test_a_subjects_page_with_more_after_it_ends_with_the_next_page_flag(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        return data_response({"subjects": [], "next_cursor": "TOKEN123", "held": []})
+
+    result = run_cli(monkeypatch, handler, ["states", "subjects", "status", "--page-size", "1"])
+    assert result.exit_code == 0, result.output
+    assert result.output.rstrip().endswith("Next page: --cursor TOKEN123")
 
 
 def test_subjects_omits_absent_params(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -338,13 +351,13 @@ def test_search_posts_filters_with_paging(monkeypatch: pytest.MonkeyPatch) -> No
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "POST"
         assert request.url.path == "/api/states/status/records/search"
-        assert json.loads(request.content) == {"filters": {"tier": "gold"}, "limit": 5, "cursor": "c2"}
+        assert json.loads(request.content) == {"filters": {"tier": "gold"}, "page_size": 5, "cursor": "c2"}
         return data_response({"items": [], "next_cursor": None})
 
     result = run_cli(
         monkeypatch,
         handler,
-        ["states", "search", "status", "--filters", '{"tier": "gold"}', "--limit", "5", "--cursor", "c2"],
+        ["states", "search", "status", "--filters", '{"tier": "gold"}', "--page-size", "5", "--cursor", "c2"],
     )
     assert result.exit_code == 0, result.output
 
@@ -374,14 +387,14 @@ def test_check_pages_with_params(monkeypatch: pytest.MonkeyPatch) -> None:
         assert request.method == "GET"
         assert request.url.path == "/api/states/status/records/check"
         assert request.url.params["kind"] == "person"
-        assert request.url.params["limit"] == "2"
+        assert request.url.params["page_size"] == "2"
         assert request.url.params["cursor"] == "c1"
         return data_response({"checked": 0, "items": [], "next_cursor": None, "held": []})
 
     result = run_cli(
         monkeypatch,
         handler,
-        ["states", "check", "status", "--kind", "person", "--limit", "2", "--cursor", "c1"],
+        ["states", "check", "status", "--kind", "person", "--page-size", "2", "--cursor", "c1"],
     )
     assert result.exit_code == 0, result.output
 
@@ -735,7 +748,7 @@ def test_writes_pages_with_params(monkeypatch: pytest.MonkeyPatch) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.url.path == f"{_RECORD_PATH}/writes"
-        assert request.url.params["limit"] == "2"
+        assert request.url.params["page_size"] == "2"
         assert request.url.params["cursor"] == "c3"
         return data_response({"items": [], "next_cursor": None})
 
@@ -754,7 +767,7 @@ def test_writes_pages_with_params(monkeypatch: pytest.MonkeyPatch) -> None:
             "person",
             "--key",
             "alice",
-            "--limit",
+            "--page-size",
             "2",
             "--cursor",
             "c3",
@@ -901,13 +914,13 @@ def test_pending_saves_list_passes_its_filters(monkeypatch: pytest.MonkeyPatch) 
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.method == "GET"
         assert request.url.path == "/api/state-pending-saves"
-        assert dict(request.url.params) == {"status": "failed", "limit": "10", "cursor": "42"}
+        assert dict(request.url.params) == {"status": "failed", "page_size": "10", "cursor": "42"}
         return data_response({"items": [], "next_cursor": None, "outstanding": 1, "failed": 1})
 
     result = run_cli(
         monkeypatch,
         handler,
-        ["states", "pending-saves", "list", "--status", "failed", "--limit", "10", "--cursor", "42"],
+        ["states", "pending-saves", "list", "--status", "failed", "--page-size", "10", "--cursor", "42"],
         json_output=True,
     )
     assert result.exit_code == 0, result.output
@@ -954,6 +967,47 @@ def test_pending_saves_retry_surfaces_the_conflict(monkeypatch: pytest.MonkeyPat
     assert "pending save 17 is not failed" in visible(result.output)
 
 
+_UTF8_DOCUMENT = '{"label": "caf\u00e9"}'.encode()
+
+
+@pytest.mark.parametrize("source", ["--file", "stdin"])
+def test_states_put_reads_its_document_as_utf8_whatever_the_locale(tmp_path, source: str) -> None:
+    (tmp_path / "doc.json").write_bytes(_UTF8_DOCUMENT)
+    file_args = ["--file", str(tmp_path / "doc.json")] if source == "--file" else []
+    args = ["states", "put", "status", *file_args]
+
+    exit_code, output, bodies = run_cli_under_ascii_locale(args, stdin=_UTF8_DOCUMENT)
+
+    assert exit_code == 0, output
+    assert bodies == [{"declaration": {"label": "caf\u00e9"}}]
+
+
+def test_states_template_jq_apply_reads_an_input_file_as_utf8_whatever_the_locale(tmp_path) -> None:
+    (tmp_path / "input.json").write_bytes(_UTF8_DOCUMENT)
+    args = [
+        "states",
+        "template-jq",
+        "apply",
+        "status",
+        "--target-kind",
+        "agent",
+        "--target-name",
+        "relay",
+        "--kind",
+        "person",
+        "--key",
+        "alice",
+        "outcome",
+        "--input",
+        f"@{tmp_path / 'input.json'}",
+    ]
+
+    exit_code, output, bodies = run_cli_under_ascii_locale(args)
+
+    assert exit_code == 0, output
+    assert [body["input"] for body in bodies] == [{"label": "caf\u00e9"}]
+
+
 # -- files named on the command line ------------------------------------------
 
 _RECORD_ARGS = ["--target-kind", "agent", "--target-name", "relay", "--kind", "person", "--key", "alice"]
@@ -984,7 +1038,7 @@ def test_a_file_option_refuses_a_path_that_holds_no_file(
     path = tmp_path / "missing.json" if named == "missing" else tmp_path
     result = run_cli(monkeypatch, handler, ["states", *argv, str(path)])
     assert result.exit_code == 2
-    assert f"Invalid value for '{argv[-1]}'" in visible(result.output)
+    assert f"Invalid value for {argv[-1]}: cannot read {str(path)!r}" in visible(result.output)
 
 
 def test_template_jq_input_refuses_a_missing_file(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:

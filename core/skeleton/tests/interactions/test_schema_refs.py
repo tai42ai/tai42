@@ -241,14 +241,20 @@ def test_ask_refuses_a_reference_the_answer_check_cannot_follow(check, schema, m
         run(schema)
 
 
-_CHANNEL_REFUSED = [(schema, message) for schema, message in _REFUSED if schema.get("type") == "object"]
+_OBJECT_REFUSED = [(schema, message) for schema, message in _REFUSED if schema.get("type") == "object"]
+_CHANNEL_REFUSED = [(schema, message) for schema, message in _OBJECT_REFUSED if "type" in schema["properties"]["a"]]
+_CHANNEL_UNTYPED = [schema for schema, _ in _OBJECT_REFUSED if "type" not in schema["properties"]["a"]]
 
 
 @pytest.mark.parametrize(("schema", "message"), _CHANNEL_REFUSED)
 def test_a_channel_form_refuses_a_reference_beside_a_type(schema, message):
-    if "$id" in schema["properties"]["a"]:
-        pytest.skip("the channel subset refuses a property without a type first")
     with pytest.raises(ValueError, match=re.escape(message.format(s="form schema"))):
+        validate_channel_form_schema(schema)
+
+
+@pytest.mark.parametrize("schema", _CHANNEL_UNTYPED)
+def test_a_channel_form_refuses_a_property_without_a_type_before_its_reference(schema):
+    with pytest.raises(ValueError, match=re.escape("form schema property 'a' has type None;")):
         validate_channel_form_schema(schema)
 
 

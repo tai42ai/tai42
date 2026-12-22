@@ -11,8 +11,6 @@ from __future__ import annotations
 
 import json
 import os
-import subprocess
-import sys
 import time
 from collections.abc import Callable, Iterator
 from dataclasses import replace
@@ -23,11 +21,14 @@ from urllib.parse import urlsplit, urlunsplit
 import pytest
 
 from tai42_e2e import Infra, StackResources, wait_for, wait_for_async
-from tai42_e2e.binaries import tai_bin
 from tai42_e2e.booting import boot_stack
+from tai42_e2e.hook_runs_index import failed_run, gone, listed
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import build_hook_runs_replicas_stack, build_hook_runs_stack
+from tai42_e2e.notifications_feed import noted
+from tai42_e2e.probe_records import decoded_records, wait_decoded_records
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tai_cli import run_tai
 from tai42_e2e.tcprelay import TcpRelay, wait_relay_ready
 from tai42_e2e.topology import StackConfig
 from tai42_e2e.variants import Variants
@@ -84,9 +85,9 @@ async def _register(api: ApiClient, uniq: Callable[[str], str], *, topic: str, t
         json={
             "name": uniq("hook"),
             "topic": topic,
-            "tool": tool,
+            "target_kind": "tool",
+            "target_name": tool,
             "tool_kwargs": tool_kwargs,
-            "execution_key": uniq("exec"),
         },
     )
 
@@ -95,47 +96,6 @@ async def _fire(api: ApiClient, topic: str) -> None:
     response = await api.request_raw("POST", f"/universal_webhook/{topic}", json={"any": "payload"})
     assert response.status_code == 200, response.text
     assert response.json() == {"status": "accepted", "topic": topic}
-
-
-async def _runs(api: ApiClient, topic: str, status: str | None = None) -> list[dict[str, Any]]:
-    query = "limit=200" if status is None else f"status={status}&limit=200"
-    page = await api.get(f"/api/hook-runs?{query}")
-    return [run for run in page["items"] if run["topic"] == topic]
-
-
-async def _failed_run(api: ApiClient, topic: str, *, deadline: float = 30.0) -> dict[str, Any]:
-    async def failed() -> dict[str, Any] | None:
-        runs = await _runs(api, topic, "failed")
-        return runs[0] if runs else None
-
-    return await wait_for_async(failed, deadline=deadline, message=f"no hook run on {topic} was held as failed")
-
-
-async def _gone(api: ApiClient, topic: str, *, deadline: float = 30.0) -> None:
-    async def gone() -> bool:
-        return not await _runs(api, topic)
-
-    await wait_for_async(gone, deadline=deadline, message=f"the hook run on {topic} was never finished")
-
-
-async def _notified(api: ApiClient, run_id: str) -> None:
-    async def notified() -> bool:
-        feed = await api.get("/api/notifications")
-        return any(run_id in note["message"] for note in feed["notifications"])
-
-    await wait_for_async(notified, deadline=10.0, message=f"no operator notification names hook run {run_id}")
-
-
-def _records(stack: TaiStack, key: str) -> list[dict[str, Any]]:
-    return [json.loads(raw) for raw in stack.records(key)]
-
-
-def _wait_records(stack: TaiStack, key: str, count: int, *, deadline: float = 30.0) -> list[dict[str, Any]]:
-    def enough() -> list[dict[str, Any]] | None:
-        records = _records(stack, key)
-        return records if len(records) >= count else None
-
-    return wait_for(enough, deadline=deadline, message=f"expected {count} record(s) under {key!r}")
 
 
 async def _elapse(seconds: float) -> None:
@@ -154,20 +114,14 @@ def _cli(stack: TaiStack, tmp_path: Path, *args: str) -> Any:
     ``TAI_API_KEY`` is a fake constant so the CLI never falls through to its interactive key
     prompt (the auth-off stack accepts any value). Callers put ``--`` before a run id: the
     server mints ids with ``secrets.token_urlsafe``, so one can begin with ``-``."""
-    env = {
-        "PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"]),
-        "HOME": str(tmp_path),
-        "TAI_API_KEY": "sk-e2e-cli-not-a-real-key",
-    }
-    argv = [tai_bin(), "--server", stack.origin(), "--json", *args]
-    result = subprocess.run(argv, env=env, cwd=str(tmp_path), capture_output=True, text=True, timeout=90)
+    result = run_tai(stack.origin(), "sk-e2e-cli-not-a-real-key", tmp_path, *args)
     assert result.returncode == 0, f"exit {result.returncode}; stderr:\n{result.stderr}\nstdout:\n{result.stdout}"
     return json.loads(result.stdout)
 
 
 def _cli_failed_run(stack: TaiStack, tmp_path: Path, topic: str) -> dict[str, Any]:
     def failed() -> dict[str, Any] | None:
-        page = _cli(stack, tmp_path, "hooks", "runs", "list", "--status", "failed", "--limit", "200")
+        page = _cli(stack, tmp_path, "hooks", "runs", "list", "--status", "failed", "--page-size", "200")
         runs = [run for run in page["items"] if run["topic"] == topic]
         return runs[0] if runs else None
 
@@ -202,9 +156,9 @@ async def test_a_failure_before_the_hook_acted_is_retried_until_it_clears(
         json={
             "name": uniq("hook"),
             "topic": topic,
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "tool_kwargs": {"key": key, "value": "fired"},
-            "execution_key": uniq("exec"),
             "subject": {
                 "target_kind": "agent",
                 "target_name": "a-42",
@@ -218,20 +172,20 @@ async def test_a_failure_before_the_hook_acted_is_retried_until_it_clears(
     await _fire(api, topic)
 
     async def retried() -> dict[str, Any] | None:
-        runs = await _runs(api, topic, "outstanding")
+        runs = await listed(api, topic, status="outstanding")
         return runs[0] if runs and runs[0]["attempts"] >= 2 and runs[0]["last_error_kind"] else None
 
     run = await wait_for_async(retried, deadline=30.0, message="the run was not retried while the store was down")
     # The store being out of reach is a transient kind, retried with backoff before the hook acts.
     assert (run["acted"], run["last_error_kind"]) == ("", "unavailable")
-    assert _records(stack, key) == []
+    assert decoded_records(stack, key) == []
 
     relay.restore()
     wait_relay_ready(relay)
-    [record] = _wait_records(stack, key, 1)
+    [record] = await wait_decoded_records(stack, key, count=1)
     assert record["value"] == "fired"
-    await _gone(api, topic)
-    assert len(_records(stack, key)) == 1
+    await gone(api, topic)
+    assert len(decoded_records(stack, key)) == 1
 
 
 # -- 2. a crash after the hook acted, crash-resume tool ---------------------------------
@@ -247,19 +201,19 @@ async def test_a_crash_resume_start_is_replayed_with_its_key_after_a_restart(
     await _register(api, uniq, topic=topic, tool="e2e_deferred_gate_resumable", key=key)
 
     await _fire(api, topic)
-    [first] = _wait_records(stack, key, 1)
+    [first] = await wait_decoded_records(stack, key, count=1)
     stack.kill("serve")
     stack.restart("serve")
 
-    first_again, replay = _wait_records(stack, key, 2)
+    first_again, replay = await wait_decoded_records(stack, key, count=2)
     assert first_again == first
     assert replay["pid"] != first["pid"]
     assert replay["idempotency_key"] == first["idempotency_key"]
     assert replay["idempotency_key"]
 
     stack.infra.redis.open_gate(key)
-    await _gone(stack.api(), topic)
-    assert len(_records(stack, key)) == 2
+    await gone(stack.api(), topic)
+    assert len(decoded_records(stack, key)) == 2
 
 
 # -- 3. a reclaim by another replica, crash-resume tool ---------------------------------
@@ -275,17 +229,17 @@ async def test_another_replica_s_sweep_replays_a_killed_replica_s_start_once(
     await _register(api_a, uniq, topic=topic, tool="e2e_deferred_gate_resumable", key=key)
 
     await _fire(api_a, topic)
-    [first] = _wait_records(stack, key, 1)
+    [first] = await wait_decoded_records(stack, key, count=1)
     assert _session_of(first["pid"]) == stack.process("serve-a").pid
     stack.kill("serve-a")
 
-    _first, replay = _wait_records(stack, key, 2)
+    _first, replay = await wait_decoded_records(stack, key, count=2)
     assert _session_of(replay["pid"]) == stack.process("serve-b").pid
     assert replay["idempotency_key"] == first["idempotency_key"]
 
     stack.infra.redis.open_gate(key)
-    await _gone(api_b, topic)
-    assert len(_records(stack, key)) == 2
+    await gone(api_b, topic)
+    assert len(decoded_records(stack, key)) == 2
 
 
 # -- 4. a crash after the hook acted, a tool without crash-resume -----------------------
@@ -300,24 +254,24 @@ async def test_an_unflagged_start_is_held_failed_after_a_crash_and_an_operator_r
     await _register(stack.api(), uniq, topic=topic, tool="e2e_deferred_gate", key=key)
 
     await _fire(stack.api(), topic)
-    [first] = _wait_records(stack, key, 1)
+    [first] = await wait_decoded_records(stack, key, count=1)
     stack.kill("serve")
     stack.restart("serve")
 
     run = _cli_failed_run(stack, tmp_path, topic)
     assert (run["acted"], run["last_error"]) == ("start", _INTERRUPTED)
-    await _notified(stack.api(), run["id"])
+    await noted(stack.api(), run["id"])
     await _elapse(2.0)
-    assert len(_records(stack, key)) == 1
+    assert len(decoded_records(stack, key)) == 1
 
     retried = _cli(stack, tmp_path, "hooks", "runs", "retry", "--", run["id"])
     assert retried["id"] == run["id"]
-    _first, replay = _wait_records(stack, key, 2)
+    _first, replay = await wait_decoded_records(stack, key, count=2)
     assert replay["idempotency_key"] == first["idempotency_key"] == run["id"]
     assert replay["key"] == first["key"] == key
 
     stack.infra.redis.open_gate(key)
-    await _gone(stack.api(), topic)
+    await gone(stack.api(), topic)
 
 
 # -- 5. a replayed delivery fires nothing ----------------------------------------------
@@ -342,14 +296,14 @@ async def test_a_replayed_delivery_is_already_seen_and_fires_nothing(
 
     first = await api.request_raw("POST", path, headers=headers, json={"delivery": "one"})
     assert (first.status_code, first.json()) == (200, {"status": "accepted", "topic": topic})
-    _wait_records(hook_runs_stack, key, 1)
-    await _gone(api, topic)
+    await wait_decoded_records(hook_runs_stack, key, count=1)
+    await gone(api, topic)
 
     again = await api.request_raw("POST", path, headers=headers, json={"delivery": "one"})
     assert (again.status_code, again.json()) == (200, {"status": "already_seen", "topic": topic})
     await _elapse(2.0)
-    assert len(_records(hook_runs_stack, key)) == 1
-    assert await _runs(api, topic) == []
+    assert len(decoded_records(hook_runs_stack, key)) == 1
+    assert await listed(api, topic) == []
 
 
 # -- 6. a condition that cannot evaluate is held failed, visible and retryable ----------
@@ -365,32 +319,32 @@ async def test_a_condition_that_cannot_evaluate_is_held_failed_and_an_operator_r
     hook = {
         "name": uniq("hook"),
         "topic": topic,
-        "tool": "e2e_record",
+        "target_kind": "tool",
+        "target_name": "e2e_record",
         "tool_kwargs": {"key": key, "value": "fired"},
-        "execution_key": uniq("exec"),
     }
     await api.post("/api/hooks", json={**hook, "condition": {"content": _RAISING_CONDITION}})
 
     await _fire(api, topic)
     run = _cli_failed_run(stack, tmp_path, topic)
     assert (run["attempts"], run["acted"], run["last_error_kind"]) == (1, "", "bad_input")
-    await _notified(api, run["id"])
+    await noted(api, run["id"])
     await _elapse(_RETRY_BASE_SECONDS * 3)
-    assert [r["attempts"] for r in await _runs(api, topic, "failed")] == [1]
-    assert _records(stack, key) == []
+    assert [r["attempts"] for r in await listed(api, topic, status="failed")] == [1]
+    assert decoded_records(stack, key) == []
 
     await api.post("/api/hooks", json={**hook, "condition": {"content": _WORKING_CONDITION}})
     _cli(stack, tmp_path, "hooks", "runs", "retry", "--", run["id"])
-    [record] = _wait_records(stack, key, 1)
+    [record] = await wait_decoded_records(stack, key, count=1)
     assert record["value"] == "fired"
-    await _gone(api, topic)
+    await gone(api, topic)
 
     await api.post("/api/hooks", json={**hook, "condition": {"content": _RAISING_CONDITION}})
     await _fire(api, topic)
     second = _cli_failed_run(stack, tmp_path, topic)
     _cli(stack, tmp_path, "hooks", "runs", "discard", "--yes", "--", second["id"])
-    assert await _runs(api, topic) == []
-    assert len(_records(stack, key)) == 1
+    assert await listed(api, topic) == []
+    assert len(decoded_records(stack, key)) == 1
 
 
 # -- 7. a tool failure after the hook acted ---------------------------------------------
@@ -404,20 +358,20 @@ async def test_a_tool_failure_after_the_hook_acted_fires_once_and_an_operator_re
     await _register(api, uniq, topic=topic, tool="e2e_fail_until", key=key, failures=1)
 
     await _fire(api, topic)
-    run = await _failed_run(api, topic)
+    run = await failed_run(api, topic)
     assert (run["attempts"], run["acted"], run["last_error_kind"]) == (1, "start", "unavailable")
     assert hook_runs_stack.infra.redis.count(key) == 1
-    await _notified(api, run["id"])
+    await noted(api, run["id"])
 
     await _elapse(_RETRY_BASE_SECONDS * 3)
     assert hook_runs_stack.infra.redis.count(key) == 1
-    assert [r["id"] for r in await _runs(api, topic, "failed")] == [run["id"]]
+    assert [r["id"] for r in await listed(api, topic, status="failed")] == [run["id"]]
 
     await api.post(f"/api/hook-runs/{run['id']}/retry")
-    [record] = _wait_records(hook_runs_stack, key, 1)
+    [record] = await wait_decoded_records(hook_runs_stack, key, count=1)
     assert record["count"] == 2
     assert record["idempotency_key"] == run["id"]
-    await _gone(api, topic)
+    await gone(api, topic)
 
 
 # -- 8. a declared tool retry policy fires its own attempts only ------------------------
@@ -431,13 +385,13 @@ async def test_a_declared_tool_retry_policy_fires_exactly_its_attempts(
     await _register(api, uniq, topic=topic, tool="e2e_fail_until_retried", key=key, failures=5)
 
     await _fire(api, topic)
-    run = await _failed_run(api, topic)
+    run = await failed_run(api, topic)
     assert (run["attempts"], run["acted"]) == (1, "start")
     assert hook_runs_stack.infra.redis.count(key) == 3
 
     await _elapse(_RETRY_BASE_SECONDS * 3)
     assert hook_runs_stack.infra.redis.count(key) == 3
-    assert _records(hook_runs_stack, key) == []
+    assert decoded_records(hook_runs_stack, key) == []
 
 
 # -- 10. a shutdown in the middle of a tool ---------------------------------------------
@@ -453,21 +407,21 @@ async def test_a_shutdown_in_the_middle_of_a_tool(
     await _register(stack.api(), uniq, topic=topic, tool=tool, key=key)
 
     await _fire(stack.api(), topic)
-    [first] = _wait_records(stack, key, 1)
+    [first] = await wait_decoded_records(stack, key, count=1)
     stack.restart("serve")
 
     if tool == "e2e_deferred_gate":
         run = _cli_failed_run(stack, tmp_path, topic)
         assert (run["acted"], run["last_error"]) == ("start", _INTERRUPTED)
         await _elapse(2.0)
-        assert len(_records(stack, key)) == 1
+        assert len(decoded_records(stack, key)) == 1
         return
 
-    _first, replay = _wait_records(stack, key, 2)
+    _first, replay = await wait_decoded_records(stack, key, count=2)
     assert replay["pid"] != first["pid"]
     assert replay["idempotency_key"] == first["idempotency_key"]
     stack.infra.redis.open_gate(key)
-    await _gone(stack.api(), topic)
+    await gone(stack.api(), topic)
 
 
 # -- 11. a config apply in the middle of a tool -----------------------------------------
@@ -494,21 +448,21 @@ async def test_a_config_apply_in_the_middle_of_a_tool(
     await _register(api, uniq, topic=topic, tool=tool, key=key)
 
     await _fire(api, topic)
-    [first] = _wait_records(stack, key, 1)
+    [first] = await wait_decoded_records(stack, key, count=1)
     await _apply_hot_flip(api, uniq)
 
     if tool == "e2e_deferred_gate":
-        run = await _failed_run(api, topic)
+        run = await failed_run(api, topic)
         assert run["acted"] == "start"
         assert run["last_error"].startswith(_INTERRUPTED)
         assert run["last_error_kind"] not in (None, "cancelled")
-        await _notified(api, run["id"])
+        await noted(api, run["id"])
         await _elapse(2.0)
-        assert len(_records(stack, key)) == 1
+        assert len(decoded_records(stack, key)) == 1
         return
 
-    _first, replay = _wait_records(stack, key, 2)
+    _first, replay = await wait_decoded_records(stack, key, count=2)
     assert replay["pid"] == first["pid"]
     assert replay["idempotency_key"] == first["idempotency_key"]
     stack.infra.redis.open_gate(key)
-    await _gone(api, topic)
+    await gone(api, topic)

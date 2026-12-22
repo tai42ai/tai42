@@ -7,11 +7,11 @@ needs) in the REPLICAS topology (a sibling port for the cross-replica fire),
 with the redis hooks backend (trigger links 501 in-memory by design), the
 webhook-verifier lifecycle modules (the verifier bind validates the verifier NAME
 against the registry), the backup router (the round-trip legs), the notifications
-router (the operator feed a failed hook run is reported to), and the
+router (the deployment-wide feed a failed hook run is reported to), and the
 ``trigger_*`` rate-limit family raised high so the whole suite firing from one
 localhost bucket never trips the default-ON limiter.
 
-Under access control the resolver door ``/trigger/{token}`` is ROUTE-TABLE
+Under access control the resolver route ``/trigger/{token}`` is ROUTE-TABLE
 public: the guard resolves public/protected from the route table alone, so the
 seed pins ``/trigger/*`` to the public marker and excludes it from the catch-all
 protected pattern. The authed CRUD routes stay under the catch-all (an
@@ -25,6 +25,7 @@ duplicating them.
 
 from __future__ import annotations
 
+import functools
 import secrets
 import sys
 from collections.abc import Callable, Iterator
@@ -34,8 +35,8 @@ from pathlib import Path
 import pytest
 import redis
 
-from tai42_e2e import Infra, StackConfig, StackResources, diagnostics
-from tai42_e2e.booting import allocate_and_build
+from tai42_e2e import Infra, StackConfig, StackResources
+from tai42_e2e.booting import boot_seeded_stack
 from tai42_e2e.manifests import build_accounts_stack
 from tai42_e2e.seeding import seed_bootstrap_key, seed_route_rows
 from tai42_e2e.stack import TaiStack
@@ -59,7 +60,7 @@ def build_trigger_links_stack(res: StackResources, variants: Variants) -> StackC
 
     Only additive over ``build_accounts_stack``: the verifier modules the verifier bind
     validates against, the backup router the round-trip legs export/import through,
-    the notifications router the operator feed is read through, and the raised
+    the notifications router the failed-run notice is read through, and the raised
     trigger family so the suite's many fires share one localhost bucket without
     tripping the default limiter. No shared builder is mutated."""
     base = build_accounts_stack(res, variants)
@@ -85,7 +86,7 @@ def build_trigger_links_stack(res: StackResources, variants: Variants) -> StackC
 
 def _seed_trigger_links_auth(infra: Infra, resources: StackResources) -> str:
     """Seed the root ``*`` key + catch-all route table (``seed_bootstrap_key``), then
-    re-scope it so the public resolver door is reachable unauthenticated: pin
+    re-scope it so the public resolver route is reachable unauthenticated: pin
     ``/trigger/*`` to the public marker and exclude it from the catch-all protected
     pattern (deny wins across tiers, so an unexcluded catch-all match would keep the
     door protected). The authed CRUD routes stay under the catch-all → ``e2e-all``."""
@@ -104,16 +105,12 @@ def _seed_trigger_links_auth(infra: Infra, resources: StackResources) -> str:
 def trigger_stack(infra: Infra, tmp_path_factory: pytest.TempPathFactory) -> Iterator[TaiStack]:
     """The dedicated stack, seeded with the resolver-public route table
     before boot (readiness probes are denied until the table pins them public)."""
-    root = tmp_path_factory.mktemp("trigger-links")
-    resources, config = allocate_and_build(infra, root, build_trigger_links_stack, None, False)
-    stack = TaiStack(config, infra, resources, root)
-    try:
-        root_token = _seed_trigger_links_auth(infra, resources)
-    except BaseException:
-        stack.teardown()
-        raise
-    stack.auth_token = root_token
-    with stack, diagnostics.track(stack):
+    with boot_seeded_stack(
+        infra,
+        tmp_path_factory.mktemp("trigger-links"),
+        build_trigger_links_stack,
+        functools.partial(_seed_trigger_links_auth, infra),
+    ) as (stack, _):
         yield stack
 
 

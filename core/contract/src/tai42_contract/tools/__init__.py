@@ -9,6 +9,7 @@ framework-neutral :class:`ClientTool` handle.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, overload, runtime_checkable
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -26,6 +27,11 @@ from tai42_contract.tools.call_frame import (
     run_delivery,
     tool_call_frame,
 )
+from tai42_contract.tools.dispatch_usage import (
+    collect_dispatch_usage,
+    collect_nested_dispatch_usage,
+    report_dispatch_usage,
+)
 from tai42_contract.tools.invocation import (
     ToolInvocation,
     current_tool_invocation,
@@ -33,13 +39,19 @@ from tai42_contract.tools.invocation import (
     set_current_tool_invocation,
 )
 from tai42_contract.tools.meta import (
+    DECLARABLE_RUN_KINDS,
     TOOL_EXTRA_IDEMPOTENCY_KEY,
     TOOL_META_BADGES,
     TOOL_META_CRASH_RESUME,
     TOOL_META_HIDDEN,
     TOOL_META_PAUSES,
+    TOOL_META_RUN_KIND,
+    ToolRunKind,
+    UndeclarableRunKindError,
     UndeclaredPauseError,
+    declared_run_kind,
 )
+from tai42_contract.tools.name_limit import TOOL_NAME_MAX_LEN
 from tai42_contract.tools.retry import (
     DEFAULT_RETRYABLE_KINDS,
     MAX_ATTEMPTS_CEILING,
@@ -62,10 +74,11 @@ class ReferenceHolder(BaseModel):
     ``kind`` is the holder's kind (``"hook"``, ``"preset version"``; a plugin declares its own),
     ``tag`` the feature tag the holder's own doors are registered under (the tag a role's grant
     map names), ``name`` the holder's own name, ``locator`` the fields that place the reference
-    inside the holder (a version, an element id), and ``summary`` the line a person reads. A caller
-    whose role may not read ``tag`` reads the holders of one kind as a single count holder:
-    ``kind`` and ``tag`` as above, ``name`` the tag, ``locator`` only ``count``, and a ``summary``
-    that names no holder.
+    inside the holder (a version, an element id), ``summary`` the line a person reads, and
+    ``owned_kind`` the key of the owned kind whose record ``name`` is (``None``: no owned record).
+    A caller whose role may not read ``tag``, or who may not read the record a holder is, reads
+    those holders of one kind as a single count holder: ``kind`` and ``tag`` as above, ``name``
+    the tag, ``locator`` only ``count``, a ``summary`` that names no holder, and no ``owned_kind``.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")
@@ -75,6 +88,7 @@ class ReferenceHolder(BaseModel):
     name: str = Field(min_length=1)
     locator: dict[str, str | int] = Field(default_factory=dict)
     summary: str = Field(min_length=1)
+    owned_kind: str | None = Field(default=None, min_length=1)
 
 
 class ComposedToolRef(BaseModel):
@@ -90,6 +104,20 @@ class ComposedToolRef(BaseModel):
     name: str = Field(min_length=1)
     site: str | None = Field(default=None, min_length=1)
     tool_kwargs: dict[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class ToolKwargsOf:
+    """Declares a mapping field the kwargs of a call of the tool its sibling ``tool_field`` names.
+
+    The mark is read on a model's field and on a tool's input parameter, each beside the string field
+    ``tool_field`` names in the same record. It goes on the whole type of that field or parameter, as
+    ``Annotated[dict[str, Any] | None, ToolKwargsOf("tool")]``; inside a union or on a list item the
+    platform refuses it as a declaration it cannot read. The platform reads the stored names the kwargs
+    hold over that tool, with the one walk it reads a composed tool's ``tool_kwargs`` with.
+    """
+
+    tool_field: str
 
 
 #: A base tool's declared tool-references extractor. It is called with a kwargs blob the base
@@ -134,8 +162,9 @@ TemplateRefsExtractor = Callable[[dict[str, Any]], Iterable[TemplateRef]]
 #: name it holds nothing on is left out or maps to an empty list (no objection); a key that was
 #: not asked is the referee's bug and fails the rename. It answers holders and has no side
 #: effect: the rename preview calls it. It is asked once per gather, for all of those names
-#: together. A referee raising is a hard failure of the rename — never a silent bypass. The
-#: platform gathers every registered referee's answers and blocks the rename when any holds.
+#: together, and a holder's summary names the name it holds. A referee raising is a hard failure
+#: of the rename — never a silent bypass. The platform gathers every registered referee's answers
+#: and blocks the rename when any holds.
 ToolRenameReferee = Callable[[frozenset[str]], Awaitable[dict[str, list[ReferenceHolder]]]]
 
 #: A rename cascade: given the old and the new name of one tool a rename moves, re-keys
@@ -200,12 +229,19 @@ class ClientTool(Protocol):
 
     ``name`` is the full registered name (never truncated); ``input_schema`` is the JSON Schema of
     the arguments, the schema the MCP edge advertises. ``invoke`` returns the tool's value with
-    secrets masked, or a ``SuspendedInteraction`` / ``ResumeBuffered`` (by type, unadapted) when a
-    tool that declares it can pause parked; it raises :class:`ClientToolError` for a failure the
-    model should see (the body raised, a driver reached a FAILED terminal, the result cannot be
-    JSON-encoded, the arguments do not validate), and raises every other error raw (tier refusal,
-    authorization, unknown or vanished tool, a park signal from a tool that does not declare it can
-    pause — :class:`UndeclaredPauseError` — cancellation).
+    secrets masked — a media, or a list with a media among its items, that is no error as its MCP
+    content, a list of MCP content blocks; any other result as the JSON-native value a run of the
+    tool makes, an error result as its whole MCP envelope with its ``isError`` — or a
+    :data:`~tai42_contract.interactions.ParkSignal` (by type, unadapted) when a tool that declares it
+    can pause parked. It raises :class:`ClientToolError` for a failure the model should see: the
+    arguments do not validate; the call is refused before the body runs (the tier fence, the
+    caller's reach, the identity's authorization, the call's connection, the tool no longer
+    registered), in the refusal's own words; the body raised; a driver reached a FAILED terminal;
+    the result cannot be handed (it cannot be JSON-encoded); a preset's output stage refused it.
+    Every other error is raised raw (a park signal from a tool that does not declare it can pause —
+    :class:`UndeclaredPauseError` —, the ask park seam's refusal of a caller ask that cannot land —
+    :class:`~tai42_contract.interactions.CallerAskNoLanding` —, a dispatch under no door context,
+    cancellation).
     """
 
     @property
@@ -355,6 +391,18 @@ class AppTools(Protocol):
         """
         ...
 
+    def checked_return(self, name: str, returned: Any, check: Callable[[Any], None]) -> Any:
+        """Have an extension's ``check`` read the answer ``returned`` gives, and return what the extension hands on.
+
+        ``returned`` is what the wrapped tool ``name`` returned to the extension. ``check`` is called once with the
+        JSON value a run answers for it, a secret in it still a
+        :class:`~tai42_contract.secrets.SecretValue`; what ``check`` raises propagates. The return is the value the
+        check read, each content block kept as a block and a tool-result object as itself. A failed call's result,
+        a park signal and a :class:`~tai42_contract.interactions.RunEnd` are no answer: they are returned as they are
+        and ``check`` is not called. A value JSON cannot hold raises, naming ``name`` and the place in it.
+        """
+        ...
+
     def extras(self) -> Mapping[str, Any]:
         """The ambient door ``extras`` mapping the current run was started with (empty when none).
 
@@ -382,6 +430,24 @@ class AppTools(Protocol):
         reaches such a tool. An unknown name answers ``False`` (its own dispatch surfaces the
         not-found). A dispatch of a tool that answers ``False`` and returns a park signal is
         refused with :class:`UndeclaredPauseError`.
+        """
+        ...
+
+    async def run_kind(self, key: str) -> ToolRunKind:
+        """The run kind an outermost dispatch of ``key`` starts.
+
+        The ``TOOL_META_RUN_KIND`` the tool registered under ``key`` declares, else the first declaration
+        of its ``parent_tool`` chain (a preset, an extension branch), else ``"tool"``; read as
+        :meth:`pauses` reads a pause declaration. An unknown name answers ``"tool"`` (its own dispatch
+        surfaces the not-found).
+        """
+        ...
+
+    def base_of(self, name: str) -> str:
+        """The tool ``name`` was produced from, and ``name`` itself when it is no extension branch.
+
+        A branch answers the one tool its extensions were applied to, however many it stacks. A preset is no branch, so
+        it answers itself, and a preset's branch answers the preset. An unknown name answers itself.
         """
         ...
 
@@ -500,7 +566,7 @@ class AppTools(Protocol):
     def register_detach_referee(self, provider: StateTemplateDetachReferee) -> None:
         """Register a :data:`StateTemplateDetachReferee` consulted before a state-template detach.
 
-        A holder of door bindings that name templates (e.g. a plugin's own state bindings, or the
+        A holder of door bindings that name templates (e.g. a plugin's state bindings, or the
         platform's own preset/route/hook/schedule bindings) calls this through the
         ``tai42_app`` handle when its module loads. Every registered referee is asked for the
         ``(state, template)`` on a detach and on the detach preview; it answers holders and
@@ -534,6 +600,7 @@ class AppTools(Protocol):
 
 
 __all__ = [
+    "DECLARABLE_RUN_KINDS",
     "DEFAULT_RETRYABLE_KINDS",
     "MAX_ATTEMPTS_CEILING",
     "NEVER_RETRYABLE_KINDS",
@@ -542,6 +609,8 @@ __all__ = [
     "TOOL_META_CRASH_RESUME",
     "TOOL_META_HIDDEN",
     "TOOL_META_PAUSES",
+    "TOOL_META_RUN_KIND",
+    "TOOL_NAME_MAX_LEN",
     "AppTools",
     "ClientTool",
     "ClientToolError",
@@ -559,17 +628,24 @@ __all__ = [
     "ToolDeleteReferee",
     "ToolInfo",
     "ToolInvocation",
+    "ToolKwargsOf",
     "ToolRefsExtractor",
     "ToolRenameCascade",
     "ToolRenameReferee",
     "ToolRetryBackoff",
     "ToolRetryPolicy",
+    "ToolRunKind",
+    "UndeclarableRunKindError",
     "UndeclaredPauseError",
+    "collect_dispatch_usage",
+    "collect_nested_dispatch_usage",
     "current_call_chain",
     "current_extras",
     "current_tool_invocation",
+    "declared_run_kind",
     "get_run_delivery",
     "get_run_delivery_id",
+    "report_dispatch_usage",
     "reset_current_tool_invocation",
     "run_delivery",
     "set_current_tool_invocation",

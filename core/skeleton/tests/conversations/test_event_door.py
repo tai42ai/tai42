@@ -17,6 +17,8 @@ from tai42_contract.conversations import (
     PersonAddress,
     TargetConversationConfig,
 )
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -32,11 +34,12 @@ from tai42_skeleton.conversations.turn import pairing as pairing_module
 from tai42_skeleton.conversations.turn import target as target_module
 from tai42_skeleton.presets.bind import preset_bind
 
+from .._fakes.edge_run import edge_run
 from .conftest import (
+    DeclaresNoRunKind,
     FakeChannel,
     FakeManager,
     _accepting_callback,
-    _channel_route,
     _connected,
     _settle,
     _store,
@@ -46,14 +49,13 @@ from .conftest import (
     _wire_tool,
     serve_stores,
 )
-from .fake_record_redis import make_record_client_ctx
 
 
 def _event(event_id: str = "evt-1", kind: str = "provider.update", payload: dict | None = None) -> ConversationEvent:
     return ConversationEvent(event_id=event_id, kind=kind, payload=payload or {})
 
 
-async def test_the_event_door_turn_runs_in_its_own_run_context(env, monkeypatch):
+async def test_the_event_door_turn_runs_in_its_own_run_context(conversations_env, monkeypatch):
     # The in-process event door's turn is a NEW root: submitted from a caller carrying its own
     # run-delivery context, the detached turn does not inherit it. Its DOOR frame mints its OWN
     # run-delivery id and reads the ROUTE's completion address (never the caller's), so its
@@ -62,11 +64,11 @@ async def test_the_event_door_turn_runs_in_its_own_run_context(env, monkeypatch)
 
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
-    await _seed_channel_thread(monkeypatch, env, channel)
+    await _seed_channel_thread(monkeypatch, conversations_env, channel)
 
     seen: dict = {}
 
-    class _CapturingTools:
+    class _CapturingTools(DeclaresNoRunKind):
         def __init__(self) -> None:
             self.calls: list[dict] = []
 
@@ -132,11 +134,11 @@ async def _seed_channel_thread(monkeypatch, fake, channel: FakeChannel, *, seed_
     return "bridge:tool-line:+15550002222"
 
 
-async def test_turn_block_on_the_event_door(env, monkeypatch):
+async def test_turn_block_on_the_event_door(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route()
     _wire(monkeypatch, FakeManager(route), channel)
-    thread_id = await _seed_channel_thread(monkeypatch, env, channel)
+    thread_id = await _seed_channel_thread(monkeypatch, conversations_env, channel)
 
     tools = _wire_tool(monkeypatch, lambda kw: "handled")
     submission = _event_submission(address="+15550002222", event=_event(payload={"amount": 5}))
@@ -164,18 +166,19 @@ async def test_turn_block_on_the_event_door(env, monkeypatch):
         },
         "reply_window": {"state": "none", "closes_at": None},
         "unseen": {"truncated": False, "entries": []},
+        "lines": [],
     }
     assert kwargs["event"] == {"id": "evt-1", "kind": "provider.update", "payload": {"amount": 5}}
     assert result.thread_id == thread_id
 
 
-async def test_event_door_start_expr_reads_the_route_name(env, monkeypatch):
+async def test_event_door_start_expr_reads_the_route_name(conversations_env, monkeypatch):
     # The route name rides the event-door payload too — never nulled — so an event route's
     # start_expr can read ``.route`` and tell several routes apart, the same as a message turn.
     channel = FakeChannel()
     route = _tool_channel_route(start_expr="{r: .route}")
     _wire(monkeypatch, FakeManager(route), channel)
-    await _seed_channel_thread(monkeypatch, env, channel)
+    await _seed_channel_thread(monkeypatch, conversations_env, channel)
 
     tools = _wire_tool(monkeypatch, lambda kw: "handled")
     submission = _event_submission(address="+15550002222", event=_event(payload={"amount": 5}))
@@ -185,10 +188,10 @@ async def test_event_door_start_expr_reads_the_route_name(env, monkeypatch):
     assert tools.calls[-1]["arguments"] == {"r": "tool-line"}
 
 
-async def test_event_channel_thread_delivers_the_reply_to_the_address(env, monkeypatch):
+async def test_event_channel_thread_delivers_the_reply_to_the_address(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
-    await _seed_channel_thread(monkeypatch, env, channel)
+    await _seed_channel_thread(monkeypatch, conversations_env, channel)
     channel.sends.clear()
 
     _wire_tool(monkeypatch, lambda kw: f"event {kw['event']['kind']} handled")
@@ -207,10 +210,10 @@ async def test_event_channel_thread_delivers_the_reply_to_the_address(env, monke
     assert channel.sends[-1].sender_identity == "+15550001111"
 
 
-async def test_event_channel_record_carries_no_caller_principal_and_a_submitted_by(env, monkeypatch):
+async def test_event_channel_record_carries_no_caller_principal_and_a_submitted_by(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
-    await _seed_channel_thread(monkeypatch, env, channel)
+    await _seed_channel_thread(monkeypatch, conversations_env, channel)
     _wire_tool(monkeypatch, lambda kw: "ok")
 
     result = await turn_module.submit_event(
@@ -226,10 +229,10 @@ async def test_event_channel_record_carries_no_caller_principal_and_a_submitted_
     assert record.submitted_by == "svc-int"
 
 
-async def test_event_redelivery_returns_the_original_id_and_runs_one_turn(env, monkeypatch):
+async def test_event_redelivery_returns_the_original_id_and_runs_one_turn(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
-    await _seed_channel_thread(monkeypatch, env, channel)
+    await _seed_channel_thread(monkeypatch, conversations_env, channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
     submission = _event_submission(address="+15550002222", event=_event(event_id="evt-42"))
@@ -242,9 +245,9 @@ async def test_event_redelivery_returns_the_original_id_and_runs_one_turn(env, m
     assert len(tools.calls) == 1  # the redelivery started no second turn
 
 
-async def test_event_api_thread_posts_a_signed_callback(env, monkeypatch):
+async def test_event_api_thread_posts_a_signed_callback(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
-    env.seed_route("tool-api")
+    conversations_env.seed_route("tool-api")
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     # Open the api thread with an ordinary api message.
     _wire_tool(monkeypatch, lambda kw: "seed")
@@ -253,11 +256,11 @@ async def test_event_api_thread_posts_a_signed_callback(env, monkeypatch):
 
     posted: list = []
 
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append((url, signature, json.loads(body)))
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(
+        delivery_module,
+        "_post_callback",
+        _accepting_callback(posted, record=lambda url, body, signature: (url, signature, json.loads(body))),
+    )
     _wire_tool(monkeypatch, lambda kw: "event answer")
     result = await turn_module.submit_event(
         "tool-api", _event_submission(address="u-7", event=_event()), "alice", client_connected=_connected
@@ -277,25 +280,22 @@ async def test_event_api_thread_posts_a_signed_callback(env, monkeypatch):
     }
 
 
-async def test_event_api_thread_inline_wait_returns_the_answer_and_suppresses_the_callback(env, monkeypatch):
+async def test_event_api_thread_inline_wait_returns_the_answer_and_suppresses_the_callback(
+    conversations_env, monkeypatch
+):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
-    env.seed_route("tool-api")
+    conversations_env.seed_route("tool-api")
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, lambda kw: "seed")
     await turn_module.submit_api_message("tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected)
     await _settle()
 
     posted: list = []
-
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append(url)
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
     _wire_tool(monkeypatch, lambda kw: "inline answer")
     result = await turn_module.submit_event(
         "tool-api",
-        _event_submission(address="u-7", event=_event(), wait_seconds=5),
+        _event_submission(address="u-7", event=_event(), wait_seconds=WAIT_TIMEOUT_S),
         "alice",
         client_connected=_connected,
     )
@@ -306,12 +306,12 @@ async def test_event_api_thread_inline_wait_returns_the_answer_and_suppresses_th
     assert posted == []  # the sync wait delivered it; no callback fired
 
 
-async def test_event_api_thread_gone_client_falls_to_the_callback(env, monkeypatch):
+async def test_event_api_thread_gone_client_falls_to_the_callback(conversations_env, monkeypatch):
     # The event turn finishes inside the window but the client has hung up (probe False): the
     # inline claim is NOT taken, so no inline answer is returned and the answer is delivered by
     # exactly one signed callback — the same precondition the message door applies.
     _wire(monkeypatch, FakeManager(_tool_api_route()))
-    env.seed_route("tool-api")
+    conversations_env.seed_route("tool-api")
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, lambda kw: "seed")
     await turn_module.submit_api_message("tool-api", "u-7", "hi", "alice", wait_seconds=0, client_connected=_connected)
@@ -319,11 +319,11 @@ async def test_event_api_thread_gone_client_falls_to_the_callback(env, monkeypat
 
     posted: list = []
 
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append((url, signature))
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(
+        delivery_module,
+        "_post_callback",
+        _accepting_callback(posted, record=lambda url, body, signature: (url, signature)),
+    )
     _wire_tool(monkeypatch, lambda kw: "event answer")
 
     async def _gone() -> bool:
@@ -331,7 +331,7 @@ async def test_event_api_thread_gone_client_falls_to_the_callback(env, monkeypat
 
     result = await turn_module.submit_event(
         "tool-api",
-        _event_submission(address="u-7", event=_event(), wait_seconds=5),
+        _event_submission(address="u-7", event=_event(), wait_seconds=WAIT_TIMEOUT_S),
         "alice",
         client_connected=_gone,
     )
@@ -342,18 +342,13 @@ async def test_event_api_thread_gone_client_falls_to_the_callback(env, monkeypat
     assert posted[0][1].startswith("sha256=")
 
 
-async def test_event_channel_thread_never_posts_a_callback(env, monkeypatch):
+async def test_event_channel_thread_never_posts_a_callback(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
-    await _seed_channel_thread(monkeypatch, env, channel)
+    await _seed_channel_thread(monkeypatch, conversations_env, channel)
     _wire_tool(monkeypatch, lambda kw: "ok")
     posted: list = []
-
-    async def _post(url, body, signature, timeout_seconds):
-        posted.append(url)
-        return 200
-
-    monkeypatch.setattr(delivery_module, "_post_callback", _post)
+    monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback(posted))
     await turn_module.submit_event(
         "tool-line", _event_submission(address="+15550002222", event=_event()), "svc-int", client_connected=_connected
     )
@@ -362,7 +357,7 @@ async def test_event_channel_thread_never_posts_a_callback(env, monkeypatch):
     assert posted == []  # a channel-target event delivers to the address, never a callback
 
 
-async def test_event_unknown_thread_raises_thread_not_found(env, monkeypatch):
+async def test_event_unknown_thread_raises_thread_not_found(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_channel_route()))
     _wire_tool(monkeypatch, lambda kw: "ok")
     with pytest.raises(turn_module.ThreadNotFoundError):
@@ -374,7 +369,7 @@ async def test_event_unknown_thread_raises_thread_not_found(env, monkeypatch):
         )
 
 
-async def test_event_unknown_thread_id_raises_thread_not_found(env, monkeypatch):
+async def test_event_unknown_thread_id_raises_thread_not_found(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_channel_route()))
     _wire_tool(monkeypatch, lambda kw: "ok")
     with pytest.raises(turn_module.ThreadNotFoundError):
@@ -386,50 +381,40 @@ async def test_event_unknown_thread_id_raises_thread_not_found(env, monkeypatch)
         )
 
 
-async def test_event_agent_target_route_refuses(env, monkeypatch):
-    # An agent target is refused at route lookup, before any thread resolution.
-    _wire(monkeypatch, FakeManager(_channel_route()))  # an AGENT route ("line")
-    with pytest.raises(turn_module.EventTargetNotToolError):
-        await turn_module.submit_event(
-            "line", _event_submission(address="+15550002222", event=_event()), "svc-int", client_connected=_connected
-        )
-
-
 def _seed_multichannel_linked_person(monkeypatch, fake, *, pid: str = "person-xyz") -> Person:
     """Seed a 2-address LINKED person on the multichannel ``tool-line`` (``tool``/``echo-tool``)
     target and wire the person store to ``fake``. The channel address ``+15550002222`` indexes
     to the person, so any turn on that address aggregates to the ``@person`` thread."""
-    monkeypatch.setattr(persons_module, "client_ctx", make_record_client_ctx(fake))
+    monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(fake))
     fake.seed_route("tool-line")  # the routing row a create indexes the thread under
     settings = ConversationsSettings()
     now = datetime.now(UTC)
     channel_addr = PersonAddress(
-        door="channel",
+        door="channel:twilio",
         routes=["tool-line"],
-        channel="twilio",
         our_identity="+15550001111",
         address="+15550002222",
         linked_at=now,
     )
     api_addr = PersonAddress(
-        door="api", routes=["tool-api"], channel=None, our_identity=None, address="alice/u7", linked_at=now
+        door="api:conversations-messages", routes=["tool-api"], our_identity=None, address="alice/u7", linked_at=now
     )
     person = Person(
         person_id=pid, target_kind="tool", target_name="echo-tool", created_at=now, addresses=[channel_addr, api_addr]
     )
     fake._strings[settings.keyspace.person_key(pid)] = person.model_dump_json()
-    dak = json.dumps(["twilio", "+15550001111", "+15550002222"], separators=(",", ":"))
+    dak = json.dumps(["channel:twilio", "+15550001111", "+15550002222"], separators=(",", ":"))
     fake._hashes.setdefault(settings.keyspace.person_index_key("tool", "echo-tool"), {})[dak] = pid
     config = TargetConversationConfig(target_kind="tool", target_name="echo-tool", multichannel=True)
     fake.seed_target_config(config)
     return person
 
 
-async def test_event_on_a_linked_person_thread_carries_the_person_fields_like_a_message(env, monkeypatch):
+async def test_event_on_a_linked_person_thread_carries_the_person_fields_like_a_message(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(start_expr=".")  # identity expr surfaces the whole payload
     _wire(monkeypatch, FakeManager(route), channel)
-    _seed_multichannel_linked_person(monkeypatch, env)
+    _seed_multichannel_linked_person(monkeypatch, conversations_env)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
     # A message turn on the linked address aggregates to the @person thread and carries the
@@ -462,12 +447,12 @@ async def test_event_on_a_linked_person_thread_carries_the_person_fields_like_a_
     assert result.thread_id == message_kwargs["thread_id"]
 
 
-async def test_event_on_a_linked_person_thread_never_writes_greets_or_classifies(env, monkeypatch):
+async def test_event_on_a_linked_person_thread_never_writes_greets_or_classifies(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(start_expr=".")
     manager = FakeManager(route)
     _wire(monkeypatch, manager, channel)
-    _seed_multichannel_linked_person(monkeypatch, env)
+    _seed_multichannel_linked_person(monkeypatch, conversations_env)
 
     ensure_calls: list = []
     classify_calls: list = []
@@ -529,12 +514,12 @@ async def test_event_on_a_linked_person_thread_never_writes_greets_or_classifies
     assert tools.calls[-1]["arguments"]["person_id"] == "person-xyz"
 
 
-async def test_event_on_a_plain_thread_carries_no_person_fields(env, monkeypatch):
+async def test_event_on_a_plain_thread_carries_no_person_fields(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(start_expr=".")
     _wire(monkeypatch, FakeManager(route), channel)
     # A plain (non-multichannel) thread: no person exists, so neither door carries person fields.
-    await _seed_channel_thread(monkeypatch, env, channel)
+    await _seed_channel_thread(monkeypatch, conversations_env, channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
     await turn_module.submit_event(
@@ -547,7 +532,7 @@ async def test_event_on_a_plain_thread_carries_no_person_fields(env, monkeypatch
     assert "person_addresses" not in kwargs
 
 
-class _OrderedBlockingTools:
+class _OrderedBlockingTools(DeclaresNoRunKind):
     """A tool registry that blocks the FIRST turn until released and records the turn kind of
     each dispatch in the order it is invoked — so the FIFO's serialization is observable."""
 
@@ -563,14 +548,14 @@ class _OrderedBlockingTools:
         self.order.append(kind)
         if kind == "message":
             self.first_entered.set()
-            await self.gate.wait()
+            await park_until(self.gate)
         return "ok"
 
 
-async def test_event_runs_after_an_in_flight_message_turn_on_the_thread(env, monkeypatch):
+async def test_event_runs_after_an_in_flight_message_turn_on_the_thread(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
-    env.seed_route("tool-line")
+    conversations_env.seed_route("tool-line")
     tools = _OrderedBlockingTools()
     monkeypatch.setattr(accessors_module, "_tools", lambda: tools)
 
@@ -585,7 +570,7 @@ async def test_event_runs_after_an_in_flight_message_turn_on_the_thread(env, mon
         medium_message_id=None,
         reply_to_medium_message_id=None,
     )
-    await asyncio.wait_for(tools.first_entered.wait(), timeout=2.0)
+    await asyncio.wait_for(tools.first_entered.wait(), timeout=WAIT_TIMEOUT_S)
 
     # The event submits behind the FIFO while the message turn holds the lease.
     await turn_module.submit_event(
@@ -599,11 +584,11 @@ async def test_event_runs_after_an_in_flight_message_turn_on_the_thread(env, mon
     assert tools.order == ["message", "event"]  # the event ran only after the message finished
 
 
-async def test_start_expr_sees_turn_and_event(env, monkeypatch):
+async def test_start_expr_sees_turn_and_event(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(start_expr="{tid: .turn.id, ik: .turn.inbound.kind, ev: .event}")
     _wire(monkeypatch, FakeManager(route), channel)
-    await _seed_channel_thread(monkeypatch, env, channel)
+    await _seed_channel_thread(monkeypatch, conversations_env, channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
     result = await turn_module.submit_event(
@@ -633,11 +618,6 @@ class _BindTools:
         return self._tool
 
 
-class _BindAgents:
-    def all_agents(self) -> dict:
-        return {}
-
-
 class _BindPresets:
     def __init__(self, support: object) -> None:
         self._support = support
@@ -649,7 +629,6 @@ class _BindPresets:
 class _BindApp:
     def __init__(self, tool: Tool, support: object) -> None:
         self.tools = _BindTools(tool)
-        self.agents = _BindAgents()
         self.presets = _BindPresets(support)
 
 
@@ -674,22 +653,23 @@ async def _payload_arg_preset_tool(received: dict) -> Tool:
     )
 
 
-class _PresetTools:
+class _PresetTools(DeclaresNoRunKind):
     """Runs the conversation turn's kwargs through the real preset bind."""
 
     def __init__(self, tool: Tool) -> None:
         self._tool = tool
 
     async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None):
-        result = await self._tool.run(arguments)
-        return result.structured_content
+        return (await edge_run(self._tool, arguments)).structured_content
 
 
-async def test_preset_target_sees_turn_and_event_under_its_payload_arg(env, monkeypatch):
+async def test_preset_target_sees_turn_and_event_under_its_payload_arg(conversations_env, monkeypatch):
     channel = FakeChannel()
     route = _tool_channel_route(target_name="relay", reply_expr=".echo.turn.id")
     _wire(monkeypatch, FakeManager(route), channel)
-    thread_id = await _seed_channel_thread(monkeypatch, env, channel, seed_result={"echo": {"turn": {"id": "seed"}}})
+    thread_id = await _seed_channel_thread(
+        monkeypatch, conversations_env, channel, seed_result={"echo": {"turn": {"id": "seed"}}}
+    )
 
     received: dict = {}
     tool = await _payload_arg_preset_tool(received)
@@ -716,6 +696,7 @@ async def test_preset_target_sees_turn_and_event_under_its_payload_arg(env, monk
         },
         "reply_window": {"state": "none", "closes_at": None},
         "unseen": {"truncated": False, "entries": []},
+        "lines": [],
     }
     assert received["event"] == {"id": "evt-1", "kind": "provider.update", "payload": {"n": 1}}
     assert received["message"] is None
@@ -725,12 +706,12 @@ async def test_preset_target_sees_turn_and_event_under_its_payload_arg(env, monk
     assert record.answer == result.message_id
 
 
-async def test_a_rate_capped_event_never_burns_the_idempotency_key(env, monkeypatch):
+async def test_a_rate_capped_event_never_burns_the_idempotency_key(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
-    await _seed_channel_thread(monkeypatch, env, channel)
+    await _seed_channel_thread(monkeypatch, conversations_env, channel)
     tools = _wire_tool(monkeypatch, lambda kw: "ok")
 
     # Drain the event caller's api bucket, so the FIRST submission is rate-capped.
@@ -753,9 +734,11 @@ async def test_a_rate_capped_event_never_burns_the_idempotency_key(env, monkeypa
     assert record.answer_status == "answered"
 
 
-async def test_an_api_address_from_another_principal_is_a_404_while_its_thread_id_reaches_it(env, monkeypatch):
+async def test_an_api_address_from_another_principal_is_a_404_while_its_thread_id_reaches_it(
+    conversations_env, monkeypatch
+):
     _wire(monkeypatch, FakeManager(_tool_api_route()))
-    env.seed_route("tool-api")
+    conversations_env.seed_route("tool-api")
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, lambda kw: "ok")
     # alice opens an api thread naming end user u-7.
@@ -783,12 +766,12 @@ async def test_an_api_address_from_another_principal_is_a_404_while_its_thread_i
     assert record.submitted_by == "bob"
 
 
-async def test_event_in_manual_mode_is_recorded_and_runs_no_turn(env, monkeypatch):
+async def test_event_in_manual_mode_is_recorded_and_runs_no_turn(conversations_env, monkeypatch):
     from tai42_skeleton.conversations.mode import ConversationModeStore
 
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
-    await _seed_channel_thread(monkeypatch, env, channel)
+    await _seed_channel_thread(monkeypatch, conversations_env, channel)
     await ConversationModeStore(ConversationsSettings()).set_mode("bridge:tool-line:+15550002222", "manual")
     tools = _wire_tool(monkeypatch, lambda kw: "should not run")
 
@@ -805,7 +788,7 @@ async def test_event_in_manual_mode_is_recorded_and_runs_no_turn(env, monkeypatc
     assert record.delivery_status is DeliveryStatus.SILENT
 
 
-async def test_event_on_an_unknown_route_is_refused(env, monkeypatch):
+async def test_event_on_an_unknown_route_is_refused(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_channel_route()))
     with pytest.raises(turn_module.ConversationRouteResolutionError):
         await turn_module.submit_event(
@@ -813,7 +796,7 @@ async def test_event_on_an_unknown_route_is_refused(env, monkeypatch):
         )
 
 
-async def test_event_with_no_caller_principal_is_refused(env, monkeypatch):
+async def test_event_with_no_caller_principal_is_refused(conversations_env, monkeypatch):
     _wire(monkeypatch, FakeManager(_tool_channel_route()))
     with pytest.raises(turn_module.UnauthenticatedApiCallerError):
         await turn_module.submit_event(

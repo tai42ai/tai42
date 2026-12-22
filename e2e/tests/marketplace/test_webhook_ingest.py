@@ -36,14 +36,16 @@ from tai42_e2e.fixture_catalog import (
 )
 from tai42_e2e.marketplace import MarketplaceService
 from tai42_e2e.pkgsource import FixturePackageIndex
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.waiting import wait_for_async
+
+from ._market_support import FIXTURE_INDEX_LEG
 
 # iota is never connected in the webhook legs, so its OAuth/MCP endpoints resolve to a
 # fixed inert https base (a valid URL the model accepts; the ingest never fetches it).
 _IOTA_IDP_BASE = "https://iota-idp.invalid"
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     # The github docs-ingest branch this module asserts — the tag's docs index fetched over
     # the git-data ``/git/trees/`` + ``/git/blobs/`` surfaces — rides the ``_MARKETPLACE_PIN``
@@ -51,14 +53,8 @@ pytestmark = [
     # run end to end.
     # The github-ingest path here reads the in-process FixturePackageIndex (the release
     # surfaces it serves + the source=github ingest). Under TAI_E2E_REAL=marketplace-github the
-    # ingest goes to real github, so this is the github-ingest mock leg — it steps aside. The
-    # marketplace-pypi seam is handled suite-wide in conftest (it breaks the shared fixture seed
-    # for EVERY module, not just this one), so it is deliberately NOT repeated here. Inert while
-    # TAI_E2E_REAL is empty (and the module is opt-in via TAI_E2E_MARKETPLACE=1 regardless).
-    pytest.mark.skipif(
-        HarnessSettings().is_real("marketplace-github"),
-        reason="FixturePackageIndex github ingest is the marketplace-github mock leg; real under TAI_E2E_REAL",
-    ),
+    # ingest goes to real github, so this is the github-ingest mock leg.
+    pytest.mark.leg("mock", "marketplace-github"),
     pytest.mark.needs("helper:registry", "helper:package-index", "helper:github", "no-stack"),
 ]
 

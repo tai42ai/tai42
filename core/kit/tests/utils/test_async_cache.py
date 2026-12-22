@@ -10,6 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import pytest
 from cachetools import TTLCache
 
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils import async_cache
 from tai42_kit.utils.async_cache import AsyncCache
 
@@ -48,7 +49,7 @@ async def test_concurrent_callers_of_one_key_share_one_load() -> None:
 
     async def load() -> str:
         started.append("a")
-        await release.wait()
+        await park_until(release)
         return "value-a"
 
     callers = [asyncio.create_task(cache.get_or_load("a", load)) for _ in range(3)]
@@ -91,7 +92,7 @@ async def test_a_raising_load_keeps_nothing_and_raises_in_every_waiter() -> None
 
     async def failing() -> str:
         attempts.append("a")
-        await release.wait()
+        await park_until(release)
         raise RuntimeError("load failed")
 
     callers = [asyncio.create_task(cache.get_or_load("a", failing)) for _ in range(2)]
@@ -111,9 +112,8 @@ async def test_a_value_past_its_ttl_is_loaded_again() -> None:
     loads = _Loads()
 
     await cache.get_or_load("a", loads.of("a"))
-    await asyncio.sleep(0.3)
-
-    assert cache.currsize == 0
+    # The TTL runs on the cache's own monotonic clock, which no virtual loop drives.
+    await poll_until(lambda: cache.currsize == 0)
     await cache.get_or_load("a", loads.of("a"))
     assert loads.keys == ["a", "a"]
 
@@ -186,7 +186,7 @@ async def test_a_load_in_flight_across_a_drop_answers_its_callers_and_keeps_noth
 
     async def stale() -> str:
         reads.append("stale")
-        await release.wait()
+        await park_until(release)
         return "stale"
 
     before = asyncio.create_task(cache.get_or_load("a", stale))
@@ -214,7 +214,7 @@ async def test_evict_drops_every_match_and_stops_their_loads_when_a_match_expire
     release = asyncio.Event()
 
     async def in_flight() -> str:
-        await release.wait()
+        await park_until(release)
         return "in-flight"
 
     joined = asyncio.create_task(cache.get_or_load("c", in_flight))
@@ -263,29 +263,29 @@ def test_callers_on_two_loops_in_flight_together_each_get_the_value() -> None:
     cache: AsyncCache[tuple[str, int], str] = AsyncCache(maxsize=8, ttl=60)
     first_started = threading.Event()
     second_called = threading.Event()
-    both_landed = threading.Barrier(2, timeout=10)
+    both_landed = threading.Barrier(2)
     loads: list[str] = []
 
     async def load() -> str:
         loads.append("u1")
         first_started.set()
         # Held off the loop thread until the second loop has called, so that call lands mid-flight.
-        assert await asyncio.to_thread(second_called.wait, 10)
+        assert await asyncio.to_thread(second_called.wait, WAIT_TIMEOUT_S)
         return "value"
 
     async def ask(*, signal: threading.Event | None) -> tuple[str, str]:
         if signal is not None:
             signal.set()
         landed = await cache.get_or_load(("u1", 0), load)
-        await asyncio.to_thread(both_landed.wait)
+        await asyncio.to_thread(both_landed.wait, WAIT_TIMEOUT_S)
         return landed, await cache.get_or_load(("u1", 0), load)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         first = pool.submit(asyncio.run, ask(signal=None))
-        assert first_started.wait(10)
+        assert first_started.wait(WAIT_TIMEOUT_S)
         second = pool.submit(asyncio.run, ask(signal=second_called))
 
-        assert second.result(timeout=20) == ("value", "value")
-        assert first.result(timeout=20) == ("value", "value")
+        assert second.result(timeout=WAIT_TIMEOUT_S) == ("value", "value")
+        assert first.result(timeout=WAIT_TIMEOUT_S) == ("value", "value")
     assert loads == ["u1", "u1"]
     assert cache.currsize == 1

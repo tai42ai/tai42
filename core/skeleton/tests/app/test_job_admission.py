@@ -22,6 +22,7 @@ from tai42_contract.app import tai42_app
 from tai42_kit.backend.job_run import dispatched_job
 from tai42_kit.clients.base import advance_client_epoch
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app import epoch_retire as epoch_retire_mod
@@ -31,9 +32,10 @@ from tai42_skeleton.app.epoch import current_epoch
 from tai42_skeleton.app.epoch_retire import retire_epoch
 from tai42_skeleton.app.reload_gate import reload_gate
 
-from .test_epoch import _install_boot, _reset_epoch_state  # noqa: F401 - _reset_epoch_state is the autouse fixture
+from ._boot_generation import epoch_state_reset, install_boot
+from ._drain_report import DRAIN_ERROR
 
-pytestmark = pytest.mark.usefixtures("serving_here")
+pytestmark = pytest.mark.usefixtures("process_app_bound", epoch_state_reset.__name__, "serving_here")
 
 
 class _Job:
@@ -67,24 +69,19 @@ class _Job:
         self.events.append(f"job ended, its resource {state}")
 
 
-async def _settle() -> None:
-    for _ in range(20):
-        await asyncio.sleep(0)
-
-
 async def test_a_retire_waits_for_a_job_on_the_serving_loop_before_closing_its_resources() -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
     job = _Job()
 
     async def _run() -> None:
         async with dispatched_job(budget=60):
             await job.cache_resource()
-            await job.may_end.wait()
+            await park_until(job.may_end)
             job.note_end()
 
     running = asyncio.create_task(_run())
-    await job.cached.wait()
+    await wait_reached(job.cached, "the job's cached resource")
     assert old.in_flight == 1
 
     retired = advance_client_epoch()
@@ -94,14 +91,14 @@ async def test_a_retire_waits_for_a_job_on_the_serving_loop_before_closing_its_r
     assert job.events == []
 
     job.may_end.set()
-    async with asyncio.timeout(2.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await retire
         await running
     assert job.events == ["job ended, its resource open", "resource closed"]
 
 
 async def test_a_reload_the_job_drives_defers_the_close_until_the_job_has_ended() -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
     job = _Job()
     retire_returned = asyncio.Event()
@@ -113,26 +110,24 @@ async def test_a_reload_the_job_drives_defers_the_close_until_the_job_has_ended(
                 assert old.driving == {current_admission()}
                 await retire_epoch(old, advance_client_epoch(), 0.5)
                 retire_returned.set()
-            await job.may_end.wait()
+            await park_until(job.may_end)
             job.note_end()
 
     running = asyncio.create_task(_run())
-    async with asyncio.timeout(2.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await retire_returned.wait()
     [tail] = epoch_retire_mod.deferred_retires()
     assert old.engaged
-    await _settle()
-    assert job.events == [], "the deferred tail closed under the job driving its reload"
 
     job.may_end.set()
-    async with asyncio.timeout(2.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await running
         await tail
     assert job.events == ["job ended, its resource open", "resource closed"]
 
 
 async def test_a_job_waiting_on_fleet_work_is_not_counted_while_it_waits() -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
     job = _Job()
     in_wait = asyncio.Event()
@@ -148,35 +143,34 @@ async def test_a_job_waiting_on_fleet_work_is_not_counted_while_it_waits() -> No
             async with tai42_app.lifecycle.waiting_on_fleet_work():
                 counts.append(old.in_flight)
                 in_wait.set()
-                await wait_ends.wait()
+                await park_until(wait_ends)
             counts.append(old.in_flight)
-            await job.may_end.wait()
+            await park_until(job.may_end)
             job.note_end()
 
     running = asyncio.create_task(_run())
-    await in_wait.wait()
+    await wait_reached(in_wait, "the job's recorded wait")
+    assert counts == [1, 0]
     assert old.waiting == set(records)
     assert records != [None]
 
     # The synchronous drain defers to the tail at once instead of spending its budget on the waiter.
-    async with asyncio.timeout(1.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await retire_epoch(old, advance_client_epoch(), 5.0)
     [tail] = epoch_retire_mod.deferred_retires()
 
     wait_ends.set()
-    await _settle()
-    assert counts == [1, 0, 1]
-    assert job.events == []
 
     job.may_end.set()
-    async with asyncio.timeout(2.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await running
         await tail
+    assert counts == [1, 0, 1]
     assert job.events == ["job ended, its resource open", "resource closed"]
 
 
 async def test_a_job_stays_counted_when_it_asks_for_the_drain_exemption_of_a_served_stream() -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
 
     with tai42_app.lifecycle.admitted_job():
@@ -190,7 +184,7 @@ async def test_a_job_stays_counted_when_it_asks_for_the_drain_exemption_of_a_ser
 
 
 async def test_a_job_on_another_event_loop_records_nothing() -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
     seen: list[tuple[object, int]] = []
 
@@ -201,13 +195,13 @@ async def test_a_job_on_another_event_loop_records_nothing() -> None:
     # A job loop of its own on a worker thread of its own, as a backend running each job off the serving loop has.
     thread = threading.Thread(target=lambda: asyncio.run(_on_its_own_loop()))
     thread.start()
-    await asyncio.to_thread(thread.join, 5.0)
+    await poll_until(lambda: not thread.is_alive())
     assert seen == [(None, 0)]
     assert old.in_flight == 0
 
 
 async def test_a_job_with_no_serving_loop_bound_records_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
     monkeypatch.setattr(instance, "_app", SimpleNamespace(serving_loop=lambda: None))
 
@@ -219,23 +213,23 @@ async def test_a_job_with_no_serving_loop_bound_records_nothing(monkeypatch: pyt
 async def test_a_job_past_the_drain_budget_is_logged_and_the_retire_proceeds(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    _install_boot()
+    install_boot()
     old = current_epoch()
     job = _Job()
 
     async def _run() -> None:
         with tai42_app.lifecycle.admitted_job():
             await job.cache_resource()
-            await job.may_end.wait()
+            await park_until(job.may_end)
             job.note_end()
 
     running = asyncio.create_task(_run())
-    await job.cached.wait()
+    await wait_reached(job.cached, "the job's cached resource")
     with caplog.at_level(logging.ERROR, logger=epoch_mod.__name__):
-        async with asyncio.timeout(2.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await retire_epoch(old, advance_client_epoch(), 0.05)
     assert [r.getMessage() for r in caplog.records if r.name == epoch_mod.__name__] == [
-        f"epoch {old.number} retire: 1 unit(s) of work still in flight after the drain budget"
+        f"epoch {old.number} retire: 1 unit(s) of work {DRAIN_ERROR}"
     ]
     assert job.events == ["resource closed"]
 

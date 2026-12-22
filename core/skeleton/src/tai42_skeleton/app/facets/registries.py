@@ -1,11 +1,13 @@
-"""The provider/registry facades: ``app.agents``, ``backends``, ``sandboxes``, ``storage``, and peers."""
+"""The provider/registry facades: ``app.agent_kinds``, ``backends``, ``sandboxes``, ``storage``, peers."""
 
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
 from tai42_skeleton.access_control.user import TaiUser
+from tai42_skeleton.connectors.connect_ask_steps import register_connect_ask_step
 from tai42_skeleton.extensions.registry import extension_name
+from tai42_skeleton.sessions.kind_registry import installed_kind, kind_item, register_agent_kind
 from tai42_skeleton.template.reads import template_reads
 
 from .base import _Facet
@@ -13,15 +15,16 @@ from .base import _Facet
 if TYPE_CHECKING:
     from collections.abc import Callable, Sequence
     from contextlib import AbstractContextManager
-    from typing import Any, TypeVar
+    from typing import Any
 
     from fastmcp.tools.base import Tool
     from starlette.requests import Request
     from tai42_contract.access_control.identity import IdentityProvider
-    from tai42_contract.agent import Agent
+    from tai42_contract.agent_kinds import AgentKind
     from tai42_contract.backend import Backend
-    from tai42_contract.connectors.models import ResolvedConnectionAuth
-    from tai42_contract.connectors.providers import ProviderDescriptor
+    from tai42_contract.connectors.connect_ask import ConnectAskStep
+    from tai42_contract.connectors.installed import InstalledConnector
+    from tai42_contract.connectors.models import ResolvedConnection
     from tai42_contract.connectors.store import ConnectorTokenStore
     from tai42_contract.extensions import ExtensionKind
     from tai42_contract.manifest import ExtensionElement
@@ -34,25 +37,27 @@ if TYPE_CHECKING:
 
     from tai42_skeleton.template import ResourceManager
 
-    _AgentT = TypeVar("_AgentT", bound=Agent)
 
+class AgentKindsFacet(_Facet):
+    """``app.agent_kinds`` — agent-kind registration + lookup (``AppAgentKinds``)."""
 
-class AgentsFacet(_Facet):
-    """``app.agents`` — agent registration + lookup (``AppAgents``)."""
+    def register(self, kind: AgentKind) -> None:
+        """Register ``kind`` with the item packaged beside its class; a refused declaration raises.
 
-    def agent(
-        self, name: str, tags: set[str] | None = None, meta: dict[str, Any] | None = None
-    ) -> Callable[[type[_AgentT]], type[_AgentT]]:
-        """Decorator registering an agent class under ``name`` with optional ``tags``/``meta``."""
-        return self._app._agent_binding.agent(name, tags, meta)
+        A kind its item's manifest ``agents:`` entry's include/exclude does not admit is not registered.
+        """
+        item = kind_item(kind)
+        if item.module is None:
+            raise AssertionError
+        manifest = self._app._manifest
+        if manifest and not manifest.should_include_agent(kind.name, item.module):
+            return
+        register_agent_kind(kind, item)
 
-    def get_agent(self, name: str) -> Agent:
-        """The agent registered under ``name``."""
-        return self._app._agent_binding.get_agent(name)
-
-    def all_agents(self) -> dict[str, Agent]:
-        """Every registered agent, keyed by name."""
-        return self._app._agent_binding.all_agents()
+    def get(self, name: str) -> AgentKind | None:
+        """The installed kind ``name``, or ``None``."""
+        installed = installed_kind(name)
+        return None if installed is None else installed.kind
 
 
 class BackendsFacet(_Facet):
@@ -147,25 +152,6 @@ class StorageFacet(_Facet):
     def template_reads(self) -> AbstractContextManager[set[str]]:
         """Record, into the yielded set, the id of every stored template a render in the block resolves or probes."""
         return template_reads()
-
-    # Marks are declared into the epoch being built and read from the live epoch, so a
-    # list or an export served while a reload builds the next epoch still sees them.
-
-    def mark_not_backed_up(self, prefix: str) -> None:
-        """Declare that every object under ``prefix`` is left out of backups (this epoch)."""
-        self._app._serving_core._prefix_mark_registry.not_backed_up.declare(prefix)
-
-    def not_backed_up_prefixes(self) -> frozenset[str]:
-        """The prefixes the live epoch marks not backed up."""
-        return self._app._live_serving_core._prefix_mark_registry.not_backed_up.prefixes()
-
-    def mark_unlisted(self, prefix: str) -> None:
-        """Declare that every object under ``prefix`` is left out of the storage and template listings (this epoch)."""
-        self._app._serving_core._prefix_mark_registry.unlisted.declare(prefix)
-
-    def unlisted_prefixes(self) -> frozenset[str]:
-        """The prefixes the live epoch marks unlisted."""
-        return self._app._live_serving_core._prefix_mark_registry.unlisted.prefixes()
 
     def register_template_delete_referee(self, referee: TemplateDeleteReferee) -> None:
         """Register a referee consulted before a stored object is deleted; a double registration raises."""
@@ -288,38 +274,34 @@ class WebhookVerifiersFacet(_Facet):
 
 
 class ConnectorsFacet(_Facet):
-    """``app.connectors`` — connector provider registration + the token store (``AppConnectors``)."""
+    """``app.connectors`` — the installed connectors' registration, the store and the resolvers (``AppConnectors``)."""
 
-    def register_connector(self, descriptor: ProviderDescriptor) -> None:
-        """Register a connector provider from its ``descriptor``."""
-        return self._app._register_connector(descriptor)
+    def register_connector(self, entry: InstalledConnector) -> None:
+        """Register an installed item's connector."""
+        return self._app._register_connector(entry)
+
+    def register_connect_ask_step(self, step: ConnectAskStep) -> None:
+        """Register a step a session's connect ask waits on before it is answered."""
+        register_connect_ask_step(step)
 
     @property
     def token_store(self) -> ConnectorTokenStore:
-        """The connector token store."""
+        """The connection store."""
         return self._app._token_store
 
-    async def resolve_connection_auth(
-        self, connection_id: str, provider_id: str, sub_service: str
-    ) -> ResolvedConnectionAuth | None:
-        """Resolve the credential a connection injects for the CURRENT caller.
+    async def resolve_connection(
+        self, connector_id: str, principal: str, connection: str | None = None
+    ) -> ResolvedConnection:
+        """``principal``'s connection of ``connector_id`` under the one state rule."""
+        return await self._app._resolve_connection(connector_id, principal, connection)
 
-        The facade accessor an in-process plugin uses to read a skeleton-resolved
-        credential without importing the skeleton.
+    async def resolve_shared_connection(self, setting: str, connection_id: str) -> ResolvedConnection:
+        """The shared connection ``setting`` names; refused with no execution identity bound."""
+        return await self._app._resolve_shared_connection(setting, connection_id)
 
-        FAILS CLOSE BEFORE any resolution: reads the bound execution identity FIRST and
-        raises a loud, constant-message error when none is bound — so an identity-less
-        door (raw agent-run SSE, sync-HTTP/MCP, background/schedule) can never have the
-        operator's service token injected. Only with a bound identity does it proceed to
-        ``resolve_managed_auth`` (refreshing an expired OAuth token under the connection
-        lock), then MAPS the resulting ``ManagedAuth`` onto the contract
-        :class:`ResolvedConnectionAuth`, conveying all three channels with every value
-        wrapped ``SecretStr``. ``None`` maps to ``None`` (the connection injects nothing).
-        ``connection_id`` is a REFERENCE supplied by operator settings, never
-        session-supplied, so a session can neither reach an identity-less door's creds nor
-        name another identity's connection.
-        """
-        return await self._app._resolve_connection_auth(connection_id, provider_id, sub_service)
+    async def resolve_named_connection(self, connection_id: str, principal: str) -> ResolvedConnection:
+        """The connection a listing act names, ``principal``'s own or the deployment's shared one."""
+        return await self._app._resolve_named_connection(connection_id, principal)
 
 
 class AccountsFacet(_Facet):

@@ -11,6 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_stripe._internal.tools.stripe_client import (
     _assert_livemode,
@@ -35,6 +36,7 @@ async def expire_stripe_checkout(session_id: str) -> dict[str, Any]:
     if not session_id:
         raise ValueError("session_id is required and must be non-empty")
 
-    session = await expire_checkout_session(session_id)
-    _assert_livemode(session)
+    connection = call_connection()
+    session = await expire_checkout_session(connection, session_id)
+    _assert_livemode(connection, session)
     return {"session_id": session["id"], "status": session["status"]}

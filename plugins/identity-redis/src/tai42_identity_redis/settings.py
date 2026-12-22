@@ -1,7 +1,7 @@
 """The plugin's own configuration — the ``TAI_IDENTITY_*`` env namespace.
 
 The provider owns its backing store, so it owns the store's configuration: the Redis
-connection it reaches and the key namespace its identity records live under. The
+connection it reaches and the namespace every key it stores lives under. The
 contract injects no connection handle or key prefix — a provider reads them from its
 own settings — so this module is where the Redis identity provider names them.
 """
@@ -61,11 +61,25 @@ class RedisIdentitySettings(TaiBaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="TAI_IDENTITY_")
 
-    key_prefix: str = Field(default="ac:key:", description="Prefix of every Redis key holding an identity record.")
+    key_prefix: str = Field(
+        default="ac:",
+        description=(
+            "Prefix of every Redis key the identity provider writes, so deployments sharing one Redis stay apart. "
+            "A changed prefix names another key store."
+        ),
+    )
 
     # Infra: the Redis connection is composed from the kit (a field, not a base), so this
     # config declares no connection fields of its own.
     redis: RedisIdentityConnectionSettings = Field(default_factory=RedisIdentityConnectionSettings)
+
+    def record_key(self, hashed: str) -> str:
+        """The Redis key of the identity record of the api key hashed as ``hashed``."""
+        return f"{self.key_prefix}key:{hashed}"
+
+    def lookup_key(self, user_id: str) -> str:
+        """The Redis key of the ``user_id -> hash`` reverse lookup."""
+        return f"{self.key_prefix}management:key:{user_id}"
 
 
 @settings_cache

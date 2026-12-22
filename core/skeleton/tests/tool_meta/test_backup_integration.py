@@ -7,49 +7,35 @@ self-referential ``parent_id`` FK, the ``folder_id`` FK, and the ``hidden`` NULL
 distinction all intact.
 
 The SQL round-trip is pinned without a live store in ``test_backup.py``; only a real
-database exercises the FKs and the composite unique. It is OPT-IN: set
+database exercises the FKs and the composite unique. It needs a live backend: set
 ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres.
-Without the opt-in it SKIPS VISIBLY (never a silent skip)."""
+Selected without them, it fails."""
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import Any, LiteralString
+from typing import Any
 
 import pytest
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
-from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.tool_meta.store as tool_meta_store
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.tool_meta.backup import export_tool_meta, import_tool_meta
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
+from .._env_gated_tiers import require_real_pg
+
 pytestmark = pytest.mark.integration
-
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @pytest.fixture
 async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresToolMetaStore, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres tool-metadata backup round-trip is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs the FKs + composite unique — no fake)"
-        )
+    require_real_pg("the FKs + composite unique")
     # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory fake;
     # seeding needs the REAL durable store, so restore the genuine pooled seam.
     monkeypatch.setattr(tool_meta_store, "client_ctx", client_ctx)
@@ -59,14 +45,13 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
     await _wipe(token)
     yield PostgresToolMetaStore(), token
     await _wipe(token)
-    await release_loop_bound_resources()
 
 
 async def _wipe(token: str) -> None:
     # Overlay rows (folder_id FK) before folders; folders in one statement so a parent and its
     # child drop together without tripping the self-referential FK.
-    await _exec("DELETE FROM tool_meta WHERE tool_name LIKE %s", (f"%{token}%",))
-    await _exec("DELETE FROM tool_folders WHERE name LIKE %s", (f"%{token}%",))
+    await execute_store_sql("DELETE FROM tool_meta WHERE tool_name LIKE %s", (f"%{token}%",))
+    await execute_store_sql("DELETE FROM tool_folders WHERE name LIKE %s", (f"%{token}%",))
 
 
 def _scope(payload: dict[str, Any], folder_ids: set[str], token: str) -> dict[str, Any]:

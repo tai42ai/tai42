@@ -22,6 +22,7 @@ if TYPE_CHECKING:
         ToolRefsExtractor,
         ToolRenameCascade,
         ToolRenameReferee,
+        ToolRunKind,
     )
 
     from tai42_skeleton.app.route_registry import RouteAction
@@ -81,6 +82,12 @@ class ToolsFacet(_Facet):
             key, arguments, offload_sync=offload_sync, continues_chain=continues_chain, extras=extras
         )
 
+    def checked_return(self, name: str, returned: Any, check: Callable[[Any], None]) -> Any:
+        """``returned``, what the wrapped tool ``name`` returned, as an extension hands it on once ``check`` read it."""
+        from tai42_skeleton.tools.binding.in_process_run import checked_return
+
+        return checked_return(name, returned, check)
+
     def extras(self) -> Mapping[str, Any]:
         """The ambient door ``extras`` the current run was started with (empty when none)."""
         from tai42_contract.tools import current_extras
@@ -94,6 +101,10 @@ class ToolsFacet(_Facet):
     async def pauses(self, key: str) -> bool:
         """Whether a dispatch of ``key`` can return a park signal (a declared tool, its presets and branches)."""
         return await self._app._tool_binding.pauses(key)
+
+    async def run_kind(self, key: str) -> ToolRunKind:
+        """The run kind an outermost dispatch of ``key`` starts (its own or its base tool's declaration)."""
+        return await self._app._tool_binding.run_kind(key)
 
     def remove_tool(self, name: str) -> None:
         """Unregister the tool named ``name``."""
@@ -173,7 +184,7 @@ class ToolsFacet(_Facet):
         return self._app._delete_referee_registry.register(provider)
 
     def delete_referees(self) -> list[ToolDeleteReferee]:
-        """Every registered delete referee (plugin providers).
+        """Every registered delete referee (plugin providers + platform-internal wiring).
 
         Skeleton-only — the preset delete gate and the delete preview consult it, so it is not on
         the ``AppTools`` protocol's read side (the register-only seam), mirroring :meth:`rename_referees`.

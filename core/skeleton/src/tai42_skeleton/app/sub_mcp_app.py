@@ -14,10 +14,11 @@ from fastmcp.server.http import create_sse_app
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
 from starlette.types import ASGIApp
+from tai42_contract.doors import DoorDeclaration
 from tai42_contract.plugins import PATH_SEGMENT_SLUG_RE
 from tai42_contract.sub_mcp import RouteConfig
 
-from tai42_skeleton.access_control.path_canon import sent_path_is_canonical, strip_root_path
+from tai42_skeleton.access_control.path_canon import decoded_request_path, sent_path_is_canonical
 from tai42_skeleton.app.epoch import boot_stateless_http
 from tai42_skeleton.app.transport_stream import (
     SessionCallAdmissionMiddleware,
@@ -31,6 +32,16 @@ from tai42_skeleton.settings.audit_log import audit_log_settings
 from tai42_skeleton.sub_mcp.store import get_sub_mcp_store
 
 logger = logging.getLogger(__name__)
+
+#: The door of a mounted sub-MCP app: its routes and its ``tools/call``.
+SUB_MCP_DOOR = DoorDeclaration(
+    name="sub-mcp",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run", "model-call"),
+    studio_page="servedEndpoints",
+    owner=__name__,
+)
 
 ROOT_PREFIX = "/app"
 
@@ -459,30 +470,13 @@ class SubMcpAppRouter:
         for name in config.tools:
             mcp.add_tool(await self._app.tools.get_tool(name))
 
-        # Tool-edge authorization: each sub-MCP mount builds its OWN FastMCP with
-        # no fastmcp middleware, so the main server's ``AuthzMiddleware`` never
-        # reaches it — re-add it here (via ``add_middleware``, a fastmcp
-        # ``on_call_tool`` middleware, NOT the Starlette ``sub_middleware`` list
-        # below, where it would never fire) so a projected op reached through the
-        # sub-mcp mount is authorized identically to the main edge.
-        from tai42_skeleton.authz.middleware import AuthzMiddleware
+        # The sub-MCP ``tools/call`` adapter: each mount builds its OWN FastMCP, which the main
+        # server's middleware never reaches, so every call through the mount goes through the
+        # ``run_tool`` seam by this fastmcp ``on_call_tool`` middleware, never the Starlette
+        # ``sub_middleware`` list below, where it would never fire.
+        from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
-        mcp.add_middleware(AuthzMiddleware(self._app))
-        # Run-time tier fence for this sub-MCP edge, enforced for the same reason and in the
-        # same position as the main server: a sub-MCP ``tools/call`` reaches ``Tool.run``
-        # directly, never the ``ToolBinding.run_tool`` seam that fences the in-process doors.
-        from tai42_skeleton.tools.tier import ToolTierFenceMiddleware
-
-        mcp.add_middleware(ToolTierFenceMiddleware(self._app))
-        # The shared dispatch scope for this sub-MCP edge, armed in the same innermost
-        # position as the main server: a sub-MCP ``tools/call`` reaches ``Tool.run``
-        # directly, never the ``ToolBinding.run_tool`` seam, so this edge enters the SAME
-        # ``dispatch_scope`` — arming the run lifecycle (invoked-tool deposit,
-        # run-attribution stamp, turn budget, and, for a registered preset, the preset
-        # stamp + runs-index row/trace root) for a tool reached through the mount.
-        from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
-
-        mcp.add_middleware(DispatchScopeMiddleware(self._app))
+        mcp.add_middleware(McpToolEdgeMiddleware(self._app, door=SUB_MCP_DOOR.name))
 
         if config.transport == "stdio":
             return None, None
@@ -694,7 +688,7 @@ class SubMcpAppRouter:
 
         # 2. FIND THE SLUG in the path relative to this router's own mount (the mount's
         # ``root_path`` removed, whatever host prefix it carries): "/<slug>/<rest>".
-        route_path = strip_root_path(scope["path"], scope.get("root_path", ""))
+        route_path = decoded_request_path(scope)
         _, _, after_root = route_path.partition("/")
         slug, separator, rest = after_root.partition("/")
         if not slug:

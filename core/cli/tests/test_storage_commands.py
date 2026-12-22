@@ -15,7 +15,7 @@ import json
 import httpx
 import pytest
 
-from .remote_harness import data_response, error_response, run_cli, visible
+from .remote_harness import DOWNLOAD_BODIES, data_response, error_response, run_cli, visible
 
 _SLASH_ID = "images/logo v2#final.png"
 
@@ -69,7 +69,18 @@ def test_storage_info_list_stat(monkeypatch: pytest.MonkeyPatch) -> None:
 
     def list_handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/storage/resources"
-        return data_response({"resources": ["a.txt"]})
+        row = {
+            "id": "a.txt",
+            "owner": "alice",
+            "visibility": "private",
+            "enabled": True,
+            "shared_with": None,
+            "runs_as": None,
+            "runs_as_fingerprint": None,
+            "transferred_by": None,
+            "transferred_at": None,
+        }
+        return data_response({"resources": [row]})
 
     assert run_cli(monkeypatch, list_handler, ["storage", "list"]).exit_code == 0
 
@@ -80,14 +91,15 @@ def test_storage_info_list_stat(monkeypatch: pytest.MonkeyPatch) -> None:
     assert run_cli(monkeypatch, stat_handler, ["storage", "stat", "a.txt"]).exit_code == 0
 
 
-def test_storage_download_streams_raw_body(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("body", DOWNLOAD_BODIES.values(), ids=DOWNLOAD_BODIES)
+def test_storage_download_writes_the_stored_bytes(monkeypatch: pytest.MonkeyPatch, body: bytes) -> None:
     def handler(request: httpx.Request) -> httpx.Response:
         assert request.url.path == "/api/storage/resources/a.txt/content"
-        return httpx.Response(200, content=b"hello bytes")
+        return httpx.Response(200, content=body)
 
-    result = run_cli(monkeypatch, handler, ["storage", "download", "a.txt"], json_output=False)
+    result = run_cli(monkeypatch, handler, ["storage", "download", "a.txt"])
     assert result.exit_code == 0, result.output
-    assert "hello bytes" in result.output
+    assert result.stdout_bytes == body
 
 
 def test_storage_upload_text(monkeypatch: pytest.MonkeyPatch) -> None:

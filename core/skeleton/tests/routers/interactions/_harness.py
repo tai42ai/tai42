@@ -8,37 +8,28 @@ import json
 from collections.abc import Iterator
 from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Literal, cast
 
 from starlette.requests import Request
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse, MediaItem, MediaKind
 
-from tai42_skeleton.access_control.request_scopes import reset_request_identity_claims, set_request_identity_claims
 from tai42_skeleton.routers.interactions.stream import _stream_events
+
+from ..._fakes.caller_identity import bound_caller_identity
+from ..._http_requests import http_request
 
 
 def make_request(method, *, path_params=None, query="", body=b"", headers=None, client=("1.2.3.4", 1111)):
-    hdrs = [(k.lower().encode(), v.encode()) for k, v in (headers or {}).items()]
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": "/api/interactions/callback/x",
-        "query_string": query.encode(),
-        "headers": hdrs,
-        "client": client,
-        "path_params": path_params or {},
-    }
-    delivered = {"done": False}
-
-    async def receive():
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
+    return http_request(
+        method,
+        "/api/interactions/callback/x",
+        body=body,
+        query=query,
+        headers=headers,
+        path_params=path_params,
+        client=client,
+        after_body="disconnect",
+    )
 
 
 def _external_request(store, iid="i1", gid="g1", schema=None, budget=60, verifier=None) -> InteractionRequest:
@@ -111,10 +102,6 @@ async def _seed_reacting_form(
     return iid
 
 
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
-
-
 async def _seed_form_payload(w, *, format_payload, ticket="TKT", iid="i1", gid="g1", budget=60) -> str:
     now = datetime.now(UTC)
     request = InteractionRequest(
@@ -152,7 +139,7 @@ def _caller_ask_request(store, *, iid="c1", gid="cg", fmt=AnswerFormat.TEXT, pay
     )
 
 
-def _plain_request(store, fmt, iid="p1", gid="pg", payload=None, audience=None) -> InteractionRequest:
+def _plain_request(store, fmt, iid="p1", gid="pg", payload=None, audience=None, key=None) -> InteractionRequest:
     now = datetime.now(UTC)
     return InteractionRequest(
         interaction_id=iid,
@@ -164,24 +151,20 @@ def _plain_request(store, fmt, iid="p1", gid="pg", payload=None, audience=None) 
         created_at=now,
         timeout_at=now + timedelta(seconds=60),
         audience=audience,
+        audience_kind=None if audience is None else "human",
+        key=key,
     )
 
 
 @contextmanager
-def _identity(*, user_id: str | None = None, owner: str | None = None) -> Iterator[None]:
+def _identity(*, user_id: str | None = None, owner: str | None = None, is_admin: bool = False) -> Iterator[None]:
     """Bind a caller identity for a door/stream call: ``owner`` set makes it a
-    RESTRICTED owned key (isolated to its OWN id ``user_id`` — NOT its owner; each key
-    is its own island), ``owner=None`` an unrestricted caller. Tests pass an ``owner``
-    DIFFERENT from ``user_id`` so the key-own-vs-owner distinction is exercised."""
-    claims: dict[str, str] = {} if owner is None else {OWNER_USER_ID_CLAIM: owner}
-    uid_token = set_request_user_id(user_id) if user_id is not None else None
-    claims_token = set_request_identity_claims(claims)
-    try:
+    RESTRICTED owned key (isolated to the asks whose ``key`` is its OWN id ``user_id`` — NOT
+    its owner's; each key is its own island), ``owner=None`` an account acting as ``user_id``,
+    an administrator with ``is_admin``. Tests pass an ``owner`` DIFFERENT from ``user_id`` so the
+    key-own-vs-owner distinction is exercised."""
+    with bound_caller_identity(user_id, owner=owner, is_admin=is_admin):
         yield
-    finally:
-        reset_request_identity_claims(claims_token)
-        if uid_token is not None:
-            reset_request_user_id(uid_token)
 
 
 async def _collect_stream(gen) -> list[str]:
@@ -343,7 +326,7 @@ def _store_empty(fake_redis) -> bool:
 
 
 def _media_request(
-    store, iid="m1", gid="mg", media: list[MediaItem] | None = None, audience=None, budget=60
+    store, iid="m1", gid="mg", media: list[MediaItem] | None = None, audience=None, budget=60, key=None
 ) -> InteractionRequest:
     now = datetime.now(UTC)
     return InteractionRequest(
@@ -356,6 +339,8 @@ def _media_request(
         timeout_at=now + timedelta(seconds=budget),
         media=media,
         audience=audience,
+        audience_kind=None if audience is None else "human",
+        key=key,
     )
 
 
@@ -386,36 +371,12 @@ async def _store_media(wired, media_id: str, ttl: int = 120) -> None:
     wired.fake._expire(key, ttl)
 
 
-async def _seed_addressed(wired, iid, gid, audience) -> None:
+async def _seed_addressed(wired, iid, gid, audience, key=None) -> None:
     await wired.store.add(
-        wired.fake, _plain_request(wired.store, AnswerFormat.TEXT, iid=iid, gid=gid, audience=audience), idle_ttl=86400
+        wired.fake,
+        _plain_request(wired.store, AnswerFormat.TEXT, iid=iid, gid=gid, audience=audience, key=key),
+        idle_ttl=86400,
     )
-
-
-class _FakeVerifier:
-    """Records each verify call; optionally raises. Order-tracks against a shared
-    list so a test can pin verify-before-record."""
-
-    post_only = True
-
-    def __init__(self, *, raise_exc=None, order=None):
-        self._raise = raise_exc
-        self._order = order
-        self.calls: list = []
-
-    async def verify(self, body, headers, config):
-        if self._order is not None:
-            self._order.append("verify")
-        self.calls.append((body, dict(headers), config))
-        if self._raise is not None:
-            raise self._raise
-
-    def replay_defense(self, body, headers, config):
-        # The callback door is replay-safe by its single-use ticket + atomic answer
-        # claim, so it never consults this; present only to satisfy the verifier contract.
-        from tai42_contract.webhooks import FreshnessWindow
-
-        return FreshnessWindow()
 
 
 _BINDING = {"verifier": "prov", "config": {"secret_env": "WH"}}
@@ -428,7 +389,7 @@ async def _answer_bound(wired, *, answer=None, ticket="TKT", iid="i1", gid="g1")
     prior = InteractionResponse(
         interaction_id=iid,
         answer={"x": 1} if answer is None else answer,
-        answered_by="external-callback",
+        answered_by="system:external-callback",
         answered_at=datetime.now(UTC),
     )
     await wired.store.record_answer(wired.fake, prior, gid, reply_ttl=60, ticket=ticket, ticket_ttl=86400)
@@ -461,22 +422,39 @@ def _off(wired) -> None:
     wired.monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
 
 
-def _async_park(store, *, iid="p1", gid="pg", channel=None, recipient=None, audience=None) -> InteractionRequest:
+def _async_park(
+    store,
+    *,
+    iid="p1",
+    gid="pg",
+    question="proceed?",
+    continuation_tool="resume_tool",
+    on_expiry: Literal["kill", "resume"] = "kill",
+    session=None,
+    channel=None,
+    recipient=None,
+    audience=None,
+    key=None,
+) -> InteractionRequest:
     now = datetime.now(UTC)
     future = now + timedelta(hours=1)
     return InteractionRequest(
         interaction_id=iid,
         group_id=gid,
-        question="proceed?",
+        question=question,
         answer_format=AnswerFormat.TEXT,
         reply_to=store.reply_key(iid),
         created_at=now,
         timeout_at=future,
         mode="async",
-        continuation_tool="resume_tool",
+        continuation_tool=continuation_tool,
         continuation_identity="svc-key",
         expiry_at=future,
+        on_expiry=on_expiry,
+        session=session,
         channel=channel,
         recipient=recipient,
         audience=audience,
+        audience_kind=None if audience is None else "human",
+        key=key,
     )

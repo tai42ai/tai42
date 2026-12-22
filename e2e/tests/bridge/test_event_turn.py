@@ -2,7 +2,7 @@
 
 ``POST /api/conversations/{route}/events`` runs a structured event AS A TURN on a thread a
 participant already composed: it reserves the same thread slot an inbound message takes, runs the
-route's TOOL target under the route's execution key, and delivers the reply back over the
+route's TOOL target under the route's runs_as key, and delivers the reply back over the
 target route's door. The event is idempotent on its ``event_id`` — a redelivery starts no
 second turn and adds no transcript entry.
 
@@ -25,12 +25,18 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.probe_records import record_values
+from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
-from ._bridge_support import ERROR_ANSWER_TEXT, BridgeHarness, outbound_message, wait_record_status
-
-_AGENT = "tools_agent"
+from ._bridge_support import (
+    BridgeHarness,
+    open_visitor,
+    outbound_message,
+    route_thread_id,
+    wait_record_status,
+)
 
 _TURN_FAILED_TOPIC = "conversations_turn_failed"
 
@@ -48,10 +54,6 @@ _ECHO_EXPR = (
     " event_ref: (.event.payload.ref // null)}"
     " | tojson)}"
 )
-
-
-def _base_url(bridge: BridgeHarness) -> str:
-    return bridge.stack.origin(bridge.stack.port_b)
 
 
 def _reply_matching(**expect: object) -> Callable[[str, dict], bool]:
@@ -81,7 +83,7 @@ async def _web_tool_route(bridge: BridgeHarness, uniq: Callable[[str], str], tag
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_echo",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr=_ECHO_EXPR,
@@ -106,7 +108,7 @@ async def _web_failing_route(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_failed_terminal_reply",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr=f"{{reason: {json.dumps(reason)}{reply}}}",
@@ -125,12 +127,13 @@ async def _record_turn_failed(bridge: BridgeHarness, uniq: Callable[[str], str],
         json={
             "name": uniq("turnfail-hook").replace("_", "-"),
             "topic": _TURN_FAILED_TOPIC,
-            "tool": "e2e_record",
+            "target_kind": "tool",
+            "target_name": "e2e_record",
             "start_expr": {
                 "content": f'if .route_name == "{route_name}" '
                 f'then {{key: "{probe}", value: (.inbound_kind + " " + .message_id)}} else null end'
             },
-            "execution_key": exec_key,
+            "runs_as": exec_key,
         },
     )
     return probe
@@ -140,16 +143,10 @@ async def _turn_failed_events(bridge: BridgeHarness, probe: str, count: int) -> 
     """The ``"<inbound_kind> <message_id>"`` rows the turn-failed hook recorded, once ``count`` landed."""
 
     async def _landed() -> list[str] | None:
-        rows = [json.loads(raw)["value"] for raw in bridge.stack.records(probe)]
+        rows = record_values(bridge.stack, probe)
         return rows if len(rows) >= count else None
 
     return await wait_for_async(_landed, deadline=20.0, message="the turn-failed event never fired the hook")
-
-
-async def _open_visitor(bridge: BridgeHarness, identity: str) -> WebChatClient:
-    web, page = await WebChatClient.open_page(_base_url(bridge), identity, store_url=bridge.stack.resources.redis_url)
-    assert page.status_code == 200, page.text
-    return web
 
 
 async def _out_replies(web: WebChatClient) -> list[dict]:
@@ -169,14 +166,6 @@ async def _out_texts(web: WebChatClient) -> list[str]:
     return [data["text"] for event, data in replayed if event == "chat.message" and data.get("direction") == "out"]
 
 
-async def _listed_thread(bridge: BridgeHarness, route_name: str, expect_address: str) -> str:
-    """The route's single thread id, checked to be the visitor's own route-keyed thread."""
-    listing = await bridge.api().get(f"/api/conversations/{route_name}/threads")
-    (thread,) = listing["items"]
-    assert thread["client_address"] == expect_address, thread
-    return thread["thread_id"]
-
-
 pytestmark = pytest.mark.needs("kind:channels:web", "kind:identity", "probe-tools", "setting:conversations")
 
 
@@ -185,7 +174,7 @@ async def test_event_runs_as_a_turn_and_surfaces_its_inbound_id_on_the_participa
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     route_name, identity = await _web_tool_route(bridge, uniq, "evt")
-    web = await _open_visitor(bridge, identity)
+    web = await open_visitor(bridge, identity)
 
     # 1. The participant composes the thread with an ordinary message; its turn is a ``message``
     #    inbound, so the tool sees ``turn.inbound.kind == "message"`` and no ``event``.
@@ -196,7 +185,7 @@ async def test_event_runs_as_a_turn_and_surfaces_its_inbound_id_on_the_participa
     assert message_reply["inbound_source"] == "web"
     assert message_reply["event_kind"] is None
 
-    thread_id = await _listed_thread(bridge, route_name, web.visitor_id)
+    thread_id = await route_thread_id(bridge, route_name, web.visitor_id)
 
     # 2. An event addressed by the participant's address runs a TOOL turn on that same thread; its
     #    reply reaches the participant's stream carrying the event kind and the event's OWN inbound
@@ -253,8 +242,8 @@ async def test_event_runs_as_a_turn_and_surfaces_its_inbound_id_on_the_participa
     assert by_thread_reply["turn_id"] == by_thread["message_id"]
 
 
-@pytest.mark.needs("setting:agent")
-async def test_event_door_refuses_an_unknown_thread_and_an_agent_target(
+@pytest.mark.needs("setting:agent-kind:e2e-fake-kind")
+async def test_event_door_refuses_an_unknown_thread_on_a_tool_and_an_agent_target(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     # An address that composes no existing thread is a 404 — an event never mints a thread.
@@ -268,16 +257,16 @@ async def test_event_door_refuses_an_unknown_thread_and_an_agent_target(
         expect=404,
     )
 
-    # An agent-target route is a 409 — an event carries no rendered text to hand an agent. The
-    # refusal precedes thread resolution, so it needs no composed thread.
+    # On an agent-target route the event is an input of the thread's session, so an address with no
+    # thread is the same 404.
     agent_route = uniq("evt-agent-route").replace("_", "-")
     agent_identity = uniq("evt-agent-site").replace("_", "-")
     agent_exec = uniq("evt-agent-exec")
-    await bridge.mint_key(user_id=agent_exec, scopes=["e2e-all"])
+    agent = await bridge.session_target(agent_exec)
     await bridge.create_channel_route(
         route_name=agent_route,
-        agent=_AGENT,
-        execution_key=agent_exec,
+        agent=agent,
+        runs_as=agent_exec,
         channel="web",
         our_identity=agent_identity,
     )
@@ -287,7 +276,7 @@ async def test_event_door_refuses_an_unknown_thread_and_an_agent_target(
             "address": uniq("evt-any").replace("_", "-"),
             "event": {"event_id": uniq("evt-agent"), "kind": "provider.update", "payload": {}},
         },
-        expect=409,
+        expect=404,
     )
 
 
@@ -298,7 +287,7 @@ async def test_a_failed_event_turn_without_a_reply_delivers_nothing_while_a_mess
     reason = uniq("evtfail-internal-detail")
     route_name, identity = await _web_failing_route(bridge, uniq, "evtfail", reason=reason)
     probe = await _record_turn_failed(bridge, uniq, route_name)
-    web = await _open_visitor(bridge, identity)
+    web = await open_visitor(bridge, identity)
 
     # The participant's own message fails with no target reply: the visitor reads the error line.
     sent = await web.send(uniq("evtfail-in"))
@@ -336,7 +325,7 @@ async def test_a_failed_event_turn_with_a_reply_delivers_the_reply(
     reason = uniq("evtreply-internal-detail")
     prefix = f"That update could not be applied ({uniq('evtreply')})."
     route_name, identity = await _web_failing_route(bridge, uniq, "evtreply", reason=reason, reply_prefix=prefix)
-    web = await _open_visitor(bridge, identity)
+    web = await open_visitor(bridge, identity)
 
     sent = await web.send(uniq("evtreply-in"))
     assert sent.status_code == 200, sent.text

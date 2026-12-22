@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import base64
 import sys
-from pathlib import Path
 from typing import Annotated
 
 import typer
@@ -19,9 +18,11 @@ from tai42_cli.commands._common import (
     covers,
     emit_records,
     emit_result,
-    fetch_download,
+    print_download,
+    read_bytes_file,
     subpath,
 )
+from tai42_cli.commands._sharing import register_sharing_commands
 
 app = typer.Typer(
     name="storage",
@@ -46,7 +47,7 @@ def storage_info(ctx: typer.Context) -> None:
 @app.command("list")
 @covers(("GET", "/api/storage/resources"))
 def list_resources(ctx: typer.Context) -> None:
-    """List the storage resource ids.
+    """List the stored files in your reach, each with its owner, visibility and enabled flag.
 
     Example: ``tai storage list``
     """
@@ -90,7 +91,7 @@ def download_resource(ctx: typer.Context, resource_id: Annotated[str, typer.Argu
     Example: ``tai storage download notes/todo.txt``
     """
     ctx_obj = app_context(ctx)
-    typer.echo(fetch_download(ctx_obj, "GET", f"/api/storage/resources/{subpath(resource_id)}/content"))
+    print_download(ctx_obj, "GET", f"/api/storage/resources/{subpath(resource_id)}/content")
 
 
 @app.command("upload")
@@ -109,7 +110,7 @@ def upload_resource(
         ),
     ] = None,
 ) -> None:
-    """Upload a resource, overwriting any existing id.
+    """Upload a resource: a create, or the owner's edit of an id already stored.
 
     Provide exactly one of ``--text``, ``--base64``, or ``--file`` (a path, or ``-`` to read the raw bytes from stdin).
 
@@ -124,13 +125,7 @@ def upload_resource(
     elif content_base64 is not None:
         body["content_base64"] = content_base64
     elif file is not None:
-        if file == "-":
-            raw = sys.stdin.buffer.read()
-        else:
-            try:
-                raw = Path(file).read_bytes()
-            except OSError as exc:
-                raise typer.BadParameter(f"cannot read {file!r}: {exc}", param_hint="--file") from exc
+        raw = sys.stdin.buffer.read() if file == "-" else read_bytes_file(file, param_hint="--file")
         body["content_base64"] = base64.b64encode(raw).decode("ascii")
     with ctx_obj.client() as client:
         data = client.post("/api/storage/resources", json=body)
@@ -153,7 +148,7 @@ def delete_resource(ctx: typer.Context, resource_id: Annotated[str, typer.Argume
 @app.command("delete-dir")
 @covers(("DELETE", "/api/storage/dirs/{dir_path:path}"))
 def delete_dir(ctx: typer.Context, dir_path: Annotated[str, typer.Argument(help="Directory path.")]) -> None:
-    """Delete a storage directory subtree.
+    """Delete the caller's stored files under a storage directory.
 
     Example: ``tai storage delete-dir notes``
     """
@@ -161,3 +156,13 @@ def delete_dir(ctx: typer.Context, dir_path: Annotated[str, typer.Argument(help=
     with ctx_obj.client() as client:
         data = client.delete(f"/api/storage/dirs/{subpath(dir_path)}")
     emit_result(ctx_obj, data)
+
+
+register_sharing_commands(
+    app,
+    group="storage",
+    noun_with_article="a stored file",
+    path="/api/storage/resources/{resource_id:path}",
+    argument_help="Resource id.",
+    encode=subpath,
+)

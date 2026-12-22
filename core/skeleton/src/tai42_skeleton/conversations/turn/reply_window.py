@@ -1,9 +1,10 @@
-"""The ``reply_window`` a turn carries: whether the channel lets a free-form reply reach the client now.
+"""The ``reply_window`` a tool target's turn carries: whether the channel lets a free-form reply reach the client now.
 
 A channel whose medium limits free-form replies to a while after the client's last message
-reports it through the optional ``Channel.reply_window`` member. The turn reads it once, at the
-target seam, and a late reply reads it again at delivery time; both surface it on the generic
-``turn`` block. The platform only relays what the channel reports and gates no send on it.
+reports it through the optional ``Channel.reply_window`` member. A ``tool`` target's turn reads it
+once, at the target seam, and its late reply reads it again at delivery time; both surface it on
+the generic ``turn`` block. An agent or session target's turn reads none. The platform only
+relays what the channel reports and gates no send on it.
 """
 
 from __future__ import annotations

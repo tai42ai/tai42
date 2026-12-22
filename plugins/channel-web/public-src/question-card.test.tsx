@@ -118,7 +118,7 @@ describe('QuestionCard', () => {
         media: [{ kind: 'image', url: 'https://example.com/a.png', caption: 'A', filename: null }],
       }),
       {
-        answered: true,
+        settled: 'answered',
       },
     );
 
@@ -131,7 +131,7 @@ describe('QuestionCard', () => {
     const { container } = render(
       <QuestionCard
         question={question('text')}
-        answered={false}
+        settled={null}
         onAnswer={vi.fn().mockResolvedValue(undefined)}
         onAnswered={vi.fn()}
         locked={false}
@@ -142,11 +142,33 @@ describe('QuestionCard', () => {
   });
 
   it('settles into a badge with no controls once answered', () => {
-    renderCard(question('confirm'), { answered: true });
+    renderCard(question('confirm'), { settled: 'answered' });
 
     expect(screen.getByText('Answered')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Yes' })).not.toBeInTheDocument();
   });
+
+  it.each([
+    ['answered', 'Answered'],
+    ['withdrawn', 'Closed'],
+  ] as const)(
+    'settles into the %s badge with no controls when the question ended elsewhere',
+    (end, badge) => {
+      renderCard(question('confirm'), { settled: end });
+
+      expect(screen.getByText(badge)).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'Yes' })).not.toBeInTheDocument();
+    },
+  );
+
+  it.each(['answered', 'withdrawn'] as const)(
+    'offers no Open button on an external question settled %s',
+    (end) => {
+      renderCard(question('external'), { settled: end });
+
+      expect(screen.queryByText('Open to answer')).not.toBeInTheDocument();
+    },
+  );
 
   it('settles into a badge with no controls once the deadline has passed', () => {
     renderCard(question('confirm', { timeoutAt: new Date(Date.now() - 1000).toISOString() }));
@@ -243,7 +265,7 @@ describe('QuestionCard', () => {
     render(
       <QuestionCard
         question={question('confirm')}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -269,7 +291,7 @@ describe('QuestionCard', () => {
     render(
       <QuestionCard
         question={question('confirm')}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -304,7 +326,7 @@ describe('QuestionCard', () => {
 describe("QuestionCard draws the send's status wording", () => {
   it("draws the caller's answered badge", () => {
     renderCard(question('confirm', { wording: statusWordingCatalogue({ answered: 'Recorded' }) }), {
-      answered: true,
+      settled: 'answered',
     });
     expect(screen.getByText('Recorded')).toBeInTheDocument();
   });
@@ -319,9 +341,16 @@ describe("QuestionCard draws the send's status wording", () => {
     expect(screen.getByText('Window closed')).toBeInTheDocument();
   });
 
-  it("draws the caller's session-ended badge", () => {
+  it("draws the caller's closed word on a locked page's open card", () => {
     renderCard(question('confirm', { wording: statusWordingCatalogue({ closed: 'Chat over' }) }), {
       locked: true,
+    });
+    expect(screen.getByText('Chat over')).toBeInTheDocument();
+  });
+
+  it("draws the caller's closed word on a card settled withdrawn", () => {
+    renderCard(question('confirm', { wording: statusWordingCatalogue({ closed: 'Chat over' }) }), {
+      settled: 'withdrawn',
     });
     expect(screen.getByText('Chat over')).toBeInTheDocument();
   });
@@ -371,7 +400,7 @@ describe("QuestionCard draws the send's status wording", () => {
             },
           },
         })}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -387,7 +416,9 @@ describe("QuestionCard draws the send's status wording", () => {
     const user = userEvent.setup();
     const onAnswer = vi
       .fn()
-      .mockRejectedValue(new ChatApiError('That question was already answered.', 409, null));
+      .mockRejectedValue(
+        new ChatApiError('That question was already answered.', 409, 'already_answered'),
+      );
     render(
       <QuestionCard
         question={question('confirm', {
@@ -406,7 +437,7 @@ describe("QuestionCard draws the send's status wording", () => {
             },
           },
         })}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -443,13 +474,11 @@ describe("QuestionCard draws the send's status wording", () => {
     const user = userEvent.setup();
     const onAnswer = vi
       .fn()
-      .mockRejectedValue(
-        new ChatApiError('built-in line', 400, 'answer_retries_spent', 'too late'),
-      );
+      .mockRejectedValue(new ChatApiError('built-in line', 400, 'answer_retries_spent', null));
     render(
       <QuestionCard
-        question={refusalQuestion('No good: {reason}', 'Closed: {reason}')}
-        answered={false}
+        question={refusalQuestion('No good: {reason}', 'That question is closed now.')}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -458,7 +487,7 @@ describe("QuestionCard draws the send's status wording", () => {
 
     await user.click(screen.getByRole('button', { name: 'Yes' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Closed: too late');
+    expect(await screen.findByRole('alert')).toHaveTextContent('That question is closed now.');
   });
 
   it('fills {reason} with nothing when the door gave no reason', async () => {
@@ -469,7 +498,7 @@ describe("QuestionCard draws the send's status wording", () => {
     render(
       <QuestionCard
         question={refusalQuestion('No good.{reason}', null)}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -486,13 +515,11 @@ describe("QuestionCard draws the send's status wording", () => {
     // The answer door's refusal already carries the route's transport sentence for its code.
     const onAnswer = vi
       .fn()
-      .mockRejectedValue(
-        new ChatApiError('Closed now: too late', 400, 'answer_retries_spent', 'too late'),
-      );
+      .mockRejectedValue(new ChatApiError('Closed now.', 400, 'answer_retries_spent', null));
     render(
       <QuestionCard
         question={refusalQuestion('No good: {reason}', null)}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}
@@ -501,7 +528,7 @@ describe("QuestionCard draws the send's status wording", () => {
 
     await user.click(screen.getByRole('button', { name: 'Yes' }));
 
-    expect(await screen.findByRole('alert')).toHaveTextContent('Closed now: too late');
+    expect(await screen.findByRole('alert')).toHaveTextContent('Closed now.');
   });
 
   it("keeps the route's sentence for a body the route refused itself, even with a sentence set", async () => {
@@ -512,7 +539,7 @@ describe("QuestionCard draws the send's status wording", () => {
     render(
       <QuestionCard
         question={refusalQuestion('No good: {reason}', 'Closed: {reason}')}
-        answered={false}
+        settled={null}
         onAnswer={onAnswer}
         onAnswered={vi.fn()}
         locked={false}

@@ -1,12 +1,12 @@
 """Execution identity on the bridge path.
 
-The turn runs AS the route's bound execution key, authorized live at fire against that key's
+The turn runs AS the route's runs_as key, authorized live at fire against that key's
 current grants:
 
 * Automatic revocation: a bound key that runs, then is de-scoped (deleted), makes the next
-  fire denied with a client-safe ``error`` outcome, not a crash.
-* A non-admin caller may bind only a key it owns; binding a key it does not own is rejected
-  at create, before any write.
+  fire refused with the client-safe ``unavailable`` line, not a crash.
+* A route may run only as a key of its owner; naming another principal's key is refused at
+  create, before any write.
 """
 
 from __future__ import annotations
@@ -14,38 +14,27 @@ from __future__ import annotations
 from collections.abc import Callable
 
 import pytest
+from tai42_skeleton.authz.execution import RUNS_AS_NOT_HELD
 
+from tai42_e2e.keys import create_service_owner, mint_key_for
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM_B
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.recorded_sends import wait_one_send
+from tai42_e2e.route_reply_texts import UNAVAILABLE_TEXT
+from tai42_e2e.seeding import seed_owner_and_key
+from tai42_e2e.session_setup import template
 
-from ._bridge_support import (
-    ERROR_ANSWER_TEXT,
-    TWILIO_INBOUND_PATH,
-    BridgeHarness,
-    default_twilio_identity,
-    post_inbound,
-    script_reply,
-    wait_twilio_send,
-)
+from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, default_twilio_identity, post_inbound
 
-# The scripted-LLM + FakeTwilio round-trips are the mock leg for BOTH the 'twilio' channel seam
-# and the 'llm' seam (build_bridge_stack wires the LLM env too, so TAI_E2E_REAL=llm also sends
-# the bridge LLM to the live provider). Either selection real breaks the stub scripting, so the
-# module steps aside; the real legs run under TAI_E2E_REAL, not in CI.
-# Inert in the default mock run — both is_real checks are False, so collection is byte-for-byte
-# today's.
+# FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL, not in CI.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:twilio",
         "kind:identity",
-        "setting:agent",
+        "setting:agent-kind:e2e-fake-kind",
         "setting:conversations",
         "setting:seeded-access-control",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio") or HarnessSettings().is_real("llm"),
-        reason="FakeTwilio + scripted-LLM is the 'twilio'/'llm' mock leg; real legs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio"),
 ]
 
 
@@ -56,59 +45,63 @@ async def _fire(bridge: BridgeHarness, identity: str, client: str, text: str) ->
     assert resp.status_code == 204, resp.text
 
 
-@pytest.mark.needs("helper:llm", "helper:twilio")
+@pytest.mark.needs("helper:twilio")
 async def test_headline_automatic_revocation(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     identity = default_twilio_identity()
     client = BRIDGE_TWILIO_CLIENT
     route_name = uniq("l4-route").replace("_", "-")
-    execution_key = uniq("l4-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+    runs_as = uniq("l4-exec")
+    agent = await bridge.session_target(runs_as)
     await bridge.create_channel_route(
         route_name=route_name,
-        agent="tools_agent",
-        execution_key=execution_key,
+        agent=agent,
+        runs_as=runs_as,
         channel="twilio",
         our_identity=identity,
     )
 
-    # A fire under the live, authorized key runs the agent and answers.
+    # A fire under the live, authorized key reaches the session, which answers.
     answer = uniq("l4-ok")
-    script_reply(bridge.llm_stub, f"answered {answer}")
-    await _fire(bridge, identity, client, "first question")
-    await wait_twilio_send(bridge.fake_twilio, answer)
+    await _fire(bridge, identity, client, f"answered {answer}")
+    await wait_one_send(bridge.fake_twilio, answer)
 
-    # Revoke the execution key by deleting it — no route-side step.
-    await bridge.delete_key(execution_key)
+    # Revoke the runs_as key by deleting it — no route-side step.
+    await bridge.delete_key(runs_as)
 
-    # The next fire is denied at authorize-agent-run: no LLM call, a client-safe error answer.
+    # The next fire is refused at the key's bind, before the session: the client-safe
+    # ``unavailable`` line answers it, and the text never reaches the session to be answered back.
     bridge.fake_twilio.reset()
-    bridge.llm_stub.reset()
-    await _fire(bridge, identity, client, "second question after revocation")
-    send = await wait_twilio_send(bridge.fake_twilio, ERROR_ANSWER_TEXT)
+    after = uniq("l4-after")
+    await _fire(bridge, identity, client, f"after revocation {after}")
+    send = await wait_one_send(bridge.fake_twilio, UNAVAILABLE_TEXT)
     assert send["from"] == identity
     assert send["to"] == client
-    # The turn never reached the agent — the seam denied it before any model call.
-    assert bridge.llm_stub.requests == []
+    assert bridge.fake_twilio.sends_matching(after) == []
 
 
 async def test_bind_a_key_you_do_not_own_is_rejected(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
-    # A non-admin owner key (e2e-all reaches the route door but is not the ``*`` admin scope).
-    owner_id = uniq("l4-owner")
-    owner_token = await bridge.mint_key(user_id=owner_id, scopes=["e2e-all"])
+    # An owner other than the root's principal, acting through a key of its own.
+    root = bridge.api()
+    owner = await create_service_owner(root, uniq)
+    _owner_key, owner_token = await mint_key_for(root, uniq, owner)
+    agent = await template(bridge.api(token=owner_token), uniq)
 
-    # A key the owner does NOT own (minted by root, self-owned by root/admin context).
+    # A key of another principal than the one the owner key acts as.
     foreign_key = uniq("l4-foreign")
-    await bridge.mint_key(user_id=foreign_key, scopes=["e2e-all"])
+    seed_owner_and_key(
+        bridge.stack.infra, bridge.stack.resources, owner_id=uniq("l4-other"), key_id=foreign_key, scopes=["e2e-all"]
+    )
 
-    # Binding a key it does not own is a pass-role denial at create — a 403, no row written.
-    # A second identity (not the headline leg's) so the pass-role check is what refuses it,
+    # Binding another principal's key is refused at create — a 400 on ``runs_as``, no row written.
+    # A second identity (not the headline leg's) so the ``runs_as`` rule is what refuses it,
     # never the already-routed-identity guard the shared stack would raise first.
-    await bridge.create_channel_route(
+    refusal = await bridge.create_channel_route(
         route_name=uniq("l4-badroute").replace("_", "-"),
-        agent="tools_agent",
-        execution_key=foreign_key,
+        agent=agent,
+        runs_as=foreign_key,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM_B,
         token=owner_token,
-        expect=403,
+        expect=400,
     )
+    assert refusal == {"error": RUNS_AS_NOT_HELD, "field": "runs_as"}, refusal

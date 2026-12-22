@@ -1,226 +1,122 @@
 """The Docker :class:`~tai42_kit.sandbox.ManagedSandbox` implementation.
 
 Registers the :class:`DockerSandbox` provider as an import side effect. The kit base
-owns the session ledger, TTL bookkeeping, generic ``reap`` / ``destroy_session``, the
-orphan-recovery hook, and the session-create policy chokepoint; this module implements
-only the runtime PRIMITIVES the base calls — creating, tearing down, and listing the
-engine resources of a session — plus the neutral-spec → engine-payload mapping.
+owns the durable session ledger, TTL bookkeeping, every verb, the recovery's decisions, and
+the session-create policy chokepoint; this module implements only the runtime PRIMITIVES the
+base calls — making and removing a key's two durable volumes, creating and destroying a session's
+container with its way hosts' accepts, building and removing a prepared environment's image,
+listing the ones that still stand, reporting a container's caps, and writing a reach to the
+engine's packet filter, which every create and build installs first.
 
 It drives a REMOTE Docker engine over the Docker Engine API (aiodocker over aiohttp):
 it spawns no local process, holds no host socket, and mounts no host path. A session
 container is hardened (``no-new-privileges``, all capabilities dropped, unprivileged)
-and mounts ONLY its own workspace volume, so it can never read the mTLS client identity
-that speaks the engine control API.
+and mounts ONLY its own workspace and home volumes, so it can never read the mTLS client
+identity that speaks the engine control API.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
-import ssl
+import contextlib
+import logging
+import os
+import secrets
+from collections.abc import AsyncIterator, Sequence
 from typing import TYPE_CHECKING, Any
 
 import aiohttp  # pyright: ignore[reportMissingImports]
-from aiodocker import Docker  # pyright: ignore[reportMissingImports]
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.app import tai42_app
 from tai42_contract.sandbox import (
+    SANDBOX_DISKS,
+    PreparedEnvironment,
+    ProviderCapabilities,
+    SandboxDisk,
+    SandboxEnvironmentCapability,
     SandboxError,
+    SandboxIsolation,
+    SandboxNetwork,
+    SandboxResourceReading,
     SandboxSessionSpec,
     SandboxSpecRejectedError,
 )
 from tai42_kit.sandbox import (
-    LABEL_DURABILITY,
-    LABEL_SANDBOX,
-    LABEL_WORKSPACE,
+    MARKER_ENVIRONMENT,
+    MARKER_NETWORK,
+    MARKER_WORKSPACE,
+    ClaimRenewal,
+    ComputeMarkers,
+    DiskMarkers,
+    ListedCompute,
+    ListedEnvironment,
     ManagedSandbox,
+    ProviderObject,
+    ProviderRef,
+    ReadyEnvironment,
+    SandboxDiskGoneError,
+    check_reach,
+    reach_in_force,
+    remove_fallen_compute,
+    way_hosts_of,
 )
+from tai42_kit.sandbox.create_checks import check_prepare_reach
+from tai42_kit.sandbox.network import ReachPolicy
+from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
-from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
-from tai42_sandbox_docker.engine_endpoint import EngineEndpoint, TcpEndpoint, resolve_engine_endpoint, rest_connector
-from tai42_sandbox_docker.readiness import (
-    PROBE_DIAL_WAIT_SECONDS,
-    PROBE_EXEC_TIMEOUT_SECONDS,
-    RESOLVER_PORT,
-    engine_control_address,
-    is_engine_unreachable,
-    resolve_ipv4,
-    resolver_from_resolv_conf,
+from tai42_sandbox_docker.attach import ExecAttacher
+from tai42_sandbox_docker.container_config import (
+    MARKER_MAC,
+    MARKER_MAKE,
+    build_container_config,
+    container_name,
+    label_filter,
+    random_mac_address,
+    refuse_unenforceable,
+    reported_caps,
+    session_image,
+    volume_name,
 )
-from tai42_sandbox_docker.sessions import (
-    WORKSPACE_PATH,
-    DockerSandboxSession,
-    engine_error,
+from tai42_sandbox_docker.engine_connection import EngineConnection, engine_response
+from tai42_sandbox_docker.environment_image import (
+    ENVIRONMENT_REPOSITORY,
+    build_context,
+    build_params,
+    environment_dockerfile,
+    environment_mount,
+    environment_tag,
+    read_build_output,
 )
+from tai42_sandbox_docker.installed_filter import FilterWriter, forget_installed_filter, installed_filter
+from tai42_sandbox_docker.netfilter import own_accepts_removal_script, own_accepts_script
+from tai42_sandbox_docker.sessions import DockerSandboxSession
 from tai42_sandbox_docker.settings import DockerSandboxSettings, docker_sandbox_settings
+from tai42_sandbox_docker.tier_networks import TIER_NETWORKS, bridge_of, build_network_config
 
 if TYPE_CHECKING:
     from tai42_kit.sandbox import ManagedSandboxSession
+    from tai42_kit.sandbox.ledger import SessionRow
 
-# The shared stem of a persistent session's container and durable volume, keyed by
-# ``workspace_key`` so two workers on one key converge on ONE container over ONE volume.
-RESOURCE_PREFIX = "tai-sbx-"
+logger = logging.getLogger(__name__)
 
-# The idle command: real work is driven through the exec API, never the container's main
-# process, so the command the engine's init starts just sleeps and keeps the session container
-# alive.
-IDLE_COMMAND = ("sleep", "infinity")
-
-# The isolated inner bridge a ``network="internal"`` session joins — a docker network
-# created with the ``internal`` flag has no gateway to the outside.
-INTERNAL_NETWORK = "tai-sbx-internal"
-
-# The neutral network tier → engine NetworkMode. ``egress`` joins the engine's default
-# NAT'd bridge (the deployment's egress firewall NATs it out); ``internal`` joins an isolated
-# bridge with no external routing; ``none`` attaches no network beyond loopback.
-_NETWORK_MODES = {"none": "none", "egress": "bridge", "internal": INTERNAL_NETWORK}
-
-_NANO = 1_000_000_000
-_MEBI = 1024 * 1024
+# The states, as the engine's container list reads them, of a container that still stands: one
+# coming up and one that runs.
+_STANDING_STATES = frozenset({"created", "running"})
 
 
-def container_name(workspace_key: str) -> str:
-    """The deterministic engine container name for ``workspace_key``."""
-    return f"{RESOURCE_PREFIX}{workspace_key}"
-
-
-def volume_name(workspace_key: str) -> str:
-    """The deterministic engine volume name for ``workspace_key``."""
-    return f"{RESOURCE_PREFIX}{workspace_key}"
-
-
-def _reject_vm(isolation: str | None) -> None:
-    """A ``vm`` floor is above the container boundary this provider can give — reject it loudly.
-
-    Never silently run a weaker tier.
-    """
-    if isolation == "vm":
-        raise SandboxSpecRejectedError(
-            "provider offers container isolation; the requested 'vm' isolation floor is above what it can give"
-        )
-
-
-def _network_mode(network: str) -> str:
-    mode = _NETWORK_MODES.get(network)
-    if mode is None:
-        raise SandboxSpecRejectedError(f"provider cannot express the network tier {network!r} on the configured engine")
-    return mode
-
-
-def _nanocpus(cpu: float) -> int:
-    nanocpus = round(cpu * _NANO)
-    if nanocpus <= 0:
-        raise SandboxSpecRejectedError(f"cpu cap {cpu!r} is not a positive value the engine can enforce")
-    return nanocpus
-
-
-def _memory_bytes(memory_mb: int) -> int:
-    memory_bytes = int(memory_mb) * _MEBI
-    if memory_bytes <= 0:
-        raise SandboxSpecRejectedError(f"memory_mb cap {memory_mb!r} is not a positive value the engine can enforce")
-    return memory_bytes
-
-
-def _workspace_mount(spec: SandboxSessionSpec) -> dict[str, Any]:
-    """The ONE mount a session gets: its workspace volume at :data:`WORKSPACE_PATH`.
-
-    A persistent session binds the named ``tai-sbx-<key>`` volume; an ephemeral one
-    binds an anonymous volume (empty ``Source``) removed with the container. No host
-    bind mount of any path is ever produced — the single-workspace-mount isolation
-    invariant.
-    """
-    source = volume_name(spec.workspace_key) if spec.durability == "persistent" else ""
-    return {"Target": WORKSPACE_PATH, "Source": source, "Type": "volume", "ReadOnly": False}
-
-
-def build_container_config(
-    spec: SandboxSessionSpec,
-    *,
-    default_cpu: float | None = None,
-    default_memory_mb: int | None = None,
-) -> dict[str, Any]:
-    """Map a policy-resolved :class:`SandboxSessionSpec` onto the engine ContainerCreate payload, or REJECT it.
-
-    Rejects what the provider cannot enforce.
-    Hardening is stamped on EVERY container (``no-new-privileges``, all capabilities
-    dropped, never privileged, a writable rootfs only so ``/workspace`` is writable),
-    and the mount set is exactly the one workspace volume. The engine's init is the
-    container's main process, reaping what the execs leave behind. A ``spec.env`` value is a
-    ``SecretStr`` unwrapped ONLY here at the engine call.
-    """
-    _reject_vm(spec.isolation)
-
-    host_config: dict[str, Any] = {
-        "SecurityOpt": ["no-new-privileges"],
-        "CapDrop": ["ALL"],
-        "Privileged": False,
-        "ReadonlyRootfs": False,
-        "NetworkMode": _network_mode(spec.network),
-        "Mounts": [_workspace_mount(spec)],
-        # The engine's init runs as PID 1 and starts the idle command: it reaps every process
-        # reparented to it, as the anchor of each exec's process group and any process an exec
-        # leaves behind once it ends.
-        "Init": True,
-    }
-
-    cpu = spec.cpu if spec.cpu is not None else default_cpu
-    if cpu is not None:
-        host_config["NanoCpus"] = _nanocpus(cpu)
-    memory_mb = spec.memory_mb if spec.memory_mb is not None else default_memory_mb
-    if memory_mb is not None:
-        host_config["Memory"] = _memory_bytes(memory_mb)
-
-    return {
-        "Image": spec.image,
-        "Cmd": list(IDLE_COMMAND),
-        "WorkingDir": WORKSPACE_PATH,
-        "Env": [f"{key}={value.get_secret_value()}" for key, value in spec.env.items()],
-        "Labels": dict(spec.labels),
-        "HostConfig": host_config,
-    }
-
-
-def _label_filter() -> str:
-    """The engine list filter selecting resources carrying the reserved sandbox label."""
-    return json.dumps({"label": [f"{LABEL_SANDBOX}=1"]})
-
-
-# The absolute cwd every readiness-probe exec runs in: the probe image carries no
-# ``/workspace`` mount, so the probe's ``cat`` / ``nc`` calls run from the root.
-_PROBE_WORKDIR = "/"
-
-
-def probe_container_config(image: str) -> dict[str, Any]:
-    """The ContainerCreate payload for the throwaway egress-tier readiness-probe container.
-
-    Anonymous (no name, so it never collides with a session's deterministic name), an
-    idle init driven only by exec, the same hardening posture as a session container
-    (``no-new-privileges``, all capabilities dropped, never privileged), on the
-    ``egress`` tier the firewall governs, and carrying the reserved sandbox label plus
-    the ephemeral durability marker so orphan recovery reaps it if the process dies
-    mid-probe. It mounts no workspace volume — the probe needs none.
-    """
-    return {
-        "Image": image,
-        "Cmd": list(IDLE_COMMAND),
-        "Labels": {LABEL_SANDBOX: "1", LABEL_DURABILITY: "ephemeral"},
-        "HostConfig": {
-            "SecurityOpt": ["no-new-privileges"],
-            "CapDrop": ["ALL"],
-            "Privileged": False,
-            "NetworkMode": _NETWORK_MODES["egress"],
-        },
-    }
+def _container_gone(exc: DockerError) -> bool:
+    """Whether a container delete failed because the container is gone or another delete of it is in progress."""
+    return exc.status == 404 or (exc.status == 409 and "is already in progress" in exc.message)
 
 
 class DockerSandbox(ManagedSandbox):
     """Docker sandbox provider: per-session containers on a REMOTE engine.
 
     Implements the kit base's runtime primitives against aiodocker; the base owns the
-    ledger, TTL, reap, and the create-time policy chokepoint. A persistent workspace's
-    named volume outlives the session and its reap; only an explicit ``destroy_session``
-    removes it, and even then UNFORCED so the engine's "volume in use" guard blocks
-    removal while another worker's container still mounts it.
+    ledger, TTL, reap, and the create-time policy chokepoint. A persistent key's two
+    named volumes outlive the session, its sleep and its reap; only an explicit
+    ``destroy_session`` or ``remove_workspace`` removes them, and even then UNFORCED so the
+    engine's "volume in use" guard blocks removal while a container still mounts one.
     """
 
     def __init__(
@@ -235,330 +131,231 @@ class DockerSandbox(ManagedSandbox):
         The engine is connected to only when first used.
         """
         super().__init__()
-        self._injected_client = docker
-        self._injected_attach = attach
         self._settings_override = settings
-        self._client: Any | None = None
-        self._connection: tuple[EngineEndpoint, ssl.SSLContext | None] | None = None
-        # Egress-firewall readiness. FALSE until a probe proves the firewall in force;
-        # reset to FALSE whenever an engine call observes the daemon gone (see
-        # ``_engine_error`` / ``_connect_error``) so the next create re-proves it. The
-        # lock funnels a burst of concurrent creates through a SINGLE in-flight probe.
-        self._engine_verified = False
-        self._probe_lock = asyncio.Lock()
+        self._engine = EngineConnection(
+            self._settings, docker=docker, attach=attach, on_engine_gone=self._forget_installed_filter
+        )
+        # A process forked from this one holds the reach as it was at its fork.
+        self._pid = os.getpid()
 
     def _settings(self) -> DockerSandboxSettings:
         return self._settings_override or docker_sandbox_settings()
 
+    def _forget_installed_filter(self) -> None:
+        forget_installed_filter(self._settings().host)
+
     def dispatch_settings(self) -> DockerSandboxSettings:
-        """The ``SANDBOX_DOCKER_`` group: its exec default and reap interval are this provider's."""
+        """The ``SANDBOX_DOCKER_`` group: its reap interval is this provider's."""
         return self._settings()
-
-    async def _engine(self) -> Any:
-        if self._client is None:
-            if self._injected_client is not None:
-                self._client = self._injected_client
-            else:
-                try:
-                    self._client = self._create_engine()
-                except (OSError, aiohttp.ClientError, DockerError) as exc:
-                    raise self._connect_error(exc) from exc
-        return self._client
-
-    def _create_engine(self) -> Docker:
-        """The aiodocker client of the configured engine, its endpoint and TLS taken from the settings only.
-
-        Every endpoint kind is dialed through the connector the endpoint builds
-        (:func:`rest_connector`), so aiodocker never picks a socket from a docker context nor
-        builds a TLS context from ``DOCKER_TLS_VERIFY`` / ``DOCKER_CERT_PATH``.
-        """
-        endpoint, ssl_context = self._engine_connection()
-        return Docker(url=endpoint.rest_base_url, connector=rest_connector(endpoint, ssl_context=ssl_context))
-
-    def _engine_connection(self) -> tuple[EngineEndpoint, ssl.SSLContext | None]:
-        """The engine endpoint and its mTLS client identity, resolved once for every client of the engine."""
-        if self._connection is None:
-            settings = self._settings()
-            endpoint = resolve_engine_endpoint(settings.host, tls=settings.tls_verify)
-            # mTLS applies only to a remote tcp:// endpoint; a local socket carries no
-            # client identity (and must not try to load one).
-            remote_mtls = isinstance(endpoint, TcpEndpoint) and settings.tls_verify
-            self._connection = (endpoint, self._build_ssl_context(settings) if remote_mtls else None)
-        return self._connection
-
-    async def _attach_exec(self, exec_id: str) -> ExecAttachment:
-        """Start the engine exec ``exec_id`` attached to its stream.
-
-        An engine refusal raises as an engine error, and a connection or TLS failure before the
-        engine answers (the TLS 1.3 alert of an engine that refuses the client's certificate
-        after the handshake included) as the engine being unreachable, both
-        :class:`SandboxError` with the failure as their cause, as the REST client's own
-        connection and TLS failures raise.
-        """
-        try:
-            if self._injected_attach is not None:
-                return await self._injected_attach(exec_id)
-            endpoint, ssl_context = self._engine_connection()
-            return await ExecAttachment.open(endpoint, exec_id, ssl_context=ssl_context)
-        except DockerError as exc:
-            raise self._engine_error(exc) from exc
-        except OSError as exc:
-            raise self._connect_error(exc) from exc
-
-    def _build_ssl_context(self, settings: DockerSandboxSettings) -> ssl.SSLContext:
-        """The mTLS client identity that speaks the engine control API.
-
-        Loaded from the canonical ``/certs/client`` mount; a load failure names the paths, never their
-        contents.
-        """
-        try:
-            context = ssl.create_default_context(cafile=settings.tls_ca_path)
-            # Loading a real client identity needs real certs — exercised by the live
-            # conformance leg, not the unit gate.
-            context.load_cert_chain(  # pragma: no cover
-                certfile=settings.tls_cert_path, keyfile=settings.tls_key_path
-            )
-        except OSError as exc:
-            raise SandboxError(
-                f"cannot load the Docker engine mTLS client identity from {settings.tls_cert_path!r} / "
-                f"{settings.tls_key_path!r} / {settings.tls_ca_path!r}"
-            ) from exc
-        return context  # pragma: no cover
-
-    def _connect_error(self, exc: Exception) -> SandboxError:
-        # The daemon is observably gone: force the next create to re-prove the egress
-        # firewall before it hands back a session.
-        self._engine_verified = False
-        return SandboxError(
-            f"cannot reach the Docker engine at the configured SANDBOX_DOCKER_HOST {self._settings().host!r} "
-            f"({type(exc).__name__})"
-        )
-
-    def _engine_error(self, exc: DockerError) -> SandboxError:
-        """Re-type an engine :class:`DockerError` as a typed :class:`SandboxError`.
-
-        A connection-level status ALSO marks the engine unverified, so a disconnect on any engine call
-        (create, exec, list, destroy) makes the next create re-prove the egress firewall.
-        """
-        if is_engine_unreachable(exc.status):
-            self._engine_verified = False
-        return engine_error(exc)
 
     # -- provider primitives -------------------------------------------------
 
-    async def _create_session_resources(self, spec: SandboxSessionSpec) -> ManagedSandboxSession:
+    async def capabilities(self) -> ProviderCapabilities:
+        """Every tier with the allow-list and the internal ranges, container isolation, the caps, an env, an image."""
+        return ProviderCapabilities(
+            tiers=frozenset(TIER_NETWORKS),
+            egress_allow_list=True,
+            internal_cidrs=True,
+            isolation=frozenset({"none", "container"}),
+            caps=True,
+            create_env=True,
+            environment=SandboxEnvironmentCapability(form="image", apt=True, custom_image=True),
+        )
+
+    async def _ready_engine_for(self, spec: SandboxSessionSpec, image: str | None) -> None:
+        """Refuse what of ``spec`` the engine cannot enforce, then ready the engine for ``image`` on its tier."""
         settings = self._settings()
-        await self._ensure_engine_ready(settings)
+        refuse_unenforceable(spec, default_cpu=settings.default_cpu, default_memory_mb=settings.default_memory_mb)
+        await self._ready_engine(spec.network, image)
+
+    async def _ready_engine(self, tier: SandboxNetwork, image: str | None) -> None:
+        """Ensure ``tier``'s network, ``image`` where one is named, and the filter's helper image.
+
+        Every image is ensured here, before any hold of the filter's lock, so a pull never holds it.
+        """
+        settings = self._settings()
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            await self._ensure_tier_network(docker, tier)
+        if image is not None:
+            await self._ensure_image(docker, image, settings.pull_policy)
+        await self._ensure_image(docker, settings.netfilter_image, settings.pull_policy)
+
+    async def _ready_for_disks(self, spec: SandboxSessionSpec) -> None:
+        """Ready the engine for ``spec``, so a create it would fail leaves no disk without its marker.
+
+        A spec naming a prepared environment has its image ensured by the prepare.
+        """
+        await self._ready_engine_for(spec, spec.image)
+
+    async def _disk_stands(self, workspace_key: str, disk: SandboxDisk) -> bool:
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            return await self._volume_stands(docker, volume_name(workspace_key, disk))
+
+    async def _make_disk(self, workspace_key: str, disk: SandboxDisk, spec: SandboxSessionSpec) -> bool:
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            return await self._create_volume(docker, volume_name(workspace_key, disk), workspace_key)
+
+    async def _create_compute(
+        self,
+        row: SessionRow,
+        spec: SandboxSessionSpec,
+        way_host_addresses: Sequence[str],
+        environment: ReadyEnvironment | None,
+        renew: ClaimRenewal,
+    ) -> ProviderRef:
+        """Bring up the session's container on its tier's network, its way hosts' accepts written before its start.
+
+        The filter's check, the reach's second read, the create, the accepts and the start run in one
+        hold of the filter's lock, so the container joins the filter this hold found or installed.
+        What the create made is removed by its id once the hold is released.
+        """
+        image = session_image(spec, environment)
+        await self._ready_engine_for(spec, image)
+        settings = self._settings()
+        docker = await self._engine.client()
+        if spec.durability == "persistent":
+            await self._refuse_gone_disks(docker, row.workspace_key)
+        mac_address = random_mac_address()
+        markers = ComputeMarkers.of_session(
+            workspace_key=row.workspace_key, row_id=row.id, spec=spec, way_hosts=tuple(way_host_addresses)
+        )
         config = build_container_config(
             spec,
+            image=image,
+            markers=markers,
+            mac_address=mac_address,
             default_cpu=settings.default_cpu,
             default_memory_mb=settings.default_memory_mb,
         )
-        docker = await self._engine()
+        container: Any = None
         try:
-            if spec.network == "internal":
-                await self._ensure_internal_network(docker)
-            await self._ensure_image(docker, spec.image, settings.pull_policy)
-            if spec.durability == "persistent":
-                await self._ensure_volume(docker, spec)
-                container = await self._create_or_adopt(docker, config, spec.workspace_key)
-            else:
-                container = await docker.containers.create(config)
-                await container.start()
+            async with self._filter_installed(docker) as reach:
+                check_reach(spec, reach)
+                async with self._engine.typed_errors():
+                    container = await self._create_container(
+                        docker, config, container_name(row.workspace_key, spec.durability), renew
+                    )
+                    if way_host_addresses:
+                        await self._filter_writer(docker).run(own_accepts_script(mac_address, way_host_addresses))
+                    await container.start()
+        except (asyncio.CancelledError, Exception) as failed:
+            if container is None:
+                raise
+            await finish_after_failure(
+                self._destroy_compute({"container": container.id}),
+                failed,
+                timeout_seconds=self.sandbox_settings().create_timeout_seconds,
+                what=f"the removal of the half-made container {container.id}",
+            )
+        return {"container": container.id}
+
+    def _filter_writer(self, docker: Any) -> FilterWriter:
+        return FilterWriter(
+            docker, self._engine, self._settings().netfilter_image, self.sandbox_settings().internal_cidrs
+        )
+
+    @contextlib.asynccontextmanager
+    async def _filter_installed(self, docker: Any) -> AsyncIterator[ReachPolicy]:
+        """Hold the filter's lock, the filter installed where not taken to stand with the reach in force; yield it.
+
+        The reach is read inside the hold, so the act under it is checked against the reach its filter is taken to hold.
+        """
+        held = await installed_filter(self._settings().host)
+        async with held.lock:
+            reach = reach_in_force()
+            await held.ensure_installed(self._filter_writer(docker), reach, forked=os.getpid() != self._pid)
+            yield reach
+
+    async def _create_container(self, docker: Any, config: dict[str, Any], name: str, renew: ClaimRenewal) -> Any:
+        """Create the container ``name`` of ``config``; one standing under the name is removed, once, after ``renew``.
+
+        Only a persistent key's name is drawn twice, so the one standing is that key's, left by a
+        creator that stopped. The caller holds the filter's lock, inside which the leftover's accepts
+        are removed.
+        """
+        try:
+            return await docker.containers.create(config, name=name)
         except DockerError as exc:
-            # A runtime API error not already re-typed by a provisioning helper
-            # (the ephemeral create/start, an adopt-path start) — surface it loudly.
-            raise self._engine_error(exc) from exc
-        except (OSError, aiohttp.ClientError) as exc:
-            raise self._connect_error(exc) from exc
+            if exc.status != 409:
+                raise
+        await renew()
+        try:
+            leftover = await docker.containers.get(name)
+        except DockerError as exc:
+            if exc.status != 404:
+                raise
+        else:
+            await self._delete_container(docker, leftover.id)
+            await self._remove_own_accepts(docker, leftover.id, leftover["Config"]["Labels"] or {})
+            logger.warning(
+                "removed the container %s left standing under the name %s, then created the session's anew",
+                leftover.id,
+                name,
+            )
+        return await docker.containers.create(config, name=name)
+
+    async def _refuse_gone_disks(self, docker: Any, workspace_key: str) -> None:
+        """Raise :class:`SandboxDiskGoneError` for the first of ``workspace_key``'s volumes that does not stand.
+
+        The engine makes a missing named volume anew at a create that mounts it, so each is read first.
+        """
+        async with self._engine.typed_errors():
+            for disk in SANDBOX_DISKS:
+                if not await self._volume_stands(docker, volume_name(workspace_key, disk)):
+                    raise SandboxDiskGoneError(disk)
+
+    async def _describe_compute(
+        self, provider_ref: ProviderRef
+    ) -> tuple[SandboxResourceReading, SandboxResourceReading]:
+        """The cpu, in cores, and the memory, in megabytes, the engine reports the container capped at."""
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            shown = await docker.containers.container(str(provider_ref["container"])).show()
+        cpu, memory_mb = reported_caps(shown["HostConfig"])
+        return (
+            SandboxResourceReading(reason="the container runs with no cpu cap")
+            if cpu is None
+            else SandboxResourceReading(value=cpu),
+            SandboxResourceReading(reason="the container runs with no memory cap")
+            if memory_mb is None
+            else SandboxResourceReading(value=memory_mb),
+        )
+
+    async def _session(self, provider_ref: ProviderRef, row: SessionRow) -> ManagedSandboxSession:
+        container_id = str(provider_ref["container"])
+        docker = await self._engine.client()
         return DockerSandboxSession(
             sandbox=self,
-            session_id=container.id,
-            container=container,
-            workspace_key=spec.workspace_key,
-            durability=spec.durability,
-            base_env=spec.env,
+            engine=self._engine,
+            session_id=container_id,
+            container=docker.containers.container(container_id),
+            home_path=row.home_path,
         )
 
-    # -- egress-firewall readiness gate --------------------------------------
-
-    async def _ensure_engine_ready(self, settings: DockerSandboxSettings) -> None:
-        """Prove the engine's egress firewall is in force before a session is created.
-
-        Opt-in; a no-op when disabled or already proven. When enabled, the first create
-        — and the first after any observed disconnect — runs ONE egress probe: a burst
-        of concurrent creates funnels through the lock so exactly one probe runs, and a
-        create that waited behind a successful probe re-reads the flag and skips its own.
-        A probe that cannot prove readiness raises loudly; the flag stays False so the
-        next create re-probes.
-        """
-        if not settings.readiness_probe_enabled or self._engine_verified:
-            return
-        async with self._probe_lock:
-            if self._engine_verified:
-                return
-            await self._run_readiness_probe(settings)
-            self._engine_verified = True
-
-    async def _run_readiness_probe(self, settings: DockerSandboxSettings) -> None:
-        """Run the egress probe once, bounded by ``readiness_probe_timeout_seconds``.
-
-        Derives the DENY target (the address the engine endpoint is dialled on, resolved
-        to an IP) and hands the probe to :meth:`_probe_egress`; on the bound expiring the
-        create is refused loudly.
-        """
-        deny_host, deny_port = engine_control_address(settings.host, tls=settings.tls_verify)
-        deny_ip = await self._resolve_deny_ip(deny_host)
-        docker = await self._engine()
-        try:
-            await asyncio.wait_for(
-                self._probe(docker, settings, deny_ip, deny_port),
-                settings.readiness_probe_timeout_seconds,
-            )
-        except TimeoutError as exc:
-            raise SandboxError(
-                "the engine egress-firewall readiness probe did not complete within "
-                f"{settings.readiness_probe_timeout_seconds}s: the engine is not provably ready — "
-                "refusing to create a session on an unproven engine"
-            ) from exc
-
-    async def _resolve_deny_ip(self, host: str) -> str:
-        """Resolve the engine control host to an IPv4 address off the event loop."""
-        loop = asyncio.get_running_loop()
-        return await loop.run_in_executor(None, resolve_ipv4, host)
-
-    async def _probe(self, docker: Any, settings: DockerSandboxSettings, deny_ip: str, deny_port: int) -> None:
-        """Create the throwaway probe container, run the two egress checks through it, then force-remove it."""
-        await self._ensure_image(docker, settings.readiness_probe_image, settings.pull_policy)
-        try:
-            container = await docker.containers.create(probe_container_config(settings.readiness_probe_image))
-            await container.start()
-        except DockerError as exc:
-            raise self._engine_error(exc) from exc
-        except (OSError, aiohttp.ClientError) as exc:
-            raise self._connect_error(exc) from exc
-        # Wrap the container in a session PURELY to reuse the tested host-side-bounded
-        # exec — never through create_session, so no ledger entry and no policy re-entry.
-        session = DockerSandboxSession(
-            sandbox=self,
-            session_id=container.id,
-            container=container,
-            workspace_key="readiness-probe",
-            durability="ephemeral",
-            base_env={},
-        )
-        try:
-            await self._probe_egress(session, deny_ip, deny_port)
-        finally:
-            await self._remove_probe_container(container)
-
-    async def _probe_egress(self, session: DockerSandboxSession, deny_ip: str, deny_port: int) -> None:
-        """The two egress checks that mirror the e2e teeth.
-
-        The DENY target (the engine control address) must NOT connect from a session, and the ALLOW target
-        (the session's own resolver) MUST. A failure of either is a loud refusal — never a vacuous pass.
-        """
-        resolver = resolver_from_resolv_conf(await self._probe_read_resolv_conf(session))
-        if await self._probe_dial(session, deny_ip, deny_port):
-            raise SandboxError(
-                "the engine egress firewall is not in force: a probe container reached the engine control "
-                "address it must drop — refusing to create a session on an unconfined engine"
-            )
-        if not await self._probe_dial(session, resolver, RESOLVER_PORT):
-            raise SandboxError(
-                "the engine egress firewall is over-blocking: a probe container could not reach the session "
-                "resolver it must leave open — refusing to create a session against a half-installed firewall"
-            )
-
-    async def _probe_read_resolv_conf(self, session: DockerSandboxSession) -> str:
-        result = await session.exec(
-            ["cat", "/etc/resolv.conf"],
-            cwd=_PROBE_WORKDIR,
-            stdin=b"",
-            timeout_seconds=PROBE_EXEC_TIMEOUT_SECONDS,
-        )
-        return result.stdout
-
-    async def _probe_dial(self, session: DockerSandboxSession, host: str, port: int) -> bool:
-        """Whether a ``nc`` TCP dial from inside the probe container connected to ``host:port``.
-
-        Exit 0 means the socket opened, mirroring the e2e ``tcp_dials``.
-        """
-        result = await session.exec(
-            ["nc", "-w", str(PROBE_DIAL_WAIT_SECONDS), host, str(port)],
-            cwd=_PROBE_WORKDIR,
-            stdin=b"",
-            timeout_seconds=PROBE_EXEC_TIMEOUT_SECONDS,
-        )
-        return result.exit_code == 0
-
-    async def _remove_probe_container(self, container: Any) -> None:
-        try:
-            await container.delete(force=True, v=True)
-        except DockerError as exc:
-            # Already gone (the label lets orphan recovery reclaim it too); any other
-            # engine error surfaces loudly.
-            if exc.status != 404:
-                raise self._engine_error(exc) from exc
-
-    async def _create_or_adopt(self, docker: Any, config: dict[str, Any], workspace_key: str) -> Any:
-        """Idempotent create for a persistent workspace.
-
-        Adopt an existing container of the same name rather than racing a second one over the shared volume.
-        """
-        name = container_name(workspace_key)
-        existing = await self._get_container(docker, name)
-        if existing is not None:
-            await self._ensure_running(existing)
-            return existing
-        try:
-            container = await docker.containers.create(config, name=name)
-        except DockerError as exc:
-            if exc.status == 409:
-                # Lost the name race to a concurrent create: adopt the winner.
-                container = await docker.containers.get(name)
-                await self._ensure_running(container)
-                return container
-            raise self._engine_error(exc) from exc
-        await container.start()
-        return container
-
-    async def _get_container(self, docker: Any, name: str) -> Any | None:
-        try:
-            return await docker.containers.get(name)
-        except DockerError as exc:
-            if exc.status == 404:
-                return None
-            raise self._engine_error(exc) from exc
-
-    async def _ensure_running(self, container: Any) -> None:
-        info = await container.show()
-        if not info.get("State", {}).get("Running", False):
-            await container.start()
-
-    async def _ensure_volume(self, docker: Any, spec: SandboxSessionSpec) -> None:
-        """Create (or adopt) the durable named volume.
-
-        If the engine cannot provide a named volume the persistent request is REJECTED — never downgraded
-        to ephemeral.
-        """
-        name = volume_name(spec.workspace_key)
+    async def _volume_stands(self, docker: Any, name: str) -> bool:
         try:
             await docker.volumes.get(name)
         except DockerError as exc:
             if exc.status != 404:
-                raise self._engine_error(exc) from exc
-        else:
-            return
+                raise
+            return False
+        return True
+
+    async def _create_volume(self, docker: Any, name: str, workspace_key: str) -> bool:
+        """Create the durable volume ``name`` of ``workspace_key``; ``False`` where another create made it first.
+
+        If the engine cannot provide a named volume the persistent request is REJECTED — never downgraded
+        to ephemeral.
+        """
+        make_id = secrets.token_hex(16)
         try:
-            await docker.volumes.create(
+            volume = await docker.volumes.create(
                 {
                     "Name": name,
-                    "Labels": {
-                        LABEL_SANDBOX: "1",
-                        LABEL_WORKSPACE: spec.workspace_key,
-                        LABEL_DURABILITY: "persistent",
-                    },
+                    "Labels": {**DiskMarkers(workspace_key=workspace_key).as_text(), MARKER_MAKE: make_id},
                 }
             )
         except DockerError as exc:
@@ -566,107 +363,276 @@ class DockerSandbox(ManagedSandbox):
                 f"provider cannot honor a persistent workspace: the engine refused to create the "
                 f"durable volume {name!r} ([{exc.status}] {exc.message})"
             ) from exc
+        shown = await volume.show()
+        return (shown["Labels"] or {}).get(MARKER_MAKE) == make_id
 
     async def _ensure_image(self, docker: Any, image: str, pull_policy: str) -> None:
-        try:
-            await docker.images.inspect(image)
-        except DockerError as exc:
-            if exc.status != 404:
-                raise self._engine_error(exc) from exc
-        else:
+        """Pull ``image`` where the engine lacks it.
+
+        An engine error or a connection failure raises as a :class:`SandboxError`; any other exception
+        of the engine client raises as it is.
+        """
+        if await self._image_id(docker, image) is not None:
             return
         if pull_policy == "never":
             raise SandboxError(
                 f"image {image!r} is absent on the engine and pull_policy is 'never' (airgapped): refusing to pull"
             )
-        try:
+        async with self._engine.typed_errors():
             await docker.images.pull(from_image=image)
-        except DockerError as exc:
-            raise self._engine_error(exc) from exc
 
-    async def _ensure_internal_network(self, docker: Any) -> None:
-        try:
-            await docker.networks.get(INTERNAL_NETWORK)
-        except DockerError as exc:
-            if exc.status != 404:
-                raise self._engine_error(exc) from exc
-        else:
-            return
-        try:
-            await docker.networks.create({"Name": INTERNAL_NETWORK, "Internal": True, "Labels": {LABEL_SANDBOX: "1"}})
-        except DockerError as exc:
-            if exc.status == 409:
-                # A concurrent create won the name: adopt it.
-                return
-            raise self._engine_error(exc) from exc
+    async def _ensure_tier_network(self, docker: Any, tier: SandboxNetwork) -> None:
+        """Make ``tier``'s network where none stands; one that stands is the tier's only where it fixes its bridge.
 
-    async def _destroy_session_resources(self, session: ManagedSandboxSession, *, remove_workspace: bool) -> None:
-        if not (isinstance(session, DockerSandboxSession)):
-            raise AssertionError  # noqa: TRY004 raised type is intentional (invariant/state/validation taxonomy); TypeError would change behaviour
-        docker = await self._engine()
-        try:
-            await session._container.delete(force=True, v=True)
-        except DockerError as exc:
-            # An already-gone container is a no-op ONLY on an explicit teardown; a reap
-            # of a live ledger record still surfaces a genuine engine error.
-            if not (remove_workspace and exc.status == 404):
-                raise self._engine_error(exc) from exc
-        except (OSError, aiohttp.ClientError) as exc:
-            raise self._connect_error(exc) from exc
-
-        if session._durability != "persistent" or not remove_workspace:
-            return
-        try:
-            volume = await docker.volumes.get(volume_name(session._workspace_key))
-        except DockerError as exc:
-            if exc.status == 404:
-                return
-            raise self._engine_error(exc) from exc
-        try:
-            # UNFORCED: the engine's own "volume in use" refusal is the cross-worker
-            # reference guard — surface it, never retry with force.
-            await volume.delete(force=False)
-        except DockerError as exc:
-            raise self._engine_error(exc) from exc
-
-    async def _list_orphan_resources(self) -> list[str]:
-        docker = await self._engine()
-        try:
-            return await self._reconcile_orphans(docker)
-        except (OSError, aiohttp.ClientError) as exc:
-            raise self._connect_error(exc) from exc
-
-    async def _reconcile_orphans(self, docker: Any) -> list[str]:
-        handled: list[str] = []
-        containers = await docker.containers.list(all="true", filters=_label_filter())
-        for container in containers:
-            if container.id in self._ledger:
-                continue
-            labels = container["Labels"] or {}
-            name = self._container_display_name(container)
-            if labels.get(LABEL_DURABILITY) == "ephemeral":
-                try:
-                    await container.delete(force=True, v=True)
-                except DockerError as exc:
-                    if exc.status != 404:
-                        raise self._engine_error(exc) from exc
-                handled.append(f"destroyed orphan ephemeral container {name}")
+        The filter matches the tier's bridge by name, so a network of that name on another bridge
+        is refused, never joined.
+        """
+        config = build_network_config(tier)
+        name, bridge = config["Name"], TIER_NETWORKS[tier].bridge
+        standing = await self._listed_network(docker, name)
+        if standing is None:
+            try:
+                await docker.networks.create(config)
+            except DockerError as exc:
+                if exc.status != 409:
+                    raise
+                standing = await self._listed_network(docker, name)
             else:
-                handled.append(f"retained orphan persistent container {name} (adopted on next create)")
+                return
+        if standing is None or bridge_of(standing) != bridge:
+            found = None if standing is None else bridge_of(standing)
+            raise SandboxError(
+                f"the engine's network {name!r} is not the {tier} tier's: its bridge is {found!r}, not {bridge!r}, "
+                "which the provider's filter matches; remove that network from the engine"
+            )
 
-        volumes = await docker.volumes.list(filters={"label": [f"{LABEL_SANDBOX}=1"]})
-        handled.extend(
-            f"retained orphan persistent workspace volume {volume['Name']}" for volume in volumes.get("Volumes") or []
+    async def _listed_network(self, docker: Any, name: str) -> dict[str, Any] | None:
+        """The engine's listing of the network ``name``; ``None`` where none stands under it."""
+        listed = await docker.networks.list(filters={"name": name})
+        return next((network for network in listed if network["Name"] == name), None)
+
+    async def _prepare_environment(
+        self, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal, *, isolation: SandboxIsolation
+    ) -> ReadyEnvironment:
+        """``definition``'s image as given, or the image built for ``cache_key`` where the engine holds none yet."""
+        settings = self._settings()
+        docker = await self._engine.client()
+        if definition.image is not None:
+            await self._ensure_image(docker, definition.image, settings.pull_policy)
+            return ReadyEnvironment(mount=None, provider_ref={"image": definition.image})
+        tag = environment_tag(cache_key)
+        image_id = await self._image_id(docker, tag)
+        if image_id is None:
+            await self._build_environment(docker, definition, cache_key, renew)
+            image_id = await self._image_id(docker, tag)
+            if image_id is None:
+                raise SandboxError(
+                    f"the build of the prepared environment {cache_key} ended with no image tagged {tag}"
+                )
+        return ReadyEnvironment(mount=environment_mount(definition), provider_ref={"image": image_id})
+
+    async def _build_environment(
+        self, docker: Any, definition: PreparedEnvironment, cache_key: str, renew: ClaimRenewal
+    ) -> None:
+        """Build ``definition`` on the engine as the image of ``cache_key``, its ``RUN`` steps on the egress tier.
+
+        The filter's check, the reach's second read and the build's post run in one hold of the
+        filter's lock, released once the engine has accepted the build.
+        """
+        base_image = str(definition.base_image)
+        await self._ready_engine("egress", base_image)
+        async with self._engine.typed_errors():
+            base_user = (await docker.images.inspect(base_image))["Config"]["User"]
+        context = build_context(environment_dockerfile(definition, base_user))
+        async with contextlib.AsyncExitStack() as build:
+            async with self._filter_installed(docker) as reach:
+                check_prepare_reach(definition, reach)
+                async with self._engine.typed_errors():
+                    response = await build.enter_async_context(
+                        engine_response(
+                            docker,
+                            "build",
+                            "POST",
+                            params=build_params(cache_key, TIER_NETWORKS["egress"].name),
+                            headers={"content-type": "application/x-tar"},
+                            data=context,
+                            timeout=aiohttp.ClientTimeout(total=None, sock_read=None),
+                        )
+                    )
+            async with self._engine.typed_errors():
+                await read_build_output(response.content, cache_key, renew)
+
+    async def _image_id(self, docker: Any, name: str) -> str | None:
+        """The id of the engine's image ``name``; ``None`` where none stands under it."""
+        async with self._engine.typed_errors():
+            try:
+                shown = await docker.images.inspect(name)
+            except DockerError as exc:
+                if exc.status != 404:
+                    raise
+                return None
+        return str(shown["Id"])
+
+    async def _remove_environment(self, cache_key: str) -> None:
+        """Delete the image tag of ``cache_key``; one already gone is removed, and an image no build tagged is left."""
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            try:
+                await docker.images.delete(environment_tag(cache_key))
+            except DockerError as exc:
+                if exc.status != 404:
+                    raise
+
+    async def _apply_reach_policy(self, reach: ReachPolicy) -> list[str]:
+        """Write the whole filter for ``reach``; where that fails, every running session's row id.
+
+        One filter serves every session on the engine, so a failed write is every running
+        session's. With none running, or none that could be listed, the failure is raised.
+        """
+        settings = self._settings()
+        engine_name = settings.host
+        held = await installed_filter(engine_name)
+        try:
+            docker = await self._engine.client()
+            await self._ensure_image(docker, settings.netfilter_image, settings.pull_policy)
+            async with held.lock:
+                await held.install(self._filter_writer(docker), reach)
+        except SandboxError as failed:
+            try:
+                row_ids = await self._running_session_rows()
+            except SandboxError as unlisted:
+                raise failed from unlisted
+            if not row_ids:
+                raise
+            logger.exception(
+                "the reach could not be written to the filter of the Docker engine %s, which every running session "
+                "goes through",
+                engine_name,
+            )
+            return row_ids
+        return []
+
+    async def _running_session_rows(self) -> list[str]:
+        """The row id of each running session container.
+
+        Raises :class:`~tai42_contract.sandbox.SandboxError` naming a container whose markers do not read.
+        """
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            containers = await docker.containers.list(filters=label_filter(MARKER_NETWORK))
+        running = (container for container in containers if container["State"] == "running")
+        row_ids = (
+            ComputeMarkers.from_text(container["Labels"] or {}, carrier=f"the session container {container.id}").row_id
+            for container in running
         )
-        return handled
+        return [row_id for row_id in row_ids if row_id is not None]
 
-    @staticmethod
-    def _container_display_name(container: Any) -> str:
-        if "Names" in container:
-            names = container["Names"]
-            if names:
-                return str(names[0]).lstrip("/")
-        return container.id
+    async def _destroy_compute(self, provider_ref: ProviderRef) -> bool:
+        """Delete the session's container with its anonymous volume, then its way hosts' accepts; its volumes stay.
+
+        A container gone, or one another delete is already removing, is the act done. Returns
+        whether this call deleted it.
+        """
+        container_id = str(provider_ref["container"])
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            try:
+                shown = await docker.containers.container(container_id).show()
+            except DockerError as exc:
+                if exc.status != 404:
+                    raise
+                return False
+        labels = shown["Config"]["Labels"] or {}
+        deleted = await self._delete_container(docker, container_id)
+        if way_hosts_of(labels):
+            held = await installed_filter(self._settings().host)
+            async with held.lock:
+                await self._remove_own_accepts(docker, container_id, labels)
+        return deleted
+
+    async def _delete_container(self, docker: Any, container_id: str) -> bool:
+        async with self._engine.typed_errors():
+            try:
+                await docker.containers.container(container_id).delete(force=True, v=True)
+            except DockerError as exc:
+                if not _container_gone(exc):
+                    raise
+                return False
+        return True
+
+    async def _remove_own_accepts(self, docker: Any, container_id: str, labels: dict[str, str]) -> None:
+        """Remove the accepts of the gone container ``container_id``, as its ``labels`` name them, where they name any.
+
+        The caller holds the filter's lock. A failure is logged and the end stands: the engine gives
+        no later container that MAC address, so accepts left standing grant nothing.
+        """
+        addresses = way_hosts_of(labels)
+        if not addresses:
+            return
+        mac_address = labels[MARKER_MAC]
+        try:
+            await self._filter_writer(docker).run(own_accepts_removal_script(mac_address, addresses))
+        except SandboxError:
+            logger.exception(
+                "the accepts of the removed container %s (MAC address %s) stand in the engine's filter: %s",
+                container_id,
+                mac_address,
+                ", ".join(addresses),
+            )
+
+    async def _remove_disk(self, workspace_key: str, disk: SandboxDisk) -> None:
+        """Remove the durable volume of ``disk``; one already gone is removed."""
+        docker = await self._engine.client()
+        name = volume_name(workspace_key, disk)
+        async with self._engine.typed_errors():
+            try:
+                volume = await docker.volumes.get(name)
+                # UNFORCED: the engine's own "volume in use" refusal is the cross-worker
+                # reference guard — surface it, never retry with force.
+                await volume.delete(force=False)
+            except DockerError as exc:
+                if exc.status != 404:
+                    raise
+
+    async def _list_objects(self) -> list[ProviderObject]:
+        """The session containers that still stand, ``created`` or ``running``, and the built environment images.
+
+        Never a volume or an unkeyed container. A session container in any other state, as the one
+        list call reads it, no longer stands: it is removed by its id there, logged at warning naming
+        its key where this call removed it, and not listed.
+        """
+        docker = await self._engine.client()
+        async with self._engine.typed_errors():
+            images = await docker.images.list(
+                filters={"reference": [ENVIRONMENT_REPOSITORY], "label": [MARKER_ENVIRONMENT]}
+            )
+            containers = await docker.containers.list(all="true", filters=label_filter(MARKER_WORKSPACE))
+        listed: list[ProviderObject] = [
+            ListedEnvironment(cache_key=image["Labels"][MARKER_ENVIRONMENT]) for image in images
+        ]
+        for container in containers:
+            markers = ComputeMarkers.from_text(
+                container["Labels"] or {}, carrier=f"the session container {container.id}"
+            )
+            ref: ProviderRef = {"container": container.id}
+            state = container["State"]
+            if state in _STANDING_STATES:
+                listed.append(
+                    ListedCompute(
+                        workspace_key=markers.workspace_key,
+                        durability=markers.durability,
+                        row_id=markers.row_id,
+                        provider_ref=ref,
+                    )
+                )
+                continue
+            await remove_fallen_compute(
+                lambda ref=ref: self._destroy_compute(ref),
+                owner=markers.owner,
+                descriptor=container.id,
+                why=f"its state is {state}",
+            )
+        return listed
 
 
 # Plain call (not decorator) so ``DockerSandbox`` keeps its concrete class type.

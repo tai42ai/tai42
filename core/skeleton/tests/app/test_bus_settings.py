@@ -18,7 +18,8 @@ from tai42_kit.settings import reset_all_settings
 from tai42_skeleton.app.bus import WorkerBus, WorkerKind
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings, fleet_env_names
 
-from .._helpers import another_skeleton_major
+from .._deployment_settings import turn_env_file_reading_on
+from .._worker_bus import another_skeleton_major
 
 
 def _settings(
@@ -75,6 +76,7 @@ def test_a_process_in_its_config_dir_reads_no_bus_setting_from_the_stored_env(
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("TAI_CONFIG_DIR_PATH", str(tmp_path))
     monkeypatch.chdir(tmp_path)
+    turn_env_file_reading_on(monkeypatch)
 
     settings = BusSettings()
 

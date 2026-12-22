@@ -1,28 +1,65 @@
 """Bind a recording stub app to the ``tai42_app`` handle before the plugin is
-imported, and provide the in-memory Docker engine fakes the unit suite drives.
+imported, and provide the in-memory Docker engine fakes the unit suite drives
+and the provider, specs and sessions it builds over them.
 
 The plugin registers its provider through ``tai42_app`` at import time; binding the
 stub here (at collection, before any test imports the plugin) captures that
 registration so tests can assert on it. No test in this suite needs a live Docker
-engine — the spec→payload mapping, the idempotent adopt path, the timeout→kill path,
-and the reap/destroy volume behaviour all run against the fakes below. The live-engine
-conformance leg is gated behind the ``docker`` marker (see ``test_conformance``).
+engine — the spec→payload mapping, the timeout→kill path and the reap/destroy volume
+behaviour all run against the fakes below.
 """
 
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+import posixpath
 import tarfile
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
+from contextlib import asynccontextmanager
 from io import BytesIO
 from typing import TYPE_CHECKING, Any, cast
 
+import fakeredis
 import pytest
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
-from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
+from tai42_contract.sandbox import SandboxError, SandboxSessionSpec, SandboxStreamChunk
+from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.sandbox import put_reach_in_force
+from tai42_kit.sandbox.conformance_harness import ledger_on, tar_of, with_permissive_policy
+from tai42_kit.sandbox.disk_marker import marker_read_command, marker_write_command
+from tai42_kit.sandbox.network import ReachPolicy
 
 if TYPE_CHECKING:
-    from tai42_sandbox_docker.attach import ExecAttachment
+    from tai42_sandbox_docker.attach import ExecAttacher, ExecAttachment
+
+# -- The ledger's in-process Redis ---------------------------------------------
+
+
+@pytest.fixture(autouse=True)
+def ledger_redis() -> Iterator[fakeredis.FakeAsyncRedis]:
+    """Every sandbox the test builds keeps its ledger on one in-process Redis with Lua, as two workers share one."""
+    redis = fakeredis.FakeAsyncRedis(decode_responses=True)
+    with ledger_on(redis):
+        yield redis
+
+
+@pytest.fixture(autouse=True)
+def open_reach() -> Iterator[None]:
+    """A reach in force with no allow-list and no engine host, as a deployment with neither builds it."""
+    put_reach_in_force(ReachPolicy(allow_list=(), engine_hosts=(), unread_kinds=()))
+    yield
+    put_reach_in_force(None)
+
+
+@pytest.fixture(autouse=True)
+async def released_loop() -> AsyncIterator[None]:
+    """Every test's loop ends with what the kit keeps for it released, the engine filters' event streams among it."""
+    yield
+    await release_loop_bound_resources()
+
 
 # -- The recording stub app ------------------------------------------------------
 
@@ -48,6 +85,10 @@ tai42_app.bind(_stub_app)
 
 # Imported AFTER the bind so the import-time registration lands in the stub.
 import tai42_sandbox_docker  # noqa: E402,F401
+from tai42_sandbox_docker.engine_connection import EngineConnection  # noqa: E402
+from tai42_sandbox_docker.provider import DockerSandbox  # noqa: E402
+from tai42_sandbox_docker.sessions import DockerSandboxSession  # noqa: E402
+from tai42_sandbox_docker.settings import DockerSandboxSettings  # noqa: E402
 
 
 @pytest.fixture
@@ -60,6 +101,20 @@ def stub_app() -> StubApp:
 
 def _not_found(kind: str, ident: str) -> DockerError:
     return DockerError(404, f"no such {kind}: {ident}")
+
+
+def _container_not_found(container_id: str) -> DockerError:
+    """The engine's 404 for a container it does not hold."""
+    return DockerError(404, f"No such container: {container_id}")
+
+
+def _file_not_found(path: str, container_id: str) -> DockerError:
+    """The engine's 404 for a container path where nothing is."""
+    return DockerError(404, f"Could not find the file {path} in container {container_id}")
+
+
+# The engine's bound on the components and link targets one evaluation of a path in its scope walks.
+_ENGINE_MAX_EVALUATION_STEPS = 255
 
 
 def is_kill_exec(cmd: list[str]) -> bool:
@@ -236,32 +291,96 @@ class FakeKillAttachment:
         self._closed.set()
 
 
+# Go's ``io/fs`` ``ModeDir`` and ``ModeSymlink``: the directory and link bits of the mode the engine's path stat
+# carries.
+GO_MODE_DIR = 1 << 31
+_GO_MODE_SYMLINK = 1 << 27
+
+
+class FakeArchiveResponse:
+    """The engine's answer to an archive GET: the path's stat in its header, the tar a body read on demand."""
+
+    # A fake answer rides no engine connection.
+    connection = None
+
+    def __init__(self, stat: dict[str, Any], body: bytes) -> None:
+        self.status = 200
+        self.headers = {"X-Docker-Container-Path-Stat": base64.b64encode(json.dumps(stat).encode()).decode()}
+        self._body = body
+        self.body_read = False
+        self.closed = False
+
+    async def read(self) -> bytes:
+        self.body_read = True
+        return self._body
+
+    def close(self) -> None:
+        self.closed = True
+
+    async def __aenter__(self) -> FakeArchiveResponse:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self.closed = True
+
+
+class FakeEngineQuery:
+    """The container's engine, as ``DockerContainer.docker``: the archive GET its ``_query`` answers."""
+
+    def __init__(self, container: FakeContainer) -> None:
+        self._container = container
+        self.responses: list[FakeArchiveResponse] = []
+        # The path of every archive request, answered or refused.
+        self.requested: list[str] = []
+
+    @asynccontextmanager
+    async def _query(
+        self, path: str, method: str = "GET", *, params: dict[str, Any] | None = None
+    ) -> AsyncIterator[FakeArchiveResponse]:
+        assert (path, method) == (f"containers/{self._container.id}/archive", "GET")
+        assert params is not None
+        self.requested.append(params["path"])
+        response = self._container.archive_response(params["path"])
+        self.responses.append(response)
+        yield response
+
+
 class FakeContainer:
     def __init__(self, *, container_id: str, name: str | None, config: dict[str, Any]) -> None:
         self._id = container_id
         self.name = name
         self.config = config
         self.running = False
+        # A container the engine stopped: the list reads its state ``exited``.
+        self.stopped = False
+        # A container another worker is removing: the list reads its state ``removing``, and
+        # every delete is the engine's conflict for a removal already in progress.
+        self.removing = False
         self.deleted = False
+        # The engine's creation instant, epoch seconds, as a listing reports it.
+        self.created = time.time()
         self.delete_calls: list[dict[str, bool]] = []
         self.block_reads = False
         # When set, the attach stream of every exec the provider attaches to ends after its
         # frames while the exec runs on, as when the engine connection is lost.
         self.attach_drops = False
         self.execs: list[FakeExec] = []
+        # The options of every exec create, beside its command.
+        self.exec_options: list[dict[str, Any]] = []
+        # The content of the volume mounted at each target: what outlives the container where the volume does.
+        self.mounts: dict[str, dict[str, str]] = {}
         self.files: dict[str, bytes | None] = {}
+        # The paths of the fifos: entries kept in ``files`` as an empty file, archived back as a fifo.
+        self.fifos: set[str] = set()
+        # Symbolic links: a link's path to its own target text, relative to the link's directory or absolute.
+        self.links: dict[str, str] = {}
         self.exec_frames: list[tuple[int, bytes]] = [(1, b"")]
-        # Output every exec's attachment already holds when it opens (see ``FakeAttachment.received``).
+        # Output every exec's attachment already holds when it opens.
         self.received: list[SandboxStreamChunk] = []
         self.exec_exit_code = 0
         self.exec_raises = False
-        # A custom engine status for an ``exec`` create failure (e.g. 900 = the daemon
-        # went away), so the readiness reset-on-disconnect path can be exercised.
+        # A custom engine status for an ``exec`` create failure.
         self.exec_error: int | None = None
-        # Per-command canned output: maps a command argv to ``(frames, exit_code)`` so
-        # the readiness probe's ``cat /etc/resolv.conf`` + two ``nc`` dials each get
-        # their own scripted result.
-        self.exec_by_cmd: Callable[[list[str]], tuple[list[tuple[int, bytes]], int]] | None = None
         self.delete_error: int | None = None
         # When set, ``delete`` raises a connection-level ``OSError`` instead of an
         # engine ``DockerError`` — the daemon-went-away signal a teardown can observe.
@@ -300,6 +419,7 @@ class FakeContainer:
         self.kill_round_trip = 0.0
         self.kill_requested = asyncio.Event()
         self.get_archive_error: int | None = None
+        self.docker = FakeEngineQuery(self)
         # How many inspects of a wrapped exec fail with an engine error before they answer again.
         self.inspect_failures = 0
         # When set, the provider's attach to an exec raises this engine error.
@@ -316,19 +436,28 @@ class FakeContainer:
         return self._id
 
     def __contains__(self, key: str) -> bool:
-        return key in ("Labels", "Names")
+        return key in ("Labels", "Names", "Created")
 
     def __getitem__(self, key: str) -> Any:
         if key == "Labels":
             return self.config.get("Labels", {})
+        if key == "Config":
+            return {"Labels": self.config.get("Labels", {})}
+        if key == "Created":
+            return int(self.created)
         if key == "Names":
             return [f"/{self.name}"] if self.name else []
+        if key == "State":
+            if self.removing:
+                return "removing"
+            return "exited" if self.stopped else "running" if self.running else "created"
         raise KeyError(key)
 
     async def show(self) -> dict[str, Any]:
         return {
             "State": {"Running": self.running},
             "Config": {"Labels": self.config.get("Labels", {})},
+            "HostConfig": self.config.get("HostConfig", {}),
             "Name": f"/{self.name}" if self.name else "",
         }
 
@@ -340,12 +469,15 @@ class FakeContainer:
             raise OSError("connection reset by the engine")
         if self.delete_error is not None:
             raise DockerError(self.delete_error, f"delete {self._id}: engine error")
+        if self.removing:
+            raise DockerError(409, f"removal of container {self._id} is already in progress")
         self.delete_calls.append({"force": force, "v": v})
         self.deleted = True
 
-    async def exec(self, *, cmd: Any = None, **_: Any) -> FakeExec:
+    async def exec(self, *, cmd: Any = None, **options: Any) -> FakeExec:
+        self.exec_options.append(options)
         if self.deleted:
-            raise _not_found("container", self._id)
+            raise _container_not_found(self._id)
         if self.exec_error is not None:
             raise DockerError(self.exec_error, f"exec {self._id}: engine error")
         if self.exec_raises:
@@ -355,10 +487,12 @@ class FakeContainer:
             self.kill_requested.set()
             if self.kill_round_trip:
                 await asyncio.sleep(self.kill_round_trip)
-            # The kill acts once its attach starts it (see attach_exec).
+            # The kill acts once its attach starts it.
             frames, exit_code = [], 0
-        elif self.exec_by_cmd is not None:
-            frames, exit_code = self.exec_by_cmd(cmd_list)
+        elif (marked := self._run_marker_command(cmd_list[4:])) is not None:
+            frames, exit_code = marked
+        elif cmd_list[4:5] == ["readlink"]:
+            frames, exit_code = self._readlink(cmd_list[5:])
         else:
             frames, exit_code = list(self.exec_frames), self.exec_exit_code
         exec_obj = FakeExec(
@@ -435,41 +569,164 @@ class FakeContainer:
                 return (KILL_SIGNALLED_OUTPUT_HELD if held else KILL_SIGNALLED), target._exit_code
         return nothing_running, None
 
+    def _run_marker_command(self, argv: list[str]) -> tuple[list[tuple[int, bytes]], int] | None:
+        """The kit's disk marker write or read over the mounted volumes; ``None`` for any other command."""
+        if len(argv) > 5 and argv == marker_write_command(argv[4], argv[5:]):
+            for path in argv[5:]:
+                target, name = posixpath.split(path)
+                self.mounts[target][name] = argv[4]
+            return [], 0
+        if len(argv) > 4 and argv == marker_read_command(argv[4:]):
+            lines = [self.mounts[posixpath.dirname(path)].get(posixpath.basename(path), "") for path in argv[4:]]
+            return [(1, "".join(f"{line}\n" for line in lines).encode())], 0
+        return None
+
+    def _readlink(self, operands: list[str]) -> tuple[list[tuple[int, bytes]], int]:
+        """``readlink`` of one path: the link's own target on stdout, or exit 1 where the path is no link."""
+        (path,) = operands
+        at = self._kernel_path(path)
+        if self._under_a_file(at) or at not in self.links:
+            return [], 1
+        return [(1, f"{self.links[at]}\n".encode("utf-8", "surrogateescape"))], 0
+
+    def _kernel_path(self, path: str) -> str:
+        """``path`` as the kernel reaches it: every link on an inner component followed, the last one left as it is."""
+        parent, name = posixpath.split(path)
+        return posixpath.join(self._evaluate(parent), name)
+
+    def _evaluate(self, path: str) -> str:
+        """``path`` with every link on it followed as the engine's scope walk evaluates it in the container's root.
+
+        Each component is read from the path resolved so far, ``..`` against it; a missing component is kept; a
+        link's target goes in front of the rest, an absolute one from the root. A component under a regular file
+        fails its lstat, and a walk past the engine's bound on its steps fails, each with the engine's text.
+        """
+        rest = posixpath.normpath(path)
+        resolved = ""
+        steps = 0
+        while rest:
+            if steps > _ENGINE_MAX_EVALUATION_STEPS:
+                raise DockerError(500, f"evalSymlinksInScope: too many links in {path}")
+            steps += 1
+            part, _, rest = rest.partition("/")
+            if not part:
+                continue
+            at = posixpath.normpath(f"/{resolved}{part}")
+            if at == "/":
+                resolved = ""
+                continue
+            if self._under_a_file(at):
+                raise DockerError(500, f"lstat {at}: not a directory")
+            if at in self.links:
+                target = self.links[at]
+                if target.startswith("/"):
+                    resolved = ""
+                rest = f"{target}/{rest}"
+                continue
+            resolved = f"{resolved}{part}/"
+        return posixpath.normpath(f"/{resolved}")
+
+    def _under_a_file(self, path: str) -> bool:
+        """Whether a proper ancestor of ``path`` is a regular file."""
+        ancestor = posixpath.dirname(path)
+        while ancestor != "/":
+            if self.files.get(ancestor) is not None:
+                return True
+            ancestor = posixpath.dirname(ancestor)
+        return False
+
     async def put_archive(self, path: str, data: bytes) -> None:
+        """The engine's extract: at the fully resolved directory ``path``, each entry replacing a link at its path."""
+        base = self._evaluate(path)
+        if base != "/workspace" and base not in self.files:
+            raise _file_not_found(path, self._id)
+        if base != "/workspace" and self.files[base] is not None:
+            raise DockerError(400, "extraction point is not a directory")
         with tarfile.open(fileobj=BytesIO(data)) as tar:
             for member in tar.getmembers():
+                at = self._kernel_path(posixpath.normpath(f"{base}/{member.name}"))
+                self.links.pop(at, None)
+                self.fifos.discard(at)
+                if member.issym():
+                    self.files.pop(at, None)
+                    self.links[at] = member.linkname
+                    continue
+                if member.isfifo():
+                    self.fifos.add(at)
                 extracted = tar.extractfile(member)
-                content = extracted.read() if extracted is not None else b""
-                self.files[f"{path.rstrip('/')}/{member.name}"] = content
+                self.files[at] = None if member.isdir() else extracted.read() if extracted is not None else b""
 
-    async def get_archive(self, path: str) -> tarfile.TarFile:
+    def archive_response(self, path: str) -> FakeArchiveResponse:
         if self.get_archive_error is not None:
             raise DockerError(self.get_archive_error, f"archive {path}: engine error")
-        if path not in self.files:
-            raise _not_found("file", path)
-        buffer = BytesIO()
-        with tarfile.open(fileobj=buffer, mode="w") as tar:
-            data = self.files[path]
-            name = path.rsplit("/", 1)[-1]
-            if data is None:
-                # A directory member: ``extractfile`` returns None for a non-regular file.
-                info = tarfile.TarInfo(name=name)
-                info.type = tarfile.DIRTYPE
-                tar.addfile(info)
+        if self.deleted:
+            raise _container_not_found(self._id)
+        if path.endswith("/."):
+            return self._directory_archive_response(path)
+        asked = path
+        path = self._kernel_path(path)
+        name = path.rsplit("/", 1)[-1]
+        if self._under_a_file(path):
+            # The engine answers a path under a regular file with its lstat's error text, no structured code.
+            raise DockerError(500, f"lstat {path}: not a directory")
+        if path in self.links:
+            # The engine's stat of a link evaluates it; the link's own entry in the tar keeps its target text.
+            return _link_archive_response(name, self.links[path], self._evaluate(path))
+        # The workspace is the container's mount: a directory whether or not a file was put in it.
+        if path != "/workspace" and path not in self.files:
+            raise _file_not_found(asked, self._id)
+        data = None if path == "/workspace" else self.files[path]
+        archive = tar_of(("dir", name, None) if data is None else ("file", name, data))
+        mode = GO_MODE_DIR | 0o755 if data is None else 0o644
+        stat = {"name": name, "size": 4096 if data is None else len(data), "mode": mode, "mtime": "", "linkTarget": ""}
+        return FakeArchiveResponse(stat, archive)
+
+    def _directory_archive_response(self, path: str) -> FakeArchiveResponse:
+        """The engine's archive of a directory's ``.``: the directory as ``.`` and every entry under it as ``./…``."""
+        directory = self._evaluate(path)
+        if directory != "/workspace" and directory not in self.files:
+            raise _file_not_found(path, self._id)
+        if directory != "/workspace" and self.files[directory] is not None:
+            raise DockerError(500, f"lstat {path}: not a directory")
+        entries: list[tuple[str, str, bytes | str | None]] = [("dir", ".", None)]
+        for at in sorted({*self.files, *self.links}):
+            if not at.startswith(f"{directory}/"):
+                continue
+            name = f"./{posixpath.relpath(at, directory)}"
+            if at in self.links:
+                entries.append(("sym", name, self.links[at]))
+            elif at in self.fifos:
+                entries.append(("fifo", name, None))
+            elif self.files[at] is None:
+                entries.append(("dir", name, None))
             else:
-                info = tarfile.TarInfo(name=name)
-                info.size = len(data)
-                tar.addfile(info, BytesIO(data))
-        buffer.seek(0)
-        return tarfile.open(fileobj=buffer)
+                entries.append(("file", name, self.files[at]))
+        stat = {"name": ".", "size": 4096, "mode": GO_MODE_DIR | 0o755, "mtime": "", "linkTarget": ""}
+        return FakeArchiveResponse(stat, tar_of(*entries))
+
+
+def _link_archive_response(name: str, target: str, evaluated: str) -> FakeArchiveResponse:
+    """The engine's archive of a symbolic link: its stat naming the ``evaluated`` target, its entry the ``target``."""
+    stat = {"name": name, "size": len(target), "mode": _GO_MODE_SYMLINK | 0o777, "mtime": "", "linkTarget": evaluated}
+    return FakeArchiveResponse(stat, tar_of(("sym", name, target)))
+
+
+def bare_container() -> FakeContainer:
+    """A container ``c1`` with no name and an empty config."""
+    return FakeContainer(container_id="c1", name=None, config={})
 
 
 class FakeVolume:
-    def __init__(self, name: str, *, in_use: bool = False) -> None:
+    def __init__(self, name: str, *, labels: dict[str, str] | None = None) -> None:
         self.name = name
-        self.in_use = in_use
+        self.labels = labels or {}
+        self.files: dict[str, str] = {}
+        self.in_use = False
         self.deleted = False
         self.delete_forced: bool | None = None
+
+    async def show(self) -> dict[str, Any]:
+        return {"Name": self.name, "Labels": dict(self.labels)}
 
     async def delete(self, force: bool = False) -> None:
         if self.in_use and not force:
@@ -478,39 +735,151 @@ class FakeVolume:
         self.deleted = True
 
 
+# The resolvers a helper container reads from its own resolver file, by default.
+HELPER_RESOLV_CONF = "nameserver 10.0.2.3\n"
+
+# A helper container's run: its exit code, stdout and stderr.
+type HelperAnswer = tuple[int, str, str]
+
+
+def answer_helper(script: str) -> HelperAnswer:
+    """The engine's answer to a helper script: its resolver file where the script reads it, else a clean exit."""
+    from tai42_sandbox_docker.netfilter import RESOLVERS_SCRIPT  # imported after the stub app binds
+
+    return (0, HELPER_RESOLV_CONF, "") if script == RESOLVERS_SCRIPT else (0, "", "")
+
+
+class FakeHelperContainer:
+    """A one-shot container on the engine's own network namespace: it runs its script as it starts."""
+
+    def __init__(self, docker: FakeDocker, *, container_id: str, config: dict[str, Any]) -> None:
+        self._docker = docker
+        self.id = container_id
+        self.config = config
+        self.deleted = False
+        self._answer: HelperAnswer | None = None
+
+    @property
+    def script(self) -> str:
+        return self.config["Cmd"][0]
+
+    async def start(self) -> None:
+        self._answer = self._docker.helper_answer(self.script)
+
+    async def wait(self) -> dict[str, Any]:
+        assert self._answer is not None
+        return {"StatusCode": self._answer[0]}
+
+    async def log(self, *, stdout: bool = False, stderr: bool = False) -> list[str]:
+        assert self._answer is not None
+        assert stdout != stderr
+        return [self._answer[1] if stdout else self._answer[2]]
+
+    async def delete(self, *, force: bool = False) -> None:
+        assert force
+        self.deleted = True
+        # An engine call goes through the loop: what reached the provider meanwhile, an event stream's end among it, is
+        # read before the call returns.
+        await asyncio.sleep(0)
+
+
+class FakeEventContent:
+    """The body of the engine's event stream: it ends when the engine does."""
+
+    def __init__(self) -> None:
+        self.ended = asyncio.Event()
+
+    async def iter_any(self) -> AsyncIterator[bytes]:
+        await self.ended.wait()
+        return
+        yield
+
+
+class FakeEventResponse:
+    # A fake answer rides no engine connection.
+    connection = None
+
+    def __init__(self) -> None:
+        self.content = FakeEventContent()
+        self.released = False
+
+    async def __aenter__(self) -> FakeEventResponse:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        self.released = True
+
+
 class _Containers:
     def __init__(self, docker: FakeDocker) -> None:
         self._docker = docker
 
-    async def create(self, config: dict[str, Any], *, name: str | None = None) -> FakeContainer:
+    async def create(self, config: dict[str, Any], *, name: str | None = None) -> FakeContainer | FakeHelperContainer:
+        if config.get("HostConfig", {}).get("NetworkMode") == "host":
+            helper = FakeHelperContainer(self._docker, container_id=self._docker.next_id(), config=config)
+            self._docker.helpers.append(helper)
+            return helper
         if self._docker.create_conn_error:
             raise OSError("connection reset by the engine")
         if self._docker.create_error is not None:
             raise DockerError(self._docker.create_error, "container create failed")
-        if name is not None and name in self._docker.containers_by_name:
-            raise DockerError(409, f"conflict: container name {name!r} is already in use")
+        if name is not None and (standing := self._named(name)) is not None:
+            raise DockerError(
+                409, f'Conflict. The container name "/{name}" is already in use by container "{standing.id}"'
+            )
         container = FakeContainer(container_id=self._docker.next_id(), name=name, config=config)
-        # A newly-created container (a session OR the readiness-probe container the
-        # provider creates internally) inherits the engine's configured exec behaviour.
-        container.exec_by_cmd = self._docker.default_exec_by_cmd
+        # A newly-created container inherits the engine's configured exec behaviour.
         container.block_reads = self._docker.default_block_reads
         container.delete_error = self._docker.default_delete_error
+        for mount in config["HostConfig"].get("Mounts", []) if "HostConfig" in config else []:
+            container.mounts[mount["Target"]] = self._docker.mounted_volume(mount["Source"]).files
         self._docker.store_containers.append(container)
-        if name is not None:
-            self._docker.containers_by_name[name] = container
         return container
-
-    async def get(self, ident: str) -> FakeContainer:
-        if ident in self._docker.containers_by_name:
-            return self._docker.containers_by_name[ident]
-        for container in self._docker.store_containers:
-            if container.id == ident:
-                return container
-        raise _not_found("container", ident)
 
     # ``all`` mirrors the docker-py containers.list(all, filters) signature this fake stands in for.
     async def list(self, *, all: Any = None, filters: Any = None) -> list[FakeContainer]:  # noqa: A002
-        return [c for c in self._docker.store_containers if not c.deleted]
+        wanted = json.loads(filters)["label"] if filters else []
+
+        def carries(container: FakeContainer) -> bool:
+            labels = container.config.get("Labels", {})
+            for label in wanted:
+                key, sep, value = label.partition("=")
+                if key not in labels or (sep and labels[key] != value):
+                    return False
+            return True
+
+        return [c for c in self._docker.store_containers if not c.deleted and carries(c)]
+
+    async def get(self, name: str) -> FakeContainer:
+        standing = self._named(name)
+        if standing is None:
+            raise _container_not_found(name)
+        return standing
+
+    def _named(self, name: str) -> FakeContainer | None:
+        return next((c for c in self._docker.store_containers if c.name == name and not c.deleted), None)
+
+    def container(self, container_id: str) -> FakeContainer | _GoneContainer:
+        for container in self._docker.store_containers:
+            if container.id == container_id and not container.deleted:
+                return container
+        return _GoneContainer(container_id)
+
+
+class _GoneContainer:
+    """A handle on a container id the engine no longer holds: its delete is the engine's 404."""
+
+    def __init__(self, container_id: str) -> None:
+        self.id = container_id
+
+    async def delete(self, *, force: bool = False, v: bool = False) -> None:
+        raise _container_not_found(self.id)
+
+    async def show(self) -> dict[str, Any]:
+        raise _container_not_found(self.id)
+
+    async def exec(self, **_: Any) -> FakeExec:
+        raise _container_not_found(self.id)
 
 
 class _Volumes:
@@ -518,14 +887,19 @@ class _Volumes:
         self._docker = docker
 
     async def get(self, name: str) -> FakeVolume:
-        if name in self._docker.store_volumes:
-            return self._docker.store_volumes[name]
-        raise _not_found("volume", name)
+        volume = self._docker.store_volumes.get(name)
+        if volume is None or volume.deleted:
+            raise _not_found("volume", name)
+        return volume
 
     async def create(self, config: dict[str, Any]) -> FakeVolume:
-        if self._docker.volume_create_fails:
+        """The engine's create: a name that stands gives back that volume as it stands."""
+        if config["Name"] in self._docker.volume_create_failures:
             raise DockerError(500, "volume driver unavailable")
-        volume = FakeVolume(config["Name"])
+        stands = self._docker.store_volumes.get(config["Name"])
+        if stands is not None and not stands.deleted:
+            return stands
+        volume = FakeVolume(config["Name"], labels=config["Labels"])
         self._docker.store_volumes[config["Name"]] = volume
         return volume
 
@@ -538,29 +912,120 @@ class _Images:
         self._docker = docker
 
     async def inspect(self, name: str) -> dict[str, Any]:
-        if name in self._docker.store_images:
-            return {"Id": name}
-        raise _not_found("image", name)
+        image = self._docker.store_images.get(name)
+        if image is None:
+            raise _not_found("image", name)
+        return {"Id": image.id, "RepoTags": [name], "Config": {"User": image.user, "Labels": image.labels}}
 
     async def pull(self, *, from_image: str, **_: Any) -> list[dict[str, Any]]:
         self._docker.pulled.append(from_image)
-        self._docker.store_images.add(from_image)
+        self._docker.seed_image(from_image)
         return []
+
+    async def list(self, *, filters: dict[str, list[str]]) -> list[dict[str, Any]]:
+        def selected(name: str, image: FakeImage) -> bool:
+            return all(name.partition(":")[0] == wanted for wanted in filters.get("reference", [])) and all(
+                label in image.labels for label in filters.get("label", [])
+            )
+
+        return [
+            {"Id": image.id, "RepoTags": [name], "Labels": image.labels}
+            for name, image in self._docker.store_images.items()
+            if selected(name, image)
+        ]
+
+    async def delete(self, name: str, *, force: bool = False, noprune: bool = False) -> list[dict[str, Any]]:
+        assert not force
+        if self._docker.store_images.pop(name, None) is None:
+            raise _not_found("image", name)
+        self._docker.deleted_images.append(name)
+        return [{"Untagged": name}]
 
 
 class _Networks:
     def __init__(self, docker: FakeDocker) -> None:
         self._docker = docker
 
-    async def get(self, name: str) -> Any:
-        if name in self._docker.store_networks:
-            return object()
-        raise _not_found("network", name)
+    async def list(self, *, filters: dict[str, str]) -> list[dict[str, Any]]:
+        # The engine's name filter matches a part of the name.
+        return [network for name, network in self._docker.store_networks.items() if filters["name"] in name]
 
     async def create(self, config: dict[str, Any]) -> Any:
-        self._docker.store_networks.add(config["Name"])
+        if config["Name"] in self._docker.store_networks:
+            raise DockerError(409, f"network with name {config['Name']} already exists")
+        self._docker.store_networks[config["Name"]] = {"Name": config["Name"], "Options": config.get("Options", {})}
         self._docker.network_configs.append(config)
         return object()
+
+
+class FakeImage:
+    """An image the engine holds under one name: its id, its user and its labels."""
+
+    def __init__(self, image_id: str, *, user: str = "", labels: dict[str, str] | None = None) -> None:
+        self.id = image_id
+        self.user = user
+        self.labels = labels or {}
+
+
+def dockerfile_of(context: bytes) -> str:
+    """The Dockerfile a build context holds."""
+    with tarfile.open(fileobj=BytesIO(context)) as tar:
+        member = tar.extractfile("Dockerfile")
+        assert member is not None
+        return member.read().decode()
+
+
+def answer_build(dockerfile: str) -> list[dict[str, Any]]:
+    """The engine's output of a build that succeeds: a step line per instruction."""
+    steps = [line for line in dockerfile.splitlines() if line]
+    return [{"stream": f"Step {n}/{len(steps)} : {line}\n"} for n, line in enumerate(steps, start=1)]
+
+
+class FakeBuild:
+    """A build the provider posted: its query, its headers and its Dockerfile, and its output's progress."""
+
+    def __init__(self, params: dict[str, Any], headers: dict[str, str], dockerfile: str) -> None:
+        self.params = params
+        self.headers = headers
+        self.dockerfile = dockerfile
+        # Set once the build's output has been read to its end, and once its connection is closed.
+        self.read = False
+        self.closed = False
+
+
+class FakeBuildResponse:
+    """The build endpoint's answer: its output as lines, held at :attr:`FakeDocker.build_gate` where one is set."""
+
+    # A fake answer rides no engine connection.
+    connection = None
+
+    def __init__(self, docker: FakeDocker, build: FakeBuild) -> None:
+        self._docker = docker
+        self._build = build
+        self.content = self._lines()
+
+    async def _lines(self) -> AsyncIterator[bytes]:
+        if self._docker.build_gate is not None:
+            await self._docker.build_gate.wait()
+        messages = self._docker.build_answer(self._build.dockerfile)
+        for message in messages:
+            yield json.dumps(message).encode() + b"\r\n"
+        if self._docker.build_tags and not any("error" in message for message in messages):
+            user = [line for line in self._build.dockerfile.splitlines() if line.startswith("USER ")][-1]
+            self._docker.store_images[self._build.params["t"]] = FakeImage(
+                f"sha256:built-{len(self._docker.builds)}",
+                user=user.removeprefix("USER "),
+                labels=json.loads(self._build.params["labels"]),
+            )
+        self._build.read = True
+
+    async def __aenter__(self) -> FakeBuildResponse:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        # A release before the output's end closes the connection.
+        if not self._build.read:
+            self._build.closed = True
 
 
 class FakeDocker:
@@ -573,25 +1038,70 @@ class FakeDocker:
         self.images = _Images(self)
         self.networks = _Networks(self)
         self.store_containers: list[FakeContainer] = []
-        self.containers_by_name: dict[str, FakeContainer] = {}
         self.store_volumes: dict[str, FakeVolume] = {}
-        self.store_images: set[str] = set()
-        self.store_networks: set[str] = set()
+        self.store_images: dict[str, FakeImage] = {}
+        self.deleted_images: list[str] = []
+        # Every build the provider posted, how the engine answers one, and, when set, what its output waits for.
+        self.builds: list[FakeBuild] = []
+        self.build_answer: Callable[[str], list[dict[str, Any]]] = answer_build
+        self.build_gate: asyncio.Event | None = None
+        # Whether a build whose output carries no error is tagged; one is not where the engine went away mid-build.
+        self.build_tags = True
+        # The networks that stand, by name, as the engine lists each.
+        self.store_networks: dict[str, dict[str, Any]] = {}
         self.network_configs: list[dict[str, Any]] = []
         self.pulled: list[str] = []
-        self.volume_create_fails = False
-        # Applied to every container this engine creates (sessions and the internal
-        # readiness-probe container alike).
-        self.default_exec_by_cmd: Callable[[list[str]], tuple[list[tuple[int, bytes]], int]] | None = None
+        # The names of the volumes the engine's driver fails to create.
+        self.volume_create_failures: set[str] = set()
         self.default_block_reads = False
-        # When set, the next ``containers.create`` raises ``DockerError(create_error)``
-        # (the readiness probe container is the FIRST create on a gated path).
+        # When set, the next ``containers.create`` raises ``DockerError(create_error)``.
         self.create_error: int | None = None
         # When set, the next ``containers.create`` raises a connection-level ``OSError``.
         self.create_conn_error = False
         # Applied as ``delete_error`` to every container this engine creates.
         self.default_delete_error: int | None = None
+        # Every helper container the provider ran, and how the engine answers a helper's script.
+        self.helpers: list[FakeHelperContainer] = []
+        self.helper_answer: Callable[[str], HelperAnswer] = answer_helper
+        # Every event stream the provider opened; when set, opening one raises this.
+        self.event_streams: list[FakeEventResponse] = []
+        self.events_error: BaseException | None = None
         self._id_counter = 0
+
+    @property
+    def helper_scripts(self) -> list[str]:
+        return [helper.script for helper in self.helpers]
+
+    @asynccontextmanager
+    async def _query(
+        self,
+        path: str,
+        method: str = "GET",
+        *,
+        params: dict[str, Any] | None = None,
+        headers: dict[str, str] | None = None,
+        data: bytes | None = None,
+        timeout: Any = None,
+    ) -> AsyncIterator[FakeEventResponse | FakeBuildResponse]:
+        if (path, method) == ("build", "POST"):
+            assert params is not None
+            assert headers is not None
+            assert data is not None
+            build = FakeBuild(params, headers, dockerfile_of(data))
+            self.builds.append(build)
+            yield FakeBuildResponse(self, build)
+            return
+        assert (path, method, params) == ("events", "GET", {"filters": json.dumps({"type": ["daemon"]})})
+        if self.events_error is not None:
+            raise self.events_error
+        response = FakeEventResponse()
+        self.event_streams.append(response)
+        yield response
+
+    def end_event_streams(self) -> None:
+        """End every event stream open, as an engine that restarts does."""
+        for stream in self.event_streams:
+            stream.content.ended.set()
 
     def next_id(self) -> str:
         self._id_counter += 1
@@ -602,10 +1112,82 @@ class FakeDocker:
         container = next(c for c in self.store_containers if any(e.id == exec_id for e in c.execs))
         return await container.attach_exec(exec_id)
 
-    def seed_image(self, image: str) -> None:
-        self.store_images.add(image)
+    def mounted_volume(self, source: str) -> FakeVolume:
+        """The volume a container's mount binds: the named one, made anew where none stands, or an anonymous one."""
+        volume = self.store_volumes.get(source)
+        if volume is None or volume.deleted:
+            volume = FakeVolume(source)
+            if source:
+                self.store_volumes[source] = volume
+        return volume
+
+    def seed_image(self, image: str, *, user: str = "") -> None:
+        self.store_images[image] = FakeImage(f"sha256:{image}", user=user)
+
+
+# The engine's own image, as a deployment pins it, for the one-shot container that programs its filter.
+NETFILTER_IMAGE = "docker:28-dind-rootless@sha256:" + "0" * 64
 
 
 @pytest.fixture
 def fake_docker() -> FakeDocker:
-    return FakeDocker()
+    """An engine holding its own image, as a deployment's does."""
+    docker = FakeDocker()
+    docker.seed_image(NETFILTER_IMAGE)
+    return docker
+
+
+# -- The provider and its sessions over the fakes ----------------------------------
+
+
+def docker_settings(**fields: Any) -> DockerSandboxSettings:
+    """The provider's settings for an engine at ``tcp://engine:2376``, ``fields`` set over them."""
+    settings: dict[str, Any] = {"host": "tcp://engine:2376", "netfilter_image": NETFILTER_IMAGE}
+    settings.update(fields)
+    return DockerSandboxSettings(**settings)
+
+
+def engine_error(exc: DockerError) -> SandboxError:
+    """``exc`` typed as the engine connection of every session types it."""
+    return EngineConnection(docker_settings).engine_error(exc)
+
+
+def docker_sandbox(fake_docker: FakeDocker, **settings_fields: Any) -> DockerSandbox:
+    """The provider on ``fake_docker`` under :func:`docker_settings` of ``settings_fields``, its permissive policy
+    bound."""
+    return with_permissive_policy(
+        DockerSandbox(docker=fake_docker, attach=fake_docker.attach_exec, settings=docker_settings(**settings_fields))
+    )
+
+
+def session_spec(**fields: Any) -> SandboxSessionSpec:
+    """An ephemeral ``egress`` spec on ``img:1`` under the key ``ws1``, ``fields`` set over it."""
+    spec: dict[str, Any] = {
+        "image": "img:1",
+        "workspace_key": "ws1",
+        "durability": "ephemeral",
+        "network": "egress",
+        "home_path": "/home/user",
+        "ttl_seconds": 300,
+    }
+    spec.update(fields)
+    return SandboxSessionSpec(**spec)
+
+
+def container_session(
+    container: FakeContainer,
+    *,
+    attach: ExecAttacher | None = None,
+) -> DockerSandboxSession:
+    """A session on ``container`` with no engine behind it, its execs attached by ``attach``, the container's own
+    where none is given."""
+    sandbox = DockerSandbox(
+        docker=object(), attach=container.attach_exec if attach is None else attach, settings=docker_settings()
+    )
+    return DockerSandboxSession(
+        sandbox=sandbox,
+        engine=sandbox._engine,
+        session_id=container.id,
+        container=container,
+        home_path="/home/user",
+    )

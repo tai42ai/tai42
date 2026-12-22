@@ -19,6 +19,7 @@ from click.testing import CliRunner
 from redis.exceptions import ConnectionError as RedisConnectionError
 from tai42_cli import app as app_module
 from tai42_kit.clients import PostgresConnectionSettings
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.db import AdminIdentityIncompleteError, DatabaseNotConfiguredError
 from tai42_kit.settings import NotConfiguredError
 from tests.marketplace._specs import install_row, make_spec
@@ -31,6 +32,9 @@ from tai42_skeleton.db import MigrationChainDiscovery
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.environments.layout import BuildInput, server_dir, write_build_record
 from tai42_skeleton.marketplace.environments.swap import point_current
+
+from .._fakes.client_ctx import client_ctx_raising
+from .conftest import InstalledRowsStore
 
 
 def test_redact_url_masks_userinfo() -> None:
@@ -90,12 +94,7 @@ def test_probe_redis_fails_and_redacts_password(monkeypatch: pytest.MonkeyPatch)
         lambda: fake_settings,
     )
 
-    @asynccontextmanager
-    async def _refusing(*args, **kwargs):
-        raise RedisConnectionError("Connection refused")
-        yield  # pragma: no cover - unreachable, marks this an async generator
-
-    monkeypatch.setattr(doctor_checks, "client_ctx", _refusing)
+    monkeypatch.setattr(doctor_checks, "client_ctx", client_ctx_raising(RedisConnectionError, "Connection refused"))
 
     check = asyncio.run(doctor_checks._probe_redis())
 
@@ -143,34 +142,15 @@ class _FakePool:
         yield self._conn
 
 
-def _yielding(pool: _FakePool):
-    @asynccontextmanager
-    async def factory(*args: object, **kwargs: object):
-        yield pool
-
-    return factory
-
-
-def _refusing():
-    import psycopg
-
-    @asynccontextmanager
-    async def factory(*args: object, **kwargs: object):
-        raise psycopg.OperationalError("connection refused")
-        yield  # pragma: no cover - unreachable, marks this an async generator
-
-    return factory
-
-
 def test_probe_postgres_ok(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor_checks, "client_ctx", _yielding(_FakePool(_FakeConn())))
+    monkeypatch.setattr(doctor_checks, "client_ctx", client_ctx_yielding(_FakePool(_FakeConn())))
     check = asyncio.run(doctor_checks._probe_postgres(_TARGET))
     assert check.status == doctor_checks.OK
     assert "db:5432/tai" in check.detail
 
 
 def test_probe_postgres_fail_reports_target(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(doctor_checks, "client_ctx", _refusing())
+    monkeypatch.setattr(doctor_checks, "client_ctx", client_ctx_raising(psycopg.OperationalError, "connection refused"))
     check = asyncio.run(doctor_checks._probe_postgres(_TARGET))
     assert check.status == doctor_checks.FAIL
     assert "cannot connect to db:5432/tai" in check.detail
@@ -183,20 +163,10 @@ _CONNECTION_REFUSALS = pytest.mark.parametrize(
 )
 
 
-def _unusable_connection(refusal: Exception):
-    @asynccontextmanager
-    async def factory(*args: object, **kwargs: object):
-        # Raised at DSN/URL construction, before any connect.
-        raise refusal
-        yield  # pragma: no cover - unreachable, marks this an async generator
-
-    return factory
-
-
 @_CONNECTION_REFUSALS
 def test_probe_postgres_clean_on_an_unusable_connection(monkeypatch: pytest.MonkeyPatch, refusal: Exception) -> None:
     # The kit's named connection error becomes a clean FAIL check line, not a traceback.
-    monkeypatch.setattr(doctor_checks, "client_ctx", _unusable_connection(refusal))
+    monkeypatch.setattr(doctor_checks, "client_ctx", client_ctx_raising(type(refusal), str(refusal)))
     check = asyncio.run(doctor_checks._probe_postgres(_TARGET))
     assert check.status == doctor_checks.FAIL
     assert check.detail == str(refusal)
@@ -209,7 +179,7 @@ def test_probe_redis_clean_on_an_unusable_connection(monkeypatch: pytest.MonkeyP
         "tai42_skeleton.connectors.settings.connector_store_settings",
         lambda: fake_settings,
     )
-    monkeypatch.setattr(doctor_checks, "client_ctx", _unusable_connection(refusal))
+    monkeypatch.setattr(doctor_checks, "client_ctx", client_ctx_raising(type(refusal), str(refusal)))
     check = asyncio.run(doctor_checks._probe_redis())
     assert check.status == doctor_checks.FAIL
     assert check.detail == str(refusal)
@@ -318,11 +288,7 @@ def test_probe_redis_ok(monkeypatch: pytest.MonkeyPatch) -> None:
         async def ping(self) -> bool:
             return True
 
-    @asynccontextmanager
-    async def _ok(*args: object, **kwargs: object):
-        yield _PingClient()
-
-    monkeypatch.setattr(doctor_checks, "client_ctx", _ok)
+    monkeypatch.setattr(doctor_checks, "client_ctx", client_ctx_yielding(_PingClient()))
     check = asyncio.run(doctor_checks._probe_redis())
     assert check.status == doctor_checks.OK
     assert "connected to redis://cache:6379/0" in check.detail
@@ -498,7 +464,7 @@ def test_broken_installed_metadata_is_a_clean_failure(
         return Manifest.model_validate({"default_routers": "none"})
 
     monkeypatch.setattr(server, "_read_boot_manifest", _read_boot_manifest)
-    monkeypatch.setattr(instance, "app", server)
+    monkeypatch.setattr(instance, "_app", server)
 
     result = CliRunner().invoke(app_module.app, argv)
 
@@ -508,16 +474,6 @@ def test_broken_installed_metadata_is_a_clean_failure(
 
 
 # -- the plugin environment checks -----------------------------------------------------
-
-
-class _Store:
-    def __init__(self, rows: list[object], events: list[str]) -> None:
-        self._rows = rows
-        self._events = events
-
-    async def list_installed(self) -> list[object]:
-        self._events.append("store:list")
-        return self._rows
 
 
 def _plugin_probe_seams(monkeypatch: pytest.MonkeyPatch, plugins_dir: Path | None, rows: list[object]) -> list[str]:
@@ -531,7 +487,9 @@ def _plugin_probe_seams(monkeypatch: pytest.MonkeyPatch, plugins_dir: Path | Non
         events.append("lock:release")
 
     monkeypatch.setattr("tai42_skeleton.marketplace.locks.fleet_lock_shared", _shared)
-    monkeypatch.setattr("tai42_skeleton.marketplace.store.MarketplaceInstallStore", lambda: _Store(rows, events))
+    monkeypatch.setattr(
+        "tai42_skeleton.marketplace.store.MarketplaceInstallStore", lambda: InstalledRowsStore(rows, events)
+    )
     monkeypatch.setattr("tai42_skeleton.marketplace.environments.settings.configured_plugins_dir", lambda: plugins_dir)
     return events
 
@@ -551,7 +509,7 @@ def test_probe_plugins_reads_the_store_under_the_shared_lock_and_fails_a_stale_l
     assert [(c.name, c.status) for c in checks] == [("plugins: layer", doctor_checks.FAIL)]
     assert checks[0].detail == (
         f"plugin environment is out of date: the plugins directory {tmp_path} does not match the install store "
-        "(no current build, missing tai42/toolbox 1.0.0). Run 'tai plugins rebuild' against this deployment, "
+        "(no current build, missing tai42/toolbox 1.0.0). Run 'tai marketplace rebuild' against this deployment, "
         "then start again"
     )
 
@@ -585,7 +543,7 @@ def test_probe_plugins_fails_a_server_directory_the_store_does_not_name_holding_
             doctor_checks.FAIL,
             "plugin environment of server package tai42-fixture-srv is out of date: the plugins directory "
             f"{tmp_path} does not match the install store (holds tai42/srv 1.0.0 not recorded). "
-            "Run 'tai plugins rebuild' against this deployment, then start again",
+            "Run 'tai marketplace rebuild' against this deployment, then start again",
         ),
     ]
 
@@ -604,7 +562,7 @@ def test_probe_plugins_reports_a_left_over_server_directory_with_no_current_buil
             "plugins: server tai42-fixture-srv",
             doctor_checks.INFO,
             "left over: the install store names no plugin in it; the next install, update or uninstall of a "
-            "packaged plugin, or 'tai plugins rebuild', deletes it",
+            "packaged plugin, or 'tai marketplace rebuild', deletes it",
         ),
     ]
 

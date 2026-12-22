@@ -95,6 +95,7 @@ class PresetsFacet(_Facet):
         every content check stays on.
         """
         from tai42_skeleton.operations.presets import _create_preset_core, _create_response
+        from tai42_skeleton.presets.store import stored_preset_ownership
 
         combos = extensions or []
         record, report, cross = await _create_preset_core(
@@ -121,6 +122,7 @@ class PresetsFacet(_Facet):
             input_map=input_map,
             output_map=output_map,
             active_version=record.active_version,
+            ownership=stored_preset_ownership(record),
             report=report,
             cross=cross,
         )
@@ -242,7 +244,7 @@ class PresetsFacet(_Facet):
         if not component_store_configured(SKELETON_COMPONENT):
             return {}
         raw = await self._app._versioned_store.list_active_version_and_body("preset")
-        return {name: (version, stored_preset_body(name, body)) for name, (version, body) in raw.items()}
+        return {name: (version, stored_preset_body(body)) for name, (version, body) in raw.items()}
 
     async def list_version_bodies(self) -> dict[str, list[tuple[int, PresetBody]]]:
         """Every version's ``(version, body)`` of every stored preset, keyed by name, oldest first — one read.
@@ -260,8 +262,7 @@ class PresetsFacet(_Facet):
             return {}
         raw = await self._app._versioned_store.list_every_version_body("preset")
         return {
-            name: [(version, stored_preset_body(name, body)) for version, body in versions]
-            for name, versions in raw.items()
+            name: [(version, stored_preset_body(body)) for version, body in versions] for name, versions in raw.items()
         }
 
     async def get_active_versioned_body(self, name: str) -> tuple[int, PresetBody]:
@@ -283,7 +284,7 @@ class PresetsFacet(_Facet):
             version, body = await self._app._versioned_store.get_active_version_and_body("preset", name)
         except DocumentNotFoundError as exc:
             raise PresetNotFoundError(name) from exc
-        return version, stored_preset_body(name, body)
+        return version, stored_preset_body(body)
 
     async def used_by(self, name: str) -> list[str]:
         """The other presets whose active bodies compose preset ``name`` as a tool, sorted.

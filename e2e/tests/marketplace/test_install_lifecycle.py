@@ -14,12 +14,13 @@ import pytest
 
 from tai42_e2e.fixture_catalog import ALPHA_PACKAGE, ALPHA_REF
 from tai42_e2e.marketplace import MarketplaceService
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.stack import TaiStack
 
 from ._market_support import (
+    FIXTURE_INDEX_LEG,
     api_tool_names,
     image_holds,
-    installed_refs,
     layer_holds,
     plugin_absent,
     uninstall_and_assert_clean,
@@ -27,6 +28,7 @@ from ._market_support import (
 )
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",
@@ -64,7 +66,7 @@ async def test_install_go_live_and_uninstall(
     assert layer_holds(stack, ALPHA_PACKAGE)
     assert not image_holds(ALPHA_PACKAGE)
 
-    installed = await installed_refs(stack)
+    installed = await installed_refs(stack.api())
     assert set(installed) == {ALPHA_REF}
     row = installed[ALPHA_REF]
     assert row["version"] == "0.1.0"

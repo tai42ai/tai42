@@ -15,10 +15,10 @@ import time
 from datetime import UTC, datetime
 
 import pytest
-from tai42_contract.channels import ChannelDeliveryError, SendOutcome
+from tai42_contract.channels import ChannelDeliveryError, ChannelNotification, SendOutcome
 from tai42_contract.conversations import DeliveryReceipt, Person, TargetConversationConfig
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
-from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
@@ -36,13 +36,18 @@ from .conftest import (
     _channel_route,
     _FakeApp,
     create_record,
+    install_send_channel,
     keys_naming,
     owned_keys,
     past_deadline,
     send_records,
     standing_person,
 )
-from .test_delivery_channel import FakeChannel as ChunkChannel
+from .delivery_harness import ScriptedSendChannel
+
+# Every ``notify_user`` send also writes the in-app notifications feed, and with its interactions
+# store configured an erase also cancels the parks on the threads it deletes.
+pytestmark = pytest.mark.usefixtures("sink_redis", "interactions_parks", "delivery_spawns_closed")
 
 _IDENTITY = "+15550001111"
 _ADDRESS = "+15550002222"
@@ -52,18 +57,8 @@ _PERSON_THREAD = person_thread_id(_PERSON)
 
 
 @pytest.fixture(autouse=True)
-def _no_grace_confirms(monkeypatch):
-    monkeypatch.setattr(delivery_module, "_spawn", lambda coro: coro.close())
-
-
-@pytest.fixture(autouse=True)
 def _capped(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_MAX_MESSAGE_CHARS", '{"twilio": 1600}')
-
-
-def _install[C: FakeChannel](monkeypatch, channel: C) -> C:
-    monkeypatch.setattr(notify_module, "resolve_channel", lambda name: channel)
-    return channel
 
 
 def _record(message_id: str, *, thread: str = _THREAD, route: str = "line", **update) -> ConversationRecord:
@@ -71,10 +66,9 @@ def _record(message_id: str, *, thread: str = _THREAD, route: str = "line", **up
     fields = {
         "message_id": message_id,
         "route_name": route,
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": thread,
         "client_address": _ADDRESS,
-        "channel": "twilio",
         "our_identity": _IDENTITY,
         "origin": "client",
         "inbound_text": f"ask {message_id}",
@@ -312,7 +306,7 @@ async def test_a_reply_whose_thread_is_forgotten_mid_send_indexes_nothing_and_wa
     async def _forget():
         await lua_env.store.drop_thread("line", _THREAD)
 
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(ChunkChannel("w1", watch=_forget)))
+    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(ScriptedSendChannel("w1", watch=_forget)))
     assert await lua_env.store.claim_delivery("reply-1", time.time(), "t-1", 120) == 1
     record = await lua_env.store.get_record("reply-1")
     assert record is not None
@@ -329,8 +323,10 @@ async def test_a_reply_whose_thread_is_forgotten_mid_send_indexes_nothing_and_wa
 
 
 async def _start(channel: GatedChannel, recipient: str = _ADDRESS) -> asyncio.Future:
-    task = asyncio.ensure_future(notify_user("hello", channel="twilio", recipient=recipient))
-    await channel.entered.wait()
+    task = asyncio.ensure_future(
+        notify_user(ChannelNotification(message="hello", recipient=recipient), channel="twilio")
+    )
+    await wait_reached(channel.entered, "the send entering the channel")
     return task
 
 
@@ -362,7 +358,7 @@ async def test_a_send_completing_into_a_thread_forgotten_meanwhile_is_forgotten(
     lua_env, monkeypatch, caplog, checkpoint_saver
 ):
     await lua_env.manager.put_route(_channel_route())
-    channel = _install(monkeypatch, GatedChannel())
+    channel = install_send_channel(monkeypatch, GatedChannel())
     task = await _start(channel)
 
     await ops.delete_conversation_thread("line", _THREAD)
@@ -378,7 +374,7 @@ async def test_a_send_completing_into_a_thread_forgotten_meanwhile_is_forgotten(
 
 async def test_a_send_raising_after_its_thread_was_forgotten_is_forgotten_and_raises(lua_env, monkeypatch, caplog):
     await lua_env.manager.put_route(_channel_route())
-    channel = _install(monkeypatch, RaisingGatedChannel())
+    channel = install_send_channel(monkeypatch, RaisingGatedChannel())
     task = await _start(channel)
 
     await lua_env.store.drop_thread("line", _THREAD)
@@ -397,7 +393,7 @@ async def test_a_send_raising_after_its_thread_was_forgotten_is_forgotten_and_ra
 async def test_a_send_in_a_linked_person_thread_erased_meanwhile(ends, lua_env, monkeypatch, caplog, checkpoint_saver):
     await lua_env.manager.put_route(_channel_route())
     await _linked_person(lua_env, "line")
-    channel = _install(monkeypatch, RaisingGatedChannel() if ends == "raise" else GatedChannel())
+    channel = install_send_channel(monkeypatch, RaisingGatedChannel() if ends == "raise" else GatedChannel())
     task = await _start(channel, "+" + _PERSON)
     [record] = await send_records(lua_env)
     assert record.thread_id == _PERSON_THREAD
@@ -437,8 +433,8 @@ async def test_a_crashed_send_in_a_forgotten_thread_is_forgotten_by_the_settle(l
         return None
 
     monkeypatch.setattr(sends_module, "_complete", _stopped)
-    _install(monkeypatch, FakeChannel())
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    install_send_channel(monkeypatch, FakeChannel())
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     [record] = await send_records(lua_env)
 
     await lua_env.store.drop_thread("line", _THREAD)
@@ -461,7 +457,7 @@ class _MovingChannel(GatedChannel):
 
     async def notify(self, notification):
         self.entered.set()
-        await self.release.wait()
+        await park_until(self.release)
         if self.fail:
             raise ChannelDeliveryError("the medium refused the send", retryable=False)
         if notification.recipient == "@handle":
@@ -471,11 +467,16 @@ class _MovingChannel(GatedChannel):
 
 async def test_a_send_moving_into_a_forgotten_thread_is_forgotten_and_its_neighbour_lands(lua_env, monkeypatch, caplog):
     await lua_env.manager.put_route(_channel_route())
-    channel = _install(monkeypatch, _MovingChannel())
+    channel = install_send_channel(monkeypatch, _MovingChannel())
     moving = await _start(channel, "@handle")
-    neighbour = asyncio.ensure_future(notify_user("hello", channel="twilio", recipient=_ADDRESS))
-    while len(await send_records(lua_env)) < 2:
-        await asyncio.sleep(0)
+    neighbour = asyncio.ensure_future(
+        notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+    )
+
+    async def _both_begun() -> bool:
+        return len(await send_records(lua_env)) == 2
+
+    await poll_until(_both_begun)
     by_address = {record.client_address: record for record in await send_records(lua_env)}
 
     landing = route_thread_id("line", "12345")
@@ -511,7 +512,7 @@ async def test_a_send_moving_out_of_a_forgotten_thread_is_recorded_where_it_land
         lua_env.store,
         _record("earlier", thread=begin_thread, client_address="@handle", delivery_status=DeliveryStatus.FAILED),
     )
-    channel = _install(monkeypatch, _MovingChannel(fail=ends == "raise"))
+    channel = install_send_channel(monkeypatch, _MovingChannel(fail=ends == "raise"))
     task = await _start(channel, "@handle")
     [record] = await send_records(lua_env)
 

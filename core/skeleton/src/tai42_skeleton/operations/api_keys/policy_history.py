@@ -9,6 +9,7 @@ from tai42_contract.versioning.errors import DocumentNotFoundError, DocumentVers
 
 import tai42_skeleton.operations.api_keys as _pkg
 from tai42_skeleton.access_control import management
+from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -105,7 +106,7 @@ async def rollback_policy(user_id: str, version: int) -> dict[str, Any]:
         restored = await management.restore_policy_body(user_id, target.body)
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc
-    except LastAdminError as exc:
+    except (LastAdminError, DeploymentPrincipalAdminError) as exc:
         raise ConflictError(str(exc)) from exc
     if not restored:
         raise NotFoundError(f"user not found: {user_id!r}")

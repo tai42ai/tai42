@@ -66,7 +66,8 @@ through the batch variant.
 
 ### cache
 
-Branches a tool into a variant that memoizes results by call arguments.
+Branches a tool into a variant that memoizes results by call arguments. A tool whose result
+holds an iterator inside another value must make it a list first: a cached copy of it is empty.
 
 | Variable | Default | Effect |
 | --- | --- | --- |
@@ -81,7 +82,9 @@ its park through the chain variant.
 ### output_schema
 
 Branches a tool into a variant that forces a configured JSON Schema as its output
-schema and validates every result against it.
+schema and validates every result against it. The value it checks is the answer the
+tool gives. A failed call keeps its own error. A tool that pauses hands its question on,
+and what it answers once resumed is not checked.
 
 ### prometheus_metrics
 

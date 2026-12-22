@@ -12,6 +12,8 @@ from tai42_contract.interactions import AnswerFormat, InteractionRequest, MediaI
 from tai42_contract.tools import current_call_chain
 from tai42_kit.clients.impl.redis import RedisClient
 
+from tai42_skeleton.access_control.user import acting_key
+from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.interactions.media import substitute_media
 from tai42_skeleton.interactions.origin import get_interaction_origin
 from tai42_skeleton.interactions.store import InteractionStore
@@ -37,7 +39,7 @@ def build_request(
     channel: str | None,
     recipient: str | None,
     sender_identity: str | None = None,
-    audience: str | None,
+    addressee: Addressee | None,
     stored_media: list[MediaItem] | None,
     park_binding: AsyncParkBinding,
     mode: Literal["sync", "async"],
@@ -45,13 +47,14 @@ def build_request(
     to: Literal["user", "caller"],
     payload: dict[str, Any] | None,
     on_expiry: Literal["kill", "resume"],
+    session: str | None = None,
 ) -> InteractionRequest:
     """Build the durable ``InteractionRequest`` for the question.
 
     Carries its answer format + payload, the digression policy/notice, the deadline window,
-    the delivery channel/recipient/sending identity/audience, the addressing (``to``/``payload``), the expiry
-    disposition, the stored media, and (for an async park) the resolved continuation binding
-    plus the run's captured delivery identity + address.
+    the delivery channel/recipient/sending identity, the addressee (``audience`` and its kind), the
+    addressing (``to``/``payload``), the expiry disposition, the stored media, and (for an async
+    park) the resolved continuation binding plus the run's captured delivery identity + address.
     """
     return InteractionRequest(
         interaction_id=interaction_id,
@@ -76,7 +79,12 @@ def build_request(
         channel=channel,
         recipient=recipient,
         sender_identity=sender_identity,
-        audience=audience,
+        audience=addressee.principal if addressee is not None else None,
+        audience_kind=addressee.kind if addressee is not None else None,
+        # The key the raising run is bound as, off its bound identity; None for an account-bound run.
+        key=acting_key(),
+        # The session whose ask this is; None for an ask of a run that is no session.
+        session=session,
         # Origin of the raising run (a background tool-run id), read from the
         # contextvar the run binds; None outside a bound tool run.
         origin=get_interaction_origin(),
@@ -98,12 +106,10 @@ def build_request(
         # binding is empty); every ask of a run stores the SAME pair, no ``to`` branch.
         run_delivery_id=park_binding.run_delivery_id,
         delivery=park_binding.delivery,
-        # The door's merged binding + the run input it saw + the door id, captured at park time so
-        # the deferred UPDATES apply once at the run's real terminal. All None when the run carried
-        # no state binding (and for a sync ask, whose binding is empty).
+        # The state binding of the door that started the run, so its UPDATES apply once at the run's
+        # real terminal. None when the run carried no state binding (and for a sync ask, whose
+        # binding is empty).
         deferred_binding=park_binding.deferred_binding,
-        run_input=park_binding.run_input,
-        door_id=park_binding.door_id,
         # The chained calls the parking run is nested under (empty for a sync ask, whose binding is
         # empty), so the platform admits the run's chain re-entry from inside its drive of this park.
         chain_keys=list(park_binding.chain_keys),
@@ -132,20 +138,22 @@ async def persist_question(
     channel: str | None,
     recipient: str | None,
     sender_identity: str | None = None,
-    audience: str | None,
-    media: list[MediaItem | dict[str, Any]] | None,
+    addressee: Addressee | None,
+    media: list[MediaItem] | None,
     mode: Literal["sync", "async"],
     expiry_at: Any,
     to: Literal["user", "caller"],
     payload: dict[str, Any] | None,
     on_expiry: Literal["kill", "resume"],
+    session: str | None = None,
 ) -> list[MediaItem] | None:
     """Open the persist connection, substitute media, build the request, reserve the slot, and write it.
 
     Reserves the concurrency slot under ``max_concurrent`` (raising
     ``InteractionLimitError`` at the cap). A park for a run that was taken down is refused by the
-    store with :class:`~tai42_contract.interactions.ParkRunTakenDownError`, which propagates out of
-    the ask. Returns the stored media list (the same items the
+    store with :class:`~tai42_contract.interactions.ParkRunTakenDownError`, and a session's ask
+    the machinery holds withdrawn with :class:`~tai42_skeleton.interactions.store.AskWithdrawnError`; each
+    propagates out of the ask. Returns the stored media list (the same items the
     durable record and any channel delivery carry). Reads the interactions settings at each use,
     never keeping an instance across an await.
     """
@@ -185,7 +193,7 @@ async def persist_question(
             channel=channel,
             recipient=recipient,
             sender_identity=sender_identity,
-            audience=audience,
+            addressee=addressee,
             stored_media=stored_media,
             park_binding=park_binding,
             mode=mode,
@@ -193,6 +201,7 @@ async def persist_question(
             to=to,
             payload=payload,
             on_expiry=on_expiry,
+            session=session,
         )
         ticket = callback.ticket if callback is not None else None
         ticket_ttl = callback.ticket_ttl if callback is not None else None

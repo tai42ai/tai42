@@ -9,31 +9,16 @@ from tai42_skeleton.conversations.cache import get_conversations_manager
 
 
 async def register_conversation_completion_tools() -> None:
-    """Force-register the two hidden completion-delivery tools.
+    """Force-register the hidden completion-delivery tool ``deliver_tool_completion``.
 
-    The continuations a parked turn's resumed outcome is delivered through: ``conversation_deliver``
-    for a parked AGENT turn (the agent's own final answer) and ``deliver_tool_completion`` for a
-    parked TOOL turn (the terminal outcome mapped through the route's ``reply_expr``).
-
-    Both are mandatory bridge mechanisms (never operator-excludable catalog tools), so each is
-    registered ``force=True`` and ``TOOL_META_HIDDEN`` — never offered to a model, reached only
-    when a resumed run's resumer fires it. Registered in every epoch build, so the completion
-    continuation the turn engine binds always resolves.
+    The continuation a parked tool turn's resumed outcome is delivered through, mapped through the
+    route's ``reply_expr``. A mandatory bridge mechanism (never an operator-excludable catalog tool),
+    registered ``force=True`` and ``TOOL_META_HIDDEN`` — never offered to a model, reached only when a
+    resumed run's resumer fires it. Registered in every epoch build, so the completion continuation
+    the turn engine binds always resolves.
     """
-    from tai42_skeleton.conversations.turn import (
-        COMPLETION_TOOL_NAME,
-        DELIVER_TOOL_COMPLETION_NAME,
-        deliver_agent_completion,
-        deliver_tool_completion,
-    )
+    from tai42_skeleton.conversations.turn import DELIVER_TOOL_COMPLETION_NAME, deliver_tool_completion
 
-    tai42_app.tools.tool(
-        deliver_agent_completion,
-        name=COMPLETION_TOOL_NAME,
-        tags={"conversations"},
-        meta={TOOL_META_HIDDEN: True},
-        force=True,
-    )
     tai42_app.tools.tool(
         deliver_tool_completion,
         name=DELIVER_TOOL_COMPLETION_NAME,
@@ -44,12 +29,13 @@ async def register_conversation_completion_tools() -> None:
 
 
 async def redrive_pending_conversations() -> None:
-    """Resume every unfinished conversation record on boot, so nothing is stranded across a restart.
+    """Resume on boot the conversation records a stopped process left stranded.
 
-    Intake re-drive must run FIRST: it gives every stranded ``accepted`` record a terminal
-    outcome, which is work the delivery re-drive then picks up. No-op with no backend. The
-    periodic sweep is established separately (post-swap), so it starts once the swap has
-    retired the previous generation's sweep, rather than while this handler runs during the
+    The intake re-drive settles the stranded ``accepted`` records and sends the replies they owe.
+    The delivery re-drive resumes the records whose delivery a stopped process left; a reply minted
+    less than a delivery lease ago is left to its minting worker and the periodic sweep. No-op
+    with no backend. The sweep is established separately (post-swap), so it starts once the swap
+    has retired the previous generation's sweep, rather than while this handler runs during the
     generation's build at reload.
     """
     if not get_conversations_manager().durable:
@@ -65,8 +51,8 @@ def start_conversations_delivery_sweep() -> None:
 
     Run at boot and after every epoch swap, both ON the serving loop, so the sweep task
     attaches to the loop its deliveries run on and retires with its generation. The sweep
-    is what recovers a record whose worker died holding a still-live lease. No-op with no
-    backend.
+    is what recovers a record whose worker died holding a still-live lease, or before its
+    first claim. No-op with no backend.
     """
     if not get_conversations_manager().durable:
         return

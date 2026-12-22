@@ -7,6 +7,7 @@ import json
 import httpx
 import pytest
 
+from .ascii_locale import run_cli_under_ascii_locale
 from .remote_harness import Handler, data_response, run_cli, visible
 
 
@@ -124,6 +125,20 @@ def test_config_profile_set_reads_env_file(monkeypatch: pytest.MonkeyPatch, tmp_
 
     result = run_cli(monkeypatch, handler, ["config", "profile", "set", "staging", "--env-file", str(env_file)])
     assert result.exit_code == 0, result.output
+
+
+@pytest.mark.parametrize("command", [["config", "env", "set"], ["config", "profile", "set", "staging"]])
+@pytest.mark.parametrize("source", ["--env-file", "--stdin"])
+def test_env_assignments_are_read_as_utf8_whatever_the_locale(tmp_path, command: list[str], source: str) -> None:
+    band = b"GREETING=caf\xc3\xa9\n"
+    env_file = tmp_path / "band.env"
+    env_file.write_bytes(band)
+    args = [*command, "--env-file", str(env_file)] if source == "--env-file" else [*command, "--stdin"]
+
+    exit_code, output, bodies = run_cli_under_ascii_locale(args, stdin=band)
+
+    assert exit_code == 0, output
+    assert [body["env"] for body in bodies] == [{"GREETING": "caf\u00e9"}]
 
 
 def test_config_profile_set_reads_stdin(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -371,11 +386,13 @@ def test_config_env_set_env_file_empty_errors(monkeypatch: pytest.MonkeyPatch, t
     assert "no KEY=VALUE assignments" in result.output
 
 
-def test_config_env_set_missing_env_file_fails_at_parse(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+def test_config_env_set_missing_env_file_is_a_usage_error_naming_it(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
     missing = tmp_path / "nope.env"
     result = run_cli(monkeypatch, _capture_env_handler({}), ["config", "env", "set", "--env-file", str(missing)])
-    assert result.exit_code != 0
-    assert "--env-file" in result.output
+    assert result.exit_code == 2, result.output
+    output = visible(result.output)
+    assert "--env-file" in output
+    assert f"cannot read '{missing}': [Errno 2] No such file or directory" in output
 
 
 def test_config_env_set_reads_stdin(monkeypatch: pytest.MonkeyPatch) -> None:

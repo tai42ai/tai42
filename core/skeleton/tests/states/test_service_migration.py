@@ -32,6 +32,8 @@ from tai42_skeleton.states.service import migration as migration_mod
 from .fake_service_store import FakeStatesStore, _FakeApp, _subject, _template_doc
 from .guarded_writes import guarded
 
+pytestmark = pytest.mark.usefixtures("door_context")
+
 
 @pytest.fixture(autouse=True)
 def _bound_app() -> Iterator[None]:
@@ -195,7 +197,7 @@ async def test_a_program_past_its_budget_changes_nothing(
         raise JqBudgetExceededError("jq evaluation exceeded 10s (JQ_TIMEOUT_SECONDS); its worker was killed")
 
     monkeypatch.setattr(migration_mod, "run_jq_bounded", _killed)
-    with pytest.raises(MigrationFailedError, match=r"agent/a thread/t1: jq evaluation exceeded 10s"):
+    with pytest.raises(MigrationFailedError, match=r"agent/a case/c1: jq evaluation exceeded 10s"):
         await states.put_declaration(_decl(_NEW), migration=StateMigration(program="."))
     assert _tables(store) == before
 

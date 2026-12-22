@@ -24,17 +24,10 @@ variant is a coroutine tool and builds its document on the worker's event loop; 
 is sync, and that door runs it on an executor thread of the uvicorn worker, so the load also
 allocates documents on those threads. The path:
 
-- ``POST /api/run-tool`` is the operation route ``run_tool`` (``tai42_skeleton/routers/tools.py:83``,
-  ``RUN_TOOL_PATH`` at ``routers/paths.py:18``) over ``tai42_skeleton/operations/tools.py:237``;
-- that operation starts the run with ``tai42_app.tools.run_tool(..., offload_sync=True)``
-  (``operations/tools.py:289``), the facet that forwards to the tool binding
-  (``tai42_skeleton/app/facets/tools.py:80``);
-- the binding's ``run_tool`` dispatches through ``_dispatch_tool``
-  (``tai42_skeleton/tools/binding/dispatch.py:104``), which sets
-  ``offload = offload_sync and not inspect.iscoroutinefunction(resolved_fn)`` (``dispatch.py:165``),
-  true for the sync probe, and builds ``_validation_wrapper(resolved_fn, offload)`` (``dispatch.py:171``);
-- that wrapper calls ``asyncio.to_thread(resolved_fn, **kwargs)``
-  (``tai42_skeleton/tools/binding/arguments.py:30``), the loop's default executor.
+- ``POST /api/run-tool`` runs its tool with ``offload_sync=True``;
+- the tool binding offloads a tool under that flag when its function is no coroutine function,
+  true for the sync probe alone;
+- an offloaded function runs through ``asyncio.to_thread``, on the loop's default executor.
 
 Before the load, once the document's size is checked, the test brings the serve's tree to its
 full shape: a compute pool starts in a uvicorn worker on that worker's first job, and the shared
@@ -87,7 +80,6 @@ import logging
 import time
 from collections.abc import Callable
 from pathlib import Path
-from typing import Any
 
 import pytest
 from tai42_kit.compute.settings import ComputeSettings
@@ -103,8 +95,10 @@ from tai42_e2e.memory_budget import (
     check_idle_return,
     check_turnover,
 )
+from tai42_e2e.probe_records import record_values
 from tai42_e2e.rss import ServeMemory, serve_memory
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import run_result
 from tai42_e2e.waiting import wait_for_async
 
 pytestmark = [
@@ -147,17 +141,10 @@ MEMORY_BRING_UP_ROUNDS_PER_WORKER = 8
 MEMORY_POOL_SIZE: int = ComputeSettings.model_fields["workers"].default
 
 
-async def _run_tool(api: ApiClient, tool_name: str, arguments: dict[str, Any]) -> Any:
-    """The value ``tool_name`` returned through the sync run-tool door."""
-    outcome = await api.post("/api/run-tool", json={"tool_name": tool_name, "arguments": arguments})
-    assert outcome["kind"] == "result", f"{tool_name} did not answer with a result: {outcome}"
-    return outcome["result"]
-
-
 async def _chain(api: ApiClient, program: str) -> None:
     """One chained call: the document, then ``program`` over it, then ``e2e_record`` with the
     object the program emits."""
-    await _run_tool(
+    await run_result(
         api,
         "e2e_document_chain",
         {
@@ -170,14 +157,10 @@ async def _chain(api: ApiClient, program: str) -> None:
 
 async def _direct(api: ApiClient) -> None:
     """One plain call of the sync document probe; only its entry count is kept."""
-    document = await _run_tool(api, "e2e_document", {"items": MEMORY_DOCUMENT_ITEMS})
+    document = await run_result(api, "e2e_document", {"items": MEMORY_DOCUMENT_ITEMS})
     assert len(document["items"]) == MEMORY_DOCUMENT_ITEMS, (
         f"e2e_document answered {len(document['items'])} entries, not {MEMORY_DOCUMENT_ITEMS}"
     )
-
-
-def _record_values(stack: TaiStack, key: str) -> list[str]:
-    return [json.loads(record)["value"] for record in stack.records(key)]
 
 
 def _assert_allocator_env(pid: int) -> None:
@@ -270,7 +253,7 @@ async def test_serve_memory_stays_bounded_under_repeated_jq_load(
     _assert_allocator_env(root_pid)
 
     # The load is what it claims: a document of the floor's size, reaching jq as an array.
-    document = await _run_tool(api, "e2e_document", {"items": MEMORY_DOCUMENT_ITEMS})
+    document = await run_result(api, "e2e_document", {"items": MEMORY_DOCUMENT_ITEMS})
     document_text_bytes = len(json.dumps(document, separators=(",", ":")))
     assert document_text_bytes >= MEMORY_DOCUMENT_TEXT_FLOOR, (
         f"the document renders {document_text_bytes} bytes of JSON, below the {MEMORY_DOCUMENT_TEXT_FLOOR} floor"
@@ -284,7 +267,7 @@ async def test_serve_memory_stays_bounded_under_repeated_jq_load(
         memory_stack.config.workers,
         f'{{key: "{probe_key}", value: (.items | length | tostring)}}',
     )
-    assert _record_values(memory_stack, probe_key) == [str(MEMORY_DOCUMENT_ITEMS)] * probe_calls, (
+    assert record_values(memory_stack, probe_key) == [str(MEMORY_DOCUMENT_ITEMS)] * probe_calls, (
         f"jq did not receive the document as an array of {MEMORY_DOCUMENT_ITEMS} entries: "
         f"{memory_stack.records(probe_key)}"
     )
@@ -332,6 +315,6 @@ async def test_serve_memory_stays_bounded_under_repeated_jq_load(
     check_turnover(warm, end)
     for index, key in enumerate(keys):
         expected = [f"item-{index}"] * MEMORY_REPLAYS
-        assert _record_values(memory_stack, key) == expected, (
+        assert record_values(memory_stack, key) == expected, (
             f"program {index} did not record once per replay: {memory_stack.records(key)}"
         )

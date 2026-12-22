@@ -12,6 +12,7 @@ from tai42_contract.hooks.models import HookParams
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.hooks.cache import get_hooks_manager
+from tai42_skeleton.hooks.managers.base_hooks_manager import HOOK_DOOR
 from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
 from tai42_skeleton.hooks.managers.redis_hooks_manager import RedisHooksManager
 from tai42_skeleton.hooks.runs.models import HookRun
@@ -93,15 +94,35 @@ async def test_hook_count_reflects_live_in_memory_hooks():
     assert manager.hook_count == 0
     await manager.register(
         HookParams(
-            name="a", topic="events", tool="forward", execution_key="k-fire", execution_key_fingerprint="fp-fire"
+            owner="k-fire",
+            name="a",
+            topic="events",
+            target_kind="tool",
+            target_name="forward",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
         )
     )
     await manager.register(
-        HookParams(name="b", topic="events", tool="notify", execution_key="k-fire", execution_key_fingerprint="fp-fire")
+        HookParams(
+            owner="k-fire",
+            name="b",
+            topic="events",
+            target_kind="tool",
+            target_name="notify",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
+        )
     )
     await manager.register(
         HookParams(
-            name="c", topic="signals", tool="process", execution_key="k-fire", execution_key_fingerprint="fp-fire"
+            owner="k-fire",
+            name="c",
+            topic="signals",
+            target_kind="tool",
+            target_name="process",
+            runs_as="k-fire",
+            runs_as_fingerprint="fp-fire",
         )
     )
     # Counts across every topic bucket.
@@ -120,7 +141,13 @@ async def test_reset_warns_naming_count_and_drops_in_memory_hooks(monkeypatch, c
         assert isinstance(manager, InMemoryHooksManager)
         await manager.register(
             HookParams(
-                name="h1", topic="events", tool="forward", execution_key="k-fire", execution_key_fingerprint="fp-fire"
+                owner="k-fire",
+                name="h1",
+                topic="events",
+                target_kind="tool",
+                target_name="forward",
+                runs_as="k-fire",
+                runs_as_fingerprint="fp-fire",
             )
         )
         assert manager.hook_count == 1
@@ -259,6 +286,7 @@ def _job(run_id: str) -> HookRun:
         attempts=0,
         next_attempt_at=0.0,
         created_at=0.0,
+        door=HOOK_DOOR.name,
     )
 
 

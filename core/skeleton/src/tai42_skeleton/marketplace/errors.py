@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from tai42_skeleton.exceptions.exceptions import TaiMCPServerError
+from tai42_skeleton.runs.recorded_values import error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.config.recycle_roll import RollOutcome
@@ -167,6 +168,20 @@ class InstallEnvError(MarketplaceError):
     """
 
 
+class ConnectorDeclarationError(MarketplaceError):
+    """An item's connector declaration the install refuses: a key in two homes, or a connector it uses no item ships.
+
+    The caller's own input, mapped at the boundary to a 400 carrying the refusal text.
+    """
+
+
+class ConnectorInUseError(MarketplaceError):
+    """An uninstall refused while a ``connected`` or ``expired`` connection of a connector the plugin ships exists.
+
+    Mapped at the boundary to a 409; nothing was changed.
+    """
+
+
 class EnvRevertConflictError(MarketplaceError):
     """An unwind cannot revert an env key the operation wrote: another write replaced its value since.
 
@@ -189,8 +204,8 @@ class InstallUnwindError(MarketplaceError):
 
     Carries both the original ``step_error`` and the ``unwind_error`` raised
     while rolling back, and a composed message stating exactly what was left
-    behind so the operator can finish the cleanup by hand. ``span_release_error`` is the
-    failed span releases of the config writes the unwind landed before it failed, joined in
+    behind so the operator can finish the cleanup by hand. ``span_release_error`` names the
+    failed releases of the config writes the unwind landed before it failed, joined in
     write order (``None`` when each released, or the unwind landed no write).
     """
 
@@ -202,8 +217,8 @@ class InstallUnwindError(MarketplaceError):
         A step error with no text (a cancellation) is named by its type.
         """
         super().__init__(
-            f"install step failed ({str(step_error) or type(step_error).__name__}); the unwind then also failed "
-            f"({unwind_error}) — the environment was left partially changed"
+            f"install step failed ({error_text(step_error)}); the unwind then also failed "
+            f"({error_text(unwind_error)}) — the environment was left partially changed"
         )
         self.step_error = step_error
         self.unwind_error = unwind_error
@@ -273,6 +288,14 @@ class PluginMigrationError(MarketplaceError):
     out-of-order migration, a malformed migrations directory); the runner's error is the
     ``__cause__``. Raised after the new environment was current, so the operation's unwind
     swaps it back and notes that on this error.
+    """
+
+
+class SkillPathEmptyError(MarketplaceError):
+    """A ``skill`` item's folder holds no file in the plugin's installed package.
+
+    Raised after pip, so the operation's unwind swaps the environment back. A state conflict
+    the plugin's author resolves by shipping the folder's files in the package.
     """
 
 

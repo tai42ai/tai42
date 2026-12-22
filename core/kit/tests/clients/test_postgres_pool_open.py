@@ -15,33 +15,17 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-
-pytest.importorskip("psycopg")
-pytest.importorskip("psycopg_pool")
-
 from psycopg_pool import PoolTimeout
 
 from tai42_kit.clients.impl import postgres as pg_mod
 
+from ._postgres_probe import FakeProbe
+
 _DSN = "postgresql://u@h/db"
 
 
-class _FakeProbe:
-    """A pre-flight connection that accepts the ``async with`` and records its close."""
-
-    def __init__(self):
-        self.closed = False
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *exc):
-        self.closed = True
-        return False
-
-
 def _install_probe(monkeypatch):
-    probe = _FakeProbe()
+    probe = FakeProbe()
 
     async def _fake_connect(conninfo):
         return probe
@@ -336,11 +320,11 @@ async def test_dedicated_pool_on_settings_uses_the_settings_dsn_and_sizes(monkey
 async def test_dedicated_pool_on_an_explicit_dsn_uses_the_explicit_dsn_sizes(monkeypatch):
     _install_probe(monkeypatch)
     pools = _install_ok_pool(monkeypatch)
-    await pg_mod.open_dedicated_pool("postgresql://u:secret@h2/other", role="langgraph-store")
+    await pg_mod.open_dedicated_pool("postgresql://u:secret@h2/other", role="checkpoint")
     assert pools[0].kwargs["conninfo"] == "postgresql://u:secret@h2/other"
     assert pools[0].kwargs["min_size"] == pg_mod.EXPLICIT_DSN_POOL_MIN_SIZE == 1
     assert pools[0].kwargs["max_size"] == pg_mod.EXPLICIT_DSN_POOL_MAX_SIZE == 20
-    assert pools[0].kwargs["name"] == "postgres@h2/other:langgraph-store"
+    assert pools[0].kwargs["name"] == "postgres@h2/other:checkpoint"
     assert pools[0].kwargs["kwargs"] is None
 
 

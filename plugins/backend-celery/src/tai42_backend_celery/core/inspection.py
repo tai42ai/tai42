@@ -1,7 +1,8 @@
 """The Celery worker inspection: Celery's control ``inspect`` API and ``AsyncResult``.
 
 Each worker view broadcasts one ``inspect`` call and replies Celery's own shape, a mapping of
-worker name to that worker's answer; with no worker answering it is ``{}``. A cancel of a task
+worker name to that worker's answer, in worker name order, except the scheduled tasks view, which
+keys each held task by its id; with no worker answering it is ``{}``. A cancel of a task
 that has not ended broadcasts one revoke and replies from the workers' answers to it and the
 task's state. Every broadcast waits for answers for :data:`REPLY_SECONDS`. The calls block, so
 each runs on a thread. Celery keeps no queryable index of failed tasks, so ``failed_tasks`` keeps
@@ -11,6 +12,8 @@ the base's refusal.
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
+from datetime import datetime
 from typing import Any
 
 from celery.app.control import Inspect
@@ -30,6 +33,24 @@ _ENDED = frozenset({"SUCCESS", "FAILURE"})
 
 def _inspect(worker_name: str | None) -> Inspect:
     return celery_app.control.inspect([worker_name] if worker_name is not None else None, timeout=REPLY_SECONDS)
+
+
+async def _replies(worker_name: str | None, view: Callable[[Inspect], dict[str, Any] | None]) -> dict[str, Any]:
+    """Each worker's answer to ``view``, by worker name: Celery gathers them in the order they arrive."""
+    answers = await asyncio.to_thread(lambda: view(_inspect(worker_name)))
+    return dict(sorted((answers or {}).items()))
+
+
+def _by_id(answer: Any) -> Any:
+    """A worker's task list in id order: Celery reads it from a set. The error a failed command replies is kept."""
+    return sorted(answer, key=lambda task: task["id"]) if isinstance(answer, list) else answer
+
+
+def _due_ts(task_id: str, eta: str | None) -> float:
+    """The POSIX timestamp of a held task's ``eta``, the timezone-aware ISO-8601 text a worker replies."""
+    if eta is None:
+        raise ValueError(f"Task {task_id} is held for later with no eta")
+    return datetime.fromisoformat(eta).timestamp()
 
 
 def _state(task_id: str) -> str:
@@ -110,7 +131,7 @@ class CeleryInspection(BackendInspection):
 
     async def ping(self, worker_name: str | None) -> dict[str, Any]:
         """Each answering worker's pong."""
-        return await asyncio.to_thread(lambda: _inspect(worker_name).ping() or {})
+        return await _replies(worker_name, lambda workers: workers.ping())
 
     async def active_workers(self) -> list[str]:
         """The names of the workers that answer a ping."""
@@ -136,25 +157,36 @@ class CeleryInspection(BackendInspection):
         return await asyncio.to_thread(_revoke, self.label, task_id, terminate)
 
     async def active_tasks(self, worker_name: str | None) -> dict[str, Any]:
-        """Each worker's running tasks."""
-        return await asyncio.to_thread(lambda: _inspect(worker_name).active() or {})
+        """Each worker's running tasks, by id."""
+        replies = await _replies(worker_name, lambda workers: workers.active())
+        return {worker: _by_id(answer) for worker, answer in replies.items()}
 
     async def reserved_tasks(self) -> dict[str, Any]:
-        """Each worker's prefetched tasks, not yet started."""
-        return await asyncio.to_thread(lambda: _inspect(None).reserved() or {})
+        """Each worker's prefetched tasks, not yet started, by id."""
+        replies = await _replies(None, lambda workers: workers.reserved())
+        return {worker: _by_id(answer) for worker, answer in replies.items()}
 
-    async def scheduled_tasks(self) -> dict[str, Any]:
-        """Each worker's tasks held for their ``eta``, each with its request."""
-        return await asyncio.to_thread(lambda: _inspect(None).scheduled() or {})
+    async def scheduled_tasks(self) -> dict[str, float]:
+        """Each task a worker holds for its ``eta``, by its id, with the POSIX timestamp it is due at.
+
+        A worker that answers an error raises it: a part of the list would read as the whole.
+        """
+        due: dict[str, float] = {}
+        for worker, answer in (await _replies(None, lambda workers: workers.scheduled())).items():
+            if not isinstance(answer, list):
+                raise RuntimeError(f"Worker {worker} did not list its held tasks: {answer['error']}")  # noqa: TRY004 a worker's failure, not a wrong type
+            for held in answer:
+                due[held["request"]["id"]] = _due_ts(held["request"]["id"], held["eta"])
+        return due
 
     async def registered_tasks(self, worker_name: str | None) -> dict[str, Any]:
         """Each worker's registered task names."""
-        return await asyncio.to_thread(lambda: _inspect(worker_name).registered() or {})
+        return await _replies(worker_name, lambda workers: workers.registered())
 
     async def worker_stats(self, worker_name: str | None) -> dict[str, Any]:
         """Each worker's stats: pool, totals, broker and process info."""
-        return await asyncio.to_thread(lambda: _inspect(worker_name).stats() or {})
+        return await _replies(worker_name, lambda workers: workers.stats())
 
     async def worker_queues(self, worker_name: str | None) -> dict[str, Any]:
         """Each worker's consumed queues."""
-        return await asyncio.to_thread(lambda: _inspect(worker_name).active_queues() or {})
+        return await _replies(worker_name, lambda workers: workers.active_queues())

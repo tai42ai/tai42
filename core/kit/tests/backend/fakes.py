@@ -15,7 +15,6 @@ from __future__ import annotations
 import asyncio
 import os
 import threading
-import time
 from collections.abc import Mapping, Sequence
 from types import SimpleNamespace
 from typing import Any, ClassVar, Self
@@ -24,6 +23,7 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, HttpLiveness, ProgressLiveness
 
 from tai42_kit.backend import BackendDispatchSettings, ManagedBackend
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, park_until, park_until_blocking
 
 # A launch-subcommand map, annotated so a test class declares it as the ClassVar
 # the base already types it as.
@@ -101,7 +101,39 @@ class RecordingRuntime(BackendRuntime):
         self.calls.append("drained")
 
 
-class FakeOnLoopWorker(RecordingRuntime):
+class RecordingLoopRuntime(RecordingRuntime):
+    """A recording runtime whose body runs on the serving loop until it is released."""
+
+    def __init__(self, args: Sequence[str]) -> None:
+        super().__init__(args)
+        self._stopped = asyncio.Event()
+
+    async def run_on_loop(self) -> None:
+        self._enter_body()
+        await park_until(self._stopped)
+        self._leave_body()
+
+    def release(self) -> None:
+        self._stopped.set()
+
+
+class RecordingThreadRuntime(RecordingRuntime):
+    """A recording runtime whose blocking body runs until it is released."""
+
+    def __init__(self, args: Sequence[str]) -> None:
+        super().__init__(args)
+        self._stopped = threading.Event()
+
+    def run_blocking(self) -> None:
+        self._enter_body()
+        park_until_blocking(self._stopped)
+        self._leave_body()
+
+    def release(self) -> None:
+        self._stopped.set()
+
+
+class FakeOnLoopWorker(RecordingLoopRuntime):
     """An engine that runs work in-process on the serving loop, so a registry
     mutation reaches it directly and no pool has to be turned over."""
 
@@ -110,20 +142,8 @@ class FakeOnLoopWorker(RecordingRuntime):
     consumes_work = True
     liveness = ProgressLiveness()
 
-    def __init__(self, args: Sequence[str]) -> None:
-        super().__init__(args)
-        self._stopped = asyncio.Event()
 
-    async def run_on_loop(self) -> None:
-        self._enter_body()
-        await self._stopped.wait()
-        self._leave_body()
-
-    def release(self) -> None:
-        self._stopped.set()
-
-
-class FakeThreadWorker(RecordingRuntime):
+class FakeThreadWorker(RecordingThreadRuntime):
     """An engine whose worker processes persist across jobs: they hold a snapshot
     of this process's tool registry, so a mutation obliges a pool turnover."""
 
@@ -132,18 +152,6 @@ class FakeThreadWorker(RecordingRuntime):
     consumes_work = True
     liveness = ProgressLiveness()
     pool_turnover_required = True
-
-    def __init__(self, args: Sequence[str]) -> None:
-        super().__init__(args)
-        self._stopped = threading.Event()
-
-    def run_blocking(self) -> None:
-        self._enter_body()
-        self._stopped.wait()
-        self._leave_body()
-
-    def release(self) -> None:
-        self._stopped.set()
 
     async def turn_over_pool(self, *, reason: str, budget: float) -> None:
         self.calls.append("turn_over_pool")
@@ -166,7 +174,7 @@ class FakeSchedulerRuntime(RecordingRuntime):
         self._leave_body()
 
 
-class FakeOnLoopReporter(RecordingRuntime):
+class FakeOnLoopReporter(RecordingLoopRuntime):
     """Non-consuming, but driven on the loop rather than inline — a dashboard or
     a metrics exporter. It pulls no work and declares no drain, so a cancellation
     is simply its stop."""
@@ -175,42 +183,23 @@ class FakeOnLoopReporter(RecordingRuntime):
     mode = ExecutionMode.on_loop
     liveness = HttpLiveness("/")
 
-    def __init__(self, args: Sequence[str]) -> None:
-        super().__init__(args)
-        self._stopped = asyncio.Event()
-
     async def run_on_loop(self) -> None:
         self._enter_body()
         try:
-            await self._stopped.wait()
+            await park_until(self._stopped)
         except asyncio.CancelledError:
             self.calls.append("body_cancelled")
             raise
         self._leave_body()
 
-    def release(self) -> None:
-        self._stopped.set()
 
-
-class FakeThreadReporter(RecordingRuntime):
+class FakeThreadReporter(RecordingThreadRuntime):
     """Non-consuming on a blocking body — the same quadrant as
     :class:`FakeOnLoopReporter`, off the loop."""
 
     name = "reporter"
     mode = ExecutionMode.worker_thread
     liveness = HttpLiveness("/")
-
-    def __init__(self, args: Sequence[str]) -> None:
-        super().__init__(args)
-        self._stopped = threading.Event()
-
-    def run_blocking(self) -> None:
-        self._enter_body()
-        self._stopped.wait()
-        self._leave_body()
-
-    def release(self) -> None:
-        self._stopped.set()
 
 
 class FakeOnLoopBackend(ManagedBackend):
@@ -248,7 +237,7 @@ class FakeLifecycle:
         self.fleet_handlers: list[Any] = []
 
     async def wait_until_ready(self) -> None:
-        await self._ready.wait()
+        await park_until(self._ready)
 
     def mark_ready(self) -> None:
         self._ready.set()
@@ -266,16 +255,16 @@ class FakeApp:
         self.admin = SimpleNamespace(live_manifest=live_manifest if live_manifest is not None else {"tools": []})
 
 
-async def running_runtime(runtime_cls: type[RecordingRuntime], timeout: float = 5.0) -> RecordingRuntime:
+async def running_runtime(runtime_cls: type[RecordingRuntime]) -> RecordingRuntime:
     """The instance ``launch`` built for itself, once its run body is inside.
 
     The wait is off-loop: an on-loop body only reaches its entry when the serving
     loop is free, so blocking here would deadlock against the thing being awaited.
     """
-    deadline = time.monotonic() + timeout
-    while runtime_cls.latest is None:
-        assert time.monotonic() < deadline, f"{runtime_cls.__name__} was never constructed"
-        await asyncio.sleep(0)
+    assert await condition_holds_within_bound(lambda: runtime_cls.latest is not None), (
+        f"{runtime_cls.__name__} was never constructed"
+    )
     runtime = runtime_cls.latest
-    assert await asyncio.to_thread(runtime.started.wait, max(0.0, deadline - time.monotonic()))
+    assert runtime is not None
+    assert await asyncio.to_thread(runtime.started.wait, WAIT_TIMEOUT_S), f"{runtime_cls.__name__} never started"
     return runtime

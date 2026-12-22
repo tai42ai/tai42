@@ -63,14 +63,19 @@ class PermissionDeniedError(OperationError):
     """The caller is authenticated but not authorized for this operation.
 
     The single denial type both edges share: the route adapter is never the
-    raiser (the HTTP middleware owns the route edge), but the tool-edge
-    ``AuthzMiddleware`` raises it and surfaces it as a ``ToolError`` while the
+    raiser (the HTTP middleware owns the route edge), but the tool edge's
+    decision raises it, surfaced at the MCP edge as a ``ToolError`` while the
     route edge maps it to the same ``403`` the middleware already emits.
     """
 
     status: ClassVar[int] = 403
     # An authorization denial.
     __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UNAUTHORIZED
+
+
+def standing_changed_refusal() -> PermissionDeniedError:
+    """The refusal of a caller that lost its standing after its request was admitted: disabled, removed or unpoliced."""
+    return PermissionDeniedError("access denied: principal standing changed during the request")
 
 
 class ForbiddenError(OperationError):
@@ -81,7 +86,7 @@ class ForbiddenError(OperationError):
     admin-only policy-administration door).
 
     Distinct from :class:`PermissionDeniedError`, which is the shared route-edge/tool-edge
-    denial the access-control middleware and ``AuthzMiddleware`` raise: this ``403``
+    denial the access-control middleware and the tool edge's decision raise: this ``403``
     is an in-operation business-authorization decision the operation itself makes and
     the adapter maps to a ``403`` response.
     """
@@ -96,6 +101,14 @@ class ConflictError(OperationError):
 
     status: ClassVar[int] = 409
     # A state conflict.
+    __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.CONFLICT
+
+
+class LimitReachedError(OperationError):
+    """A count a limit bounds is already at the limit, so the act that would add one is refused (429)."""
+
+    status: ClassVar[int] = 429
+    # The act conflicts with the caller's own state: they hold as many as they may.
     __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.CONFLICT
 
 
@@ -169,10 +182,8 @@ def translate_orphan_env_write() -> Iterator[None]:
     :class:`OperationFailedError` (500).
 
     The one shared translation every door that crosses the combined env+manifest seam
-    wraps around its call: an oauth connector leaving the manifest (installer
-    uninstall/update, a hand ``manifest replace`` / backup restore),
-    ``set_mcp_secret_env``, or any marks-write that lands while the manifest persist
-    exhausts its retries. The error is a partial failure — the env write STANDS as an
+    wraps around its call: the marketplace's install and update of an item that takes env,
+    and ``set_mcp_secret_env``. The error is a partial failure — the env write STANDS as an
     inert, re-runnable orphan — so it is LOUD (a 500), never folded into a client-input
     400.
     """
@@ -186,6 +197,7 @@ __all__ = [
     "BadRequestError",
     "ConflictError",
     "ForbiddenError",
+    "LimitReachedError",
     "NotFoundError",
     "NotSupportedError",
     "OperationFailedError",
@@ -194,5 +206,6 @@ __all__ = [
     "UpstreamError",
     "ValidationRejectedError",
     "operator_message",
+    "standing_changed_refusal",
     "translate_orphan_env_write",
 ]

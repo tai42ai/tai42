@@ -1,0 +1,111 @@
+"""The people, keys and runs the runs-index scope cases are made of.
+
+A person is an account signed in through the accounts provider — an editor unless the case names
+another role — acting as itself, its runs account-bound, with keys minted from below by its own
+session: each key acts as the person. A run is one dispatch of ``e2e_usage_probe``, which reports a
+fixed usage and answers the runs-index row it ran in. Named ``_runs_scope_support`` so its basename
+never collides with another suite's helper module.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import dataclass
+from typing import Any
+
+from tai42_e2e.httpapi import ApiClient
+from tai42_e2e.keys import mint_owned, provision_human
+from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_runs import await_succeeded, run_result, submit
+
+#: The probe every run here dispatches, and the usage it reports.
+USAGE_PROBE = "e2e_usage_probe"
+USAGE = {"input_tokens": 7, "output_tokens": 3}
+
+#: The answer of a trace route to a caller who reads no row naming the trace.
+TRACE_REFUSAL = "trace {} is not yours or does not exist"
+
+
+@dataclass(frozen=True)
+class Key:
+    """A key minted by its person's session: ``key_id`` its own id, ``api`` a client acting as it."""
+
+    key_id: str
+    token: str
+    api: ApiClient
+
+
+@dataclass(frozen=True)
+class Person:
+    """An account ``principal`` with its signed-in session and the keys it minted."""
+
+    principal: str
+    session: str
+    account: ApiClient
+    keys: tuple[Key, ...]
+
+
+def root_api(stack: TaiStack) -> ApiClient:
+    """The seeded root key's client."""
+    return stack.api(port=stack.port_a)
+
+
+async def provision_person(
+    stack: TaiStack,
+    uniq: Callable[[str], str],
+    *,
+    keys: int = 0,
+    role: str = "editor",
+    key_scopes: list[str] | None = None,
+) -> Person:
+    """A fresh signed-in account of ``role`` holding ``keys`` keys it minted itself, each granted ``key_scopes``
+    (the catch-all scope where none are given)."""
+    root = root_api(stack)
+    principal, session = await provision_human(stack, root, uniq, role=role)
+    account = root.with_token(session)
+    minted: list[Key] = []
+    for _ in range(keys):
+        key_id, token = await mint_owned(account, uniq, scopes=key_scopes)
+        minted.append(Key(key_id=key_id, token=token, api=root.with_token(token)))
+    return Person(principal=principal, session=session, account=account, keys=tuple(minted))
+
+
+async def run_tool(api: ApiClient, tool: str = USAGE_PROBE, arguments: dict[str, Any] | None = None) -> str:
+    """Dispatch ``tool`` through ``POST /api/run-tool``; answer the run id its result names."""
+    result = await run_result(api, tool, USAGE if arguments is None else arguments)
+    return result["run"]
+
+
+async def submit_tool(api: ApiClient, tool: str = USAGE_PROBE, arguments: dict[str, Any] | None = None) -> str:
+    """Submit ``tool`` for background execution; answer the run id its result names once it succeeded."""
+    run_id = await submit(api, tool, USAGE if arguments is None else arguments)
+
+    view = await await_succeeded(api, run_id, deadline=30.0)
+    return view["result"]["run"]
+
+
+def assert_recorded(row: dict[str, Any], *, door: str, principal: str, key: str | None) -> None:
+    """``row`` is a successful one-attempt ``tool`` run under ``door``, bound as ``principal`` and ``key``, its usage
+    the probe's."""
+    assert (row["kind"], row["door"], row["outcome"]) == ("tool", door, "success"), row
+    assert (row["principal"], row["key"]) == (principal, key), row
+    assert row["attempts"] == [{"attempt": 1, "outcome": "success"}], row
+    assert (row["inputTokens"], row["outputTokens"], row["costUsd"]) == (
+        USAGE["input_tokens"],
+        USAGE["output_tokens"],
+        None,
+    ), row
+
+
+def run_ids(rows: list[dict[str, Any]]) -> set[str]:
+    """The ids of the rows read whole among ``rows``."""
+    return {row["runId"] for row in rows if "runId" in row}
+
+
+async def create_shared_preset(owner: ApiClient, name: str, share_with: list[str] | str) -> None:
+    """Save ``name`` over the usage probe as ``owner`` and share it with ``share_with``."""
+    await owner.post(
+        "/api/presets",
+        json={"name": name, "base_tool": USAGE_PROBE, "description": "a shared probe", "fixed_kwargs": USAGE},
+    )
+    await owner.post(f"/api/presets/{name}/share", json={"with": share_with})

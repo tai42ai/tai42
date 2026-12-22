@@ -22,7 +22,7 @@ from mcp.server.lowlevel.server import request_ctx
 from mcp.shared.context import RequestContext
 from tai42_contract.states import StateSubject
 
-from tai42_skeleton.tools.dispatch_scope import _mcp_call_subject
+from tai42_skeleton.tools.mcp_edge import _mcp_call_subject
 
 _SERVER = FastMCP("test-mcp-subject")
 

@@ -3,7 +3,7 @@ does, so they are listable via ``GET /api/tool-runs`` and gettable by id.
 
 The firing path routes through ``operations.tool_runs.run_recorded``: with the tool-run
 store configured a fire creates a ``running`` record and writes a terminal
-(``succeeded``/``failed``) record under the fire's bound execution key; with the store OFF
+(``succeeded``/``failed``) record under the fire's runs_as key; with the store OFF
 the tool still runs, unrecorded. A raising tool is recorded ``failed`` AND its hook run is
 held as failed, with the failed run's ERROR log. The fire never reserves a
 ``max_concurrent_runs`` slot — its capacity is the hook-run runtime's per-process
@@ -18,24 +18,27 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.hooks import HookParams
+from tai42_contract.states import StateContext
 from tai42_contract.tools import TOOL_META_CRASH_RESUME
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 from tai42_kit.utils.detached_util import in_detached_run
 
 from tai42_skeleton.authz.execution import bind_execution_identity
-from tai42_skeleton.hooks.managers.in_memory_hooks_manager import InMemoryHooksManager
-from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
+from tai42_skeleton.states.context import state_context
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 
+from .._fakes.caller_identity import gate_on_with_built_keys
+from .._fakes.template_renderer import FakeTemplateRenderer
+from .._fakes.tool_hand_over import visit_handed_over
 from .._fakes.tool_runs_redis import FakeRedis
-from .._helpers import inline_templated_text
 
 
 class _Tools:
@@ -67,27 +70,23 @@ class _Tools:
         self.calls.append((name, tool_input, offload_sync))
         self.detached_seen.append(in_detached_run())
         if self._gate is not None:
-            await self._gate.wait()
+            await park_until(self._gate)
         if name in self._raise_for:
             raise RuntimeError("boom")
         return {"ok": True}
 
 
-class _ResourceManager:
-    """Renders a hook's inline condition/expr to itself; it resolves no stored resource."""
-
-    async def render_templated_text(self, text, locale=None):
-        return inline_templated_text(text)
-
-
 class _Interactions:
-    """The interactions facade the hook door drives through: a ``visit`` that notifies ``on_act`` and
-    runs ``start`` under the ambient fire context (so the real ``run_recorded`` writes its record),
-    an empty ``$parked``, and
+    """The interactions facade the hook door drives through: a hand-over to a tool through a ``visit`` that
+    notifies ``on_act`` and runs ``start`` under the ambient fire context (so the real ``run_recorded`` writes its
+    record), an empty ``$parked``, and
     the ``normalise_started`` the inline supervisor calls to shape its terminal record."""
 
     async def list_parked_for(self, context: object) -> list:
         return []
+
+    async def hand_over_to_tool(self, fire):
+        return await visit_handed_over(self.visit, fire)
 
     async def visit(
         self, *, target_name, cancel, resume, start, extras, state_binding=None, receives_outcome=True, on_act=None
@@ -116,7 +115,7 @@ class _Interactions:
 class _App:
     def __init__(self, raise_for: set[str] | None = None, gate: asyncio.Event | None = None) -> None:
         self.tools = _Tools(raise_for, gate)
-        self.storage = SimpleNamespace(resource_manager=_ResourceManager())
+        self.storage = SimpleNamespace(resource_manager=FakeTemplateRenderer())
         self.interactions = _Interactions()
 
 
@@ -138,11 +137,7 @@ def wired(monkeypatch):
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(ops, "client_ctx", ctx)
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
     monkeypatch.setattr(ops, "_now", lambda: datetime(2026, 1, 1, tzinfo=UTC))
 
@@ -157,16 +152,24 @@ def wired(monkeypatch):
 
 
 def _hook(tool: str = "echo_tool") -> HookParams:
-    return HookParams(name="h", topic="t", tool=tool, execution_key="k-fire", execution_key_fingerprint="fp-fire")
+    return HookParams(
+        owner="k-fire",
+        name="h",
+        topic="t",
+        target_kind="tool",
+        target_name=tool,
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
+    )
 
 
 async def test_hook_fire_records_run_listable_and_gettable(hook_runs, wired, monkeypatch):
     # Store configured: the fire writes the full lifecycle record — listable per tool and
-    # gettable by id, attributed to the fire's execution key, run through the offload seam.
+    # gettable by id, attributed to the fire's runs_as key, run through the offload seam.
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
+    gate_on_with_built_keys(monkeypatch)
     app = wired.bind()
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(_hook())
 
     await manager.on_event("t", {"any": 1})
@@ -181,7 +184,7 @@ async def test_hook_fire_records_run_listable_and_gettable(hook_runs, wired, mon
     record = await wired.store.get_run(wired.fake, run_id)
     assert record["status"] == "succeeded"
     assert record["tool_name"] == "echo_tool"
-    assert record["user_id"] == "k-fire"
+    assert {k: record.get(k) for k in ("principal", "key")} == {"principal": "k-fire", "key": None}
 
     view = await wired.ops.get_run(run_id)
     assert view["result"] == {"ok": True}
@@ -194,8 +197,7 @@ async def test_store_off_runs_hook_unrecorded_without_error(hook_runs, wired, mo
     monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     app = wired.bind()
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(_hook())
 
     with caplog.at_level(logging.WARNING):
@@ -220,8 +222,7 @@ async def test_hook_fire_runs_the_tool_detached_store_on(hook_runs, wired, monke
     # itself is pinned by the direct-call tests below.
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     app = wired.bind()
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(_hook())
 
     await manager.on_event("t", {"any": 1})
@@ -237,8 +238,7 @@ async def test_hook_fire_runs_the_tool_detached_store_off(hook_runs, wired, monk
     monkeypatch.delenv("TAI_TOOL_RUNS_REDIS_URL", raising=False)
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     app = wired.bind()
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(_hook())
 
     await manager.on_event("t", {"any": 1})
@@ -257,7 +257,7 @@ async def test_run_recorded_resets_detached_flag_after_success_store_on(wired, m
     app = wired.bind()
 
     assert in_detached_run() is False
-    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire"):
+    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
         await wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=False)
 
     assert app.tools.detached_seen == [True]
@@ -273,7 +273,7 @@ async def test_run_recorded_resets_detached_flag_after_success_store_off(wired, 
     app = wired.bind()
 
     assert in_detached_run() is False
-    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire"):
+    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
         await wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=False)
 
     assert app.tools.detached_seen == [True]
@@ -288,7 +288,7 @@ async def test_run_recorded_resets_detached_flag_on_failure_store_on(wired, monk
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     app = wired.bind(raise_for={"echo_tool"})
 
-    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire"):
+    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
         with pytest.raises(RuntimeError, match="boom"):
             await wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=False)
 
@@ -303,7 +303,7 @@ async def test_run_recorded_resets_detached_flag_on_failure_store_off(wired, mon
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
     app = wired.bind(raise_for={"echo_tool"})
 
-    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire"):
+    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
         with pytest.raises(RuntimeError, match="boom"):
             await wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=False)
 
@@ -316,8 +316,7 @@ async def test_failing_hook_tool_is_recorded_failed_and_still_surfaces(hook_runs
     # with its ERROR log (the run record's failure state is additive to that surfacing).
     monkeypatch.setenv("TAI_TOOL_RUNS_REDIS_URL", "redis://localhost:6379/0")
     wired.bind(raise_for={"echo_tool"})
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(_hook())
 
     with caplog.at_level(logging.ERROR):
@@ -352,11 +351,12 @@ async def test_hook_fired_run_in_flight_is_drained_to_failed(wired, monkeypatch)
     gate = asyncio.Event()  # never set — the run stays in flight until the drain cancels it
     app = wired.bind(gate=gate)
 
-    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire"):
+    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
         run = asyncio.create_task(wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=False))
     # Let the run create its record and reach the gated tool.
-    while not app.tools.calls and not run.done():
-        await asyncio.sleep(0)
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while not app.tools.calls and not run.done():
+            await asyncio.sleep(0)
     if run.done():
         run.result()  # a run that finished before reaching the tool re-raises its failure
     # It enrolled in the drain registry, exactly like a submitted run.
@@ -388,14 +388,14 @@ async def test_a_hook_fire_of_a_crash_resume_tool_stores_an_unflagged_record(hoo
     app.tools.flagged = {"echo_tool"}
     spawned: list[str] = []
     monkeypatch.setattr(wired.ops, "_spawn_crash_resume", lambda run_id, record: spawned.append(run_id))
-    manager = InMemoryHooksManager(HooksSettings())
-    hook_runs.use(manager)
+    manager = hook_runs.use_in_memory_manager()
     await manager.register(_hook())
 
     await manager.on_event("t", {"any": 1})
     try:
-        while not app.tools.calls:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not app.tools.calls:
+                await asyncio.sleep(0)
         [entry] = await wired.ops.list_tool_runs("echo_tool")
         record = await wired.store.get_run(wired.fake, entry["run_id"])
         assert record["status"] == "running"
@@ -417,11 +417,15 @@ async def test_the_submit_seam_still_flags_a_crash_resume_tool(wired, monkeypatc
     app = wired.bind(gate=gate)
     app.tools.flagged = {"echo_tool"}
 
-    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire"):
-        run = asyncio.create_task(wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=True))
+    # A crash-resume record keeps the door context its fire ran under, as a hook fire deposits it.
+    fire = StateContext(door="hook", candidates=None, thread=None, actor="k-fire")
+    async with bind_execution_identity("k-fire", bound_fingerprint="fp-fire", door="schedule", owner=None):
+        with state_context(fire):
+            run = asyncio.create_task(wired.ops.run_recorded("echo_tool", {}, crash_resume_eligible=True))
     try:
-        while not app.tools.calls:
-            await asyncio.sleep(0)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            while not app.tools.calls:
+                await asyncio.sleep(0)
         [entry] = await wired.ops.list_tool_runs("echo_tool")
         assert (await wired.store.get_run(wired.fake, entry["run_id"]))["crash_resume"] == "1"
     finally:

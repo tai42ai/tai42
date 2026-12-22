@@ -85,7 +85,6 @@ async def test_reload_registries_audits_dropped_plugin_routes(monkeypatch: pytes
     # narrowest realistic seam — start() re-imports the leaf ALONE (bypassing the
     # recorded sibling extra), so the cached sibling never re-fires.
     from tai42_skeleton.app import route_registry as rr_module
-    from tai42_skeleton.app.http import plugin_owner
     from tai42_skeleton.app.importer import import_or_reload_package
     from tai42_skeleton.app.mount_map import MountBinding, MountRegistrationError, bind_module
     from tai42_skeleton.app.route_registry import EpochRouteAuditError, RouteRegistry
@@ -112,22 +111,19 @@ async def test_reload_registries_audits_dropped_plugin_routes(monkeypatch: pytes
         assert registry.match(served_path, "POST") is not None
 
         # Open a staged generation, as the epoch build+swap primitive does before rebuild.
-        registry.begin_shape_staging()
+        registry.begin_staging()
 
         mixin = _Mixin()
         mixin._mount_map = {leaf: binding}
 
         # Inject the sibling-cache bug at the reimport seam: re-import the leaf ALONE, so
-        # the cached sibling never re-fires. The bind-time completeness check then raises;
-        # this buggy_start simulates the rollback that drops the plugin's rows out of the
-        # STAGED generation, exactly the drop the audit must catch.
+        # the cached sibling never re-fires and the bind-time completeness check refuses.
+        # The STAGED generation is left with none of the plugin's rows — exactly the drop
+        # the audit must catch.
         async def buggy_start(manifest: Manifest) -> None:
-            registry.reset_shape_index()  # clears the STAGED target, as the real start() does
-            try:
-                with bind_module(binding):
-                    import_or_reload_package(leaf)  # no sibling extra → route never re-registers
-            except MountRegistrationError:
-                registry.rollback_owner(plugin_owner(binding))  # the rollback drops the partial rows
+            registry.reset_generation()  # clears the STAGED target, as the real start() does
+            with pytest.raises(MountRegistrationError, match="never registered"), bind_module(binding):
+                import_or_reload_package(leaf)  # no sibling extra → route never re-registers
 
         monkeypatch.setattr(mixin, "start", buggy_start)
 

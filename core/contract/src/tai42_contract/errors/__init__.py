@@ -233,11 +233,30 @@ class UnavailableError(OperationError):
     __tai_error_kind__: ClassVar[ErrorKind] = ErrorKind.UNAVAILABLE
 
 
+class CompletionOwedError(UnavailableError):
+    """An act that landed whose completion is still owed.
+
+    The message names what landed and what is owed; the error is chained from the failure. Each
+    kind states what stands then and what finishes it. Its answer carries ``completion_owed``:
+    a change the request made landed. A caller with steps of its own after the act runs them on it
+    and raises it again; one that leaves a part of its request undone raises one from it that names
+    that part.
+    """
+
+    def __init__(self, landed: str, owed: str, cause: BaseException) -> None:
+        """Report what ``landed`` and what is ``owed`` for ``cause``."""
+        super().__init__(
+            f"{landed}; {owed}: {str(cause) or type(cause).__name__}",
+            extra={"completion_owed": True},
+        )
+
+
 __all__ = [
     "ERROR_KIND_ATTR",
     "ERROR_TRANSPORT_ATTR",
     "ClientConnectError",
     "ClientDisconnectedError",
+    "CompletionOwedError",
     "ErrorKind",
     "OperationError",
     "ServerReloadingError",

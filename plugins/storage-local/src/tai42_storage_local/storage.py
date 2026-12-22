@@ -11,7 +11,7 @@ import logging
 import mimetypes
 
 from tai42_contract.app import tai42_app
-from tai42_contract.storage import ObjectStat, Storage, StoredObject, assert_not_root
+from tai42_contract.storage import ObjectStat, Storage, StoredObject
 from tai42_kit.settings import NotConfiguredError
 
 from tai42_storage_local.driver import AsyncLocalDriver
@@ -63,12 +63,6 @@ class LocalStorage(Storage):
         except FileNotFoundError as e:
             raise FileNotFoundError(f"Object not found: {path}") from e
         logger.info("Deleted object from local storage: %s", path)
-
-    async def delete_dir(self, path: str) -> None:
-        """Delete the directory subtree at ``path`` (never the storage root)."""
-        assert_not_root(path)
-        await self._driver().delete_dir(path)
-        logger.info("Deleted directory from local storage: %s", path)
 
     async def load_bytes(self, path: str) -> bytes:
         """Read the binary object at ``path``, raising ``FileNotFoundError`` on a miss."""

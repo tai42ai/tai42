@@ -14,7 +14,9 @@ import json
 import signal
 import sys
 from collections.abc import AsyncIterator, Iterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -24,6 +26,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 from mcp.types import TextContent
 from sse_starlette.sse import AppStatus
+from tai42_kit.time_testing import park_until, poll_until
 from uvicorn.server import HANDLED_SIGNALS
 
 from tai42_skeleton.app import epoch as epoch_mod
@@ -33,13 +36,17 @@ from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.serve_exit import arm_serve_exit
 
-from ._served_app import ADMIN_KEY, INITIALIZE_BODY, REQUEST_TIMEOUT_S, bearer, install_access_control, served
+from ._served_app import (
+    ADMIN_KEY,
+    IGNORE_UNCLOSED_SSE_READER,
+    INITIALIZE_BODY,
+    REQUEST_TIMEOUT_S,
+    bearer,
+    install_access_control,
+    served,
+)
 
-pytestmark = [
-    # The SDK answers a streamable-HTTP POST with an SSE response whose reader stream the
-    # SSE response iterates to its end and never closes; anyio reports it when freed.
-    pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"),
-]
+pytestmark = [IGNORE_UNCLOSED_SSE_READER]
 
 HELD_MODULE = "tests.app._fixtures.held_tools"
 HELD_MANIFEST = {
@@ -53,8 +60,8 @@ SSE_MANIFEST = {
 # A reply far larger than the loopback socket buffers between the server and a client that
 # does not read hold, so the session stream's write of it waits on the client's reads.
 LARGE_REPLY_CHARS = 16 * 1024 * 1024
-# Time for a call that answers to hand its reply to the session stream.
-HAND_OFF_S = 0.3
+# How long a stop that waits on a run is watched for not ending.
+STOP_WATCHED_S = 0.3
 # The response library's stream watch polls its shutdown flag every 0.5 s; the call is held
 # in flight past that poll after the signal, so a stream the library ends never carries it.
 HOLD_AFTER_SIGNAL_S = 1.0
@@ -64,13 +71,6 @@ CALL_READ_TIMEOUT_S = 5.0
 # uvicorn's graceful-shutdown cap for the served test, far above the time the stop takes, so
 # a stop that returns inside REQUEST_TIMEOUT_S needed no cancel by the cap.
 SHUTDOWN_CAP_S = 60
-# Loop turns that let every task a drain case started run until it suspends on an event.
-LOOP_TURNS = 20
-
-
-async def _turn_loop() -> None:
-    for _ in range(LOOP_TURNS):
-        await asyncio.sleep(0)
 
 
 class _StopsBegan(list[str]):
@@ -152,7 +152,7 @@ async def test_a_request_accepted_before_uvicorn_stops_accepting_is_answered(
 
         async def held_tick(counter: int) -> bool:
             if running.server.should_exit:
-                await accepting.wait()
+                await park_until(accepting)
             return await tick(counter)
 
         monkeypatch.setattr(running.server, "on_tick", held_tick)
@@ -195,10 +195,11 @@ async def test_an_sse_reply_handed_to_its_stream_before_the_graceful_stop_is_wri
     monkeypatch: pytest.MonkeyPatch, sigterms_after_serve: list[int]
 ) -> None:
     # The client stops reading the session stream after its calls. A large reply fills the
-    # socket buffers, so the stream's write of it waits on the client's reads, and the held
-    # call's reply, handed to the stream after it, waits behind that write. The stop begins
-    # after both hand-offs, and the client reads again only once the response library's
-    # stream watch has polled its flag past the signal.
+    # socket buffers, so the stream's write of it waits on the client's reads. The stop begins
+    # once both tools' bodies have returned, and it waits for each call until its reply is
+    # written, so both replies arrive whether the signal meets the held reply before or behind
+    # the large write. The client reads again only once the response library's stream watch
+    # has polled its flag past the signal.
     install_access_control(monkeypatch)
     async with served(monkeypatch, SSE_MANIFEST, transport="sse", timeout_graceful_shutdown=SHUTDOWN_CAP_S) as running:
         arm_serve_exit(ExitDrain(), _StopsBegan())
@@ -220,9 +221,9 @@ async def test_an_sse_reply_handed_to_its_stream_before_the_graceful_stop_is_wri
             await post(_tool_call(2, "held_reply", {"text": "answered"}))
             await asyncio.wait_for(held.ENTERED.wait(), REQUEST_TIMEOUT_S)
             await post(_tool_call(3, "sized_reply", {"size": LARGE_REPLY_CHARS}))
-            await asyncio.sleep(HAND_OFF_S)
+            await asyncio.wait_for(held.SIZED_ENTERED.wait(), REQUEST_TIMEOUT_S)
             held.RELEASE.set()
-            await asyncio.sleep(HAND_OFF_S)
+            await asyncio.wait_for(held.ANSWERED.wait(), REQUEST_TIMEOUT_S)
             signal.raise_signal(signal.SIGTERM)
             await asyncio.sleep(HOLD_AFTER_SIGNAL_S)
             replies: dict[object, dict[str, object]] = {}
@@ -263,6 +264,19 @@ class _RecordingServer(uvicorn.Server):
         self.exits.append(sig)
 
 
+def _published_entry(monkeypatch: pytest.MonkeyPatch, owner: object, name: str) -> asyncio.Event:
+    """Wrap the awaitable ``owner.name`` so its entry sets the returned event; the call itself is unchanged."""
+    entered = asyncio.Event()
+    wrapped = getattr(owner, name)
+
+    async def published(*args: Any, **kwargs: Any) -> Any:
+        entered.set()
+        return await wrapped(*args, **kwargs)
+
+    monkeypatch.setattr(owner, name, published)
+    return entered
+
+
 def _started_server(*listeners: asyncio.Server) -> uvicorn.Server:
     """A started uvicorn server whose listeners are ``listeners`` (none: it accepts no connection)."""
     server = uvicorn.Server(uvicorn.Config(app=_unserved_app))
@@ -295,8 +309,6 @@ async def test_the_first_signal_observes_the_stop_once_and_starts_the_drain_once
     signal.raise_signal(first)
     signal.raise_signal(then)
     await asyncio.wait_for(drained.wait(), REQUEST_TIMEOUT_S)
-    for _ in range(5):
-        await asyncio.sleep(0)
 
     assert server.exits == [first, first, then]
     # The first signal, either one, is the stop's start: the worker observes it once, and the
@@ -433,15 +445,20 @@ async def test_the_drain_waits_for_every_deferred_retire_tail_before_ending_the_
     release = asyncio.Event()
 
     async def tail() -> None:
-        await release.wait()
+        await park_until(release)
 
     running_tail = asyncio.create_task(tail())
     monkeypatch.setattr(serve_exit, "current_epoch_or_none", lambda: None)
-    monkeypatch.setattr(serve_exit, "deferred_retires", lambda: frozenset(t for t in [running_tail] if not t.done()))
+    tails_read = asyncio.Event()
+
+    def deferred_retires() -> frozenset[asyncio.Task[None]]:
+        tails_read.set()
+        return frozenset(t for t in [running_tail] if not t.done())
+
+    monkeypatch.setattr(serve_exit, "deferred_retires", deferred_retires)
 
     drain = asyncio.create_task(serve_exit.end_streams_after_in_flight_replies(_started_server()))
-    for _ in range(5):
-        await asyncio.sleep(0)
+    await asyncio.wait_for(tails_read.wait(), REQUEST_TIMEOUT_S)
     assert not drain.done()
     assert AppStatus.should_exit is False
 
@@ -460,7 +477,7 @@ async def test_a_failed_drain_is_logged_and_leaves_the_streams_to_the_shutdown_c
 
     serve_exit._start_drain(_started_server())
     (task,) = serve_exit._drains
-    await asyncio.wait([task])
+    await poll_until(task.done)
     await asyncio.sleep(0)
 
     assert serve_exit._drains == set()
@@ -482,12 +499,22 @@ async def test_the_drain_lets_a_reload_in_progress_turn_over_before_ending_the_s
     async def reload() -> None:
         async with reload_gate.driving():
             held.set()
-            await turn_over.wait()
+            await park_until(turn_over)
 
     reloading = asyncio.create_task(reload())
     await asyncio.wait_for(held.wait(), REQUEST_TIMEOUT_S)
+    synchronizing = asyncio.Event()
+    synchronized = reload_gate.synchronized
+
+    @asynccontextmanager
+    async def published_synchronized() -> AsyncIterator[None]:
+        synchronizing.set()
+        async with synchronized():
+            yield
+
+    monkeypatch.setattr(reload_gate, "synchronized", published_synchronized)
     drain = asyncio.create_task(serve_exit.end_streams_after_in_flight_replies(_started_server()))
-    await _turn_loop()
+    await asyncio.wait_for(synchronizing.wait(), REQUEST_TIMEOUT_S)
     assert not drain.done()
     assert AppStatus.should_exit is False
 
@@ -502,16 +529,18 @@ async def test_the_drain_waits_on_a_generation_swapped_in_while_it_waited_on_the
 ) -> None:
     previous = Epoch(number=1)
     previous.admit()
+    awaiting_previous = _published_entry(monkeypatch, previous, "wait_answered")
     monkeypatch.setattr(epoch_mod, "_current", previous)
     drain = asyncio.create_task(serve_exit.end_streams_after_in_flight_replies(_started_server()))
-    await _turn_loop()
+    await asyncio.wait_for(awaiting_previous.wait(), REQUEST_TIMEOUT_S)
     assert not drain.done()
 
     swapped_in = Epoch(number=2)
     swapped_in.admit()
+    awaiting_swapped_in = _published_entry(monkeypatch, swapped_in, "wait_answered")
     epoch_mod._current = swapped_in
     previous.release()
-    await _turn_loop()
+    await asyncio.wait_for(awaiting_swapped_in.wait(), REQUEST_TIMEOUT_S)
     assert not drain.done()
     assert AppStatus.should_exit is False
 
@@ -525,7 +554,7 @@ def _enrolled_run(monkeypatch: pytest.MonkeyPatch, release: asyncio.Event, *, ep
     from tai42_skeleton.operations.tool_runs import supervisor
 
     async def run() -> None:
-        await release.wait()
+        await park_until(release)
 
     task = asyncio.create_task(run())
     monkeypatch.setattr(supervisor, "_SUPERVISORS", {task})
@@ -539,9 +568,12 @@ async def test_the_drain_waits_for_an_in_process_run_of_the_serving_generation_b
     monkeypatch.setattr(epoch_mod, "_current", Epoch(number=3))
     release = asyncio.Event()
     run = _enrolled_run(monkeypatch, release, epoch=3)
+    from tai42_skeleton.operations import tool_runs
+
+    awaiting_runs = _published_entry(monkeypatch, tool_runs, "wait_supervisors")
 
     drain = asyncio.create_task(serve_exit.end_streams_after_in_flight_replies(_started_server()))
-    await _turn_loop()
+    await asyncio.wait_for(awaiting_runs.wait(), REQUEST_TIMEOUT_S)
     assert not drain.done()
     assert AppStatus.should_exit is False
 
@@ -592,7 +624,7 @@ async def test_uvicorn_reaches_the_lifespan_shutdown_only_after_the_in_process_r
 
     serve_exit._start_drain(server)
     stop = asyncio.create_task(server.shutdown())
-    await asyncio.sleep(HAND_OFF_S)
+    await asyncio.sleep(STOP_WATCHED_S)
     assert not stop.done()
     assert lifespan.run_done_at_shutdown is None
 

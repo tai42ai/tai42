@@ -7,8 +7,9 @@ Under ``overwrite`` a row is replaced and its ``api`` secret re-minted (surfaced
 ``new_callback_secrets``); under ``skip`` (the default) an existing route is left FULLY
 untouched — no re-mint — so a re-import never invalidates a live signer.
 
-``execution_key_fingerprint`` IS exported: import asserts the live key still carries it and
-is token-free-evaluable, refusing per row a key revoked+reminted since the backup.
+``runs_as`` and ``runs_as_fingerprint`` ARE exported: import applies the write rule to each row
+and asserts the live key still carries the fingerprint and is token-free-evaluable, refusing
+per row a key revoked+reminted since the backup.
 """
 
 from __future__ import annotations
@@ -20,15 +21,16 @@ from pydantic import ValidationError
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.conversations import ConversationRoute, ConversationRouteBody
 from tai42_contract.states.errors import StatesError
+from tai42_kit.model_refusals import refusals_text
 
-from tai42_skeleton.authz.execution import ExecutionKeyAuthorityError, ExecutionKeyScan
+from tai42_skeleton.authz.execution import IdentityAuthorityError, RunsAsScan, RunsAsWriteError
 from tai42_skeleton.authz.token_free import TokenFreeConditionError
 from tai42_skeleton.conversations.cache import get_conversations_manager
 from tai42_skeleton.conversations.managers.base_conversations_manager import (
     BaseConversationsManager,
     DoorFlipRefusedError,
 )
-from tai42_skeleton.conversations.route_writes import RouteBindRefusedError, write_route
+from tai42_skeleton.conversations.route_writes import RouteBindRefusedError, restore_route
 from tai42_skeleton.tools.binding_save import is_binding_refusal
 
 logger = logging.getLogger(__name__)
@@ -72,7 +74,7 @@ def _validate_row(
         route = ConversationRouteBody.model_validate(item).root
     except ValidationError as exc:
         # Rejected per row rather than written unanchored.
-        report.errors.append(f"route {route_name!r}: {exc}")
+        report.errors.append(f"route {route_name!r}: {refusals_text(ConversationRouteBody, exc)}")
         report.skipped += 1
         return None
     if route.route_name in existing and mode == "skip":
@@ -81,13 +83,15 @@ def _validate_row(
     return route
 
 
-async def _authorize_row(route: ConversationRoute, scan: ExecutionKeyScan, report: BackupSectionReport) -> bool:
-    """Whether ``route``'s execution key asserts usable and token-free-evaluable, a per-row rejection otherwise."""
+async def _authorize_row(route: ConversationRoute, scan: RunsAsScan, report: BackupSectionReport) -> bool:
+    """Whether ``route``'s ``runs_as`` passes the write rule and its key is usable; a per-row rejection otherwise."""
     try:
-        # The same assertion the create door makes; a key reminted since the backup no
-        # longer carries the row's bound fingerprint.
-        await scan.assert_usable(route.execution_key, bound_fingerprint=route.execution_key_fingerprint)
-    except (ExecutionKeyAuthorityError, TokenFreeConditionError) as exc:
+        # The write rule, then a usable, token-free-evaluable key under the row's bound
+        # fingerprint, which a key reminted since the backup no longer carries. Not asserted:
+        # that the key is the owner's (a transferred route keeps its former owner's key, which
+        # its fire's bind refuses) and the pass-role half (this route is admin-only fenced).
+        await scan.assert_usable("route", route.runs_as, bound_fingerprint=route.runs_as_fingerprint)
+    except (RunsAsWriteError, IdentityAuthorityError, TokenFreeConditionError) as exc:
         # A property of the ROW, so it is rejected per row. Other types (a corrupt stored
         # policy, a store read error) propagate as the section's own failure.
         report.errors.append(f"route {route.route_name!r}: {exc}")
@@ -111,7 +115,7 @@ async def _write_row(
     created/updated follows the pre-restore snapshot, not the store's return.
     """
     try:
-        result = await write_route(route.model_copy(update={"callback_secret": None}), manager=manager)
+        result = await restore_route(route.model_copy(update={"callback_secret": None}), manager=manager)
     except RouteBindRefusedError as exc:
         report.errors.append(f"route {route.route_name!r}: {'; '.join(exc.lines)}")
         report.skipped += 1
@@ -142,7 +146,8 @@ async def import_conversation_routes(
     """Restore routing rows, keyed by ``route_name``.
 
     A malformed envelope raises BEFORE any write. Each row written is validated, its
-    execution key asserted usable and token-free-evaluable against the LIVE policy store
+    ``runs_as`` put to the write rule and its key asserted usable and token-free-evaluable
+    against the LIVE policy store
     (pass-role skipped — the restore door is admin-fenced), then written through the route
     write service the create door uses (the bind check, the expressions, the canonical
     ``(channel, our_identity)`` claim, the store's door-flip refusal). A row failing any of these
@@ -170,7 +175,7 @@ async def import_conversation_routes(
 
     existing, _ = await manager.list_routes()
     # ONE scan for the whole restore, so each distinct key is read and rendered once.
-    scan = ExecutionKeyScan()
+    scan = RunsAsScan()
 
     for item in payload["routes"]:
         route = _validate_row(item, existing, mode, report)

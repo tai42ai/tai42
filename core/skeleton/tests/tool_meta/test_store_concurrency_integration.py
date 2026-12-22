@@ -14,49 +14,35 @@ primitive locks the row in the upsert itself (``ON CONFLICT DO UPDATE ... RETURN
 a concurrent delete blocks instead of racing, and a delete that already committed just
 re-materializes a clean base.
 
-This needs real Postgres row locking — there is no fake here. It is OPT-IN: set
+This needs real Postgres row locking — there is no fake here. It needs a live backend: set
 ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres.
-Without the opt-in the test SKIPS VISIBLY with a clear reason (never a silent skip).
+Selected without them, the test fails.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import LiteralString
 
 import pytest
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.tool_meta.store as tool_meta_store
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
+from .._env_gated_tiers import require_real_pg
+
 pytestmark = pytest.mark.integration
-
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
 
 
 @pytest.fixture
 async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresToolMetaStore, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres concurrency test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs real row locking — no fake)"
-        )
+    require_real_pg("real row locking")
     # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory
     # tool_meta fake so the offline suite never opens Postgres; this test needs the REAL
     # thing (a fake cannot exhibit the row-lock race), so restore the genuine seam.
@@ -69,7 +55,7 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
     try:
         yield PostgresToolMetaStore(), tool_name
     finally:
-        await _exec("DELETE FROM tool_meta WHERE tool_name = %s", (tool_name,))
+        await execute_store_sql("DELETE FROM tool_meta WHERE tool_name = %s", (tool_name,))
 
 
 async def test_merge_meta_survives_concurrent_delete_no_returning_none(real_store):

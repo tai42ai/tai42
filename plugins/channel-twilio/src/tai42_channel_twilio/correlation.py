@@ -19,8 +19,8 @@ idempotent): a kept (retry-in-place) rejection leaves the record untouched. When
 takes a delivered question down, :func:`release_pending_for` drops the pair's record atomically
 ONLY while it is still held for that question's interaction id, so a newer ask's hold on the same
 pair is never released. Each inbound ``MessageSid`` is claimed before anything is done with it
-(:func:`claim_delivery`), so a redelivered or overlapping webhook never re-forwards a
-peeked-but-not-released reply.
+(:func:`claim_delivery` / :func:`settle_delivery`, the kit's inbound-delivery lease), so a redelivered
+or overlapping webhook never re-forwards a peeked-but-not-released reply.
 
 A WhatsApp pair (``whatsapp:``-prefixed numbers) also keeps a REPLY-WINDOW key holding the close
 time of WhatsApp's 24-hour customer service window (the latest inbound's receive time + 24 hours,
@@ -36,20 +36,21 @@ from __future__ import annotations
 from collections.abc import Awaitable
 from contextlib import AbstractAsyncContextManager
 from datetime import UTC, datetime, timedelta
-from typing import TYPE_CHECKING, Final, cast
+from typing import Final, cast
 
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import Correlation, ReplyWindow
 from tai42_contract.interactions.models import AnswerMismatchPolicy, Wording
-from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.conversations.inbound_claim import claim_inbound_delivery
+from tai42_kit.clients.impl.redis import KitAsyncRedis, RedisClient
+from tai42_kit.conversations.inbound_claim import (
+    DeliveryClaim,
+    claim_inbound_delivery,
+    settle_inbound_delivery,
+)
 from tai42_kit.conversations.pending_reply import RedisCorrelationStore
 from tai42_kit.conversations.reply_window import advance_reply_window, read_reply_window
 
 from tai42_channel_twilio.settings import twilio_redis_settings, twilio_settings
-
-if TYPE_CHECKING:
-    from redis.asyncio import Redis
 
 # WhatsApp's customer service window over Twilio: a free-form message is allowed for 24 hours
 # after the participant's latest inbound message. A vendor rule, so not an operator setting.
@@ -79,7 +80,7 @@ def _first_received_key(message_sid: str) -> str:
     return f"channel:twilio:first-received:{message_sid}"
 
 
-def _connect() -> AbstractAsyncContextManager[Redis]:
+def _connect() -> AbstractAsyncContextManager[KitAsyncRedis]:
     """The plugin's pooled Redis connection for one step."""
     return tai42_app.clients.client_ctx(RedisClient, twilio_redis_settings())
 
@@ -126,21 +127,26 @@ async def release_pending_for(twilio_number: str, human_number: str, interaction
     return await twilio_correlation_store.release_for(correlation_key(twilio_number, human_number), interaction_id)
 
 
-def claim_delivery(delivery_key: str) -> AbstractAsyncContextManager[bool]:
-    """Claim one inbound delivery (a ``MessageSid``, or a notice keyed under it) for the dedupe window.
-
-    Yields True when this delivery holds the claim; the claim is dropped when the body raises
-    (:func:`~tai42_kit.conversations.inbound_claim.claim_inbound_delivery`).
-    """
-    return claim_inbound_delivery(_connect, _seen_key(delivery_key), ttl_seconds=twilio_settings().dedupe_ttl)
-
-
 # Set-if-absent and read back in one atomic step: KEYS[1] = the sid's first-received key, ARGV[1] =
 # this receipt's time in epoch milliseconds, ARGV[2] = the key's lifetime in seconds. Returns the
 # stored first-receipt time, which is ARGV[1] on the sid's first receipt.
 _FIRST_RECEIVED_LUA: Final[str] = (
     "redis.call('SET', KEYS[1], ARGV[1], 'NX', 'EX', ARGV[2]) return redis.call('GET', KEYS[1])"
 )
+
+
+async def claim_delivery(delivery_id: str) -> DeliveryClaim | None:
+    """Lease ``delivery_id`` (a ``MessageSid``, or a sid's per-item notice key) before handling it.
+
+    ``None`` = already handled; ``DeliveryInFlightError`` = another delivery is handling it now.
+    """
+    async with _connect() as redis:
+        return await claim_inbound_delivery(redis, _seen_key(delivery_id))
+
+
+def settle_delivery(claim: DeliveryClaim) -> AbstractAsyncContextManager[None]:
+    """Mark ``claim`` handled for ``dedupe_ttl`` when the block returns; release it when the block raises."""
+    return settle_inbound_delivery(_connect, claim, window_seconds=twilio_settings().dedupe_ttl)
 
 
 async def mark_reply_window(twilio_number: str, human_number: str, message_sid: str) -> None:

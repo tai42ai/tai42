@@ -15,6 +15,7 @@ from tai42_kit.settings import NotConfiguredError, require, require_secret
 
 import tai42_channel_telegram.inbound  # noqa: F401  (import registers the inbound route)
 from tai42_channel_telegram.channel import TelegramChannel
+from tai42_channel_telegram.channel_door import CHANNEL_NAME
 from tai42_channel_telegram.client import call_method
 from tai42_channel_telegram.log_hygiene import register_telegram_log_redaction
 from tai42_channel_telegram.settings import telegram_settings
@@ -27,7 +28,7 @@ register_telegram_log_redaction()
 # inbound door's ACTUAL mount, following an operator remap of the route base.
 _INBOUND_MOUNT_BASE = tai42_app.http.mount_base()
 
-tai42_app.channels.register("telegram", TelegramChannel())
+tai42_app.channels.register(CHANNEL_NAME, TelegramChannel())
 
 
 @tai42_app.lifecycle.on_startup

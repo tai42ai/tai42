@@ -1,28 +1,37 @@
-"""The one page/page-size arithmetic every paged read door shares; each caller passes its own caps."""
+"""The page-size bound and the malformed-cursor refusal every paged read door shares; each caller passes its own cap."""
 
 from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+
+from tai42_kit.utils.keyset_paging import MalformedCursorError
 
 from tai42_skeleton.operations.errors import BadRequestError
 
 
-def page_bounds(page: int, page_size: int, *, max_page: int, max_page_size: int) -> tuple[int, int]:
-    """The ``(offset, limit)`` a page/page-size pair names.
+def page_limit(page_size: int, *, max_page_size: int) -> int:
+    """The number of rows a page holds: ``page_size`` capped at ``max_page_size``, never refused above it.
 
-    Both must be at least 1 and ``page`` at most ``max_page`` (a ``BadRequestError`` otherwise); a
-    page size above ``max_page_size`` is capped, never refused.
+    A page size below 1 is a ``BadRequestError``.
     """
-    if page < 1 or page_size < 1:
-        raise BadRequestError(f"page and page_size must be >= 1, got page={page} page_size={page_size}")
-    if page > max_page:
-        raise BadRequestError(f"page must be <= {max_page}, got page={page}")
-    limit = min(page_size, max_page_size)
-    return (page - 1) * limit, limit
+    if page_size < 1:
+        raise BadRequestError(f"page_size must be >= 1, got page_size={page_size}")
+    return min(page_size, max_page_size)
 
 
-def next_page(page: int, limit: int, total: int) -> int | None:
-    """The next page number, or ``None`` on the last page.
+@contextmanager
+def cursor_refusal() -> Iterator[None]:
+    """Answer a cursor no page returned, decoded anywhere inside the block, as the door's ``BadRequestError``."""
+    try:
+        yield
+    except MalformedCursorError as exc:
+        raise BadRequestError(str(exc)) from exc
 
-    Read from the caller's total, not the returned count: a page shortened by rows that vanished
-    under it is not the end.
-    """
-    return page + 1 if page * limit < total else None
+
+def read_cursor[P](cursor: str | None, decode: Callable[[str], P]) -> P | None:
+    """The position ``cursor`` names, ``None`` on a first page; a cursor no page returned is refused."""
+    if cursor is None:
+        return None
+    with cursor_refusal():
+        return decode(cursor)

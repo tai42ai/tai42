@@ -10,7 +10,6 @@ the CLI wiring, not the real MCP app.
 from __future__ import annotations
 
 import gc
-import logging
 import os
 import socket
 import types
@@ -21,17 +20,15 @@ import pytest
 from starlette.applications import Starlette
 from starlette.routing import Mount
 from starlette.testclient import TestClient
-from tai42_kit.logging import redaction as kit_redaction
 
 import tai42_skeleton.cli.mcp_app as mcp_app
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 
-from .conftest import (  # noqa: F401
+from .._worker_bus import enable_bus
+from .conftest import (
     _HTTP_SCOPE,
     _FakeApp,
-    _FakeConfigManager,
     _FakeInnerApp,
-    _FakeLifecycle,
     _FakeUvicorn,
     _stale_uds_socket,
 )
@@ -39,18 +36,7 @@ from .conftest import (  # noqa: F401
 _LOGGING_KEY = "tai42_skeleton.app.instance.apply_logging_settings"
 
 
-@pytest.fixture(autouse=True)
-def _restore_log_record_factory():
-    """Save/restore the process-global record factory and its monotonic redaction
-    scope around every test: the CLI seams install the connector-secret redactor at
-    process scope, so this keeps one test's install from leaking onward."""
-    saved_factory = logging.getLogRecordFactory()
-    saved_scope = kit_redaction._SCOPE
-    try:
-        yield
-    finally:
-        logging.setLogRecordFactory(saved_factory)
-        kit_redaction._SCOPE = saved_scope
+pytestmark = pytest.mark.usefixtures("log_record_factory_restored")
 
 
 @pytest.fixture(autouse=True)
@@ -60,8 +46,7 @@ def _bus_configured(monkeypatch: pytest.MonkeyPatch):
     (nothing here opens a real bus — uvicorn.run and the in-process servers are faked)."""
     from tai42_kit.settings import reset_all_settings
 
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     try:
         yield
     finally:
@@ -266,6 +251,7 @@ async def test_dispatch_service_unavailable_before_init(patch_app_seam, monkeypa
 # --- run_stdio / run_debug ------------------------------------------------
 
 
+@pytest.mark.usefixtures("access_control_off")
 async def test_run_stdio_enters_context_and_runs(patch_app_seam) -> None:
     app = patch_app_seam(_FakeApp(_FakeInnerApp()))
 
@@ -275,6 +261,7 @@ async def test_run_stdio_enters_context_and_runs(patch_app_seam) -> None:
     assert app.run_async_transport == "stdio"
 
 
+@pytest.mark.usefixtures("access_control_off")
 async def test_run_stdio_refuses_profile_apply_loudly(patch_app_seam) -> None:
     """stdio has no swappable serving surface and no fleet, so a profile apply /
     config reload is refused loudly. run_stdio wires the refusal as a reload handler;
@@ -362,6 +349,20 @@ def test_wrapper_enables_the_fault_handler(
     assert enabled == [{"file": mcp_app.sys.stderr, "all_threads": True}]
 
 
+def test_wrapper_keeps_its_descriptors_from_the_processes_it_starts(
+    patch_app_seam, root_logger_restored, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("TAI_TRANSPORT", "http")
+    monkeypatch.delenv("TAI_STATELESS_HTTP", raising=False)
+    patch_app_seam(_FakeApp(_FakeInnerApp()))
+    with socket.socket() as handed_over:
+        handed_over.set_inheritable(True)
+
+        mcp_app.create_app()
+
+        assert not handed_over.get_inheritable()
+
+
 def test_wrapper_arms_the_serve_exit_once_the_app_is_built(
     patch_app_seam,
     root_logger_restored,
@@ -406,6 +407,7 @@ async def test_run_debug_arms_the_serve_exit_inside_the_server(
     assert serve_exit_arms == [(app.exit_drain, app.stop_began)]
 
 
+@pytest.mark.usefixtures("access_control_off")
 async def test_run_stdio_registers_cli_logging(patch_app_seam) -> None:
     app = patch_app_seam(_FakeApp(_FakeInnerApp()))
 
@@ -440,6 +442,7 @@ def test_wrapper_installs_process_scope_redactor(
     assert scopes == ["process"]
 
 
+@pytest.mark.usefixtures("access_control_off")
 async def test_run_stdio_installs_process_scope_redactor(patch_app_seam, monkeypatch: pytest.MonkeyPatch) -> None:
     patch_app_seam(_FakeApp(_FakeInnerApp()))
     scopes: list[object] = []

@@ -20,24 +20,25 @@ from collections.abc import Mapping, Sequence
 from tai42_contract.sandbox import SandboxError
 
 # The bootstrap every exec starts under: ``python -I -S -c ANCHORED_EXEC <hold fd> <report fd>
-# <env fd> <argv...>``, run by the kit's own interpreter with an empty env. It first closes every fd
-# but the exec's three pipes and those three, so neither the anchor nor the command holds an fd the
-# event loop that spawned it left open in it: uvloop leaves a copy of each of the exec's pipes open
-# past the three, and an anchor holding the output pipes would keep the output from ending at the
-# command's exit. It closes only the fds ``/proc/self/fd`` lists, so the cost follows the fds open
-# and not the open-files limit, which may be high enough that closing every number below it takes
-# minutes. The listing holds an fd of its own while it reads the directory, the lowest free number
-# as every new fd takes, and it closes that fd before the list returns: the bootstrap learns the
-# number by opening and closing the same directory just before and keeps it out of the closing.
-# It then reads the command's env off the env fd to its end, failing when the pipe
-# closed before the env's own end (so an env cut short never starts the command), ignores every
-# catchable signal (an ignored signal stays ignored across fork and exec, so the anchor is immune
-# from its first instant), forks the group anchor through a middle process that exits at once (so
-# the anchor is no child of the command), waits until the anchor runs, then closes the hold, gives
-# the command the signal dispositions it started with and replaces itself with the command,
-# ``argv[0]`` looked up along the command's own ``PATH``. The anchor leaves the exec's cwd, swaps
-# the exec's pipes for the hold on its stdin and ``/dev/null``, and becomes an ``sh`` blocked
-# reading the hold until the kit lets go.
+# <env fd> <passed fds> <argv...>``, run by the kit's own interpreter with an empty env,
+# ``<passed fds>`` the comma-separated fds the command is started with beside its pipes. It first
+# closes every fd but the exec's three pipes, the passed fds and its own three, so neither the
+# anchor nor the command holds an fd the event loop that spawned it left open in it: uvloop leaves a
+# copy of each of the exec's pipes open past the three, and an anchor holding the output pipes would
+# keep the output from ending at the command's exit. It closes only the fds ``/proc/self/fd`` lists,
+# so the cost follows the fds open and not the open-files limit, which may be high enough that
+# closing every number below it takes minutes. The listing holds an fd of its own while it reads the
+# directory, the lowest free number as every new fd takes, and it closes that fd before the list
+# returns: the bootstrap learns the number by opening and closing the same directory just before and
+# keeps it out of the closing. It then reads the command's env off the env fd to its end, failing
+# when the pipe closed before the env's own end (so an env cut short never starts the command),
+# ignores every catchable signal (an ignored signal stays ignored across fork and exec, so the
+# anchor is immune from its first instant), forks the group anchor through a middle process that
+# exits at once (so the anchor is no child of the command), waits until the anchor runs, then closes
+# the hold, gives the command the signal dispositions it started with and replaces itself with the
+# command, ``argv[0]`` looked up along the command's own ``PATH``. The anchor leaves the exec's cwd,
+# closes the passed fds, swaps the exec's pipes for the hold on its stdin and ``/dev/null``, and
+# becomes an ``sh`` blocked reading the hold until the kit lets go.
 #
 # The dispositions given back are the ones an exec leaves: a signal ignored at the start stays
 # ignored and every other one is at its default, the interpreter's own ``SIGINT`` handler among
@@ -57,14 +58,15 @@ from tai42_contract.sandbox import SandboxError
 ANCHORED_EXEC = """\
 import os, signal, sys
 hold, report, env_fd = int(sys.argv[1]), int(sys.argv[2]), int(sys.argv[3])
-argv = sys.argv[4:]
+passed = {int(fd) for fd in sys.argv[4].split(",") if fd}
+argv = sys.argv[5:]
 def failed(stage, exc):
     return f"setup:{stage}:{type(exc).__name__}: {exc}".encode()
 stage = "preparing the bootstrap"
 try:
     listing = os.open("/proc/self/fd", os.O_RDONLY | os.O_DIRECTORY)
     os.close(listing)
-    kept = {0, 1, 2, hold, report, env_fd, listing}
+    kept = {0, 1, 2, hold, report, env_fd, listing, *passed}
     for fd in map(int, os.listdir("/proc/self/fd")):
         if fd not in kept:
             os.close(fd)
@@ -94,6 +96,8 @@ try:
             if os.fork() == 0:
                 stage = "starting the anchor"
                 os.chdir("/")
+                for fd in passed:
+                    os.close(fd)
                 os.dup2(hold, 0)
                 os.close(hold)
                 null = os.open(os.devnull, os.O_WRONLY)
@@ -132,9 +136,12 @@ except BaseException as exc:
 """
 
 
-def bootstrap_argv(argv: Sequence[str], *, hold_fd: int, report_fd: int, env_fd: int) -> list[str]:
-    """The argv that starts ``argv`` under the bootstrap, its three fds passed by number."""
-    return [sys.executable, "-I", "-S", "-c", ANCHORED_EXEC, str(hold_fd), str(report_fd), str(env_fd), *argv]
+def bootstrap_argv(
+    argv: Sequence[str], *, hold_fd: int, report_fd: int, env_fd: int, passed_fds: Sequence[int] = ()
+) -> list[str]:
+    """The argv that starts ``argv`` under the bootstrap, its three fds and the command's ``passed_fds`` by number."""
+    passed = ",".join(str(fd) for fd in passed_fds)
+    return [sys.executable, "-I", "-S", "-c", ANCHORED_EXEC, str(hold_fd), str(report_fd), str(env_fd), passed, *argv]
 
 
 def encode_env(env: Mapping[str, str]) -> bytes:
@@ -168,56 +175,79 @@ def encode_env(env: Mapping[str, str]) -> bytes:
     return b"".join(entries) + b"\0"
 
 
-class PipeFeed(asyncio.BaseProtocol):
-    """``data`` written to a pipe's write end by the event loop, the end closed once all of it was written."""
+class PipeFeed:
+    """``data`` written to a pipe's write end as the pipe takes it, the end closed once all of it was written."""
 
-    def __init__(self, closed: asyncio.Future[Exception | None]) -> None:
-        """Bind the future the feed's close resolves with: ``None`` when it wrote everything, else why it stopped."""
-        self._closed = closed
-        self._transport: asyncio.WriteTransport | None = None
-        # Why the feed stopped short when :meth:`abort` dropped data it had still to write.
-        self._aborted: ConnectionAbortedError | None = None
+    def __init__(self, loop: asyncio.AbstractEventLoop, fd: int, data: bytes) -> None:
+        """Bind the write end ``fd`` and the ``data`` still to write to it, on ``loop``."""
+        self._loop = loop
+        self._fd = fd
+        self._unwritten = memoryview(data)
+        # Resolved once ``fd`` is closed: ``None`` when the feed wrote everything, else why it stopped.
+        self._closed: asyncio.Future[Exception | None] = loop.create_future()
+        # Set once the feed stopped writing and closed ``fd``.
+        self._stopped = False
 
     @classmethod
-    async def start(cls, fd: int, data: bytes) -> PipeFeed:
+    def start(cls, fd: int, data: bytes) -> PipeFeed:
         """Start writing ``data`` to the pipe write end ``fd``, which the feed owns from here on.
 
-        ``fd`` is closed once all of ``data`` was written, once the reader closed its end, on
-        :meth:`abort`, and when the start itself fails or is cancelled.
+        ``fd`` is closed exactly once: once all of ``data`` was written, once the reader closed its
+        end, on :meth:`abort`, or when the start itself fails.
         """
-        loop = asyncio.get_running_loop()
-        closed: asyncio.Future[Exception | None] = loop.create_future()
-        pipe = os.fdopen(fd, "wb", buffering=0)
+        feed: PipeFeed | None = None
         try:
-            transport, feed = await loop.connect_write_pipe(lambda: cls(closed), pipe)
+            feed = cls(asyncio.get_running_loop(), fd, data)
+            os.set_blocking(fd, False)
+            feed._write()
+            if not feed._stopped:
+                feed._loop.add_writer(fd, feed._write)
         except BaseException:
-            pipe.close()
+            if feed is None or not feed._stopped:
+                os.close(fd)
             raise
-        feed._transport = transport
-        transport.write(data)
-        transport.close()
         return feed
 
-    def connection_lost(self, exc: Exception | None) -> None:
-        """Record how the write ended: ``None`` with everything written, else the write's or the abort's error."""
-        if not self._closed.done():
-            self._closed.set_result(exc or self._aborted)
+    def _write(self) -> None:
+        """Write what the pipe takes of the data left; stop once all of it was written or the write failed."""
+        try:
+            written = os.write(self._fd, self._unwritten)
+        except BlockingIOError:
+            # The pipe is full: the loop calls again once it has room.
+            return
+        except OSError as error:
+            self._stop(error)
+            return
+        self._unwritten = self._unwritten[written:]
+        if not self._unwritten:
+            self._stop(None)
+
+    def _stop(self, error: Exception | None) -> None:
+        """Stop writing and close the write end now, the close resolved with ``error``."""
+        self._stopped = True
+        self._loop.remove_writer(self._fd)
+        self._close(error)
+
+    def _close(self, error: Exception | None) -> None:
+        try:
+            os.close(self._fd)
+        finally:
+            # A close that raises still released the fd: its error propagates, and the wait ends.
+            self._closed.set_result(error)
 
     async def closed(self) -> Exception | None:
         """Wait until the write end is closed: ``None`` when it wrote everything, else why it stopped."""
         return await asyncio.shield(self._closed)
 
     def abort(self) -> None:
-        """Drop what is left unwritten and close the write end at the next loop pass; a closed feed stays closed.
+        """Drop what is left unwritten and close the write end now; a stopped feed stays as it is.
 
         A feed that still had data to write closes with a :class:`ConnectionAbortedError`; one
-        that had written everything closes with ``None``, as it would have.
+        that had written everything closed with ``None`` when it did.
         """
-        if self._transport is None or self._closed.done():
+        if self._stopped:
             return
-        if self._transport.get_write_buffer_size():
-            self._aborted = ConnectionAbortedError("the feed was aborted before it wrote everything")
-        self._transport.abort()
+        self._stop(ConnectionAbortedError("the feed was aborted before it wrote everything"))
 
 
 def spawn_failure(report: bytes, argv0: str) -> OSError | SandboxError:
@@ -234,17 +264,40 @@ def spawn_failure(report: bytes, argv0: str) -> OSError | SandboxError:
     return SandboxError(f"sandbox exec could not start {argv0!r}: its bootstrap failed while {stage}: {error}")
 
 
+# The most one read takes off a pipe: a Linux pipe's default capacity.
+_PIPE_READ_BYTES = 65536
+
+
 async def read_to_eof(fd: int) -> bytes:
-    """Everything written to the pipe read end ``fd`` until its last writer closes it; ``fd`` is closed."""
+    """Everything written to the pipe read end ``fd`` until its last writer closes it; ``fd`` is closed exactly once."""
     loop = asyncio.get_running_loop()
-    reader = asyncio.StreamReader()
-    pipe = os.fdopen(fd, "rb", buffering=0)
+    chunks: list[bytes] = []
     try:
-        transport, _ = await loop.connect_read_pipe(lambda: asyncio.StreamReaderProtocol(reader), pipe)
-    except BaseException:
-        pipe.close()
-        raise
-    try:
-        return await reader.read()
+        os.set_blocking(fd, False)
+        while True:
+            try:
+                chunk = os.read(fd, _PIPE_READ_BYTES)
+            except BlockingIOError:
+                await _until_readable(loop, fd)
+                continue
+            if not chunk:
+                return b"".join(chunks)
+            chunks.append(chunk)
     finally:
-        transport.close()
+        os.close(fd)
+
+
+async def _until_readable(loop: asyncio.AbstractEventLoop, fd: int) -> None:
+    """Wait until the pipe read end ``fd`` holds data or its last writer closed it."""
+    readable: asyncio.Future[None] = loop.create_future()
+    loop.add_reader(fd, _resolve_once, readable)
+    try:
+        await readable
+    finally:
+        loop.remove_reader(fd)
+
+
+def _resolve_once(readable: asyncio.Future[None]) -> None:
+    # The loop calls again on each pass the fd stays readable before the waiting task resumes.
+    if not readable.done():
+        readable.set_result(None)

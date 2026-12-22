@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Docs gate: validate every first-party plugin's in-package ``docs/`` tree against the canonical contract.
+"""Docs gate: validate every packaged plugin's in-package ``docs/`` tree against the canonical contract.
 
-Fails loud on the first plugin whose tree violates it.
+Fails loud, naming every plugin whose tree violates it.
 
 Discovery is data-driven, never a hardcoded plugin list that silently rots: the
 workspace members come from the root ``pyproject.toml``
@@ -18,8 +18,8 @@ docs-site generator); never a mirrored copy. Every monorepo plugin is the
 ``tai42`` namespace, so ``first_party=True``.
 
 CLI:
-  check_plugin_docs.py            # enumerate the workspace, gate every plugin
-  check_plugin_docs.py DIR ...    # gate exactly these plugin roots
+  check_plugin_docs.py            # enumerate the workspace, gate every packaged plugin
+  check_plugin_docs.py DIR ...    # gate exactly these packaged plugin roots
 Exit 0 = every present docs tree is valid (or none ship yet); exit 1 = at least
 one violation, each reported with the plugin, the docs path, and the reason.
 """
@@ -112,7 +112,7 @@ def main(argv: list[str] | None = None) -> int:
         "plugin_dir",
         nargs="*",
         type=Path,
-        help="plugin root(s) to gate; default: every plugins/* workspace member",
+        help="packaged plugin root(s) to gate; default: every plugins/* workspace member",
     )
     args = parser.parse_args(argv)
     root = _repo_root()

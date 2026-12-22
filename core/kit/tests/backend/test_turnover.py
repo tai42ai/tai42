@@ -19,6 +19,7 @@ import pytest
 from tai42_contract.backend.runtime import BackendRuntime, FleetOpApplied, FleetOpEffect
 
 from tai42_kit.backend import ManagedBackend
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from .fakes import (
     FakeApp,
@@ -51,7 +52,7 @@ async def wired(app: FakeApp, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         yield runtime
     finally:
         runtime.release()
-        await asyncio.wait_for(task, timeout=5)
+        await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
 
 def _handler(app: FakeApp):
@@ -70,7 +71,7 @@ async def test_a_runtime_holding_no_snapshot_is_never_wired(app: FakeApp) -> Non
     assert app.lifecycle.fleet_handlers == []
 
     runtime.release()
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
 
 async def test_the_hook_is_registered_before_the_build(app: FakeApp, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -94,7 +95,7 @@ async def test_the_hook_is_registered_before_the_build(app: FakeApp, monkeypatch
     assert handlers_at_build == [1]
 
     runtime.release()
-    await asyncio.wait_for(task, timeout=5)
+    await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S)
 
 
 def _applied(op: str, *effects: FleetOpEffect, budget: float = 30.0) -> FleetOpApplied:

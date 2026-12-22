@@ -186,8 +186,9 @@ async def set_mcp_secret_env(
     is a loud 400 naming the key; a generated key never shadows a registered settings
     ``env_var``. The pointer's HEAD segment MUST be ``mcp`` (loud 400 otherwise). The response
     is the ``reloadConfigResult`` shape; the resolved key is NEVER returned. A dangling
-    ``!ENV`` / X-band refusal surfaces as a loud 400 naming the key (the shared boundary
-    validator, same as ``POST /api/mcp-config``). An explicit ``key`` that is a recycle-class
+    ``!ENV`` / X-band refusal (the shared boundary validator, same as ``POST /api/mcp-config``)
+    and a value its settings group refuses surface as a loud 400 naming the key, or the group
+    where it refuses its settings as a whole. An explicit ``key`` that is a recycle-class
     setting rolls a worker recycle as every env write does (the response's ``recycle``; this
     worker recycles itself after replying when the roll converged and it needs its own restart).
     An ``mcp`` selection list whose ``!ENV`` marker would resolve so that a tool something still

@@ -17,11 +17,11 @@ from langchain_core.outputs import ChatGeneration, ChatGenerationChunk, ChatResu
 from langchain_core.outputs.chat_generation import merge_chat_generation_chunks
 from pydantic_core import to_jsonable_python
 
+from tai42_kit.llm._vendor_class import with_hooks
 from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.replay._calls import ReplayCall, ReplayCalls, active_replay
 from tai42_kit.llm.replay._errors import ModelReplayUnsupportedError
 from tai42_kit.llm.replay._key import chat_projection
-from tai42_kit.llm.replay._vendor_class import with_replay_hooks
 
 if TYPE_CHECKING:
     _ChatModel = BaseChatModel
@@ -133,7 +133,7 @@ class ReplayChatModelMixin(_ChatModel):
 def replay_chat_model_class[M: BaseChatModel](vendor: type[M]) -> type[M]:
     """The class to build ``vendor`` models from: ``vendor`` itself unless a replay mode is on."""
     replay = active_replay()
-    return vendor if replay is None else with_replay_hooks(vendor, ReplayChatModelMixin, replay)
+    return vendor if replay is None else with_hooks(vendor, ReplayChatModelMixin, _replay=replay)
 
 
 def _record_overflow(call: ReplayCall, overflow: ContextOverflowError) -> dict[str, Any]:

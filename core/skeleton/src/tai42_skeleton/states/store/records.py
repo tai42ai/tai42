@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from typing import Any
+from collections.abc import AsyncGenerator
+from typing import Any, Final
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
@@ -15,6 +16,11 @@ from tai42_skeleton.states.outbox.predicates import own_turn, unapplied_for
 
 from .base import _StoreBase
 from .connection import _pool, _settings
+
+_STATE_RECORDS_SQL: Final = (
+    "SELECT target_kind, target_name, subject_kind, subject_key, data FROM state_records "
+    "WHERE state = %s ORDER BY target_kind, target_name, subject_kind, subject_key"
+)
 
 
 class _RecordReadStore(_StoreBase):
@@ -173,12 +179,19 @@ class _RecordReadStore(_StoreBase):
             read_connection(pool) as conn,
             conn.cursor(row_factory=dict_row) as cur,
         ):
-            await cur.execute(
-                "SELECT target_kind, target_name, subject_kind, subject_key, data FROM state_records "
-                "WHERE state = %s ORDER BY target_kind, target_name, subject_kind, subject_key",
-                (state,),
-            )
+            await cur.execute(_STATE_RECORDS_SQL, (state,))
             return list(await cur.fetchall())
+
+    @staticmethod
+    async def stream_state_records(conn: AsyncConnection[Any], state: str) -> AsyncGenerator[dict[str, Any]]:
+        """Every record of ``state`` in subject order, streamed through a server-side cursor on ``conn``'s transaction.
+
+        Rows are ``{target_kind, target_name, subject_kind, subject_key, data}``.
+        """
+        async with conn.cursor(name="state_records_stream", row_factory=dict_row) as cur:
+            await cur.execute(_STATE_RECORDS_SQL, (state,))
+            async for row in cur:
+                yield row
 
     async def list_aliases(self, state: str) -> list[dict[str, Any]]:
         """Every subject-alias row of a state — the backup exporter's read."""

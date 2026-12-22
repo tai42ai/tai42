@@ -14,8 +14,6 @@ roll stopped at, and no door arms the applier's own self-exit.
 from __future__ import annotations
 
 import asyncio
-import os
-from collections.abc import Iterator
 from typing import Any, cast
 
 import httpx
@@ -28,7 +26,6 @@ from tai42_contract.settings_profiles import SettingsProfileBody
 # ``bus_settings`` is imported for its registration side effect — the apply's recycle
 # classification reflects only IMPORTED settings classes, and TAI_BUS_* are recycle-class.
 import tai42_skeleton.app.bus_settings  # noqa: F401
-from tai42_skeleton.app import applied_env
 from tai42_skeleton.app.bus import WorkerKind, WorkerRow
 from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.app.instance import app
@@ -42,26 +39,29 @@ from tai42_skeleton.app.recycle import (
     RecycleTimeoutError,
     orchestrate_recycle,
 )
+from tai42_skeleton.authz.execution import execution_identity_scope
+from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.service import ConfigService, ProfileApplyOutcome
 from tai42_skeleton.operations import settings_profiles as profile_ops
+from tai42_skeleton.operations import versioning_gate
 
 from .._fakes.bus import FakeBus
-from ..config.fake_pipeline import ComboChecks, FakeConfigStore, FakeReloadAdmin
+from ..config.fake_pipeline import FakeConfigStore, FakeLiveSurfaceChecks, FakeReloadAdmin
 from ._served_app import (
     ADMIN_KEY,
+    IGNORE_UNCLOSED_SSE_READER,
     REQUEST_TIMEOUT_S,
     TOOL_MANIFEST_ENTRY,
     bearer,
-    install_access_control,
     served,
+    served_process,
 )
 
 pytestmark = [
-    # The SDK answers a streamable-HTTP POST with an SSE response whose reader stream the SSE
-    # response iterates to its end and never closes; anyio reports that reader as unclosed
-    # when it is freed. A third-party resource report, matched narrowly.
-    pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"),
+    pytest.mark.usefixtures(served_process.__name__),
+    pytest.mark.usefixtures("door_context"),
+    IGNORE_UNCLOSED_SSE_READER,
 ]
 
 PROFILE = "next"
@@ -75,26 +75,6 @@ SERVED_MANIFEST: dict[str, Any] = {
     "tools": [TOOL_MANIFEST_ENTRY],
     "api_tools": {"enabled": True, "include": ["apply_profile"]},
 }
-
-
-@pytest.fixture(autouse=True)
-def _gate(monkeypatch: pytest.MonkeyPatch) -> None:
-    install_access_control(monkeypatch)
-
-
-@pytest.fixture(autouse=True)
-def _process_state_restored(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Restore what a boot leaves on the process: the env it applied and the registry's records."""
-    from tai42_skeleton.app.route_registry import route_registry
-
-    snapshot = dict(os.environ)
-    monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
-    monkeypatch.setattr(route_registry, "_control_plane_mount", route_registry._control_plane_mount)
-    monkeypatch.setattr(app.config.config_manager, "read_env", dict)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
 
 
 class _ProfileStore:
@@ -195,14 +175,14 @@ def _install_pipeline(
             admin=FakeReloadAdmin(),
             bus=cast("Any", bus),
             orchestrate=orchestrate_recycle if outage else _stopping_roll,
-            combo_check=ComboChecks(),
+            live_surface_checks=FakeLiveSurfaceChecks(),
         )
         pipeline.applied = applied
         return pipeline
 
     # The applier's own reload reports the key too.
     monkeypatch.setattr(config_reload, "awaiting_respawn", lambda: [_MOVED_KEY])
-    monkeypatch.setattr(profile_ops, "_require_profile_store", lambda: None)
+    monkeypatch.setattr(versioning_gate, "component_store_configured", lambda _component: True)
     monkeypatch.setattr(profile_ops, "_profile_store", lambda: _ProfileStore())
     monkeypatch.setattr(profile_ops.ConfigService, "from_app", classmethod(from_app))
     return stores, applied
@@ -263,8 +243,10 @@ async def test_a_stopped_roll_answers_200_with_its_report_on_every_door(monkeypa
         assert result.structuredContent is not None
         _assert_report(cast("dict[str, Any]", result.structuredContent))
 
-        # In-process door: a caller of the projected tool reads the report as its result.
-        _assert_report(await app.tools.run_tool("apply_profile", {"name": PROFILE}))
+        # In-process door: a caller of the projected tool — the platform acting for itself — reads
+        # the report as its result.
+        with execution_identity_scope(INTERNAL_PRINCIPAL):
+            _assert_report(await app.tools.run_tool("apply_profile", {"name": PROFILE}))
 
     assert len(applied) == 3
     assert all(outcome.self_exit_armed is False for outcome in applied)
@@ -301,7 +283,8 @@ async def test_a_bus_outage_during_the_roll_answers_200_with_the_stop_on_every_d
         assert result.structuredContent is not None
         _assert_outage_report(cast("dict[str, Any]", result.structuredContent))
 
-        _assert_outage_report(await app.tools.run_tool("apply_profile", {"name": PROFILE}))
+        with execution_identity_scope(INTERNAL_PRINCIPAL):
+            _assert_outage_report(await app.tools.run_tool("apply_profile", {"name": PROFILE}))
 
     assert len(applied) == 3
     assert all(outcome.self_exit_armed is False for outcome in applied)

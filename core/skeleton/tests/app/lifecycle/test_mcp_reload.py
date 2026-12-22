@@ -5,31 +5,27 @@ from __future__ import annotations
 
 import asyncio
 import functools
+from collections.abc import Callable
 from typing import Any
 from unittest.mock import AsyncMock
 
+import httpx
 import pytest
-from tai42_contract.connectors.models import ConnectorRef
-from tai42_contract.connectors.providers import (
-    McpServerDescriptor,
-    OAuthEndpoints,
-    ProviderDescriptor,
-    SubServiceDescriptor,
-)
-from tai42_contract.manifest import MCPConfig, TaiMCPConfig
+from mcp.types import TextContent
+from tai42_kit.clients.impl.mcp import FastMCPClient
+from tai42_kit.loop_bound import release_loop_bound_resources
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app import lifecycle as lifecycle_module
 from tai42_skeleton.app.reload_gate import reload_gate
-from tai42_skeleton.connectors.providers import registry
-from tai42_skeleton.connectors.runtime.resolver import ManagedAuth
-from tai42_skeleton.connectors.token_injection import prepare_managed_request
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.manifest.transport import detect_transport
 from tai42_skeleton.tools import mcp_health
+from tai42_skeleton.tools.adapters.mcp_tool_to_func import _dispatch_with_reconnect
 
 from ...connectors.credential_path import bind_as_serving, job_loop, owner_loop
 from ._doubles import _cfg, _failed_row, _FakeMcpTool, _Mixin
+from ._stdio_servers import StdioServers
 
 
 async def test_reload_mcp_unknown_title_is_structured_error():
@@ -88,104 +84,38 @@ async def test_reload_failed_mcps_keeps_siblings_on_one_failure():
 
 # -- reload evicts the pooled dispatch session --------------------------------
 
-CONN_ID = "11111111-1111-1111-1111-111111111111"
-
-
-def _managed_cfg(title="svc"):
-    return TaiMCPConfig(
-        title=title,
-        include=[],
-        config=MCPConfig(type="http", url="http://x/mcp", headers={}),
-        managed=ConnectorRef(connection_id=CONN_ID, provider_id="acme", sub_service="events"),
-    )
-
 
 class _RecordingPool:
     """Stands in for the pooled ``FastMCPClient`` so a reload's session eviction is
-    observable: records the loop it ran on and the ``close`` connection kwargs (the
-    pool key a dispatch would look up)."""
+    observable: records the loop it ran on and the match that picks the sessions it closes."""
 
-    def __init__(self, sink: list[tuple[asyncio.AbstractEventLoop, dict[str, Any]]]) -> None:
+    def __init__(self, sink: list[tuple[asyncio.AbstractEventLoop, Callable[[dict], bool]]]) -> None:
         self._sink = sink
 
-    async def close(self, **kwargs: Any) -> None:
-        self._sink.append((asyncio.get_running_loop(), kwargs))
+    async def close_where(self, match: Callable[[dict], bool]) -> int:
+        self._sink.append((asyncio.get_running_loop(), match))
+        return 0
 
 
 def _install_recording_pool(monkeypatch, sink):
     monkeypatch.setattr(lifecycle_module, "FastMCPClient", lambda: _RecordingPool(sink))
 
 
-async def test_reload_evicts_pooled_session_under_plain_key(monkeypatch):
-    """A reload drops the pooled dispatch session for the title. A plain
-    (non-managed) entry injects nothing, so the eviction key is the raw config
-    dump — exactly the pool key a dispatch of this config uses."""
+async def test_reload_evicts_every_pooled_session_of_the_title(monkeypatch):
+    """A reload drops every pooled dispatch session of the title, whoever's credential keyed it, and no other."""
     m = _Mixin()
     m._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
     m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
-    sink: list[tuple[asyncio.AbstractEventLoop, dict[str, Any]]] = []
+    sink: list[tuple[asyncio.AbstractEventLoop, Callable[[dict], bool]]] = []
     _install_recording_pool(monkeypatch, sink)
 
     out = await m._reload_mcp("svc")
 
     assert out["status"] == "ok"
-    assert [kwargs for _loop, kwargs in sink] == [{"config": _cfg("svc").model_dump()}]
-
-
-@pytest.fixture
-def acme_events():
-    """The OAuth provider ``acme`` registered, its ``events`` server at ``http://x/mcp`` (``_managed_cfg``'s url)."""
-    registry.reset_registry()
-    registry.register_connector(
-        ProviderDescriptor(
-            id="acme",
-            display_name="Acme",
-            kind="oauth",
-            origin="system",
-            category="productivity",
-            oauth=OAuthEndpoints(authorize="https://acme.test/authorize", token="https://acme.test/token"),
-            client_id_env="ACME_CLIENT_ID",
-            client_secret_env="ACME_CLIENT_SECRET",
-            sub_services={
-                "events": SubServiceDescriptor(
-                    id="events",
-                    display_name="Events",
-                    scopes=["events.read"],
-                    mcp_server=McpServerDescriptor(type="http", url="http://x/mcp"),
-                ),
-            },
-        )
-    )
-    yield
-    registry.reset_registry()
-
-
-async def test_reload_eviction_uses_managed_effective_key(monkeypatch, acme_events):
-    """For a managed entry the eviction key is the auth-MERGED effective config —
-    the exact key a dispatch pools under — computed through the same
-    ``prepare_managed_request`` path, so the two can never drift."""
-    m = _Mixin()
-    config = _managed_cfg("svc")
-    m._manifest = Manifest.model_validate({"mcp": [config.model_dump()]})
-    m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
-    sink: list[tuple[asyncio.AbstractEventLoop, dict[str, Any]]] = []
-    _install_recording_pool(monkeypatch, sink)
-
-    auth = ManagedAuth(access_token="tok")
-    monkeypatch.setattr(
-        "tai42_skeleton.connectors.token_injection.resolve_managed_auth",
-        AsyncMock(return_value=auth),
-    )
-
-    out = await m._reload_mcp("svc")
-
-    assert out["status"] == "ok"
-    transport = detect_transport(config.config)
-    expected = prepare_managed_request(config, auth, transport)[0].model_dump()
-    assert [kwargs for _loop, kwargs in sink] == [{"config": expected}]
-    # The merged Bearer header proves the key is NOT the raw config dump.
-    assert expected != config.model_dump()
-    assert expected["config"]["headers"]["authorization"] == "Bearer tok"
+    ((_loop, match),) = sink
+    assert match({"config": {"title": "svc", "config": {"headers": {"authorization": "Bearer a"}}}})
+    assert match({"config": {"title": "svc"}})
+    assert not match({"config": {"title": "other"}})
 
 
 async def test_reload_eviction_driven_from_a_job_loop_runs_on_the_serving_loop(monkeypatch):
@@ -195,7 +125,7 @@ async def test_reload_eviction_driven_from_a_job_loop_runs_on_the_serving_loop(m
     m = _Mixin()
     m._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
     m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
-    sink: list[tuple[asyncio.AbstractEventLoop, dict[str, Any]]] = []
+    sink: list[tuple[asyncio.AbstractEventLoop, Callable[[dict], bool]]] = []
     _install_recording_pool(monkeypatch, sink)
     monkeypatch.setattr(instance, "_app", m)
 
@@ -204,7 +134,7 @@ async def test_reload_eviction_driven_from_a_job_loop_runs_on_the_serving_loop(m
         out = await job.run_awaited(reload_gate.run(functools.partial(m._reload_mcp, "svc"), reimports=False))
 
     assert out["status"] == "ok"
-    assert [loop for loop, _kwargs in sink] == [serving_loop]
+    assert [loop for loop, _match in sink] == [serving_loop]
 
 
 async def test_reload_eviction_failure_surfaces(monkeypatch):
@@ -215,13 +145,39 @@ async def test_reload_eviction_failure_surfaces(monkeypatch):
     m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
 
     class _BoomPool:
-        async def close(self, **kwargs: Any) -> None:
+        async def close_where(self, match: Callable[[dict], bool]) -> int:
             raise RuntimeError("pool close boom")
 
     monkeypatch.setattr(lifecycle_module, "FastMCPClient", _BoomPool)
 
     with pytest.raises(RuntimeError, match="pool close boom"):
         await m._reload_mcp("svc")
+
+
+async def test_reload_eviction_failure_is_recorded_with_its_cause(monkeypatch):
+    """A pooled session whose close fails reaches the title's failed record with its cause, through the
+    pool's own ``close_where``."""
+    m = _Mixin()
+    m._manifest = Manifest.model_validate({"mcp": [_cfg("svc").model_dump()]})
+    m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
+
+    class _DeadSessionClient(FastMCPClient):
+        async def _create(self, **kwargs) -> Any:
+            return object()
+
+        async def _close(self, client: Any) -> None:
+            raise httpx.ConnectError("no route to host")
+
+    async with _DeadSessionClient().current(config={"title": "svc"}):
+        pass
+    monkeypatch.setattr(lifecycle_module, "FastMCPClient", _DeadSessionClient)
+
+    with pytest.raises(ExceptionGroup):
+        await m._reload_mcp("svc")
+    row = m._failed_mcps["svc"]
+    assert row["category"] == "unreachable"
+    assert row["http_status"] is None
+    assert "no route to host" in row["message"]
 
 
 async def test_deregister_mcp_absent_is_idempotent():
@@ -249,6 +205,91 @@ async def test_deregister_mcp_forgets_health():
     await m._deregister_mcp("svc")
 
     assert "svc" not in mcp_health._HEALTH
+
+
+def _recording_client(closed: list[dict[str, Any]], failure: Exception | None = None) -> type[FastMCPClient]:
+    """A pooled client over sessions that are their own config; a close notes its session, then raises ``failure``."""
+
+    class _RecordingClient(FastMCPClient):
+        async def _create(self, **kwargs: Any) -> Any:
+            return kwargs["config"]
+
+        async def _close(self, client: Any) -> None:
+            closed.append(client)
+            if failure is not None:
+                raise failure
+
+    return _RecordingClient
+
+
+async def test_deregister_closes_every_pooled_session_of_the_title_and_no_others(monkeypatch):
+    m = _Mixin()
+    m._mcp_bound_tools = {"svc": {"svc_t"}}
+    closed: list[dict[str, Any]] = []
+    client = _recording_client(closed)
+    monkeypatch.setattr(lifecycle_module, "FastMCPClient", client)
+    alice, bob = ({"title": "svc", "config": {"headers": {"authorization": caller}}} for caller in ("alice", "bob"))
+    other = {"title": "other"}
+    for config in (alice, bob, other):
+        async with client().current(config=config):
+            pass
+
+    out = await m._deregister_mcp("svc")
+
+    assert out == {"title": "svc", "status": "ok", "removed": ["svc_t"]}
+    assert closed == [alice, bob]
+    await client().close(config=other)
+
+
+async def _deregister(m: _Mixin) -> dict[str, Any]:
+    return await m._deregister_mcp("srv")
+
+
+async def _reload(m: _Mixin) -> dict[str, Any]:
+    return await m._reload_mcp("srv")
+
+
+@pytest.mark.usefixtures("loop_resources_released")
+@pytest.mark.parametrize("door", [_deregister, _reload], ids=["deregister", "reload"])
+async def test_a_tool_call_in_flight_ends_on_its_own_session_and_is_sent_once(door, stdio_servers: StdioServers):
+    entry = stdio_servers.entry()
+    m = _Mixin()
+    m._manifest = Manifest.model_validate({"mcp": [entry.model_dump()]})
+    m._mcp_bound_tools = {"srv": {"srv_t"}}
+    m._probe_mcp = AsyncMock(return_value=[_FakeMcpTool()])
+    call = asyncio.create_task(_dispatch_with_reconnect(entry, "stdio", "ping", {}, FastMCPClient(), None))
+    await poll_until(lambda: stdio_servers.calls > 0)
+
+    out = await door(m)
+
+    assert out["status"] == "ok"
+    assert not call.done()
+    stdio_servers.answer_calls()
+    result = await call
+    assert not result.isError
+    assert result.content == [TextContent(type="text", text="pong")]
+    assert stdio_servers.calls == 1
+    await release_loop_bound_resources()
+    assert stdio_servers.running == set()
+
+
+async def test_deregister_raises_a_failed_close_with_the_tools_already_gone(monkeypatch):
+    m = _Mixin()
+    m._mcp_bound_tools = {"svc": {"svc_t"}}
+    unregistered: list[str] = []
+    m._tool_registry.unregister_tool_base = lambda name: (unregistered.append(name), [])[1]  # type: ignore[method-assign]
+    client = _recording_client([], httpx.ConnectError("no route to host"))
+    monkeypatch.setattr(lifecycle_module, "FastMCPClient", client)
+    async with client().current(config={"title": "svc"}):
+        pass
+
+    with pytest.raises(ExceptionGroup) as raised:
+        await m._deregister_mcp("svc")
+
+    assert [str(error) for error in raised.value.exceptions] == ["no route to host"]
+    assert "svc" not in m._mcp_bound_tools
+    assert unregistered == ["svc_t"]
+    assert m.preset_manager.reconciled == [{"svc_t"}]  # pyright: ignore[reportAttributeAccessIssue]
 
 
 async def test_deregister_driven_from_a_job_loop_reconciles_on_the_serving_loop(monkeypatch):

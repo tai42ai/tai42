@@ -21,11 +21,18 @@ from tai42_kit.monitoring import encode_payload
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
+from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
+from .._fakes.mcp_surface import clean_server
 from .._fakes.recording_monitoring import RecordingMonitoring
 from .._fakes.remote_mcp_tool import WireClient, served, tool_result
-from ._manager_fixtures import FakeVersioningPg
+from ..versioning.conftest import FakeVersioningPg
+
+pytestmark = [
+    pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
+
 
 _VAR = "REMOTE_TOOL_SECRET_VAR"
 _RESOLVED = "resolved-remote-credential"
@@ -35,17 +42,6 @@ _TYPED_TOKEN = {"type": "object", "properties": {"token": {"type": "string"}}, "
 _PERMISSIVE_TOKEN = {"type": "object", "properties": {"token": {}}, "required": ["token"]}
 _TOKEN_LIST = {"type": "object", "properties": {"tokens": {"type": "array", "items": {"type": "string"}}}}
 _MONITORED = Manifest.model_validate({"extensions_modules": ["tai42_skeleton.extensions.builtin.monitor"]})
-
-
-@pytest.fixture(autouse=True)
-def _clean_server() -> Iterator[None]:
-    async def _clear() -> None:
-        for tool in list(await app._fast_mcp.local_provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
 
 
 @pytest.fixture
@@ -110,7 +106,7 @@ def _remote_call_input(backend: RecordingMonitoring) -> Any:
     ],
 )
 def test_a_baked_reference_goes_out_plain_and_is_recorded_masked(
-    pg: FakeVersioningPg,
+    versioning_pg: FakeVersioningPg,
     backend: RecordingMonitoring,
     input_schema: dict[str, Any],
     fixed_kwargs: dict[str, Any],
@@ -127,7 +123,7 @@ def test_a_baked_reference_goes_out_plain_and_is_recorded_masked(
 
 
 def test_a_baked_reference_through_a_branch_goes_out_plain_and_is_recorded_masked(
-    pg: FakeVersioningPg, backend: RecordingMonitoring
+    versioning_pg: FakeVersioningPg, backend: RecordingMonitoring
 ) -> None:
     client = WireClient(tool_result())
     _run_preset(_TYPED_TOKEN, {"token": _MARKER}, client, extensions=[["monitor"]], run="baked_monitor")
@@ -137,7 +133,9 @@ def test_a_baked_reference_through_a_branch_goes_out_plain_and_is_recorded_maske
     assert all(_RESOLVED not in encode_payload(span["input"]) for span in backend.writer.spans)
 
 
-def test_a_preset_over_an_open_remote_tool_is_closed(pg: FakeVersioningPg, backend: RecordingMonitoring) -> None:
+def test_a_preset_over_an_open_remote_tool_is_closed(
+    versioning_pg: FakeVersioningPg, backend: RecordingMonitoring
+) -> None:
     open_root = {"type": "object", "properties": {"token": {"type": "string"}, "q": {"type": "string"}}}
     client = WireClient(tool_result())
 
@@ -145,7 +143,7 @@ def test_a_preset_over_an_open_remote_tool_is_closed(pg: FakeVersioningPg, backe
         async with served(open_root, client) as base:
             await app.preset_manager.register("baked", base, {"token": _MARKER}, [], "Baked")
             parameters = (await app.tools.get_tool("baked")).parameters
-            with pytest.raises(TypeError, match=r"^Got unexpected keyword argument\(s\): k$"):
+            with pytest.raises(ToolArgumentsRefusedError, match=r": unknown field k$"):
                 await app.tools.run_tool("baked", {"q": "x", "k": 1})
             return parameters
 
@@ -162,7 +160,7 @@ def test_a_preset_over_an_open_remote_tool_is_closed(pg: FakeVersioningPg, backe
     ],
 )
 def test_a_baked_reference_that_fails_its_declared_schema_is_refused_without_its_value(
-    pg: FakeVersioningPg, backend: RecordingMonitoring, token_schema: dict[str, Any]
+    versioning_pg: FakeVersioningPg, backend: RecordingMonitoring, token_schema: dict[str, Any]
 ) -> None:
     input_schema = {"type": "object", "properties": {"token": token_schema}, "required": ["token"]}
     client = WireClient(tool_result())

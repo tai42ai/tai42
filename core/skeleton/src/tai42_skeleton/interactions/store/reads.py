@@ -9,8 +9,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Awaitable
+import math
+from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
+from itertools import batched
 from typing import TYPE_CHECKING, Any, cast
 
 from redis.asyncio import Redis
@@ -20,14 +22,19 @@ from tai42_contract.interactions import (
     InteractionRequest,
     InteractionResponse,
     InteractionState,
+    RunDoor,
 )
 from tai42_contract.states import StateContext, SubjectCandidates
 
+from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
+
 from . import serde, ttl
 from .keys import _StoreKeys
+from .pending_order import PendingPosition, PendingQuestion
 from .records import (
+    KillDue,
     KillTarget,
-    decode_chain_keys,
+    decode_kill_due,
     subjects_descriptor,
 )
 
@@ -70,7 +77,12 @@ class _StoreReads(_StoreKeys):
         return serde.as_str(await cast("Awaitable[str | bytes | None]", r.get(self.ticket_key(ticket))))
 
     async def list_pending(
-        self, r: Redis, *, now: datetime, limit: int = _PENDING_LIST_DEFAULT_LIMIT
+        self,
+        r: Redis,
+        *,
+        now: datetime,
+        readable: Callable[[InteractionRequest], bool],
+        limit: int = _PENDING_LIST_DEFAULT_LIMIT,
     ) -> list[dict[str, Any]]:
         """A read-only admin audit of the currently-parked async asks.
 
@@ -86,7 +98,8 @@ class _StoreReads(_StoreKeys):
         with :meth:`due_expiries` (the audit lists ALL parks, due or not, so it does
         not filter on it). For each id the state hash is fetched; an id whose state has
         vanished (answered/expired/pruned between the index read and the hash read) is
-        skipped, so a listed item always has live state.
+        skipped, so a listed item always has live state, and a park ``readable`` refuses is skipped
+        after the bounded scan.
 
         Per item: ``interaction_id``, ``group_id``, ``question`` (truncated to
         :data:`_PENDING_QUESTION_PREVIEW_CHARS`), ``channel``, ``recipient``,
@@ -113,6 +126,8 @@ class _StoreReads(_StoreKeys):
                 # to the parent run, answered only by resuming it.
                 continue
             request = state.request
+            if not readable(request):
+                continue
             # ``thread_id`` is a denormalized hash field stamped only on an async park bound
             # to a conversation thread, so it is read from the raw hash (absent → ``None``)
             # rather than the parsed request (which never carries it). Normalize the key
@@ -216,35 +231,26 @@ class _StoreReads(_StoreKeys):
         """
         return bool(await r.exists(self.continuation_due_key(interaction_id)))
 
-    async def clear_continuation_due(self, r: Redis, interaction_id: str) -> None:
-        """Delete the durable continuation-due record + drop its index member once ``run_tool`` has returned.
-
-        The consumer durably applied the resume. Atomic so a reaper pass never
-        reads a half-cleared record. A no-op on an already-cleared record (a
-        redelivery the original fire raced to completion), so double-clear is
-        harmless.
-        """
-        key = self.continuation_due_key(interaction_id)
-        pipe = r.pipeline()
-        pipe.delete(key)
-        pipe.zrem(self.continuation_due_index_key, interaction_id)
-        await pipe.execute()
+    async def read_kill_due(self, r: Redis, interaction_id: str) -> KillDue | None:
+        """``interaction_id``'s kill-due record, ``None`` where none stands."""
+        raw = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.kill_due_key(interaction_id)))
+        if not raw:
+            return None
+        return decode_kill_due(interaction_id, {serde.as_str(k): serde.as_str(v) for k, v in raw.items()})
 
     async def read_kill_target(self, r: Redis, interaction_id: str) -> KillTarget | None:
         """Read the run's delivery identity + subjects off whichever record survives, for a whole-run kill.
 
         Priority: the state hash (a pending park → ``"park"``, an answered/resuming entry →
         ``"running"``), then the waiting-outcome hash (``"outcome"``, a completed run's result),
-        then the continuation-due record (``"running"``, an entry whose state hash aged out). Returns
+        then the continuation-due record (``"running"``, an entry whose state hash aged out), then the
+        door of the run that waits under this id (``"waiter"``, a chained call's key). Returns
         ``None`` when nothing live names this id. The ``delivery``/``run_delivery_id``/``subjects``
         are the run's, and ``chain_keys`` the chained calls the interaction is nested under,
         self-contained so the kill's durable record, the keys it fires and its terminal delivery
-        survive the prune. ``continuation_tool`` is the state hash request's continuation tool or
-        the continuation-due record's ``tool``; ``turn_id`` is the turn the state hash request's
-        continuation state context or the continuation-due record's state context names. The state
-        hash also yields the ask's delivery
-        ``channel``, ``recipient`` and ``sender_identity`` off its stored request (a hash without one is a torn record
-        and raises); the other two records hold no channel reservation and carry ``None``.
+        survive the prune. ``continuation_tool`` is the continuation tool of the state hash's stored
+        request (a hash without a request is a torn record and raises) or the continuation-due
+        record's ``tool``.
         """
         raw_state = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(interaction_id)))
         if raw_state:
@@ -252,21 +258,18 @@ class _StoreReads(_StoreKeys):
             raw_delivery = fields.get("delivery")
             raw_subjects = fields.get("subjects")
             request = InteractionRequest.model_validate_json(fields["request"])
+            raw_park_context = fields.get("continuation_state_context")
             return KillTarget(
                 kind="park" if fields.get("status") == "pending" else "running",
                 group_id=fields.get("group_id"),
                 delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
                 run_delivery_id=fields.get("run_delivery_id"),
                 subjects=json.loads(raw_subjects) if raw_subjects is not None else None,
-                chain_keys=decode_chain_keys(fields),
-                channel=request.channel,
-                recipient=request.recipient,
-                sender_identity=request.sender_identity,
                 continuation_tool=request.continuation_tool,
-                turn_id=(
-                    request.continuation_state_context.turn_id
-                    if request.continuation_state_context is not None
-                    else None
+                identity=fields.get("continuation_identity"),
+                fingerprint=fields.get("continuation_fingerprint"),
+                state_context=(
+                    StateContext.model_validate_json(raw_park_context) if raw_park_context is not None else None
                 ),
             )
         raw_outcome = await cast(
@@ -289,16 +292,35 @@ class _StoreReads(_StoreKeys):
             fields = {serde.as_str(k): serde.as_str(v) for k, v in raw_due.items()}
             raw_delivery = fields.get("delivery")
             raw_context = fields.get("state_context")
-            context = StateContext.model_validate_json(raw_context) if raw_context is not None else None
+            due_context = StateContext.model_validate_json(raw_context) if raw_context is not None else None
             return KillTarget(
                 kind="running",
                 group_id=None,
                 delivery=DeliveryAddress.model_validate_json(raw_delivery) if raw_delivery is not None else None,
                 run_delivery_id=fields.get("run_delivery_id"),
-                subjects=subjects_descriptor(context.candidates) if context is not None else None,
-                chain_keys=decode_chain_keys(fields),
+                subjects=(
+                    subjects_descriptor(due_subjects)
+                    if due_context is not None and (due_subjects := due_context.addressed_subjects()) is not None
+                    else None
+                ),
                 continuation_tool=fields.get("tool"),
-                turn_id=context.turn_id if context is not None else None,
+                identity=fields.get("identity"),
+                fingerprint=fields.get("fingerprint"),
+                state_context=due_context,
+            )
+        raw_door = await cast("Awaitable[str | bytes | None]", r.hget(self.waiter_door_key(interaction_id), "door"))
+        if raw_door is not None:
+            door = RunDoor.model_validate_json(serde.as_str(raw_door))
+            about = None if door.state_context is None else door.state_context.addressed_subjects()
+            return KillTarget(
+                kind="waiter",
+                group_id=None,
+                delivery=door.delivery,
+                run_delivery_id=door.run_delivery_id,
+                subjects=None if about is None else subjects_descriptor(about),
+                identity=door.identity,
+                fingerprint=door.fingerprint,
+                state_context=door.state_context,
             )
         return None
 
@@ -310,7 +332,7 @@ class _StoreReads(_StoreKeys):
         raw = await cast("Awaitable[set[str | bytes]]", r.smembers(self.run_parks_key(run_delivery_id)))
         return sorted(serde.as_str(member) for member in raw)
 
-    async def pending_run_members(self, r: Redis, run_delivery_id: str, *, excluding: str) -> list[str]:
+    async def pending_run_members(self, r: Redis, run_delivery_id: str, *, excluding: str | None = None) -> list[str]:
         """The park ids of the run ``run_delivery_id`` still waiting on an answer, ``excluding`` left out, sorted."""
         members = sorted(
             serde.as_str(member)
@@ -324,6 +346,30 @@ class _StoreReads(_StoreKeys):
             pipe.hget(self.state_key(member), "status")
         statuses = await pipe.execute()
         return [member for member, status in zip(members, statuses, strict=True) if serde.as_str(status) == "pending"]
+
+    async def open_run_members(self, r: Redis, run_delivery_id: str) -> list[str]:
+        """The park ids of the run ``run_delivery_id`` the machinery still holds, sorted.
+
+        A member is open while its question is pending or its continuation-due or kill-due record
+        stands.
+        """
+        members = sorted(
+            serde.as_str(member)
+            for member in await cast("Awaitable[set[str | bytes]]", r.smembers(self.run_parks_key(run_delivery_id)))
+        )
+        if not members:
+            return []
+        pipe = r.pipeline()
+        for member in members:
+            pipe.hget(self.state_key(member), "status")
+            pipe.exists(self.continuation_due_key(member))
+            pipe.exists(self.kill_due_key(member))
+        reads = await pipe.execute()
+        return [
+            member
+            for member, (status, due, kill) in zip(members, batched(reads, 3, strict=True), strict=True)
+            if serde.as_str(status) == "pending" or due or kill
+        ]
 
     async def run_killed(self, r: Redis, run_delivery_id: str) -> bool:
         """Whether the run ``run_delivery_id`` was taken down (its ``run_killed_key`` mark stands)."""
@@ -363,8 +409,29 @@ class _StoreReads(_StoreKeys):
         ``reserve_open_slot``; this read serves callers that only need the current
         count.
         """
-        await r.zremrangebyscore(self.open_key, 0, ttl._now_ms())
+        await r.zremrangebyscore(self.open_key, 0, ttl.now_ms())
         return await cast("Awaitable[int]", r.zcard(self.open_key))
+
+    async def question_pending(self, r: Redis, interaction_id: str) -> bool:
+        """Whether ``interaction_id`` is still pending: one read of its state's status."""
+        status = await cast("Awaitable[str | bytes | None]", r.hget(self.state_key(interaction_id), "status"))
+        return serde.as_str(status) == "pending"
+
+    async def open_caller_questions(self, r: Redis, interaction_ids: Sequence[str]) -> list[str]:
+        """Those of ``interaction_ids`` still pending and addressed to the caller, in the order given."""
+        async with r.pipeline() as pipe:
+            for interaction_id in interaction_ids:
+                pipe.hmget(self.state_key(interaction_id), ["status", "to"])
+            asked = await pipe.execute()
+        return [
+            interaction_id
+            for interaction_id, (status, to) in zip(interaction_ids, asked, strict=True)
+            if (serde.as_str(status), serde.as_str(to)) == ("pending", "caller")
+        ]
+
+    async def withdrawn_mark(self, r: Redis, interaction_id: str) -> str | None:
+        """The cause of ``interaction_id``'s withdrawn mark while the mark stands; ``None`` where none does."""
+        return serde.as_str(await cast("Awaitable[str | bytes | None]", r.get(self.withdrawn_key(interaction_id))))
 
     async def get_state(self, r: Redis, interaction_id: str) -> InteractionState | None:
         # redis-py's async stubs type ``hgetall`` with the sync (non-awaitable)
@@ -372,11 +439,11 @@ class _StoreReads(_StoreKeys):
         raw = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(interaction_id)))
         return serde.state_from_raw(raw)
 
-    async def pending(self, r: Redis) -> list[InteractionRequest]:
-        """The full pending-question set the paged list door serves.
+    async def pending(self, r: Redis) -> list[PendingQuestion]:
+        """The full pending-question set the paged list door serves, each with its place in the order.
 
-        Ordered by ``pending_key`` score (each group's most-recent question
-        ``created_at``) then stream order within a group. Performs the same
+        Ordered by ``pending_key`` score (the ``created_at`` of the question that
+        made each group pending) then stream order within a group. Performs the same
         reconciliation an inline read would, so the door
         holds zero store-key knowledge:
 
@@ -392,9 +459,10 @@ class _StoreReads(_StoreKeys):
         per-question ``HGETALL`` calls.
         """
         now = datetime.now(UTC)
-        pending: list[InteractionRequest] = []
-        for raw_group in await r.zrange(self.pending_key, 0, -1):
+        pending: list[PendingQuestion] = []
+        for raw_group, group_score in await r.zrange(self.pending_key, 0, -1, withscores=True):
             group_id = serde.as_str(raw_group)
+            group = SortedSetPosition(score=float(group_score), member=group_id)
             entries = await r.xrange(self.group_key(group_id))
             if not entries:
                 # The group's stream expired but lingered in the indexes — prune
@@ -406,12 +474,13 @@ class _StoreReads(_StoreKeys):
                 InteractionRequest.model_validate_json(serde.as_str(fields.get("request") or fields.get(b"request")))
                 for _entry_id, fields in entries
             ]
+            places = [PendingPosition(group=group, entry_id=serde.as_str(entry_id)) for entry_id, _fields in entries]
             # One pipeline for the whole group's state hashes — no N+1.
             pipe = r.pipeline()
             for req in requests:
                 pipe.hgetall(self.state_key(req.interaction_id))
             raw_states = await pipe.execute()
-            for req, raw in zip(requests, raw_states, strict=True):
+            for place, req, raw in zip(places, requests, raw_states, strict=True):
                 state = serde.state_from_raw(raw)
                 if state is None or state.status != "pending":
                     continue
@@ -426,7 +495,7 @@ class _StoreReads(_StoreKeys):
                 if state.request.mode != "async" and now >= state.request.timeout_at:
                     await self.prune_pending(r, req.interaction_id, group_id)
                     continue
-                pending.append(req)
+                pending.append(PendingQuestion(position=place, request=req))
         return pending
 
     async def list_parked_for(self, r: Redis, candidates: SubjectCandidates) -> list[dict[str, Any]]:
@@ -441,6 +510,9 @@ class _StoreReads(_StoreKeys):
         ``finished``/``failed`` (a waiting outcome). A member whose backing record has vanished (a
         resolved run's stale membership) is skipped. The caller resumes only ``asking`` caller
         entries and takes ``finished``/``failed`` outcomes; the gate lives at the resume/take door.
+
+        Oldest first: an ask by when it was asked, an outcome by when its run ended, an entry with
+        neither last; ties by id.
         """
         seen: set[str] = set()
         members: list[str] = []
@@ -451,15 +523,19 @@ class _StoreReads(_StoreKeys):
                 if member not in seen:
                     seen.add(member)
                     members.append(member)
-        entries: list[dict[str, Any]] = []
+        dated: list[tuple[float, dict[str, Any]]] = []
         for member in members:
-            entry = await self._parked_entry(r, member)
-            if entry is not None:
-                entries.append(entry)
-        return entries
+            found = await self._parked_entry(r, member)
+            if found is not None:
+                dated.append(found)
+        dated.sort(key=lambda found: (found[0], found[1]["id"]))
+        return [entry for _at_ms, entry in dated]
 
-    async def _parked_entry(self, r: Redis, member: str) -> dict[str, Any] | None:
-        """Resolve one subject-index member to its full entry + ``status``, or ``None`` when its record is gone."""
+    async def _parked_entry(self, r: Redis, member: str) -> tuple[float, dict[str, Any]] | None:
+        """``(at_ms, entry)`` of one subject-index member, or ``None`` when its record is gone.
+
+        The full entry + ``status``, and the epoch milliseconds it is ordered by: infinity where it has no time.
+        """
         raw_state = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(member)))
         if raw_state:
             fields = {serde.as_str(k): serde.as_str(v) for k, v in raw_state.items()}
@@ -474,11 +550,11 @@ class _StoreReads(_StoreKeys):
         # No state hash: an expired-state entry still resuming, or a waiting outcome
         # (keyed by the run's completion id, never a state hash).
         if await self._record_present(r, self.continuation_due_key(member)):
-            return {"id": member, "status": "running"}
+            return math.inf, {"id": member, "status": "running"}
         raw_outcome = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.outcome_key(member)))
         if raw_outcome:
             fields = {serde.as_str(k): serde.as_str(v) for k, v in raw_outcome.items()}
-            return {
+            return int(fields["created_at_ms"]), {
                 "id": member,
                 "status": fields["status"],
                 "result": json.loads(fields["result"]),
@@ -496,10 +572,10 @@ class _StoreReads(_StoreKeys):
         return bool(raw)
 
     @staticmethod
-    def _entry_from_state(member: str, fields: dict[str, str], status: str) -> dict[str, Any]:
-        """Build a parked-entry dict from a member's state hash, tagged with ``status``."""
+    def _entry_from_state(member: str, fields: dict[str, str], status: str) -> tuple[int, dict[str, Any]]:
+        """``(asked_at_ms, entry)`` of a member's state hash, the parked-entry dict tagged with ``status``."""
         request = InteractionRequest.model_validate_json(fields["request"])
-        return {
+        return ttl.instant_ms(request.created_at), {
             "id": member,
             "status": status,
             "to": fields.get("to") or "user",

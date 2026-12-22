@@ -5,7 +5,7 @@ submission enters the conversation as an ordinary structured participant message
 ``label: value`` text every consumer sees, plus the structured values under the tool
 payload's ``form`` key — never as an answer to anything.
 
-The web leg drives the channel's own public doors (the SSE stream carries the ONE
+The web leg drives the channel's own public routes (the SSE stream carries the ONE
 ``chat.form`` card; ``POST /forms/{token}`` is the submission door): resubmission is a
 second participant turn, a foreign or unknown token is ONE uniform 404, and the door never
 validates the values against the schema — schema-violating values bridge verbatim (the
@@ -33,38 +33,33 @@ from typing import Any, cast
 import httpx
 import pytest
 import redis as redis_lib
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
+from tai42_e2e.asks import ask_over
 from tai42_e2e.channel_stubs import TINY_PNG
 from tai42_e2e.manifests import (
     BRIDGE_TWILIO_CLIENT,
     BRIDGE_WHATSAPP_PHONE_ID,
     BRIDGE_WHATSAPP_WABA_ID,
 )
+from tai42_e2e.probe_records import wait_decoded_records
+from tai42_e2e.recorded_sends import wait_one_send
 from tai42_e2e.recording_proxy import TargetServer
-from tai42_e2e.settings import HarnessSettings
-from tai42_e2e.waiting import wait_for_async
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import (
     WHATSAPP_INBOUND_PATH,
     BridgeHarness,
-    cancel_and_join,
     flow_components_of_type,
     post_inbound,
-    script_reply,
-    wait_probe_record,
+    wait_failed_records,
     wait_send_to,
-    wait_whatsapp_send,
     whatsapp_flow_action_request,
 )
 
-# The scripted-LLM + FakeWhatsApp legs step aside when either seam is selected real,
-# exactly as the l7 module does; the web + capability legs have no whatsapp/llm seam
-# and run everywhere.
-_whatsapp_mock_leg = pytest.mark.skipif(
-    HarnessSettings().is_real("whatsapp") or HarnessSettings().is_real("llm"),
-    reason="FakeWhatsApp + scripted-LLM is the 'whatsapp'/'llm' mock leg; real legs under TAI_E2E_REAL",
-)
+# The FakeWhatsApp legs are the whatsapp seam's mock legs; the web + capability legs have no
+# whatsapp seam and run everywhere.
+_whatsapp_mock_leg = pytest.mark.leg("mock", "whatsapp")
 
 # The payload map a form-recording tool route uses: keyed by the submission's own
 # ``topic`` value (each leg sends a unique marker there), recording the rendered
@@ -130,7 +125,7 @@ async def _form_record_route(bridge: BridgeHarness, uniq: Callable[[str], str], 
     await bridge.create_tool_channel_route(
         route_name=uniq("l27-route").replace("_", "-"),
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel=channel,
         our_identity=identity,
         start_expr=_FORM_PAYLOAD_EXPR,
@@ -141,7 +136,7 @@ async def _form_record_route(bridge: BridgeHarness, uniq: Callable[[str], str], 
 async def _recorded_form_turn(bridge: BridgeHarness, topic_marker: str) -> dict[str, Any]:
     """The ONE turn the recording tool captured for the submission whose ``topic`` was
     ``topic_marker``, decoded to its ``{"message", "form"}`` payload."""
-    entries = await wait_probe_record(bridge, topic_marker, deadline=20.0)
+    entries = await wait_decoded_records(bridge.stack, topic_marker, deadline=20.0)
     assert len(entries) == 1, f"expected exactly one recorded turn for {topic_marker!r}, saw {len(entries)}"
     decoded = json.loads(entries[0]["value"])
     assert isinstance(decoded, dict), decoded
@@ -312,7 +307,7 @@ async def test_web_form_reply_part_opens_the_card_prefilled(bridge: BridgeHarnes
     await bridge.create_tool_channel_route(
         route_name=uniq("l27-reply-route").replace("_", "-"),
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr=f'{{key: "{uniq("l27-reply-probe")}", value: .message}}',
@@ -386,7 +381,7 @@ async def test_whatsapp_notify_form_sends_namespaced_flow_and_reply_bridges_coer
     # The notify rendered the SAME Flow machinery a form ask uses (one created +
     # published Flow), but its token rides the ``tai42-nf:`` namespace and NO pending
     # reservation exists on the pair — the token routes the reply, not the pair.
-    send = await wait_whatsapp_send(bridge.fake_whatsapp, prompt)
+    send = await wait_one_send(bridge.fake_whatsapp, prompt)
     assert send["type"] == "interactive"
     interactive = send["payload"]["interactive"]
     assert interactive["type"] == "flow"
@@ -451,7 +446,7 @@ async def test_whatsapp_notify_form_embeds_a_picture_given_as_a_stored_reference
             "media": [{"kind": "image", "url": data_image, "caption": shot}],
         },
     )
-    image_send = await wait_whatsapp_send(bridge.fake_whatsapp, shot)
+    image_send = await wait_one_send(bridge.fake_whatsapp, shot)
     found = _STORED_REFERENCE_RE.search(image_send["payload"]["image"]["link"])
     assert found is not None, image_send["payload"]
     stored_reference = found.group(0)
@@ -478,7 +473,7 @@ async def test_whatsapp_notify_form_embeds_a_picture_given_as_a_stored_reference
     )
 
     # The channel read the stored picture in process and embedded its bytes in the Flow as base64.
-    send = await wait_whatsapp_send(bridge.fake_whatsapp, prompt)
+    send = await wait_one_send(bridge.fake_whatsapp, prompt)
     flow_id = send["payload"]["interactive"]["action"]["parameters"]["flow_id"]
     (flow,) = [flow for flow in bridge.fake_whatsapp.flows if flow["id"] == flow_id]
     assert [image["src"] for image in flow_components_of_type(json.loads(flow["flow_json"]), "Image")] == [
@@ -503,16 +498,13 @@ async def test_whatsapp_notify_form_reply_never_touches_a_pending_ask_on_the_sam
     wa_id = _fresh_wa_id()
     question = uniq("l27-wa-ask-q")
     ask_answer = uniq("l27-wa-ask-a")
-    # If the bridged notify-form turn routes to a target on the default identity, this
-    # scripted reply resolves it (the l7 defensive-script pattern).
-    script_reply(bridge.llm_stub, uniq("l27-wa-bridge"))
 
-    async def ask() -> object:
-        async with bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token) as mcp:
-            result = await mcp.call_tool("ask", {"question": question, "channel": "whatsapp", "recipient": wa_id})
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
+    ask_task = asyncio.create_task(
+        ask_over(
+            bridge.stack.mcp(port=bridge.stack.port_a, auth=bridge.root_token),
+            {"question": question, "channel": "whatsapp", "recipient": wa_id},
+        )
+    )
     try:
         await wait_send_to(bridge.fake_whatsapp, to=wa_id, needle=question)
 
@@ -550,7 +542,7 @@ async def test_whatsapp_notify_form_reply_never_touches_a_pending_ask_on_the_sam
         assert genuine_resp.status_code == 200, genuine_resp.text
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == ask_answer
 
@@ -577,7 +569,7 @@ async def test_whatsapp_notify_form_schema_sidecar_miss_degrades_reply_to_raw_va
         "/api/notifications",
         json={"message": prompt, "channel": "whatsapp", "recipient": wa_id, "schema": _whatsapp_schema("sidecar-miss")},
     )
-    send = await wait_whatsapp_send(bridge.fake_whatsapp, prompt)
+    send = await wait_one_send(bridge.fake_whatsapp, prompt)
     flow_token = send["payload"]["interactive"]["action"]["parameters"]["flow_token"]
     assert flow_token.startswith("tai42-nf:")
     schema_hash = flow_token.split(":", 2)[1]
@@ -642,7 +634,7 @@ async def test_whatsapp_notify_form_refuses_a_bad_email_inside_the_form_then_bri
         },
     )
 
-    send = await wait_whatsapp_send(bridge.fake_whatsapp, prompt)
+    send = await wait_one_send(bridge.fake_whatsapp, prompt)
     parameters = send["payload"]["interactive"]["action"]["parameters"]
     flow_token = parameters["flow_token"]
     assert flow_token.startswith("tai42-nf:")
@@ -736,7 +728,7 @@ async def test_whatsapp_notify_form_refuses_in_the_callers_error_line_and_carrie
         },
     )
 
-    send = await wait_whatsapp_send(bridge.fake_whatsapp, prompt)
+    send = await wait_one_send(bridge.fake_whatsapp, prompt)
     parameters = send["payload"]["interactive"]["action"]["parameters"]
     flow_token = parameters["flow_token"]
     created = next(flow for flow in bridge.fake_whatsapp.flows if flow["id"] == parameters["flow_id"])
@@ -797,7 +789,7 @@ async def test_whatsapp_notify_form_starts_a_slot_as_its_blocks_own_text_and_sha
                 "pages": pages,
             },
         )
-        send = await wait_whatsapp_send(bridge.fake_whatsapp, prompt)
+        send = await wait_one_send(bridge.fake_whatsapp, prompt)
         return send["payload"]["interactive"]["action"]["parameters"]
 
     first = await notify("Status: alpha")
@@ -832,7 +824,7 @@ async def _refusing_reply_route(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel=channel,
         our_identity=identity,
         start_expr=f'{{key: "{uniq("l27-part-probe")}", value: .message}}',
@@ -843,14 +835,8 @@ async def _refusing_reply_route(
 
 
 async def _assert_failed_on_route(bridge: BridgeHarness, route_name: str) -> None:
-    """The route's one reply record is listed by the admin failed-delivery listing."""
-
-    async def probe() -> list[dict] | None:
-        failed = await bridge.list_failed()
-        mine = [item for item in failed["items"] if item["route_name"] == route_name]
-        return mine or None
-
-    (record,) = await wait_for_async(probe, deadline=12.0, message=f"no failed record on route {route_name!r}")
+    """The route's one reply record is listed by the route owner's failed-delivery listing."""
+    (record,) = await wait_failed_records(bridge, route_name)
     assert record["delivery_status"] == "failed"
 
 

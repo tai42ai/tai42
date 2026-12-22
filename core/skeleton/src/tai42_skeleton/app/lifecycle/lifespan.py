@@ -8,10 +8,12 @@ from collections.abc import Callable, Sequence
 from contextlib import asynccontextmanager
 from typing import Any
 
+from tai42_contract.doors import DoorDeclaration
 from tai42_kit.compute import stop_compute_pool
 
 from tai42_skeleton.app import lifecycle as _lifecycle
 from tai42_skeleton.app.boot_rules import (
+    registers_execution_backend,
     require_apply_window_covers_drain,
     require_bus_for_backend,
     require_bus_for_shared_config,
@@ -19,14 +21,26 @@ from tai42_skeleton.app.boot_rules import (
     require_hooks_store_for_backend,
     require_hooks_store_for_workers,
     require_sub_mcp_store_for_workers,
+    serve_workers,
 )
 from tai42_skeleton.app.lifecycle.state import LifecycleState
 from tai42_skeleton.app.readiness_sentinel import remove_ready_sentinel
 from tai42_skeleton.connectors.runtime import refresh_owner
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.settings.owned_settings import require_known_owned_settings
+from tai42_skeleton.storage.ownership import choose_stored_file_store, prove_stored_file_records_home
 from tai42_skeleton.tools import mcp_start
 from tai42_skeleton.utils.tasks import cancel_and_wait
+
+#: The door of the jobs the platform starts for itself; its acting principal is the platform.
+SYSTEM_DOOR = DoorDeclaration(
+    name="system",
+    identity="platform",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page=None,
+    owner=__name__,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -112,7 +126,18 @@ class LifespanMixin(LifecycleState):
         """
         if self._bus is None:
             raise RuntimeError("read_boot_manifest builds the worker bus; call it first")
+        # The model call's package imports the app, whose lifecycle this module is.
+        from tai42_skeleton.operations.model_call.pause.index import pause_index_configured
+        from tai42_skeleton.operations.model_call.thread_lease import choose_thread_drive_lease
+
         _require_deployment_invariants(manifest)
+        # The one store of the stored files' records, chosen once, alike in every process kind.
+        workers, execution_backend = serve_workers(), registers_execution_backend(manifest.backend_module)
+        choose_stored_file_store(workers=workers, execution_backend=execution_backend)
+        # How a model call's thread is held, one drive at a time, chosen once, alike in every process kind.
+        choose_thread_drive_lease(
+            redis_configured=pause_index_configured(), workers=workers, execution_backend=execution_backend
+        )
         from tai42_skeleton.app.epoch import install_boot_core
 
         try:
@@ -140,14 +165,8 @@ class LifespanMixin(LifecycleState):
             # The connectors' credential refreshes run as tasks owned by this loop, so a
             # caller that stops waiting (a budget, a cancelled request) never cuts one.
             refresh_owner.bind_to_running_loop()
-            # Boot listed before the owner was live, so a server that demands a credential whose
-            # token expired meanwhile is still failed: refresh such credentials now and re-probe
-            # those entries once, before the post-swap handlers and the background tasks start.
-            await self._bring_boot_credentials_up_to_date()
-            # Establish the boot generation's loop-affine background loops ON this
-            # serving loop, registered with the boot epoch so they retire with it. Boot
-            # raises loudly on a failed establisher (never a healthy-looking half-start).
-            # A reload re-establishes them post-swap through the build+swap primitive.
+            # Run the boot generation's post-swap handlers ON this serving loop. Boot raises
+            # loudly on a failed one (never a healthy-looking half-start).
             await self._run_post_swap_handlers(raise_on_error=True)
             # Join the worker bus: open the single long-lived subscription on the one bus
             # the boot manifest read built. The subscription registers presence and
@@ -159,10 +178,16 @@ class LifespanMixin(LifecycleState):
             # Start the async-park expiry reaper so a parked ask's continuation
             # fires once its expiry passes even with no blocking waiter to trip it.
             self._spawn_interactions_reaper()
-            # Start the sandbox session reap loop, but only when a provider backs the
-            # slot — the reaper is a no-op door otherwise, so it is never spawned
-            # without a provider to reap through.
-            self._spawn_sandbox_reaper()
+            # Prove the stored files' records home holds a record at its root before anything is
+            # stored on its strength, failing the start loudly where it cannot; a directory beneath
+            # the root the home refuses is refused at the act, nothing stored.
+            await prove_stored_file_records_home()
+            # Start the sessions' walk. Spawned unconditionally (a no-op each tick absent a
+            # provider or the skeleton store), so a reload that brings either starts its walks.
+            self._spawn_sessions_reaper()
+            # Start the ownership completer. Spawned unconditionally (a no-op each tick absent the
+            # skeleton store), so a reload that configures the store starts its passes.
+            self._spawn_ownership_completer()
             # Start the inbound-media retention reaper so an abandoned pending upload and
             # an expired bound blob are reclaimed on a fixed cadence. Spawned
             # unconditionally (a no-op each pass absent a store/provider), so both the
@@ -211,6 +236,9 @@ class LifespanMixin(LifecycleState):
                 ("MCP starts cancel", mcp_start.aclose),
                 ("interactions reaper cancel", self._cancel_interactions_reaper),
                 ("sandbox reaper cancel", self._cancel_sandbox_reaper),
+                ("sessions reaper cancel", self._cancel_sessions_reaper),
+                ("ownership completer cancel", self._cancel_ownership_completer),
+                ("session holders stop", self._stop_session_holders),
                 ("media reaper cancel", self._cancel_media_reaper),
                 ("monitoring health watch cancel", self._cancel_monitoring_health_watch),
                 # Stop the hook-run sweep and give the running hook-run attempts their grace
@@ -307,7 +335,7 @@ class LifespanMixin(LifecycleState):
 
         Runs on ``app_context`` — the single seam both the served (HTTP / stdio)
         and backend-worker entrypoints cross — so neither path leaks the kit's
-        loop-bound resources (pooled clients, checkpoint savers, stores) or the
+        loop-bound resources (pooled clients, checkpoint savers) or the
         compute pool's worker processes, nor loses buffered monitoring spans. Each
         step runs whatever an earlier one raised (:class:`_StopSteps`), and what the
         steps raised is raised once the last ran.
@@ -353,13 +381,15 @@ class LifespanMixin(LifecycleState):
         await self._cancel_perpetual_task(task)
 
     def _spawn_sandbox_reaper(self) -> None:
-        """Start the sandbox session reap loop on the serving loop, but ONLY when a provider is registered.
+        """Start the live generation's sandbox reap loop, but ONLY when that generation registered a provider.
 
-        The loop is never started absent one. Owned by ``app_context``; runs until cancelled at
-        shutdown.
+        A post-swap handler: the loop starts at the boot and after every reload, on the serving loop,
+        and ends at its generation's retire or at shutdown, so a reload's provider and reap interval
+        are the ones it runs on.
         """
         if self._sandbox_holder.sandbox is None:
             return
+        from tai42_skeleton.app.epoch import current_epoch
         from tai42_skeleton.sandbox import run_sandbox_reap_loop
 
         self._sandbox_reaper_task = asyncio.create_task(
@@ -369,14 +399,58 @@ class LifespanMixin(LifecycleState):
         # Backstop a silent death OR an unexpected normal return loudly, mirroring the
         # interactions expiry reaper: a run-until-cancelled task.
         self._sandbox_reaper_task.add_done_callback(self._on_perpetual_task_done)
+        current_epoch().register_periodic_loop(self._cancel_sandbox_reaper)
 
     async def _cancel_sandbox_reaper(self) -> None:
-        """Cancel the sandbox reap loop and await its termination at shutdown.
+        """Cancel the sandbox reap loop and await its termination, at its generation's retire or at shutdown.
 
-        The shutdown counterpart of ``_spawn_sandbox_reaper`` (:meth:`_cancel_perpetual_task`).
+        The counterpart of ``_spawn_sandbox_reaper`` (:meth:`_cancel_perpetual_task`).
         """
         task, self._sandbox_reaper_task = self._sandbox_reaper_task, None
         await self._cancel_perpetual_task(task)
+
+    def _spawn_sessions_reaper(self) -> None:
+        """Start the sessions' walk on the serving loop.
+
+        Owned by ``app_context``; runs until cancelled at shutdown. A no-op each tick while no sandbox
+        provider is registered or the skeleton store is unconfigured. A reload leaves it running: a
+        walk cut between a session's take and its holder's start would keep the session held by
+        nobody until the lease lapses.
+        """
+        from tai42_skeleton.sessions.reaper import run_sessions_reap_loop
+
+        self._sessions_reaper_task = asyncio.create_task(run_sessions_reap_loop(), name="tai-sessions-reaper")
+        self._sessions_reaper_task.add_done_callback(self._on_perpetual_task_done)
+
+    async def _cancel_sessions_reaper(self) -> None:
+        """Cancel the sessions' walk and await its termination at shutdown."""
+        task, self._sessions_reaper_task = self._sessions_reaper_task, None
+        await self._cancel_perpetual_task(task)
+
+    def _spawn_ownership_completer(self) -> None:
+        """Start the ownership completer on the serving loop.
+
+        Owned by ``app_context``; runs until cancelled at shutdown. A no-op each tick while the
+        skeleton store, which holds the ownership acts' records, is unconfigured.
+        """
+        from tai42_skeleton.ownership.completer import run_ownership_complete_loop
+
+        self._ownership_completer_task = asyncio.create_task(
+            run_ownership_complete_loop(), name="tai-ownership-completer"
+        )
+        self._ownership_completer_task.add_done_callback(self._on_perpetual_task_done)
+
+    async def _cancel_ownership_completer(self) -> None:
+        """Cancel the ownership completer and await its termination at shutdown."""
+        task, self._ownership_completer_task = self._ownership_completer_task, None
+        await self._cancel_perpetual_task(task)
+
+    @staticmethod
+    async def _stop_session_holders() -> None:
+        """Stop this worker's session holders within ``TAI_SESSIONS_STOP_SECONDS``; each lease lapses."""
+        from tai42_skeleton.sessions.actor.running_holders import stop_holders
+
+        await stop_holders()
 
     def _spawn_media_reaper(self) -> None:
         """Start the inbound-media retention reaper loop on the serving loop.

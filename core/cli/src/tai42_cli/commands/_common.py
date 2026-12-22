@@ -17,17 +17,18 @@ from __future__ import annotations
 
 import json
 import sys
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 from urllib.parse import quote
 
 import typer
-from tai42_contract.manifest import ExtensionElement, normalize_extension_element
+from tai42_contract.manifest import ExtensionElement, normalize_extension_combo
 
+from tai42_cli.client import ApiClient
 from tai42_cli.commands._route_columns import ROUTE_TABLE_SHAPES
 from tai42_cli.context import AppContext
-from tai42_cli.render import print_json, print_records, print_result, strip_control
+from tai42_cli.render import one_line, print_json, print_records, print_result, write_text
 
 # The set of ``(method, path)`` routes every imported remote command declares it
 # invokes. The parity gate reads this after importing the command modules and
@@ -105,10 +106,7 @@ def app_context(ctx: typer.Context) -> AppContext:
 
 def parse_json_object(value: str, *, param_hint: str) -> dict[str, Any]:
     """Parse ``value`` as a JSON object, raising a usage error otherwise."""
-    try:
-        parsed = json.loads(value)
-    except json.JSONDecodeError as exc:
-        raise typer.BadParameter(f"must be valid JSON: {exc}", param_hint=param_hint) from exc
+    parsed = parse_json_value(value, param_hint=param_hint)
     if not isinstance(parsed, dict):
         raise typer.BadParameter("must be a JSON object", param_hint=param_hint)
     return parsed
@@ -122,51 +120,38 @@ def parse_json_value(value: str, *, param_hint: str) -> Any:
         raise typer.BadParameter(f"must be valid JSON: {exc}", param_hint=param_hint) from exc
 
 
-def parse_extension_element(element: Any, *, param_hint: str) -> ExtensionElement:
-    """One combo element in the lossless extension-combo syntax, structurally validated by the contract.
-
-    It is a non-empty extension NAME (a bare JSON string), or a
-    ``{"name": <non-empty str>, "config": <object>}`` object binding author config to it with no
-    other keys — the ``ExtensionElement`` the ``/api/tools/{name}/extensions`` and ``/api/presets``
-    doors accept, so a combo authored on the CLI round-trips losslessly to the wire. Anything else
-    raises a usage error.
-    """
-    try:
-        return normalize_extension_element(element)
-    except ValueError as exc:
-        raise typer.BadParameter(str(exc), param_hint=param_hint) from exc
+def parse_json_value_or_file(value: str, *, param_hint: str) -> Any:
+    """Parse ``value`` as any JSON value, or the file ``@<path>`` names; a usage error otherwise."""
+    if value.startswith("@"):
+        return parse_json_value(read_text_file(value[1:], param_hint=param_hint), param_hint=param_hint)
+    return parse_json_value(value, param_hint=param_hint)
 
 
 def parse_extension_combo(value: str, *, param_hint: str) -> list[ExtensionElement]:
-    """Parse ONE extension combo — a JSON array of combo elements (see :func:`parse_extension_element`).
+    """Parse ONE extension combo as the contract reads it, raising a usage error naming its refusal.
 
-    An empty combo is rejected: a combo names at least one extension.
+    A combo authored on the CLI is the ``ExtensionElement`` list the ``/api/tools/{name}/extensions``
+    and ``/api/presets`` doors accept, so it round-trips losslessly to the wire.
     """
-    parsed = parse_json_value(value, param_hint=param_hint)
-    if not isinstance(parsed, list) or not parsed:
-        raise typer.BadParameter("a combo must be a non-empty JSON array of extension elements", param_hint=param_hint)
-    return [parse_extension_element(element, param_hint=param_hint) for element in parsed]
+    return _normalized_combo(parse_json_value(value, param_hint=param_hint), param_hint=param_hint)
 
 
 def parse_extension_combos(value: str, *, param_hint: str) -> list[list[ExtensionElement]]:
-    """Parse a full extension spec — a JSON array of combos of combo elements.
+    """Parse a full extension spec — a JSON array of combos, each as the contract reads it.
 
-    Each combo is itself a non-empty array of combo elements (see
-    :func:`parse_extension_element`). An empty top-level array is legal (it clears the
-    tool's/preset's extensions); an empty inner combo is rejected, mirroring the doors' own
-    shape rule.
+    An empty top-level array is legal (it clears the tool's/preset's extensions).
     """
     parsed = parse_json_value(value, param_hint=param_hint)
     if not isinstance(parsed, list):
         raise typer.BadParameter("must be a JSON array of extension combos", param_hint=param_hint)
-    result: list[list[ExtensionElement]] = []
-    for combo in parsed:
-        if not isinstance(combo, list) or not combo:
-            raise typer.BadParameter(
-                "each combo must be a non-empty JSON array of extension elements", param_hint=param_hint
-            )
-        result.append([parse_extension_element(element, param_hint=param_hint) for element in combo])
-    return result
+    return [_normalized_combo(combo, param_hint=param_hint) for combo in parsed]
+
+
+def _normalized_combo(combo: object, *, param_hint: str) -> list[ExtensionElement]:
+    try:
+        return normalize_extension_combo(combo)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc), param_hint=param_hint) from exc
 
 
 def _apply_kw_pairs(result: dict[str, Any], kw: Sequence[str] | None, *, param_hint: str) -> None:
@@ -231,11 +216,11 @@ def _split_assignment(text: str) -> tuple[str, str] | None:
     return key, value
 
 
-def parse_assignment_arg(token: str, *, param_hint: str) -> tuple[str, str]:
-    """One ``KEY=VALUE`` command-line token, raising a usage error otherwise."""
+def parse_assignment_arg(token: str, *, param_hint: str, form: str = "KEY=VALUE") -> tuple[str, str]:
+    """One ``KEY=VALUE`` command-line token, raising a usage error naming ``form`` otherwise."""
     pair = _split_assignment(token)
     if pair is None:
-        raise typer.BadParameter(f"expected KEY=VALUE, got {token!r}", param_hint=param_hint)
+        raise typer.BadParameter(f"expected {form}, got {token!r}", param_hint=param_hint)
     return pair
 
 
@@ -271,35 +256,83 @@ def merge_assignments(target: dict[str, str], pairs: Iterable[tuple[str, str]], 
         target[key] = value
 
 
-def read_file_or_stdin(source: str, *, param_hint: str) -> str:
-    """Read the whole text of ``source``, or of stdin when ``source`` is ``-``.
+def _not_utf8(source: str, exc: UnicodeDecodeError, *, param_hint: str) -> typer.BadParameter:
+    return typer.BadParameter(f"cannot read {source}: not UTF-8 text ({exc})", param_hint=param_hint)
 
-    Keeps a secret value off the command line (a value on argv leaks via ``ps`` and
-    shell history). A missing/unreadable file raises a usage error naming the option.
+
+def read_stdin_text(*, param_hint: str) -> str:
+    """The whole of stdin decoded as UTF-8, the encoding of every file a command reads.
+
+    Bytes that are not UTF-8 raise a usage error naming the option.
     """
-    if source == "-":
-        return sys.stdin.read()
     try:
-        return Path(source).read_text()
+        return sys.stdin.buffer.read().decode("utf-8")
+    except UnicodeDecodeError as exc:
+        raise _not_utf8("stdin", exc, param_hint=param_hint) from exc
+
+
+def unreadable_path(path: str | Path, exc: OSError, *, param_hint: str) -> typer.BadParameter:
+    """The usage error of a local path the command cannot read, naming the option and the error's own cause."""
+    return typer.BadParameter(f"cannot read {str(path)!r}: {exc}", param_hint=param_hint)
+
+
+def read_text_file(path: str | Path, *, param_hint: str) -> str:
+    """The whole text of the file at ``path``, decoded as UTF-8.
+
+    A missing, unreadable or non-UTF-8 file raises a usage error naming the option.
+    """
+    try:
+        return Path(path).read_text(encoding="utf-8")
     except OSError as exc:
-        raise typer.BadParameter(f"cannot read {source!r}: {exc}", param_hint=param_hint) from exc
+        raise unreadable_path(path, exc, param_hint=param_hint) from exc
+    except UnicodeDecodeError as exc:
+        raise _not_utf8(repr(str(path)), exc, param_hint=param_hint) from exc
 
 
-def read_document(data: str | None, file: Path | None) -> Any:
+def read_bytes_file(path: str | Path, *, param_hint: str) -> bytes:
+    """The whole content of the file at ``path``; a file that cannot be read raises a usage error naming the option."""
+    try:
+        return Path(path).read_bytes()
+    except OSError as exc:
+        raise unreadable_path(path, exc, param_hint=param_hint) from exc
+
+
+def upload_media(client: ApiClient, file: tuple[str, bytes]) -> str:
+    """Upload one ``(name, content)`` file through ``POST /api/media`` and return the media id it minted."""
+    return client.request_raw("POST", "/api/media", files={"file": file}).json()["data"]["media_id"]
+
+
+def read_migration(path: Path) -> dict[str, str]:
+    """The ``migration`` object of a request: the jq program in the ``--migration`` file at ``path``."""
+    return {"program": read_text_file(path, param_hint="--migration")}
+
+
+def read_json_document(data: str | None, file: Path | None) -> Any:
     """Read a JSON document from ``--data``, a ``--file`` path, or stdin (in that order).
 
-    Giving both options is a usage error, and so is an empty stdin when neither is given.
+    A document must be supplied through exactly one source.
     """
     if data is not None and file is not None:
         raise typer.BadParameter("pass the document through only one of --data / --file")
     if data is not None:
         return parse_json_value(data, param_hint="--data")
     if file is not None:
-        return parse_json_value(file.read_text(encoding="utf-8"), param_hint="--file")
-    text = sys.stdin.read()
+        return parse_json_value(read_text_file(file, param_hint="--file"), param_hint="--file")
+    text = read_stdin_text(param_hint="stdin")
     if not text.strip():
         raise typer.BadParameter("no document on stdin (pass --data, --file, or pipe JSON)")
     return parse_json_value(text, param_hint="stdin")
+
+
+def read_file_or_stdin(source: str, *, param_hint: str) -> str:
+    """Read the whole text of ``source``, or of stdin when ``source`` is ``-``.
+
+    Keeps a secret value off the command line (a value on argv leaks via ``ps`` and
+    shell history). A missing, unreadable or non-UTF-8 input raises a usage error naming the option.
+    """
+    if source == "-":
+        return read_stdin_text(param_hint=param_hint)
+    return read_text_file(source, param_hint=param_hint)
 
 
 def load_json_object_arg(
@@ -372,15 +405,26 @@ def read_secret_arg(
     return None
 
 
-def reject_double_stdin(first: str | None, second: str | None, *, param_hint: str) -> None:
-    """Reject two option values that both read stdin (``-``) — stdin drains on the first read.
+def reject_double_stdin(*sources: str | None, param_hint: str) -> None:
+    """Reject more than one option value that reads stdin (``-``) — stdin drains on the first read.
 
-    Two options each set to ``-`` would each try to consume stdin, but the first read drains
+    Two values each set to ``-`` would each try to consume stdin, but the first read drains
     it, so the second would see nothing; naming both is a usage error rather than a silent
     empty value.
     """
-    if first == "-" and second == "-":
+    if sources.count("-") > 1:
         raise typer.BadParameter("only one option may read from stdin ('-')", param_hint=param_hint)
+
+
+#: The ``--cursor`` option of every paged list command: where the page it prints starts.
+PageCursor = Annotated[str | None, typer.Option("--cursor", help="The next_cursor of a prior page.")]
+
+
+def print_next_page(data: Any) -> None:
+    """Print the flag that reads the next page when the answered page names one."""
+    next_cursor = data.get("next_cursor") if isinstance(data, Mapping) else None
+    if next_cursor is not None:
+        write_text(f"Next page: --cursor {one_line(str(next_cursor))}")
 
 
 def emit_records(
@@ -396,13 +440,16 @@ def emit_records(
     The table ``columns`` and the envelope ``items_key`` are DERIVED from the route's
     declared response model: pass ``route=(METHOD, PATH)`` (the command's ``@covers``
     route) and the shape is read from the generated :data:`ROUTE_TABLE_SHAPES`. A
-    command whose route has no single-list model to tabulate — a bare/opaque body, a
-    multi-list envelope, or a locally reshaped payload — passes ``columns`` (and any
-    ``items_key``) explicitly instead; the two forms are mutually exclusive.
+    command passes ``columns`` (and any ``items_key``) explicitly instead where the full
+    row is too wide for a terminal, each name one of the route's derived columns and
+    ``items_key`` the route's derived one, or where the route has no single-list model
+    to tabulate — a bare/opaque body, a multi-list envelope, or a locally reshaped
+    payload; the two forms are mutually exclusive.
 
     ``items_key`` pulls the row list out of an ``{items, total}``-style envelope for
     the table while the ``--json`` form still emits the whole payload. A row that is
-    a bare scalar (a list of names) is wrapped under the first column.
+    a bare scalar (a list of names) is wrapped under the first column. An envelope whose
+    ``next_cursor`` is set prints, after the table, the flag that reads the next page.
     """
     if route is not None:
         if columns is not None or items_key is not None:
@@ -425,11 +472,14 @@ def emit_records(
     rows: Any = data.get(items_key, []) if items_key is not None and isinstance(data, Mapping) else data
     normalized = [row if isinstance(row, Mapping) else {columns[0]: row} for row in rows]
     print_records(normalized, columns, json_output=False)
+    print_next_page(data)
 
 
 def emit_result(ctx_obj: AppContext, data: Any) -> None:
-    """Render a single result, honoring ``--json``."""
+    """Render a single result, honoring ``--json``; a page that names a next page ends with its flag."""
     print_result(data, json_output=ctx_obj.json_output)
+    if not ctx_obj.json_output:
+        print_next_page(data)
 
 
 def stream_frames(
@@ -440,68 +490,53 @@ def stream_frames(
     json_body: Any | None = None,
     params: Mapping[str, Any] | None = None,
 ) -> None:
-    r"""Stream an SSE run to stdout frame by frame — never buffering the whole run.
-
-    Each server frame is written on its own line and flushed as it arrives. A frame
-    that carries an out-of-band ``event:`` type (the interactions stream) is rendered
-    as ``{"event": <type>, "data": <payload>}`` so the operator can tell, say, an
-    answered interaction from a removed one; a frame with no event type (the runs
-    stream, whose type rides inside its JSON) is rendered as its ``data`` payload
-    unchanged.
-
-    A frame is the MOST attacker-influenced data the CLI prints, so its control
-    characters (terminal escapes) are stripped before it reaches the terminal — the
-    rendered line carries no newline and JSON ``\\uXXXX`` escapes stay literal, so
-    legitimate payloads are unaffected.
-    """
+    """Stream an SSE route to stdout, one :func:`print_frame` line per frame as it arrives, never buffered whole."""
     with ctx_obj.client() as client:
-        for line in _iter_stream(client.stream(method, path, json=json_body, params=params)):
-            print(strip_control(line), flush=True)
+        for event, data, frame_id in client.stream(method, path, json=json_body, params=params):
+            print_frame(event, data, frame_id)
 
 
-def _render_frame(event: str | None, data: str) -> str:
-    """Render one SSE frame for display, surfacing an out-of-band ``event:`` type.
+def print_frame(event: str | None, data: str, frame_id: str | None) -> None:
+    """Print one SSE frame as its JSON line, flushed at once."""
+    write_text(_render_frame(event, data, frame_id))
 
-    A frame with no event type prints its ``data`` payload exactly as received. A
-    frame that carries an event type prints ``{"event": <type>, "data": <payload>}``
-    with the payload parsed as JSON (as these routes always send), falling back to an
-    event-prefixed line if the payload is not JSON — never dropping the type.
+
+def _render_frame(event: str | None, data: str, frame_id: str | None) -> str:
+    """Render one SSE frame as the line ``{"id": <id>, "event": <type>, "data": <payload>}``.
+
+    ``id`` is left out where the frame has none. The payload is parsed as JSON, as the
+    routes send it; one that is not JSON is carried as a string of its raw text.
     """
-    if event is None:
-        return data
     try:
         payload = json.loads(data)
     except json.JSONDecodeError:
-        return f"event: {event}, data: {data}"
-    return json.dumps({"event": event, "data": payload})
+        payload = data
+    cursor = {} if frame_id is None else {"id": frame_id}
+    return json.dumps({**cursor, "event": event, "data": payload})
 
 
-def _iter_stream(frames: Iterator[tuple[str | None, str]]) -> Iterator[str]:
-    for event, data in frames:
-        yield _render_frame(event, data)
-
-
-def fetch_download(
+def print_download(
     ctx_obj: AppContext,
     method: str,
     path: str,
     *,
     json_body: Any | None = None,
     params: Mapping[str, Any] | None = None,
-) -> str:
-    """Fetch the raw body text of a DOWNLOAD route (backup / observability exports).
+) -> bytes:
+    """Write the body of a DOWNLOAD route to stdout byte for byte, and return it.
 
-    A few routes answer a file download — a bare backup document or a CSV/JSON
-    export — outside the ``{"data": ...}`` envelope the enveloped client helpers
+    A few routes answer a file download — a stored object, a bare backup document or
+    a CSV/JSON export — outside the ``{"data": ...}`` envelope the enveloped client helpers
     unwrap. The client's :meth:`ApiClient.request_raw` performs the auth'd request
     and applies the typed-error mapping without unwrapping an envelope, so error
     handling stays owned by the one client module.
     """
     with ctx_obj.client() as client:
-        response = client.request_raw(method, path, json=json_body, params=params)
-        return response.text
+        body = client.request_raw(method, path, json=json_body, params=params).content
+    typer.echo(body, nl=False)  # noqa: TID251 a download is written exact
+    return body
 
 
 def echo_stderr(message: str) -> None:
     """Write an informational line to stderr, keeping stdout clean for data."""
-    print(message, file=sys.stderr)
+    write_text(message, err=True)

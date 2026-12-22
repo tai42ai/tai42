@@ -13,15 +13,13 @@ import sys
 import time
 import zipfile
 from collections.abc import AsyncGenerator, AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
 from fakeredis import aioredis
 from pydantic import ValidationError
-from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaKind, MediaOrigin
+from tai42_contract.interactions import MEDIA_ROUTE_PREFIX, MediaKind, MediaOrigin, PrincipalMediaOrigin
 from tai42_contract.interactions.models.media_errors import (
-    MediaAlreadyBoundError,
     MediaNotFoundError,
     MediaSourceReadError,
     MediaStoreUnavailableError,
@@ -39,6 +37,9 @@ from tai42_skeleton.interactions import media_ingest
 from tai42_skeleton.interactions.media_ingest import _sniff_isobmff, bind_media, ingest_media
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
+
+from .._fakes.memory_storage import InMemoryBytesStorage
+from ..conversations.conftest import media_meta_on_fakeredis
 
 # -- magic-byte fixtures (a valid header is enough for filetype) ---------------
 
@@ -95,24 +96,6 @@ async def _gen(data: bytes, chunk: int = 4096) -> AsyncIterator[bytes]:
         yield data[i : i + chunk]
 
 
-class _FakeStorage:
-    def __init__(self) -> None:
-        self.blobs: dict[str, tuple[bytes, str | None]] = {}
-
-    async def upload_bytes(self, path: str, data: bytes, content_type: str | None = None) -> None:
-        self.blobs[path] = (data, content_type)
-
-    async def load_bytes(self, path: str) -> bytes:
-        if path not in self.blobs:
-            raise FileNotFoundError(path)
-        return self.blobs[path][0]
-
-    async def delete(self, path: str) -> None:
-        if path not in self.blobs:
-            raise FileNotFoundError(path)
-        del self.blobs[path]
-
-
 # -- fixtures -----------------------------------------------------------------
 
 
@@ -125,17 +108,8 @@ def _env(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 async def client(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[aioredis.FakeRedis]:
-    r = aioredis.FakeRedis(decode_responses=True)
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
+    async with media_meta_on_fakeredis(monkeypatch) as r:
         yield r
-
-    monkeypatch.setattr(meta_module, "client_ctx", fake_client_ctx)
-    try:
-        yield r
-    finally:
-        await r.aclose()
 
 
 @pytest.fixture
@@ -144,8 +118,8 @@ def meta(client: aioredis.FakeRedis) -> InboundMediaMetaStore:
 
 
 @pytest.fixture
-def provider(monkeypatch: pytest.MonkeyPatch) -> _FakeStorage:
-    store = _FakeStorage()
+def provider(monkeypatch: pytest.MonkeyPatch) -> InMemoryBytesStorage:
+    store = InMemoryBytesStorage()
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
     return store
 
@@ -188,7 +162,7 @@ async def test_ingests_image_returns_served_item(provider, meta, client):
     import hashlib
 
     assert result.sha256 == hashlib.sha256(_PNG).hexdigest()
-    assert provider.blobs[f"inbound-media/{result.media_id}"][0] == _PNG
+    assert provider.items[f"inbound-media/{result.media_id}"] == _PNG
     # The meta hash carries NO Redis TTL; the durable index member is scored at the record horizon.
     assert await client.pttl(meta.meta_key(result.media_id)) == -1
     score = await meta.score(result.media_id)
@@ -340,7 +314,7 @@ async def test_declared_size_over_cap_raises_before_read(provider, monkeypatch):
             origin=_origin(),
         )
     assert consumed is False
-    assert provider.blobs == {}
+    assert provider.items == {}
 
 
 async def test_streamed_body_over_cap_raises_not_truncates(provider, monkeypatch):
@@ -356,7 +330,7 @@ async def test_streamed_body_over_cap_raises_not_truncates(provider, monkeypatch
             declared_size=None,
             origin=_origin(),
         )
-    assert provider.blobs == {}
+    assert provider.items == {}
 
 
 async def test_an_over_cap_body_closes_the_ingest_reader_before_the_raise(provider, monkeypatch):
@@ -405,7 +379,7 @@ async def test_sniffed_kind_cap_applies_after_early_sniff(provider, monkeypatch)
             declared_size=None,
             origin=_origin(),
         )
-    assert provider.blobs == {}
+    assert provider.items == {}
 
 
 # -- sniff policy -------------------------------------------------------------
@@ -440,7 +414,7 @@ async def test_declared_image_sniffs_different_image_accepted_as_sniffed(provide
     stored = await meta.get(result.media_id)
     assert stored is not None
     assert stored.mime == "image/jpeg"
-    assert provider.blobs[f"inbound-media/{result.media_id}"][1] == "image/jpeg"
+    assert provider.content_types[f"inbound-media/{result.media_id}"] == "image/jpeg"
 
 
 async def test_declared_image_sniffs_cross_top_level_rejected(provider):
@@ -585,9 +559,9 @@ def test_isobmff_brand_matcher_maps_brands():
 def test_isobmff_matcher_rejects_box_size_beyond_buffer():
     # A 4 GB box-size field over a short buffer -> None, no unbounded compatible-brand loop.
     crafted = b"\xff\xff\xff\xff" + b"ftyp" + b"3gp5" + b"\x00" * 4
-    started = time.monotonic()
+    started = time.process_time()
     assert _sniff_isobmff(crafted) is None
-    assert time.monotonic() - started < 0.5
+    assert time.process_time() - started < 0.5
 
 
 def test_isobmff_matcher_rejects_box_size_beyond_window():
@@ -630,7 +604,7 @@ async def test_source_fault_raises_source_read_error(provider):
 
 
 async def test_upload_fault_after_record_write_raises_typed_and_leaves_record_for_reaper(meta, monkeypatch):
-    class _FailingUpload(_FakeStorage):
+    class _FailingUpload(InMemoryBytesStorage):
         async def upload_bytes(self, path, data, content_type=None):
             raise RuntimeError("store boundary fault")
 
@@ -650,7 +624,7 @@ async def test_upload_fault_after_record_write_raises_typed_and_leaves_record_fo
     assert len(due) == 1
     stored = await meta.get(due[0])
     assert stored is not None
-    assert due[0] not in failing.blobs
+    assert due[0] not in failing.items
 
 
 # -- two-phase pending / bind -------------------------------------------------
@@ -709,7 +683,7 @@ async def test_bind_pending_promotes_to_record_horizon(provider, meta):
     assert bound.media_id == pending.media_id
     stored = await meta.get(pending.media_id)
     assert stored is not None
-    assert stored.message_id == "m-1"
+    assert stored.bound_record_id == "m-1"
     score = await meta.score(pending.media_id)
     assert score is not None
     assert score > time.time() + 29 * 86400
@@ -759,7 +733,8 @@ async def test_rebind_same_message_is_idempotent(provider):
     assert again.pending is False
 
 
-async def test_rebind_different_message_raises_already_bound(provider):
+@pytest.mark.parametrize("identity", ["sess-1", "other"])
+async def test_a_bind_of_a_media_another_message_holds_answers_it_held_by_its_id(provider, meta, identity):
     pending = await ingest_media(
         source=_gen(_PNG),
         kind_hint="image",
@@ -769,8 +744,13 @@ async def test_rebind_different_message_raises_already_bound(provider):
         origin=_origin(message_id=None, channel_id="web", identity="sess-1"),
     )
     await bind_media(pending.media_id, origin=_origin(message_id="m-1", channel_id="web", identity="sess-1"))
-    with pytest.raises(MediaAlreadyBoundError):
-        await bind_media(pending.media_id, origin=_origin(message_id="m-2", channel_id="web", identity="sess-1"))
+    horizon = await meta.score(pending.media_id)
+    held = await bind_media(pending.media_id, origin=_origin(message_id="m-2", channel_id="web", identity=identity))
+    assert (held.media_id, held.pending) == (pending.media_id, False)
+    stored = await meta.get(pending.media_id)
+    assert stored is not None
+    assert (stored.pending, stored.bound_record_kind, stored.bound_record_id) == (False, None, "m-1")
+    assert await meta.score(pending.media_id) == horizon
 
 
 async def test_bind_requires_message_id(provider):
@@ -794,7 +774,9 @@ async def test_ingest_writes_the_exact_path_the_reaper_deletes(provider, meta, m
     app = instance.build_app()
     monkeypatch.setattr(app._storage_registry, "_provider", provider)
     monkeypatch.setattr(app, "_resource_manager_cache", None)
-    monkeypatch.setattr(app._serving_core, "_template_delete_referee_registry", TemplateDeleteRefereeRegistry())
+    referees = TemplateDeleteRefereeRegistry()
+    referees.open()
+    monkeypatch.setattr(app._serving_core, "_template_delete_referee_registry", referees)
     resource_manager = app.storage.resource_manager
 
     result = await ingest_media(
@@ -805,9 +787,84 @@ async def test_ingest_writes_the_exact_path_the_reaper_deletes(provider, meta, m
         declared_size=None,
         origin=_origin(),
     )
-    assert list(provider.blobs) == [meta_module.inbound_media_blob_path(result.media_id)]
+    assert list(provider.items) == [meta_module.inbound_media_blob_path(result.media_id)]
 
     await _reap_one_media(resource_manager, meta, result.media_id)
 
-    assert provider.blobs == {}
+    assert provider.items == {}
     assert await meta.get(result.media_id) is None
+
+
+# -- a principal's pending media ------------------------------------------------
+
+
+async def _principal_png(principal: str = "alice") -> str:
+    ingested = await media_ingest.ingest_principal_media(
+        source=_gen(_PNG), declared_mime="image/png", filename="shot.png", declared_size=len(_PNG), principal=principal
+    )
+    assert ingested.pending is True
+    return ingested.media_id
+
+
+async def test_a_principal_s_media_is_pending_and_owned_by_the_principal(provider, meta, events):
+    media_id = await _principal_png()
+    stored = await meta.get(media_id)
+    assert stored is not None
+    assert stored.pending is True
+    assert stored.owner_principal == "alice"
+    assert events == {"ingested": [], "rejected": []}
+
+
+async def test_a_principal_s_pending_media_is_bound_by_its_principal_to_the_record_it_names(provider, meta):
+    media_id = await _principal_png()
+    bound = await bind_media(media_id, origin=PrincipalMediaOrigin(principal="alice", record_id="r-1"))
+    assert (bound.media_id, bound.pending) == (media_id, False)
+    stored = await meta.get(media_id)
+    assert stored is not None
+    assert (stored.pending, stored.bound_record_id) == (False, "r-1")
+
+
+@pytest.mark.parametrize(
+    "origin",
+    [
+        pytest.param(PrincipalMediaOrigin(principal="bob", record_id="r-1"), id="another principal"),
+        pytest.param(_origin(message_id="m-1", channel_id="web", identity="alice"), id="a visitor"),
+        pytest.param(_origin(message_id="m-1", channel_id="", identity=""), id="a visitor with no name"),
+    ],
+)
+async def test_a_principal_s_pending_media_is_refused_to_any_other_owner(provider, meta, origin):
+    media_id = await _principal_png()
+    with pytest.raises(MediaNotFoundError):
+        await bind_media(media_id, origin=origin)
+    stored = await meta.get(media_id)
+    assert stored is not None
+    assert (stored.pending, stored.bound_record_id) == (True, None)
+
+
+async def test_a_visitor_s_pending_media_is_refused_to_a_principal(provider, meta):
+    pending = await ingest_media(
+        source=_gen(_PNG),
+        kind_hint="image",
+        declared_mime="image/png",
+        filename=None,
+        declared_size=None,
+        origin=_origin(message_id=None, channel_id="web", identity="alice"),
+    )
+    with pytest.raises(MediaNotFoundError):
+        await bind_media(pending.media_id, origin=PrincipalMediaOrigin(principal="alice", record_id="r-1"))
+    stored = await meta.get(pending.media_id)
+    assert stored is not None
+    assert (stored.pending, stored.bound_record_id) == (True, None)
+
+
+async def test_the_refusals_carry_the_cap_and_the_refused_type(provider):
+    with pytest.raises(media_ingest.MediaOverCapError) as over:
+        await media_ingest.ingest_principal_media(
+            source=_gen(_PNG), declared_mime="image/png", filename=None, declared_size=10**12, principal="alice"
+        )
+    assert over.value.cap == media_ingest_cap_settings().max_cap
+    with pytest.raises(media_ingest.MediaTypeRefusedError) as refused:
+        await media_ingest.ingest_principal_media(
+            source=_gen(_HTML), declared_mime="text/html", filename=None, declared_size=None, principal="alice"
+        )
+    assert refused.value.mime == "text/html"

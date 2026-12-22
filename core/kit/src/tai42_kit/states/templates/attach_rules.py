@@ -6,7 +6,8 @@ declarations for one template; its EFFECTIVE parameters
 (:func:`effective_parameters`) are the template's defaults overlaid by the supplied values: the map
 an attach stores and the runtime sees. :func:`validate_attach_values` checks each effective value
 against its parameter's schema, every no-default parameter supplied, and the declarations against
-the template's declarations schema and its optional ``check`` program, loud with
+the template's declarations schema and its optional ``check`` program, a validated template and its
+stored document answering alike, loud with
 :class:`~tai42_contract.states.errors.TemplateValidationError` on the first failure. The ``check``
 is rendered through the renderer the caller gives (:data:`~tai42_kit.states.templates.programs.ProgramRender`)
 and evaluated with the effective parameters bound as ``$parameters``.
@@ -17,13 +18,18 @@ when a template carries a ``check``.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass
 from typing import Any
 
 import jsonschema
 from jsonschema import Draft202012Validator
 from tai42_contract.states.errors import AttachConflictError, TemplateValidationError
-from tai42_contract.states.models import StateTemplateDeclarations, StateTemplateReconcileInput
+from tai42_contract.states.models import (
+    StateTemplateDeclarations,
+    StateTemplateDocument,
+    StateTemplateReconcileInput,
+)
 from tai42_contract.template import TemplateRenderError
 
 from tai42_kit.states.templates.model import StateTemplate
@@ -31,6 +37,9 @@ from tai42_kit.states.templates.programs import DECLARATIONS_CHECK_VARIABLES, RE
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import run_jq_first
 from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS
+
+#: A template whose parameters and declarations an attach reads: validated, or its stored document.
+type AttachedTemplate = StateTemplate | StateTemplateDocument
 
 
 def validate_attach_path(path: Any) -> None:
@@ -44,13 +53,14 @@ def validate_attach_path(path: Any) -> None:
             )
 
 
-def effective_parameters(template: StateTemplate, parameters: dict[str, Any] | None) -> dict[str, Any]:
+def effective_parameters(template: AttachedTemplate, parameters: dict[str, Any] | None) -> dict[str, Any]:
     """The parameter map an attach stores: ``template``'s defaults overlaid by the supplied ``parameters``."""
-    return {**template.defaults(), **dict(parameters or {})}
+    defaults = {name: copy.deepcopy(p.default) for name, p in template.parameters.items() if p.has_default}
+    return {**defaults, **dict(parameters or {})}
 
 
 async def validate_attach_values(
-    template: StateTemplate,
+    template: AttachedTemplate,
     parameters: dict[str, Any] | None,
     declarations: dict[str, Any],
     render: ProgramRender,
@@ -61,7 +71,7 @@ async def validate_attach_values(
     await validate_attach_declarations(template, declarations, effective, render)
 
 
-def validate_effective_parameters(template: StateTemplate, effective: dict[str, Any]) -> None:
+def validate_effective_parameters(template: AttachedTemplate, effective: dict[str, Any]) -> None:
     """Each effective parameter value against its parameter schema, and every no-default parameter supplied.
 
     Loud on the first failure.
@@ -82,29 +92,46 @@ def validate_effective_parameters(template: StateTemplate, effective: dict[str, 
 
 
 async def validate_attach_declarations(
-    template: StateTemplate, declarations: dict[str, Any], effective: dict[str, Any], render: ProgramRender
+    template: AttachedTemplate, declarations: dict[str, Any], effective: dict[str, Any], render: ProgramRender
 ) -> None:
-    """The attach's declarations against the template's declarations schema and its optional ``check`` program.
+    """The attach's declarations against the template's declarations schema, then its optional ``check`` program."""
+    validate_attach_declarations_schema(template, declarations)
+    await evaluate_declarations_check(template, declarations, effective, render)
 
-    The ``check`` is rendered by ``render`` and binds ``effective`` as ``$parameters``; a render or
-    program failure is the check's refusal, and its result must be ``true`` (a string result is the
-    refusal's message). A compute-pool fault is not a refusal and propagates. Loud on the first
-    failure.
-    """
+
+def validate_attach_declarations_schema(template: AttachedTemplate, declarations: dict[str, Any]) -> None:
+    """The attach's declarations against the template's declarations schema; none where it declares none."""
     if template.declarations is None:
         if declarations:
             raise TemplateValidationError(
                 f"template {template.name!r} declares no declarations section, so none may be supplied"
             )
         return
+    _validate_section_schema(
+        declarations,
+        template.declarations,
+        invalid=f"attach declarations are invalid under template {template.name!r}: ",
+    )
+
+
+async def evaluate_declarations_check(
+    template: AttachedTemplate, declarations: dict[str, Any], effective: dict[str, Any], render: ProgramRender
+) -> None:
+    """Run the template's optional ``check`` over ``declarations``, ``$parameters`` bound to ``effective``.
+
+    The ``check`` is rendered by ``render``; a render or program failure is the check's refusal, and
+    its result must be ``true`` (a string result is the refusal's message). A compute-pool fault is
+    not a refusal and propagates.
+    """
+    if template.declarations is None:
+        return
     failed = f"template {template.name!r} declarations check failed to evaluate: "
-    await _validate_against_section(
+    await _evaluate_section_check(
         declarations,
         template.declarations,
         variables=dict(zip(DECLARATIONS_CHECK_VARIABLES, (effective,), strict=True)),
         render=render,
-        refusals=_SectionRefusals(
-            invalid=f"attach declarations are invalid under template {template.name!r}: ",
+        refusals=_CheckRefusals(
             unrendered=failed,
             failed=failed,
             rejected=f"attach declarations rejected by template {template.name!r}: ",
@@ -144,13 +171,17 @@ async def validate_reconcile_input(
                 f"nothing; got keys {sorted(value)}"
             )
         return
-    await _validate_against_section(
+    _validate_section_schema(
+        value,
+        declared,
+        invalid=f"{updating}: the close input is invalid under the template's reconcile input schema: ",
+    )
+    await _evaluate_section_check(
         value,
         declared,
         variables=dict(zip(RECONCILE_JQ_VARIABLES["input check"], (parameters, declarations, previous), strict=True)),
         render=render,
-        refusals=_SectionRefusals(
-            invalid=f"{updating}: the close input is invalid under the template's reconcile input schema: ",
+        refusals=_CheckRefusals(
             unrendered=f"template {template.name!r} reconcile input check ",
             failed=f"template {template.name!r} reconcile input check failed to evaluate: ",
             rejected="",
@@ -159,33 +190,38 @@ async def validate_reconcile_input(
     )
 
 
+def _validate_section_schema(
+    value: dict[str, Any], section: StateTemplateDeclarations | StateTemplateReconcileInput, *, invalid: str
+) -> None:
+    """``value`` against ``section``'s schema; ``invalid`` prefixes the refusal's cause."""
+    try:
+        Draft202012Validator(section.schema_, registry=SCHEMA_REFS).validate(value)
+    except jsonschema.ValidationError as exc:
+        raise TemplateValidationError(f"{invalid}{exc.message}") from exc
+
+
 @dataclass(frozen=True, slots=True)
-class _SectionRefusals:
-    """The refusal texts of one template section: each the prefix of its cause, except ``violated``.
+class _CheckRefusals:
+    """The refusal texts of one template section's check: each the prefix of its cause, except ``violated``.
 
     ``violated`` is the cause ``rejected`` prefixes when the check gives no message of its own.
     """
 
-    invalid: str
     unrendered: str
     failed: str
     rejected: str
     violated: str
 
 
-async def _validate_against_section(
+async def _evaluate_section_check(
     value: dict[str, Any],
     section: StateTemplateDeclarations | StateTemplateReconcileInput,
     *,
     variables: dict[str, Any],
     render: ProgramRender,
-    refusals: _SectionRefusals,
+    refusals: _CheckRefusals,
 ) -> None:
-    """``value`` against ``section``'s schema, then its optional ``check``, whose result must be ``true``."""
-    try:
-        Draft202012Validator(section.schema_, registry=SCHEMA_REFS).validate(value)
-    except jsonschema.ValidationError as exc:
-        raise TemplateValidationError(f"{refusals.invalid}{exc.message}") from exc
+    """``value`` against ``section``'s optional ``check``, whose result must be ``true``."""
     if section.check is None:
         return
     try:
@@ -201,8 +237,11 @@ async def _validate_against_section(
 
 
 __all__ = [
+    "AttachedTemplate",
     "effective_parameters",
+    "evaluate_declarations_check",
     "validate_attach_declarations",
+    "validate_attach_declarations_schema",
     "validate_attach_path",
     "validate_attach_values",
     "validate_effective_parameters",

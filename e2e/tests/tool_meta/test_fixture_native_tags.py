@@ -35,7 +35,7 @@ _FIXTURE_TOOLS = frozenset(
         "e2e_external_link",
         "e2e_http_probe",
         "run_tool",
-        "e2e_resolve_connector",
+        "e2e_resolve_connection",
         "e2e_connection_grant",
         "e2e_sensitive_ask",
     }

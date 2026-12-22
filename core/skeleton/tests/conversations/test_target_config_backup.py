@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.conversations import TargetConversationConfig
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import target_config as store_module
 from tai42_skeleton.conversations.settings import ConversationsSettings
@@ -12,14 +13,14 @@ from tai42_skeleton.conversations.target_config import ConversationTargetConfigS
 from tai42_skeleton.conversations.target_config_backup import export_target_configs, import_target_configs
 
 from .._fakes.binding_save_seam import patch_saved_binding
-from .fake_config_redis import FakeConfigRedis, make_config_client_ctx
+from .fake_config_redis import FakeConfigRedis
 
 
 @pytest.fixture
 def store(monkeypatch) -> ConversationTargetConfigStore:
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeConfigRedis()
-    monkeypatch.setattr(store_module, "client_ctx", make_config_client_ctx(fake))
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_yielding(fake))
     return ConversationTargetConfigStore(ConversationsSettings())
 
 
@@ -98,6 +99,16 @@ async def test_a_malformed_row_is_rejected_per_row(store):
     assert await store.get("agent", "bad") is None
 
 
+async def test_a_row_breaking_its_model_is_reported_naming_the_rule_never_the_row(store):
+    payload = {"target_configs": [{"target_kind": "nope", "target_name": "x", "greeting_template": "s3cr3t"}]}
+    report = await import_target_configs(payload, "skip")
+    [error] = report.errors
+    assert error.startswith("config ('nope', 'x'): ")
+    assert "s3cr3t" not in error
+    assert "input_value=" not in error
+    assert "errors.pydantic.dev" not in error
+
+
 async def test_a_missing_envelope_key_raises(store):
     with pytest.raises(ValueError, match="missing the required 'target_configs' key"):
         await import_target_configs({}, "skip")
@@ -133,15 +144,10 @@ def _row(name: str, state: str = "status") -> dict:
     }
 
 
-def _patch_binding_validation(monkeypatch, error_for=None) -> list:
-    """Patch the door save region: record each binding, raise ``error_for(binding)`` when it returns one."""
-    return patch_saved_binding(monkeypatch, error_for)
-
-
 async def test_a_bad_binding_is_a_per_row_refusal_and_a_good_one_attaches(store, monkeypatch):
     from tai42_contract.states.errors import StateNotFoundError
 
-    calls = _patch_binding_validation(
+    calls = patch_saved_binding(
         monkeypatch,
         lambda b: StateNotFoundError("state 'ghost' is not declared") if b.states[0].state == "ghost" else None,
     )
@@ -162,7 +168,7 @@ async def test_a_store_fault_during_the_binding_check_fails_the_section(store, m
     from tai42_contract.states import errors as states_errors
 
     fault = getattr(states_errors, fault_class)("store down")
-    _patch_binding_validation(monkeypatch, lambda b: fault)
+    patch_saved_binding(monkeypatch, lambda b: fault)
 
     with pytest.raises(type(fault), match="store down"):
         await import_target_configs({"target_configs": [_row("lookup")]}, "skip")
@@ -173,7 +179,7 @@ async def test_a_preset_target_config_restores_before_its_preset_exists(store, m
     # The target's existence is the door's rule against the live registries, never the restore's:
     # a config whose target is a preset a later section restores is stored, and its binding's
     # templates are attached, on a deployment that has no such preset yet.
-    calls = _patch_binding_validation(monkeypatch)
+    calls = patch_saved_binding(monkeypatch)
 
     report = await import_target_configs({"target_configs": [_row("probe-preset")]}, "skip")
 
@@ -185,7 +191,7 @@ async def test_a_preset_target_config_restores_before_its_preset_exists(store, m
 
 
 async def test_a_binding_whose_jq_does_not_compile_is_a_per_row_refusal(store, monkeypatch):
-    _patch_binding_validation(monkeypatch, lambda b: ValueError("subject_expr is refused"))
+    patch_saved_binding(monkeypatch, lambda b: ValueError("subject_expr is refused"))
 
     report = await import_target_configs({"target_configs": [_row("lookup")]}, "skip")
 

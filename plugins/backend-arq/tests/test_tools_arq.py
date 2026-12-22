@@ -12,14 +12,27 @@ import orjson
 import pytest
 from arq.constants import abort_jobs_ss, in_progress_key_prefix, result_key_prefix
 from arq.jobs import JobResult, JobStatus, ResultNotFound, SerializationError
+from tai42_contract.backend import IntervalCadence, ScheduledTask, ScheduleRecord, UnsupportedScheduleError
 from tai42_kit.backend.job_context import running_job
 from tai42_kit.backend.tool_surface import UnsupportedBackendTool
+from tai42_kit.utils.schedule_export import platform_schedule_export
 
 from tai42_backend_arq import inspection, scheduler
 from tai42_backend_arq.jobs import register_queue
+from tai42_backend_arq.schedule_store import ArqScheduleStore
 from tai42_backend_arq.settings import TaskFailedError
 
-from .conftest import SETTINGS_QUEUE, DeleteOnLockRedis, backend_tools, handle_of, submit_job
+from .conftest import (
+    SCHEDULE_OWNERSHIP,
+    SCHEDULE_OWNERSHIP_JSON,
+    SCHEDULE_OWNERSHIP_ROW,
+    SETTINGS_QUEUE,
+    DeleteOnLockRedis,
+    HangingJob,
+    backend_tools,
+    handle_of,
+    submit_job,
+)
 
 _REFUSAL = "^backend 'arq' does not support backend_cancel_task without terminate for a running task$"
 
@@ -93,6 +106,19 @@ async def test_active_tasks_lists_only_in_progress(arq_redis) -> None:
     assert await backend_tools().backend_active_tasks() == {running.job_id: {"status": "in_progress"}}
 
 
+async def test_active_tasks_are_ordered_by_id_whatever_the_scan_order(arq_redis, monkeypatch) -> None:
+    keys = [in_progress_key_prefix + job_id for job_id in ("job-b", "job-c", "job-a")]
+    for key in keys:
+        await arq_redis.set(key, b"1")
+
+    async def _scan(match: Any = None) -> Any:
+        for key in keys:
+            yield key.encode()
+
+    monkeypatch.setattr(arq_redis, "scan_iter", _scan)
+    assert list(await backend_tools().backend_active_tasks()) == ["job-a", "job-b", "job-c"]
+
+
 async def test_active_tasks_reads_each_job_in_one_round_trip(arq_redis, monkeypatch) -> None:
     await register_queue(arq_redis, f"{SETTINGS_QUEUE}.gpu")
     for job_id in ("job-a", "job-b", "job-c"):
@@ -118,7 +144,7 @@ async def test_active_tasks_reads_each_job_in_one_round_trip(arq_redis, monkeypa
 
 async def test_reserved_and_scheduled_tasks_span_every_known_queue(arq_redis) -> None:
     """Due ids are listed per queue, every known queue keyed (an empty one as ``[]``);
-    future ids merge into one id-to-due-time map."""
+    future ids merge into one id-to-due-time map, each due time a POSIX timestamp."""
     due_main = await submit_job()
     future_main = await submit_job(countdown=60)
     due_gpu = await submit_job(queue="gpu")
@@ -132,7 +158,105 @@ async def test_reserved_and_scheduled_tasks_span_every_known_queue(arq_redis) ->
     }
     scheduled = await backend_tools().backend_scheduled_tasks()
     assert set(scheduled) == {future_main.job_id, future_gpu.job_id}
-    assert scheduled[future_gpu.job_id] == await arq_redis.zscore(f"{SETTINGS_QUEUE}.gpu", future_gpu.job_id)
+    due_ms = await arq_redis.zscore(f"{SETTINGS_QUEUE}.gpu", future_gpu.job_id)
+    assert scheduled[future_gpu.job_id] == ScheduledTask(next_run_at_ts=due_ms / 1000)
+
+
+async def test_scheduled_tasks_leave_out_each_schedules_pending_run(arq_redis) -> None:
+    """A schedule's pending run waits in the queue zset beside a deferred task; only the deferred task is listed."""
+    deferred = await submit_job(countdown=60)
+    await ArqScheduleStore().write(
+        ScheduleRecord(
+            name="hourly",
+            target_kind="tool",
+            target_name="t",
+            cadence=IntervalCadence(every=3600),
+            paused=False,
+            ownership=SCHEDULE_OWNERSHIP,
+        )
+    )
+    pending_run = (await arq_redis.hget("arq:schedule:hourly", "job_id")).decode()
+    assert await arq_redis.zscore(SETTINGS_QUEUE, pending_run) is not None
+
+    assert set(await backend_tools().backend_scheduled_tasks()) == {deferred.job_id}
+
+
+async def test_scheduled_tasks_leave_out_a_schedule_run_replaced_during_the_read(arq_redis, monkeypatch) -> None:
+    """A schedule replaced after the queue read leaves its old run in that read; the run is still not listed."""
+    record = ScheduleRecord(
+        name="hourly",
+        target_kind="tool",
+        target_name="t",
+        cadence=IntervalCadence(every=3600),
+        paused=False,
+        ownership=SCHEDULE_OWNERSHIP,
+    )
+    await ArqScheduleStore().write(record)
+    queue_entries = inspection.queue_entries
+    replaced: list[bool] = []
+
+    async def _replace_after_read(redis: Any, queue: str) -> Any:
+        jobs = await queue_entries(redis, queue)
+        if not replaced:
+            replaced.append(True)
+            await ArqScheduleStore().write(record.model_copy(update={"cadence": IntervalCadence(every=7200)}))
+        return jobs
+
+    monkeypatch.setattr(inspection, "queue_entries", _replace_after_read)
+
+    assert await backend_tools().backend_scheduled_tasks() == {}
+    assert replaced == [True]
+
+
+async def test_scheduled_and_reserved_tasks_leave_out_an_entry_whose_definition_expired(arq_redis, caplog) -> None:
+    """A queue entry whose job definition is gone never runs; both views list the live jobs and warn per dead entry."""
+    deferred = await submit_job(countdown=60)
+    due = await submit_job()
+    now_ms = int(datetime.now(UTC).timestamp() * 1000)
+    await arq_redis.zadd(SETTINGS_QUEUE, {"gone-future": now_ms + 3_600_000, "gone-due": now_ms - 3_600_000})
+
+    dead_entry_warnings = sorted(
+        f"queue {SETTINGS_QUEUE}: entry {job_id} has no job definition; arq fails it at the next pick-up"
+        for job_id in ("gone-due", "gone-future")
+    )
+
+    def _warnings() -> list[str]:
+        return sorted(record.getMessage() for record in caplog.records if record.levelname == "WARNING")
+
+    with caplog.at_level("WARNING", logger="tai42_backend_arq.jobs"):
+        assert set(await backend_tools().backend_scheduled_tasks()) == {deferred.job_id}
+        assert _warnings() == dead_entry_warnings
+        caplog.clear()
+        assert (await backend_tools().backend_reserved_tasks())[SETTINGS_QUEUE] == [due.job_id]
+        assert _warnings() == dead_entry_warnings
+
+
+async def test_reserved_tasks_leave_out_a_job_finished_during_the_read_without_a_warning(
+    arq_redis, monkeypatch, caplog
+) -> None:
+    """A job finished between the queue read and its definition read left the queue: not listed, no warning."""
+    finished = await submit_job()
+    kept = await submit_job()
+    zrange = arq_redis.zrange
+    removed: list[bool] = []
+
+    async def _finish_after_read(*args: Any, **kwargs: Any) -> Any:
+        entries = await zrange(*args, **kwargs)
+        if not removed:
+            removed.append(True)
+            async with arq_redis.pipeline(transaction=True) as tr:
+                tr.delete(f"arq:job:{finished.job_id}")
+                tr.zrem(SETTINGS_QUEUE, finished.job_id)
+                await tr.execute()
+        return entries
+
+    monkeypatch.setattr(arq_redis, "zrange", _finish_after_read)
+
+    with caplog.at_level("WARNING", logger="tai42_backend_arq.jobs"):
+        assert (await backend_tools().backend_reserved_tasks())[SETTINGS_QUEUE] == [kept.job_id]
+
+    assert removed == [True]
+    assert [record for record in caplog.records if record.levelname == "WARNING"] == []
 
 
 async def test_list_failed_tasks_rows_carry_stored_failure_detail(bind_pool) -> None:
@@ -470,22 +594,10 @@ async def test_cancel_task_own_cancellation_propagates_never_reads_as_aborted(mo
     """A stored abort and a cancellation of the task CALLING the cancel both
     surface from the wait as ``CancelledError``. A cancelled cancel call must
     propagate its cancellation, never read it as a false "aborted" success."""
-    entered = asyncio.Event()
-
-    class _WaitingJob:
-        def __init__(self, *args: Any, **kwargs: Any) -> None:
-            pass
-
-        async def status(self) -> JobStatus:
-            return JobStatus.in_progress
-
-        async def result(self, timeout: float | None = None, *, poll_delay: float = 0.5) -> Any:
-            entered.set()
-            await asyncio.Event().wait()
-
-    monkeypatch.setattr(inspection, "job_handle", handle_of(_WaitingJob))
+    job = HangingJob(JobStatus.in_progress)
+    monkeypatch.setattr(inspection, "job_handle", handle_of(lambda *_: job))
     task = asyncio.get_running_loop().create_task(backend_tools().backend_cancel_task("j1", terminate=True))
-    await entered.wait()
+    await job.entered.wait()
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -521,15 +633,16 @@ async def test_cancel_task_real_wait_error_propagates(monkeypatch, arq_redis) ->
 # -- schedule CRUD tools ---------------------------------------------------------------
 
 
-def _seed_schedule(redis: Any, name: str = "s1", enabled: bool = True) -> str:
+def _seed_schedule(redis: Any, name: str = "s1", paused: bool = False) -> str:
     key = f"arq:schedule:{name}"
     redis._store[key] = {
         b"target": b"tool_execution",
         b"args": orjson.dumps([]),
-        b"kwargs": orjson.dumps({"backend_tool_name": "t"}),
+        b"kwargs": orjson.dumps({"backend_tool_name": "t", "backend_schedule_target_kind": "tool"}),
         b"schedule": orjson.dumps({"kind": "interval", "every": 60.0, "relative": False}),
         b"cron_or_interval": b"60",
-        b"enabled": b"true" if enabled else b"false",
+        b"paused": b"true" if paused else b"false",
+        b"ownership": SCHEDULE_OWNERSHIP_JSON.encode(),
         b"job_id": b"pending-1",
         b"last_scheduled_ts": b"12345.0",
         b"aborted": b"",
@@ -557,9 +670,11 @@ async def test_list_schedules(fake_redis, bind_pool) -> None:
     assert out == [
         {
             "name": "s1",
-            "tool": "t",
+            "target_kind": "tool",
+            "target_name": "t",
             "cadence": {"kind": "interval", "every": 60.0, "relative": False},
-            "enabled": True,
+            "paused": False,
+            **SCHEDULE_OWNERSHIP_ROW,
             "next_run_at_ts": 12345.0,
             "next_run_at_iso": datetime.fromtimestamp(12345.0, tz=UTC).isoformat(),
             "error": None,
@@ -578,7 +693,10 @@ async def test_an_un_reset_store_is_loud_on_list_export_and_get(fake_redis, bind
     fake_redis._store[key][b"schedule"] = _OLD_FORMAT
 
     for read in (backend_tools().backend_list_schedules, backend_tools().backend_export_schedules):
-        with pytest.raises(ScheduleStoreFormatError, match="delete the keys matching 'arq:schedule:\\*'"):
+        with (
+            platform_schedule_export(),
+            pytest.raises(ScheduleStoreFormatError, match="delete the keys matching 'arq:schedule:\\*'"),
+        ):
             await read()
     with pytest.raises(ScheduleStoreFormatError):
         await backend_tools().backend_get_schedule("s1")
@@ -588,11 +706,26 @@ async def test_update_refuses_a_relative_interval(fake_redis, monkeypatch, bind_
     bind_pool(fake_redis)
     monkeypatch.setattr(scheduler, "job_handle", handle_of(_OkJob))
     key = _seed_schedule(fake_redis)
-    with pytest.raises(ValueError, match="does not support relative interval schedules"):
+    with pytest.raises(UnsupportedScheduleError, match="cannot fire this cadence: relative interval schedules"):
         await backend_tools().backend_update_schedule(
             "s1", new_schedule={"kind": "interval", "every": 30, "relative": True}
         )
     assert fake_redis._store[key][b"cron_or_interval"] == b"60"
+
+
+@pytest.mark.parametrize("cron", ["61 * * * *", "0 0 31 2 *"], ids=["invalid", "matches-no-time"])
+async def test_update_with_a_given_next_run_refuses_a_crontab_arq_cannot_fire(
+    fake_redis, monkeypatch, bind_pool, cron
+) -> None:
+    bind_pool(fake_redis)
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_OkJob))
+    key = _seed_schedule(fake_redis)
+    before = dict(fake_redis._store[key])
+    next_run_at_ts = datetime(2031, 5, 1, tzinfo=UTC).timestamp()
+
+    with pytest.raises(UnsupportedScheduleError, match="the arq backend cannot fire this cadence"):
+        await backend_tools().backend_update_schedule("s1", new_schedule=cron, next_run_at_ts=next_run_at_ts)
+    assert fake_redis._store[key] == before
 
 
 async def test_list_schedules_without_recorded_next_run(fake_redis, bind_pool) -> None:
@@ -613,30 +746,34 @@ async def test_get_schedule_and_exists(fake_redis, bind_pool) -> None:
     assert await backend_tools().backend_schedule_exists("nope") is False
     out = await backend_tools().backend_get_schedule("s1")
     assert out["name"] == "s1"
-    assert out["enabled"] is True
+    assert out["paused"] is False
     assert out["cadence"] == {"kind": "interval", "every": 60.0, "relative": False}
     assert await backend_tools().backend_get_schedule("nope") == {"status": "not_found", "name": "nope"}
 
 
-async def test_enable_disable_schedule(fake_redis, bind_pool) -> None:
+async def test_pause_resume_schedule(fake_redis, monkeypatch, bind_pool) -> None:
     bind_pool(fake_redis)
-    key = _seed_schedule(fake_redis, enabled=False)
+    monkeypatch.setattr(scheduler, "job_handle", handle_of(_OkJob))
+    key = _seed_schedule(fake_redis, paused=True)
 
-    assert await backend_tools().backend_enable_schedule("s1") == {"status": "enabled", "name": "s1"}
-    assert fake_redis._store[key][b"enabled"] == b"true"
-    assert await backend_tools().backend_disable_schedule("s1") == {"status": "disabled", "name": "s1"}
-    assert fake_redis._store[key][b"enabled"] == b"false"
-    assert await backend_tools().backend_enable_schedule("nope") == {"status": "not_found", "name": "nope"}
-    assert await backend_tools().backend_disable_schedule("nope") == {"status": "not_found", "name": "nope"}
+    assert await backend_tools().backend_resume_schedule("s1") == {"status": "resumed", "name": "s1"}
+    assert fake_redis._store[key][b"paused"] == b"false"
+    assert await backend_tools().backend_pause_schedule("s1") == {"status": "paused", "name": "s1"}
+    assert fake_redis._store[key][b"paused"] == b"true"
+    assert await backend_tools().backend_resume_schedule("nope") == {"status": "not_found", "name": "nope"}
+    assert await backend_tools().backend_pause_schedule("nope") == {"status": "not_found", "name": "nope"}
 
 
-@pytest.mark.parametrize("flip", ["backend_enable_schedule", "backend_disable_schedule"])
-async def test_enable_disable_deleted_concurrently_not_resurrected(fake_redis, bind_pool, flip) -> None:
+@pytest.mark.parametrize(
+    ("flip", "paused"),
+    [("backend_resume_schedule", False), ("backend_resume_schedule", True), ("backend_pause_schedule", False)],
+)
+async def test_pause_resume_deleted_concurrently_not_resurrected(fake_redis, bind_pool, flip, paused) -> None:
     """A delete landing before the flag write acquires the per-schedule lock
     wins: the flag write reports not_found and must not recreate the schedule
-    as a partial enabled-only hash (unrunnable, and one such hash fails the
+    as a partial paused-only hash (unrunnable, and one such hash fails the
     whole export)."""
-    key = _seed_schedule(fake_redis)
+    key = _seed_schedule(fake_redis, paused=paused)
     bind_pool(DeleteOnLockRedis(fake_redis, key))
 
     assert await getattr(backend_tools(), flip)("s1") == {"status": "not_found", "name": "s1"}
@@ -704,9 +841,30 @@ async def test_run_schedule_now_enqueues_target(fake_redis, bind_pool) -> None:
     assert await backend_tools().backend_run_schedule_now("nope") == {"status": "not_found", "name": "nope"}
 
 
+async def test_run_schedule_now_runs_a_paused_schedule_once_and_leaves_it_paused(fake_redis, bind_pool) -> None:
+    bind_pool(fake_redis)
+    key = _seed_schedule(fake_redis, paused=True)
+    before = dict(fake_redis._store[key])
+
+    assert await backend_tools().backend_run_schedule_now("s1") == {"status": "queued", "name": "s1"}
+
+    assert fake_redis.enqueued == [("tool_execution",)]
+    assert fake_redis._store[key] == before
+
+
 async def test_run_schedule_now_enqueues_on_the_settings_queue(arq_redis) -> None:
     arq_redis.default_queue_name = f"{SETTINGS_QUEUE}.gpu"
-    await arq_redis.hset("arq:schedule:s1", mapping={"target": "tool_execution", "args": "[]", "kwargs": "{}"})
+    await arq_redis.hset(
+        "arq:schedule:s1",
+        mapping={
+            "target": "tool_execution",
+            "args": "[]",
+            "kwargs": "{}",
+            "schedule": '{"kind": "interval", "every": 60.0, "relative": false}',
+            "paused": "false",
+            "ownership": SCHEDULE_OWNERSHIP_JSON,
+        },
+    )
 
     assert await backend_tools().backend_run_schedule_now("s1") == {"status": "queued", "name": "s1"}
     assert await arq_redis.zcard(SETTINGS_QUEUE) == 1

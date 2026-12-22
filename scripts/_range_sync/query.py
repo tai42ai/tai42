@@ -81,9 +81,10 @@ def _candidate_first_party(
 def changes_by_unit(report: SyncReport, units: list[str]) -> dict[str, list[RangeChange]]:
     """Map each release unit a drift *report* touches to its moves, units in path order."""
     changed: dict[str, list[RangeChange]] = {}
-    for member_path, change in report.spec_changes:
-        changed.setdefault(member_path, []).append(
-            RangeChange(f"{member_path}/pyproject.toml", change.dep_name, change.old_req, change.new_req)
+    for pyproject_dir, change in report.spec_changes:
+        py_path = f"{pyproject_dir}/pyproject.toml"
+        changed.setdefault(_owning_unit(py_path, units), []).append(
+            RangeChange(py_path, change.dep_name, change.old_req, change.new_req)
         )
     for yaml_path, old, new in report.contract_changes:
         changed.setdefault(_owning_unit(yaml_path, units), []).append(RangeChange(yaml_path, "contract", old, new))

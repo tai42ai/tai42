@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 import pytest
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.app import admission as admission_mod
 from tai42_skeleton.app import transport_stream
@@ -28,13 +29,8 @@ from tai42_skeleton.app.epoch import Epoch
 from tai42_skeleton.app.reload_gate import gate_party
 from tai42_skeleton.app.transport_stream import SessionCallAdmissionMiddleware
 
-from .test_epoch import _served_request
-
-
-def _reply_event(request_id: int) -> bytes:
-    """The ``message`` event a session stream writes for the reply to ``request_id``."""
-    reply = json.dumps({"jsonrpc": "2.0", "id": request_id, "result": {}})
-    return f"event: message\r\ndata: {reply}\r\n\r\n".encode()
+from ._admitted_request import served_request
+from ._session_stream_reply import reply_event
 
 
 async def test_a_session_call_is_counted_until_its_task_ended_and_its_reply_is_written() -> None:
@@ -46,23 +42,23 @@ async def test_a_session_call_is_counted_until_its_task_ended_and_its_reply_is_w
     async def _call() -> None:
         seen["call"] = admit_session_call(7)
         admitted.set()
-        await answer.wait()
+        await park_until(answer)
 
     async def _stream() -> None:
         mark_current_request_drain_exempt()
         replies = track_current_stream_replies()
         assert replies is not None
         call = asyncio.create_task(_call())
-        await admitted.wait()
+        await park_until(admitted)
         seen["while running"] = epoch.in_flight
         answer.set()
         await call
         await asyncio.sleep(0)  # the task's done callbacks run
         seen["handed, not written"] = epoch.in_flight
-        replies.wrote(_reply_event(7))
+        replies.wrote(reply_event(7))
         seen["written"] = epoch.in_flight
 
-    await _served_request(epoch, _stream)
+    await served_request(epoch, _stream)
     call = seen["call"]
     assert isinstance(call, Admission)
     assert call.kind == "session_call"
@@ -90,9 +86,9 @@ async def test_a_session_call_stays_counted_when_it_asks_for_the_drain_exemption
         replies = track_current_stream_replies()
         assert replies is not None
         await asyncio.create_task(_call())
-        replies.wrote(_reply_event(7))
+        replies.wrote(reply_event(7))
 
-    await _served_request(epoch, _stream)
+    await served_request(epoch, _stream)
     assert seen == {"long_lived": False, "current": True, "while running": 1}
 
 
@@ -105,14 +101,14 @@ async def test_a_reply_written_before_the_task_ended_counts_the_call_until_the_t
     async def _call() -> None:
         admit_session_call("call-1")
         admitted.set()
-        await answer.wait()
+        await park_until(answer)
 
     async def _stream() -> None:
         mark_current_request_drain_exempt()
         replies = track_current_stream_replies()
         assert replies is not None
         call = asyncio.create_task(_call())
-        await admitted.wait()
+        await park_until(admitted)
         reply = json.dumps({"jsonrpc": "2.0", "id": "call-1", "error": {"code": -1, "message": "cancelled"}})
         replies.wrote(f"data: {reply}\n\n".encode())
         seen["written, running"] = epoch.in_flight
@@ -121,7 +117,7 @@ async def test_a_reply_written_before_the_task_ended_counts_the_call_until_the_t
         await asyncio.sleep(0)
         seen["ended"] = epoch.in_flight
 
-    await _served_request(epoch, _stream)
+    await served_request(epoch, _stream)
     assert seen == {"written, running": 1, "ended": 0}
 
 
@@ -143,7 +139,7 @@ async def test_the_end_of_the_stream_ends_a_call_whose_reply_was_never_written()
     async def _call_once() -> None:
         admit_session_call(1)
 
-    await _served_request(epoch, _stream)
+    await served_request(epoch, _stream)
     assert seen == {"unwritten": 1, "ended": 0}
 
 
@@ -158,7 +154,7 @@ async def test_a_call_on_a_stream_that_does_not_track_its_replies_raises() -> No
         await asyncio.create_task(_call())
 
     with pytest.raises(RuntimeError, match="does not track the replies it writes"):
-        await _served_request(epoch, _stream)
+        await served_request(epoch, _stream)
 
 
 async def test_a_call_without_a_request_id_on_a_stream_raises() -> None:
@@ -173,7 +169,7 @@ async def test_a_call_without_a_request_id_on_a_stream_raises() -> None:
         await asyncio.create_task(_call())
 
     with pytest.raises(RuntimeError, match="without a JSON-RPC request id"):
-        await _served_request(epoch, _stream)
+        await served_request(epoch, _stream)
 
 
 async def test_the_call_resolves_its_own_record_even_while_the_post_that_delivered_it_is_live(
@@ -204,7 +200,7 @@ async def test_the_call_resolves_its_own_record_even_while_the_post_that_deliver
         await asyncio.create_task(_call())
         replies.end()
 
-    await _served_request(epoch, _stream)
+    await served_request(epoch, _stream)
     assert isinstance(seen["call"], Admission)
     assert not post.finished.is_set()
     assert seen["resolved"] is seen["call"]
@@ -222,7 +218,7 @@ async def test_code_under_a_stream_outside_any_call_acts_for_no_request() -> Non
         seen["resolved"] = current_admission()
         seen["party"] = gate_party().admission
 
-    await _served_request(epoch, _stream)
+    await served_request(epoch, _stream)
     assert seen == {"resolved": None, "party": None}
 
 
@@ -235,7 +231,7 @@ async def test_no_call_is_admitted_outside_a_long_lived_stream() -> None:
         seen["call"] = admit_session_call(1)
         seen["in flight"] = epoch.in_flight
 
-    await _served_request(epoch, _post)
+    await served_request(epoch, _post)
     assert seen == {"call": None, "in flight": 1}
     assert admit_session_call(1) is None
 

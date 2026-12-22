@@ -47,15 +47,21 @@ from tai42_contract.conversations.overlap import OverlapPolicy, TurnSupersededEr
 from tai42_contract.conversations.persons import Person, PersonAddress
 from tai42_contract.conversations.receipts import DeliveryReceipt
 from tai42_contract.conversations.routes import (
+    API_CONVERSATIONS_MESSAGES_DOOR_NAME,
+    CHANNEL_DOOR_PATTERN,
+    CHANNEL_DOOR_PREFIX,
     CHANNEL_NAME_PATTERN,
+    CONVERSATION_DOOR_RULE,
     CONVERSATION_MODES,
     HTTPS_CALLBACK_PATTERN,
+    ROUTE_KIND,
     ROUTE_NAME_RE,
     ApiConversationRoute,
     ApiConversationRouteCreate,
     ChannelConversationRoute,
     ChannelConversationRouteCreate,
     ConversationDoor,
+    ConversationDoorKind,
     ConversationMode,
     ConversationRoute,
     ConversationRouteBody,
@@ -65,6 +71,10 @@ from tai42_contract.conversations.routes import (
     RouteReplyExpr,
     RouteStartExpr,
     TargetBindValidator,
+    channel_door,
+    conversation_door_kind,
+    door_channel,
+    route_door_tag,
 )
 from tai42_contract.conversations.targets import (
     GREETING_PLACEHOLDER,
@@ -80,9 +90,13 @@ from tai42_contract.conversations.targets import (
 )
 from tai42_contract.conversations.turn_ref import (
     ConversationTurnRef,
+    HandOverReceipt,
     current_conversation_turn,
+    current_hand_over_receipt,
     reset_conversation_turn,
+    reset_hand_over_receipt,
     set_conversation_turn,
+    set_hand_over_receipt,
 )
 from tai42_contract.entry_params import (
     ENTRY_PARAM_KEY_RE,
@@ -92,10 +106,15 @@ from tai42_contract.entry_params import (
     validate_entry_params,
 )
 from tai42_contract.interactions.reply_text import NON_BLANK_PATTERN
+from tai42_contract.record_target import NON_TOOL_TARGET_NOUNS
 from tai42_contract.reply_to import ReplyTo, ReplyToStatus
 
 __all__ = [
+    "API_CONVERSATIONS_MESSAGES_DOOR_NAME",
+    "CHANNEL_DOOR_PATTERN",
+    "CHANNEL_DOOR_PREFIX",
     "CHANNEL_NAME_PATTERN",
+    "CONVERSATION_DOOR_RULE",
     "CONVERSATION_MODES",
     "ENTRY_PARAMS_MAX_COUNT",
     "ENTRY_PARAMS_MAX_TOTAL_BYTES",
@@ -115,10 +134,12 @@ __all__ = [
     "MEDIA_SIZE_PARAM",
     "MEDIA_VOICE_PARAM",
     "NON_BLANK_PATTERN",
+    "NON_TOOL_TARGET_NOUNS",
     "PAIR_CODE_ALPHABET",
     "PAIR_CODE_BODY_LENGTH",
     "PAIR_CODE_PATTERN",
     "PAIR_CODE_PREFIX",
+    "ROUTE_KIND",
     "ROUTE_NAME_RE",
     "STICKER_ANIMATED_PARAM",
     "AnswerPart",
@@ -130,6 +151,7 @@ __all__ = [
     "ChannelConversationRouteCreate",
     "ConversationAnswer",
     "ConversationDoor",
+    "ConversationDoorKind",
     "ConversationEvent",
     "ConversationEventSubmission",
     "ConversationMessage",
@@ -142,6 +164,7 @@ __all__ = [
     "ConversationTurnRef",
     "CrossTargetMergeError",
     "DeliveryReceipt",
+    "HandOverReceipt",
     "InboundMediaKind",
     "InboundRejectionReason",
     "MultichannelDisabledError",
@@ -159,10 +182,17 @@ __all__ = [
     "TargetConversationConfig",
     "ThreadQueueOverflowError",
     "TurnSupersededError",
+    "channel_door",
+    "conversation_door_kind",
     "current_conversation_turn",
+    "current_hand_over_receipt",
+    "door_channel",
     "joined_answer_text",
     "reset_conversation_turn",
+    "reset_hand_over_receipt",
+    "route_door_tag",
     "set_conversation_turn",
+    "set_hand_over_receipt",
     "validate_bounded_object",
     "validate_entry_params",
     "validate_inbound_form",

@@ -21,14 +21,17 @@ class ChannelsSettings(TaiBaseSettings):
     notifications_feed_max: int = Field(
         default=1000,
         gt=0,
-        description="Most entries kept in a notifications feed; the oldest are dropped as new ones arrive.",
+        description=(
+            "Most entries kept in each notifications feed, a reader's own and the deployment-wide one; the oldest are "
+            "dropped as new ones arrive."
+        ),
     )
 
     notifications_feed_ttl_seconds: int = Field(
         default=30 * 86400,
         gt=0,
         description=(
-            "Seconds an idle per-recipient notifications feed is kept after its last entry; the shared feed never "
+            "Seconds a reader's own notifications feed is kept after its last entry; the deployment-wide feed never "
             "expires."
         ),
     )

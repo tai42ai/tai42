@@ -28,9 +28,11 @@ from typing import Any
 
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import BadRequestError, operation_metadata_of, register_operation_route
-from tai42_skeleton.operations.adapter import read_json_object
+from tai42_skeleton.operations.adapter import read_json_object, require_body_int
 from tai42_skeleton.operations.config import read_env as _read_env_op
 from tai42_skeleton.operations.config import read_mode as _read_mode_op
 from tai42_skeleton.operations.config import read_settings_schema as _read_settings_schema_op
@@ -45,6 +47,17 @@ from tai42_skeleton.operations.settings_profiles import list_profile_versions as
 from tai42_skeleton.operations.settings_profiles import list_profiles as _list_profiles_op
 from tai42_skeleton.operations.settings_profiles import put_profile as _put_profile_op
 from tai42_skeleton.operations.settings_profiles import rollback_profile as _rollback_profile_op
+
+#: The config family's door.
+API_CONFIG_DOOR = DoorDeclaration(
+    name="api:config",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run",),
+    studio_page="settings",
+    owner=__name__,
+)
+register_door(API_CONFIG_DOOR)
 
 _ENV_BODY_SHAPE = 'the env write body is {"env": {name: value}, "secret_keys": [name] | null}'
 
@@ -94,15 +107,13 @@ async def _extract_profile_rollback(request: Request) -> dict[str, Any]:
     A missing or non-integer ``version`` is a loud 400.
     """
     body = await read_json_object(request)
-    version = body.get("version")
-    if not isinstance(version, int) or isinstance(version, bool):
-        raise BadRequestError("body must contain an integer 'version'")
-    return {"version": version}
+    return {"version": require_body_int(body, "version")}
 
 
 read_env = register_operation_route(
     tai42_app,
     operation_metadata_of(_read_env_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/env",
     method="GET",
     action="secret",
@@ -111,6 +122,7 @@ read_env = register_operation_route(
 write_env = register_operation_route(
     tai42_app,
     operation_metadata_of(_write_env_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/env",
     method="POST",
     context_extractor=_extract_env_update,
@@ -120,6 +132,7 @@ write_env = register_operation_route(
 read_mode = register_operation_route(
     tai42_app,
     operation_metadata_of(_read_mode_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/mode",
     method="GET",
     action="read",
@@ -128,6 +141,7 @@ read_mode = register_operation_route(
 read_settings_schema = register_operation_route(
     tai42_app,
     operation_metadata_of(_read_settings_schema_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/settings-schema",
     method="GET",
     action="secret",
@@ -136,6 +150,7 @@ read_settings_schema = register_operation_route(
 reload_config = register_operation_route(
     tai42_app,
     operation_metadata_of(_reload_config_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/reload",
     method="POST",
     action="fenced",
@@ -152,6 +167,7 @@ reload_config = register_operation_route(
 list_profiles = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_profiles_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/profiles",
     method="GET",
     action="read",
@@ -160,6 +176,7 @@ list_profiles = register_operation_route(
 get_profile = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_profile_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/profiles/{name}",
     method="GET",
     action="secret",
@@ -168,6 +185,7 @@ get_profile = register_operation_route(
 put_profile = register_operation_route(
     tai42_app,
     operation_metadata_of(_put_profile_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/profiles/{name}",
     method="PUT",
     context_extractor=_extract_profile_body,
@@ -177,6 +195,7 @@ put_profile = register_operation_route(
 delete_profile = register_operation_route(
     tai42_app,
     operation_metadata_of(_delete_profile_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/profiles/{name}",
     method="DELETE",
     action="fenced",
@@ -185,6 +204,7 @@ delete_profile = register_operation_route(
 diff_profile = register_operation_route(
     tai42_app,
     operation_metadata_of(_diff_profile_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/profiles/{name}/diff",
     method="POST",
     action="secret",
@@ -193,6 +213,7 @@ diff_profile = register_operation_route(
 list_profile_versions = register_operation_route(
     tai42_app,
     operation_metadata_of(_list_profile_versions_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/profiles/{name}/versions",
     method="GET",
     action="read",
@@ -201,6 +222,7 @@ list_profile_versions = register_operation_route(
 get_profile_version = register_operation_route(
     tai42_app,
     operation_metadata_of(_get_profile_version_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/profiles/{name}/versions/{version}",
     method="GET",
     action="secret",
@@ -209,6 +231,7 @@ get_profile_version = register_operation_route(
 rollback_profile = register_operation_route(
     tai42_app,
     operation_metadata_of(_rollback_profile_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/profiles/{name}/rollback",
     method="POST",
     context_extractor=_extract_profile_rollback,
@@ -220,6 +243,7 @@ rollback_profile = register_operation_route(
 apply_profile = register_operation_route(
     tai42_app,
     operation_metadata_of(_apply_profile_op),
+    door=API_CONFIG_DOOR.name,
     path="/api/config/profiles/{name}/apply",
     method="POST",
     action="fenced",

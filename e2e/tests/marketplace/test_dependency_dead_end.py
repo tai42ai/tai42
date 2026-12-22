@@ -5,11 +5,11 @@ Zeta is installed online, so its install-store row, its plugin layer build and i
 entry all exist. The image then moves under it: the layer's current build holds a zeta whose
 declared contract range still covers the running contract but whose ``Requires-Dist`` pins
 ``tai42-contract`` to a line the image does not run, and the store row names that version. A
-fresh serve process refuses to start, naming the unmet requirement; the real ``tai plugins
+fresh serve process refuses to start, naming the unmet requirement; the real ``tai marketplace
 rebuild`` stops with pip's conflict, because the plugin's range keeps it in the layer and its
 pin cannot resolve against the image. The running-server uninstall cannot be reached.
 
-``tai plugins uninstall --offline`` is the way out: run on the host with the deployment's env,
+``tai marketplace uninstall --offline`` is the way out: run on the host with the deployment's env,
 it removes the row, rebuilds the layer without zeta and strips zeta from the manifest, and the
 same serve process then starts and serves.
 
@@ -28,6 +28,7 @@ from pathlib import Path
 import pytest
 from tai42_skeleton.marketplace.environments.layout import BuildInput
 
+from tai42_e2e.binaries import tai_bin
 from tai42_e2e.catalog_seed import forge_zeta_wheel
 from tai42_e2e.fixture_catalog import (
     ZETA_COMPAT_VERSION,
@@ -37,25 +38,26 @@ from tai42_e2e.fixture_catalog import (
     ZETA_TOOLS_MODULE,
     ZETA_WIDE_CONTRACT_RANGE,
 )
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.pkgsource import BuiltWheel, FixturePackageIndex
 from tai42_e2e.plugin_layer import lay_wheel_as_current_layer, move_install_row_version
 from tai42_e2e.stack import TaiStack
 
 from ._market_support import (
+    FIXTURE_INDEX_LEG,
     cli_env,
     host_command_env,
-    installed_refs,
     layer_holds,
     ok_json,
     persisted_manifest,
     run_cli,
     run_rebuild,
     stack_plugins_dir,
-    tai_bin,
     wait_tool_absent,
 )
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",
@@ -80,10 +82,10 @@ _NEXT_START = "a server loads the uninstall on its next start"
 
 
 def _run_offline_uninstall(stack: TaiStack, home: Path, ref: str) -> subprocess.CompletedProcess[str]:
-    """Run the real ``tai --json plugins uninstall --offline <ref>`` with the deployment's env, as
+    """Run the real ``tai --json marketplace uninstall --offline <ref>`` with the deployment's env, as
     an operator on the host does: no server URL and no API key."""
     return subprocess.run(
-        [tai_bin(), "--json", "plugins", "uninstall", "--offline", ref],
+        [tai_bin(), "--json", "marketplace", "uninstall", "--offline", ref],
         env=host_command_env(stack, home),
         capture_output=True,
         text=True,
@@ -124,7 +126,7 @@ async def test_an_offline_uninstall_removes_a_plugin_whose_pin_rejects_the_image
     stack = marketplace_stack
     installed = ok_json(run_cli(cli_env(stack, tmp_path), "install", ZETA_REF))
     assert installed["version"] == ZETA_COMPAT_VERSION, installed
-    assert ZETA_REF in await installed_refs(stack)
+    assert ZETA_REF in await installed_refs(stack.api())
     assert layer_holds(stack, ZETA_PACKAGE)
     assert _manifest_names_zeta(stack)
 
@@ -154,7 +156,7 @@ async def test_an_offline_uninstall_removes_a_plugin_whose_pin_rejects_the_image
 
     # The same serve process starts and serves, with zeta gone.
     stack.restart("serve")
-    assert ZETA_REF not in await installed_refs(stack)
+    assert ZETA_REF not in await installed_refs(stack.api())
     await wait_tool_absent(stack, _ZETA_TOOL)
     async with stack.mcp() as mcp:
         echoed = await mcp.call_tool("e2e_echo", {"payload": "after-offline-uninstall"})

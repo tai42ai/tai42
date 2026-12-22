@@ -24,6 +24,9 @@ pytestmark = pytest.mark.backendless
 # environment) but the model requires a digest, never a bare tag.
 _IMAGE = "img@sha256:" + "0" * 64
 
+# The home each session names, absent from the host: the fake gives the session a directory of its own.
+_HOME = "/home/agent"
+
 # A caller input contract for an ``input_schema`` preset: one required string, no extras.
 _INPUT_SCHEMA = {
     "type": "object",
@@ -48,9 +51,27 @@ def _sandbox_exec_no_provider(res, variants):
 async def test_sandbox_exec_runs_argv_in_a_session(sandbox_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     token = uniq("exec")
     async with sandbox_stack.mcp() as mcp:
-        result = await mcp.call_tool("sandbox_exec", {"argv": ["python", "-c", f"print({token!r})"], "image": _IMAGE})
+        result = await mcp.call_tool(
+            "sandbox_exec", {"argv": ["python", "-c", f"print({token!r})"], "image": _IMAGE, "home_path": _HOME}
+        )
     assert result.data.exit_code == 0, result.data
     assert token in result.data.stdout, result.data
+
+
+@pytest.mark.needs("probe-tools", "setting:tai42_e2e_fixtures.sandbox_provider", "setting:tool:sandbox_exec")
+async def test_two_persistent_calls_on_one_workspace_key_share_its_workspace(
+    sandbox_stack: TaiStack, uniq: Callable[[str], str]
+) -> None:
+    key = uniq("shared")
+    token = uniq("kept")
+    persistent = {"image": _IMAGE, "home_path": _HOME, "workspace_key": key, "durability": "persistent"}
+    async with sandbox_stack.mcp() as mcp:
+        first = await mcp.call_tool("sandbox_exec", {"argv": ["sh", "-c", f"printf {token} > kept.txt"], **persistent})
+        assert first.data.exit_code == 0, first.data
+        second = await mcp.call_tool("sandbox_exec", {"argv": ["cat", "kept.txt"], **persistent})
+        assert (second.data.exit_code, second.data.stdout) == (0, token), second.data
+        # Each call's destroy kept the disk; the key is rowless and its disk goes with remove_workspace.
+        await mcp.call_tool("e2e_sandbox_probe", {"op": "remove_workspace", "workspace_key": key})
 
 
 @pytest.mark.needs("process", "setting:tool:sandbox_exec", "setting:sandbox_module=unset")
@@ -58,7 +79,9 @@ async def test_sandbox_exec_is_loud_without_a_provider(fresh_stack) -> None:
     stack: TaiStack = fresh_stack(_sandbox_exec_no_provider)
     async with stack.mcp() as mcp:
         result = await mcp.call_tool(
-            "sandbox_exec", {"argv": ["python", "-c", "pass"], "image": _IMAGE}, raise_on_error=False
+            "sandbox_exec",
+            {"argv": ["python", "-c", "pass"], "image": _IMAGE, "home_path": _HOME},
+            raise_on_error=False,
         )
     assert result.is_error, result
     text = " ".join(getattr(part, "text", "") for part in result.content)
@@ -86,6 +109,7 @@ async def test_input_schema_preset_validates_the_caller_and_routes_payload(
             "fixed_kwargs": {
                 "argv": ["python", "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
                 "image": _IMAGE,
+                "home_path": _HOME,
             },
             "input_schema": _INPUT_SCHEMA,
         },
@@ -125,6 +149,7 @@ async def test_an_extension_branch_of_an_input_schema_preset_presents_the_schema
         "fixed_kwargs": {
             "argv": ["python", "-c", "import sys; sys.stdout.write(sys.stdin.read())"],
             "image": _IMAGE,
+            "home_path": _HOME,
         },
         "input_schema": _INPUT_SCHEMA,
         "extensions": [["prometheus_metrics"]],
@@ -192,32 +217,8 @@ async def test_invocation_fence_is_a_no_op_with_access_control_off(
     # call SUCCEEDS, proving the fence bites only where the platform fences at all.
     token = uniq("fence")
     async with sandbox_stack.mcp() as mcp:
-        result = await mcp.call_tool("sandbox_exec", {"argv": ["python", "-c", f"print({token!r})"], "image": _IMAGE})
+        result = await mcp.call_tool(
+            "sandbox_exec", {"argv": ["python", "-c", f"print({token!r})"], "image": _IMAGE, "home_path": _HOME}
+        )
     assert result.data.exit_code == 0, result.data
     assert token in result.data.stdout, result.data
-
-
-# The AUTH-ON positive — authoring a ``sandbox_exec`` preset is admin-fenced (a non-admin editor
-# DENIED, an admin ALLOWED) — has no reachable home here: authoring rides the generic ``presets:
-# write`` action-class gate, which no auth-ON stack that ALSO registers a sandbox provider +
-# ``sandbox_exec`` mounts. Every sandbox stack runs access control OFF, ``projection_authz_stack``
-# (the auth-ON projection profile) wires no sandbox provider so a ``sandbox_exec`` base tool never
-# registers on it, and ``fresh_stack`` cannot seed the pre-boot authz route table an auth-ON boot
-# needs. Standing one up is a new manifest builder + a new pre-boot authz-seeding fixture
-# (manifests.py / conftest foundation), out of scope for this suite. The mechanism itself is
-# proven generically in ``tests/access_control/test_editable_role_levels.py`` as two halves of the
-# SAME per-tag action-class gate: a ``presets: read`` holder reaches ``GET /api/presets`` but is
-# DENIED ``POST /api/presets`` (403) — the read-denies-write half on the presets tag itself — while
-# the write-ALLOWED half is proven on ``hooks: write`` (``POST /api/hooks`` -> 200). The gate is
-# per-tag uniform across every base tool, so a ``presets: write`` grant reaching ``POST /api/presets``
-# — the exact edge a ``sandbox_exec`` preset authoring rides — follows from those two proven halves.
-@pytest.mark.skip(
-    reason="the sandbox_exec preset admin-fence positive needs an auth-ON stack that also "
-    "registers a sandbox provider + sandbox_exec; none exists and standing one up is a new "
-    "manifest builder + pre-boot authz-seeding fixture (foundation), out of scope. The presets: "
-    "write action-class gate it rides is proven generically in "
-    "tests/access_control/test_editable_role_levels.py."
-)
-@pytest.mark.needs("no-stack")
-async def test_authoring_a_sandbox_exec_preset_is_admin_fenced() -> None:  # pragma: no cover - documented gap
-    ...

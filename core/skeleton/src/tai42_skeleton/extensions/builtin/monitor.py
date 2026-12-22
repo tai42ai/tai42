@@ -21,6 +21,7 @@ from tai42_kit.utils.data import makefun_func_name
 from tai42_kit.utils.unset import without_unset
 
 from tai42_skeleton.monitoring import get_monitoring
+from tai42_skeleton.runs.recorded_values import error_text
 
 
 @tai42_app.extensions.extension(kind=ExtensionKind.WRAPPER, name="monitor")
@@ -34,9 +35,11 @@ def monitor(func: Callable[..., Any], name: str, description: str) -> Callable[.
     A WRAPPER tool extension: it presents the wrapped tool's input signature
     unchanged (re-presented with ``makefun`` so the branch is schema-identical to
     the original) and branches it to a new ``<name>_monitor`` tool. The span times
-    the call live, so it carries real wall-clock latency. When a consumer or agent trace
-    is already active its own seam owns the tool span, so this suppresses itself
-    and just runs the tool — it emits only for a genuinely standalone invocation.
+    the call live, so it carries real wall-clock latency. When a trace is already
+    active the call belongs to it, so this suppresses itself and just runs the tool:
+    with the skeleton's database configured, every outermost dispatch holds its
+    ``run`` span current, so the extension emits only for a call made with no
+    database configured and no trace active.
     Errors propagate in both the emitting and the suppressed path; on error the
     span is marked ``MonitoringLevel.ERROR`` before the exception is re-raised.
 
@@ -53,7 +56,8 @@ def monitor(func: Callable[..., Any], name: str, description: str) -> Callable[.
             # offload would) so a blocking body cannot starve the event loop this
             # async branch runs on. ``asyncio.to_thread`` copies the current
             # contextvars, so the active trace/monitoring state propagates.
-            return await asyncio.to_thread(func, *args, **kwargs)
+            result = await asyncio.to_thread(func, *args, **kwargs)
+            return await result if inspect.isawaitable(result) else result
 
         writer = get_monitoring().writer
         if writer.current_trace_id() is not None:
@@ -69,7 +73,7 @@ def monitor(func: Callable[..., Any], name: str, description: str) -> Callable[.
             try:
                 result = await _call()
             except Exception as e:
-                span.update(level=MonitoringLevel.ERROR, status_message=str(e))
+                span.update(level=MonitoringLevel.ERROR, status_message=error_text(e))
                 raise
             span.update(output=result)
             return result

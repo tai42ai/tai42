@@ -4,18 +4,21 @@ The path is ``store.get`` -> ``crypto.decrypt`` -> ``model_validate_json``, so e
 caller shares one error-handling contract.
 
 :func:`load_record` raises :class:`ConnectionNotFoundError` on a missing blob and
-re-raises (after logging ERROR) on a decrypt failure; :func:`load_record_or_none`
-returns ``None`` on either. A broken ``CONNECTORS_KEK`` is neither — not a property of
-one blob — so both let it propagate (unlogged, unswallowed).
+re-raises (after logging ERROR) on a decrypt failure; the reads that serve a record beside
+its row's slot (:func:`load_all_records`, :func:`load_served_record_or_none`) leave out a
+missing or unreadable row. A broken ``CONNECTORS_KEK`` is neither — not a property of one
+blob — so every read lets it propagate (unlogged, unswallowed).
 """
 
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from tai42_contract.connectors.errors import MalformedConnectionIdError
 from tai42_contract.connectors.models import ConnectionRecord
+from tai42_contract.connectors.store import LiveConnection
 
 from tai42_skeleton.connectors.oauth import crypto
 from tai42_skeleton.connectors.settings import connector_engine_config
@@ -31,6 +34,14 @@ def session_expires_at_for(record: ConnectionRecord) -> datetime:
     regularly-used connection behaves like an inactivity window.
     """
     return datetime.now(UTC) + connector_engine_config().max_session_ttl
+
+
+@dataclass(frozen=True)
+class ServedRecord:
+    """A live connection's decrypted record and its row's ``single`` column, read in one store read."""
+
+    record: ConnectionRecord
+    single: bool
 
 
 class ConnectionNotFoundError(KeyError):
@@ -55,13 +66,12 @@ async def load_record_with_blob(
     the record meanwhile.
 
     ``include_expired`` is forwarded to ``store.get``: ``False`` for serving reads (expired
-    reads as missing), ``True`` ONLY by disconnect's cleanup so an expired connection stays
-    loadable-to-purge.
+    reads as missing), ``True`` ONLY by the doors that reach a lapsed record (the disconnect; a
+    slot claim's purge of a lapsed holder; the share's replacement of the deployment's shared one) so
+    an expired connection stays loadable.
 
     A malformed ``connection_id`` surfaces as the same :class:`ConnectionNotFoundError` an
-    absent id does — no oracle for the id's shape. Decrypt failures log at ERROR and
-    re-raise. A missing/malformed ``CONNECTORS_KEK`` is excluded (it raises for EVERY blob),
-    so it propagates unlogged rather than blaming one blob for a deployment fault.
+    absent id does — no oracle for the id's shape. The blob is opened by :func:`open_record`.
     """
     try:
         blob = await token_store().get(connection_id, include_expired=include_expired)
@@ -69,18 +79,27 @@ async def load_record_with_blob(
         raise ConnectionNotFoundError(connection_id) from exc
     if blob is None:
         raise ConnectionNotFoundError(connection_id)
+    return open_record(connection_id, blob), blob
+
+
+def open_record(connection_id: str, blob: bytes) -> ConnectionRecord:
+    """Decrypt + parse the stored ``blob`` of ``connection_id``.
+
+    A decrypt failure logs at ERROR and re-raises; a missing/malformed ``CONNECTORS_KEK``
+    propagates unlogged (it raises for every blob, a deployment fault, not this blob's).
+    """
     try:
         plain = crypto.decrypt(blob, aad=connection_id)
     except crypto.ConnectorEncryptionConfigError:
         raise
     except Exception:
         logger.error(
-            "connectors: connection blob %r failed to decrypt — wrong CONNECTORS_KEK for this blob or a corrupted blob",
+            "connectors: connection blob %r failed to decrypt",
             connection_id,
             exc_info=True,
         )
         raise
-    return ConnectionRecord.model_validate_json(plain), blob
+    return ConnectionRecord.model_validate_json(plain)
 
 
 async def load_record(connection_id: str, *, include_expired: bool = False) -> ConnectionRecord:
@@ -93,21 +112,41 @@ async def load_record(connection_id: str, *, include_expired: bool = False) -> C
     return record
 
 
-async def load_record_or_none(connection_id: str) -> ConnectionRecord | None:
-    """Return ``None`` on missing OR unreadable, raise on a broken KEK config.
+async def load_all_records() -> list[ServedRecord]:
+    """Every stored connection whose session has not lapsed, decrypted beside its row's slot, in the store's order.
 
-    For list-projection paths where one bad row must not poison the whole response.
-    A per-blob decrypt failure or shape drift skips the one row (logged WARNING); a
-    missing/malformed ``CONNECTORS_KEK`` raises for EVERY row, so it propagates rather
-    than passing a deployment fault off as empty data. A malformed ``connection_id`` keys
-    no record and returns ``None``, indistinguishable from a genuine miss.
+    One store read (``live_connections``); an unreadable row is left out of the answer
+    (:func:`_open_or_none`).
+    """
+    return [served for row in await token_store().live_connections() if (served := _served_or_none(row)) is not None]
+
+
+async def load_served_record_or_none(connection_id: str) -> ServedRecord | None:
+    """The live connection ``connection_id`` decrypted beside its row's slot, in one store read (``live_connection``).
+
+    ``None`` where it is missing, lapsed or unreadable (:func:`_open_or_none`), or where
+    ``connection_id`` is malformed.
     """
     try:
-        blob = await token_store().get(connection_id)
+        row = await token_store().live_connection(connection_id)
     except MalformedConnectionIdError:
         return None
-    if blob is None:
-        return None
+    return None if row is None else _served_or_none(row)
+
+
+def _served_or_none(row: LiveConnection) -> ServedRecord | None:
+    record = _open_or_none(row.connection_id, row.blob)
+    return None if record is None else ServedRecord(record=record, single=row.single)
+
+
+def _open_or_none(connection_id: str, blob: bytes) -> ConnectionRecord | None:
+    """Decrypt + parse ``blob``; ``None`` for a blob of this one row that cannot be read.
+
+    For the projections where one bad row must not poison the whole response: a per-blob
+    decrypt failure or shape drift skips the row (logged WARNING); a missing/malformed
+    ``CONNECTORS_KEK`` raises for EVERY row, so it propagates rather than passing a deployment
+    fault off as empty data.
+    """
     try:
         plain = crypto.decrypt(blob, aad=connection_id)
         return ConnectionRecord.model_validate_json(plain)

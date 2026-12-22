@@ -8,6 +8,8 @@ from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import NotFoundError
 
+from .._operation_faces import faced_operation
+
 
 def test_decorator_defaults_name_to_function_and_records_metadata():
     reg = OperationRegistry()
@@ -22,8 +24,7 @@ def test_decorator_defaults_name_to_function_and_records_metadata():
     assert meta.summary == "Do a thing"
     assert meta.tags == ("x",)
     assert meta.func is do_thing
-    assert reg.get("do_thing") is meta
-    assert reg.has("do_thing")
+    assert faced_operation(reg, "do_thing") is meta
 
 
 def test_decorator_carries_all_declared_metadata():
@@ -43,7 +44,8 @@ def test_decorator_carries_all_declared_metadata():
     async def fn() -> None:
         return None
 
-    meta = reg.get("renamed")
+    meta = operation_metadata_of(fn)
+    assert faced_operation(reg, "renamed") is meta
     assert meta.destructive is True
     assert meta.reload_gated is True
     assert meta.meta_executor is True
@@ -65,7 +67,7 @@ def test_duplicate_operation_name_raises():
             return None
 
 
-def test_registry_all_is_sorted_and_names_is_frozenset():
+def test_registry_all_is_sorted_by_name():
     reg = OperationRegistry()
 
     @operation(name="b", summary="s", tags=["x"], registry=reg)
@@ -77,13 +79,6 @@ def test_registry_all_is_sorted_and_names_is_frozenset():
         return None
 
     assert [m.name for m in reg.all()] == ["a", "b"]
-    assert reg.names() == frozenset({"a", "b"})
-
-
-def test_registry_get_unknown_raises_keyerror():
-    reg = OperationRegistry()
-    with pytest.raises(KeyError, match="not registered"):
-        reg.get("nope")
 
 
 def test_registry_clear_empties_it():
@@ -94,7 +89,24 @@ def test_registry_clear_empties_it():
         return None
 
     reg.clear()
-    assert reg.names() == frozenset()
+    assert reg.all() == []
+
+
+def test_registry_registrations_kept_gives_back_the_operations_of_entry():
+    reg = OperationRegistry()
+
+    @operation(name="kept", summary="s", tags=["x"], registry=reg)
+    async def kept() -> None:
+        return None
+
+    with reg.registrations_kept():
+        reg.clear()
+
+        @operation(name="dropped", summary="s", tags=["x"], registry=reg)
+        async def dropped() -> None:
+            return None
+
+    assert [m.name for m in reg.all()] == ["kept"]
 
 
 def test_operation_metadata_of_non_operation_raises():
@@ -118,10 +130,8 @@ def test_reregister_replays_a_stable_snapshot_without_reimporting_leaves():
 
     # Prime the snapshot: the first call re-imports the leaves; every later call replays.
     reregister_operations()
-    surface = operation_registry.names()
-    assert surface, "the skeleton leaf operations must register"
-
-    records = {name: operation_registry.get(name) for name in surface}
+    records = {metadata.name: metadata for metadata in operation_registry.all()}
+    assert records, "the skeleton leaf operations must register"
     leaf_module_ids = {name: id(sys.modules[name]) for name in operation_leaf_modules() if name in sys.modules}
     assert leaf_module_ids, "the leaf modules must be imported to compare identity"
 
@@ -136,6 +146,45 @@ def test_reregister_replays_a_stable_snapshot_without_reimporting_leaves():
 
     # The full surface is back, each entry the SAME OperationMetadata object as before —
     # so the record the router decorates on re-import is the record now in the registry.
-    assert operation_registry.names() == surface
-    for name, record in records.items():
-        assert operation_registry.get(name) is record
+    assert {metadata.name for metadata in operation_registry.all()} == records.keys()
+    for metadata in operation_registry.all():
+        assert metadata is records[metadata.name]
+
+
+def test_an_operation_declaring_a_tool_name_is_found_by_that_face_and_not_by_its_own_name():
+    reg = OperationRegistry()
+
+    @operation(summary="s", tags=["x"], tool_name="thing_face", registry=reg)
+    async def do_thing() -> None:
+        return None
+
+    meta = operation_metadata_of(do_thing)
+    assert (meta.tool_name, meta.face_name) == ("thing_face", "thing_face")
+    assert faced_operation(reg, "thing_face") is meta
+    assert "do_thing" not in reg.face_names()
+
+
+def test_an_operation_declaring_no_tool_name_faces_under_its_own_name():
+    reg = OperationRegistry()
+
+    @operation(summary="s", tags=["x"], registry=reg)
+    async def do_thing() -> None:
+        return None
+
+    meta = operation_metadata_of(do_thing)
+    assert (meta.tool_name, meta.face_name) == (None, "do_thing")
+    assert faced_operation(reg, "do_thing") is meta
+
+
+def test_a_face_name_another_operation_already_faces_under_raises():
+    reg = OperationRegistry()
+
+    @operation(summary="s", tags=["x"], registry=reg)
+    async def shared() -> None:
+        return None
+
+    with pytest.raises(ValueError, match="'shared' is already the tool face of operation 'shared'"):
+
+        @operation(summary="s", tags=["x"], tool_name="shared", registry=reg)
+        async def other() -> None:
+            return None

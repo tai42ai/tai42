@@ -1,24 +1,24 @@
-"""Notifications router: the authed inbox door returns the sink's records,
-newest-first, inside the ``{"data": ...}`` envelope."""
+"""Notifications router: the authed inbox door returns what the caller may read of the sink's
+records, newest-first, inside the ``{"data": ...}`` envelope."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import contextmanager
 
 import pytest
 from starlette.requests import Request
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    set_request_identity_claims,
-)
+from tai42_skeleton.access_control.write_audience import Addressee
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.operations import notifications as notifications_ops
+from tai42_skeleton.operations.response_models.notifications import NotificationRecord
 from tai42_skeleton.routers import notifications as router
+
+from .._fakes.caller_identity import bound_caller_identity
+from .._http_requests import http_request
+from .._http_responses import response_data, response_error, response_json
+from .._interactions_store import configure_interactions_store
 
 
 @pytest.fixture(autouse=True)
@@ -26,123 +26,73 @@ def _interactions_store_configured(monkeypatch):
     # the interactions surface is OFF with no Redis. These tests exercise the ON
     # feature, so configure its store — the fake connection still stands in; only the
     # presence gate reads this env var.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
+
+
+ALICE = Addressee(principal="alice", kind="human")
 
 
 @contextmanager
-def _identity(*, user_id: str | None = None, owner: str | None = None) -> Iterator[None]:
-    """Bind a caller identity: ``owner`` set makes it a RESTRICTED owned key (reads its
-    own per-identity feed, keyed on its OWN id ``user_id`` — NOT its owner), ``owner=None``
-    an unrestricted caller (shared feed). Tests pass an ``owner`` DIFFERENT from
-    ``user_id`` so the key-own-vs-owner distinction is exercised."""
-    claims: dict[str, str] = {} if owner is None else {OWNER_USER_ID_CLAIM: owner}
-    uid_token = set_request_user_id(user_id) if user_id is not None else None
-    claims_token = set_request_identity_claims(claims)
-    try:
+def _identity(*, user_id: str, owner: str | None = None, admin: bool = False) -> Iterator[None]:
+    """Bind a caller: ``owner`` set makes it a minted key acting as ``owner`` (restricted unless
+    ``admin``), ``owner=None`` an account acting as itself."""
+    with bound_caller_identity(user_id, owner=owner, is_admin=admin):
         yield
-    finally:
-        reset_request_identity_claims(claims_token)
-        if uid_token is not None:
-            reset_request_user_id(uid_token)
-
-
-@pytest.fixture
-def sink_redis(monkeypatch, fake_redis):
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notifications_sink, "client_ctx", _ctx)
-    return fake_redis
 
 
 def _get_request() -> Request:
-    scope = {"type": "http", "method": "GET", "path": "/api/notifications", "query_string": b"", "headers": []}
-    return Request(scope)
+    return http_request("GET", "/api/notifications")
 
 
 async def test_list_notifications_empty(sink_redis) -> None:
-    resp = await router.list_notifications(_get_request())
+    with _identity(user_id="op1", admin=True):
+        resp = await router.list_notifications(_get_request())
     assert resp.status_code == 200
-    assert json.loads(bytes(resp.body)) == {"data": {"notifications": []}}
+    assert response_json(resp) == {"data": {"notifications": []}}
 
 
-async def test_list_notifications_returns_sink_records_newest_first(sink_redis) -> None:
-    first = await notifications_sink.record_notification("first")
-    second = await notifications_sink.record_notification("second", recipient="ops")
+async def test_list_notifications_returns_the_caller_s_records_newest_first(sink_redis) -> None:
+    first = await notifications_sink.record_notification("first", address=ALICE)
+    second = await notifications_sink.record_notification("second", recipient="ops", address=ALICE)
 
-    resp = await router.list_notifications(_get_request())
+    with _identity(user_id="alice"):
+        resp = await router.list_notifications(_get_request())
 
-    assert json.loads(bytes(resp.body)) == {"data": {"notifications": [second, first]}}
+    assert response_json(resp) == {"data": {"notifications": [second, first]}}
+
+
+async def test_list_notifications_record_keys_equal_the_response_model_fields(sink_redis) -> None:
+    await notifications_sink.record_notification("plain", address=ALICE)
+
+    with _identity(user_id="alice"):
+        resp = await router.list_notifications(_get_request())
+
+    (served,) = response_data(resp)["notifications"]
+    assert set(served) == set(NotificationRecord.model_fields)
 
 
 def _post_request(body: bytes) -> Request:
-    scope = {"type": "http", "method": "POST", "path": "/api/notifications", "query_string": b"", "headers": []}
-    delivered = {"done": False}
-
-    async def receive():
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
+    return http_request("POST", "/api/notifications", body=body, after_body="disconnect")
 
 
 async def test_notify_user_route_sends_and_wraps_in_envelope(monkeypatch) -> None:
     sent: list = []
 
-    async def _helper(
-        message,
-        *,
-        channel=None,
-        recipient=None,
-        audience=None,
-        media=None,
-        template=None,
-        options=None,
-        location=None,
-        sections=None,
-        header=None,
-        footer=None,
-        schema=None,
-        data=None,
-        pages=None,
-        form_tag=None,
-        wording=None,
-    ):
-        sent.append((message, channel, recipient, audience))
+    async def _helper(notification, *, channel=None, audience=None):
+        sent.append((notification.message, channel, notification.recipient, audience))
 
     monkeypatch.setattr(notifications_ops, "_notify_user", _helper)
     resp = await router.notify_user(_post_request(b'{"message": "hi", "channel": "telegram"}'))
     assert resp.status_code == 200
-    assert json.loads(bytes(resp.body)) == {"data": "notification sent via 'telegram'"}
+    assert response_json(resp) == {"data": "notification sent via 'telegram'"}
     assert sent == [("hi", "telegram", None, None)]
 
 
 async def test_notify_user_route_threads_audience_to_helper(monkeypatch) -> None:
     sent: list = []
 
-    async def _helper(
-        message,
-        *,
-        channel=None,
-        recipient=None,
-        audience=None,
-        media=None,
-        template=None,
-        options=None,
-        location=None,
-        sections=None,
-        header=None,
-        footer=None,
-        schema=None,
-        data=None,
-        pages=None,
-        form_tag=None,
-        wording=None,
-    ):
-        sent.append((message, channel, recipient, audience))
+    async def _helper(notification, *, channel=None, audience=None):
+        sent.append((notification.message, channel, notification.recipient, audience))
 
     monkeypatch.setattr(notifications_ops, "_notify_user", _helper)
     resp = await router.notify_user(
@@ -154,31 +104,13 @@ async def test_notify_user_route_threads_audience_to_helper(monkeypatch) -> None
 
 
 async def test_notify_user_route_maps_valueerror_to_400(monkeypatch) -> None:
-    async def _helper(
-        message,
-        *,
-        channel=None,
-        recipient=None,
-        audience=None,
-        media=None,
-        template=None,
-        options=None,
-        location=None,
-        sections=None,
-        header=None,
-        footer=None,
-        schema=None,
-        data=None,
-        pages=None,
-        form_tag=None,
-        wording=None,
-    ):
+    async def _helper(notification, *, channel=None, audience=None):
         raise ValueError("channel must be a non-empty string")
 
     monkeypatch.setattr(notifications_ops, "_notify_user", _helper)
     resp = await router.notify_user(_post_request(b'{"message": "hi", "channel": ""}'))
     assert resp.status_code == 400
-    assert "channel" in json.loads(bytes(resp.body))["error"]
+    assert "channel" in response_error(resp)
 
 
 async def test_notify_user_route_refuses_an_unknown_top_level_key_with_422(monkeypatch) -> None:
@@ -190,7 +122,10 @@ async def test_notify_user_route_refuses_an_unknown_top_level_key_with_422(monke
     monkeypatch.setattr(notifications_ops, "_notify_user", _helper)
     resp = await router.notify_user(_post_request(b'{"message": "hi", "recipent": "+15550000000"}'))
     assert resp.status_code == 422
-    assert json.loads(bytes(resp.body))["error"] == [{"loc": ["recipent"], "type": "extra_forbidden"}]
+    assert response_json(resp) == {
+        "error": "invalid request body",
+        "fields": [{"loc": ["recipent"], "type": "extra_forbidden"}],
+    }
     assert sent == []
 
 
@@ -200,68 +135,60 @@ async def test_notify_user_route_refuses_an_unknown_key_inside_a_rich_field_with
         _post_request(b'{"message": "hi", "location": {"latitude": 1, "longitude": 2, "lable": "x"}}')
     )
     assert resp.status_code == 422
-    assert json.loads(bytes(resp.body))["error"] == [{"loc": ["location", "lable"], "type": "extra_forbidden"}]
+    assert response_json(resp) == {
+        "error": "invalid request body",
+        "fields": [{"loc": ["location", "lable"], "type": "extra_forbidden"}],
+    }
 
 
-# -- audience isolation on the read door -------------------------------------
+# -- the read per principal on the read door -----------------------------------
 
 
 def _ids(resp) -> list[str]:
-    return [n["message"] for n in json.loads(bytes(resp.body))["data"]["notifications"]]
+    return [n["message"] for n in response_data(resp)["notifications"]]
 
 
-async def test_restricted_caller_reads_only_its_own_records(sink_redis) -> None:
-    # A broadcast, a keyA-addressed record, a record addressed to keyA's OWNER "alice",
-    # and a bob-addressed record.
+async def test_a_restricted_key_reads_only_the_records_of_its_own_acts(sink_redis) -> None:
     await notifications_sink.record_notification("broadcast")
-    await notifications_sink.record_notification("for-keyA", audience="keyA")
-    await notifications_sink.record_notification("for-owner", audience="alice")
-    await notifications_sink.record_notification("for-bob", audience="bob")
+    await notifications_sink.record_notification("by-keyA", address=ALICE, owner="alice", key="keyA")
+    await notifications_sink.record_notification("for-alice", address=ALICE)
+    await notifications_sink.record_notification("by-keyB", address=ALICE, owner="alice", key="keyB")
     with _identity(user_id="keyA", owner="alice"):
         resp = await router.list_notifications(_get_request())
-    # keyA sees ONLY records addressed to its OWN id — not the broadcast, not bob's, and
-    # NOT its owner's (key-keyed, not owner-keyed isolation).
-    assert _ids(resp) == ["for-keyA"]
+    # keyA reads what it wrote — not the broadcast, not its owner's other records, not a sibling key's.
+    assert _ids(resp) == ["by-keyA"]
 
 
-async def test_unrestricted_caller_reads_full_shared_feed(sink_redis) -> None:
+async def test_a_member_never_reads_the_deployment_wide_feed(sink_redis) -> None:
     await notifications_sink.record_notification("broadcast")
-    await notifications_sink.record_notification("for-alice", audience="alice")
-    with _identity(user_id="op1", owner=None):
+    await notifications_sink.record_notification("for-alice", address=ALICE)
+    with _identity(user_id="alice"):
         resp = await router.list_notifications(_get_request())
-    # The operator sees everything on the shared feed (both, newest-first).
-    assert _ids(resp) == ["for-alice", "broadcast"]
+    assert _ids(resp) == ["for-alice"]
 
 
-async def test_restricted_feed_stays_complete_when_shared_feed_flooded(sink_redis, monkeypatch) -> None:
-    # The completeness pin: keyA's addressed record, then the shared feed flooded
-    # past its cap by OTHER records. keyA's per-identity feed still contains its
-    # record — proving a per-identity feed, not a post-filtered shared window (which
-    # would have LTRIM'd its record out before any filter ran).
+async def test_an_administrator_reads_their_feed_and_the_deployment_wide_one_never_another_s(sink_redis) -> None:
+    await notifications_sink.record_notification("broadcast")
+    await notifications_sink.record_notification("for-alice", address=ALICE)
+    await notifications_sink.record_notification("for-op1", address=Addressee("op1", "human"))
+    with _identity(user_id="op1", admin=True):
+        resp = await router.list_notifications(_get_request())
+    assert _ids(resp) == ["for-op1", "broadcast"]
+
+
+async def test_an_addressed_record_stays_complete_when_the_deployment_wide_feed_is_flooded(
+    sink_redis, monkeypatch
+) -> None:
     from tai42_skeleton.channels.settings import ChannelsSettings
 
     cap = 5
     monkeypatch.setattr(notifications_sink, "channels_settings", lambda: ChannelsSettings(notifications_feed_max=cap))
 
-    await notifications_sink.record_notification("for-keyA", audience="keyA")
+    await notifications_sink.record_notification("by-keyA", address=ALICE, owner="alice", key="keyA")
     for i in range(cap + 3):
         await notifications_sink.record_notification(f"flood-{i}")
 
-    # The shared feed evicted keyA's record (an unrestricted read no longer has it)…
-    with _identity(user_id="op1", owner=None):
-        shared = await router.list_notifications(_get_request())
-    assert "for-keyA" not in _ids(shared)
-    # …but keyA's own per-identity feed keeps it, complete.
     with _identity(user_id="keyA", owner="alice"):
-        own = await router.list_notifications(_get_request())
-    assert _ids(own) == ["for-keyA"]
-
-
-async def test_record_without_audience_is_broadcast_only(sink_redis) -> None:
-    # A record with no audience field has no per-identity feed entry: an unrestricted
-    # caller reads it, a restricted caller does not.
-    await notifications_sink.record_notification("broadcast")
-    with _identity(user_id="op1", owner=None):
-        assert _ids(await router.list_notifications(_get_request())) == ["broadcast"]
-    with _identity(user_id="keyA", owner="alice"):
-        assert _ids(await router.list_notifications(_get_request())) == []
+        assert _ids(await router.list_notifications(_get_request())) == ["by-keyA"]
+    with _identity(user_id="alice"):
+        assert _ids(await router.list_notifications(_get_request())) == ["by-keyA"]

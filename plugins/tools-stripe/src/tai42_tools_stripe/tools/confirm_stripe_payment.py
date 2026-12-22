@@ -14,6 +14,7 @@ from __future__ import annotations
 from typing import Any
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_stripe._internal.tools.stripe_client import (
     _assert_livemode,
@@ -34,9 +35,9 @@ async def confirm_stripe_payment(event: dict[str, Any]) -> dict[str, Any]:
 
     A door failure PROPAGATES unchanged (a ``CallbackDoorError`` of any status, or retry
     exhaustion) into the hook run, which is held as failed after the hook started the tool and is
-    seen with ``tai hooks runs list --status failed``, the operator notification and the
-    ``hooks_run_failed`` event -- the bridge has one session and no batch to classify into, so it
-    never catches. ``already_answered`` from the door is a SUCCESS return: Stripe
+    seen with ``tai hooks runs list --status failed``, the deployment-wide failed-run notice its
+    hook's owner also reads, and the ``hooks_run_failed`` event -- the bridge has one session
+    and no batch to classify into, so it never catches. ``already_answered`` from the door is a SUCCESS return: Stripe
     retries are expected duplicates.
 
     Args:
@@ -60,7 +61,7 @@ async def confirm_stripe_payment(event: dict[str, Any]) -> dict[str, Any]:
             "'unpaid' (async payment methods) and 'no_payment_required' (zero-total sessions) do not"
         )
 
-    _assert_livemode(session)
+    _assert_livemode(call_connection(), session)
 
     metadata = session.get("metadata") or {}
     callback_url = metadata.get("tai_callback_url")

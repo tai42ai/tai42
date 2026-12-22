@@ -6,19 +6,17 @@ earns, an input program that reads without writing, and the built-in reconciler 
 orphan through a keyed op.
 
 This needs real Postgres semantics (jsonb, row locks, the idempotency ledger) — there is no
-fake here. It is OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*``
-at a live Postgres. Without the opt-in the tests SKIP VISIBLY with a clear reason.
+fake here. It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*``
+at a live Postgres. Selected without them, the tests fail.
 """
 
 from __future__ import annotations
 
-import os
 import uuid
-from collections.abc import AsyncIterator, Iterator
-from typing import Any, LiteralString
+from collections.abc import AsyncIterator
+from typing import Any
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import (
     RegimeViolationError,
     SchemaNarrowsError,
@@ -35,48 +33,21 @@ from tai42_contract.states.models import (
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
-from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql
 
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 from tai42_skeleton.states.service import StatesService
 
-from .fake_service_store import _FakeApp
+from .._env_gated_tiers import require_real_pg
+from .conftest import REAL_POSTGRES_FIXTURES
+from .fake_service_store import counted_begins
 
-pytestmark = pytest.mark.integration
-
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
-
-@pytest.fixture(autouse=True)
-def _bound_app() -> Iterator[None]:
-    """A program body renders through ``tai42_app.storage.resource_manager`` before it is
-    compiled or evaluated; bind the fake app so this real-Postgres exercise resolves the
-    resource manager (inline ``content`` verbatim) without standing up the full app."""
-    with tai42_app.bound(_FakeApp()):
-        yield
-
-
-@pytest.fixture(autouse=True)
-async def _release_pools() -> AsyncIterator[None]:
-    """Close this test's pooled Postgres clients at teardown.
-
-    Each test runs on its own event loop and the store caches its pool per loop, so without an
-    explicit close the pool's connections linger past the test — the whole real-Postgres suite
-    would then accumulate open connections and exhaust the server's ``max_connections``. Set up
-    first (autouse) so this teardown runs LAST, after the per-fixture cleanup opens and returns
-    its own connections."""
-    yield
-    await release_loop_bound_resources()
-
-
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(STATES_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
+pytestmark = [
+    pytest.mark.integration,
+    REAL_POSTGRES_FIXTURES,
+]
 
 
 def _template_body(name: str) -> dict[str, Any]:
@@ -137,22 +108,22 @@ def _reconciler_body(name: str) -> dict[str, Any]:
 
 
 async def _cleanup_state(state: str, template: str) -> None:
-    await _exec("DELETE FROM state_writes WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_records WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_attachments WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%:{state}",))
-    await _exec("DELETE FROM state_templates WHERE name = %s", (template,))
-    await _exec("DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,))
-    await _exec("DELETE FROM state_declarations WHERE name = %s", (state,))
+    await execute_store_sql("DELETE FROM state_writes WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql("DELETE FROM state_records WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql("DELETE FROM state_attachments WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql(
+        "DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%:{state}",), component=STATES_COMPONENT
+    )
+    await execute_store_sql("DELETE FROM state_templates WHERE name = %s", (template,), component=STATES_COMPONENT)
+    await execute_store_sql(
+        "DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,), component=STATES_COMPONENT
+    )
+    await execute_store_sql("DELETE FROM state_declarations WHERE name = %s", (state,), component=STATES_COMPONENT)
 
 
 @pytest.fixture
 async def real_service(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[StatesService, str, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres states-service test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs jsonb + row locking — no fake)"
-        )
+    require_real_pg("jsonb + row locking")
     reset_all_settings()
     await apply_migrations([states_entry()])
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
@@ -175,11 +146,7 @@ async def real_service(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[S
 
 @pytest.fixture
 async def real_reconciler(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[StatesService, str, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres reconcile test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs jsonb + row locking — no fake)"
-        )
+    require_real_pg("jsonb + row locking")
     reset_all_settings()
     await apply_migrations([states_entry()])
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
@@ -222,7 +189,7 @@ async def test_update_program_applies_a_keyed_op_under_a_composing_regime_and_tr
     # The write ledger row carries the generic ``{"template_jq": ...}`` provenance.
     writes = await svc.writes(state, subject, limit=10, cursor=None)
     assert writes.items[0].origin.meta == {"template_jq": "add"}
-    assert writes.items[0].origin.door == "api"
+    assert writes.items[0].origin.door == "api:tools"
     # An input program reads the applied record back.
     view = await svc.eval_template_jq(state, subject, "ids", {})
     assert view.value == [1]
@@ -363,21 +330,21 @@ def _plain_decl(state: str) -> StateDeclaration:
 
 
 async def _cleanup_plain(state: str) -> None:
-    await _exec("DELETE FROM state_writes WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_records WHERE state = %s", (state,))
-    await _exec("DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%:{state}",))
-    await _exec("DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,))
-    await _exec("DELETE FROM state_declarations WHERE name = %s", (state,))
+    await execute_store_sql("DELETE FROM state_writes WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql("DELETE FROM state_records WHERE state = %s", (state,), component=STATES_COMPONENT)
+    await execute_store_sql(
+        "DELETE FROM state_applied_ops WHERE op_id LIKE %s", (f"%:{state}",), component=STATES_COMPONENT
+    )
+    await execute_store_sql(
+        "DELETE FROM state_outbox WHERE states @> ARRAY[%s]::text[]", (state,), component=STATES_COMPONENT
+    )
+    await execute_store_sql("DELETE FROM state_declarations WHERE name = %s", (state,), component=STATES_COMPONENT)
 
 
 @pytest.fixture
 async def real_plain(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[StatesService, str, str]]:
     """Two plain integer-field states (no template) for the ``apply_batch`` transaction exercises."""
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres apply_batch test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs jsonb + row locking — no fake)"
-        )
+    require_real_pg("jsonb + row locking")
     reset_all_settings()
     await apply_migrations([states_entry()])
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
@@ -400,16 +367,7 @@ async def test_apply_batch_commits_every_item_over_one_transaction(
 ) -> None:
     svc, state, _b = real_plain
     store = svc._store
-    begins = 0
-    original = store.begin
-
-    def _counting_begin():
-        nonlocal begins
-        begins += 1
-        return original()
-
-    store.begin = _counting_begin  # type: ignore[method-assign]
-    try:
+    with counted_begins(store) as begins:
         results = await svc.apply_batch(
             [
                 StateBatchWrite(
@@ -432,9 +390,7 @@ async def test_apply_batch_commits_every_item_over_one_transaction(
                 ),
             ]
         )
-    finally:
-        store.begin = original  # type: ignore[method-assign]
-    assert begins == 1  # ONE store.begin — one BEGIN/one COMMIT for the whole batch
+    assert len(begins) == 1  # ONE store.begin — one BEGIN/one COMMIT for the whole batch
     assert [r.applied for r in results] == [True, True, True]
     for key, value in (("t1", 1), ("t2", 2), ("t3", 3)):
         view = await svc.read(state, _sub(key))

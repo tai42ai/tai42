@@ -19,21 +19,22 @@ classifiers = [
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.13",
-    "Operating System :: OS Independent",
+    "Operating System :: POSIX",
     "Typing :: Typed",
 ]
 dependencies = [
     # The pure interface contract this package implements.
-    # The contract floor is rewritten by scripts/range_sync.py at release.
+    # The release rewrites the contract floor.
     "tai42-contract>=39.0,<40",
     # Generic leaf helpers + pooled-client framework. Extras: the LLM stack
-    # (agent facets, checkpoint/store registries), jq (hooks + policy
-    # conditions), uvicorn (CLI arg parsing), redis/postgres drivers. The floor
-    # names the first release carrying `tai42_kit.fork_gate`, which the reload gate
-    # holds around every reload body, `tai42_kit.process_lock`, the lock the reload
-    # gate and the config-write lock hold, and `tai42_kit.signals` +
-    # `tai42_kit.backend` (signal_chain, BackendDispatchSettings), which the backend
-    # CLI and the dispatch settings use.
+    # (agent facets, the checkpoint registry), jq (hooks + policy
+    # conditions), uvicorn (CLI arg parsing), redis/postgres drivers. Used directly:
+    # `tai42_kit.fork_gate`, which the reload gate holds around a reload body that
+    # re-imports modules, `tai42_kit.process_lock`, the lock the reload gate and the
+    # config-write lock hold, `tai42_kit.signals` + `tai42_kit.backend` (signal_chain,
+    # BackendDispatchSettings), which the backend CLI and the dispatch settings use,
+    # and `tai42_kit.states.apply`, the op apply the states store and service run.
+    # The release rewrites the kit floor.
     "tai42-kit[llm,jq,uvicorn,redis,postgres]>=36.0,<37",
     # The `tai` command client. The server owns no console script; it contributes
     # its local/runtime commands to the CLI through the `tai.commands` entry point.
@@ -61,19 +62,17 @@ dependencies = [
     "pydantic>=2.14",
     "pydantic-core>=2",
     "cachetools>=7.2.8",
-    # The tool-result surrogate check encodes the result once in C before any Python walk.
-    "orjson>=3.11.8,<4",
-    "langchain-core>=1.2,<2",
+    "langchain-core>=1.8.2,<2",
     "prometheus-client>=0.24",
     "fastapi>=0.165.0",
     "starlette>=1.7",
-    # Capped at the minor range cli/worker_supervisor.py is verified against: it
+    # Capped at the minor range the worker supervisor is verified against: it
     # overrides a step of uvicorn's non-exported multi-worker supervisor.
     "uvicorn>=0.52.4,<0.55",
     "redis>=5",
-    # uvicorn runtime accelerators — not imported directly; uvicorn loads them at
-    # serve time for the websocket protocol, a faster event loop, and faster HTTP
-    # parsing.
+    # uvicorn runtime accelerators — uvicorn loads them at serve time for the websocket
+    # protocol, a faster event loop, and faster HTTP parsing. The backend launcher also
+    # runs its runtime on uvloop.
     "wsproto>=1.3",
     "uvloop>=0.22; sys_platform != 'win32'",
     "httptools>=0.7",
@@ -88,6 +87,9 @@ dependencies = [
     "xmltodict>=0.14",
     # Callback-answer validation in the interactions router (imported directly).
     "jsonschema>=4",
+    # The answer check's validator classes carry their fields to the class a subschema's
+    # ``$schema`` names (``attrs.fields`` on jsonschema's attrs-built validators).
+    "attrs>=22.2",
     # Validates the emitted document in ``tai openapi --check`` — a shipped command,
     # so its validator is a runtime dep, not dev-only (the schema ships with the
     # library, so the check stays offline).
@@ -149,19 +151,28 @@ dev = [
     # manifest — but the test suite and the example manifest register it as the
     # default "redis" provider, so it is installed for dev/test.
     "tai42-identity-redis>=6.0,<7",
+    # The local-filesystem storage provider plugin. Not a runtime dep of the skeleton (which
+    # ships NO concrete storage provider), but the stored files' provider-backed records store
+    # is tested over it on a temporary root.
+    "tai42-storage-local>=7.0,<8",
     # The monitoring feature's OpenTelemetry writer: the masking and counting tests
     # record through it over an in-memory exporter.
     "tai42-kit[monitoring]>=36.0,<37",
     # The LangGraph Postgres checkpoint saver, for the checkpoint-retention integration
     # tests that run the sweep against a real Postgres store.
     "tai42-kit[langgraph-checkpoint-postgres]",
+    # The LangGraph sqlite checkpoint saver, for the checkpoint sweep and retention tests that
+    # run on a durable store in the unit pass.
+    "tai42-kit[langgraph-checkpoint-sqlite]",
     "pytest>=8",
+    "pytest-timeout>=2.3",
     "pytest-asyncio>=1.3",
     "pytest-cov>=5",
-    # Distributes the offline suite across worker processes (CI runs the check
-    # job's offline pass with ``-n``); pytest-cov aggregates the workers' data so
-    # the combined coverage floor is unchanged.
+    # Distributes each offline group across worker processes (CI runs it with
+    # ``-n``); pytest-cov aggregates the workers' data into the group's.
     "pytest-xdist>=3.6",
+    # Splits the offline suite into the groups CI runs as parallel jobs.
+    "pytest-split>=0.10",
     "ruff>=0.6",
     "pyright>=1.1.389",
     "fakeredis[lua]>=2.21",
@@ -178,7 +189,7 @@ include = ["tai42_skeleton*"]
 tai42_skeleton = ["py.typed", "**/*.sql", "schemas/*.json"]
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs (no tests/__init__.py): each test
+# importlib import mode + package-less test dirs: each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the
@@ -192,8 +203,11 @@ asyncio_mode = "auto"
 asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 xfail_strict = true
+timeout = 120
+timeout_method = "thread"
 markers = [
-    "integration: exercises a real external service (e.g. a live Postgres); skips VISIBLY with a clear reason when the service is not configured, never a silent skip",
+    "integration: runs against a live external service (a Postgres, a Redis) its environment variables name; deselected with -m 'not integration', and fails, naming the missing variable, when selected without it",
+    "module_isolation: imports every tai42_skeleton module first in a fresh process of its own, minutes of CPU, so the test runs on its own with TAI42_SKELETON_MODULE_ISOLATION=1; deselected with -m 'not module_isolation', and fails, naming the variable, when selected without it",
 ]
 # Warnings are errors so a real bug (e.g. an un-awaited coroutine) fails the
 # suite instead of scrolling past. The one ignore is a third-party test-infra
@@ -206,7 +220,7 @@ filterwarnings = [
     # langchain-community loaders, not our code — matched narrowly so it can't mask
     # our own warnings.
     "ignore:`langchain-community` is being sunset:DeprecationWarning",
-    # A synthesized signature (an agent run tool's, a branch runner's over an
+    # A synthesized signature (a mounted MCP tool's, a branch runner's over an
     # authored-schema preset) defaults its optional parameters to the kit ``UNSET``
     # marker, so a wrapper/transformer extension composes over a real signature.
     # Deriving a JSON schema from it deliberately excludes the non-serializable
@@ -236,6 +250,7 @@ tai42-kit = { workspace = true }
 tai42-cli = { workspace = true }
 tai42-toolbox = { workspace = true }
 tai42-identity-redis = { workspace = true }
+tai42-storage-local = { workspace = true }
 
 [tool.ruff]
 src = ["src"]

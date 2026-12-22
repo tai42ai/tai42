@@ -129,10 +129,18 @@ def test_a_path_refuses_a_character_its_composed_address_cannot_keep(
         HostedUiSettings()
 
 
-def test_the_login_path_carries_no_query(monkeypatch: pytest.MonkeyPatch) -> None:
-    # An invite link appends its own ``?<key>=<token>`` to the login path.
-    monkeypatch.setenv("HOSTED_UI_LOGIN_PATH", "/login?x=1")
-    with pytest.raises(ValidationError, match=r"HOSTED_UI_LOGIN_PATH must carry no '\?'"):
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        # An invite link appends its own ``?<key>=<token>`` to the login path.
+        ("LOGIN_PATH", "/login?x=1"),
+        # A session's page appends ``/<session id>`` to the sessions path.
+        ("SESSIONS_PATH", "/sessions?tab=asks"),
+    ],
+)
+def test_a_path_a_link_extends_carries_no_query(monkeypatch: pytest.MonkeyPatch, field: str, value: str) -> None:
+    monkeypatch.setenv(f"HOSTED_UI_{field}", value)
+    with pytest.raises(ValidationError, match=rf"HOSTED_UI_{field} must carry no '\?'"):
         HostedUiSettings()
 
 

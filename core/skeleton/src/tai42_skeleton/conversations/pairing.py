@@ -117,7 +117,6 @@ async def mint_pairing_code(channel: str, our_identity: str, sender: str) -> tup
         target_name=route.target_name,
         route_name=route.route_name,
         door=route.door,
-        channel=route.channel,
         our_identity=route.our_identity,
         # The address is stored in the same canonical form the accept path keys a
         # conversation by, so the code redeems onto exactly this sender's thread.

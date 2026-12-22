@@ -10,11 +10,12 @@ from __future__ import annotations
 import functools
 import logging
 import time
+from typing import Literal
 
 from tai42_contract.channels import Channel, ChannelDeliveryError, ChannelInputError, ChannelNotification, SendOutcome
-from tai42_contract.conversations import AnswerPart
+from tai42_contract.conversations import AnswerPart, door_channel
 
-from tai42_skeleton.conversations.channel_refusal import admit_channel_send, notify_refusal
+from tai42_skeleton.conversations.channel_refusal import admit_channel_send, notice_due, notify_refusal
 from tai42_skeleton.conversations.ledger import ChannelSendLedger, LedgerInconsistentError, SentChunk
 from tai42_skeleton.conversations.models import ConversationRecord, SentMessage
 from tai42_skeleton.conversations.outbound_order import Awaited, ordered_send, resumed_previous
@@ -142,7 +143,7 @@ async def _channel_delivery_preconditions(
     from tai42_skeleton.conversations import delivery as _pkg
 
     settings = store.settings
-    channel_name = record.channel
+    channel_name = door_channel(record.door)
     if channel_name is None:
         raise RuntimeError(f"channel record {record.message_id!r} carries no channel to deliver on")
     if record.answer_status == "silent":
@@ -217,14 +218,16 @@ def _channel_send_plan(
     return pending
 
 
-async def _reindex_resume(
-    store: ConversationRecordStore, record: ConversationRecord, channel_name: str, sent: list[SentChunk], answer: str
+async def _index_accepted(
+    store: ConversationRecordStore, record: ConversationRecord, channel_name: str, sent: list[SentChunk]
 ) -> list[SentMessage]:
-    """The parts already accepted before a resume, in send order, with their ids.
+    """The ledger's accepted chunks as the record keeps them, their ids indexed first.
 
-    On a resume their ids are re-indexed first — a chunk accepted just before a crash may never
-    have reached the reverse index, and a receipt naming an unindexed id resolves to nothing. The
-    re-index is idempotent, so a chunk already indexed is unchanged. Empty on a fresh send.
+    A chunk accepted just before its worker stopped may never have reached the reverse index: a
+    receipt naming an unindexed id resolves to nothing, and the report its flag holds reaches the
+    record only through the index. Every re-drive passes here before it counts those chunks: the
+    resumed send, and the end that finds every attempt spent. Idempotent for a chunk already
+    indexed. Empty on a fresh send.
     """
     if sent:
         outbound_ids = [outbound_id for chunk in sent for outbound_id in chunk.outbound_ids]
@@ -237,16 +240,6 @@ async def _reindex_resume(
                 record.message_id,
                 outbound_ids,
             )
-        chars_sent = sum(chunk.chars for chunk in sent)
-        logger.info(
-            "conversations: resuming channel delivery of record %s on %r at character %d/%d (%d chunk(s) already "
-            "accepted by the provider)",
-            record.message_id,
-            channel_name,
-            chars_sent,
-            len(answer),
-            len(sent),
-        )
     return _sent_messages(sent)
 
 
@@ -276,11 +269,12 @@ async def _fail_partial_send(
     participant's reply — sends them the uniform could-not-deliver notice, but only when THIS
     worker's write terminalised the record (a foreign takeover owns it and delivers it itself).
     A retryable (transport) delivery failure fails the record without a notice: the participant
-    could not be reached, so the admin failed-delivery listing is the signal. The record keeps the
-    ``sends`` of the chunks already accepted.
+    could not be reached, so the failed-delivery listing is the signal, unless the channel already
+    reported a message of the reply failed by receipt: that report owes the notice, sent here once.
+    The record keeps the ``sends`` of the chunks already accepted.
     """
     failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=sends)
-    if failed == 1:
+    if failed.code == 1:
         await ledger.clear(record.message_id)
     if input_refusal:
         logger.error(
@@ -290,7 +284,7 @@ async def _fail_partial_send(
             record.message_id,
             accepted_chunks,
             total_chunks,
-            failed,
+            failed.code,
             exc_info=True,
         )
     else:
@@ -300,10 +294,10 @@ async def _fail_partial_send(
             channel_name,
             accepted_chunks,
             total_chunks,
-            failed,
+            failed.code,
             exc_info=True,
         )
-    if notify and failed == 1:
+    if notice_due(failed, refused=notify):
         await notify_refusal(store, record, channel)
 
 
@@ -325,6 +319,29 @@ async def _refresh_claim_during_send(
         )
 
 
+def _stop_without_claim(
+    record: ConversationRecord, held: int, accepted_chunks: int, total_chunks: int, *, handed_over: bool
+) -> Literal["stopped", "forgotten"]:
+    """Log why the claim before a chunk answered ``held`` instead of 1, and how the send loop ends on it."""
+    if held == -1:
+        logger.warning(
+            "conversations: record %s is gone, its thread was forgotten; its send stops after %d/%d chunk(s)",
+            record.message_id,
+            accepted_chunks,
+            total_chunks,
+        )
+        return "stopped" if handed_over else "forgotten"
+    logger.warning(
+        "conversations: lost the delivery lease on record %s after %d/%d chunk(s) (claim returned %d); "
+        "leaving the remainder to the worker that holds it now",
+        record.message_id,
+        accepted_chunks,
+        total_chunks,
+        held,
+    )
+    return "stopped"
+
+
 async def _run_channel_send_loop(
     store: ConversationRecordStore,
     ledger: ChannelSendLedger,
@@ -338,17 +355,19 @@ async def _run_channel_send_loop(
     attempts: int,
     token: str,
     settings: ConversationsSettings,
-) -> bool:
+) -> Literal["sent", "stopped", "forgotten"]:
     """Execute the pending sends under a lease refreshed before each one, appending accepted parts in place.
 
     Each accepted chunk is appended to ``sends`` with its ids, as the ledger holds it. Returns
-    ``True`` when every chunk went out,
-    ``False`` when the send stopped early: the lease was lost, the provider did not answer within
-    the send timeout (the chunk is left unledgered so a re-drive re-sends it), or a delivery/input
-    refusal made the record terminal ``failed``.
+    ``"sent"`` when every chunk went out, ``"forgotten"`` when the record was found gone before any chunk
+    was handed to the channel, and ``"stopped"`` when the send stopped early otherwise: the lease was lost,
+    the record was forgotten after a chunk, the provider did not answer within the send timeout (the chunk
+    is left unledgered so a re-drive re-sends it), or a delivery/input refusal made the record terminal
+    ``failed``.
     """
     total_chunks = len(sent) + len(pending)
     accepted_chunks = len(sent)
+    handed_over = bool(sent)
     keep_claim = functools.partial(_refresh_claim_during_send, store, record, token, settings)
 
     async def _send_part(part_index: int, chunk: str, final: bool) -> SendOutcome:
@@ -369,15 +388,7 @@ async def _run_channel_send_loop(
                 record.message_id, time.time(), token, settings.delivery_claim_lease_seconds
             )
             if held != 1:
-                logger.warning(
-                    "conversations: lost the delivery lease on record %s after %d/%d chunk(s) (claim returned %d); "
-                    "leaving the remainder to the worker that holds it now",
-                    record.message_id,
-                    accepted_chunks,
-                    total_chunks,
-                    held,
-                )
-                return False
+                return _stop_without_claim(record, held, accepted_chunks, total_chunks, handed_over=handed_over)
             if not chunk.strip() and not final:
                 # A whitespace-only, non-final chunk carries neither text nor rich fields: it is
                 # ledgered so the resume arithmetic stays exact, and no provider call is made.
@@ -385,6 +396,7 @@ async def _run_channel_send_loop(
                 sends.append(SentMessage(part=part_index, chars=len(chunk), provider_message_ids=[]))
                 accepted_chunks += 1
                 continue
+            handed_over = True
             try:
                 sent_outcome = await ordered_send(
                     store,
@@ -407,7 +419,7 @@ async def _run_channel_send_loop(
                     total_chunks,
                     record.message_id,
                 )
-                return False
+                return "stopped"
             # Ledger BEFORE the reverse index: a crash between the two costs an unresolvable
             # receipt, a crash before the ledger costs a duplicate.
             accepted = list(sent_outcome.message_ids)
@@ -444,7 +456,7 @@ async def _run_channel_send_loop(
             input_refusal=False,
             notify=not exc.retryable,
         )
-        return False
+        return "stopped"
     except ChannelInputError:
         await _fail_partial_send(
             store,
@@ -460,18 +472,72 @@ async def _run_channel_send_loop(
             input_refusal=True,
             notify=True,
         )
-        return False
-    return True
+        return "stopped"
+    return "sent"
 
 
-async def _deliver_channel(store: ConversationRecordStore, record: ConversationRecord, token: str) -> None:
+async def _settle_full_send(
+    store: ConversationRecordStore,
+    ledger: ChannelSendLedger,
+    record: ConversationRecord,
+    channel: Channel,
+    sends: list[SentMessage],
+    attempts: int,
+    token: str,
+) -> None:
+    """Move a record whose every chunk went out to provisional, with its fallback confirmation.
+
+    Where the receipts taken during the send already decide the record, it goes straight to that
+    terminal; a message reported failed is told to the participant here, after the answer's last
+    message. The ledger is cleared only where this worker's write settled the record.
+    """
+    from tai42_skeleton.conversations import delivery as _pkg
+
+    outcome = await store.mark_provisional(record.message_id, sends, attempts, time.time(), token)
+    if outcome == 1:
+        await ledger.clear(record.message_id)
+        # Fallback confirmation for a medium whose receipt never arrives.
+        _pkg._spawn(_pkg._confirm_after_grace(record.message_id, store.settings.delivery_grace_seconds))
+        return
+    if outcome == 2:
+        await ledger.clear(record.message_id)
+        logger.info(
+            "conversations: record %s delivered: every message it sent was reported delivered during the send",
+            record.message_id,
+        )
+        return
+    if outcome == 3:
+        await ledger.clear(record.message_id)
+        logger.error(
+            "conversations: record %s ends failed: the channel reported a message of its answer FAILED during the send",
+            record.message_id,
+        )
+        await notify_refusal(store, record, channel)
+        return
+    if outcome == -1:
+        logger.warning(
+            "conversations: record %s is gone, its thread was forgotten; it was sent in full and its send ledger is "
+            "left to expire",
+            record.message_id,
+        )
+        return
+    # The record left this worker's hands; its ledger belongs to whoever holds it now.
+    logger.warning(
+        "conversations: record %s was not moved to provisional after a full send (provisional write returned "
+        "%d); the send ledger is left for the worker that owns it now",
+        record.message_id,
+        outcome,
+    )
+
+
+async def _deliver_channel(store: ConversationRecordStore, record: ConversationRecord, token: str) -> bool:
     """Drive one channel record's send to provisional, resuming from the ledger.
 
-    Never re-sends an accepted chunk. Orchestrates: preconditions → ledger read + resume plan →
+    Never re-sends an accepted chunk. Returns ``False`` only where the record was found gone before
+    any chunk was handed to the channel. Orchestrates: preconditions → ledger read + resume plan →
     fresh-send admission → send plan → send loop → mark provisional + fallback confirmation.
     """
     from tai42_skeleton.conversations import cache, working_signal
-    from tai42_skeleton.conversations import delivery as _pkg
 
     # The reply is about to send, so the indicator its user sees stops. A loop running in another
     # process is not in this one's registry; its per-tick read of the record ends it instead.
@@ -497,47 +563,38 @@ async def _deliver_channel(store: ConversationRecordStore, record: ConversationR
         # before the refusal is raised. A transient store fault instead propagates, leaving the
         # record for the sweep to re-drive.
         failed = await store.mark_failed(record.message_id, attempts, time.time(), token, sends=[])
-        if failed == 1:
+        if failed.code == 1:
             await ledger.clear(record.message_id)
         raise
 
+    if attempts == -1 and not sent:
+        return False
+
     # One send plan, built before admission: admission checks the very chunks the loop sends.
     pending = _channel_send_plan(parts, plan, max_chars)
-    if not sent and await admit_channel_send(
-        store, record, channel, parts, pending, part_texts, max_chars, attempts, token
-    ):
-        return
+    if not sent:
+        refused = await admit_channel_send(
+            store, record, channel, parts, pending, part_texts, max_chars, attempts, token
+        )
+        if refused is not None:
+            return refused != -1
 
-    sends = await _reindex_resume(store, record, channel_name, sent, answer)
-    completed = await _run_channel_send_loop(
+    sends = await _index_accepted(store, record, channel_name, sent)
+    if sent:
+        logger.info(
+            "conversations: resuming channel delivery of record %s on %r at character %d/%d (%d chunk(s) already "
+            "accepted by the provider)",
+            record.message_id,
+            channel_name,
+            sum(chunk.chars for chunk in sent),
+            len(answer),
+            len(sent),
+        )
+    ended = await _run_channel_send_loop(
         store, ledger, record, channel, channel_name, pending, sent, sends, parts, attempts, token, settings
     )
-    if not completed:
-        return
+    if ended != "sent":
+        return ended != "forgotten"
 
-    outcome = await store.mark_provisional(record.message_id, sends, attempts, time.time(), token)
-    if outcome == 1:
-        await ledger.clear(record.message_id)
-        # Fallback confirmation for a medium whose receipt never arrives.
-        _pkg._spawn(_pkg._confirm_after_grace(record.message_id, settings.delivery_grace_seconds))
-        return
-    if outcome == 2:
-        # A receipt parked during the send terminalised the record delivered in the same step; no
-        # grace fallback is needed, the outcome is already recorded.
-        await ledger.clear(record.message_id)
-        logger.info("conversations: record %s delivered via a receipt parked during send", record.message_id)
-        return
-    if outcome == 3:
-        await ledger.clear(record.message_id)
-        logger.error(
-            "conversations: record %s reported FAILED by the channel via a receipt parked during send",
-            record.message_id,
-        )
-        return
-    # The record left this worker's hands; its ledger belongs to whoever holds it now.
-    logger.warning(
-        "conversations: record %s was not moved to provisional after a full send (provisional write returned "
-        "%d); the send ledger is left for the worker that owns it now",
-        record.message_id,
-        outcome,
-    )
+    await _settle_full_send(store, ledger, record, channel, sends, attempts, token)
+    return True

@@ -83,6 +83,7 @@ from tai42_skeleton.app.bus import (
 )
 from tai42_skeleton.app.bus.ops import Recycle, ReloadConfig, recycle_leaving
 from tai42_skeleton.config.recycle_policy import judge_row
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.config.recycle_policy import RecycleDecision
@@ -694,7 +695,7 @@ async def _census(
     try:
         return await bus.census()
     except TRANSPORT_ERRORS as exc:
-        detail = f"bus unreachable while {phase}: {type(exc).__name__}: {exc}"
+        detail = f"bus unreachable while {phase}: {named_error_text(exc)}"
         if said is not None:
             detail = f"{detail}; {said}"
         logger.exception("recycle: bus unreachable while %s", phase)

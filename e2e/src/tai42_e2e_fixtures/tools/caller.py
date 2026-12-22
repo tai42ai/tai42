@@ -16,19 +16,15 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Any, Literal
+from typing import Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.tools import TOOL_META_PAUSES
 
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings, push_probe_record
 from tai42_e2e_fixtures.tools.ask_results import parked, resumed_with
-from tai42_e2e_fixtures.tools.basic import _E2eProbeRedisSettings
 from tai42_e2e_fixtures.tools.driving import driving_as
-
-# The synthetic execution identity a caller-ask driver binds when the stack has bound none
-# (the auth-off profiles), stored as the park's ``continuation_identity`` so a resume that
-# rebound it is provable — a value nothing else on the stack produces.
-_CALLER_PARK_IDENTITY = "e2e-caller-driver"
+from tai42_e2e_fixtures.tools.park import _on_expiry_policy
 
 # The resume answer that makes a resumed ``held_run`` drive reach a FAILED terminal: the drive
 # RAISES the typed run failure (a terminal failure to deliver FAILED, distinct from a plain raise,
@@ -47,16 +43,6 @@ def _held_record_key(interaction_id: str) -> str:
     return f"e2e:rec:held_run:{interaction_id}"
 
 
-def _expiry_policy(value: str) -> Literal["kill", "resume"]:
-    """Narrow a fixture caller's ``on_expiry`` to the ask expiry policy, raising on any other
-    value — the tools take it as a plain ``str`` so the agent tool binder can resolve them."""
-    if value == "kill":
-        return "kill"
-    if value == "resume":
-        return "resume"
-    raise ValueError(f"on_expiry must be 'kill' or 'resume', got {value!r}")
-
-
 @tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_PAUSES: True})
 async def held_route_park(marker: str) -> object:
     """A conversation tool-target that asks its CALLER and parks — the route-driven caller ask.
@@ -69,30 +55,28 @@ async def held_route_park(marker: str) -> object:
     keys) a later door addresses to resume it cross-door. The turn runs under the route's bound
     execution identity, which the park stores as its continuation identity.
     """
-    from collections.abc import Awaitable
     from datetime import UTC, datetime, timedelta
-    from typing import cast
 
-    from tai42_kit.clients import client_ctx
-    from tai42_kit.clients.impl.redis import RedisClient
     from tai42_kit.utils.state_context import current_state_context
     from tai42_skeleton.interactions import ask
 
     context = current_state_context()
-    if context is None:
-        raise RuntimeError("held_route_park ran with no ambient state context — a caller ask has no subject to park on")
+    candidates = context.addressed_subjects() if context is not None else None
+    if candidates is None:
+        raise RuntimeError("held_route_park ran with no ambient subject — a caller ask has no subject to park on")
     subject = {
-        "target_kind": context.candidates.target_kind,
-        "target_name": context.candidates.target_name,
-        "by_kind": dict(context.candidates.by_kind),
+        "target_kind": candidates.target_kind,
+        "target_name": candidates.target_name,
+        "by_kind": dict(candidates.by_kind),
     }
 
     with driving_as(continuation="held_run_resume"):
         expiry_at = datetime.now(UTC) + timedelta(seconds=3600)
         suspended = parked(await ask(marker, to="caller", mode="async", expiry_at=expiry_at, payload={"reask": False}))
-    record = json.dumps({"interaction_id": suspended.interaction_id, "subject": subject, "pid": os.getpid()})
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as probe:
-        await cast(Awaitable[int], probe.rpush(f"e2e:rec:held_route_park:{marker}", record))
+    await push_probe_record(
+        f"held_route_park:{marker}",
+        {"interaction_id": suspended.interaction_id, "subject": subject, "pid": os.getpid()},
+    )
     return suspended
 
 
@@ -108,8 +92,8 @@ async def held_ask(
 ) -> object:
     """Async-ask the CALLER from the innermost frame and park, returning the suspended receipt.
 
-    Binds ``held_run_resume`` as the resume continuation (plus a synthetic identity when the
-    stack has bound none) and asks with ``to="caller"``. This tool is the ask-performing frame,
+    Binds ``held_run_resume`` as the resume continuation and asks with ``to="caller"`` under the
+    execution identity the caller's door bound. This tool is the ask-performing frame,
     so it is dropped from the ask's ``asked_by`` and the callers above it (``held_run``, and a
     deep re-park's ``held_deeper``) are what the chain records. ``reask``/``deeper`` ride the
     ask's ``payload`` so the resumed continuation reads them off the stored request; ``on_expiry``
@@ -118,16 +102,9 @@ async def held_ask(
     """
     from datetime import UTC, datetime, timedelta
 
-    from tai42_skeleton.authz.execution_identity import get_execution_identity
-    from tai42_skeleton.authz.identity import CallerIdentity
     from tai42_skeleton.interactions import ask
 
-    identity = (
-        None
-        if get_execution_identity() is not None
-        else CallerIdentity(user_id=_CALLER_PARK_IDENTITY, execution_key_fingerprint="e2e-caller-fp")
-    )
-    with driving_as(continuation="held_run_resume", identity=identity):
+    with driving_as(continuation="held_run_resume"):
         expiry_at = datetime.now(UTC) + timedelta(seconds=expiry_seconds)
         return await ask(
             marker,
@@ -136,7 +113,7 @@ async def held_ask(
             to="caller",
             mode="async",
             expiry_at=expiry_at,
-            on_expiry=_expiry_policy(on_expiry),
+            on_expiry=_on_expiry_policy(on_expiry),
             payload={"reask": reask, "deeper": deeper},
         )
 
@@ -184,7 +161,7 @@ async def held_deeper(marker: str, expiry_seconds: float) -> object:
 
 
 @tai42_app.tools.tool(tags={"e2e"}, meta={TOOL_META_PAUSES: True})
-async def held_run_resume(interaction_id: str, ask_result: Any) -> object:
+async def held_run_resume(interaction_id: str, ask_result: Any, answered_by: str) -> object:
     """Re-drive a resumed ``held_run`` with the answer, under the restored call chain.
 
     Reads the resumed ask's stored ``payload`` for whether to re-park (and how deep), RPUSHes
@@ -220,7 +197,7 @@ async def held_run_resume(interaction_id: str, ask_result: Any) -> object:
             "pid": os.getpid(),
         }
     )
-    async with client_ctx(RedisClient, _E2eProbeRedisSettings()) as probe:
+    async with client_ctx(RedisClient, ProbeRedisSettings()) as probe:
         await cast(Awaitable[int], probe.rpush(_held_record_key(interaction_id), record))
         if answer == _TRANSIENT_ANSWER:
             attempts = await cast(Awaitable[int], probe.incr(f"e2e:held:attempts:{interaction_id}"))

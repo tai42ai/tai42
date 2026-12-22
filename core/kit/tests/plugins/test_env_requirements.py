@@ -1,8 +1,8 @@
 """Env-requirement derivation and the on-disk docs reader.
 
 ``required_env`` is the one chokepoint every install surface reads to learn which
-environment variables a plugin item needs; ``read_dir_docs`` is the descriptor
-(no-wheel) counterpart of ``read_wheel_docs``.
+environment variables a plugin item needs; ``value_home_refusal`` holds one key to
+one home; ``read_dir_docs`` is the descriptor (no-wheel) counterpart of ``read_wheel_docs``.
 """
 
 from __future__ import annotations
@@ -11,13 +11,17 @@ from pathlib import Path
 
 import pytest
 from tai42_contract.connectors.providers import (
+    ConfigFieldSpec,
+    ConnectorDescriptor,
+    ConnectorWay,
     McpServerDescriptor,
     OAuthEndpoints,
-    ProviderDescriptor,
+    OAuthSignIn,
     SubServiceDescriptor,
+    WayCredential,
 )
 from tai42_contract.manifest import MCPConfig
-from tai42_contract.plugins import PluginItem, PluginItemKind, PluginSpec
+from tai42_contract.plugins import ItemSetting, PluginItem, PluginItemKind, PluginSpec
 
 from tai42_kit.plugins import (
     MAX_DOCS_FILE_BYTES,
@@ -27,6 +31,8 @@ from tai42_kit.plugins import (
     read_dir_docs,
     required_env,
     required_env_for_spec,
+    value_home_refusal,
+    value_home_refusals,
 )
 
 
@@ -34,22 +40,25 @@ def _mcp_item(name: str, mcp: MCPConfig) -> PluginItem:
     return PluginItem(kind=PluginItemKind.MCP_SERVER, name=name, mcp=mcp, description="An MCP server.")
 
 
-def _oauth_provider(
-    provider_id: str = "acme",
-    *,
-    client_id_env: str = "ACME_CLIENT_ID",
-    client_secret_env: str = "ACME_CLIENT_SECRET",
-) -> ProviderDescriptor:
-    return ProviderDescriptor(
-        id=provider_id,
-        display_name="Acme",
-        icon_url="https://cdn.example/acme.png",
-        kind="oauth",
-        origin="community",
+def _oauth_connector(connector_id: str = "acme") -> ConnectorDescriptor:
+    return ConnectorDescriptor(
+        id=connector_id,
         category="productivity",
-        oauth=OAuthEndpoints(authorize="https://acme.example/authorize", token="https://acme.example/token"),
-        client_id_env=client_id_env,
-        client_secret_env=client_secret_env,
+        ways=[
+            ConnectorWay(
+                id="signin",
+                label="Sign in",
+                credential=WayCredential(
+                    kind="oauth",
+                    oauth=OAuthSignIn(
+                        endpoints=OAuthEndpoints(
+                            authorize="https://acme.example/authorize", token="https://acme.example/token"
+                        ),
+                        issuer="https://acme.example",
+                    ),
+                ),
+            )
+        ],
         sub_services={
             "mail": SubServiceDescriptor(
                 id="mail",
@@ -61,26 +70,36 @@ def _oauth_provider(
     )
 
 
-def _none_provider(provider_id: str = "iota") -> ProviderDescriptor:
-    return ProviderDescriptor(
-        id=provider_id,
-        display_name="Iota",
-        icon_url="https://cdn.example/iota.png",
-        kind="none",
-        origin="community",
-        category="productivity",
+def _form_connector(*, env: dict[str, str] | None = None, key: str = "api_key") -> ConnectorDescriptor:
+    return ConnectorDescriptor(
+        id="iota",
+        ways=[
+            ConnectorWay(
+                id="token",
+                label="Token",
+                credential=WayCredential(
+                    kind="form", fields=[ConfigFieldSpec(key=key, label="API key", target="env", secret=True)]
+                ),
+            )
+        ],
         sub_services={
             "hub": SubServiceDescriptor(
                 id="hub",
                 display_name="Hub",
-                mcp_server=McpServerDescriptor(type="stdio", command="iota-hub"),
+                mcp_server=McpServerDescriptor(type="stdio", command="iota-hub", env=env or {}),
             )
         },
     )
 
 
-def _connector_item(provider: ProviderDescriptor) -> PluginItem:
-    return PluginItem(kind=PluginItemKind.CONNECTOR, name=provider.id, provider=provider, description="A connector.")
+def _connector_item(connector: ConnectorDescriptor, *, settings: list[ItemSetting] | None = None) -> PluginItem:
+    return PluginItem(
+        kind=PluginItemKind.MCP_SERVER,
+        name=connector.id,
+        connector=connector,
+        settings=settings or [],
+        description="A server with its connector.",
+    )
 
 
 def _tool_item(name: str = "generate_uuid") -> PluginItem:
@@ -131,18 +150,27 @@ def test_required_env_mcp_without_markers_is_empty():
 # --- required_env: connectors --------------------------------------------------
 
 
-def test_required_env_oauth_connector_returns_client_pair():
-    item = _connector_item(_oauth_provider())
-    assert required_env(item) == (
-        EnvRequirement(name="ACME_CLIENT_ID", secret=False),
-        EnvRequirement(name="ACME_CLIENT_SECRET", secret=True),
+def test_an_oauth_connector_requires_no_client_pair():
+    # The vendor app is the deployment's, set under the marketplace: the recipe names no client env.
+    assert required_env(_connector_item(_oauth_connector())) == ()
+
+
+def test_a_form_connector_requires_nothing_of_its_fields():
+    # A form way's fields are filled by the person at connect time, never at install.
+    assert required_env(_connector_item(_form_connector())) == ()
+
+
+def test_a_marker_on_a_connector_sub_service_server_is_required():
+    item = _connector_item(_form_connector(env={"HUB_REGION": "!ENV ${HUB_REGION}"}))
+    assert required_env(item) == (EnvRequirement(name="HUB_REGION", secret=False),)
+
+
+def test_a_marker_the_item_declares_secret_is_a_secret_requirement():
+    item = _mcp_item("relay", MCPConfig(command="relay", env={"K": "!ENV ${RELAY_SIGNING_KEY}"}))
+    declared = item.model_copy(
+        update={"settings": [ItemSetting(key="RELAY_SIGNING_KEY", secret=True, stands_for="deployment")]}
     )
-
-
-def test_required_env_none_connector_is_empty():
-    # A no-auth provider's config_fields are supplied by the end user at connect
-    # time, so it requires nothing at install.
-    assert required_env(_connector_item(_none_provider())) == ()
+    assert required_env(declared) == (EnvRequirement(name="RELAY_SIGNING_KEY", secret=True),)
 
 
 def test_required_env_tool_is_empty():
@@ -153,8 +181,6 @@ def test_required_env_tool_is_empty():
 
 
 def _spec(*items: PluginItem, package: str | None = None, contract: str | None = ">=2,<3") -> PluginSpec:
-    # Every provider fixture is community origin, so the listing namespace stays
-    # community too (system origin is the only one tied to the ``tai42`` namespace).
     return PluginSpec(
         spec_version=1,
         namespace="acme",
@@ -170,25 +196,16 @@ def _spec(*items: PluginItem, package: str | None = None, contract: str | None =
 
 
 def test_required_env_for_spec_unions_in_first_seen_order_secret_wins():
-    # A var contributed non-secret by one item and secret by another resolves to
-    # secret=True while keeping its first-seen position. ``SHARED`` is the
-    # non-secret client_id of the first connector and the secret client_secret of
-    # the second, so the union must mask it (secret=True) at position 0.
-    first = _connector_item(_oauth_provider("acme", client_id_env="SHARED"))
-    second = _connector_item(_oauth_provider("kappa", client_id_env="KAPPA_CLIENT_ID", client_secret_env="SHARED"))
-    spec = _spec(first, second)
+    # A var one item declares secret and another does not resolves to secret=True while
+    # keeping its first-seen position.
+    plain = _mcp_item("relay", MCPConfig(command="relay", env={"S": "!ENV ${SHARED}", "R": "!ENV ${RELAY_REGION}"}))
+    secret = _mcp_item("other", MCPConfig(command="other", env={"S": "!ENV ${SHARED}"})).model_copy(
+        update={"settings": [ItemSetting(key="SHARED", secret=True, stands_for="deployment")]}
+    )
+    spec = _spec(plain, secret, contract=None)
     assert required_env_for_spec(spec) == (
         EnvRequirement(name="SHARED", secret=True),
-        EnvRequirement(name="ACME_CLIENT_SECRET", secret=True),
-        EnvRequirement(name="KAPPA_CLIENT_ID", secret=False),
-    )
-
-
-def test_required_env_for_spec_connector_pair_order():
-    spec = _spec(_connector_item(_oauth_provider("acme")))
-    assert required_env_for_spec(spec) == (
-        EnvRequirement(name="ACME_CLIENT_ID", secret=False),
-        EnvRequirement(name="ACME_CLIENT_SECRET", secret=True),
+        EnvRequirement(name="RELAY_REGION", secret=False),
     )
 
 
@@ -208,12 +225,26 @@ def test_accepts_env_false_for_tool_without_markers():
     assert accepts_env(_spec(_tool_item(), package="acme-tools")) is False
 
 
-def test_accepts_env_true_for_oauth_connector():
-    assert accepts_env(_spec(_connector_item(_oauth_provider()))) is True
+def test_accepts_env_false_for_a_connector_without_markers():
+    assert accepts_env(_spec(_connector_item(_oauth_connector()), contract=None)) is False
+    assert accepts_env(_spec(_connector_item(_form_connector()), contract=None)) is False
 
 
-def test_accepts_env_false_for_none_connector():
-    assert accepts_env(_spec(_connector_item(_none_provider()))) is False
+# --- value_home_refusal ----------------------------------------------------------
+
+
+def test_a_key_both_a_connector_field_and_a_setting_is_refused():
+    item = _connector_item(_form_connector(env={"api_key": "!ENV ${api_key}"}))
+    assert value_home_refusal(item) == (
+        "plugin item iota: api_key is both a connector field and a setting; a value has one home"
+    )
+    assert value_home_refusals(_spec(item, contract=None)) == [value_home_refusal(item)]
+
+
+def test_a_setting_beside_a_connector_field_of_another_key_is_accepted():
+    item = _connector_item(_form_connector(env={"HUB_URL": "!ENV ${HUB_URL}"}))
+    assert value_home_refusal(item) is None
+    assert value_home_refusal(_tool_item()) is None
 
 
 # --- read_dir_docs -------------------------------------------------------------
@@ -313,40 +344,3 @@ def test_read_dir_docs_symlinked_root_inside_plugin_dir_raises(tmp_path: Path):
     (plugin_dir / "docs").symlink_to(other, target_is_directory=True)
     with pytest.raises(PluginDocsError, match="is not a real docs/ directory"):
         read_dir_docs(plugin_dir)
-
-
-def _discovered_provider(
-    *, client_id_env: str | None = None, client_secret_env: str | None = None, issuer: str | None = None
-) -> ProviderDescriptor:
-    return ProviderDescriptor(
-        id="remote",
-        display_name="Remote",
-        kind="oauth",
-        origin="community",
-        category="dev",
-        sub_services={
-            "files": SubServiceDescriptor(
-                id="files",
-                display_name="Files",
-                mcp_server=McpServerDescriptor(type="http", url="https://mcp.example.com/mcp"),
-            )
-        },
-        client_id_env=client_id_env,
-        client_secret_env=client_secret_env,
-        issuer=issuer,
-    )
-
-
-def test_required_env_discovered_stored_client_connector_requires_nothing():
-    # Its client is set by an administrator after install, never through the environment.
-    assert required_env(_connector_item(_discovered_provider())) == ()
-
-
-def test_required_env_discovered_env_client_connector_returns_client_pair():
-    provider = _discovered_provider(
-        client_id_env="REMOTE_ID", client_secret_env="REMOTE_SECRET", issuer="https://auth.example.com"
-    )
-    assert required_env(_connector_item(provider)) == (
-        EnvRequirement(name="REMOTE_ID", secret=False),
-        EnvRequirement(name="REMOTE_SECRET", secret=True),
-    )

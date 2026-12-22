@@ -24,6 +24,7 @@ from tai42_kit.settings.cache_registry import (
     settings_cache,
     sweep_stale_settings,
 )
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 
 @pytest.fixture(autouse=True)
@@ -35,14 +36,12 @@ def _isolated_registry():
     defines never stays registered.
     """
     saved = (cache_registry._CACHE_CLEARS, cache_registry._RESET_HOOKS, cache_registry._stamp_roster)
-    saved_groups = dict(registry._REGISTRY)
     cache_registry._CACHE_CLEARS = dict(saved[0])
     cache_registry._RESET_HOOKS = dict(saved[1])
     cache_registry._stamp_roster = list(saved[2])
-    yield
+    with registry.registrations_kept():
+        yield
     cache_registry._CACHE_CLEARS, cache_registry._RESET_HOOKS, cache_registry._stamp_roster = saved
-    registry._REGISTRY.clear()
-    registry._REGISTRY.update(saved_groups)
 
 
 def test_settings_cache_caches_and_resets():
@@ -235,7 +234,7 @@ def test_concurrent_stamp_and_sweep_do_not_corrupt_roster():
     barrier = threading.Barrier(n_threads + 1)
 
     def stamp() -> None:
-        barrier.wait()
+        barrier.wait(WAIT_TIMEOUT_S)
         for _ in range(per_thread):
             inst = _Conc()
             held.append(inst)
@@ -244,13 +243,12 @@ def test_concurrent_stamp_and_sweep_do_not_corrupt_roster():
     threads = [threading.Thread(target=stamp) for _ in range(n_threads)]
     for t in threads:
         t.start()
-    barrier.wait()
+    barrier.wait(WAIT_TIMEOUT_S)
     # Sweep concurrently against the ongoing appends; -1 is a retired epoch that
     # matches no stamp, so this only exercises the lock-guarded roster snapshot.
     for _ in range(per_thread):
         assert sweep_stale_settings(-1) == []
-    for t in threads:
-        t.join()
+    poll_until_blocking(lambda: not any(t.is_alive() for t in threads))
 
     # Every stamped, still-held instance is rostered exactly once (no lost or
     # duplicated append under concurrency).

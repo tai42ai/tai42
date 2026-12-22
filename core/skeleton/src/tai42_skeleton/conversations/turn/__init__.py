@@ -1,18 +1,16 @@
-"""The turn engine — turns an accepted message into an agent or tool turn.
+"""The turn engine — turns an accepted message into a tool turn or a session's input.
 
 One inbound message (channel door :func:`accept`, authed API door
-:func:`submit_api_message`, event door :func:`submit_event`) resolves to its route, runs
-that route's target IN-PROCESS under the route's execution key, and persists the produced
-answer as a durable record the delivery executor sends back.
+:func:`submit_api_message`, event door :func:`submit_event`) resolves to its route and runs
+that route's target under the route's runs_as key: a TOOL target IN-PROCESS, its produced answer
+persisted as a durable record the delivery executor sends back; an AGENT template or a SESSION
+target as an input of a session, whose holder answers the address.
 
-A route targets a TOOL or an AGENT, and the two kinds deliver a PARKED target's resumed
-answer by different paths. A parked tool target resumes out of band and its resuming
-consumer owns delivery-back, so the platform binds a generic tool-route completion and ends
-the turn silently. A parked agent target has no self-delivery, so the platform binds the
-completion tool for the run and posts the resumed answer back into this thread.
+A parked tool target resumes out of band and its resuming consumer owns delivery-back, so the
+platform binds a generic tool-route completion and ends the turn silently.
 
 This package re-exports the public turn API; the concern submodules hold the doors, the
-target runs, the pairing turn, scheduling and the resumed-answer delivery tools.
+target runs, the pairing turn, scheduling and the resumed-answer delivery tool.
 """
 
 from __future__ import annotations
@@ -20,15 +18,12 @@ from __future__ import annotations
 from tai42_skeleton.conversations.turn.api_door import submit_api_message
 from tai42_skeleton.conversations.turn.api_wait import ApiSubmitResult
 from tai42_skeleton.conversations.turn.completion_delivery import (
-    COMPLETION_TOOL_NAME,
     DELIVER_TOOL_COMPLETION_NAME,
-    deliver_agent_completion,
     deliver_tool_completion,
 )
 from tai42_skeleton.conversations.turn.errors import (
     CompletionDeliveryError,
     ConversationRouteResolutionError,
-    EventTargetNotToolError,
     ThreadAddressUnknownError,
     ThreadNotFoundError,
     UnauthenticatedApiCallerError,
@@ -44,17 +39,14 @@ from tai42_skeleton.conversations.turn.redrive import redrive_accepted
 from tai42_skeleton.conversations.turn.routing import _resolve_channel_route  # noqa: F401
 
 __all__ = [
-    "COMPLETION_TOOL_NAME",
     "DELIVER_TOOL_COMPLETION_NAME",
     "ApiSubmitResult",
     "CompletionDeliveryError",
     "ConversationRouteResolutionError",
-    "EventTargetNotToolError",
     "ThreadAddressUnknownError",
     "ThreadNotFoundError",
     "UnauthenticatedApiCallerError",
     "accept",
-    "deliver_agent_completion",
     "deliver_tool_completion",
     "operator_send",
     "redrive_accepted",

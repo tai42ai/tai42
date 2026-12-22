@@ -21,11 +21,13 @@ _CANONICAL_INLINE = {"content": ".subject_id"}
 
 def _hook_params(**over: object) -> HookParams:
     return HookParams(
+        owner="key-user",
         name="on-alert",
         topic="alerts",
-        tool="notify",
-        execution_key="key-user",
-        execution_key_fingerprint="fp-1",
+        target_kind="tool",
+        target_name="notify",
+        runs_as="key-user",
+        runs_as_fingerprint="fp-1",
         **over,  # type: ignore[arg-type]
     )
 

@@ -103,7 +103,7 @@ class AccessControlSettings(TaiBaseSettings):
     # ``TAI_SETUP_OPEN``); these are the shared coordination keys the gate uses. The
     # auto-token is fixed once at startup via SET NX on ``setup_token_key`` (shared across
     # workers, logged once by the winner) so ``POST /api/setup`` can initialize a fresh
-    # deployment while access control is enabled and no principal exists yet.
+    # deployment while access control is enabled and no added principal exists yet.
     setup_token_key: str = Field(
         default="ac:setup:token", description="Redis key holding the generated setup token shared by all workers."
     )
@@ -379,10 +379,13 @@ class AccessControlSettings(TaiBaseSettings):
                     f"path_patterns template {template!r} is not canonical (it canonicalizes to {canonical!r}) "
                     "— supply the canonical form"
                 )
-        if self.path_patterns:
-            self._compiled_patterns = [
-                (re.compile(pattern), template) for pattern, template in self.path_patterns.items()
-            ]
+        compiled_patterns: list[tuple[Pattern, str]] = []
+        for pattern, template in self.path_patterns.items():
+            try:
+                compiled_patterns.append((re.compile(pattern), template))
+            except re.error as exc:
+                raise ValueError(f"path_patterns key {pattern!r} is not a valid regex: {exc}") from exc
+        self._compiled_patterns = compiled_patterns
 
     def _compile_always_public_route_patterns(self) -> None:
         # Compile the always-public route patterns; an invalid regex fails loudly. The

@@ -2,10 +2,9 @@
 
 import asyncio
 import os
-import sys
 import weakref
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.backend import FleetOpApplied
@@ -23,7 +22,6 @@ if TYPE_CHECKING:
     from fastmcp import FastMCP
     from tai42_contract.config.manager import ConfigManager
 
-    from tai42_skeleton.agent.binding import AgentBinding
     from tai42_skeleton.app.bus.ops import CarryRoll
     from tai42_skeleton.app.clients import ClientsFacet
     from tai42_skeleton.app.http import HttpSurface
@@ -40,6 +38,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.jq_library.referees import JqLibraryRefereeRegistry
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.marketplace.installed_packages import InstalledPackages
+    from tai42_skeleton.ownership.registry import OwnershipRegistry
     from tai42_skeleton.presets.base_tool_config import PresetInputSchemaSupportRegistry
     from tai42_skeleton.presets.manager import PresetManager
     from tai42_skeleton.presets.seeds import PresetSeedRegistry
@@ -52,7 +51,6 @@ if TYPE_CHECKING:
         StatesConsumerListerRegistry,
         StatesService,
     )
-    from tai42_skeleton.storage.prefix_marks import PrefixMarkRegistry
     from tai42_skeleton.template import ResourceManager
     from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
     from tai42_skeleton.tools import (
@@ -62,6 +60,7 @@ if TYPE_CHECKING:
         ToolRefsRegistry,
         ToolRegistry,
         ToolRetryRegistry,
+        ToolRunKindRegistry,
         ToolTierRegistry,
     )
     from tai42_skeleton.tools.binding import ToolBinding
@@ -96,14 +95,8 @@ class LifecycleState(ABC):
         # than accumulates.
         self._reload_handlers: dict[str, Callable] = {}
 
-        # Establishers for the loop-affine background loops that must run on the REAL
-        # serving loop and retire with their generation (the advisories poll, the
-        # conversations delivery sweep). Run at boot inside app_context (on the serving
-        # loop) and AFTER every epoch swap by the build+swap primitive (also on the
-        # serving loop) — never by the per-epoch handler list, which runs while the
-        # generation is still being built, before the retire cancels the previous
-        # generation's loops. Keyed by
-        # qualified name so a module re-import replaces rather than accumulates.
+        # Handlers run on the serving loop once their generation serves (``_on_post_swap``).
+        # Keyed by qualified name so a module re-import replaces rather than accumulates.
         self._post_swap_handlers: dict[str, Callable] = {}
 
         # Per-kind tool reloaders, one per plugin-defined tool kind, registered
@@ -180,10 +173,12 @@ class LifecycleState(ABC):
         # continuation once its expiry passes. Runs until cancelled at shutdown.
         self._interactions_reaper_task: asyncio.Task[None] | None = None
 
-        # The sandbox session reap loop, owned by app_context and spawned ONLY when a
-        # sandbox provider is registered (a no-op absent one). Reaps expired sessions on
-        # a fixed cadence; runs until cancelled at shutdown.
+        # The live generation's sandbox reap loop, ``None`` while that generation registered no
+        # sandbox provider. Started at the boot and after every reload; runs until cancelled at
+        # its generation's retire or at shutdown.
         self._sandbox_reaper_task: asyncio.Task[None] | None = None
+        self._sessions_reaper_task: asyncio.Task[None] | None = None
+        self._ownership_completer_task: asyncio.Task[None] | None = None
 
         # The inbound-media retention reaper loop, owned by app_context: the sole deleter
         # of an ingested blob and its metadata past their horizon (an abandoned pending
@@ -312,21 +307,20 @@ class LifecycleState(ABC):
 
         async def _initialize_components(self, installed: "InstalledPackages") -> None: ...
         def _effective_router_modules(self) -> list[str]: ...
-        async def _build_mount_map(self, installed: "InstalledPackages") -> dict[str, MountBinding]: ...
-        async def _probe_mcp(self, config: TaiMCPConfig, *, wait: float | None = None) -> list["mcp.types.Tool"]: ...
+        async def _build_mount_map(self) -> dict[str, MountBinding]: ...
+        async def _probe_mcp(
+            self, config: TaiMCPConfig, *, wait: float | None = None, ask_server: bool = False
+        ) -> list["mcp.types.Tool"]: ...
         async def _load_mcps(
             self,
         ) -> tuple[list[tuple[TaiMCPConfig, Any]], list[tuple[TaiMCPConfig, BaseException]]]: ...
         def _record_failed_mcp(self, config: TaiMCPConfig, exc: BaseException) -> None: ...
-        async def _bring_listed_credentials_up_to_date(self) -> dict[str, bool]: ...
-        async def _bring_boot_credentials_up_to_date(self) -> None: ...
         def _missing_tools_ignore(self) -> frozenset[str]: ...
         async def _apply_reloaded_mcp(self, title: str, config: TaiMCPConfig, tools: list[Any]) -> dict[str, Any]: ...
         async def _apply_probe_outcome(
             self, title: str, config: TaiMCPConfig, outcome: Any, *, awaited: "StartId | None"
         ) -> dict[str, Any] | None: ...
         def _start_awaited_by(self, title: str) -> "StartId | None": ...
-        async def _reprobe_failed_titles(self, titles: Iterable[str]) -> list[dict[str, Any]]: ...
         def _spawn_reprobe_task(self) -> None: ...
         async def _cancel_reprobe_task(self) -> None: ...
 
@@ -350,19 +344,17 @@ class LifecycleState(ABC):
     _mcp_listed_tools: dict[str, list["mcp.types.Tool"]]
     _mcp_preset_conflicts: dict[str, set[str]]
     _mcp_unusable_tools: dict[str, set[str]]
-    _mcp_credential_demanded: set[str]
     _resource_manager_cache: "ResourceManager | None"
     _jq_library: "StoredJqLibrary"
     _fast_mcp: "FastMCP"
     _session_registry: "SessionRegistry"
     _tool_binding: "ToolBinding"
-    _agent_binding: "AgentBinding"
     _backend_holder: "BackendHolder"
     _sandbox_holder: "SandboxHolder"
     _http_surface: "HttpSurface"
     _webhook_verifier_registry: "WebhookVerifierRegistry"
     _channel_registry: "ChannelRegistry"
-    _prefix_mark_registry: "PrefixMarkRegistry"
+    _ownership_registry: "OwnershipRegistry"
     _write_validator_registry: "PresetWriteValidatorRegistry"
     _target_validator_registry: "TargetBindValidatorRegistry"
     _input_schema_support_registry: "PresetInputSchemaSupportRegistry"
@@ -372,6 +364,7 @@ class LifecycleState(ABC):
     _tool_retry_registry: "ToolRetryRegistry"
     _tool_extras_registry: "ToolExtrasRegistry"
     _tool_pause_registry: "ToolPauseRegistry"
+    _tool_run_kind_registry: "ToolRunKindRegistry"
     _rename_referee_registry: "ToolRenameRefereeRegistry"
     _rename_cascade_registry: "ToolRenameCascadeRegistry"
     _delete_referee_registry: "ToolDeleteRefereeRegistry"
@@ -400,8 +393,7 @@ def _unbind_serving_loops_after_fork() -> None:
         state.unbind_serving_loop()
 
 
-if sys.platform != "win32":
-    os.register_at_fork(after_in_child=_unbind_serving_loops_after_fork)
+os.register_at_fork(after_in_child=_unbind_serving_loops_after_fork)
 
 
 class _ServingLoopTask[R]:

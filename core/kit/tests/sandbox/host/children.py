@@ -5,22 +5,27 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import os
-import signal
 import subprocess
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator
+from pathlib import Path
 
 import pytest
-from tai42_contract.sandbox import (
-    SandboxStreamChunk,
-    SandboxStreamExit,
-)
+from tai42_contract.sandbox import SandboxStreamChunk
 
+from tai42_kit.process_testing import kill_process
 from tai42_kit.sandbox import ExecDeadline, HostExecHandle, HostProcess, run_host_process
+from tai42_kit.sandbox.exec_deadline import DeadlineVerdict
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound
+
+# Every holder below sleeps past ``WAIT_TIMEOUT_S``: a kill that waited on its pipes fails the test's wait.
 
 # A child that leaves a descendant in its own session holding the child's stdout and stderr (the
 # shell gives a background job ``/dev/null`` for its stdin), then echoes stdin until EOF. The
 # descendant prints its pid once it is in its own session.
 PIPE_HOLDER = ("sh", "-c", "setsid sh -c 'echo \"$$\"; exec sleep 120' & exec cat")
+
+# An exec output bound no case reaches.
+OUTPUT_UNBOUNDED = 1 << 40
 
 
 # A child that leaves a descendant in its own session holding the child's stdin as well, never
@@ -53,10 +58,6 @@ HOLD_ENDED = (
 )
 
 
-# Far below the holder's lifetime: a kill that waited on the holder's pipes would miss it.
-PROMPT_SECONDS = 5.0
-
-
 # Every process a test spawned, killed when the test ends so none outlives it with its group held.
 SPAWNED: list[HostProcess] = []
 
@@ -72,6 +73,14 @@ def exec_handle(process: HostProcess, *, timeout_seconds: float) -> HostExecHand
     return HostExecHandle(process, deadline=ExecDeadline.from_now(timeout_seconds))
 
 
+async def deadline_stop_ran(handle: HostExecHandle) -> DeadlineVerdict:
+    """Wait for ``handle``'s deadline to start its stop, and for that stop to end; its verdict."""
+    stop = handle._deadline_stop
+    await asyncio.wait_for(stop.started.wait(), WAIT_TIMEOUT_S)
+    assert stop.task is not None
+    return await asyncio.wait_for(asyncio.shield(stop.task), WAIT_TIMEOUT_S)
+
+
 async def open_the_loops_own_fds() -> None:
     """Run one child to its end, so the fds the loop opens at its first spawn and keeps are open.
 
@@ -79,7 +88,7 @@ async def open_the_loops_own_fds() -> None:
     snapshot taken after this call holds it, so it never counts as an fd a later spawn left open.
     """
     process = await HostProcess.spawn(["true"], cwd=os.getcwd(), env={"PATH": os.environ["PATH"]}, stdin=False)
-    await run_host_process(process, stdin=None, timeout_seconds=PROMPT_SECONDS)
+    await run_host_process(process, stdin=None, timeout_seconds=WAIT_TIMEOUT_S, output_max_bytes=OUTPUT_UNBOUNDED)
 
 
 def group_members(pgid: int) -> set[int]:
@@ -90,59 +99,62 @@ def group_members(pgid: int) -> set[int]:
     return {int(pid) for pid in found.stdout.split()}
 
 
+# Where a process sleeps writing to an output nobody drains: a full pipe, or a full socket (uvloop's
+# child output). Linux 6.15 renamed an anonymous pipe's ``pipe_write`` to ``anon_pipe_write``; a
+# writer that splices into the pipe (uutils' ``head``) sleeps in ``pipe_wait_writable``.
+WAITS_TO_WRITE_OUTPUT = frozenset({"pipe_write", "anon_pipe_write", "pipe_wait_writable", "sock_alloc_send_pskb"})
+
+# Where a process sleeps reading an empty pipe; ``anon_pipe_read`` from Linux 6.15 on.
+WAITS_TO_READ_A_PIPE = frozenset({"pipe_read", "anon_pipe_read"})
+
+
+def running_program(pid: int) -> str:
+    """The program process ``pid`` runs now, as its first argument names it; empty once it is gone."""
+    try:
+        return Path(f"/proc/{pid}/cmdline").read_bytes().split(b"\0")[0].decode()
+    except (FileNotFoundError, ProcessLookupError):
+        return ""
+
+
+def kernel_wait(pid: int) -> str:
+    """The kernel function process ``pid`` sleeps in, as ``/proc/<pid>/wchan`` names it; empty once it is gone."""
+    try:
+        return Path(f"/proc/{pid}/wchan").read_text()
+    except (FileNotFoundError, ProcessLookupError):
+        return ""
+
+
 async def group_becomes(pgid: int, members: set[int]) -> bool:
-    """Whether the group ``pgid`` holds exactly ``members`` within the prompt bound."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + PROMPT_SECONDS
-    while group_members(pgid) != members:
-        if loop.time() >= deadline:
-            return False
-        await asyncio.sleep(0.05)
-    return True
+    """Whether the group ``pgid`` holds exactly ``members`` within ``WAIT_TIMEOUT_S``."""
+    return await condition_holds_within_bound(lambda: group_members(pgid) == members)
 
 
 @contextlib.contextmanager
-def recorded_killpg(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[int]]:
-    """Record the pgid of every ``os.killpg`` that sends a signal while still sending it; signal 0 sends none."""
-    calls: list[int] = []
-    real = os.killpg
+def recorded_signals(monkeypatch: pytest.MonkeyPatch) -> Iterator[list[tuple[str, int]]]:
+    """Record each ``os.killpg`` and ``os.kill`` that sends a signal, as its name and id, while still sending it.
 
-    def _killpg(pgid: int, sig: int) -> None:
-        if sig != 0:
-            calls.append(pgid)
-        real(pgid, sig)
+    Signal 0 sends none.
+    """
+    calls: list[tuple[str, int]] = []
 
-    monkeypatch.setattr(os, "killpg", _killpg)
+    def recording(name: str, real: Callable[[int, int], None]) -> Callable[[int, int], None]:
+        def send(target: int, sig: int) -> None:
+            if sig != 0:
+                calls.append((name, target))
+            real(target, sig)
+
+        return send
+
+    monkeypatch.setattr(os, "killpg", recording("killpg", os.killpg))
+    monkeypatch.setattr(os, "kill", recording("kill", os.kill))
     yield calls
 
 
-async def drain(process: HostProcess) -> list[SandboxStreamChunk]:
+async def drain_process(process: HostProcess) -> list[SandboxStreamChunk]:
     chunks: list[SandboxStreamChunk] = []
     while (chunk := await process.next_output()) is not None:
         chunks.append(chunk)
     return chunks
-
-
-async def collect(output: AsyncIterator[SandboxStreamChunk | SandboxStreamExit]) -> list[object]:
-    return [item async for item in output]
-
-
-def kill_pid(pid: int) -> None:
-    with contextlib.suppress(ProcessLookupError):
-        os.kill(pid, signal.SIGKILL)
-
-
-async def is_gone(pid: int) -> bool:
-    """Whether ``pid`` no longer exists within the prompt bound (the survivors here are reaped by init)."""
-    loop = asyncio.get_running_loop()
-    deadline = loop.time() + PROMPT_SECONDS
-    while loop.time() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        await asyncio.sleep(0.05)
-    return False
 
 
 async def first_pid(process: HostProcess) -> int:
@@ -152,8 +164,10 @@ async def first_pid(process: HostProcess) -> int:
 
 
 async def exited(process: HostProcess) -> None:
-    while process.returncode is None:
-        await asyncio.sleep(0.01)
+    """Wait for the child's exit; raises ``TimeoutError`` past ``WAIT_TIMEOUT_S``."""
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        while process.returncode is None:
+            await asyncio.sleep(0.01)
 
 
 # What a write into the child's stdin raises once its exit closed it: a write pending at the exit,
@@ -178,5 +192,5 @@ async def holding_descendant(argv: tuple[str, ...]) -> AsyncIterator[tuple[HostP
     try:
         yield process, descendant_pid
     finally:
-        kill_pid(descendant_pid)
+        kill_process(descendant_pid)
         await process.kill()

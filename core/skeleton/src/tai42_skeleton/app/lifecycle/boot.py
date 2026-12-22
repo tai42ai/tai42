@@ -11,6 +11,7 @@ from fastmcp.server.providers import LocalProvider
 from fastmcp.tools import Tool
 from tai42_contract.app import tai42_app
 from tai42_kit.accounts.registry import reset_registry as reset_accounts_registry
+from tai42_kit.doors import reset_registry as reset_door_registry
 from tai42_kit.utils.data.jq_library import bind_library_provider
 
 from tai42_skeleton.app import lifecycle as _lifecycle
@@ -26,11 +27,13 @@ from tai42_skeleton.app.boot_rules import (
 from tai42_skeleton.app.kind_status import warn_if_noop_monitoring
 from tai42_skeleton.app.lifecycle.manifest_imports import prepare_manifest_imports
 from tai42_skeleton.app.lifecycle.state import LifecycleState
+from tai42_skeleton.connectors import connect_ask_steps
 from tai42_skeleton.connectors.providers.registry import reset_registry
 from tai42_skeleton.extensions import ExtensionRegistry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.middleware.rate_limit import warn_if_rate_limiting_off
 from tai42_skeleton.operations.registry import operation_registry
+from tai42_skeleton.sessions.kind_registry import reset_kind_registry
 from tai42_skeleton.settings.owned_settings import refuse_unknown_owned_applied_env
 from tai42_skeleton.tools import ToolRegistry
 from tai42_skeleton.tools.binding.surface import remove_surface_tool
@@ -65,7 +68,6 @@ class BootMixin(LifecycleState):
         self._mcp_listed_tools = {}
         self._mcp_preset_conflicts = {}
         self._mcp_unusable_tools = {}
-        self._mcp_credential_demanded = set()
         self._reset_declaration_registries()
 
         # Drop the cached resource manager: a reload re-imports the storage
@@ -78,8 +80,15 @@ class BootMixin(LifecycleState):
         # during boot/reload; the registry's duplicate guard would otherwise crash on
         # the re-registration. During an epoch build this clears the fresh STAGED
         # generation (the live catalog stays untouched); at boot the committed map.
-        # Mirrors the _agents reset.
         reset_registry()
+
+        # Clear the connect-ask steps' write-target generation: each module that registers a step
+        # registers it again on this pass's import.
+        connect_ask_steps.reset_registry()
+
+        # Clear the agent-kind registry's write-target generation: each agents-module import of
+        # this pass registers its item's kind again.
+        reset_kind_registry()
 
         # Clear the identity-provider registry's write-target generation before
         # _initialize_components() re-imports the manifest's identity-plugin modules,
@@ -96,6 +105,11 @@ class BootMixin(LifecycleState):
         # guard in register_accounts_provider would crash the reload once an accounts
         # plugin is installed.
         reset_accounts_registry()
+
+        # Clear the door registry's write-target generation: this pass declares every door again
+        # (the declaring step, then each route-registering module at its import), so a door whose
+        # declarer the pass no longer runs is gone from the generation it builds.
+        reset_door_registry()
 
         # Drop sub-MCP routes + cached sub-apps so a re-init stops serving
         # sub-apps from the previous generation; the reload handlers below
@@ -126,21 +140,15 @@ class BootMixin(LifecycleState):
         # boot it clears the committed map.
         operation_registry.clear()
 
-        # Clear the route registry's write-target /api shape generation before the
-        # routers re-attach: an epoch build clears the fresh STAGED generation (the
-        # live match/collision surface stays untouched); at boot the committed one.
-        # The re-import below repopulates it, so an uninstalled/remapped route leaves
-        # the shape index by simply not re-registering.
-        _lifecycle.route_registry.reset_shape_index()
+        # Clear the route registry's write-target generation before the routers
+        # re-attach: an epoch build clears the fresh STAGED generation (the served
+        # surface stays untouched); at boot the committed one. The re-import below and
+        # the serving app's mounts repopulate it, so an uninstalled/remapped route leaves
+        # the served generation by simply not re-registering.
+        _lifecycle.route_registry.reset_generation()
 
         self._initialize_registries()
         await self._initialize_components(installed)
-
-        # Drop the route index once the reimport has re-attached every route, so the next
-        # lookup rebuilds it against this surface.
-        from tai42_skeleton.access_control.role_gate import reset_route_index
-
-        reset_route_index()
 
         # Every plugin is imported now, so every settings group is registered: the env this
         # boot or reload applied refuses when it names an unknown setting under an owned prefix
@@ -162,19 +170,15 @@ class BootMixin(LifecycleState):
             suffix = f" ({row.plugin})" if row.plugin else ""
             logger.info(f"\t. {row.kind}: {row.state}{suffix} — {row.detail}")
         warn_if_noop_monitoring(kind_rows, logger)
-        # The public doors run unthrottled when no Redis backs the rate limiter —
+        # The public routes run unthrottled when no Redis backs the rate limiter —
         # one loud once-per-process WARNING here (never a boot refusal).
         warn_if_rate_limiting_off(logger)
 
     def _reset_declaration_registries(self) -> None:
         """Empty every registry the manifest's modules fill on import, before they are re-imported."""
-        # Reset so a dropped agent doesn't linger across update()/reload —
-        # importer.py re-fires the @tai42_app.agents.agent decorator each start().
-        self._agent_binding.reset()
-
         # Reset so a dropped webhook verifier doesn't linger across update()/reload
         # — the manifest's verifier modules re-run their register() call each
-        # start(). Mirrors the agent reset above.
+        # start().
         self._webhook_verifier_registry.reset()
 
         # Reset so a dropped channel doesn't linger across update()/reload — the
@@ -182,9 +186,9 @@ class BootMixin(LifecycleState):
         # Mirrors the webhook-verifier reset above.
         self._channel_registry.reset()
 
-        # Reset so a dropped plugin's storage prefix marks don't linger across
-        # update()/reload — declarers re-mark from their startup/reload handlers.
-        self._prefix_mark_registry.reset()
+        # Reset so a dropped owned kind doesn't linger across update()/reload — the modules
+        # that register a kind re-run their register() call each start().
+        self._ownership_registry.reset()
 
         # Reset so a dropped preset write validator doesn't linger across
         # update()/reload — the manifest's tool modules re-run their
@@ -224,6 +228,9 @@ class BootMixin(LifecycleState):
         # pause declaration must not keep a tool on the pausing side.
         self._tool_pause_registry.reset()
 
+        # Reset the declared run kinds likewise — a dropped declaration must not keep a tool's kind.
+        self._tool_run_kind_registry.reset()
+
         # Reset the rename-referee collection and the declared-preset-seed registry
         # alongside the registries above: a reload re-imports the plugin modules (which
         # re-run their register_rename_referee/register_seed calls) and the
@@ -234,7 +241,7 @@ class BootMixin(LifecycleState):
         self._delete_referee_registry.reset()
         self._delete_cascade_registry.reset()
         self._detach_referee_registry.reset()
-        self._template_delete_referee_registry.reset()
+        self._template_delete_referee_registry.open()
         self._jq_library_referee_registry.reset()
         self._seed_registry.reset()
 
@@ -342,10 +349,11 @@ class BootMixin(LifecycleState):
     async def _registry_names(self) -> dict[str, set[str]]:
         """Snapshot the live server's tool / prompt / resource names.
 
-        Used by ``start()``'s tool log. Keyed by the SINGULAR kind.
+        Used by ``start()``'s tool log. Keyed by the SINGULAR kind. The registry's own snapshot, so
+        no listing middleware (a caller's reach) runs on it.
         """
         return {
-            "tool": {t.name for t in await self._fast_mcp.list_tools()},
+            "tool": {t.name for t in await self._fast_mcp.list_tools(run_middleware=False)},
             "prompt": {p.name for p in await self._fast_mcp.list_prompts()},
             "resource": {str(r.uri) for r in await self._fast_mcp.list_resources()},
         }

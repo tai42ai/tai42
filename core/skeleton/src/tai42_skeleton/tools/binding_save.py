@@ -7,9 +7,13 @@ and re-raises. An attachment a record gained a value under meanwhile is not take
 the region raises :class:`BindingSaveUndoError`. One fleet-wide lock serializes regions, so the stored
 bindings a save is judged against cannot change between its admission and its write.
 
+A backup restore's region attaches nothing: its binding's templates must already be attached, and
+the stored files its slots name are asked of the records, as a restore is no principal's use of them.
+
 A region spans one commit of its writer: every binding admitted into it is judged as if every other
 one will be stored, so a writer that commits per definition opens a region per definition, and a
-writer that commits a whole import at once opens one region for the import.
+writer that commits a whole import at once opens one region for the import. A restore attaches
+nothing, so no admission of it judges another's, and it may hold one region over every row it writes.
 
 The caller of a definition door may hold no access to the states a binding names, so what leaves a
 region about a state's stored data names the state and the template alone; the state's own doors
@@ -20,8 +24,8 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Iterator, Sequence
-from contextlib import asynccontextmanager, contextmanager
-from typing import TYPE_CHECKING, Final
+from contextlib import AbstractAsyncContextManager, asynccontextmanager, contextmanager
+from typing import TYPE_CHECKING, Final, Protocol
 
 from tai42_contract.states import (
     OUTCOME_STATUS_KEY,
@@ -30,7 +34,6 @@ from tai42_contract.states import (
     StateAttach,
     StateBinding,
     TemplateJqReference,
-    binding_template_refs,
     outcome_input_params,
     outcome_program_refusal,
 )
@@ -48,9 +51,11 @@ from tai42_contract.states.errors import (
     TemplateValidationError,
     ValueValidationError,
 )
-from tai42_kit.template.references import assert_templates_stored
+from tai42_kit.template.stored_names import reads_stored_text
 from tai42_kit.utils.data.jq_util import compile_check
 
+from tai42_skeleton.storage.references import assert_templates_recorded, assert_templates_usable
+from tai42_skeleton.template.stored_refs import binding_template_refs
 from tai42_skeleton.tools.programs_attach_guard import (
     BindingHolder,
     custom_slots,
@@ -62,10 +67,22 @@ from tai42_skeleton.tools.state_binding import render_slot
 
 if TYPE_CHECKING:
     from tai42_contract.states import StateUpdate
+    from tai42_contract.template import TemplatedText
 
     from tai42_skeleton.app.server import TaiMCP
 
 logger = logging.getLogger(__name__)
+
+
+class BindingRegion(Protocol):
+    """A one-binding save region a writer holds around its write: :func:`saved_binding` or :func:`restored_binding`."""
+
+    def __call__(
+        self, app: TaiMCP, binding: StateBinding, *, holder: BindingHolder | None
+    ) -> AbstractAsyncContextManager[None]:
+        """Admit ``binding`` for ``holder`` and hold the region for the body."""
+        ...
+
 
 # The store errors that refuse a binding's own content. Matched by exact type: a subclass or any other
 # StatesError (a store fault, an unbound store, an undo that failed) is not a refusal and propagates.
@@ -179,6 +196,14 @@ class BindingSave:
         if holder is not None:
             self._pending.append((holder, binding))
 
+    async def admit_restored(self, binding: StateBinding, *, holder: BindingHolder | None) -> None:
+        """Admit a backup restore's ``binding`` by :func:`validate_restored_binding`: it attaches nothing."""
+        if self._closed:
+            raise RuntimeError("the binding save region is closed")
+        await validate_restored_binding(self._app, binding, holder=holder)
+        if holder is not None:
+            self._pending.append((holder, binding))
+
     async def undo(self, *, cause: BaseException | None = None) -> None:
         """Take back every attachment the region made (reverse order) and close the region.
 
@@ -262,6 +287,14 @@ async def saved_binding(app: TaiMCP, binding: StateBinding, *, holder: BindingHo
         yield
 
 
+@asynccontextmanager
+async def restored_binding(app: TaiMCP, binding: StateBinding, *, holder: BindingHolder | None) -> AsyncIterator[None]:
+    """A region that admits a backup restore's ``binding`` for ``holder``; the restore writes its definition in it."""
+    async with binding_save(app) as save:
+        await save.admit_restored(binding, holder=holder)
+        yield
+
+
 async def validate_binding(app: TaiMCP, binding: StateBinding, *, holder: BindingHolder | None) -> None:
     """The one validation of a door binding, run by the dry run and by the save's admission.
 
@@ -269,32 +302,65 @@ async def validate_binding(app: TaiMCP, binding: StateBinding, *, holder: Bindin
     ``attach`` would (under ``holder``'s save scope), named references over the state's
     attachments union the declared templates, rendered and compiled slots, the programs rule, and
     each ``on: "outcome"`` update's program by the rule its run applies.
-    Writes nothing. Every stored id a slot names is checked first, before any admission or render.
+    Writes nothing. Every stored id a slot names is checked first, as the writer's use of that
+    file, before any admission or render.
     """
-    await assert_templates_stored(app.storage.provider, binding_template_refs(binding), ValueValidationError)
+    await assert_templates_usable(binding_template_refs(binding), ValueValidationError)
     with saving_holder_scope(holder):
-        for attach in binding.states:
-            await _check_templates(app, attach)
-            if attach.subject_expr is not None:
-                await compile_check(
-                    await render_slot(app, f"subject_expr for state {attach.state!r}", attach.subject_expr)
-                )
-            if attach.scope_expr is not None:
-                await compile_check(await render_slot(app, f"scope_expr for state {attach.state!r}", attach.scope_expr))
-            await _refuse_custom_slots_on_programs_state(app, attach)
-            resolutions = await _resolve_named_references(app, attach)
-            await _validate_injections(app, attach, resolutions)
-            await _validate_updates(app, attach, resolutions)
+        await _validate_attaches(app, binding, restore=False)
 
 
-async def _check_templates(app: TaiMCP, attach: StateAttach) -> None:
+async def validate_restored_binding(app: TaiMCP, binding: StateBinding, *, holder: BindingHolder | None) -> None:
+    """The backup restore's binding validation: :func:`validate_binding`'s rules, rendering no stored file.
+
+    Each template the binding names must already be attached on its state (the states section
+    restores attachments before every section that restores a binding); one that is not is the
+    refusal ``template '<t>' is not attached on state '<s>'``. Each stored id a slot names must be
+    a stored file the records hold, and a slot that loads one, by id or by a literal or computed
+    name, is not rendered (a restore is no principal's use of it); the other slots render and compile.
+    """
+    await assert_templates_recorded(binding_template_refs(binding), ValueValidationError)
+    with saving_holder_scope(holder):
+        await _validate_attaches(app, binding, restore=True)
+
+
+async def _validate_attaches(app: TaiMCP, binding: StateBinding, *, restore: bool) -> None:
+    """Run the binding rules over each attach, once every stored id its slots name is checked."""
+    for attach in binding.states:
+        await _check_templates(app, attach, restore=restore)
+        if attach.subject_expr is not None:
+            await _compile_slot(app, f"subject_expr for state {attach.state!r}", attach.subject_expr, restore=restore)
+        if attach.scope_expr is not None:
+            await _compile_slot(app, f"scope_expr for state {attach.state!r}", attach.scope_expr, restore=restore)
+        await _refuse_custom_slots_on_programs_state(app, attach)
+        resolutions = await _resolve_named_references(app, attach)
+        await _validate_injections(app, attach, resolutions, restore=restore)
+        await _validate_updates(app, attach, resolutions, restore=restore)
+
+
+async def _compile_slot(
+    app: TaiMCP, slot: str, text: TemplatedText, *, restore: bool, variables: Sequence[str] = ()
+) -> None:
+    """Render one binding slot and compile its program; on a restore a slot loading a stored file is not rendered.
+
+    Such a slot is rendered and compiled at each run of the binding, as that run's principal.
+    """
+    if restore and reads_stored_text(text):
+        return
+    await compile_check(await render_slot(app, slot, text), variables=list(variables))
+
+
+async def _check_templates(app: TaiMCP, attach: StateAttach, *, restore: bool) -> None:
     """Admit each declared template of ``attach`` not yet attached, at its own path ``[<template>]``.
 
-    Attach-on-use is idempotent: a template already attached on the state is left as it is.
+    Attach-on-use is idempotent: a template already attached on the state is left as it is. A
+    restore attaches none, so it refuses an unattached one.
     """
     for template in attach.templates:
         if await app.states.list_attachments(attach.state, template=template):
             continue
+        if restore:
+            raise StateNotFoundError(f"template {template!r} is not attached on state {attach.state!r}")
         with _attach_refused_by_name(attach.state, template):
             await app.states.check_attach(attach.state, template, AttachBody(path=[template]))
 
@@ -361,7 +427,9 @@ async def _refuse_custom_slots_on_programs_state(app: TaiMCP, attach: StateAttac
     raise ValueValidationError(programs_custom_slot_refusal("state binding", slots[0], attach.state, programs))
 
 
-async def _validate_injections(app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution]) -> None:
+async def _validate_injections(
+    app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution], *, restore: bool
+) -> None:
     """Compile each injection's custom jq, or take each named ``template_jq``'s ``"input"`` resolution.
 
     A named injection carries a ``params`` jq exactly when its program declares params; that jq
@@ -369,9 +437,8 @@ async def _validate_injections(app: TaiMCP, attach: StateAttach, resolutions: It
     """
     for injection in attach.input_injections:
         if injection.jq is not None:
-            await compile_check(
-                await render_slot(app, f"injection jq for state {attach.state!r}", injection.jq),
-                variables=["input"],
+            await _compile_slot(
+                app, f"injection jq for state {attach.state!r}", injection.jq, restore=restore, variables=["input"]
             )
             continue
         if injection.template_jq is None:
@@ -389,10 +456,11 @@ async def _validate_injections(app: TaiMCP, attach: StateAttach, resolutions: It
                 f"state binding injection {injection.template_jq!r} on state {attach.state!r} declares no params "
                 "but the binding carries a params jq"
             )
-        await compile_check(
-            await render_slot(
-                app, f"injection params for {injection.template_jq!r} on state {attach.state!r}", injection.params
-            )
+        await _compile_slot(
+            app,
+            f"injection params for {injection.template_jq!r} on state {attach.state!r}",
+            injection.params,
+            restore=restore,
         )
 
 
@@ -404,7 +472,9 @@ def _refuse_outcome_update(update: StateUpdate, program: ResolvedTemplateJq, sta
         raise ValueValidationError(f"{where} applies on the reply's outcome but its program {refusal}")
 
 
-async def _validate_updates(app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution]) -> None:
+async def _validate_updates(
+    app: TaiMCP, attach: StateAttach, resolutions: Iterator[_Resolution], *, restore: bool
+) -> None:
     """Compile op_id/custom-jq, take each named update's resolution, and enforce the adapter-params rule.
 
     An update with no adapter writes the run input as its program's input, so a program declaring
@@ -412,14 +482,12 @@ async def _validate_updates(app: TaiMCP, attach: StateAttach, resolutions: Itera
     """
     for update in attach.updates:
         if update.op_id is not None:
-            await compile_check(
-                await render_slot(app, f"op_id expression for state {attach.state!r}", update.op_id),
-                variables=["input"],
+            await _compile_slot(
+                app, f"op_id expression for state {attach.state!r}", update.op_id, restore=restore, variables=["input"]
             )
         if update.jq is not None:
-            await compile_check(
-                await render_slot(app, f"update jq for state {attach.state!r}", update.jq),
-                variables=["input", "record"],
+            await _compile_slot(
+                app, f"update jq for state {attach.state!r}", update.jq, restore=restore, variables=["input", "record"]
             )
         else:
             if update.template_jq is None:
@@ -428,8 +496,11 @@ async def _validate_updates(app: TaiMCP, attach: StateAttach, resolutions: Itera
             if update.on == "outcome":
                 _refuse_outcome_update(update, program, attach.state)
             if update.adapter is not None:
-                await compile_check(
-                    await render_slot(app, f"update adapter for state {attach.state!r}", update.adapter),
+                await _compile_slot(
+                    app,
+                    f"update adapter for state {attach.state!r}",
+                    update.adapter,
+                    restore=restore,
                     variables=["input"],
                 )
             elif program.params:
@@ -447,10 +518,13 @@ async def _validate_updates(app: TaiMCP, attach: StateAttach, resolutions: Itera
 
 __all__ = [
     "BINDING_REFUSALS",
+    "BindingRegion",
     "BindingSave",
     "BindingSaveUndoError",
     "binding_save",
     "is_binding_refusal",
+    "restored_binding",
     "saved_binding",
     "validate_binding",
+    "validate_restored_binding",
 ]

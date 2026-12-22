@@ -9,11 +9,13 @@ the switch is inert until a service is named."""
 
 from __future__ import annotations
 
+import os
+import sysconfig
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, Self
 
-from pydantic import AliasChoices, Field, field_validator
+from pydantic import AliasChoices, Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -95,6 +97,15 @@ def real_llm_provider(environ: Mapping[str, str]) -> LlmProvider:
     """The provider the real ``llm`` seam uses — ``REAL_E2E_LLM_PROVIDER`` (default
     ``openai``). An unknown name raises loudly at collection/build."""
     return _resolve_llm_provider(environ, "REAL_E2E_LLM_PROVIDER", embeddings=False)
+
+
+def real_llm_model(environ: Mapping[str, str], provider: LlmProvider) -> str:
+    """The model a real leg runs on ``provider``: ``REAL_E2E_LLM_MODEL`` where set and ``provider`` is the one the
+    real ``llm`` seam selects, the variable naming a model of that provider; else ``provider``'s cheap default."""
+    configured = environ.get("REAL_E2E_LLM_MODEL")
+    if configured and real_llm_provider(environ) == provider:
+        return configured
+    return provider.default_llm_model
 
 
 def real_embedding_provider(environ: Mapping[str, str]) -> LlmProvider:
@@ -242,11 +253,11 @@ REAL_SERVICES: dict[str, RealService] = {
         required_env=("STRIPE_SECRET_KEY", "STRIPE_WEBHOOK_SECRET"),
         inbound=True,
     ),
-    # ONE seam gates BOTH agents' real legs off the single ``.env`` ``ANTHROPIC_API_KEY``: it is
-    # exactly ``claude_code``'s metered API-key auth mode AND exactly the key
-    # ``langchain_deep_agent``'s server-side Anthropic model call needs. No vendor callback, so no
-    # ``E2E_PUBLIC_BASE_URL`` (``inbound=False``).
+    # The Anthropic key serves the ``claude_code`` legs that call Anthropic.
     "claude_agent": RealService(required_env=("ANTHROPIC_API_KEY",), inbound=False),
+    # The gateway key serves the ``claude_code`` leg that reaches its model through a gateway;
+    # it toggles independently of ``claude_agent``.
+    "claude_gateway": RealService(required_env=("OPENROUTER_API_KEY",), inbound=False),
     "marketplace-github": RealService(required_env=("MP_GITHUB_TOKEN",), inbound=False),
     # Real pypi.org is public — no operator credential; the real leg only repoints
     # the index env keys, so there is nothing to loud-fail on.
@@ -291,9 +302,9 @@ class HarnessSettings(BaseSettings):
     redis_url: str = "redis://127.0.0.1:6379"
 
     # The module-capable Redis (RediSearch + RedisJSON) the langgraph redis
-    # checkpoint/store provider requires (the plain shared ``redis_url`` lacks the
-    # modules). Unset by default: the agents-redis checkpoint suite skips with a compose
-    # hint when absent. Each stack that needs it is pinned to its own logical DB here.
+    # checkpoint provider requires (the plain shared ``redis_url`` lacks the
+    # modules); ``None`` when not configured. Each stack that needs it is pinned to its
+    # own logical DB here.
     checkpoint_redis_url: str | None = None
 
     # The shared Postgres admin connection. The harness connects here to create
@@ -326,26 +337,51 @@ class HarnessSettings(BaseSettings):
     keep_stacks: bool = Field(default=False)
 
     # Opt in to the monitoring suite (requires the compose ``monitoring``
-    # profile to be up). When false, tests/monitoring is skipped at collection.
+    # profile to be up). When false, tests/monitoring is left out of the run at collection.
     monitoring: bool = Field(default=False)
 
     # Opt in to the marketplace suite (installs the tai42-marketplace registry
     # out-of-band from its pinned git source at boot and runs it as harness-managed
     # processes against the shared Redis/Postgres). When false, tests/marketplace
-    # is skipped at collection.
+    # is left out of the run at collection.
     marketplace: bool = Field(default=False)
 
+    # Opt in to the public marketplace site of the browser suite: the studio runner
+    # builds it from the sibling tai-marketplace checkout and serves it over the
+    # registry ``marketplace`` boots, so it needs that opt-in on. When false, the
+    # runner boots the registry alone and the site's specs are left out of the run.
+    marketplace_site: bool = Field(default=False)
+
     # Opt in to the fleet-consistency suite (boots the multi-worker / REPLICAS stacks
-    # under the app worker bus). When false, tests/fleet is skipped at collection.
+    # under the app worker bus). When false, tests/fleet is left out of the run at collection.
     fleet: bool = Field(default=False)
 
     # Opt in to the docker-sandbox suite (requires a live rootless-dind engine, so it runs
-    # on CI / an engine host only). When false, tests/sandbox_docker is skipped at collection.
+    # on CI / an engine host only). When false, tests/sandbox_docker is left out of the run at collection.
     sandbox_docker: bool = Field(default=False)
 
+    # The published ``claude_code`` base image the docker-provider leg runs on, as
+    # ``<name>@sha256:<digest>`` (the kind refuses a tag). Unset by default.
+    claude_base_image: str | None = None
+
+    # The ``PATH`` the sandbox-local ``claude_code`` leg gives its provider. The default is
+    # this environment's ``bin`` before the ``PATH`` the harness runs under: its ``python3``
+    # is the one that has the pinned SDK.
+    sandbox_local_base_path: str = Field(
+        default_factory=lambda: f"{sysconfig.get_path('scripts')}{os.pathsep}{os.environ['PATH']}"
+    )
+
     # Opt in to the memory suite (a long load against one stack, sampling its process
-    # tree). When false, tests/memory is skipped at collection.
+    # tree). When false, tests/memory is left out of the run at collection.
     memory: bool = Field(default=False)
+
+    # Opt in to the pinned known limitations (tests that reproduce a tracked product
+    # limitation). When false, they are left out of the run.
+    pin_limitations: bool = Field(default=False)
+
+    # The ``tai-distribution`` checkout the upgrade-path leg renders the chart and the
+    # compose bundle of. Unset, that leg is left out of the run.
+    distribution_path: str | None = None
 
     # The REAL/MOCK switch: a comma-separated list of external seams
     # (``TAI_E2E_REAL=slack,llm,stripe``) whose leg runs against the live vendor
@@ -368,6 +404,15 @@ class HarnessSettings(BaseSettings):
     # one — a bare origin or the name of a target file (see :mod:`tai42_e2e.target`).
     # Unset or empty, each stack is built by the run.
     target: str | None = None
+
+    @model_validator(mode="after")
+    def _site_needs_the_registry(self) -> Self:
+        if self.marketplace_site and not self.marketplace:
+            raise ValueError(
+                "TAI_E2E_MARKETPLACE_SITE is on while TAI_E2E_MARKETPLACE is off: the site is served over "
+                "the registry TAI_E2E_MARKETPLACE boots; turn both on"
+            )
+        return self
 
     @field_validator("target")
     @classmethod

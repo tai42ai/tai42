@@ -6,7 +6,9 @@ surfaces as a non-zero exit carrying the server message.
 
 from __future__ import annotations
 
+import errno
 import json
+import os
 from pathlib import Path
 
 import httpx
@@ -69,9 +71,91 @@ def test_put_refuses_a_missing_directory(monkeypatch: pytest.MonkeyPatch, tmp_pa
     def handler(request: httpx.Request) -> httpx.Response:
         raise AssertionError("no request should be made when the directory is missing")
 
-    result = run_cli(monkeypatch, handler, ["jq-library", "put", "--dir", str(tmp_path / "absent")])
-    assert result.exit_code != 0
-    assert "absent" in visible(result.output)
+    absent = tmp_path / "absent"
+    result = run_cli(monkeypatch, handler, ["jq-library", "put", "--dir", str(absent)])
+    assert result.exit_code == 2, result.output
+    assert f"cannot read '{absent}': [Errno 2] No such file or directory: '{absent}'" in visible(result.output)
+
+
+def test_put_refuses_a_tree_with_a_folder_it_cannot_read(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    tree = _tree(tmp_path / "lib", {"words.jq": "def shout: 1;\n", "text/trim.jq": "def trim_both: 2;\n"})
+    locked = tree / "text"
+    scandir = os.scandir
+
+    def scandir_refusing_the_locked_folder(path):
+        if Path(path) == locked:
+            raise PermissionError(13, "Permission denied", str(path))
+        return scandir(path)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise AssertionError("no request should be made when a folder of the tree cannot be read")
+
+    monkeypatch.setattr(os, "scandir", scandir_refusing_the_locked_folder)
+    result = run_cli(monkeypatch, handler, ["jq-library", "put", "--dir", str(tree)])
+    assert result.exit_code == 2, result.output
+    assert f"cannot read '{tree}': [Errno 13] Permission denied: '{locked}'" in visible(result.output)
+
+
+def _refuse_put(request: httpx.Request) -> httpx.Response:
+    raise AssertionError("no request should be made when an entry of the tree cannot be read")
+
+
+def _put_refused_naming(monkeypatch: pytest.MonkeyPatch, tree: Path, entry: Path, cause: OSError) -> None:
+    result = run_cli(monkeypatch, _refuse_put, ["jq-library", "put", "--dir", str(tree)])
+    assert result.exit_code == 2, result.output
+    assert f"cannot read '{entry}': {cause}" in visible(result.output)
+
+
+def _stat_refusing(monkeypatch: pytest.MonkeyPatch, refused: Path) -> PermissionError:
+    """Make ``os.stat`` refuse ``refused`` as it refuses an entry behind a folder the user cannot search."""
+    stat = os.stat
+    denied = PermissionError(13, "Permission denied", str(refused))
+
+    def stat_refusing_the_entry(path, *args, **kwargs):
+        if Path(path) == refused:
+            raise denied
+        return stat(path, *args, **kwargs)
+
+    monkeypatch.setattr(os, "stat", stat_refusing_the_entry)
+    return denied
+
+
+def test_put_refuses_a_jq_file_in_a_folder_it_may_list_but_not_search(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    tree = _tree(tmp_path / "lib", {"words.jq": "def shout: 1;\n", "text/trim.jq": "def trim_both: 2;\n"})
+    entry = tree / "text" / "trim.jq"
+    denied = _stat_refusing(monkeypatch, entry)
+
+    _put_refused_naming(monkeypatch, tree, entry, denied)
+
+
+def test_put_refuses_a_jq_link_into_a_folder_it_cannot_search(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    tree = _tree(tmp_path / "lib", {"words.jq": "def shout: 1;\n"})
+    _tree(tmp_path / "locked", {"trim.jq": "def trim_both: 2;\n"})
+    entry = tree / "trim.jq"
+    entry.symlink_to(tmp_path / "locked" / "trim.jq")
+    denied = _stat_refusing(monkeypatch, entry)
+
+    _put_refused_naming(monkeypatch, tree, entry, denied)
+
+
+def test_put_refuses_a_jq_link_that_loops(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    tree = _tree(tmp_path / "lib", {"words.jq": "def shout: 1;\n"})
+    entry = tree / "loop.jq"
+    entry.symlink_to(entry)
+
+    _put_refused_naming(monkeypatch, tree, entry, OSError(errno.ELOOP, os.strerror(errno.ELOOP), str(entry)))
+
+
+def test_put_refuses_a_jq_link_to_nothing(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
+    tree = _tree(tmp_path / "lib", {"words.jq": "def shout: 1;\n"})
+    entry = tree / "gone.jq"
+    entry.symlink_to(tmp_path / "nowhere.jq")
+
+    _put_refused_naming(
+        monkeypatch, tree, entry, FileNotFoundError(errno.ENOENT, os.strerror(errno.ENOENT), str(entry))
+    )
 
 
 def test_put_requires_the_directory(monkeypatch: pytest.MonkeyPatch) -> None:

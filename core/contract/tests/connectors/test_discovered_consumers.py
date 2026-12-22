@@ -1,39 +1,60 @@
-"""A discovered provider descriptor is accepted by every contract model that carries a descriptor."""
+"""The connector block's consumers: the manifest's installed connectors and a plugin item."""
 
 from __future__ import annotations
 
 from typing import Any
+
+import pytest
 
 from tai42_contract.manifest import Manifest
 from tai42_contract.plugins import PluginItem, PluginItemKind
 
 _DISCOVERED: dict[str, Any] = {
     "id": "remote",
-    "display_name": "Remote",
-    "kind": "oauth",
-    "origin": "community",
-    "category": "dev",
+    "category": "other",
+    "ways": [{"id": "signin", "label": "Sign in", "credential": {"kind": "oauth", "oauth": {}}}],
     "sub_services": {
-        "files": {
-            "id": "files",
-            "display_name": "Files",
-            "mcp_server": {"type": "http", "url": "https://mcp.example.com/mcp"},
+        "tools": {
+            "id": "tools",
+            "display_name": "Tools",
+            "mcp_server": {"type": "http", "url": "https://mcp.example.invalid/mcp"},
         }
     },
 }
 
 
-def test_the_manifest_accepts_a_discovered_connector():
-    manifest = Manifest.model_validate({"connectors": [_DISCOVERED]})
-    assert manifest.connectors[0].is_discovered
-    dumped = manifest.model_dump(mode="json")
-    assert dumped["connectors"][0]["oauth"] is None
-    assert dumped["connectors"][0]["icon_url"] is None
+def _entry(**overrides: object) -> dict[str, object]:
+    entry: dict[str, object] = {
+        "item": "remote",
+        "cardinality": "one",
+        "display_name": "Remote",
+        "connector": _DISCOVERED,
+    }
+    entry.update(overrides)
+    return entry
 
 
-def test_a_plugin_item_carries_a_discovered_connector():
+def test_the_manifest_lists_an_installed_connector():
+    manifest = Manifest.model_validate({"connectors": [_entry()]})
+    assert manifest.connectors[0].connector.is_discovered
+    assert manifest.connectors[0].cardinality == "one"
+    assert manifest.model_dump(mode="json")["connectors"][0]["icon_url"] is None
+
+
+def test_the_manifest_refuses_two_entries_of_one_connector():
+    with pytest.raises(ValueError, match="duplicate connector id 'remote'"):
+        Manifest.model_validate({"connectors": [_entry(), _entry(item="other")]})
+
+
+def test_an_installed_connector_without_a_way_is_refused_naming_its_item():
+    with pytest.raises(ValueError, match="plugin item remote: connector remote declares no way"):
+        Manifest.model_validate({"connectors": [_entry(connector={**_DISCOVERED, "ways": []})]})
+
+
+def test_an_mcp_server_item_ships_a_discovered_connector_and_serves_its_sub_services():
     item = PluginItem.model_validate(
-        {"kind": PluginItemKind.CONNECTOR, "name": "remote", "provider": _DISCOVERED, "description": "A connector."}
+        {"kind": PluginItemKind.MCP_SERVER, "name": "remote", "connector": _DISCOVERED, "description": "A server."}
     )
-    assert item.provider is not None
-    assert item.provider.is_discovered
+    assert item.connector is not None
+    assert item.connector.is_discovered
+    assert item.mcp is None

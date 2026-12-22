@@ -15,7 +15,7 @@ door; the inbound-attachment shots drive the composer's real upload + send over 
 storage-local blob provider), so a visitor attaches, uploads, and sends exactly as in a
 browser, in the light theme the docs page shows.
 
-What the media-card capture does, all through the plugin's own public doors and the proven e2e harness:
+What the media-card capture does, all through the plugin's own public routes and the proven e2e harness:
 
 * Boots a channel stack carrying ``tai42_channel_web`` (the same ``build_channel_stack``
   profile the channel e2e suite runs on), so the web chat page, the SSE stream, and the
@@ -267,7 +267,7 @@ def _web_media_stack(infra: Infra, root: Path) -> Iterator[tuple[TaiStack, str]]
 
 
 def _create_capture_web_route(stack: TaiStack, root_token: str) -> str:
-    """Mint an execution key and a tool-target web route on a fresh identity, returning that identity.
+    """Mint a runs_as key and a tool-target web route on a fresh identity, returning that identity.
 
     The visitor's send bridges to this route; the tool target dispatches deterministically (no LLM),
     replying ``ok`` — the capture reads only the visitor's own inbound frame, not the reply.
@@ -285,16 +285,15 @@ def _create_capture_web_route(stack: TaiStack, root_token: str) -> str:
         timeout=15.0,
     )
     if minted.status_code != 200:
-        raise RuntimeError(f"minting the capture execution key failed (HTTP {minted.status_code}): {minted.text[:500]}")
+        raise RuntimeError(f"minting the capture runs_as key failed (HTTP {minted.status_code}): {minted.text[:500]}")
     route = httpx.post(
         f"{admin}/api/conversations/{route_name}",
         headers=headers,
         json={
-            "door": "channel",
+            "door": "channel:web",
             "target_kind": "tool",
             "target_name": "e2e_record",
-            "execution_key": exec_key,
-            "channel": "web",
+            "runs_as": exec_key,
             "our_identity": identity,
             "start_expr": {"content": '{key: "capture", value: "noop"}'},
             "reply_expr": {"content": '"ok"'},

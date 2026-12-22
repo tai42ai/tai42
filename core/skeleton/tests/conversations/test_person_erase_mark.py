@@ -11,31 +11,39 @@ import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from tai42_contract.channels import ChannelNotification
 from tai42_contract.conversations import PersonAddress, TargetConversationConfig
+from tai42_kit.time_testing import wait_reached
 
-from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.channels.notify import notify_user
-from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.persons import PairingTarget, PersonErasingError
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.operations import conversations as ops
-from tai42_skeleton.operations.conversations import threads_delete as threads_delete_module
 from tai42_skeleton.operations.errors import ConflictError, NotFoundError
 
-from .conftest import FakeChannel, LuaEnv, _channel_route, create_record, pause_call, send_records, standing_person
+from .conftest import (
+    FakeChannel,
+    LuaEnv,
+    _channel_route,
+    create_record,
+    fail_person_state_erase_once,
+    install_send_channel,
+    pause_call,
+    send_records,
+    standing_person,
+)
+
+# Every ``notify_user`` send also writes the in-app notifications feed, and with its interactions
+# store configured an erase also cancels the parks on the threads it deletes.
+pytestmark = pytest.mark.usefixtures("sink_redis", "interactions_parks", "delivery_spawns_closed")
 
 _PERSON = "15550002222"
 _ADDRESS = f"+{_PERSON}"
 _IDENTITY = "+15550001111"
 _PERSON_THREAD = person_thread_id(_PERSON)
 _TARGET = PairingTarget(target_kind="agent", target_name="echo")
-
-
-@pytest.fixture(autouse=True)
-def _no_grace_confirms(monkeypatch):
-    monkeypatch.setattr(delivery_module, "_spawn", lambda coro: coro.close())
 
 
 @pytest.fixture(autouse=True)
@@ -50,7 +58,7 @@ async def _standing(lua_env: LuaEnv, person_id: str = _PERSON, **update):
     )
     person = standing_person(person_id, "line", target_name="echo")
     second = person.addresses[0].model_copy(
-        update={"door": "api", "channel": None, "our_identity": None, "address": "alice/u-7", "routes": ["chat"]}
+        update={"door": "api:conversations-messages", "our_identity": None, "address": "alice/u-7", "routes": ["chat"]}
     )
     person = person.model_copy(update={"addresses": [*person.addresses, second], **update})
     await lua_env.seed_person(person)
@@ -59,7 +67,7 @@ async def _standing(lua_env: LuaEnv, person_id: str = _PERSON, **update):
 
 async def _lookup(lua_env: LuaEnv, address: str = _ADDRESS):
     return await lua_env.manager.persons.get_person(
-        _TARGET, door="channel", channel="twilio", our_identity=_IDENTITY, address=address
+        _TARGET, door="channel:twilio", our_identity=_IDENTITY, address=address
     )
 
 
@@ -114,11 +122,11 @@ async def test_an_inbound_written_before_the_mark_refuses_the_erase_and_gives_th
     monkeypatch.setattr(intake_module, "_schedule_turn", _schedule)
     marking = pause_call(monkeypatch, lua_env.manager.persons, "mark_erasing")
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    await marking.reached.wait()
+    await wait_reached(marking.reached, "the erase's mark")
     accepted = await intake_module.accept(
         "twilio", _IDENTITY, _ADDRESS, _ADDRESS, "hi", "PID1", medium_message_id=None, reply_to_medium_message_id=None
     )
-    marking.go.set()
+    marking.release()
 
     with pytest.raises(ConflictError, match="has a turn in flight"):
         await erase
@@ -135,17 +143,8 @@ async def test_an_inbound_written_before_the_mark_refuses_the_erase_and_gives_th
 async def test_an_interrupted_erase_keeps_the_mark_and_a_retry_finishes_it(lua_env, monkeypatch, checkpoint_saver):
     await lua_env.manager.put_route(_channel_route())
     await _standing(lua_env)
-    monkeypatch.setattr(notify_module, "resolve_channel", lambda name: FakeChannel())
-    real_state_erase = threads_delete_module._erase_person_state
-    calls: list[str] = []
-
-    async def _failing_once(*args, **kwargs):
-        calls.append("state")
-        if len(calls) == 1:
-            raise RuntimeError("the states store is unreachable")
-        return await real_state_erase(*args, **kwargs)
-
-    monkeypatch.setattr(threads_delete_module, "_erase_person_state", _failing_once)
+    install_send_channel(monkeypatch, FakeChannel())
+    fail_person_state_erase_once(monkeypatch)
 
     with pytest.raises(RuntimeError, match="the states store is unreachable"):
         await ops.delete_conversation_person(_PERSON)
@@ -153,7 +152,7 @@ async def test_an_interrupted_erase_keeps_the_mark_and_a_retry_finishes_it(lua_e
     settings = lua_env.store.settings
     assert await lua_env.redis.exists(settings.keyspace.person_key(_PERSON)) == 1
     assert await lua_env.redis.exists(settings.keyspace.person_erasing_key(_PERSON)) == 1
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     [sent] = await send_records(lua_env)
     assert sent.thread_id == route_thread_id("line", _ADDRESS)
     with pytest.raises(NotFoundError):
@@ -182,9 +181,8 @@ async def test_a_merge_landing_before_the_mark_is_erased_on_every_route_the_merg
         update={
             "addresses": [
                 PersonAddress(
-                    door="channel",
+                    door="channel:twilio",
                     routes=["line-b"],
-                    channel="twilio",
                     our_identity="+15550009999",
                     address="+15550003333",
                     linked_at=datetime.now(UTC),
@@ -195,7 +193,7 @@ async def test_a_merge_landing_before_the_mark_is_erased_on_every_route_the_merg
     await lua_env.seed_person(other)
     marking = pause_call(monkeypatch, lua_env.manager.persons, "mark_erasing")
     erase = asyncio.ensure_future(ops.delete_conversation_person(_PERSON))
-    await marking.reached.wait()
+    await wait_reached(marking.reached, "the erase's mark")
 
     survivor = await lua_env.manager.persons.merge(other.person_id, _PERSON)
     assert survivor.person_id == _PERSON
@@ -205,10 +203,9 @@ async def test_a_merge_landing_before_the_mark_is_erased_on_every_route_the_merg
         ConversationRecord(
             message_id="after-link-1",
             route_name="line-b",
-            door="channel",
+            door="channel:twilio",
             thread_id=_PERSON_THREAD,
             client_address="+15550003333",
-            channel="twilio",
             our_identity="+15550009999",
             origin="client",
             inbound_text="hi",
@@ -220,7 +217,7 @@ async def test_a_merge_landing_before_the_mark_is_erased_on_every_route_the_merg
         ),
         route=other_route,
     )
-    marking.go.set()
+    marking.release()
 
     assert (await erase)["erased"] is True
 
@@ -272,7 +269,7 @@ async def test_a_detach_from_a_marked_person_is_refused_and_writes_no_fresh_pers
     assert await persons.mark_erasing(_PERSON) is True
 
     with pytest.raises(PersonErasingError):
-        await persons.detach(_PERSON, door="channel", channel="twilio", our_identity=_IDENTITY, address=_ADDRESS)
+        await persons.detach(_PERSON, door="channel:twilio", our_identity=_IDENTITY, address=_ADDRESS)
 
     assert await _person_rows(lua_env) == {_PERSON}
     assert await _index_names(lua_env, _PERSON) == fields
@@ -295,9 +292,8 @@ async def test_a_first_contact_while_another_person_is_marked_creates_a_fresh_pe
     persons = lua_env.manager.persons
     assert await persons.mark_erasing(_PERSON) is True
     row = PersonAddress(
-        door="channel",
+        door="channel:twilio",
         routes=["line"],
-        channel="twilio",
         our_identity=_IDENTITY,
         address="+15550004444",
         linked_at=datetime.now(UTC),

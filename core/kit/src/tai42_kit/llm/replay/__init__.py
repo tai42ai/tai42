@@ -1,6 +1,6 @@
 """Record a deployment's model calls to files and answer the same calls from them, for tests.
 
-``MODEL_REPLAY_MODE`` (:class:`~tai42_kit.llm.settings.ModelReplaySettings`) selects it for the whole
+``MODEL_REPLAY_MODE`` (:class:`~tai42_kit.model_replay_settings.ModelReplaySettings`) selects it for the whole
 process: ``off`` leaves every model as its vendor built it; ``record`` answers a recorded call from its
 file and makes and records any other; ``replay`` answers a recorded call and refuses any other with
 :class:`ModelCallNotRecordedError`, so no live call is made. The chat, embedding and classifier

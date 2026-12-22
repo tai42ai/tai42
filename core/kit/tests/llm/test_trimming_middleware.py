@@ -4,18 +4,26 @@ short-circuit. Plus the _build_middleware unsupported-method guard.
 """
 
 import logging
+from typing import Any
 
 import pytest
-
-pytest.importorskip("langgraph")
-
-from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, RemoveMessage, SystemMessage
+from langchain_core.messages import (
+    AIMessage,
+    AnyMessage,
+    HumanMessage,
+    RemoveMessage,
+    SystemMessage,
+    ToolMessage,
+)
 from langgraph.graph.message import REMOVE_ALL_MESSAGES
 from langgraph.runtime import Runtime
+from pydantic import ValidationError
 
 from tai42_kit.llm.middleware import context_overflow as co
 from tai42_kit.llm.middleware import trimming as tr
 from tai42_kit.llm.middleware.trimming import TrimmingBudgetTooSmallError, TrimmingMiddleware
+from tai42_kit.llm.settings import TrimmingMiddlewareSettings
+from tai42_kit.settings import reset_all_settings
 
 # before_model ignores the runtime (noqa ARG002); a default-constructed Runtime
 # satisfies the parameter type without needing a live graph execution context.
@@ -78,7 +86,7 @@ def test_partial_trim_keeps_newest_human_and_warns(caplog):
     # The partial trim is announced, naming the count and the budget.
     assert len(caplog.records) == 1
     warning = caplog.records[0].getMessage()
-    assert "dropped 2 message" in warning
+    assert "1 of 3 message" in warning
     assert "30-token budget" in warning
     assert "TRIMMING_MIDDLEWARE_MAX_TOKENS" in warning
 
@@ -193,3 +201,175 @@ async def test_abefore_model_reuses_sync_path():
 async def test_build_middleware_rejects_unknown_method():
     with pytest.raises(ValueError, match="Unsupported context-overflow method"):
         await co._build_middleware("bogus")
+
+
+def test_the_first_strategy_counts_the_system_prompt_and_trims(monkeypatch):
+    monkeypatch.setenv("TRIMMING_MIDDLEWARE_STRATEGY", "first")
+    reset_all_settings()
+    msgs: list[AnyMessage] = [HumanMessage("a", id="1"), AIMessage("b " * 40, id="2"), HumanMessage("c", id="3")]
+    budget = tr.count_tokens_approximately(msgs)
+
+    assert TrimmingMiddleware(max_tokens=budget).before_model({"messages": msgs}, _RUNTIME) is None
+    prompted = TrimmingMiddleware(system_prompt=SystemMessage("s"), max_tokens=budget)
+    update = prompted.before_model({"messages": msgs}, _RUNTIME)
+
+    assert update is not None
+    assert [m.id for m in update["messages"][1:]] == ["1", "3"]
+
+
+def _tool_turn(name: str, result: str) -> list[AnyMessage]:
+    call = {"name": "look", "args": {}, "id": name}
+    return [AIMessage("", id=f"{name}-call", tool_calls=[call]), ToolMessage(result, id=name, tool_call_id=name)]
+
+
+def _kept_by_first(messages: list[AnyMessage], budget: int, **options: Any) -> list[str | None]:
+    middleware = TrimmingMiddleware(strategy="first", max_tokens=budget, **options)
+    update = middleware.before_model({"messages": messages}, _RUNTIME)
+    return [m.id for m in (messages if update is None else update["messages"][1:])]
+
+
+def test_the_first_strategy_keeps_the_current_turn_whole_and_the_earliest_messages_beside_it():
+    turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("found", "r " * 20)]
+    msgs: list[AnyMessage] = [HumanMessage("a", id="1"), AIMessage("b", id="2"), HumanMessage("c " * 40, id="3"), *turn]
+    kept_turn = [m.id for m in turn]
+    turn_tokens = tr.count_tokens_approximately(turn)
+    whole = tr.count_tokens_approximately(msgs)
+
+    assert _kept_by_first(msgs, whole) == [m.id for m in msgs]
+    assert _kept_by_first(msgs, whole - 1) == ["1", "2", *kept_turn]
+    assert _kept_by_first(msgs, turn_tokens) == kept_turn
+    assert _kept_by_first(msgs, whole - 1, end_on="human") == ["1", "2", "now"]
+
+
+def test_the_first_strategy_keeps_no_earlier_tool_call_without_its_result():
+    turn: list[AnyMessage] = [HumanMessage("now", id="now")]
+    msgs: list[AnyMessage] = [HumanMessage("a", id="1"), *_tool_turn("old", "r " * 40), *turn]
+
+    assert _kept_by_first(msgs, tr.count_tokens_approximately(msgs) - 1) == ["1", "now"]
+
+
+@pytest.mark.parametrize("end", ["the person's message", "a tool's result"])
+def test_the_first_strategy_cuts_the_last_message_of_a_turn_over_the_budget_where_it_may(end: str):
+    long = "\n".join(["word"] * 200)
+    turn: list[AnyMessage] = [HumanMessage(long, id="now")]
+    if end == "a tool's result":
+        turn = [HumanMessage("now", id="now"), *_tool_turn("found", long)]
+    middleware = TrimmingMiddleware(strategy="first", max_tokens=100, allow_partial=True)
+
+    update = middleware.before_model({"messages": [HumanMessage("a", id="1"), *turn]}, _RUNTIME)
+
+    assert update is not None
+    kept = update["messages"][1:]
+    assert [m.id for m in kept] == [m.id for m in turn]
+    assert 0 < len(kept[-1].content) < len(long)
+    assert tr.count_tokens_approximately(kept) <= 100
+
+
+def test_the_first_strategy_raises_where_a_cut_would_lose_a_message_of_the_turn():
+    long = "\n".join(["word"] * 200)
+    turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("one", long), *_tool_turn("two", "r")]
+    middleware = TrimmingMiddleware(strategy="first", max_tokens=100, allow_partial=True)
+
+    with pytest.raises(TrimmingBudgetTooSmallError, match="and the messages after it"):
+        middleware.before_model({"messages": turn}, _RUNTIME)
+
+
+@pytest.mark.parametrize("strategy", ["first", "last"])
+def test_a_turn_over_the_budget_raises_with_the_tokens_the_whole_turn_needs(strategy: str):
+    turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("found", "r " * 40)]
+    needed = tr.count_tokens_approximately(turn)
+    middleware = TrimmingMiddleware(strategy=strategy, max_tokens=needed - 1)
+
+    with pytest.raises(
+        TrimmingBudgetTooSmallError,
+        match=rf"cannot fit the newest human message and the messages after it \({needed} tokens needed\)",
+    ):
+        middleware.before_model({"messages": [HumanMessage("a", id="1"), *turn]}, _RUNTIME)
+
+
+_LONG_LINE = "w" * 900
+_IMAGE = {"type": "image", "url": "https://example.com/a.png"}
+
+
+@pytest.mark.parametrize(
+    ("strategy", "content"),
+    [
+        ("first", f"\n{_LONG_LINE}"),
+        ("last", f"{_LONG_LINE}\n"),
+        ("first", [{"type": "text", "text": " "}, {"type": "text", "text": _LONG_LINE}]),
+        ("last", [{"type": "text", "text": _LONG_LINE}, {"type": "text", "text": ""}]),
+        ("first", [_IMAGE, {"type": "text", "text": _LONG_LINE}]),
+        ("last", [{"type": "text", "text": _LONG_LINE}, _IMAGE]),
+    ],
+    ids=["blank first line", "blank last line", "blank first block", "empty last block", "image first", "image last"],
+)
+def test_a_cut_that_would_leave_none_of_the_persons_text_raises(strategy: str, content: Any):
+    middleware = TrimmingMiddleware(strategy=strategy, max_tokens=150, allow_partial=True)
+
+    with pytest.raises(TrimmingBudgetTooSmallError, match="the newest human message"):
+        middleware.before_model({"messages": [HumanMessage(content, id="now")]}, _RUNTIME)
+
+
+def test_a_cut_that_would_leave_none_of_a_tool_results_text_raises():
+    turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("found", f"\n{_LONG_LINE}")]
+    middleware = TrimmingMiddleware(strategy="first", max_tokens=150, allow_partial=True)
+
+    with pytest.raises(TrimmingBudgetTooSmallError, match="and the messages after it"):
+        middleware.before_model({"messages": turn}, _RUNTIME)
+
+
+@pytest.mark.parametrize(
+    ("strategy", "earlier", "options", "kept"),
+    [
+        ("first", [HumanMessage("a", id="1"), AIMessage(f"\n{_LONG_LINE}", id="2")], {}, ["1", "now"]),
+        ("last", [HumanMessage(f"{_LONG_LINE}\n", id="1"), AIMessage("b", id="2")], {}, ["2", "now"]),
+        ("last", [HumanMessage(f"{_LONG_LINE}\n", id="1"), AIMessage("b", id="2")], {"start_on": "human"}, ["now"]),
+    ],
+    ids=["the first strategy", "the last strategy", "a start constraint"],
+)
+def test_an_earlier_message_a_cut_would_empty_is_dropped(
+    strategy: str, earlier: list[AnyMessage], options: dict[str, Any], kept: list[str]
+):
+    middleware = TrimmingMiddleware(strategy=strategy, max_tokens=100, allow_partial=True, **options)
+
+    update = middleware.before_model({"messages": [*earlier, HumanMessage("c", id="now")]}, _RUNTIME)
+
+    assert update is not None
+    assert [m.id for m in update["messages"][1:]] == kept
+
+
+def test_the_last_strategy_cuts_the_persons_message_where_it_may():
+    long = "\n".join(["word"] * 200)
+    middleware = TrimmingMiddleware(strategy="last", max_tokens=100, allow_partial=True)
+
+    update = middleware.before_model({"messages": [HumanMessage(long, id="now")]}, _RUNTIME)
+
+    assert update is not None
+    [kept] = update["messages"][1:]
+    assert kept.text.strip()
+    assert long.endswith(kept.text)
+
+
+@pytest.mark.parametrize("dropped", [1, 2, 3, 4])
+def test_the_last_strategy_keeps_no_tool_result_without_its_call(dropped: int):
+    calls = [{"name": "look", "args": {}, "id": name} for name in ("r1", "r2")]
+    msgs: list[AnyMessage] = [
+        HumanMessage("a", id="1"),
+        AIMessage("", id="calls", tool_calls=calls),
+        ToolMessage("r", id="r1", tool_call_id="r1"),
+        ToolMessage("r", id="r2", tool_call_id="r2"),
+        AIMessage("b", id="2"),
+        HumanMessage("c", id="now"),
+    ]
+    middleware = TrimmingMiddleware(max_tokens=tr.count_tokens_approximately(msgs[dropped:]))
+
+    update = middleware.before_model({"messages": msgs}, _RUNTIME)
+
+    assert update is not None
+    whole = ["calls", "r1", "r2"] if dropped == 1 else []
+    assert [m.id for m in update["messages"][1:]] == [*whole, "2", "now"]
+
+
+def test_a_start_constraint_with_the_first_strategy_is_refused():
+    with pytest.raises(ValidationError, match="TRIMMING_MIDDLEWARE_START_ON needs TRIMMING_MIDDLEWARE_STRATEGY=last"):
+        TrimmingMiddlewareSettings(strategy="first", start_on="human")

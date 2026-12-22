@@ -109,7 +109,7 @@ class MigrationFailedError(StatesError):
 
 
 class DeclarationInUseError(StatesError):
-    """A declaration delete or subject-kind removal was refused because records still reference it (409)."""
+    """A state's delete or change was refused because a consumer, a record or a pending save still uses it (409)."""
 
     __tai_error_kind__ = ErrorKind.CONFLICT
 

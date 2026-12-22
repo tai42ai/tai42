@@ -36,8 +36,9 @@ from tai42_skeleton.states.service.migration import (
     nothing_to_migrate,
     record_migrator,
 )
+from tai42_skeleton.states.store.held_saves import HeldUnderLock, uncounted_saves_refusal
 from tai42_skeleton.states.store.migrations import RecordMigration
-from tai42_skeleton.states.store.schema_change import ChangedDeclaration, Decide, HeldUnderLock, WriteRow
+from tai42_skeleton.states.store.schema_change import ChangedDeclaration, Decide, WriteRow
 
 logger = logging.getLogger(__name__)
 
@@ -80,7 +81,7 @@ class _SchemaChangeMixin(_StatesServiceBase):
         saved = await self._store.change_declaration_guarded(
             change.state,
             effective_schema=change.effective_schema,
-            decide=_decision(change, held_saves, migrating=migration is not None, creates=creates, check=check),
+            decide=change_decision(change, held_saves, migrating=migration is not None, creates=creates, check=check),
             write_row=write_row,
             held_saves=held_saves,
             migration=None
@@ -109,7 +110,7 @@ class _SchemaChangeMixin(_StatesServiceBase):
         return saved
 
 
-def _decision(
+def change_decision(
     change: SchemaChange,
     held_saves: list[HeldPendingSave],
     *,
@@ -132,11 +133,8 @@ def _decision(
                 raise StateNotFoundError(f"no state declared as {change.state!r}")
             return
         changed = canonical(existing["effective_schema"]) != canonical(change.effective_schema)
-        if held.written_since and (changed or migrating or check is not None):
-            raise DeclarationInUseError(
-                f"state {change.state!r} has pending save(s) {held.written_since} written while its schema was "
-                f"being changed; retry the {change.act}"
-            )
+        if held.uncounted and (changed or migrating or check is not None):
+            raise uncounted_saves_refusal(change.state, held, act=change.act)
         judged = changed and bool(per_kind) and not migrating
         if judged:
             change.refuse_lost_fields(existing["effective_schema"])

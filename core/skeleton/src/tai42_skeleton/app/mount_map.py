@@ -26,10 +26,11 @@ A resolved PUBLIC route under any reserved prefix fails the map build loudly.
 from __future__ import annotations
 
 import contextlib
-import importlib.resources
+import importlib.util
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tai42_contract.plugins import PluginItem, PluginItemKind, PluginSpec, RouteDecl
@@ -42,7 +43,7 @@ if TYPE_CHECKING:
 
 # The item kinds whose module registers HTTP routes: a router always declares
 # routes, a channel optionally does. Every other kind never mounts a route.
-_ROUTE_CARRYING_KINDS = frozenset({PluginItemKind.CHANNEL, PluginItemKind.ROUTER})
+ROUTE_CARRYING_KINDS = frozenset({PluginItemKind.CHANNEL, PluginItemKind.ROUTER})
 
 
 def resolved_api_path(base: str, path: str) -> str:
@@ -177,7 +178,7 @@ async def build_mount_map(
     for module in manifest_modules:
         if module in resolved:
             continue
-        spec = _packaged_spec_for_module(module)
+        spec = packaged_spec_for_module(module)
         if spec is None:
             continue
         item = _route_item_for_module(spec, module)
@@ -205,24 +206,42 @@ def _binding_for_item(ref: str, item: PluginItem, route_mounts: Mapping[str, str
 
 def _route_item_for_module(spec: PluginSpec, module: str) -> PluginItem | None:
     for item in spec.provides:
-        if item.kind in _ROUTE_CARRYING_KINDS and item.module == module:
+        if item.kind in ROUTE_CARRYING_KINDS and item.module == module:
             return item
     return None
 
 
-def _packaged_spec_for_module(module: str) -> PluginSpec | None:
+def packaged_spec_for_module(module: str) -> PluginSpec | None:
     """The ``PluginSpec`` packaged beside the module's top-level import package.
 
     Named ``<top_level>/tai-plugin.yml``, or ``None`` when the package ships none (an operator-authored module).
+    Located through the import finders without importing the package, so reading a spec runs no plugin code.
     """
     top_level = module.partition(".")[0]
-    try:
-        resource = importlib.resources.files(top_level).joinpath(PLUGIN_SPEC_FILENAME)
-    except (ModuleNotFoundError, ImportError):
+    package_spec = importlib.util.find_spec(top_level)
+    if package_spec is None or not package_spec.submodule_search_locations:
         return None
-    if not resource.is_file():
-        return None
-    return parse_plugin_spec(resource.read_text(encoding="utf-8"), source=f"{top_level}/{PLUGIN_SPEC_FILENAME}")
+    for location in package_spec.submodule_search_locations:
+        resource = Path(location) / PLUGIN_SPEC_FILENAME
+        if resource.is_file():
+            return parse_plugin_spec(resource.read_text(encoding="utf-8"), source=f"{top_level}/{PLUGIN_SPEC_FILENAME}")
+    return None
+
+
+def spec_route_item_modules(spec: PluginSpec) -> list[str]:
+    """The module of every route-carrying item ``spec`` declares, in declaration order."""
+    # A route-carrying kind is a module-payload kind, which the item model requires a module of.
+    return [item.module for item in spec.provides if item.kind in ROUTE_CARRYING_KINDS and item.module is not None]
+
+
+def route_item_modules(module: str) -> frozenset[str]:
+    """The module of every route-carrying item the plugin packaged beside ``module`` declares.
+
+    A route-carrying item's module imports only under its own mount binding, so only its own manifest entry
+    imports it. Empty when the package ships no ``tai-plugin.yml``.
+    """
+    spec = packaged_spec_for_module(module)
+    return frozenset() if spec is None else frozenset(spec_route_item_modules(spec))
 
 
 def package_mounts(package: str, routes: Iterable[RouteMetadata]) -> dict[str, str]:
@@ -233,7 +252,7 @@ def package_mounts(package: str, routes: Iterable[RouteMetadata]) -> dict[str, s
     Pass the committed generation (``RouteRegistry.live_routes``), never the dedup map, which keeps a remapped or
     dropped item's old rows.
     """
-    spec = _packaged_spec_for_module(package)
+    spec = packaged_spec_for_module(package)
     if spec is None:
         return {}
     bases: dict[str, set[str]] = {}

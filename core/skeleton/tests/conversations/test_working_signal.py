@@ -9,6 +9,7 @@ import math
 
 import pytest
 from tai42_contract.channels import ChannelDeliveryError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
@@ -137,7 +138,7 @@ async def test_a_channel_with_no_expiry_never_loops(monkeypatch):
 async def test_an_api_door_record_never_loops(monkeypatch):
     channel = CountingChannel()
     install_app(monkeypatch, channel)
-    rec = record(door="api", channel=None, provider_message_id=None)
+    rec = record(door="api:conversations-messages", provider_message_id=None)
 
     working_signal.start_turn(rec)
 
@@ -300,7 +301,7 @@ async def test_stop_cancels_a_running_loop_and_the_clear_fires(monkeypatch):
 
     async def _parking_sleep(delay: float) -> None:
         reached_sleep.set()
-        await release.wait()
+        await park_until(release)
 
     monkeypatch.setattr(asyncio, "sleep", _parking_sleep)
     rec = record()
@@ -308,7 +309,7 @@ async def test_stop_cancels_a_running_loop_and_the_clear_fires(monkeypatch):
     working_signal.start_turn(rec)
     task = working_signal._SIGNALS[rec.message_id].task
     assert task is not None
-    await asyncio.wait_for(reached_sleep.wait(), timeout=1.0)
+    await asyncio.wait_for(reached_sleep.wait(), timeout=WAIT_TIMEOUT_S)
 
     working_signal.stop(rec.message_id)
     with contextlib.suppress(asyncio.CancelledError):
@@ -330,7 +331,7 @@ async def test_a_stop_during_the_first_assert_still_clears_once(monkeypatch):
     working_signal.start_turn(rec)
     task = working_signal._SIGNALS[rec.message_id].task
     assert task is not None
-    await asyncio.wait_for(channel.entered.wait(), timeout=1.0)
+    await asyncio.wait_for(channel.entered.wait(), timeout=WAIT_TIMEOUT_S)
 
     working_signal.stop(rec.message_id)
     with contextlib.suppress(asyncio.CancelledError):

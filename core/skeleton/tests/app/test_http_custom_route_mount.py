@@ -11,6 +11,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from tai42_contract.plugins import RouteDecl
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.mount_map import MountBinding, MountRegistrationError, bind_module
@@ -26,8 +27,7 @@ async def _handler(request: Request) -> Response:
 class _FakeFastMCP:
     def __init__(self) -> None:
         self.calls: list[tuple[str, tuple[str, ...]]] = []
-        # Mirror FastMCP's real route table so the savepoint/rollback path exercises
-        # the same append-then-truncate contract the production surface reaches into.
+        # Mirror FastMCP's real route table: the surface's in-place edits reach into it.
         self._additional_http_routes: list[Route] = []
 
     def custom_route(self, path: str, methods: list[str], name: str | None, include_in_schema: bool):
@@ -65,6 +65,7 @@ def _register(surface: HttpSurface, path: str, methods: list[str], **extra: obje
         tags=["t"],
         response_model=None,
         no_body_reason="test fixture: response body not under test",
+        door=TEST_ROUTES_DOOR.name,
         **extra,  # type: ignore[arg-type]
     )(_handler)
 
@@ -154,7 +155,13 @@ def test_declared_route_resolves_through_the_full_facade(monkeypatch: pytest.Mon
 
     with bind_module(_binding()):
         app.http.custom_route(
-            "/ping", ["GET"], summary="s", tags=["t"], response_model=None, no_body_reason="test fixture"
+            "/ping",
+            ["GET"],
+            summary="s",
+            tags=["t"],
+            response_model=None,
+            no_body_reason="test fixture",
+            door=TEST_ROUTES_DOOR.name,
         )(_handler)
 
     meta = registry.match("/api/acme/one/ping", "GET")
@@ -167,80 +174,6 @@ def test_declared_route_resolves_through_the_full_facade(monkeypatch: pytest.Mon
 def _fastmcp_paths(surface: HttpSurface) -> list[str]:
     fast_mcp = cast(_FakeFastMCP, surface._app._fast_mcp)  # type: ignore[attr-defined]
     return [route.path for route in fast_mcp._additional_http_routes]
-
-
-def _import_rows(surface: HttpSurface, binding: MountBinding, *paths: str) -> None:
-    """Mimic one bound module import: register each relative ``path`` under the binding,
-    letting a custom_route raise (or bind_module's completeness check on clean exit)
-    propagate out exactly as ``_import_additive_plugin`` sees it."""
-    with bind_module(binding):
-        for path in paths:
-            _register(surface, path, ["GET"])
-
-
-def test_rollback_clears_a_module_that_raised_mid_import(surface: HttpSurface) -> None:
-    # A bound module registers declared row A, then a later custom_route for an
-    # UNDECLARED row raises — mirroring a module that failed mid-import. The
-    # failed module must serve nothing.
-    binding = _binding()  # declares only /ping
-    savepoint = surface.route_table_savepoint()
-    with pytest.raises(MountRegistrationError, match="not declared"):
-        _import_rows(surface, binding, "/ping", "/leak")  # /ping commits, /leak raises
-
-    registry = cast(RouteRegistry, surface._registry)  # type: ignore[attr-defined]
-    # Before rollback the row committed ahead of the raising one is live across every
-    # surface — the partial-registration leak rollback must clear.
-    assert registry.match("/api/acme/one/ping", "GET") is not None
-    assert "/api/acme/one/ping" in _fastmcp_paths(surface)
-
-    # Rollback deregisters the failed module from all three surfaces.
-    surface.rollback_module_routes(binding, savepoint)
-    assert registry.match("/api/acme/one/ping", "GET") is None
-    assert "/api/acme/one/ping" not in _fastmcp_paths(surface)
-    assert {meta.path for meta in registry.routes()} == set()
-
-
-def test_rollback_clears_a_module_failing_the_completeness_check(surface: HttpSurface) -> None:
-    # The OTHER failure shape — the module imports cleanly but a declared row was
-    # never registered, so bind_module's _verify_all_registered raises on clean exit.
-    binding = MountBinding(
-        "acme/one",
-        "web",
-        "acme/one",
-        (
-            RouteDecl(path="/ping", methods=["GET"], public=True),
-            RouteDecl(path="/pong", methods=["POST"], public=True),
-        ),
-    )
-    savepoint = surface.route_table_savepoint()
-    with pytest.raises(MountRegistrationError, match="never registered"), bind_module(binding):
-        _register(surface, "/ping", ["GET"])  # only one of two declared rows registered
-
-    registry = cast(RouteRegistry, surface._registry)  # type: ignore[attr-defined]
-    assert registry.match("/api/acme/one/ping", "GET") is not None  # committed before the raise
-    surface.rollback_module_routes(binding, savepoint)
-    assert registry.match("/api/acme/one/ping", "GET") is None
-    assert _fastmcp_paths(surface) == []
-
-
-def test_rollback_only_truncates_this_modules_routes(surface: HttpSurface) -> None:
-    # A healthy earlier module's routes sit below the savepoint and survive a later
-    # module's rollback.
-    keep = MountBinding("acme/keep", "web", "acme/keep", (RouteDecl(path="/stable", methods=["GET"], public=True),))
-    with bind_module(keep):
-        _register(surface, "/stable", ["GET"])
-    savepoint = surface.route_table_savepoint()
-    failing = _binding(base="acme/gone")
-    with pytest.raises(MountRegistrationError):
-        _import_rows(surface, failing, "/ping", "/leak")
-    surface.rollback_module_routes(failing, savepoint)
-    assert "/api/acme/keep/stable" in _fastmcp_paths(surface)
-    assert "/api/acme/gone/ping" not in _fastmcp_paths(surface)
-
-
-def test_rollback_rejects_a_savepoint_outside_the_table(surface: HttpSurface) -> None:
-    with pytest.raises(ValueError, match="savepoint"):
-        surface.rollback_module_routes(_binding(), 99)
 
 
 def test_core_route_through_the_facade_defaults_authed_true(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -258,6 +191,7 @@ def test_core_route_through_the_facade_defaults_authed_true(monkeypatch: pytest.
         response_model=None,
         no_body_reason="test fixture",
         action="write",
+        door=TEST_ROUTES_DOOR.name,
     )(_handler)
 
     meta = registry.match("/api/thing", "POST")
@@ -284,6 +218,7 @@ def test_self_service_flag_threads_through_the_facade(monkeypatch: pytest.Monkey
         no_body_reason="test fixture",
         action="write",
         self_service=True,
+        door=TEST_ROUTES_DOOR.name,
     )(_handler)
 
     meta = registry.match("/api/thing", "POST")
@@ -306,6 +241,7 @@ def test_self_service_defaults_false_through_the_facade(monkeypatch: pytest.Monk
         response_model=None,
         no_body_reason="test fixture",
         action="write",
+        door=TEST_ROUTES_DOOR.name,
     )(_handler)
 
     meta = registry.match("/api/thing", "POST")
@@ -369,7 +305,7 @@ def test_any_authenticated_on_a_declared_public_plugin_route_is_a_registration_e
 
 def test_operation_route_passes_its_declared_reach_through(surface: HttpSurface) -> None:
     from tai42_skeleton.operations import register_operation_route
-    from tai42_skeleton.operations.decorator import operation
+    from tai42_skeleton.operations.decorator import operation, operation_metadata_of
     from tai42_skeleton.operations.registry import OperationRegistry
 
     ops = OperationRegistry()
@@ -388,13 +324,31 @@ def test_operation_route_passes_its_declared_reach_through(surface: HttpSurface)
 
     holder = type("_App", (), {"_http_surface": surface})()
     register_operation_route(
-        holder, ops.get("exchange_entry"), path="/api/entry/exchange", method="POST", authed=False, pre_auth=True
+        holder,
+        operation_metadata_of(exchange_entry),
+        path="/api/entry/exchange",
+        method="POST",
+        authed=False,
+        pre_auth=True,
+        door=TEST_ROUTES_DOOR.name,
     )
     register_operation_route(
-        holder, ops.get("describe_caller"), path="/api/whoami", method="GET", action="read", any_authenticated=True
+        holder,
+        operation_metadata_of(describe_caller),
+        path="/api/whoami",
+        method="GET",
+        action="read",
+        any_authenticated=True,
+        door=TEST_ROUTES_DOOR.name,
     )
     register_operation_route(
-        holder, ops.get("rotate_own"), path="/api/auth/own/rotate", method="POST", action="write", self_service=True
+        holder,
+        operation_metadata_of(rotate_own),
+        path="/api/auth/own/rotate",
+        method="POST",
+        action="write",
+        self_service=True,
+        door=TEST_ROUTES_DOOR.name,
     )
     registry = cast(RouteRegistry, surface._registry)  # type: ignore[attr-defined]
     entry = registry.match("/api/entry/exchange", "POST")
@@ -410,7 +364,7 @@ def test_operation_route_passes_its_declared_reach_through(surface: HttpSurface)
 
 def test_operation_route_refuses_pre_auth_while_authenticated(surface: HttpSurface) -> None:
     from tai42_skeleton.operations import register_operation_route
-    from tai42_skeleton.operations.decorator import operation
+    from tai42_skeleton.operations.decorator import operation, operation_metadata_of
     from tai42_skeleton.operations.registry import OperationRegistry
 
     ops = OperationRegistry()
@@ -422,5 +376,10 @@ def test_operation_route_refuses_pre_auth_while_authenticated(surface: HttpSurfa
     holder = type("_App", (), {"_http_surface": surface})()
     with pytest.raises(ValueError, match=r"^route '/api/entry/exchange' declares pre_auth=True but is authenticated$"):
         register_operation_route(
-            holder, ops.get("exchange_entry"), path="/api/entry/exchange", method="POST", pre_auth=True
+            holder,
+            operation_metadata_of(exchange_entry),
+            path="/api/entry/exchange",
+            method="POST",
+            pre_auth=True,
+            door=TEST_ROUTES_DOOR.name,
         )

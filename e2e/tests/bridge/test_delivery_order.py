@@ -21,7 +21,6 @@ import pytest
 
 from tai42_e2e import wait_absent_async
 from tai42_e2e.manifests import BRIDGE_WHATSAPP_CLIENT, BRIDGE_WHATSAPP_PHONE_ID, BRIDGE_WHATSAPP_PHONE_ID_B
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
@@ -29,7 +28,6 @@ from ._bridge_support import (
     WHATSAPP_INBOUND_PATH,
     BridgeHarness,
     post_inbound,
-    script_reply,
     wait_channel_send_count,
 )
 
@@ -37,16 +35,12 @@ pytestmark = [
     pytest.mark.needs(
         "kind:channels:whatsapp",
         "kind:identity",
-        "helper:llm",
         "helper:whatsapp",
-        "setting:agent",
+        "setting:agent-kind:e2e-fake-kind",
         "setting:conversations",
         "setting:seeded-access-control",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("whatsapp") or HarnessSettings().is_real("llm"),
-        reason="FakeWhatsApp + scripted-LLM is the 'whatsapp'/'llm' mock leg; real legs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "whatsapp"),
 ]
 
 # The deployment's receipt wait: the stack leaves CONVERSATIONS_DELIVERY_RECEIPT_WAIT_SECONDS at
@@ -92,18 +86,17 @@ def _warning_lines(stack: TaiStack, offsets: dict[str, int]) -> list[str]:
 
 
 async def _ask_for_a_long_answer(bridge: BridgeHarness, uniq: Callable[[str], str], identity: str) -> str:
-    """Route ``identity`` to the agent, script a three-part answer and send the question; answer
+    """Route ``identity`` to a session of the fake kind and send a three-part text it answers back; answer
     the marker every part carries, its automatic receipts withheld."""
     exec_key = uniq("do-exec")
-    await bridge.mint_key(user_id=exec_key, scopes=["e2e-all"])
+    agent = await bridge.session_target(exec_key)
     route_name = uniq("do-route").replace("_", "-")
     await bridge.create_channel_route(
-        route_name=route_name, agent="tools_agent", execution_key=exec_key, channel="whatsapp", our_identity=identity
+        route_name=route_name, agent=agent, runs_as=exec_key, channel="whatsapp", our_identity=identity
     )
     marker = uniq("do-ans")
     bridge.fake_whatsapp.receipts.withhold(marker)
-    script_reply(bridge.llm_stub, _answer(marker))
-    inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=BRIDGE_WHATSAPP_CLIENT, text="tell me a lot")
+    inbound = bridge.whatsapp_inbound(phone_number_id=identity, wa_id=BRIDGE_WHATSAPP_CLIENT, text=_answer(marker))
     assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, inbound)).status_code == 200
     return marker
 

@@ -8,9 +8,11 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from fastmcp import Context
+from fastmcp.dependencies import Depends
 from pydantic import ValidationError
 from tai42_contract.extensions import ExtensionKind
-from tai42_contract.interactions import SuspendedInteraction
+from tai42_contract.interactions import CallerAskNoLanding, SuspendedInteraction, caller_ask_no_landing_outcome
 from tai42_contract.tools import UndeclaredPauseError
 
 import tai42_toolbox._internal.extensions.batch_executor as batch_executor
@@ -29,6 +31,26 @@ from .conftest import FakeTools
 
 def _tool(n: int) -> int:
     return n
+
+
+class _ConcurrencyProbe:
+    """A tool runner that holds every call until ``cap`` calls run at once, then releases them all, and
+    records the most calls that ran together in :attr:`max` (under a correct bound, exactly ``cap``)."""
+
+    def __init__(self, cap: int) -> None:
+        self._cap = cap
+        self._current = 0
+        self.max = 0
+        self._gate = asyncio.Event()
+
+    async def run_tool(self, key: str, arguments: dict[str, Any]) -> Any:
+        self._current += 1
+        self.max = max(self.max, self._current)
+        if self._current >= self._cap:
+            self._gate.set()
+        await self._gate.wait()
+        self._current -= 1
+        return arguments["n"]
 
 
 def test_registers_as_transformer_named_batch(capture_registration):
@@ -96,6 +118,30 @@ def test_a_closed_tools_items_refuse_an_undeclared_key():
     with pytest.raises(ValidationError) as excinfo:
         item.model_validate({"n": 1, "k": 1})
     assert [(error["type"], error["loc"]) for error in excinfo.value.errors()] == [("extra_forbidden", ("k",))]
+
+
+def _two() -> int:
+    return 2
+
+
+def _injected_tool(n: int, ctx: Context, factor: int = Depends(_two), label: str = "") -> int:
+    return n * factor
+
+
+def test_an_item_has_no_field_for_what_the_server_injects():
+    item_model = _item_model(batch(_injected_tool, "injected_tool", "desc"))
+
+    assert {name: field.annotation for name, field in item_model.model_fields.items()} == {"n": int, "label": str}
+
+
+def _unresolved_tool(n: int, factor: "_Nothing" = Depends(_two)) -> int:  # noqa: B008, F821  # pyright: ignore[reportUndefinedVariable]
+    return n
+
+
+def test_an_items_types_do_not_need_an_injected_hint_to_resolve():
+    item_model = _item_model(batch(_unresolved_tool, "unresolved_tool", "desc"))
+
+    assert {name: field.annotation for name, field in item_model.model_fields.items()} == {"n": int}
 
 
 def _bind_counting_app(bind_fake_app) -> None:
@@ -224,6 +270,25 @@ def test_fail_fast_false_re_raises_an_undeclared_park(bind_fake_app, execution_m
         asyncio.run(execute_batch("tool", params, execution_mode=execution_mode, fail_fast=False))
 
 
+@pytest.mark.parametrize("fail_fast", [False, True])
+@pytest.mark.parametrize("execution_mode", ["sequential", "parallel"])
+def test_a_body_whose_caller_ask_cannot_land_ends_the_batch_with_the_signal(bind_fake_app, execution_mode, fail_fast):
+    # A caller ask refused for want of a landing ends the run that asked: never a slot of the result.
+    signal = CallerAskNoLanding("chat")
+
+    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
+        if arguments.get("ask_caller"):
+            raise signal
+        return arguments["n"]
+
+    bind_fake_app(FakeTools(run_tool=run_tool))
+    params = [{"n": 1}, {"ask_caller": True, "n": 2}, {"n": 3}]
+    with pytest.raises(CallerAskNoLanding) as excinfo:
+        asyncio.run(execute_batch("tool", params, execution_mode=execution_mode, fail_fast=fail_fast))
+    assert excinfo.value is signal
+    assert str(excinfo.value) == caller_ask_no_landing_outcome("chat")["message"]
+
+
 def test_parallel_rejects_non_positive_concurrency(bind_fake_app):
     # A concurrency cap below 1 is a caller error that must raise loudly, never
     # silently run unbounded or do nothing.
@@ -248,21 +313,8 @@ def test_unset_max_concurrent_never_exceeds_default(bind_fake_app, monkeypatch):
         batch_executor, "batch_settings", lambda: BatchSettings(default_max_concurrent=3, max_batch_size=100)
     )
     cap = 3
-    state = {"current": 0, "max": 0}
-    gate = asyncio.Event()
-
-    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
-        state["current"] += 1
-        state["max"] = max(state["max"], state["current"])
-        # Once the semaphore has admitted a full cap's worth, release everyone;
-        # under a correct bound exactly ``cap`` hold the semaphore at a time.
-        if state["current"] >= cap:
-            gate.set()
-        await gate.wait()
-        state["current"] -= 1
-        return arguments["n"]
-
-    bind_fake_app(FakeTools(run_tool=run_tool))
+    probe = _ConcurrencyProbe(cap)
+    bind_fake_app(FakeTools(run_tool=probe.run_tool))
     params = [{"n": i} for i in range(6)]
 
     async def main() -> list[Any] | SuspendedInteraction:
@@ -270,7 +322,7 @@ def test_unset_max_concurrent_never_exceeds_default(bind_fake_app, monkeypatch):
 
     results = asyncio.run(main())
     assert results == [0, 1, 2, 3, 4, 5]
-    assert state["max"] == cap
+    assert probe.max == cap
 
 
 def test_explicit_max_concurrent_wins_over_default(bind_fake_app, monkeypatch):
@@ -280,19 +332,8 @@ def test_explicit_max_concurrent_wins_over_default(bind_fake_app, monkeypatch):
         batch_executor, "batch_settings", lambda: BatchSettings(default_max_concurrent=1, max_batch_size=100)
     )
     cap = 3
-    state = {"current": 0, "max": 0}
-    gate = asyncio.Event()
-
-    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
-        state["current"] += 1
-        state["max"] = max(state["max"], state["current"])
-        if state["current"] >= cap:
-            gate.set()
-        await gate.wait()
-        state["current"] -= 1
-        return arguments["n"]
-
-    bind_fake_app(FakeTools(run_tool=run_tool))
+    probe = _ConcurrencyProbe(cap)
+    bind_fake_app(FakeTools(run_tool=probe.run_tool))
     params = [{"n": i} for i in range(3)]
 
     async def main() -> list[Any] | SuspendedInteraction:
@@ -304,7 +345,7 @@ def test_explicit_max_concurrent_wins_over_default(bind_fake_app, monkeypatch):
     assert results == [0, 1, 2]
     # All three overlapped — the explicit cap won over the default of 1 (which
     # would have serialized them and never let ``current`` reach 3).
-    assert state["max"] == cap
+    assert probe.max == cap
 
 
 def test_parallel_empty_batch_returns_empty(bind_fake_app):

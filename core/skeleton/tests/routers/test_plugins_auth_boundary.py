@@ -9,42 +9,30 @@ matches ``/api/plugins`` does NOT un-auth the registry listing — deny wins.
 from __future__ import annotations
 
 import json
-from contextlib import asynccontextmanager
 from pathlib import Path
 
 import pytest
-from starlette.applications import Starlette
 from starlette.routing import Route
-from starlette.testclient import TestClient
 from tai42_kit.registry import StagedSlot
 
 import tai42_skeleton.plugins.registry as reg
 import tai42_skeleton.routers.plugins as router
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control.adapter import AuthAdapter
-from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.plugins.registry import build_registry, set_current_registry
 
-from ._auth_boundary import wire_store_from_route_strings
+from ._auth_boundary import AUTHED, PUBLIC, boundary_client
 
-# tier 1: path -> template key. The SPA matcher is deliberately BROAD (``/.*``) —
-# it also matches ``/api/plugins``, so this doubles as the prefix-collision pin.
-_PATH_PATTERNS = {
-    r"/api/plugins": "/studio-registry",
-    r"/api/plugins/[^/]+/studio/.+": "/studio-asset",
-    r"/.*": "/studio-spa",
+_ROUTES = [
+    Route("/api/plugins", router.list_studio_plugins, methods=["GET"]),
+    Route("/api/plugins/{name}/studio/{path:path}", router.serve_studio_asset, methods=["GET"]),
+    Route("/{spa_path:path}", router.serve_spa, methods=["GET"]),
+]
+# The SPA matcher is deliberately BROAD (``/.*``) — it also matches ``/api/plugins``, so
+# this doubles as the prefix-collision pin.
+_STANCES = {
+    r"/api/plugins": AUTHED,
+    r"/api/plugins/[^/]+/studio/.+": PUBLIC,
+    r"/.*": PUBLIC,
 }
-
-
-class _AcFake:
-    def __init__(self, strings: dict) -> None:
-        self._strings = strings
-
-    async def get(self, key):
-        return self._strings.get(key)
-
-    async def hgetall(self, key):
-        return {}
 
 
 def _build_env(tmp_path: Path) -> tuple[Path, Path]:
@@ -74,56 +62,27 @@ def _build_env(tmp_path: Path) -> tuple[Path, Path]:
 
 
 @pytest.fixture
-def boundary_client(tmp_path, monkeypatch):
+def guarded_client(tmp_path, monkeypatch):
     plugin_studio, dist = _build_env(tmp_path)
     monkeypatch.setattr(reg, "_studio_root", lambda package: plugin_studio)
     monkeypatch.setattr(reg, "_REGISTRY", StagedSlot())
     set_current_registry(build_registry(["acme_plugin"], str(dist)))
     monkeypatch.setattr(router, "plugins_settings", lambda: type("S", (), {"studio_dist_path": str(dist)})())
-
-    ac_settings = AccessControlSettings(path_patterns=_PATH_PATTERNS)
-    ac_fake = _AcFake(
-        {
-            "/studio-registry": "studio-registry-protected",
-            "/studio-asset": ac_settings.public_resource_id,
-            "/studio-spa": ac_settings.public_resource_id,
-        }
-    )
-
-    @asynccontextmanager
-    async def ac_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield ac_fake
-
-    monkeypatch.setattr(policy_module, "client_ctx", ac_ctx)
-    wire_store_from_route_strings(monkeypatch, ac_fake._strings)
-
-    routes = [
-        Route("/api/plugins", router.list_studio_plugins, methods=["GET"]),
-        Route("/api/plugins/{name}/studio/{path:path}", router.serve_studio_asset, methods=["GET"]),
-        Route("/{spa_path:path}", router.serve_spa, methods=["GET"]),
-    ]
-    app = Starlette(routes=routes, middleware=AuthAdapter(ac_settings).get_middleware())
-    client = TestClient(app)
-    return client
+    return boundary_client(monkeypatch, _ROUTES, _STANCES)
 
 
-def test_asset_reachable_unauthenticated(boundary_client):
-    resp = boundary_client.get("/api/plugins/acme_plugin/studio/index-a1b2c3.js")
+def test_asset_reachable_unauthenticated(guarded_client):
+    resp = guarded_client.get("/api/plugins/acme_plugin/studio/index-a1b2c3.js")
     assert resp.status_code == 200  # handler reached = public
 
 
-def test_spa_reachable_unauthenticated(boundary_client):
-    resp = boundary_client.get("/tools")
+def test_spa_reachable_unauthenticated(guarded_client):
+    resp = guarded_client.get("/tools")
     assert resp.status_code == 200  # index.html fallback, public
 
 
-def test_registry_listing_rejected_without_auth(boundary_client):
-    resp = boundary_client.get("/api/plugins")
-    assert resp.status_code in (401, 403)
-
-
-def test_broad_public_matcher_does_not_unauth_registry(boundary_client):
+def test_broad_public_matcher_does_not_unauth_registry(guarded_client):
     # Even though the ``/.*`` public matcher also matches ``/api/plugins``, the
     # protected mapping wins (deny-wins accumulation) — the listing stays authed.
-    resp = boundary_client.get("/api/plugins")
+    resp = guarded_client.get("/api/plugins")
     assert resp.status_code in (401, 403)

@@ -20,14 +20,9 @@ from tai42_skeleton.operations import BadRequestError
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.operations.manifest import sections as section_ops
 
-from ..._fakes.combo_check_app import (
-    CHECK_DOCUMENT,
-    LiveStore,
-    booted_check_app,
-    clean_server,
-    factory_calls,
-    live_store,
-)
+from ..._exception_chain import exception_chain
+from ..._fakes.combo_check_app import CHECK_DOCUMENT, LiveStore, booted_check_app, factory_calls, live_store
+from ..._fakes.mcp_surface import clean_server
 
 pytestmark = pytest.mark.usefixtures(clean_server.__name__, live_store.__name__)
 
@@ -50,18 +45,6 @@ def _booted(body: Callable[[], Coroutine[Any, Any, None]]) -> None:
             assert factory_calls() == []
 
     asyncio.run(run())
-
-
-def _chain(exc: BaseException) -> list[BaseException]:
-    links: list[BaseException] = []
-    pending: list[BaseException] = [exc]
-    while pending:
-        link = pending.pop()
-        if any(link is seen for seen in links):
-            continue
-        links.append(link)
-        pending.extend(nxt for nxt in (link.__cause__, link.__context__) if nxt is not None)
-    return links
 
 
 def test_a_new_mcp_entry_is_refused_on_a_base_not_bound(live_store: LiveStore) -> None:
@@ -141,7 +124,7 @@ def test_a_marker_resolving_to_a_wrong_type_is_refused_without_its_value(
             "extension 'labelled_n' config: value does not match schema at $.n: breaks the schema's 'type' rule: "
             "'integer' (the value is not shown)"
         )
-        for link in _chain(caught.value):
+        for link in exception_chain(caught.value):
             assert secret not in str(link)
             assert secret not in repr(link.args)
             assert not isinstance(link, (JsonSchemaValidationError, jsonschema.ValidationError))

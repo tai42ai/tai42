@@ -127,7 +127,7 @@ def test_a_layer_with_no_current_build_is_out_of_date(tmp_path: Path) -> None:
     assert [finding.boot_text() for finding in verification.findings] == [
         "plugin environment is out of date — refusing to start: the plugins directory "
         f"{tmp_path} does not match the install store (no current build, missing tai42/toolbox 1.0.0). "
-        "Run 'tai plugins rebuild' against this deployment, then start again"
+        "Run 'tai marketplace rebuild' against this deployment, then start again"
     ]
 
 
@@ -137,7 +137,7 @@ def test_a_layer_holding_other_plugins_than_the_store_names_both(tmp_path: Path)
     assert _texts(tmp_path, [install_row(_TOOLBOX), install_row(_OTHER)]) == [
         "plugin environment is out of date: the plugins directory "
         f"{tmp_path} does not match the install store (missing tai42/other 2.0.0, "
-        "holds tai42/other 1.0.0 not recorded). Run 'tai plugins rebuild' against this deployment, then start again"
+        "holds tai42/other 1.0.0 not recorded). Run 'tai marketplace rebuild' against this deployment, then start again"
     ]
 
 
@@ -146,7 +146,7 @@ def test_a_current_build_without_its_record_is_incomplete(tmp_path: Path) -> Non
 
     assert _texts(tmp_path, [install_row(_TOOLBOX)]) == [
         f"plugin environment has no build record {layer_dir(tmp_path).build('b1') / BUILD_RECORD}: "
-        "its current build b1 is incomplete. Run 'tai plugins rebuild' against this deployment, then start again"
+        "its current build b1 is incomplete. Run 'tai marketplace rebuild' against this deployment, then start again"
     ]
 
 
@@ -158,7 +158,7 @@ def _corrupt_record(build: Path) -> Path:
 
 def _assert_unreadable(text: str, subject: str, path: Path) -> None:
     assert text.startswith(f"{subject} has an unreadable build record {path}: Expecting property name"), text
-    assert text.endswith(". Run 'tai plugins rebuild' against this deployment, then start again"), text
+    assert text.endswith(". Run 'tai marketplace rebuild' against this deployment, then start again"), text
 
 
 def test_a_layer_whose_current_record_is_unreadable_needs_a_rebuild(tmp_path: Path) -> None:
@@ -199,7 +199,7 @@ def test_a_server_package_with_no_environment_is_out_of_date(tmp_path: Path) -> 
     assert _texts(tmp_path, [install_row(_SERVER)]) == [
         "plugin environment of server package tai42-fixture-srv is out of date: the plugins directory "
         f"{tmp_path} does not match the install store (no current build, missing tai42/srv 1.0.0). "
-        "Run 'tai plugins rebuild' against this deployment, then start again"
+        "Run 'tai marketplace rebuild' against this deployment, then start again"
     ]
 
 
@@ -215,7 +215,7 @@ def test_a_server_directory_the_store_does_not_name_holding_a_current_build_is_o
     assert [finding.report_text() for finding in verification.findings] == [
         "plugin environment of server package tai42-fixture-srv is out of date: the plugins directory "
         f"{tmp_path} does not match the install store (holds tai42/srv 1.0.0 not recorded). "
-        "Run 'tai plugins rebuild' against this deployment, then start again"
+        "Run 'tai marketplace rebuild' against this deployment, then start again"
     ]
 
 
@@ -240,7 +240,7 @@ def test_a_layer_built_for_another_interpreter_needs_a_rebuild_against_this_imag
 
     assert _texts(tmp_path, [install_row(_TOOLBOX)]) == [
         f"plugin environment was built for Python 3.0 on other-platform but this image runs {_RUNNING}. "
-        "Run 'tai plugins rebuild' against this image"
+        "Run 'tai marketplace rebuild' against this image"
     ]
 
 
@@ -250,7 +250,7 @@ def test_a_server_venv_of_another_python_needs_a_rebuild_against_this_image(tmp_
 
     assert _texts(tmp_path, [install_row(_SERVER)]) == [
         "plugin environment of server package tai42-fixture-srv was built for Python 3.0 on "
-        f"{sysconfig.get_platform()} but this image runs {_RUNNING}. Run 'tai plugins rebuild' against this image"
+        f"{sysconfig.get_platform()} but this image runs {_RUNNING}. Run 'tai marketplace rebuild' against this image"
     ]
 
 
@@ -261,7 +261,7 @@ def test_a_server_build_without_its_interpreter_needs_a_rebuild(tmp_path: Path) 
 
     assert _texts(tmp_path, [install_row(_SERVER)]) == [
         f"plugin environment of server package tai42-fixture-srv has no interpreter at {build / 'bin' / 'python'}. "
-        "Run 'tai plugins rebuild' against this image"
+        "Run 'tai marketplace rebuild' against this image"
     ]
 
 
@@ -275,7 +275,9 @@ def test_a_layer_distribution_the_image_also_provides_conflicts_with_this_image(
     (text,) = _texts(tmp_path, [install_row(_TOOLBOX)])
 
     assert text.startswith("plugin environment conflicts with this image: pytest 0.0.1 is in the plugin layer")
-    assert text.endswith(f"and the image provides {pytest.__version__}. Run 'tai plugins rebuild' against this image")
+    assert text.endswith(
+        f"and the image provides {pytest.__version__}. Run 'tai marketplace rebuild' against this image"
+    )
 
 
 def test_a_layer_requirement_the_image_no_longer_meets_is_inconsistent_with_this_image(tmp_path: Path) -> None:
@@ -285,7 +287,7 @@ def test_a_layer_requirement_the_image_no_longer_meets_is_inconsistent_with_this
     assert _texts(tmp_path, [install_row(_TOOLBOX)]) == [
         "plugin environment is inconsistent with this image: tai42-fixture-dep 1.0.0 requires "
         "tai42-fixture-absent>=1; neither the plugin layer nor the image provides tai42-fixture-absent. "
-        "Run 'tai plugins rebuild' against this image"
+        "Run 'tai marketplace rebuild' against this image"
     ]
 
 
@@ -307,7 +309,7 @@ def test_a_layer_holding_a_plugin_this_contract_rejects_is_out_of_date(tmp_path:
     assert [finding.boot_text() for finding in verification.findings] == [
         "plugin environment is out of date — refusing to start: it holds tai42/stranded 1.0.0, which this "
         f"image's tai42-contract {running_contract_version()} does not support. "
-        "Run 'tai plugins rebuild' against this image"
+        "Run 'tai marketplace rebuild' against this image"
     ]
 
 
@@ -316,7 +318,7 @@ def test_a_layer_leaving_out_a_plugin_this_contract_supports_is_out_of_date(tmp_
 
     assert _texts(tmp_path, [install_row(_TOOLBOX)]) == [
         "plugin environment is out of date: it leaves out tai42/toolbox 1.0.0, which this image's "
-        f"tai42-contract {running_contract_version()} supports. Run 'tai plugins rebuild' against this image"
+        f"tai42-contract {running_contract_version()} supports. Run 'tai marketplace rebuild' against this image"
     ]
 
 

@@ -30,6 +30,7 @@ class ProcessHandle:
     env: dict[str, str]
     log_path: Path
     _proc: subprocess.Popen[bytes] | None = field(default=None, repr=False)
+    _life_offset: int = field(default=0, repr=False)
 
     def start(self) -> None:
         """Fork the process into its own session, appending to ``log_path``.
@@ -41,6 +42,7 @@ class ProcessHandle:
             raise RuntimeError(f"process {self.name!r} already started")
         self.log_path.parent.mkdir(parents=True, exist_ok=True)
         log_file = self.log_path.open("ab")
+        self._life_offset = log_file.tell()
         # The file handle is owned by the child's stdout/stderr; closing it here
         # is safe because the OS dup'd it into the child. Keep a reference on the
         # handle object so the fd stays open for the child's lifetime.
@@ -76,10 +78,19 @@ class ProcessHandle:
         return self.poll() is None
 
     def log_tail(self, lines: int = 80) -> str:
-        """The last ``lines`` lines of the process log, for failure reports."""
+        """The last ``lines`` lines of the process log, earlier lives' included, for failure reports."""
         if not self.log_path.exists():
             return "<no log file>"
-        text = self.log_path.read_text(encoding="utf-8", errors="replace")
+        return self._last_lines(lines, offset=0)
+
+    def life_log_tail(self, lines: int = 80) -> str:
+        """The last ``lines`` lines this life wrote to the process log, to decide what befell it."""
+        if self._proc is None:
+            raise RuntimeError(f"process {self.name!r} not started")
+        return self._last_lines(lines, offset=self._life_offset)
+
+    def _last_lines(self, lines: int, *, offset: int) -> str:
+        text = self.log_path.read_bytes()[offset:].decode("utf-8", errors="replace")
         return "\n".join(text.splitlines()[-lines:])
 
     def terminate(self, *, sigterm_grace: float = 10.0) -> None:
@@ -123,6 +134,18 @@ class ProcessHandle:
         log_file = getattr(self, "_log_file", None)
         if log_file is not None and not log_file.closed:
             log_file.close()
+
+    def freeze(self) -> None:
+        """SIGSTOP the group: the process stays alive and runs nothing, as a worker stalled past its lease."""
+        if self._proc is None or self._proc.poll() is not None:
+            raise RuntimeError(f"process {self.name!r} is not running; there is nothing to freeze")
+        self._signal_group(signal.SIGSTOP)
+
+    def thaw(self) -> None:
+        """SIGCONT the group a :meth:`freeze` stopped."""
+        if self._proc is None:
+            raise RuntimeError(f"process {self.name!r} not started")
+        self._signal_group(signal.SIGCONT)
 
     def _signal_group(self, sig: int) -> None:
         # Signal by the pgid captured at start (== the master pid), so the whole

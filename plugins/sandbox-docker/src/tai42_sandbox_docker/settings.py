@@ -1,21 +1,21 @@
 """Settings for the Docker sandbox provider (the ``SANDBOX_DOCKER_`` env group).
 
 :class:`DockerSandboxSettings` mixes in
-:class:`~tai42_kit.sandbox.SandboxDispatchSettings`, the reap interval and the
-default per-``exec`` timeout this provider dispatches (read through
+:class:`~tai42_kit.sandbox.SandboxDispatchSettings`, the reap interval this
+provider dispatches (read through
 :meth:`DockerSandbox.dispatch_settings`): those names, defaults and reload classes
 are declared once there, under this group's own prefix. The group claims its prefix
 (``env_prefix_owned``): an unknown ``SANDBOX_DOCKER_*`` name is refused at boot.
 
-``host`` is REQUIRED and has no default — a mis-wired deployment must fail loudly
-at first use rather than silently target a local socket. The mTLS client identity
+``host`` and ``netfilter_image`` are REQUIRED and have no default — a mis-wired
+deployment must fail loudly at first use rather than silently target a local socket or
+program the engine's filter from an image that floats. The mTLS client identity
 that speaks the engine control API is read from files, by default under the
 canonical ``/certs/client`` mount: only the three file PATHS are settings, so the
 certificate and key material never enter the app env — the one channel a client
-identity must never leak through. Every knob (``host``, the cert paths, the
-readiness-probe switches, the resource-cap fallbacks, the pull policy) is ordinary
-env. Every spec credential rides ``spec.env`` as a ``SecretStr`` and is unwrapped
-ONLY at the engine call, never here.
+identity must never leak through. Every knob (``host``, the cert paths, the netfilter
+image, the resource-cap fallbacks, the pull policy) is ordinary env. Every spec credential
+rides ``spec.env`` as a ``SecretStr``, which this plugin never unwraps.
 """
 
 from __future__ import annotations
@@ -39,6 +39,14 @@ class DockerSandboxSettings(SandboxDispatchSettings):
     # Required with no default, so a mis-wired deployment fails at first use instead of
     # targeting a local socket.
     host: str = Field(description="Docker engine endpoint: a unix:///... socket path or tcp://host:port. Required.")
+
+    # Required with no default: an image named by a tag alone could float under the filter it programs.
+    netfilter_image: str = Field(
+        description=(
+            "Image of the one-shot container that programs the engine's packet filter: the engine's own image, "
+            "carrying iptables and ip6tables, pinned by digest. Read at each run of that container. Required."
+        )
+    )
 
     tls_verify: bool = Field(
         default=True,
@@ -78,24 +86,6 @@ class DockerSandboxSettings(SandboxDispatchSettings):
             "When images are pulled: missing pulls an image only when the engine lacks it; never refuses a missing "
             "image, for an engine with no registry access."
         ),
-    )
-
-    readiness_probe_enabled: bool = Field(
-        default=False,
-        description=(
-            "Whether creating a session first proves, with a probe container, that the engine's egress firewall blocks "
-            "the engine's control address while DNS stays reachable; a failed probe refuses the session."
-        ),
-    )
-
-    readiness_probe_image: str = Field(
-        default="busybox:latest",
-        description="Image of the probe container; a small image carrying nc. Pulled under pull_policy.",
-    )
-
-    readiness_probe_timeout_seconds: float = Field(
-        default=30.0,
-        description="Longest the whole readiness probe may take, in seconds; past it the session is refused.",
     )
 
 

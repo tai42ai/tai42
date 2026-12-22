@@ -18,38 +18,40 @@ The create door reaches that same lock, so a create of a name a sibling already 
 conflicts on the stored row before the cascade — the second test drives it over the real
 stores.
 
-OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
-live Postgres. Without the opt-in it SKIPS VISIBLY with a clear reason.
+Needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
+live Postgres. Selected without them, it fails.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
-from typing import LiteralString, NamedTuple
+from typing import NamedTuple
 
 import pytest
 from tai42_contract.presets import PresetSeed, PresetSeedToolMeta
 from tai42_kit.clients import client_ctx
-from tai42_kit.clients.impl.postgres import PostgresClient, pinned_connection
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.clients.impl.postgres import pinned_connection
+from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import park_until, wait_reached
+from tests._store_sql import execute_store_sql
 
 import tai42_skeleton.db.locks as db_locks
 import tai42_skeleton.tool_meta.store as tool_meta_store
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.app import instance
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.tool_meta.store import PostgresToolMetaStore
 
-pytestmark = pytest.mark.integration
+from .._env_gated_tiers import require_real_pg
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
+# Presets seeded over a real Postgres; access control is not these tests' to exercise.
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("access_control_off")]
 
 _MANIFEST = {
     "extensions_modules": ["tests.presets._ext_fixtures"],
@@ -61,14 +63,6 @@ def _manifest() -> Manifest:
     return Manifest.model_validate(_MANIFEST)
 
 
-async def _exec(sql: LiteralString, params: tuple = ()) -> None:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
-
-
 @pytest.fixture
 async def real_seed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PresetSeed]:
     """A uniquely named seed over a real Postgres, cleaned up afterwards.
@@ -78,11 +72,7 @@ async def real_seed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PresetSeed
     Postgres; these tests need the real ones (only real row locks and a real advisory lock
     can exhibit the race), so restore the genuine seams.
     """
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres seed-concurrency test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (needs a real advisory lock — no fake)"
-        )
+    require_real_pg("a real advisory lock")
     monkeypatch.setattr(versioning_store, "client_ctx", client_ctx)
     monkeypatch.setattr(tool_meta_store, "client_ctx", client_ctx)
     monkeypatch.setattr(db_locks, "pinned_connection", pinned_connection)
@@ -104,9 +94,9 @@ async def real_seed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PresetSeed
         mgr = instance.app.preset_manager
         if mgr.is_registered(name):
             await mgr.remove(name)
-        await _exec("DELETE FROM tool_meta WHERE tool_name = %s", (name,))
-        await _exec("DELETE FROM versioned_documents WHERE kind = 'preset' AND name = %s", (name,))
-        await _exec("DELETE FROM tool_folders WHERE name = %s", (name,))
+        await execute_store_sql("DELETE FROM tool_meta WHERE tool_name = %s", (name,))
+        await execute_store_sql("DELETE FROM versioned_documents WHERE kind = 'preset' AND name = %s", (name,))
+        await execute_store_sql("DELETE FROM tool_folders WHERE name = %s", (name,))
 
 
 class _RaceGates(NamedTuple):
@@ -136,7 +126,7 @@ def race_gates(monkeypatch: pytest.MonkeyPatch) -> Iterator[_RaceGates]:
     async def parking_delete_meta(self, tool_name: str) -> None:
         if _is("applier-second"):
             parked.set()
-            await released.wait()
+            await park_until(released)
         await real_delete_meta(self, tool_name)
 
     def signalling_lock(component: str, namespace: int, name: str):
@@ -160,7 +150,7 @@ async def test_concurrent_appliers_keep_version_and_overlay_on_real_postgres(
     the unserialized applier loses."""
     async with instance.app.app_context(_manifest()):
         second = asyncio.create_task(preset_ops._apply_one_seed(real_seed), name="applier-second")
-        await race_gates.parked.wait()
+        await wait_reached(race_gates.parked, "the second applier's park")
         first = asyncio.create_task(preset_ops._apply_one_seed(real_seed), name="applier-first")
         await first
         # The winner is done: an applier that was never serialized behind it may proceed.

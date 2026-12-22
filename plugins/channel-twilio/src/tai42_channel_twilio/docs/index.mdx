@@ -39,12 +39,16 @@ never mutates your Twilio account):
 
 Configure the inbound webhook URL with `#rp=5xx` (and `#rc=` of at least 1) so a message
 refused while the server reloads is delivered again: Twilio retries only on the failures its
-retry policy names, and a reload answers a retriable `503`.
+retry policy names, and a reload answers a retriable `503`. The same override covers a
+redelivery that arrives while the first delivery of its `MessageSid` is still being handled:
+it is answered `503`, and Twilio retries it once that delivery has finished or failed; a
+redelivery of a `MessageSid` already handled is acknowledged.
 
 The status callback surfaces a **late** delivery outcome. For a **bridge**
 message Twilio accepts the send, then posts a `failed`/`undelivered` status,
 which flips the answer record to `failed` (this is how the WhatsApp 24-hour
-service window is surfaced on the async path); a `delivered` or `read` status confirms it.
+service window is surfaced on the async path); a `delivered` or `read` status for
+every message of the answer confirms it.
 For a **`notify_user` send** (which runs no bridge record) the status is
 resolved to that send and posted as a `delivery_receipt` event onto its
 monitoring trace — `failed` as an `ERROR`. A status neither owns is acknowledged
@@ -77,7 +81,7 @@ the whole set at most 2048 bytes). Because Twilio redelivers a failed webhook, t
 **drops** rather than refuses: an over-cap value is dropped on its own, an over-bound set is
 dropped whole, and the participant's message still bridges. Every drop is logged at
 `WARNING` (naming the door and the bound, never a value) and counted on
-`tai_entry_params_dropped_total{door="twilio"}`.
+`tai_entry_params_dropped_total{door="channel:twilio"}`.
 
 When an item cannot be received, the participant is notified once and the message
 is acknowledged, never silently dropped: a gone media, an unfetchable byte source,
@@ -85,7 +89,7 @@ or no configured store reads as *could not receive*; a file over the platform ca
 *too large*; a disallowed content type as *unsupported*. A caption on a rejected
 first item is still bridged as its own text turn. A transient fault (a `5xx` or
 timeout from Twilio or its CDN, a torn read) instead returns a non-2xx webhook so
-Twilio redelivers; the `MessageSid` dedupe keeps the redelivery from
+Twilio redelivers; the `MessageSid` claim keeps the redelivery from
 double-processing. A message with no body and no media (a location shared over
 WhatsApp arrives so) is not bridged and is never taken as an answer: the user gets
 one *unsupported* notice, the rejection event names its kind (`location` when it
@@ -99,8 +103,8 @@ pending for the user stays open, so their next message still answers it.
 
 ```bash
 tai conversations create chat-line \
-  --door channel --target-name chat --execution-key chat-bot \
-  --channel twilio --identity whatsapp:+14155238886
+  --door channel:twilio --target-name chat --runs-as chat-bot \
+  --identity whatsapp:+14155238886
 ```
 
 In Studio, pick twilio as the route's Channel; the Our identity field then shows this hint.
@@ -112,7 +116,7 @@ more rows.
 
 WhatsApp delivers a freeform reply only inside a 24-hour window opened by the
 client's last message. For a `whatsapp:` pair the channel tracks that window and
-reports it on every bridged turn as `turn.reply_window` (`{state, closes_at}`), so
+reports it on every turn of a tool-targeted route as `turn.reply_window` (`{state, closes_at}`), so
 a route's `start_expr`, `reply_expr` or tool can see it before replying:
 
 - each new inbound message on the pair opens the window for 24 hours from the
@@ -125,7 +129,7 @@ a route's `start_expr`, `reply_expr` or tool can see it before replying:
 The window lives in the channel's Redis (`CHANNEL_TWILIO_REDIS_URL`), one key per
 pair that expires when the window closes, plus one first-receipt key per
 WhatsApp `MessageSid` that expires after 24 hours; there is no setting. The state is read
-once per turn, so a turn that runs past `closes_at` may still see `open`; Twilio's
+once per tool turn, so a turn that runs past `closes_at` may still see `open`; Twilio's
 63016 rejection of an out-of-window send stays the final check.
 
 ## Message ids and addresses
@@ -146,9 +150,11 @@ On WhatsApp, a message sent as a reply to a message from the last 7 days carries
 `OriginalRepliedMessageSid`, the `MessageSid` of the message it quotes. The channel hands that
 sid to the platform beside the message, on every media item of the message too, and the
 platform resolves it against the conversation's own records into a typed `reply_to`
-(`{message_id, status, text}`): a `tool` target reads it in its payload, an `agent` target
-through `start_expr`. When the reply answers a pending question, the asker receives the same
-`reply_to` beside the unchanged answer. An SMS has no reply field, so it quotes nothing, and
+(`{message_id, status, text}`) on the turn's payload, which a route's `start_expr` reads on
+every target kind; with no `start_expr`, an `agent` or `session` target's session reads the
+default input — the turn's messages and the thread's missed lines as `unseen` — and no `reply_to`.
+When the reply answers a pending question,
+the asker receives the same `reply_to` beside the unchanged answer. An SMS has no reply field, so it quotes nothing, and
 the channel sends no tappable buttons, so no tap arrives.
 
 ## Working-on-it signal

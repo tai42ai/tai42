@@ -12,8 +12,25 @@ from tai42_contract.template import EXPRESSION_ANNOTATION_KEY, ConditionMixin, T
 UNIVERSAL_SCOPE: Final = "*"
 """The resource wildcard: a scope set holding it covers every resource id."""
 
-PrincipalKind = Literal["human", "service"]
-"""A principal's kind: ``human`` authenticates through an accounts provider; ``service`` holds keys only."""
+AddedPrincipalKind = Literal["human", "service"]
+"""The kinds an administrator or an accounts provider adds: ``human`` and ``service``."""
+
+PrincipalKind = Literal[AddedPrincipalKind, "deployment"]
+"""A principal's kind.
+
+``human`` authenticates through an accounts provider; ``service`` holds keys only; ``deployment`` is the
+deployment's own: the one principal with access control off and, with it on, the principal the stdio
+transport serves as.
+"""
+
+
+def reads_its_own_feed(kind: PrincipalKind) -> bool:
+    """Whether a principal of ``kind`` reads the notifications addressed to it on its own feed.
+
+    A ``service`` principal's are read by the administrators on the deployment-wide feed.
+    """
+    return kind != "service"
+
 
 API_KEY_HEADER: Final = "x-api-key"
 """The request header an api key may travel in (header lookup is case-insensitive)."""
@@ -102,11 +119,14 @@ class Principal(BaseModel):
     """A principal: the unit of identity and authority every credential belongs to.
 
     ``user_id`` is the id the access-control policy row is keyed by. ``kind`` is
-    ``human`` (authenticates through an accounts provider) or ``service`` (holds
-    keys only, never logs in interactively). ``display_name`` is the operator-
-    facing label. ``created_by`` is the principal id that created this one, or
-    ``None`` for the owner the setup door mints. ``disabled`` turns off every
-    credential the principal owns. ``created_at`` is timezone-aware (UTC).
+    ``human`` (authenticates through an accounts provider), ``service`` (holds
+    keys only, never logs in interactively) or ``deployment`` (the deployment's
+    own, which the stdio transport serves as). ``display_name`` is the operator-
+    facing label. ``created_by`` is the principal id that created this one,
+    ``None`` for the owner the setup door creates, or the platform's own id in the
+    ``system:`` namespace for the deployment's own, which the platform seeds at boot.
+    ``disabled`` turns off every credential the principal owns.
+    ``created_at`` is timezone-aware (UTC).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -126,6 +146,16 @@ class Principal(BaseModel):
         if value.tzinfo is None:
             raise ValueError("created_at must be timezone-aware (UTC)")
         return value.astimezone(UTC)
+
+
+class ListedPrincipal(Principal):
+    """A principal as the principals listing answers it: its record and the role it holds.
+
+    ``role`` is the administrators' role where the principal's policy is an administrator's,
+    else the role its policy was written from, else ``None`` (a policy set directly).
+    """
+
+    role: Annotated[str, Field(min_length=1)] | None
 
 
 class AccessPolicy(ConditionMixin):

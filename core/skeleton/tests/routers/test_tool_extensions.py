@@ -14,25 +14,34 @@ branch tools — the same flow
 from __future__ import annotations
 
 import asyncio
-import json
 from contextlib import asynccontextmanager, nullcontext
 from copy import deepcopy
 from typing import Any
 
 import pytest
-from starlette.requests import Request
-from tai42_contract.manifest import normalize_extension_element
+from fastmcp.exceptions import ToolError
+from tai42_contract.manifest import ApiToolsConfig, normalize_extension_element
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace.compat import CorePluginBootError
-from tai42_skeleton.operations import BadRequestError
+from tai42_skeleton.operations import BadRequestError, OperationRegistry, operation_metadata_of
+from tai42_skeleton.operations import tool_extensions as tool_extension_ops
 from tai42_skeleton.routers import tool_extensions as router
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
 from .._fakes.bus import FakeBus
+from .._fakes.mcp_surface import clean_server, presets_and_tools_removed_after
+from .._fakes.projected_tools import projected_operation_tools
+from .._http_requests import json_request, raw_json_request
+from .._http_responses import response_data, response_error
 from .._writer_exit_edge import stand_in_edge
+
+pytestmark = [
+    pytest.mark.usefixtures("door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+    pytest.mark.usefixtures(presets_and_tools_removed_after.__name__),
+]
 
 _EXT_MODULE = "tests.app._fixtures.ext_kinds"
 _EXTENDED_TOOLS = "tests.app._fixtures.extended_tools"
@@ -43,44 +52,19 @@ _DUP = "tests.routers._ext_dup"
 # -- request / response helpers ----------------------------------------------
 
 
-def _request(method: str, path: str, *, body: Any = None, **path_params: str) -> Request:
-    payload = b"" if body is None else json.dumps(body).encode()
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": path_params,
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": payload, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _data(resp) -> Any:
-    return json.loads(bytes(resp.body))["data"]
-
-
-def _err(resp) -> str:
-    return json.loads(bytes(resp.body))["error"]
-
-
 async def _get(name: str) -> Any:
-    return await router.get_tool_extensions(_request("GET", f"/api/tools/{name}/extensions", name=name))
+    return await router.get_tool_extensions(json_request("GET", f"/api/tools/{name}/extensions", name=name))
 
 
-async def _post(name: str, combos: list[list[str]]):
+async def _post(name: str, combos: list[list[Any]]):
     return await router.set_tool_extensions(
-        _request("POST", f"/api/tools/{name}/extensions", name=name, body={"combos": combos})
+        json_request("POST", f"/api/tools/{name}/extensions", name=name, body={"combos": combos})
     )
 
 
 async def _post_combos(name: str, *, add: list[list[Any]] | None = None, remove: list[list[Any]] | None = None):
     return await router.modify_tool_extension_combos(
-        _request(
+        json_request(
             "POST",
             f"/api/tools/{name}/extensions/combos",
             name=name,
@@ -168,39 +152,6 @@ def cfg(monkeypatch) -> dict[str, Any]:
     return state
 
 
-@pytest.fixture(autouse=True)
-def _reset_preset_registry():
-    """Tear down every runtime-registered / quarantined preset after each test —
-    the ``PresetManager`` singleton outlives one ``app_context``."""
-    yield
-    mgr = instance.app.preset_manager
-
-    async def _teardown() -> None:
-        for name in list(mgr.registered_names()):
-            await mgr.remove(name)
-
-    asyncio.run(_teardown())
-    for name in list(mgr.quarantined_names()):
-        mgr.drop_quarantine(name)
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    """Clear the singleton FastMCP server's tools around each test. The server
-    outlives one ``app_context``, so a branch tool bound in a prior test would
-    otherwise linger and defeat this module's ABSENCE assertions (branch cleared,
-    clear-all drops the branch)."""
-
-    async def _clear() -> None:
-        provider = instance.app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
-
-
 @asynccontextmanager
 async def _running(cfg: dict[str, Any], manifest_dict: dict[str, Any]):
     """The app serving ``manifest_dict``, its route handlers called below the HTTP edge a request runs under."""
@@ -215,7 +166,7 @@ async def _running(cfg: dict[str, Any], manifest_dict: dict[str, Any]):
 def test_get_reports_map_combos_and_available(cfg):
     async def run():
         async with _running(cfg, _single({"shout": [["marka"]]})):
-            data = _data(await _get("shout"))
+            data = response_data(await _get("shout"))
             assert data["combos"] == [["marka"]]
             catalog = {entry["name"]: entry["kind"] for entry in data["available"]}
             assert catalog["marka"] == "wrapper"
@@ -236,7 +187,7 @@ def test_get_unknown_tool_404(cfg):
 def test_get_multi_combo_is_lossless(cfg):
     async def run():
         async with _running(cfg, _single({"shout": [["marka"], ["marka", "markb"]]})):
-            assert _data(await _get("shout"))["combos"] == [["marka"], ["marka", "markb"]]
+            assert response_data(await _get("shout"))["combos"] == [["marka"], ["marka", "markb"]]
 
     asyncio.run(run())
 
@@ -245,7 +196,7 @@ def test_get_unions_combos_across_configs(cfg):
     async def run():
         async with _running(cfg, _two({"shout": [["marka"]]}, {"shout": [["markb"]]})):
             # The manifest merges the two configs' combos; GET returns the union.
-            assert _data(await _get("shout"))["combos"] == [["marka"], ["markb"]]
+            assert response_data(await _get("shout"))["combos"] == [["marka"], ["markb"]]
 
     asyncio.run(run())
 
@@ -253,7 +204,7 @@ def test_get_unions_combos_across_configs(cfg):
 def test_get_empty_when_no_map_entry(cfg):
     async def run():
         async with _running(cfg, _single()):
-            assert _data(await _get("shout"))["combos"] == []
+            assert response_data(await _get("shout"))["combos"] == []
 
     asyncio.run(run())
 
@@ -266,7 +217,7 @@ def test_post_single_combo_binds_branch(cfg):
         async with _running(cfg, _single()):
             assert "shout_marka" not in await _tools()
             resp = await _post("shout", [["marka"]])
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert "shout_marka" in await _tools()
             assert await instance.app.tools.run_tool("shout_marka", {"text": "hi"}) == "hi|a"
             # The persisted config carries the new map; include is untouched.
@@ -281,9 +232,9 @@ def test_post_multi_combo_binds_all_and_round_trips(cfg):
     async def run():
         async with _running(cfg, _single()):
             resp = await _post("shout", [["marka"], ["markb"]])
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert {"shout_marka", "shout_markb"} <= await _tools()
-            assert _data(await _get("shout"))["combos"] == [["marka"], ["markb"]]
+            assert response_data(await _get("shout"))["combos"] == [["marka"], ["markb"]]
 
     asyncio.run(run())
 
@@ -292,7 +243,7 @@ def test_post_stacked_combo_binds_layered_branch(cfg):
     async def run():
         async with _running(cfg, _single()):
             resp = await _post("shout", [["marka", "markb"]])
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             tools = await _tools()
             assert {"shout_marka", "shout_marka_markb"} <= tools
             assert await instance.app.tools.run_tool("shout_marka_markb", {"text": "hi"}) == "hi|a|b"
@@ -305,7 +256,7 @@ def test_post_edit_add_remove_reorder_survives_reload(cfg):
         async with _running(cfg, _single({"shout": [["marka"]]})):
             # Add a combo.
             assert (await _post("shout", [["marka"], ["markb"]])).status_code == 200
-            assert _data(await _get("shout"))["combos"] == [["marka"], ["markb"]]
+            assert response_data(await _get("shout"))["combos"] == [["marka"], ["markb"]]
             # Remove a combo — the dropped branch tears down.
             assert (await _post("shout", [["markb"]])).status_code == 200
             tools = await _tools()
@@ -313,7 +264,7 @@ def test_post_edit_add_remove_reorder_survives_reload(cfg):
             assert "shout_marka" not in tools
             # Reorder.
             assert (await _post("shout", [["markb"], ["marka"]])).status_code == 200
-            assert _data(await _get("shout"))["combos"] == [["markb"], ["marka"]]
+            assert response_data(await _get("shout"))["combos"] == [["markb"], ["marka"]]
 
     asyncio.run(run())
 
@@ -323,9 +274,9 @@ def test_post_empty_combos_clears_and_drops_key(cfg):
         async with _running(cfg, _single({"shout": [["marka"]]})):
             assert "shout_marka" in await _tools()
             resp = await _post("shout", [])
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert "shout_marka" not in await _tools()
-            assert _data(await _get("shout"))["combos"] == []
+            assert response_data(await _get("shout"))["combos"] == []
             # The clear drops the map key entirely (never a present-but-empty value).
             assert "extensions" not in cfg["manifest"]["tools"][0]
 
@@ -357,13 +308,49 @@ def test_post_empty_inner_combo_400_both_shapes(cfg):
     asyncio.run(run())
 
 
+_EMPTY_COMBO = (
+    "invalid extensions for tool 'shout': extensions: Value error, extensions['shout']: "
+    "an extension combo must not be empty; a combo names at least one extension"
+)
+
+
+def _mcp_tools() -> dict[str, Any]:
+    registry = OperationRegistry()
+    registry.register(operation_metadata_of(tool_extension_ops.set_tool_extensions))
+    registry.register(operation_metadata_of(tool_extension_ops.modify_tool_extension_combos))
+    return projected_operation_tools(registry, ApiToolsConfig(expose_destructive=True))
+
+
+async def _direct_and_mcp_refusals(tool: str, **kwargs: Any) -> list[str]:
+    with pytest.raises(BadRequestError) as direct:
+        await getattr(tool_extension_ops, tool)(name="shout", **kwargs)
+    with pytest.raises(ToolError) as mcp:
+        await _mcp_tools()[tool](name="shout", **kwargs)
+    return [str(direct.value), str(mcp.value)]
+
+
+@pytest.mark.parametrize("combos", [[[]], [["marka"], []]])
+def test_an_empty_combo_answers_one_text_on_the_http_mcp_and_direct_doors(cfg, combos):
+    async def run():
+        async with _running(cfg, _single()):
+            before = deepcopy(cfg["manifest"])
+            set_http = response_error(await _post("shout", combos))
+            add_http = response_error(await _post_combos("shout", add=combos))
+            set_others = await _direct_and_mcp_refusals("set_tool_extensions", combos=combos)
+            add_others = await _direct_and_mcp_refusals("modify_tool_extension_combos", add=combos)
+            assert [set_http, *set_others, add_http, *add_others] == [_EMPTY_COMBO] * 6
+            assert cfg["manifest"] == before
+
+    asyncio.run(run())
+
+
 def test_post_unknown_extension_400(cfg):
     async def run():
         async with _running(cfg, _single()):
             before = deepcopy(cfg["manifest"])
             resp = await _post("shout", [["ghost"]])
             assert resp.status_code == 400
-            assert "unknown extension" in _err(resp)
+            assert "unknown extension" in response_error(resp)
             assert cfg["manifest"] == before
 
     asyncio.run(run())
@@ -375,7 +362,7 @@ def test_post_consolidation_guard_409_nothing_written(cfg):
             before = deepcopy(cfg["manifest"])
             resp = await _post("shout", [["argswrap"]])
             assert resp.status_code == 409
-            assert "consolidate" in _err(resp)
+            assert "consolidate" in response_error(resp)
             assert cfg["manifest"] == before
 
     asyncio.run(run())
@@ -402,7 +389,7 @@ def test_post_dynamic_unmaterialized_not_provided(cfg):
             instance.app._tool_registry.register_tool("phantom")
             resp = await _post("phantom", [["marka"]])
             assert resp.status_code == 400
-            assert "not currently provided by any config" in _err(resp)
+            assert "not currently provided by any config" in response_error(resp)
 
     asyncio.run(run())
 
@@ -417,7 +404,7 @@ def test_post_on_preset_tool_not_provided(cfg):
             assert "pre" in await _tools()
             resp = await _post("pre", [["marka"]])
             assert resp.status_code == 400
-            assert "not currently provided by any config" in _err(resp)
+            assert "not currently provided by any config" in response_error(resp)
 
     asyncio.run(run())
 
@@ -433,7 +420,7 @@ def test_post_on_branch_tool_not_provided(cfg):
             before = deepcopy(cfg["manifest"])
             resp = await _post("shout_marka", [["markb"]])
             assert resp.status_code == 400
-            assert "not currently provided by any config" in _err(resp)
+            assert "not currently provided by any config" in response_error(resp)
             assert cfg["manifest"] == before
 
     asyncio.run(run())
@@ -446,7 +433,7 @@ def test_apply_on_dynamic_config_keeps_siblings_and_stays_dynamic(cfg):
     async def run():
         async with _running(cfg, _single(include=[])):
             resp = await _post("shout", [["marka"]])
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             tools = await _tools()
             # The mapped tool got its branch; the sibling survived the reload.
             assert {"shout", "shout_marka", "ping"} <= tools
@@ -461,30 +448,14 @@ def test_apply_on_dynamic_config_keeps_siblings_and_stays_dynamic(cfg):
 # -- POST: body-validation branches ------------------------------------------
 
 
-def _raw_post(name: str, raw: bytes) -> Request:
-    """A POST whose body is delivered verbatim, so a malformed JSON payload reaches
-    ``request.json()`` (the ``_request`` helper always emits valid JSON)."""
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": f"/api/tools/{name}/extensions",
-        "headers": [(b"content-type", b"application/json")],
-        "query_string": b"",
-        "path_params": {"name": name},
-    }
-
-    async def receive() -> dict[str, Any]:
-        return {"type": "http.request", "body": raw, "more_body": False}
-
-    return Request(scope, receive)
-
-
 def test_post_invalid_json_body_400(cfg):
     async def run():
         async with _running(cfg, _single()):
-            resp = await router.set_tool_extensions(_raw_post("shout", b"not json"))
+            resp = await router.set_tool_extensions(
+                raw_json_request("POST", "/api/tools/shout/extensions", raw=b"not json", name="shout")
+            )
             assert resp.status_code == 400
-            assert _err(resp) == "invalid JSON body"
+            assert response_error(resp) == "invalid JSON body"
 
     asyncio.run(run())
 
@@ -493,10 +464,10 @@ def test_post_non_object_body_400(cfg):
     async def run():
         async with _running(cfg, _single()):
             resp = await router.set_tool_extensions(
-                _request("POST", "/api/tools/shout/extensions", name="shout", body=[["marka"]])
+                json_request("POST", "/api/tools/shout/extensions", name="shout", body=[["marka"]])
             )
             assert resp.status_code == 400
-            assert _err(resp) == "body must be a JSON object"
+            assert response_error(resp) == "body must be a JSON object"
 
     asyncio.run(run())
 
@@ -505,10 +476,10 @@ def test_post_missing_combos_400(cfg):
     async def run():
         async with _running(cfg, _single()):
             resp = await router.set_tool_extensions(
-                _request("POST", "/api/tools/shout/extensions", name="shout", body={})
+                json_request("POST", "/api/tools/shout/extensions", name="shout", body={})
             )
             assert resp.status_code == 400
-            assert "combos" in _err(resp)
+            assert "combos" in response_error(resp)
 
     asyncio.run(run())
 
@@ -517,10 +488,10 @@ def test_post_combos_not_a_list_400(cfg):
     async def run():
         async with _running(cfg, _single()):
             resp = await router.set_tool_extensions(
-                _request("POST", "/api/tools/shout/extensions", name="shout", body={"combos": "nope"})
+                json_request("POST", "/api/tools/shout/extensions", name="shout", body={"combos": "nope"})
             )
             assert resp.status_code == 400
-            assert "combos" in _err(resp)
+            assert "combos" in response_error(resp)
 
     asyncio.run(run())
 
@@ -542,8 +513,8 @@ def test_post_apply_fans_out_over_the_worker_bus(cfg, monkeypatch):
             with monkeypatch.context() as patch:
                 patch.setattr(instance.app, "_bus", bus)
                 resp = await _post("shout", [["marka"]])
-            assert resp.status_code == 200, _err(resp)
-            data = _data(resp)
+            assert resp.status_code == 200, response_error(resp)
+            data = response_data(resp)
             assert data["status"] == "ok"  # the local reload result rides the top level
             assert data["fanout"]["mode"] == "fleet"
             assert data["fanout"]["op"] == "reload_config"
@@ -562,8 +533,8 @@ def test_post_apply_local_only_without_backend(cfg, monkeypatch):
         _use_backend(monkeypatch, None)
         async with _running(cfg, _single()):
             resp = await _post("shout", [["marka"]])
-            assert resp.status_code == 200, _err(resp)
-            data = _data(resp)
+            assert resp.status_code == 200, response_error(resp)
+            data = response_data(resp)
             # A lone worker: the local reload result at the top level plus the
             # collapsed local-only fan-out note.
             assert data["status"] == "ok"
@@ -582,7 +553,7 @@ def test_post_providing_config_vanished_from_manifest_400(cfg, monkeypatch):
             monkeypatch.setattr(instance.app.config.config_manager, "read_manifest", lambda: {"tools": []})
             resp = await _post("shout", [["marka"]])
             assert resp.status_code == 400
-            assert "not found in the manifest" in _err(resp)
+            assert "not found in the manifest" in response_error(resp)
 
     asyncio.run(run())
 
@@ -599,7 +570,7 @@ def test_post_invalid_manifest_after_edit_400(cfg, monkeypatch):
             before = deepcopy(cfg["manifest"])
             resp = await _post("shout", [["marka"]])
             assert resp.status_code == 400
-            assert "invalid extensions" in _err(resp)
+            assert "invalid extensions" in response_error(resp)
             assert cfg["manifest"] == before
 
     asyncio.run(run())
@@ -642,7 +613,7 @@ def test_post_on_mcp_provided_tool_applies(cfg, monkeypatch):
             # An mcp config provides the tool (normalized ``probed_ping``); the write
             # targets that config's extensions map (the mcp owner-resolution path).
             resp = await _post("probed_ping", [["marka"]])
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert cfg["manifest"]["mcp"][0]["extensions"] == {"probed_ping": [["marka"]]}
             assert "probed_ping_marka" in await _tools()
 
@@ -681,8 +652,8 @@ def test_post_combos_add_appends_and_binds(cfg):
     async def run():
         async with _running(cfg, _single({"shout": [["marka"]]})):
             resp = await _post_combos("shout", add=[["markb"]])
-            assert resp.status_code == 200, _err(resp)
-            assert _data(resp)["combos"] == [["marka"], ["markb"]]
+            assert resp.status_code == 200, response_error(resp)
+            assert response_data(resp)["combos"] == [["marka"], ["markb"]]
             assert {"shout_marka", "shout_markb"} <= await _tools()
             assert cfg["manifest"]["tools"][0]["extensions"] == {"shout": [["marka"], ["markb"]]}
 
@@ -693,8 +664,8 @@ def test_post_combos_remove_drops_and_tears_down(cfg):
     async def run():
         async with _running(cfg, _single({"shout": [["marka"], ["markb"]]})):
             resp = await _post_combos("shout", remove=[["markb"]])
-            assert resp.status_code == 200, _err(resp)
-            assert _data(resp)["combos"] == [["marka"]]
+            assert resp.status_code == 200, response_error(resp)
+            assert response_data(resp)["combos"] == [["marka"]]
             tools = await _tools()
             assert "shout_marka" in tools
             assert "shout_markb" not in tools
@@ -706,9 +677,9 @@ def test_post_combos_add_and_remove_in_one_call(cfg):
     async def run():
         async with _running(cfg, _single({"shout": [["marka"]]})):
             resp = await _post_combos("shout", add=[["markb"]], remove=[["marka"]])
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             # New list = current minus removed, additions appended in order.
-            assert _data(resp)["combos"] == [["markb"]]
+            assert response_data(resp)["combos"] == [["markb"]]
 
     asyncio.run(run())
 
@@ -730,7 +701,7 @@ def test_post_combos_duplicate_add_400_nothing_written(cfg):
             before = deepcopy(cfg["manifest"])
             resp = await _post_combos("shout", add=[["marka"]])
             assert resp.status_code == 400
-            assert "already attached" in _err(resp)
+            assert "already attached" in response_error(resp)
             assert cfg["manifest"] == before
 
     asyncio.run(run())
@@ -742,7 +713,7 @@ def test_post_combos_absent_remove_404_nothing_written(cfg):
             before = deepcopy(cfg["manifest"])
             resp = await _post_combos("shout", remove=[["markb"]])
             assert resp.status_code == 404
-            assert "not attached" in _err(resp)
+            assert "not attached" in response_error(resp)
             assert cfg["manifest"] == before
 
     asyncio.run(run())
@@ -753,7 +724,7 @@ def test_post_combos_unregistered_tool_404(cfg):
         async with _running(cfg, _single()):
             resp = await _post_combos("nope", add=[["marka"]])
             assert resp.status_code == 404
-            assert "not a registered tool" in _err(resp)
+            assert "not a registered tool" in response_error(resp)
 
     asyncio.run(run())
 
@@ -767,7 +738,7 @@ def test_post_combos_registered_but_unowned_tool_400(cfg):
             assert "pre" in await _tools()
             resp = await _post_combos("pre", add=[["marka"]])
             assert resp.status_code == 400
-            assert "not currently provided by any config" in _err(resp)
+            assert "not currently provided by any config" in response_error(resp)
 
     asyncio.run(run())
 
@@ -778,7 +749,7 @@ def test_post_combos_add_unknown_extension_400_nothing_written(cfg):
             before = deepcopy(cfg["manifest"])
             resp = await _post_combos("shout", add=[["ghost"]])
             assert resp.status_code == 400
-            assert "unknown extension" in _err(resp)
+            assert "unknown extension" in response_error(resp)
             assert cfg["manifest"] == before
 
     asyncio.run(run())
@@ -790,7 +761,7 @@ def test_post_combos_consolidation_guard_409_nothing_written(cfg):
             before = deepcopy(cfg["manifest"])
             resp = await _post_combos("shout", add=[["argswrap"]])
             assert resp.status_code == 409
-            assert "consolidate" in _err(resp)
+            assert "consolidate" in response_error(resp)
             assert cfg["manifest"] == before
 
     asyncio.run(run())
@@ -805,7 +776,7 @@ def test_post_combos_providing_config_vanished_from_manifest_400(cfg, monkeypatc
             monkeypatch.setattr(instance.app.config.config_manager, "read_manifest", lambda: {"tools": []})
             resp = await _post_combos("shout", add=[["marka"]])
             assert resp.status_code == 400
-            assert "not found in the manifest" in _err(resp)
+            assert "not found in the manifest" in response_error(resp)
 
     asyncio.run(run())
 
@@ -821,7 +792,7 @@ def test_post_combos_invalid_manifest_after_edit_400(cfg, monkeypatch):
             before = deepcopy(cfg["manifest"])
             resp = await _post_combos("shout", add=[["marka"]])
             assert resp.status_code == 400
-            assert "invalid extensions" in _err(resp)
+            assert "invalid extensions" in response_error(resp)
             assert cfg["manifest"] == before
 
     asyncio.run(run())
@@ -834,8 +805,8 @@ def test_post_combos_dict_element_membership_matches_stored_form(cfg):
             # Removing the config-bearing combo matches by the stored (contract)
             # form, and re-removing it 404s.
             resp = await _post_combos("shout", remove=[combo])
-            assert resp.status_code == 200, _err(resp)
-            assert _data(resp)["combos"] == []
+            assert resp.status_code == 200, response_error(resp)
+            assert response_data(resp)["combos"] == []
             assert (await _post_combos("shout", remove=[combo])).status_code == 404
 
     asyncio.run(run())
@@ -851,11 +822,11 @@ def test_post_dict_element_round_trips(cfg):
             # binds, and round-trips losslessly through the GET union view.
             combo = [{"name": "marka", "config": {"schema": {"type": "object"}}}]
             resp = await router.set_tool_extensions(
-                _request("POST", "/api/tools/shout/extensions", name="shout", body={"combos": [combo]})
+                json_request("POST", "/api/tools/shout/extensions", name="shout", body={"combos": [combo]})
             )
-            assert resp.status_code == 200, _err(resp)
+            assert resp.status_code == 200, response_error(resp)
             assert "shout_marka" in await _tools()
-            assert _data(await _get("shout"))["combos"] == [combo]
+            assert response_data(await _get("shout"))["combos"] == [combo]
 
     asyncio.run(run())
 
@@ -865,10 +836,10 @@ def test_post_mixed_string_and_dict_elements_round_trip(cfg):
         async with _running(cfg, _single()):
             combo = ["marka", {"name": "markb", "config": {"k": 1}}]
             resp = await router.set_tool_extensions(
-                _request("POST", "/api/tools/shout/extensions", name="shout", body={"combos": [combo]})
+                json_request("POST", "/api/tools/shout/extensions", name="shout", body={"combos": [combo]})
             )
-            assert resp.status_code == 200, _err(resp)
-            assert _data(await _get("shout"))["combos"] == [combo]
+            assert resp.status_code == 200, response_error(resp)
+            assert response_data(await _get("shout"))["combos"] == [combo]
 
     asyncio.run(run())
 
@@ -886,7 +857,7 @@ def test_post_rejects_malformed_dict_element(cfg, element):
     async def run():
         async with _running(cfg, _single()):
             resp = await router.set_tool_extensions(
-                _request("POST", "/api/tools/shout/extensions", name="shout", body={"combos": [[element]]})
+                json_request("POST", "/api/tools/shout/extensions", name="shout", body={"combos": [[element]]})
             )
             assert resp.status_code == 400
 
@@ -899,7 +870,7 @@ def test_post_rejects_unregistered_dict_element_name(cfg):
             # Structurally valid (carries a config to get PAST the parser), but the
             # name is not a registered extension — the registry check rejects it.
             resp = await router.set_tool_extensions(
-                _request(
+                json_request(
                     "POST",
                     "/api/tools/shout/extensions",
                     name="shout",
@@ -907,15 +878,22 @@ def test_post_rejects_unregistered_dict_element_name(cfg):
                 )
             )
             assert resp.status_code == 400
-            assert "not_registered" in _err(resp)
+            assert "not_registered" in response_error(resp)
 
     asyncio.run(run())
 
 
 @pytest.mark.parametrize("element", ["", 5, {"config": {}}, {"name": "x"}, {"name": "x", "config": {}, "bogus": 1}])
-def test_combo_element_refuses_with_the_contract_normalizer_message(element: object) -> None:
+def test_combo_element_refuses_with_the_contract_normalizer_message(cfg, element: object) -> None:
     with pytest.raises(ValueError, match="extension") as contract:
         normalize_extension_element(element)
-    with pytest.raises(BadRequestError) as caught:
-        router._read_combo_members([[element]])
-    assert str(caught.value) == str(contract.value)
+
+    async def run():
+        async with _running(cfg, _single()):
+            resp = await _post("shout", [[element]])
+            assert resp.status_code == 400
+            assert response_error(resp) == (
+                f"invalid extensions for tool 'shout': extensions: Value error, extensions['shout']: {contract.value}"
+            )
+
+    asyncio.run(run())

@@ -14,9 +14,6 @@ from collections.abc import Callable
 from typing import Any
 
 import pytest
-
-pytest.importorskip("redis")
-
 import redis
 import redis.asyncio.connection as async_connection_mod
 import redis.connection as sync_connection_mod
@@ -27,10 +24,11 @@ from redis.exceptions import TimeoutError as RedisTimeoutError
 from tai42_kit.clients.impl import redis as redis_mod
 from tai42_kit.clients.impl import redis_connections as connections_mod
 
+from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
 from ._redis_kit_connections import async_kit_connection, kit_options, sync_kit_connection
 from ._redis_log import LOGGER, kit_warnings
 from ._redis_socket_opens import ConnectCounter, count_async_connects, count_sync_connects
-from ._redis_stub import closed_loopback_port, serving_stub
+from ._redis_stub import serving_stub
 
 
 def _time_out_sync_socket_opens(monkeypatch: pytest.MonkeyPatch) -> ConnectCounter:

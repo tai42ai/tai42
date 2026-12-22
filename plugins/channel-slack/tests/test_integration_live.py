@@ -2,8 +2,8 @@
 
 Run with ``pytest -m integration``. Reads ``CHANNEL_SLACK_BOT_TOKEN`` /
 ``CHANNEL_SLACK_DEFAULT_RECIPIENT`` / ``CHANNEL_SLACK_REDIS_URL`` from the
-environment and skips cleanly when any is unset. Outbound only: the reply leg is
-human-by-definition (proven by the offline flow tests), and nothing polls
+environment; a selected test fails, naming each one that is unset. Outbound only:
+the reply leg is human-by-definition (proven by the offline flow tests), and nothing polls
 ``conversations.history``. The posted message stays visible in the channel.
 """
 
@@ -34,8 +34,13 @@ _CORR_PREFIX = "channel:slack:corr:"
 
 def _creds() -> dict[str, str]:
     creds = {key: os.environ.get(key, "") for key in _ENV_KEYS}
-    if not all(creds.values()):
-        pytest.skip("CHANNEL_SLACK_* credentials not available")
+    unset = [key for key, value in creds.items() if not value]
+    if unset:
+        pytest.fail(
+            f"{', '.join(unset)} not set: this integration test uses the Slack workspace and the Redis they name; "
+            "deselect it with -m 'not integration'",
+            pytrace=False,
+        )
     return creds
 
 
@@ -46,13 +51,13 @@ async def live_clients(stub_app) -> AsyncIterator[redis_asyncio.Redis]:
     reset_all_settings()
     http = httpx.AsyncClient()
     redis = redis_asyncio.Redis.from_url(creds["CHANNEL_SLACK_REDIS_URL"], decode_responses=True)
-    stub_app.clients.clients[HttpxClient] = http
-    stub_app.clients.clients[RedisClient] = redis
+    stub_app.clients.by_class[HttpxClient] = http
+    stub_app.clients.by_class[RedisClient] = redis
     try:
         yield redis
     finally:
-        stub_app.clients.clients.pop(HttpxClient, None)
-        stub_app.clients.clients.pop(RedisClient, None)
+        stub_app.clients.by_class.pop(HttpxClient, None)
+        stub_app.clients.by_class.pop(RedisClient, None)
         await http.aclose()
         await redis.aclose()
         reset_all_settings()

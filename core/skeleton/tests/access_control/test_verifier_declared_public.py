@@ -6,15 +6,14 @@ from __future__ import annotations
 import pytest
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
+from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
-from tai42_skeleton.app.route_registry import CORE_OWNER, RouteOwner, RouteRegistry
+from tai42_skeleton.app.route_registry import CORE_OWNER, GenerationView, RouteOwner, RouteRegistry
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 _PLUGIN_OWNER = RouteOwner(kind="plugin", owner_ref="acme/one", item_name="web")
 
@@ -24,11 +23,7 @@ async def _handler(request: Request) -> Response:
     return JSONResponse({"data": {}})
 
 
-@pytest.fixture(autouse=True)
-def _reset_reserved_memo():
-    verifier_module.reset_registered_reserved_paths()
-    yield
-    verifier_module.reset_registered_reserved_paths()
+pytestmark = pytest.mark.usefixtures("isolate_reserved_paths_memo")
 
 
 def _record(
@@ -48,6 +43,7 @@ def _record(
         no_body_reason="test fixture: response body not under test",
         owner=owner,
         public=public,
+        door=TEST_ROUTES_DOOR.name,
     )
 
 
@@ -61,8 +57,7 @@ def _plugin_registry() -> RouteRegistry:
 
 def _wire(monkeypatch, registry: RouteRegistry, pg: FakeAccessControlPg) -> None:
     monkeypatch.setattr(verifier_module, "route_registry", registry)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
 
 
 async def test_declared_public_route_resolves_public_anonymously(monkeypatch) -> None:
@@ -131,20 +126,20 @@ async def test_authed_route_stays_gated_regardless_of_owner(monkeypatch) -> None
     assert ids == []
 
 
-# -- Non-/api doors: the webhook and trigger ingress, public by declaration, every shape --
+# -- Non-/api routes: the webhook and trigger ingress, public by declaration, every shape --
 
 
 def _ingress_registry() -> RouteRegistry:
     registry = RouteRegistry()
-    # The two non-/api public ingress doors, each serving POST and GET.
+    # The two non-/api public ingress routes, each serving POST and GET.
     _record(registry, "/universal_webhook/{topic}", ["POST", "GET"], public=True, owner=CORE_OWNER)
     _record(registry, "/trigger/{token}", ["POST", "GET"], public=True, owner=CORE_OWNER)
     return registry
 
 
-async def test_non_api_public_webhook_door_is_public_per_method(monkeypatch) -> None:
+async def test_non_api_public_webhook_route_is_public_per_method(monkeypatch) -> None:
     # ``spa_shell_public=False`` so the shell tier can admit nothing — any public id here is
-    # the declared-public tier granting a non-/api templated door by its declaration.
+    # the declared-public tier granting a non-/api templated route by its declaration.
     settings = AccessControlSettings(spa_shell_public=False)
     v = AccessControlVerifier(settings, providers=[])
     _wire(monkeypatch, _ingress_registry(), FakeAccessControlPg())
@@ -156,7 +151,7 @@ async def test_non_api_public_webhook_door_is_public_per_method(monkeypatch) -> 
     assert await v.resolve_resource_ids("/universal_webhook/events", "PUT") == []
 
 
-async def test_non_api_public_trigger_door_is_public_per_method(monkeypatch) -> None:
+async def test_non_api_public_trigger_route_is_public_per_method(monkeypatch) -> None:
     settings = AccessControlSettings(spa_shell_public=False)
     v = AccessControlVerifier(settings, providers=[])
     _wire(monkeypatch, _ingress_registry(), FakeAccessControlPg())
@@ -176,7 +171,7 @@ async def test_concrete_non_api_public_probe_needs_no_acknowledgment(monkeypatch
         assert await v.resolve_resource_ids("/health", method) == [settings.public_resource_id], method
 
 
-async def test_protected_row_does_not_re_protect_a_declared_public_non_api_door(monkeypatch) -> None:
+async def test_protected_row_does_not_re_protect_a_declared_public_non_api_route(monkeypatch) -> None:
     # Precedence: the declaration is authoritative above the route table, so a later
     # protected row on the webhook door never re-protects it (the tier short-circuits).
     settings = AccessControlSettings(spa_shell_public=False)
@@ -191,7 +186,7 @@ async def test_authed_non_api_route_resolves_universal_scope(monkeypatch) -> Non
     # A registered authed=True non-/api route with no row resolves to the universal scope via
     # the declared-protection tier (a role-holder reaches it); the same path unregistered
     # resolves to nothing. The declared-protection tier reads the role gate's served surface,
-    # so point that at the same registry and rebuild its index.
+    # so point that at the same registry.
     from tai42_skeleton.access_control import role_gate
 
     settings = AccessControlSettings(spa_shell_public=False)
@@ -199,14 +194,13 @@ async def test_authed_non_api_route_resolves_universal_scope(monkeypatch) -> Non
     registry = RouteRegistry()
     _record(registry, "/inbound", ["POST"], public=False, owner=CORE_OWNER)
     _wire(monkeypatch, registry, FakeAccessControlPg())
-    monkeypatch.setattr(role_gate, "load_all_routes", registry.routes)
-    role_gate.reset_route_index()
-    try:
-        assert await v.resolve_resource_ids("/inbound", "POST") == ["*"]
-        empty = RouteRegistry()
-        monkeypatch.setattr(verifier_module, "route_registry", empty)
-        monkeypatch.setattr(role_gate, "load_all_routes", empty.routes)
-        role_gate.reset_route_index()
-        assert await v.resolve_resource_ids("/inbound", "POST") == []
-    finally:
-        role_gate.reset_route_index()
+    monkeypatch.setattr(
+        role_gate, "_served_index", GenerationView(registry, lambda routes: role_gate.RouteIndex(routes, registry))
+    )
+    assert await v.resolve_resource_ids("/inbound", "POST") == ["*"]
+    empty = RouteRegistry()
+    monkeypatch.setattr(verifier_module, "route_registry", empty)
+    monkeypatch.setattr(
+        role_gate, "_served_index", GenerationView(empty, lambda routes: role_gate.RouteIndex(routes, empty))
+    )
+    assert await v.resolve_resource_ids("/inbound", "POST") == []

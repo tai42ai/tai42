@@ -35,19 +35,20 @@ from tai42_skeleton.app.recycle import RECYCLED, RecycleReport, RecycleRow
 from tai42_skeleton.config.deployment_env import DeploymentOwnership
 from tai42_skeleton.config.file_manager import FileConfigManager
 from tai42_skeleton.config.recycle_policy import RecycleReason
+from tai42_skeleton.config.service.serving_side import ServingSideChecks
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
 
+from .._deployment_settings import turn_env_file_reading_on
 from .._fakes.bus import FakeBus
-from .._fakes.combo_check_app import CHECK_DOCUMENT, booted_check_app, clean_server, factory_calls
+from .._fakes.combo_check_app import CHECK_DOCUMENT, booted_check_app, factory_calls
+from .._fakes.mcp_surface import clean_server
+from .._worker_bus import disable_bus, enable_bus
 from .fake_pipeline import (
     FakeConfigStore,
     FakeReloadAdmin,
     RecordingBus,
-    _no_bus,
     _orchestrate_spy,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
     _service,
-    _with_bus,
     discarded_build_failure,
 )
 
@@ -63,11 +64,11 @@ pytestmark = pytest.mark.usefixtures("writer_exit_edge")
 async def test_a_combo_on_a_base_not_bound_passes_the_gate_and_the_reload_refusal_still_raises(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     async with booted_check_app():
         store = FakeConfigStore(manifest=dict(CHECK_DOCUMENT))
         admin = FakeReloadAdmin(raise_reload=RuntimeError("Tools 'fresh' not found in server."))
-        service, _admin, _bus = _service(store, admin=admin, combo_check=instance.app.extensions)
+        service, _admin, _bus = _service(store, admin=admin, live_surface_checks=ServingSideChecks(instance.app))
         factory_calls().clear()
         combo = [{"name": "labelled", "config": {"label": "ok"}}]
 
@@ -83,7 +84,7 @@ async def test_a_combo_on_a_base_not_bound_passes_the_gate_and_the_reload_refusa
 
 
 async def test_local_reload_failure_after_persist_still_broadcasts_then_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     admin = FakeReloadAdmin(raise_reload=RuntimeError("reload boom"))
     service, _admin, bus = _service(store, admin=admin)
@@ -110,7 +111,7 @@ async def test_a_local_reload_failure_still_restarts_the_drifted_siblings_and_ra
     # The writer's own reload failed after the persist: the siblings' reports still decide the
     # roll — serve-b reports a key and is restarted, serve-c confirmed clean and is left running —
     # and the writer, its state unknown, has its own restart follow the roll.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy(
         RecycleReport(rows=[RecycleRow(name="serve-b", kind="serve", generation_before=1, status=RECYCLED)])
     )
@@ -144,7 +145,7 @@ async def test_a_local_reload_refused_at_its_epoch_build_raises_and_leaves_the_w
     # The writer's build was discarded before its swap and measured no drift after the discard: no
     # restart of its own follows; the siblings' reports still decide the roll, and the refusal still
     # raises.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, _seen = _orchestrate_spy(
         RecycleReport(rows=[RecycleRow(name="serve-b", kind="serve", generation_before=1, status=RECYCLED)])
     )
@@ -189,7 +190,7 @@ async def test_a_local_reload_refused_at_its_epoch_build_is_never_restarted_when
     # its refused build: the roll that follows in the request (its orchestration a spy here) judges
     # it from that statement, clean, and arms no exit. The raised report stays the bus-unreachable
     # shape.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     orch, seen = _orchestrate_spy(RecycleReport())
     refusal = await discarded_build_failure(RuntimeError("chain pending: run tai db migrate"))
     store = FakeConfigStore(manifest={"mcp": []})
@@ -213,7 +214,7 @@ async def test_a_local_reload_refused_at_its_epoch_build_is_never_restarted_when
 
 
 async def test_broadcast_raise_after_persist_becomes_fleet_broadcast_error(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     # A non-transport broadcast fault the bus does NOT fold into a returned
     # bus-unreachable report (e.g. a redis ResponseError, or a malformed presence key
@@ -247,7 +248,7 @@ async def test_a_roll_that_raises_after_a_failed_broadcast_still_raises_the_broa
 ) -> None:
     # The broadcast fault raises again at the roll's own ask of serve-b: the change landed, so the
     # raised error stays the broadcast failure, and its report names the roll's failure too.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = RecordingBus(remotes=["serve-b"], publish_error=RuntimeError("ResponseError: WRONGTYPE"))
     service, _admin, _bus = _service(store, bus=bus)
@@ -278,7 +279,7 @@ async def test_a_roll_hand_off_that_fails_after_the_persist_raises_the_landed_ch
     # Under a bound the change hands its roll to its member, whose app is not built here, so the
     # hand-off fails after the persist landed: the door raises the landed change's error, never a
     # bare one, and its report names the roll's failure.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = RecordingBus(remotes=["serve-b"], remote_payload={"awaiting_respawn": ["TAI_BUS_HEARTBEAT_TTL"]})
     service, _admin, _bus = _service(store, bus=bus)
@@ -314,7 +315,7 @@ async def test_a_failed_roll_hand_off_states_the_workers_still_awaiting_a_respaw
     from tai42_skeleton.backup.sections import _landed_change_report
     from tai42_skeleton.operations._broadcast import roll_outcome_body
 
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = RecordingBus(remotes=["serve-b"], remote_payload={"awaiting_respawn": ["TAI_BUS_HEARTBEAT_TTL"]})
     service, _admin, _bus = _service(store, bus=bus)
@@ -399,7 +400,7 @@ async def test_a_roll_whose_hand_off_answer_is_unknown_is_stated_deferred_to_its
     from tai42_skeleton.backup.sections import _landed_change_report
     from tai42_skeleton.operations._broadcast import roll_outcome_body
 
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = _ForkedChildBus(
         carry_answer, remotes=["serve-b"], remote_payload={"awaiting_respawn": ["TAI_BUS_HEARTBEAT_TTL"]}
@@ -454,7 +455,7 @@ async def test_a_failed_reload_whose_roll_answer_is_unknown_says_so_on_the_backu
     from tai42_skeleton.config.service import ConfigService
     from tai42_skeleton.marketplace.compat import CorePluginBootError
 
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = RecordingBus(remotes=["serve-b"], remote_payload={"awaiting_respawn": ["TAI_BUS_HEARTBEAT_TTL"]})
     admin = FakeReloadAdmin(raise_reload=CorePluginBootError("plugin 'acme-tools' cannot load"))
@@ -498,7 +499,7 @@ async def test_a_failed_broadcast_whose_roll_answer_is_unknown_names_both_on_its
     # The broadcast fault raises, and the roll the unreachable report still owes goes out to
     # serve-test, which never answers: the report keeps the broadcast failure and adds that the
     # roll may have been sent with its answer not known, never that it failed.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = _ForkedChildBus(
         FleetResult(op="carry_roll"), remotes=["serve-b"], publish_error=RuntimeError("ResponseError: WRONGTYPE")
@@ -528,7 +529,7 @@ async def test_a_failed_broadcast_whose_roll_answer_is_unknown_names_both_on_its
 async def test_apply_replace_broadcast_raise_after_persist_becomes_fleet_broadcast_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": [{"title": "old", "config": {"url": "http://old"}}]})
     bus = RecordingBus(publish_error=RuntimeError("ResponseError: WRONGTYPE"))
     service, admin, _bus = _service(store, bus=bus)
@@ -555,7 +556,7 @@ async def test_apply_replace_broadcast_raise_after_persist_becomes_fleet_broadca
 
 
 async def test_expected_membership_is_censused_before_the_local_reload(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = RecordingBus(remotes=["serve-w1"])
     # The sibling is live when the op begins and its presence fades DURING the reload.
@@ -577,7 +578,7 @@ async def test_op_start_census_failure_is_loud_but_never_aborts_the_reload(
     # honest unreachable report — so a census blip must not turn a survivable post-persist
     # reload into a raise. Loud, because the op then runs on the membership the snapshot
     # exists to correct.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = RecordingBus(remotes=["serve-w1"])
     service, admin, _bus = _service(store, bus=bus)
@@ -607,7 +608,7 @@ async def test_op_start_census_failure_is_loud_but_never_aborts_the_reload(
 async def test_broadcast_raise_with_local_reload_failure_is_single_fleet_broadcast_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     admin = FakeReloadAdmin(raise_reload=RuntimeError("reload boom"))
     bus = RecordingBus(publish_error=RuntimeError("ResponseError: WRONGTYPE"))
@@ -632,7 +633,7 @@ async def test_broadcast_raise_with_local_reload_failure_is_single_fleet_broadca
 async def test_unconfirmed_origin_logs_error_but_returns_success(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = RecordingBus(remotes=["serve-w1"], remote_outcome=OpOutcome.missing)
     orch, seen = _orchestrate_spy()
@@ -654,7 +655,7 @@ async def test_unconfirmed_origin_logs_error_but_returns_success(
 
 
 async def test_bus_unreachable_returns_success_with_unreachable_shape(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     bus = RecordingBus(remotes=["serve-w1"], reachable=False, error="ConnectionError: bus down")
     orch, seen = _orchestrate_spy()
@@ -689,7 +690,7 @@ def _with_hooks_store(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_manifest_change_adding_backend_without_bus_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     store = FakeConfigStore(manifest={})
     service, admin, bus = _service(store)
 
@@ -706,7 +707,7 @@ async def test_manifest_change_adding_backend_without_bus_is_rejected(monkeypatc
 
 async def test_manifest_change_adding_backend_with_bus_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
     _with_hooks_store(monkeypatch)
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={})
     service, admin, _bus = _service(store)
 
@@ -721,7 +722,7 @@ async def test_manifest_change_adding_backend_with_bus_is_allowed(monkeypatch: p
 
 
 async def test_env_change_materializing_backend_without_bus_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     # The manifest's backend module is an !ENV marker; the env change supplies the
     # value that materializes it — with no bus, the invariant rejects it.
     monkeypatch.delenv("TAI_BACKEND", raising=False)
@@ -736,7 +737,7 @@ async def test_env_change_materializing_backend_without_bus_is_rejected(monkeypa
 
 
 async def test_env_change_removing_bus_while_backend_present_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     # A static backend is registered and the bus is configured only through the stored
     # env; the change empties the bus var — after it, a backend would run with no bus.
     monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
@@ -755,7 +756,7 @@ async def test_env_change_removing_bus_while_backend_present_is_rejected(monkeyp
 
 async def test_env_change_keeping_bus_with_backend_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
     _with_hooks_store(monkeypatch)
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
     store = FakeConfigStore(
         manifest={"backend_module": "myapp.backend"},
@@ -775,7 +776,7 @@ async def test_env_change_with_backend_and_default_namespace_bus_is_allowed(monk
     # TAI_BUS_REDIS_URL) resolves as ENABLED through BusSettings, so an unrelated env
     # edit on a backend deployment is NOT falsely rejected (a raw TAI_BUS_REDIS_URL
     # read would have missed the default and rejected every edit).
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
     monkeypatch.setenv("TAI_DEFAULT_REDIS_URL", "redis://localhost:6379/0")
     reset_all_settings()
@@ -804,7 +805,7 @@ def _no_hooks_store(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_manifest_change_adding_backend_without_hooks_store_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _no_hooks_store(monkeypatch)
     store = FakeConfigStore(manifest={})
     service, admin, bus = _service(store)
@@ -826,7 +827,7 @@ async def test_env_change_removing_hooks_store_while_backend_present_is_rejected
     # A static backend is registered and the hooks registry is shared only through the
     # stored env; the change empties it — after it, the backend process would match its
     # events against an empty per-process registry.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _no_hooks_store(monkeypatch)
     store = FakeConfigStore(
         manifest={"backend_module": "myapp.backend"},
@@ -844,7 +845,7 @@ async def test_env_change_removing_hooks_store_while_backend_present_is_rejected
 async def test_profile_replace_dropping_hooks_store_while_backend_present_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _no_hooks_store(monkeypatch)
     store = FakeConfigStore(
         manifest={"backend_module": "myapp.backend"},
@@ -867,7 +868,7 @@ async def test_profile_replace_dropping_hooks_store_while_backend_present_is_rej
 
 
 async def test_env_change_keeping_hooks_store_with_backend_is_allowed(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _no_hooks_store(monkeypatch)
     store = FakeConfigStore(
         manifest={"backend_module": "myapp.backend"},
@@ -887,7 +888,7 @@ async def test_env_and_manifest_change_removing_hooks_store_while_backend_presen
 ) -> None:
     # The combined env-write + manifest-mutate door judges the same post-change env: the
     # env half empties the stored hooks registry while the manifest keeps its backend.
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     _no_hooks_store(monkeypatch)
     store = FakeConfigStore(
         manifest={"backend_module": "myapp.backend"},
@@ -919,7 +920,7 @@ _STORE_RULES = [
 
 
 def _multi_worker_server_over_stored_stores(monkeypatch: pytest.MonkeyPatch) -> FakeConfigStore:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("TAI_SERVE_WORKERS", "2")
     for name in ("SUB_MCP_REDIS_URL", "HOOKS_REDIS_URL", "TAI_DEFAULT_REDIS_URL"):
         monkeypatch.delenv(name, raising=False)
@@ -1043,7 +1044,7 @@ _WORKERS_NEED_BUS = r"2 workers with no worker bus.*TAI_BUS_REDIS_URL"
 
 
 def _multi_worker_server_over_a_stored_bus(monkeypatch: pytest.MonkeyPatch) -> FakeConfigStore:
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
     monkeypatch.setenv("TAI_SERVE_WORKERS", "2")
     monkeypatch.delenv("TAI_DEFAULT_REDIS_URL", raising=False)
@@ -1193,6 +1194,7 @@ def _server_in_its_config_dir(
     """A file-mode server running in its config dir: the stored env is its ``.env`` and its process env."""
     store = _file_store(tmp_path, env=_STORES_AND_BUS, manifest=manifest)
     monkeypatch.chdir(tmp_path)
+    turn_env_file_reading_on(monkeypatch)
     _server_env(monkeypatch, workers=workers, applied=_STORES_AND_BUS)
     return store
 
@@ -1216,6 +1218,7 @@ def _server_beside_a_working_directory_env_file(
     run_dir.mkdir()
     _write_env_file(run_dir / ".env", working_dir_env)
     monkeypatch.chdir(run_dir)
+    turn_env_file_reading_on(monkeypatch)
     _server_env(monkeypatch, workers=workers, applied=stored)
     if store_kind == "file":
         return _file_store(tmp_path / "config", env=stored, manifest=manifest)
@@ -1508,7 +1511,7 @@ async def test_env_change_dropping_a_store_the_working_directory_env_file_keeps_
 async def test_env_change_raising_the_drain_past_the_apply_window_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_skeleton.app.boot_rules import ApplyWindowBelowDrainError
 
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("TAI_BUS_APPLY_TIMEOUT", "90")
     monkeypatch.delenv("TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS", raising=False)
     reset_all_settings()
@@ -1530,7 +1533,7 @@ async def test_env_change_raising_the_drain_past_the_apply_window_is_rejected(mo
 async def test_env_change_raising_the_drain_within_a_wide_apply_window_is_allowed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("TAI_BUS_APPLY_TIMEOUT", "270")
     reset_all_settings()
     store = FakeConfigStore(manifest={"mcp": []}, env={})
@@ -1543,7 +1546,7 @@ async def test_env_change_raising_the_drain_within_a_wide_apply_window_is_allowe
 
 
 async def test_env_change_without_a_bus_never_applies_the_window_rule(monkeypatch: pytest.MonkeyPatch) -> None:
-    _no_bus(monkeypatch)
+    disable_bus(monkeypatch)
     monkeypatch.setenv("TAI_BUS_APPLY_TIMEOUT", "5")
     reset_all_settings()
     store = FakeConfigStore(manifest={"mcp": []}, env={})
@@ -1572,7 +1575,7 @@ async def test_env_and_manifest_change_raising_the_drain_past_the_apply_window_i
 ) -> None:
     from tai42_skeleton.app.boot_rules import ApplyWindowBelowDrainError
 
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     monkeypatch.setenv("TAI_BUS_APPLY_TIMEOUT", "90")
     reset_all_settings()
     store = FakeConfigStore(manifest={"mcp": []}, env={})

@@ -1,7 +1,6 @@
 """The entry of the read analysis: a program parsed with the prelude defs it reaches, and the programs it cannot read,
 which read every source whole and name why."""
 
-import time
 from collections.abc import Callable
 
 import pytest
@@ -136,37 +135,32 @@ def test_a_program_past_the_step_budget_reads_every_source_whole_with_its_reason
         pytest.param(lambda i: f"(if .k{i} then .k{i} else . end)", id="if-walk-down-distinct-keys"),
     ],
 )
-def test_a_short_program_whose_alternatives_double_per_stage_reads_every_source_whole_at_once(
+def test_a_short_program_whose_alternatives_double_per_stage_reads_every_source_whole_past_the_step_budget(
     stage: Callable[[int], str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Each stage doubles the alternatives its input carries while adding a few syntax nodes.
     monkeypatch.setattr(evaluator, "_STEP_BUDGET", _SMALL_BUDGET)
     program = " | ".join(stage(i) for i in range(22))
-    start = time.perf_counter()
     reads = _read_set(program)
-    elapsed = time.perf_counter() - start
     assert reads == ReadSet(
         document=_WHOLE, fields={}, variables={}, fallback_reason="too many evaluation steps to analyse"
     )
-    assert elapsed < 2.0
 
 
-def test_a_program_doubling_calls_of_a_def_with_many_parameters_reads_every_source_whole_at_once(
+def test_a_program_doubling_calls_of_a_def_with_many_parameters_reads_every_source_whole_past_the_step_budget(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Each call binds every parameter of ``f``; the chain of ``g`` defs doubles the calls, each call of a ``g`` with an
-    # argument of its own, so no call repeats another.
+    # argument of its own, so no call repeats another. The 64 calls pass the budget only by their bindings: without
+    # them the program takes under a twentieth of it.
     monkeypatch.setattr(evaluator, "_STEP_BUDGET", _SMALL_BUDGET)
     params = "; ".join(f"p{i}" for i in range(1600))
     args = "; ".join(["."] * 1600)
-    chain = " ".join(f"def g{i}(x): g{i - 1}(x) | g{i - 1}(x);" for i in range(1, 16))
-    start = time.perf_counter()
-    reads = _read_set(f"def f({params}): .; def g0(x): f({args}); {chain} g15(.)")
-    elapsed = time.perf_counter() - start
+    chain = " ".join(f"def g{i}(x): g{i - 1}(x) | g{i - 1}(x);" for i in range(1, 7))
+    reads = _read_set(f"def f({params}): .; def g0(x): f({args}); {chain} g6(.)")
     assert reads == ReadSet(
         document=_WHOLE, fields={}, variables={}, fallback_reason="too many evaluation steps to analyse"
     )
-    assert elapsed < 2.0
 
 
 def test_a_prelude_def_the_program_calls_is_read_with_the_program() -> None:

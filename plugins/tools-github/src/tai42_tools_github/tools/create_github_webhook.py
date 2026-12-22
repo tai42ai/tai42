@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import urlparse
 
 from tai42_contract.app import tai42_app
+from tai42_contract.connectors import call_connection
 
 from tai42_tools_github._internal.tools.github_client import create_webhook
 
@@ -43,4 +44,4 @@ async def create_github_webhook(repo: str, url: str, events: list[str], secret: 
     if not secret:
         raise ValueError("secret is required and must be non-empty")
 
-    return await create_webhook(repo, url, events, secret)
+    return await create_webhook(call_connection(), repo, url, events, secret)

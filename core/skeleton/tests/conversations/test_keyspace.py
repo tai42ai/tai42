@@ -15,7 +15,6 @@ def test_keyspace_helpers_are_distinct_greppable_segments():
     assert s.keyspace.outbound_index_key("twilio", "OB:2") == "conversations:outbound:twilio:OB:2"
     assert s.keyspace.route_key("chat-line") == "conversations:route:chat-line"
     assert s.keyspace.route_names_key == "conversations:route_names"
-    assert s.keyspace.route_key_prefix == "conversations:route:"
     assert s.keyspace.thread_index_key("chat-line", "bridge:chat-line:+1555") == (
         "conversations:thread:chat-line:bridge:chat-line:+1555"
     )
@@ -90,6 +89,16 @@ def test_a_blank_overlap_cancel_thread_id_is_refused():
     s = ConversationsSettings()
     with pytest.raises(ValueError, match="thread_id must be a non-blank string"):
         s.keyspace.overlap_cancel_key("  ")
+
+
+def test_the_thread_memories_keyspace():
+    import pytest
+
+    s = ConversationsSettings()
+    assert s.keyspace.thread_memories_key("bridge:line:+1") == "conversations:thread_memories:bridge:line:+1"
+    for blank in ("", "  "):
+        with pytest.raises(ValueError, match="thread_id must be a non-blank string"):
+            s.keyspace.thread_memories_key(blank)
 
 
 def test_the_send_record_keyspaces():

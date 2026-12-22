@@ -42,6 +42,7 @@ _CORE_ROUTERS = [
     "tai42_skeleton.routers.storage",
     "tai42_skeleton.routers.backend",
     "tai42_skeleton.routers.sandbox",
+    "tai42_skeleton.routers.runs",
 ]
 
 
@@ -50,7 +51,6 @@ def _probe_tools_entry(
     with_backend_branches: bool,
     with_schedule_branch: bool = False,
     with_async_branch: bool = False,
-    with_monitor_branch: bool = False,
     with_undeclared_park_chain: bool = False,
     with_async_worker_branches: bool = False,
 ) -> dict:
@@ -99,14 +99,10 @@ def _probe_tools_entry(
         # Branch run_tool into run_tool_async_task: queue any tool by name as a backend job
         # and return its task id at once (the job's caller holds no connection open on it).
         extensions["run_tool"] = [*extensions.get("run_tool", []), ["async_task"]]
-    if with_monitor_branch:
-        # Trace a standalone e2e_echo call as one TOOL span, giving the observability read
-        # surface a run to serve back (build_monitoring_stack's langfuse records it).
-        extensions["e2e_echo"] = [*extensions["e2e_echo"], ["monitor"]]
     if with_undeclared_park_chain:
         # Branch the undeclared parking probe into e2e_undeclared_park_chain: a pausing
         # ``chain`` whose body dispatches the undeclared tool, so a spec drives the refusal
-        # from inside a branch an agent calls.
+        # from inside a branch another caller dispatches.
         extensions["e2e_undeclared_park"] = [["chain"]]
     if with_async_worker_branches:
         # Queue the worker-info, slow and blocking probes as by-id jobs: which worker ran a
@@ -124,7 +120,14 @@ def _probe_tools_entry(
 _SEAMS_TOOLS_ENTRY = {
     "title": "e2e-seams",
     "module": "tai42_e2e_fixtures.seams",
-    "include": ["e2e_composer", "e2e_invocation_probe"],
+    "include": [
+        "e2e_composer",
+        "e2e_invocation_probe",
+        "e2e_run_probe",
+        "e2e_client_tool_call",
+        "e2e_model_call_probe",
+        "e2e_usage_probe",
+    ],
 }
 
 
@@ -132,6 +135,12 @@ _SEAMS_TOOLS_ENTRY = {
 # reload_mcp, register_hook, templates, notify_user) project onto the MCP tool surface
 # from the operations registry via ``api_tools`` (see ``_PROJECTED_API_TOOLS``).
 _INTERACTIONS_ENTRY = {"title": "builtin-interactions", "module": "tai42_skeleton.tools.builtin.interactions"}
+
+
+# The builtin session read a run reads the turn of its input with (``session_wait``), and the session tool a session's
+# engine asks its owner to connect a service with (``connection_request``).
+_SESSIONS_TOOLS_ENTRY = {"title": "builtin-sessions", "module": "tai42_skeleton.tools.builtin.sessions"}
+_CONNECTIONS_TOOLS_ENTRY = {"title": "builtin-connections", "module": "tai42_skeleton.tools.builtin.connections"}
 
 
 # The builtin subject-state tools (state_read / state_replace / state_merge /
@@ -143,9 +152,15 @@ _INTERACTIONS_ENTRY = {"title": "builtin-interactions", "module": "tai42_skeleto
 _STATES_TOOLS_ENTRY = {"title": "builtin-states", "module": "tai42_skeleton.tools.builtin.states"}
 
 
+# The fixture plugin's two owned kinds (a team thing and a personal thing) and their tools: at
+# import it registers both kinds with the ownership registry. Its records live in the directory
+# ``E2E_FIXTURE_OWNED_KINDS_PATH`` names.
+_OWNED_KINDS_ENTRY = {"title": "e2e-owned-kinds", "module": "tai42_e2e_fixtures.owned_kinds"}
+
+
 # Projects the management operations onto the MCP tool surface with the default curation:
 # destructive ops exposed, the tier-1 ``run_tool`` blocked, tier-2 ``/api/auth/*`` ops
-# default-excluded. Which ops project is scoped by the profile's mounted routers.
+# default-excluded. An op projects whether or not the profile mounts its router.
 _PROJECTED_API_TOOLS = {"enabled": True}
 
 
@@ -184,27 +199,4 @@ _TOOLBOX_EXTRA_TOOL_ENTRIES: list[dict] = [
         "include": ["current_time_info"],
     },
     {"title": "toolbox-classify", "module": "tai42_toolbox.tools.classify", "include": ["classify"]},
-]
-
-
-# Every agent in the reference package, one manifest entry each (own module, so
-# ``include`` names the one agent that module registers). All run on the scripted LLM
-# stub + local stack resources.
-_TOOLS_AGENT_ENTRY: dict = {
-    "title": "tai-agents-tools",
-    "module": "tai42_agents.tools_agent",
-    "include": ["tools_agent"],
-}
-
-_AGENT_ENTRIES: list[dict] = [
-    _TOOLS_AGENT_ENTRY,
-    {"title": "tai-agents-deep", "module": "tai42_agents.langchain_deep_agent", "include": ["langchain_deep_agent"]},
-    {"title": "tai-agents-refine", "module": "tai42_agents.refine_agent", "include": ["refine_agent"]},
-    {"title": "tai-agents-voting", "module": "tai42_agents.voting_agent", "include": ["voting_agent"]},
-    {
-        "title": "tai-agents-retrieval",
-        "module": "tai42_agents.retrieval_tools_agent",
-        "include": ["retrieval_tools_agent"],
-    },
-    {"title": "tai-agents-vqa", "module": "tai42_agents.vqa_agent", "include": ["vqa_agent"]},
 ]

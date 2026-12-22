@@ -27,16 +27,14 @@ each chain boot verifies.
 
 from __future__ import annotations
 
-import importlib.metadata
 import importlib.resources
 import importlib.util
 import logging
 import re
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass, field
-from importlib.resources.abc import Traversable, TraversableResources
-from pathlib import Path
+from importlib.resources.abc import Traversable
 from typing import TYPE_CHECKING
 
 from pydantic import ValidationError
@@ -47,13 +45,24 @@ from tai42_kit.db import (
     component_binding_declared,
     component_migrator_settings,
 )
-from tai42_kit.plugins import PLUGIN_SPEC_FILENAME, PluginSpecLoadError, parse_plugin_spec
+
+from tai42_skeleton.marketplace.installed_specs import (
+    InstalledSpecError,
+    LocatedSpec,
+    UnlocatablePackages,
+    UnlocatedPluginError,
+    installed_plugin,
+    installed_plugin_specs,
+    packaged_spec_root,
+    parse_packaged_spec,
+    unlocatable_fact,
+)
 
 if TYPE_CHECKING:
     from tai42_contract.manifest import Manifest
     from tai42_kit.clients.settings import PostgresConnectionSettings
 
-    from tai42_skeleton.marketplace.installed_packages import InstalledDistribution, InstalledPackages
+    from tai42_skeleton.marketplace.installed_packages import InstalledPackages
 
 logger = logging.getLogger(__name__)
 
@@ -105,21 +114,6 @@ class SkippedChain:
 
 
 @dataclass(frozen=True)
-class UnlocatablePackages:
-    """An installed distribution whose packages no installed metadata records, so its chain cannot be enumerated.
-
-    An editable install served by an import hook
-    (:func:`~tai42_skeleton.marketplace.installed_packages.hook_served_editable`) lists its
-    packages in no installed file, so whether it packages a ``tai-plugin.yml`` cannot be read
-    without importing it. It is named rather than dropped; once a manifest loads a module of
-    it, that module's package is found where the import system serves it and its chain is
-    discovered (and gated at boot) like any other.
-    """
-
-    distribution: str
-
-
-@dataclass(frozen=True)
 class MigrationChainDiscovery:
     """The outcome of resolving migration chains: the entries to run, the skips, and the unlocatable installs.
 
@@ -150,10 +144,9 @@ def chain_skip_message(skip: SkippedChain) -> str:
 def unlocatable_message(item: UnlocatablePackages) -> str:
     """The visible line naming an installed distribution whose packages cannot be enumerated, and what covers it."""
     return (
-        f"distribution {item.distribution!r} is an editable install served by an import hook; its packages "
-        "are recorded in no installed metadata, so a migration chain it declares is discovered only through "
-        "a manifest that loads a module of it (run 'tai db migrate' with that manifest, or install it with a "
-        "path-based editable mode)."
+        f"{unlocatable_fact(item)}, so a migration chain it declares is discovered only through a manifest that "
+        "loads a module of it (run 'tai db migrate' with that manifest, or install it with a path-based editable "
+        "mode)."
     )
 
 
@@ -177,10 +170,6 @@ def chain_component(spec: PluginSpec) -> str | None:
 
 
 SettingsSelector = Callable[[str], "PostgresConnectionSettings"]
-
-# A parsed plugin spec and the directory its packaged ``tai-plugin.yml`` is installed in —
-# the import-package root its package-relative ``migrations`` path resolves against.
-LocatedSpec = tuple[PluginSpec, Traversable]
 
 
 def plugin_chain(
@@ -226,51 +215,23 @@ def plugin_chain(
     )
 
 
-def _manifest_loaded_modules(manifest: Manifest) -> list[str]:
-    """Every module the component importer loads at boot, in the same set it imports.
-
-    Mirrors the imports :class:`~tai42_skeleton.app.lifecycle.component_import.ComponentImportMixin`
-    runs in ``_initialize_components``: the additive roles (lifecycle, webhook-verifier,
-    channel, the effective router set, middleware), the four scalar slots
-    (backend/sandbox/storage/monitoring), the extension modules, the tool modules, and
-    each agent's module. ``connectors`` (pure data, no import path), ``mcp`` servers, and
-    ``api_tools`` are not module imports and are not included.
-    """
-    from tai42_skeleton.app.route_defaults import effective_router_modules
-
-    scalar_slots = (
-        manifest.backend_module,
-        manifest.sandbox_module,
-        manifest.storage_module,
-        manifest.monitoring_module,
-    )
-    return [
-        *(manifest.lifecycle_modules or []),
-        *(manifest.webhook_verifier_modules or []),
-        *(manifest.channel_modules or []),
-        *effective_router_modules(manifest),
-        *(manifest.middlewares_modules or []),
-        *(module for module in scalar_slots if module),
-        *(manifest.extensions_modules or []),
-        *(cfg.module for cfg in manifest.tools),
-        *(cfg.module for cfg in manifest.agents),
-    ]
-
-
 def _deployment_top_levels(manifest: Manifest) -> list[str]:
     """Every top-level import package a deployment of ``manifest`` loads, each once, in first-seen order.
 
     The top-level package of each module the component importer loads
-    (:func:`_manifest_loaded_modules`), each package ``studio_plugins`` names (the Studio-plugin
-    registry serves its dist from that package), and the config provider ``TAI_CONFIG_MODE``
-    selects (:func:`~tai42_skeleton.config.factory.provider_module`). The config provider is
-    imported before any manifest is read, because the manifest is read through it; every other
-    package here imports after the epoch build's preflight.
+    (:func:`~tai42_skeleton.app.manifest_modules.manifest_modules_by_kind`), each package
+    ``studio_plugins`` names (the Studio-plugin registry serves its dist from that package), and
+    the config provider ``TAI_CONFIG_MODE`` selects
+    (:func:`~tai42_skeleton.config.factory.provider_module`). The config provider is imported
+    before any manifest is read, because the manifest is read through it; every other package
+    here imports after the epoch build's preflight.
     """
+    from tai42_skeleton.app.manifest_modules import manifest_modules_by_kind
     from tai42_skeleton.config.config_mode import config_mode
     from tai42_skeleton.config.factory import provider_module
 
-    modules = [*_manifest_loaded_modules(manifest), *manifest.studio_plugins, provider_module(config_mode())]
+    loaded = [module for modules in manifest_modules_by_kind(manifest).values() for module in modules]
+    modules = [*loaded, *manifest.studio_plugins, provider_module(config_mode())]
     return list(dict.fromkeys(module.partition(".")[0] for module in modules))
 
 
@@ -293,92 +254,16 @@ def _distributions_for_top_level(top_level: str, installed: InstalledPackages) -
     return ordered
 
 
-def _located_package_root(top_level: str) -> Traversable | None:
-    """The top-level package's directory as its loader serves it, when a ``tai-plugin.yml`` is there; else ``None``.
-
-    ``importlib.util.find_spec`` on a top-level name runs the import finders only — it never
-    executes the package. The package's files are then read through its loader's resource
-    reader (``get_resource_reader``, the protocol :mod:`importlib.resources` reads a package
-    through), so a package served from a source tree, a namespace package and a package a
-    finder serves from a virtual tree (meson-python's editable loader) are read alike.
-    ``None`` when nothing serves the name, it is a single-file module, its loader serves no
-    resources, or no spec is packaged there.
-    """
-    module_spec = importlib.util.find_spec(top_level)
-    if module_spec is None or module_spec.loader is None or module_spec.submodule_search_locations is None:
-        return None
-    get_reader = getattr(module_spec.loader, "get_resource_reader", None)
-    reader = get_reader(module_spec.name) if get_reader is not None else None
-    if not isinstance(reader, TraversableResources):
-        return None
-    root = reader.files()
-    return root if root.joinpath(PLUGIN_SPEC_FILENAME).is_file() else None
-
-
-def _packaged_spec_root(
-    dist: importlib.metadata.Distribution, top_level: str, recorded: Sequence[importlib.metadata.PackagePath]
-) -> Traversable | None:
-    """The directory holding the ``<top_level>/tai-plugin.yml`` ``dist`` packages, or ``None``; never imported.
-
-    ``recorded`` is ``dist``'s
-    :func:`~tai42_skeleton.marketplace.installed_packages.recorded_files`. A regular install
-    records its package files, so the spec is located off that record; a distribution
-    recording files under ``top_level`` but no spec there (a dependency, or one portion of a
-    shared namespace package) yields ``None``. An editable install records none of its
-    package files, so its spec is located where the import system serves the package
-    (:func:`_located_package_root`).
-    """
-    package_files = [file for file in recorded if file.parts[:1] == (top_level,)]
-    if not package_files:
-        return _located_package_root(top_level)
-    for file in package_files:
-        if file.name == PLUGIN_SPEC_FILENAME and file.parts[:-1] == (top_level,):
-            return Path(str(dist.locate_file(file))).parent
-    return None
-
-
-def _parse_packaged_spec(package_root: Traversable, read: InstalledDistribution) -> PluginSpec:
-    """The ``PluginSpec`` packaged in ``package_root`` by the installed distribution ``read``.
-
-    A spec that cannot be read or is malformed is a loud
-    :class:`~tai42_kit.db.MigrationDiscoveryError` naming the distribution and the file. When
-    ``read`` declares a ``tai42-contract`` range the running contract is outside
-    (:func:`~tai42_skeleton.marketplace.compat.distribution_compat`), a spec this contract
-    cannot parse is written for that other contract, so the error names the declared range
-    and the running version as the reason instead of the parse fault.
-    """
-    from tai42_skeleton.marketplace.compat import distribution_compat
-
-    spec_file = package_root.joinpath(PLUGIN_SPEC_FILENAME)
-    try:
-        data = spec_file.read_bytes()
-    except OSError as exc:
-        raise MigrationDiscoveryError(
-            f"invalid plugin spec packaged in distribution {read.name!r} at {spec_file}: {exc}"
-        ) from exc
-    try:
-        return parse_plugin_spec(data, source=str(spec_file))
-    except (PluginSpecLoadError, ValidationError) as exc:
-        verdict = distribution_compat(read)
-        if verdict.status == "incompatible":
-            raise MigrationDiscoveryError(
-                f"the plugin spec packaged in distribution {read.name!r} at {spec_file} is written for another "
-                f"contract and cannot be read: {verdict.reason}"
-            ) from exc
-        raise MigrationDiscoveryError(
-            f"invalid plugin spec packaged in distribution {read.name!r} at {spec_file}: {exc}"
-        ) from exc
-
-
 def _top_level_spec(top_level: str, installed: InstalledPackages) -> LocatedSpec | None:
     """The spec the distribution of top-level import package ``top_level`` ships, and its package root, import-free.
 
     The top-level import name is mapped to its distribution(s) through ``installed`` (an
     :class:`~tai42_skeleton.marketplace.installed_packages.InstalledPackages` snapshot, never
     an import), and each mapped distribution is read from that same snapshot; the first one
-    that packages ``<top_level>/tai-plugin.yml`` (:func:`_packaged_spec_root`) has that file
+    that packages ``<top_level>/tai-plugin.yml`` (:func:`packaged_spec_root`) has that file
     parsed, and the directory holding it is the root its ``migrations`` path resolves
-    against — the same resolution :func:`_installed_plugin_specs` gives ``tai db migrate``.
+    against — the same root and parse the installed-spec walk
+    (:mod:`~tai42_skeleton.marketplace.installed_specs`) gives ``tai db migrate``.
     ``None`` when the top-level maps to no distribution, or no mapped distribution ships the
     spec (an operator-authored module). A spec that EXISTS but is malformed, or whose file
     cannot be read, is a loud :class:`~tai42_kit.db.MigrationDiscoveryError` naming the
@@ -386,9 +271,10 @@ def _top_level_spec(top_level: str, installed: InstalledPackages) -> LocatedSpec
     """
     for dist_name in _distributions_for_top_level(top_level, installed):
         read = installed.distribution(dist_name)
-        package_root = _packaged_spec_root(read.dist, top_level, read.recorded)
+        package_root = packaged_spec_root(read.dist, top_level, read.recorded)
         if package_root is not None:
-            return _parse_packaged_spec(package_root, read), package_root
+            with _installed_metadata_read():
+                return parse_packaged_spec(package_root, read), package_root
     return None
 
 
@@ -428,13 +314,14 @@ def manifest_plugin_specs(manifest: Manifest, installed: InstalledPackages) -> d
 
 @contextmanager
 def _installed_metadata_read() -> Iterator[None]:
-    """Raise an installed distribution's unreadable metadata file as a :class:`~tai42_kit.db.MigrationDiscoveryError`.
+    """Raise a failed read of the installed distributions as a :class:`~tai42_kit.db.MigrationDiscoveryError`.
 
     An :class:`~tai42_skeleton.marketplace.installed_packages.InstalledMetadataError` (a
     metadata file that exists but breaks its standard, such as a ``direct_url.json`` that is
-    not JSON) stops discovery like a malformed spec does, and every door maps a discovery
-    error to a clean failure naming the distribution. A server environment whose ``current``
-    build holds no distribution of its package
+    not JSON) and an :class:`~tai42_skeleton.marketplace.installed_specs.InstalledSpecError` (a
+    packaged spec that is unreadable, malformed, written for another contract, or doubled) stop
+    discovery, and every door maps a discovery error to a clean failure naming the distribution.
+    A server environment whose ``current`` build holds no distribution of its package
     (:class:`~tai42_skeleton.marketplace.errors.PluginsDirError`) stops it the same way.
     """
     from tai42_skeleton.marketplace.errors import PluginsDirError
@@ -442,64 +329,8 @@ def _installed_metadata_read() -> Iterator[None]:
 
     try:
         yield
-    except (InstalledMetadataError, PluginsDirError) as exc:
+    except (InstalledMetadataError, InstalledSpecError, PluginsDirError) as exc:
         raise MigrationDiscoveryError(str(exc)) from exc
-
-
-def _distribution_spec(read: InstalledDistribution) -> LocatedSpec | UnlocatablePackages | None:
-    """The spec an installed distribution packages and the directory holding it, read import-free.
-
-    ``read`` is the distribution's
-    :func:`~tai42_skeleton.marketplace.installed_packages.read_distribution`. Each top-level
-    package it provides (editable source roots included) is checked for a packaged
-    ``<top_level>/tai-plugin.yml`` (:func:`_packaged_spec_root`). ``None`` when it packages
-    none (a dependency). An editable install served by an import hook records no package to
-    check, so it is an :class:`UnlocatablePackages`. Several packaged specs, or a malformed
-    one, is a loud :class:`~tai42_kit.db.MigrationDiscoveryError` naming the distribution.
-    """
-    from tai42_skeleton.marketplace.installed_packages import hook_served_editable
-
-    dist = read.dist
-    if hook_served_editable(dist, read.recorded):
-        return UnlocatablePackages(distribution=read.name)
-    roots = list(
-        {
-            str(root): root
-            for top_level in read.top_levels
-            if (root := _packaged_spec_root(dist, top_level, read.recorded)) is not None
-        }.values()
-    )
-    if not roots:
-        return None
-    if len(roots) > 1:
-        raise MigrationDiscoveryError(
-            f"distribution {read.name!r} packages several {PLUGIN_SPEC_FILENAME} files: "
-            f"{sorted(str(root.joinpath(PLUGIN_SPEC_FILENAME)) for root in roots)}"
-        )
-    return _parse_packaged_spec(roots[0], read), roots[0]
-
-
-def _installed_plugin_specs(
-    reads: Iterable[InstalledDistribution],
-) -> tuple[list[LocatedSpec], list[UnlocatablePackages]]:
-    """The spec and import-package root of every installed distribution in ``reads`` that packages a ``tai-plugin.yml``.
-
-    Every distribution is read from its metadata, never imported (:func:`_distribution_spec`);
-    one that packages ``<top_level>/tai-plugin.yml`` contributes its parsed spec and the
-    directory holding it, against which its package-relative ``migrations`` path resolves.
-    ``reads`` holds a distribution installed twice once: a server package as its own
-    environment's copy, anything else as the first copy on the search path. Returned with
-    every distribution whose packages could not be enumerated.
-    """
-    found: list[LocatedSpec] = []
-    unlocatable: list[UnlocatablePackages] = []
-    for read in reads:
-        located = _distribution_spec(read)
-        if isinstance(located, UnlocatablePackages):
-            unlocatable.append(located)
-        elif located is not None:
-            found.append(located)
-    return found, unlocatable
 
 
 def _persisted_manifest() -> Manifest | None:
@@ -539,7 +370,8 @@ def _discovered_plugin_specs() -> tuple[list[LocatedSpec], list[UnlocatablePacka
     One read of the installed metadata on the process search path
     (:func:`~tai42_skeleton.marketplace.environments.current_builds.process_search_path`, read by
     :func:`~tai42_skeleton.marketplace.installed_packages.installed_packages`) serves both
-    routes. The installed scan (:func:`_installed_plugin_specs`) comes first and reads those
+    routes. The installed-spec walk
+    (:func:`~tai42_skeleton.marketplace.installed_specs.installed_plugin_specs`) comes first and reads those
     distributions with each server package taken from its own environment
     (:func:`~tai42_skeleton.marketplace.environments.current_builds.current_server_distributions`)
     in place of a copy of the same name; each plugin the
@@ -559,7 +391,7 @@ def _discovered_plugin_specs() -> tuple[list[LocatedSpec], list[UnlocatablePacka
         installed = installed_packages(process_search_path())
         reads = dict(installed.distributions)
         reads.update({name: read_distribution(dist) for name, dist in current_server_distributions().items()})
-        specs, unlocatable = _installed_plugin_specs(reads.values())
+        specs, unlocatable = installed_plugin_specs(reads.values())
     manifest = _persisted_manifest()
     if manifest is None:
         return specs, unlocatable
@@ -628,41 +460,21 @@ def installed_plugin_entry(distribution: str) -> MigrationEntry | None:
 
     The marketplace installer's resolution, after ``pip`` lands a plugin: the distribution is
     read from the environment that runs it — a server package from its own ``current``
-    environment, anything else from the process search path (both read by
-    :mod:`~tai42_skeleton.marketplace.environments.current_builds`) — and its packaged spec located and parsed
-    (:func:`_distribution_spec`), exactly as ``tai db migrate`` finds it, so the folder the
-    installer applies is the folder migrate applies and boot checks. ``None`` when the
-    packaged spec declares no chain, or declares an override whose binding is unset (a skip
-    logged as a visible warning). A distribution that is not installed, packages no spec, or
-    is an editable install whose packages no metadata records, is a loud
+    environment, anything else from the process search path
+    (:func:`~tai42_skeleton.marketplace.installed_specs.installed_plugin`) — and
+    its packaged spec located and parsed, exactly as
+    ``tai db migrate`` finds it, so the folder the installer applies is the folder migrate applies
+    and boot checks. ``None`` when the packaged spec declares no chain, or declares an override
+    whose binding is unset (a skip logged as a visible warning). A distribution whose spec cannot be
+    located (:class:`~tai42_skeleton.marketplace.installed_specs.UnlocatedPluginError`) is a loud
     :class:`~tai42_kit.db.MigrationDiscoveryError` naming why.
     """
-    from packaging.utils import canonicalize_name
-
-    from tai42_skeleton.marketplace.environments.current_builds import (
-        current_server_distributions,
-        process_search_path,
-    )
-
     with _installed_metadata_read():
-        dist = current_server_distributions([distribution]).get(canonicalize_name(distribution))
-    if dist is None:
-        dist = next(iter(importlib.metadata.distributions(name=distribution, path=process_search_path())), None)
-    if dist is None:
-        raise MigrationDiscoveryError(
-            f"distribution {distribution!r} is not installed; its migrations cannot be located"
-        )
-    from tai42_skeleton.marketplace.installed_packages import read_distribution
-
-    with _installed_metadata_read():
-        located = _distribution_spec(read_distribution(dist))
-    if isinstance(located, UnlocatablePackages):
-        raise MigrationDiscoveryError(unlocatable_message(located))
-    if located is None:
-        raise MigrationDiscoveryError(
-            f"distribution {distribution!r} packages no {PLUGIN_SPEC_FILENAME}; its migrations cannot be located"
-        )
-    entries = _resolve_chain_discovery([located]).entries
+        try:
+            plugin = installed_plugin(distribution)
+        except UnlocatedPluginError as exc:
+            raise MigrationDiscoveryError(f"{exc}; its migrations cannot be located") from exc
+    entries = _resolve_chain_discovery([(plugin.spec, plugin.root)]).entries
     return entries[0] if entries else None
 
 

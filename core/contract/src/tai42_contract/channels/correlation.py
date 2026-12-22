@@ -16,12 +16,13 @@ class Correlation(BaseModel):
     When ``ask`` is delivered on a medium whose reply arrives as a fresh
     inbound message (not a tap on a signed link), the channel stores this record
     against a channel-computed correlation key and, when the participant's next reply
-    lands on that key, forwards it to ``callback_url`` (the delivery's public
-    answer sink). ``interaction_id`` identifies the parked ask (carried into
-    operator alerts, never re-derived); ``ttl_deadline`` is the tz-aware instant
-    past which the pending ask is stale and the key may be reclaimed. One pending
-    ask per address: a channel reserves the key before delivering and drops it
-    once the reply is forwarded, withdrawn or expired.
+    lands on that key, forwards it to ``callback_url`` (the delivery's, which for
+    a format answered by reply is the public answer sink). ``interaction_id``
+    identifies the parked ask (carried into operator alerts, never re-derived);
+    ``ttl_deadline`` is the tz-aware instant past which the pending ask is stale
+    and the key may be reclaimed. One pending ask per address: a channel
+    reserves the key before delivering and drops it once the reply is
+    forwarded, the question is answered elsewhere or withdrawn, or it expires.
     """
 
     model_config = ConfigDict(frozen=True)

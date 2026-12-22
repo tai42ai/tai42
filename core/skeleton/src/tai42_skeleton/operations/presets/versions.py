@@ -5,20 +5,18 @@ Plus the shared save core that validates before it persists.
 
 from __future__ import annotations
 
-import sys
 from typing import Any
 
 from tai42_contract.manifest import ExtensionElement
+from tai42_contract.ownership import OwnershipAct
 from tai42_contract.presets import CARRY_FORWARD, CarryForward, PresetBody, PresetInputMap, PresetOutputMap
 from tai42_contract.presets.errors import PresetNotFoundError, PresetVersionNotFoundError
 from tai42_contract.states.binding import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.versioning.errors import DocumentVersionNotFoundError
-from tai42_kit.db import component_store_configured
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import FleetResult
-from tai42_skeleton.db import SKELETON_COMPONENT, not_configured_message
 from tai42_skeleton.operations import (
     BadRequestError,
     ConflictError,
@@ -27,7 +25,9 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations._broadcast import fleet_fanout
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.errors import OperationFailedError
+from tai42_skeleton.operations.ownership_acts import OWNER_ACT_ERRORS
 from tai42_skeleton.operations.presets import fanout
 from tai42_skeleton.operations.presets.authoring import (
     _assert_body_binds,
@@ -37,8 +37,9 @@ from tai42_skeleton.operations.presets.authoring import (
     _write_validator_error,
 )
 from tai42_skeleton.operations.presets.bound_route_gate import RollbackWrite, SaveWrite, assert_bound_routes_still_bind
-from tai42_skeleton.operations.presets.create import _NOT_CONFIGURED_CODE, _NOT_CONFIGURED_NOUN
+from tai42_skeleton.operations.presets.conflicted import refuse_conflicted
 from tai42_skeleton.operations.presets.models import PresetRollback, PresetVersionSave, PresetVersionTags
+from tai42_skeleton.operations.presets.ownership import preset_owner_write, reached_preset
 from tai42_skeleton.operations.presets.views import _save_version_response, _wire_snapshot
 from tai42_skeleton.operations.reference_check import assert_references_resolve
 from tai42_skeleton.operations.reference_graph import (
@@ -51,13 +52,8 @@ from tai42_skeleton.operations.response_models.presets import (
     PresetVersionSaveResult,
     PresetVersionTagsResult,
 )
+from tai42_skeleton.operations.versioning_gate import require_versioned_store
 from tai42_skeleton.presets.store import stored_preset_body
-
-# This submodule's own package generation, captured at import time (a reload builds a
-# fresh package + submodules together, so each generation's submodule reads its OWN
-# package). ``_agent_authoring_error`` is read through it at call time, so a test's
-# ``monkeypatch.setattr`` on the package attribute is honored.
-_pkg = sys.modules["tai42_skeleton.operations.presets"]
 
 
 def _effective_version_body(
@@ -77,22 +73,26 @@ def _effective_version_body(
     Omitted → carry the active value; an explicit value — including a clearing
     ``[]`` or ``None`` — wins. The store applies the same rule on write; this mirrors it for
     pre-write validation, so the map pairing rule and the dry-run bake judge the body that
-    will bind. ``description`` is editable per version under the None-carry sentinel; the
-    resulting value is validated non-empty in the store view (this mirror only feeds the
-    dry run).
+    will bind. The composed body is validated by the model, its refusal the mapped 400.
+    ``description`` is editable per version under the None-carry sentinel; the resulting
+    value is checked by the body rule at the write.
     """
-    return PresetBody(
-        base_tool=active.base_tool,
-        description=active.description if description is None else description,
-        fixed_kwargs=active.fixed_kwargs if fixed_kwargs is None else fixed_kwargs,
-        extensions=active.extensions if extensions is None else extensions,
-        output_schema=active.output_schema if not output_schema_provided else output_schema,
-        input_schema=active.input_schema if isinstance(input_schema, CarryForward) else input_schema,
-        input_map=active.input_map if isinstance(input_map, CarryForward) else input_map,
-        output_map=active.output_map if isinstance(output_map, CarryForward) else output_map,
-        # A version edit never changes the binding, so the write validator judges the active one —
-        # the same body create's validator sees, never a binding-less stand-in.
-        state_binding=active.state_binding,
+    return validate_body(
+        PresetBody,
+        {
+            "base_tool": active.base_tool,
+            "description": active.description if description is None else description,
+            "fixed_kwargs": active.fixed_kwargs if fixed_kwargs is None else fixed_kwargs,
+            "extensions": active.extensions if extensions is None else extensions,
+            "output_schema": active.output_schema if not output_schema_provided else output_schema,
+            "input_schema": active.input_schema if isinstance(input_schema, CarryForward) else input_schema,
+            "input_map": active.input_map if isinstance(input_map, CarryForward) else input_map,
+            "output_map": active.output_map if isinstance(output_map, CarryForward) else output_map,
+            # A version edit never changes the binding, so the write validator judges the active one —
+            # the same body create's validator sees, never a binding-less stand-in.
+            "state_binding": active.state_binding,
+        },
+        "preset body",
     )
 
 
@@ -101,13 +101,12 @@ async def _validate_version_body(
     body: PresetBody,
     *,
     input_schema: TemplatedText | dict[str, Any] | CarryForward | None,
-    fixed_kwargs_provided: bool,
 ) -> None:
     """Run the SAME validate-before-commit chain create runs over the effective new body.
 
     A bad edit is a 400 that commits nothing (never a version that can never
     bind, which would brick the preset into delete-only): base and schema-id references →
-    authoring gate (only when ``fixed_kwargs`` was provided) → combo registry →
+    combo registry →
     output schema → the map rules and the extensions presenting the input schema →
     dry-run bake → input-schema support (only when explicitly
     provided; a carried-forward schema was vetted at its own authoring) → write
@@ -115,17 +114,12 @@ async def _validate_version_body(
     included: the write activates the body). Raises the mapped 400.
     """
     await assert_references_resolve(body_head_references(body))
-    # Read the authoring gate through the package object so a monkeypatch bites.
-    if fixed_kwargs_provided:
-        authoring_error = await _pkg._agent_authoring_error(body.base_tool, body.fixed_kwargs)
-        if authoring_error is not None:
-            raise BadRequestError(authoring_error)
     await _assert_body_binds(body, name=name)
     if not isinstance(input_schema, CarryForward):
         input_schema_error = _input_schema_authoring_error(body)
         if input_schema_error is not None:
             raise BadRequestError(input_schema_error)
-    write_validator_error = await _write_validator_error(body)
+    write_validator_error = await _write_validator_error(name, body)
     if write_validator_error is not None:
         raise BadRequestError(write_validator_error)
     await assert_blob_references_resolve(
@@ -160,15 +154,16 @@ async def _save_version_core(
     ``input_schema``, ``input_map`` and ``output_map`` carry forward by default (the save door's
     behavior). ``tags`` labels the new version in the SAME save commit (``None`` is the door's
     untagged save).
-    ``enforce_tier`` runs the caller-authorization fence.
+    ``enforce_tier`` runs the caller-authorization fence. A new version is the owner's act,
+    asked before anything else is read and again under the record's lock, where the store write is made.
     """
     store = instance.app.presets.store
-    if instance.app.preset_manager.is_quarantined(name):
-        raise ConflictError(f"preset {name!r} is conflicted and is delete-only")
+    await reached_preset(name, OwnershipAct.NEW_VERSION)
+    refuse_conflicted(name)
 
     # Read the active record + body BEFORE any write: the carried-forward base tool
     # + description come from it, the prior active version is captured for the
-    # residual-failure re-point, and it gives the 404 for an absent name.
+    # residual-failure re-point, and it gives the 404 for a name deleted since.
     try:
         prior_record = await store.get_preset(name)
         active = await store.get_active_body(name)
@@ -186,9 +181,7 @@ async def _save_version_core(
         input_map=input_map,
         output_map=output_map,
     )
-    await _validate_version_body(
-        name, new_body, input_schema=input_schema, fixed_kwargs_provided=fixed_kwargs is not None
-    )
+    await _validate_version_body(name, new_body, input_schema=input_schema)
     # Referential integrity: every conversation route bound to this preset, or to a preset composing
     # it, must still bind against the new version — judged before the write, so a save that would
     # strand a route is a 409 that commits nothing.
@@ -222,20 +215,19 @@ async def _save_version_core(
         census = await fanout._census_at_start(fanout._RELOAD_OP)
 
         try:
-            row = await store.save_version(
-                name,
-                fixed_kwargs=fixed_kwargs,
-                extensions=extensions,
-                output_schema=output_schema if output_schema_provided else CARRY_FORWARD,
-                description=description,
-                input_schema=input_schema,
-                input_map=input_map,
-                output_map=output_map,
-                state_binding=state_binding,
-                tags=tags,
-            )
-        except ValueError as exc:
-            raise BadRequestError(str(exc)) from exc
+            async with preset_owner_write(name, OwnershipAct.NEW_VERSION):
+                row = await store.save_version(
+                    name,
+                    fixed_kwargs=fixed_kwargs,
+                    extensions=extensions,
+                    output_schema=output_schema if output_schema_provided else CARRY_FORWARD,
+                    description=description,
+                    input_schema=input_schema,
+                    input_map=input_map,
+                    output_map=output_map,
+                    state_binding=state_binding,
+                    tags=tags,
+                )
         except PresetNotFoundError as exc:
             raise NotFoundError(f"preset {name!r} not found") from exc
 
@@ -265,7 +257,7 @@ async def _save_version_core(
     tags=["presets"],
     destructive=True,
     reload_gated=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError, *OWNER_ACT_ERRORS],
     request_model=PresetVersionSave,
     response_model=PresetVersionSaveResult,
 )
@@ -315,7 +307,7 @@ async def save_version(
     tags=["presets"],
     destructive=True,
     reload_gated=True,
-    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError],
+    errors=[BadRequestError, ConflictError, NotFoundError, OperationFailedError, *OWNER_ACT_ERRORS],
     request_model=PresetRollback,
     response_model=PresetRollbackResult,
 )
@@ -324,11 +316,12 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
 
     409 if the record is conflicted, 404 for an absent name or version, 400 if
     the target version cannot bind against the current live registry. The
-    response embeds the per-worker fleet report under ``fanout``.
+    response embeds the per-worker fleet report under ``fanout``. The owner's act: the
+    re-point is a new active version, made under the record's lock.
     """
     store = instance.app.presets.store
-    if instance.app.preset_manager.is_quarantined(name):
-        raise ConflictError(f"preset {name!r} is conflicted and is delete-only")
+    await reached_preset(name, OwnershipAct.NEW_VERSION)
+    refuse_conflicted(name)
 
     try:
         prior_record = await store.get_preset(name)
@@ -345,10 +338,10 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
         target = await store.get_version(name, version)
     except PresetVersionNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} has no version {version}") from exc
-    target_body = stored_preset_body(name, target.body)
+    target_body = stored_preset_body(target.body)
     await assert_references_resolve(body_head_references(target_body))
     await _assert_body_binds(target_body, name=name)
-    write_validator_error = await _write_validator_error(target_body)
+    write_validator_error = await _write_validator_error(name, target_body)
     if write_validator_error is not None:
         raise BadRequestError(write_validator_error)
     await assert_blob_references_resolve(
@@ -373,7 +366,8 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
         prior_active = prior_record.active_version
         # Pinned before the rollback+reload local apply — see :func:`_census_at_start`.
         census = await fanout._census_at_start(fanout._RELOAD_OP)
-        record = await store.rollback(name, version)
+        async with preset_owner_write(name, OwnershipAct.NEW_VERSION):
+            record = await store.rollback(name, version)
 
         # Residual re-register failure: re-point the active version back to the prior
         # one so store + live never diverge, then re-raise loudly.
@@ -399,7 +393,7 @@ async def rollback_preset(name: str, version: int) -> dict[str, Any]:
     summary="Set a preset version's tags",
     tags=["presets"],
     destructive=True,
-    errors=[BadRequestError, NotFoundError, NotSupportedError],
+    errors=[BadRequestError, NotFoundError, NotSupportedError, *OWNER_ACT_ERRORS],
     request_model=PresetVersionTags,
     response_model=PresetVersionTagsResult,
 )
@@ -410,18 +404,18 @@ async def set_preset_version_tags(name: str, version: str, tags: list[str]) -> d
     annotation and never rebinds the live tool (no reload / no fan-out). 404 for
     an unknown preset or version; a 501 ``NotSupportedError``
     (versioning-not-configured) on a store-less deploy, exactly as the create
-    route refuses.
+    route refuses. The owner's edit, made under the record's lock.
     """
     try:
         version_num = int(version)
     except ValueError as exc:
         raise BadRequestError("version must be an integer") from exc
 
-    if not component_store_configured(SKELETON_COMPONENT):
-        raise NotSupportedError(not_configured_message(_NOT_CONFIGURED_NOUN), extra={"code": _NOT_CONFIGURED_CODE})
+    require_versioned_store()
 
     try:
-        await instance.app.presets.set_version_tags(name, version_num, tags)
+        async with preset_owner_write(name, OwnershipAct.EDIT):
+            await instance.app.presets.set_version_tags(name, version_num, tags)
     except DocumentVersionNotFoundError as exc:
         raise NotFoundError(f"preset {name!r} has no version {version_num}") from exc
     return {"name": name, "version": version_num, "tags": tags}

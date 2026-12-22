@@ -26,6 +26,7 @@ from tai42_skeleton.app.bus.models import (
 )
 from tai42_skeleton.app.bus.ops import FleetOp, fleet_op_wire
 from tai42_skeleton.app.bus.replies import WorkerBusRepliesMixin, _ReplyLink
+from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.utils.redis_typing import eval_script
 
 if TYPE_CHECKING:
@@ -125,7 +126,7 @@ class WorkerBusPublishMixin(WorkerBusRepliesMixin):
             )
         except TRANSPORT_ERRORS as exc:
             logger.error("worker bus: publish of %r failed — bus unreachable", op_name, exc_info=True)
-            return FleetResult(op=op_name, reachable=False, error=f"{type(exc).__name__}: {exc}")
+            return FleetResult(op=op_name, reachable=False, error=named_error_text(exc))
 
         if local is not None:
             fleet.append(local.as_row(self.identity.name))

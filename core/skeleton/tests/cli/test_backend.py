@@ -5,7 +5,7 @@ the ``tai42_app`` handle and imports the manifest's backend module, so a plugin
 registering its Backend at import lands in the bound holder. It joins the worker
 bus under the ``backend`` origin kind, and publishes the resolved manifest into the
 env for the WORKER runtime only — the one whose forked children need it. The
-``main`` Click entry just selects an event loop (uvloop, else asyncio; asyncio in a
+``main`` Click entry just selects an event loop (uvloop; asyncio in a
 process started through a process prelude), hands the coroutine to its blocking
 ``run`` and restarts the process through the prelude a launch refused it for — that
 blocking run is mocked so the launcher wiring (env publish, arg merge) is exercised
@@ -20,7 +20,7 @@ import logging
 import os
 import signal
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,8 +31,8 @@ from click.testing import CliRunner
 from tai42_contract.app import tai42_app
 from tai42_contract.backend.runtime import BackendRuntime, ExecutionMode, ProgressLiveness
 from tai42_kit.backend import BackendDispatchSettings, ManagedBackend, future_chaining_bound
-from tai42_kit.logging import redaction as kit_redaction
 from tai42_kit.signals import STOP_SIGNALS, signal_chain
+from tai42_kit.time_testing import park_until, poll_until, wait_reached
 
 import tai42_skeleton.cli.backend as backend
 import tai42_skeleton.cli.backend_runtime as backend_runtime
@@ -40,21 +40,12 @@ from tai42_skeleton.app.bus import WorkerBus, WorkerKind
 from tai42_skeleton.app.lifecycle.exit_drain import ExitDrain
 from tai42_skeleton.backend.settings import base_backend_settings
 
+from .conftest import record_handler
+
 _LOGGING_KEY = "tai42_skeleton.app.instance.apply_logging_settings"
 
 
-@pytest.fixture(autouse=True)
-def _restore_log_record_factory():
-    """Save/restore the process-global record factory and its monotonic redaction
-    scope around every test: ``run_backend`` installs the connector-secret redactor
-    at process scope, so this keeps one test's install from leaking onward."""
-    saved_factory = logging.getLogRecordFactory()
-    saved_scope = kit_redaction._SCOPE
-    try:
-        yield
-    finally:
-        logging.setLogRecordFactory(saved_factory)
-        kit_redaction._SCOPE = saved_scope
+pytestmark = pytest.mark.usefixtures("log_record_factory_restored")
 
 
 class _FakeConfigManager:
@@ -78,8 +69,7 @@ class _FakeLifecycle:
         self.reload_handlers: dict[str, object] = {}
 
     def on_reload(self, func):
-        self.reload_handlers[f"{func.__module__}.{func.__qualname__}"] = func
-        return func
+        return record_handler(self.reload_handlers, func)
 
     # The worker kind the boot manifest read built the bus for.
     kind = None
@@ -126,8 +116,7 @@ class _FakeApp(_StopObservingApp):
         self.kind_at_entry = None
 
     def _on_boot_env_applied(self, func):
-        self.boot_env_handlers[f"{func.__module__}.{func.__qualname__}"] = func
-        return func
+        return record_handler(self.boot_env_handlers, func)
 
     @asynccontextmanager
     async def app_context(self, manifest):
@@ -368,7 +357,7 @@ def test_main_sets_manifest_env_and_runs_loop(monkeypatch: pytest.MonkeyPatch) -
         return _coro()
 
     monkeypatch.setattr(backend_runtime, "run_backend", fake_run_backend)
-    # uvloop is the selected loop when importable; mock its blocking run.
+    # uvloop is the selected loop; mock its blocking run.
     import uvloop
 
     monkeypatch.setattr(uvloop, "run", fake_loop_run)
@@ -401,25 +390,6 @@ def test_main_fails_when_the_backend_refuses_its_argv(monkeypatch: pytest.Monkey
     assert isinstance(result.exception, ValueError)
     assert str(result.exception) == "tai backend worker refuses --scheduler"
     assert captured == [["worker", "--scheduler", "x"]]
-
-
-def test_main_falls_back_to_asyncio_when_uvloop_missing(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Force the ``import uvloop`` to fail so the asyncio fallback branch runs.
-    monkeypatch.setitem(sys.modules, "uvloop", None)
-
-    runs: list = []
-
-    def fake_loop_run(coro):
-        coro.close()
-        runs.append(coro)
-
-    monkeypatch.setattr(backend_runtime.asyncio, "run", fake_loop_run)
-    monkeypatch.setattr(backend_runtime, "run_backend", lambda args: _noop_coro())
-
-    result = CliRunner().invoke(backend.main, ["worker"])
-
-    assert result.exit_code == 0, result.output
-    assert len(runs) == 1
 
 
 @pytest.mark.parametrize(
@@ -491,23 +461,7 @@ def test_main_restarts_through_the_prelude_the_launch_requires_once_the_run_has_
     ]
 
 
-@pytest.fixture
-def _process_env_restored() -> Iterator[None]:
-    """Restore ``os.environ``, the applied-key tracker and the settings caches after a run of the boot bridge."""
-    from tai42_kit.settings import reset_all_settings
-
-    from tai42_skeleton.app import applied_env
-
-    snapshot = dict(os.environ)
-    loaded_before = set(applied_env._loaded_env_keys)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = loaded_before
-    reset_all_settings()
-
-
-@pytest.mark.usefixtures("_process_env_restored")
+@pytest.mark.usefixtures("process_env_restored")
 def test_main_restarts_with_the_deployment_env_not_the_env_the_boot_built(monkeypatch: pytest.MonkeyPatch) -> None:
     """The restarted image starts with the env the deployment started the process with, no key the boot applied."""
     from tai42_skeleton.app.instance import app
@@ -700,7 +654,7 @@ async def test_run_backend_stop_signal_cancels_main_and_runs_teardown(
     monkeypatch.setattr(backend_runtime.instance, "build_app", lambda: app)
 
     task = asyncio.create_task(backend_runtime.run_backend(["worker"]))
-    await entered.wait()
+    await wait_reached(entered, "the main's entry")
 
     # Deliver the signal through the chain the launcher subscribed to.
     assert "backend-main-task-cancel" in signal_chain.subscribers(sig)
@@ -799,7 +753,7 @@ class _DrainingWorker(BackendRuntime):
 
     async def run_on_loop(self) -> None:
         self.running.set()
-        await self.stopped.wait()
+        await park_until(self.stopped)
         self.drained = True
 
     def request_drain(self) -> None:
@@ -880,9 +834,6 @@ async def test_run_backend_stop_signal_drains_the_backend_and_still_runs_teardow
 
 
 async def _await_worker() -> _DrainingWorker:
-    for _ in range(1000):
-        worker = _DrainingWorker.latest
-        if worker is not None and worker.running.is_set():
-            return worker
-        await asyncio.sleep(0)
-    raise AssertionError("the backend runtime never started")
+    await poll_until(lambda: _DrainingWorker.latest is not None and _DrainingWorker.latest.running.is_set())
+    assert _DrainingWorker.latest is not None
+    return _DrainingWorker.latest

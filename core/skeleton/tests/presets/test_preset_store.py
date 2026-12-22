@@ -9,132 +9,21 @@ logic is exercised in isolation.
 
 from __future__ import annotations
 
-import copy
-from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
 from typing import Any
 
 import pytest
-from tai42_contract.agent.base import PresetSpec
+from tai42_contract.presets import PresetSpec
 from tai42_contract.presets.errors import (
     PresetExistsError,
     PresetNameConflictError,
     PresetNotFoundError,
     PresetVersionNotFoundError,
 )
-from tai42_contract.versioning import VersionedStore, VersionedStoreTransaction
-from tai42_contract.versioning.errors import (
-    DocumentExistsError,
-    DocumentNotFoundError,
-    DocumentVersionNotFoundError,
-)
-from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
 
 from tai42_skeleton.presets.store import PresetStoreView, stored_preset_body
 
-
-class _MemTx:
-    """The in-memory unit-of-work handle (an opaque token, like the real store's)."""
-
-
-class _MemStore(VersionedStore):
-    """Faithful in-memory ``VersionedStore`` for view tests (one active row per key)."""
-
-    def __init__(self) -> None:
-        self.docs: dict[tuple[str, str], dict[str, Any]] = {}
-
-    @asynccontextmanager
-    async def transaction(self) -> AsyncIterator[VersionedStoreTransaction]:
-        # Apply-or-discard: snapshot the docs on enter, restore them on any exception so
-        # every write done under the yielded handle commits or rolls back together.
-        snapshot = copy.deepcopy(self.docs)
-        try:
-            yield _MemTx()
-        except BaseException:
-            self.docs = snapshot
-            raise
-
-    async def create(
-        self, kind, name, body, tags=None, *, tx: VersionedStoreTransaction | None = None
-    ) -> DocumentRecord:
-        key = (kind, name)
-        if key in self.docs:
-            raise DocumentExistsError(kind, name)
-        self.docs[key] = {"active": 1, "versions": {1: (dict(body), list(tags or []))}}
-        return DocumentRecord(kind=kind, name=name, active_version=1, is_active=True, created_at="t")
-
-    async def save_version(
-        self, kind, name, body, tags=None, *, tx: VersionedStoreTransaction | None = None
-    ) -> DocumentVersion:
-        doc = self.docs.get((kind, name))
-        if doc is None:
-            raise DocumentNotFoundError(kind, name)
-        new_version = max(doc["versions"]) + 1
-        doc["versions"][new_version] = (dict(body), list(tags or []))
-        doc["active"] = new_version
-        return DocumentVersion(version=new_version, body=body, tags=list(tags or []), created_at="t", is_current=True)
-
-    async def list(self, kind) -> list[DocumentRecord]:
-        return [
-            DocumentRecord(kind=k, name=n, active_version=d["active"], is_active=True, created_at="t")
-            for (k, n), d in self.docs.items()
-            if k == kind
-        ]
-
-    async def get(self, kind, name) -> DocumentRecord:
-        doc = self._require(kind, name)
-        return DocumentRecord(kind=kind, name=name, active_version=doc["active"], is_active=True, created_at="t")
-
-    async def get_active_body(self, kind, name, *, tx=None, for_update=False) -> dict[str, Any]:
-        if for_update and tx is None:
-            raise ValueError("get_active_body(for_update=True) requires a tx")
-        doc = self._require(kind, name)
-        return dict(doc["versions"][doc["active"]][0])
-
-    async def list_versions(self, kind, name) -> list[DocumentVersion]:
-        doc = self._require(kind, name)
-        return [
-            DocumentVersion(version=v, body=body, tags=tags, created_at="t", is_current=v == doc["active"])
-            for v, (body, tags) in sorted(doc["versions"].items())
-        ]
-
-    async def get_version(self, kind, name, version, *, tx=None) -> DocumentVersion:
-        doc = self.docs.get((kind, name))
-        if doc is None or version not in doc["versions"]:
-            raise DocumentVersionNotFoundError(kind, name, version)
-        body, tags = doc["versions"][version]
-        return DocumentVersion(
-            version=version, body=body, tags=tags, created_at="t", is_current=version == doc["active"]
-        )
-
-    async def rollback(self, kind, name, version) -> DocumentRecord:
-        doc = self.docs.get((kind, name))
-        if doc is None or version not in doc["versions"]:
-            raise DocumentVersionNotFoundError(kind, name, version)
-        doc["active"] = version
-        return DocumentRecord(kind=kind, name=name, active_version=version, is_active=True, created_at="t")
-
-    async def soft_delete(self, kind, name) -> None:
-        self._require(kind, name)
-        del self.docs[(kind, name)]
-
-    async def delete(self, kind, name) -> None:
-        self._require(kind, name)
-        del self.docs[(kind, name)]
-
-    async def rename(self, kind, name, new_name) -> DocumentRecord:
-        if (kind, new_name) in self.docs:
-            raise DocumentExistsError(kind, new_name)
-        doc = self._require(kind, name)
-        self.docs[(kind, new_name)] = doc
-        del self.docs[(kind, name)]
-        return DocumentRecord(kind=kind, name=new_name, active_version=doc["active"], is_active=True, created_at="t")
-
-    def _require(self, kind, name) -> dict[str, Any]:
-        doc = self.docs.get((kind, name))
-        if doc is None:
-            raise DocumentNotFoundError(kind, name)
-        return doc
+from .._fakes.memory_versioned_store import MemoryVersionedStore
+from .._fakes.preset_ownership import DEPLOYMENT_PRESET
 
 
 def _spec(name: str = "p", *, base_tool: str = "weather", description: str = "d", fixed_kwargs=None) -> PresetSpec:
@@ -142,12 +31,12 @@ def _spec(name: str = "p", *, base_tool: str = "weather", description: str = "d"
 
 
 @pytest.fixture
-def store() -> _MemStore:
-    return _MemStore()
+def store() -> MemoryVersionedStore:
+    return MemoryVersionedStore()
 
 
 @pytest.fixture
-def view(store: _MemStore) -> PresetStoreView:
+def view(store: MemoryVersionedStore) -> PresetStoreView:
     return PresetStoreView(store)
 
 
@@ -155,7 +44,7 @@ def view(store: _MemStore) -> PresetStoreView:
 
 
 async def test_create_persists_full_body(view, store):
-    await view.create_preset(_spec(), extensions=[["chain"]])
+    await view.create_preset(_spec(), extensions=[["chain"]], ownership=DEPLOYMENT_PRESET)
     assert ("preset", "p") in store.docs
     body = await view.get_active_body("p")
     assert body.base_tool == "weather"
@@ -169,15 +58,15 @@ async def test_create_persists_full_body(view, store):
 async def test_description_round_trip_per_version(view):
     # ``description`` is an editable per-version body field: each version body
     # holds the value active when it was saved.
-    await view.create_preset(_spec(), extensions=[])
+    await view.create_preset(_spec(), extensions=[], ownership=DEPLOYMENT_PRESET)
     await view.save_version("p", description="beta desc")
     assert (await view.get_version("p", 1)).body["description"] == "d"
     assert (await view.get_version("p", 2)).body["description"] == "beta desc"
 
 
 async def test_list_presets_delegates(view):
-    await view.create_preset(_spec("a"), extensions=[])
-    await view.create_preset(_spec("b"), extensions=[])
+    await view.create_preset(_spec("a"), extensions=[], ownership=DEPLOYMENT_PRESET)
+    await view.create_preset(_spec("b"), extensions=[], ownership=DEPLOYMENT_PRESET)
     assert sorted(r.name for r in await view.list_presets()) == ["a", "b"]
 
 
@@ -185,9 +74,9 @@ async def test_list_presets_delegates(view):
 
 
 async def test_duplicate_maps_to_preset_exists(view):
-    await view.create_preset(_spec(), extensions=[])
+    await view.create_preset(_spec(), extensions=[], ownership=DEPLOYMENT_PRESET)
     with pytest.raises(PresetExistsError):
-        await view.create_preset(_spec(), extensions=[])
+        await view.create_preset(_spec(), extensions=[], ownership=DEPLOYMENT_PRESET)
 
 
 async def test_missing_maps_to_preset_not_found(view):
@@ -206,7 +95,7 @@ async def test_missing_maps_to_preset_not_found(view):
 
 
 async def test_missing_version_maps_to_preset_version_not_found(view):
-    await view.create_preset(_spec(), extensions=[])
+    await view.create_preset(_spec(), extensions=[], ownership=DEPLOYMENT_PRESET)
     with pytest.raises(PresetVersionNotFoundError):
         await view.get_version("p", 99)
     with pytest.raises(PresetVersionNotFoundError):
@@ -214,7 +103,7 @@ async def test_missing_version_maps_to_preset_version_not_found(view):
 
 
 async def test_rollback_delegates(view):
-    await view.create_preset(_spec(fixed_kwargs={"a": 1}), extensions=[])
+    await view.create_preset(_spec(fixed_kwargs={"a": 1}), extensions=[], ownership=DEPLOYMENT_PRESET)
     await view.save_version("p", fixed_kwargs={"a": 2})
     rec = await view.rollback("p", 1)
     assert rec.active_version == 1
@@ -230,7 +119,7 @@ async def test_name_conflict_raises_before_store_write(store):
 
     view = PresetStoreView(store, name_conflicts=conflicts)
     with pytest.raises(PresetNameConflictError):
-        await view.create_preset(_spec("p"), extensions=[])
+        await view.create_preset(_spec("p"), extensions=[], ownership=DEPLOYMENT_PRESET)
     # The guard runs before any store write — nothing persisted.
     assert store.docs == {}
 
@@ -240,7 +129,7 @@ async def test_no_conflict_allows_create(store):
         return False
 
     view = PresetStoreView(store, name_conflicts=conflicts)
-    await view.create_preset(_spec("free"), extensions=[])
+    await view.create_preset(_spec("free"), extensions=[], ownership=DEPLOYMENT_PRESET)
     assert ("preset", "free") in store.docs
 
 
@@ -248,7 +137,7 @@ async def test_no_conflict_allows_create(store):
 
 
 async def test_rename_preset_delegates(view, store):
-    await view.create_preset(_spec("old"), extensions=[])
+    await view.create_preset(_spec("old"), extensions=[], ownership=DEPLOYMENT_PRESET)
     rec = await view.rename_preset("old", "new")
     assert rec.name == "new"
     assert ("preset", "new") in store.docs
@@ -263,8 +152,8 @@ async def test_rename_absent_maps_to_preset_not_found(view):
 
 
 async def test_rename_onto_existing_maps_to_preset_exists(view):
-    await view.create_preset(_spec("a"), extensions=[])
-    await view.create_preset(_spec("b"), extensions=[])
+    await view.create_preset(_spec("a"), extensions=[], ownership=DEPLOYMENT_PRESET)
+    await view.create_preset(_spec("b"), extensions=[], ownership=DEPLOYMENT_PRESET)
     with pytest.raises(PresetExistsError):
         await view.rename_preset("a", "b")
 
@@ -274,33 +163,20 @@ async def test_rename_name_conflict_raises_before_store_write(store):
         return name == "taken"
 
     view = PresetStoreView(store, name_conflicts=conflicts)
-    await view.create_preset(_spec("src"), extensions=[])
+    await view.create_preset(_spec("src"), extensions=[], ownership=DEPLOYMENT_PRESET)
     with pytest.raises(PresetNameConflictError):
         await view.rename_preset("src", "taken")
     # The predicate gates the NEW name before any store write — the source is intact.
     assert ("preset", "src") in store.docs
 
 
-# -- extension validation ----------------------------------------------------
-
-
-async def test_create_rejects_empty_inner_combo(view):
-    with pytest.raises(ValueError, match="empty combo"):
-        await view.create_preset(_spec(), extensions=[["chain"], []])
-    with pytest.raises(ValueError, match="empty combo"):
-        await view.create_preset(_spec(), extensions=[[]])
+# -- extensions --------------------------------------------------------------
 
 
 async def test_create_allows_empty_outer_extensions(view):
     # Empty OUTER list is valid on create (no extensions).
-    rec = await view.create_preset(_spec(), extensions=[])
+    rec = await view.create_preset(_spec(), extensions=[], ownership=DEPLOYMENT_PRESET)
     assert rec.active_version == 1
-
-
-async def test_save_version_rejects_empty_inner_combo(view):
-    await view.create_preset(_spec(), extensions=[["chain"]])
-    with pytest.raises(ValueError, match="empty combo"):
-        await view.save_version("p", extensions=[["batch"], []])
 
 
 # -- carry-forward matrix ----------------------------------------------------
@@ -310,6 +186,7 @@ async def _seed(view) -> None:
     await view.create_preset(
         PresetSpec(name="p", description="orig", base_tool="weather", fixed_kwargs={"a": 1}),
         extensions=[["chain"]],
+        ownership=DEPLOYMENT_PRESET,
     )
 
 
@@ -384,26 +261,11 @@ async def test_save_version_explicit_non_empty_description_sets_it(view):
     assert (await view.get_active_body("p")).description == "edited"
 
 
-async def test_save_version_rejects_explicit_empty_description(view):
-    await _seed(view)
-    # An explicit "" is not a carry-forward; the resulting description is validated
-    # non-empty and the store view rejects it.
-    with pytest.raises(ValueError, match="description must not be empty"):
-        await view.save_version("p", description="")
-
-
-async def test_create_rejects_empty_description(view):
-    with pytest.raises(ValueError, match="description must not be empty"):
-        await view.create_preset(
-            PresetSpec(name="p", description=" ", base_tool="weather", fixed_kwargs={"a": 1}),
-            extensions=[],
-        )
-
-
 async def test_rollback_restores_older_description(view):
     await view.create_preset(
         PresetSpec(name="p", description="v1 desc", base_tool="weather", fixed_kwargs={"a": 1}),
         extensions=[],
+        ownership=DEPLOYMENT_PRESET,
     )
     await view.save_version("p", description="v2 desc")
     assert (await view.get_active_body("p")).description == "v2 desc"
@@ -417,7 +279,7 @@ _OUTPUT_SCHEMA: dict[str, Any] = {"type": "object", "properties": {"x": {"type":
 
 
 async def test_create_persists_output_schema(view):
-    await view.create_preset(_spec(), extensions=[], output_schema=_OUTPUT_SCHEMA)
+    await view.create_preset(_spec(), extensions=[], output_schema=_OUTPUT_SCHEMA, ownership=DEPLOYMENT_PRESET)
     body = await view.get_active_body("p")
     assert body.output_schema == _OUTPUT_SCHEMA
 
@@ -427,6 +289,7 @@ async def _seed_with_schema(view) -> None:
         PresetSpec(name="p", description="orig", base_tool="weather", fixed_kwargs={"a": 1}),
         extensions=[["chain"]],
         output_schema=_OUTPUT_SCHEMA,
+        ownership=DEPLOYMENT_PRESET,
     )
 
 
@@ -459,16 +322,38 @@ async def test_save_version_output_schema_explicit_none_clears(view):
 
 def test_stored_body_parses_a_described_body():
     raw = {"base_tool": "weather", "description": "d", "fixed_kwargs": {"a": 1}, "extensions": []}
-    assert stored_preset_body("p", raw).description == "d"
-
-
-@pytest.mark.parametrize("description", ["", "  "])
-def test_stored_body_rejects_a_blank_description(description):
-    raw = {"base_tool": "weather", "description": description, "fixed_kwargs": {}, "extensions": []}
-    with pytest.raises(ValueError, match="stored preset 'p' has an empty description"):
-        stored_preset_body("p", raw)
+    assert stored_preset_body(raw).description == "d"
 
 
 def test_stored_body_rejects_a_missing_description():
     with pytest.raises(ValueError, match="description"):
-        stored_preset_body("p", {"base_tool": "weather", "fixed_kwargs": {}, "extensions": []})
+        stored_preset_body({"base_tool": "weather", "fixed_kwargs": {}, "extensions": []})
+
+
+async def test_a_created_preset_carries_its_ownership_record_on_every_record_read(view) -> None:
+    owned = DEPLOYMENT_PRESET.model_copy(update={"owner": "alice"})
+    record = await view.create_preset(_spec("p"), extensions=[], ownership=owned)
+    assert record.ownership == owned.model_dump(mode="json")
+    assert await view.preset_ownership("p") == owned
+    assert await view.list_preset_ownership() == [("p", owned)]
+
+
+async def test_set_preset_ownership_replaces_the_record_and_writes_no_version(view) -> None:
+    await view.create_preset(_spec("p"), extensions=[], ownership=DEPLOYMENT_PRESET)
+    shared = DEPLOYMENT_PRESET.model_copy(update={"visibility": "shared", "shared_with": "*"})
+    await view.set_preset_ownership("p", shared)
+    assert await view.preset_ownership("p") == shared
+    assert [version.version for version in await view.list_versions("p")] == [1]
+
+
+async def test_the_ownership_of_an_absent_preset_is_not_found(view) -> None:
+    with pytest.raises(PresetNotFoundError):
+        await view.preset_ownership("absent")
+    with pytest.raises(PresetNotFoundError):
+        await view.set_preset_ownership("absent", DEPLOYMENT_PRESET)
+
+
+async def test_a_stored_preset_with_no_ownership_record_is_refused_loudly(view, store) -> None:
+    await store.create("preset", "bare", {"base_tool": "echo", "description": "d"})
+    with pytest.raises(ValueError, match="stored preset 'bare' carries no ownership record"):
+        await view.preset_ownership("bare")

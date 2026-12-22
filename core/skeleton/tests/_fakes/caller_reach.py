@@ -1,4 +1,4 @@
-"""Bind a request-scope caller whose governing role grants a given per-tag level map.
+"""Bind a caller's execution identity whose governing role grants a given per-tag level map.
 
 A door test that renders the caller's view of holders binds the caller here. The standing
 lookup and the role-grant read are answered in memory; the governing-role, level and
@@ -16,16 +16,13 @@ import pytest
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.access_control import AccessPolicy
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
+from tai42_kit.doors import register_door
+from tests._fakes.access_control_gate import set_access_control
+from tests._fakes.caller_identity import bound_caller_identity
+from tests._route_door import TEST_ROUTES_DOOR
 
 import tai42_skeleton.access_control.feature_reach as feature_reach
 import tai42_skeleton.access_control.role_grants as role_grants
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    reset_request_is_admin,
-    set_request_identity_claims,
-    set_request_is_admin,
-)
 from tai42_skeleton.access_control.role_gate import reset_route_index
 from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.standing import Standing
@@ -39,7 +36,8 @@ ROLE = "caller-role"
 def bound_caller(
     monkeypatch: pytest.MonkeyPatch, grants: Mapping[str, str] | None = None, *, admin: bool = False
 ) -> Iterator[None]:
-    """Bind :data:`CALLER` for the block: an admin when ``admin``, else a role granting ``grants``."""
+    """Bind :data:`CALLER` under access control on: an admin when ``admin``, else a role granting ``grants``."""
+    set_access_control(monkeypatch, enable=True)
 
     async def version() -> int:
         return 1
@@ -47,7 +45,13 @@ def bound_caller(
     async def standing(_enforcer: object, user_id: str, **_kwargs: object) -> Standing:
         policy = AccessPolicy(policy_data={ROLE_POINTER_KEY: ROLE})
         return Standing(
-            principal=user_id, policy=policy, owner=None, owner_policy=None, effective_scopes=[], is_admin=False
+            principal=user_id,
+            policy=policy,
+            owner=None,
+            owner_policy=None,
+            effective_scopes=[],
+            is_admin=False,
+            principal_is_admin=False,
         )
 
     async def role_grants_of(role_name: str, _version: int) -> dict[str, str]:
@@ -59,15 +63,8 @@ def bound_caller(
     )
     monkeypatch.setattr(feature_reach, "resolve_standing", standing)
     monkeypatch.setattr(role_grants, "resolve_role_grants", role_grants_of)
-    user = set_request_user_id(CALLER)
-    claims = set_request_identity_claims({"sub": CALLER})
-    is_admin = set_request_is_admin(admin)
-    try:
+    with bound_caller_identity(CALLER, is_admin=admin):
         yield
-    finally:
-        reset_request_is_admin(is_admin)
-        reset_request_identity_claims(claims)
-        reset_request_user_id(user)
 
 
 async def _never_served(_request: Request) -> Response:
@@ -76,8 +73,12 @@ async def _never_served(_request: Request) -> Response:
 
 @contextmanager
 def level_route(tag: str) -> Iterator[None]:
-    """Record one authed ``write`` route under ``tag`` for the block, so a role's level opens ``tag``."""
+    """Record one authed ``write`` route under ``tag`` for the block, so a role's level opens ``tag``.
+
+    Its door is declared first: a boot entered before the block rebuilds the door registry.
+    """
     path = f"/api/{tag}/probe"
+    register_door(TEST_ROUTES_DOOR)
     route_registry.record(
         path=path,
         methods=["POST"],
@@ -90,6 +91,7 @@ def level_route(tag: str) -> Iterator[None]:
         response_model=None,
         no_body_reason="test fixture: response body not under test",
         action="write",
+        door=TEST_ROUTES_DOOR.name,
     )
     reset_route_index()
     try:

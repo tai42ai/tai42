@@ -22,7 +22,7 @@ from unittest import mock
 import pytest
 from tai42_kit.utils.data.jq_worker import JqSource, compile_jq, envelope
 
-from tai42_skeleton.access_control.roles import editor_jq, viewer_jq
+from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
 from tai42_skeleton.authz.token_free import (
     TokenFreeConditionError,
     assert_token_free_evaluable,
@@ -31,7 +31,7 @@ from tai42_skeleton.authz.token_free.budget import _MAX_NESTING_DEPTH, _MAX_TOKE
 from tai42_skeleton.authz.token_free.lexer import _lex
 
 # Conditions a fire CAN evaluate: every context field but ``identity``, plus the exact
-# owner reference — the one identity claim readable from the execution key's policy.
+# owner reference — the one identity claim readable from the key's policy.
 _EVALUABLE = [
     # The seeded base-tier role conditions are the common case; they are built per
     # deployment (editor_jq()/viewer_jq()), so they bind freely in their own test below.
@@ -422,7 +422,9 @@ _PAST_THE_LENGTH_BOUND = [
     "+".join(["1"] * 900),
     "-" * 900 + "1",
     '"\\(' + "+".join(["1"] * 1000) + ')" == "x"',
-    '"' + "\\(1+1)" * 2000 + '" | length > 0',
+    # Few holes, each well under the bound alone: libjq's compile, which runs before the
+    # bound, slows steeply with their count.
+    '"' + "\\(1+1)" * 100 + '" | length > 0',
 ]
 
 # Past the NESTING bound: each is short enough to pass the length bound, so only the depth

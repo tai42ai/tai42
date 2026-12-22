@@ -13,8 +13,8 @@ conversation's identity cannot reach the participant.
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
-from typing import Any
+from collections.abc import Iterator
+from contextlib import contextmanager
 
 import pytest
 from tai42_contract.app import tai42_app
@@ -26,23 +26,29 @@ from tai42_contract.channels import (
     SendOutcome,
 )
 from tai42_contract.interactions import DeliveryAddress
+from tai42_contract.states.models import StateContext
 from tai42_contract.tools import RunDelivery, run_delivery
-from tests._helpers import AddressingChannel
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.channels import notifications_sink
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations.thread_ids import route_thread_id
-from tai42_skeleton.conversations.turn.completion_delivery import COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME
+from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.conversations.turn.errors import CompletionDeliveryError
+from tai42_skeleton.states.context import state_context
 
+from .._fakes.addressing_channels import AddressingChannel
+from .._fakes.principal_rows import principal_rows
 from .conftest import LuaEnv, _channel_route, send_records
+
+# Every ``notify_user`` send also writes the in-app notifications feed.
+pytestmark = pytest.mark.usefixtures("sink_redis")
 
 _CHANNEL = "web"
 _ROUTE_IDENTITY = "site-a"
 _PARTICIPANT = "vis-0123456789ab"
-_ROUTE = _channel_route(our_identity=_ROUTE_IDENTITY).model_copy(update={"channel": _CHANNEL})
+_ROUTE = _channel_route(our_identity=_ROUTE_IDENTITY, channel=_CHANNEL)
 
 
 class _CompositeAddressChannel(AddressingChannel):
@@ -76,16 +82,10 @@ def grace_confirms(monkeypatch):
     monkeypatch.setattr(delivery_module, "_spawn", lambda coro: coro.close())
 
 
-@pytest.fixture
-def feed(monkeypatch, fake_redis):
-    """Point the in-app feed's Redis at the shared fake so its records read back."""
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
-
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake_redis
-
-    monkeypatch.setattr(notifications_sink, "client_ctx", _ctx)
+@pytest.fixture(autouse=True)
+def principals(monkeypatch):
+    """The principal a notification is addressed to."""
+    principal_rows(monkeypatch, {"alice": "human"})
 
 
 @pytest.fixture
@@ -99,24 +99,27 @@ def line(lua_env: LuaEnv):
     app._channel_registry.reset()
 
 
-def _turn(completion_tool: str = COMPLETION_TOOL_NAME) -> Any:
-    """The run delivery a conversation turn of the route binds, for the participant's thread."""
-    address = DeliveryAddress(
-        tool=completion_tool,
-        context={"message_id": "turn-1"},
-        thread_id=route_thread_id(_ROUTE.route_name, _PARTICIPANT),
+@contextmanager
+def _turn() -> Iterator[None]:
+    """What a conversation's tool turn binds for its run: the participant's thread and the completion address."""
+    context = StateContext(
+        door=_ROUTE.door,
+        candidates=None,
+        thread=route_thread_id(_ROUTE.route_name, _PARTICIPANT),
+        turn_id="turn-1",
     )
-    return run_delivery(RunDelivery("rd-turn", address))
+    address = DeliveryAddress(tool=DELIVER_TOOL_COMPLETION_NAME, context={"message_id": "turn-1"})
+    with state_context(context), run_delivery(RunDelivery("rd-turn", address)):
+        yield
 
 
-@pytest.mark.parametrize("completion_tool", [COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME])
-async def test_a_notification_to_the_turns_participant_reaches_them_from_the_routes_identity(
-    lua_env, line, completion_tool
-):
+async def test_a_notification_to_the_turns_participant_reaches_them_from_the_routes_identity(lua_env, line):
     await lua_env.manager.put_route(_ROUTE)
 
-    with _turn(completion_tool):
-        assert await notify_user("hello", channel=_CHANNEL, recipient=_PARTICIPANT) == ["out-1"]
+    with _turn():
+        assert await notify_user(ChannelNotification(message="hello", recipient=_PARTICIPANT), channel=_CHANNEL) == [
+            "out-1"
+        ]
 
     [sent] = line.sends
     assert sent.sender_identity == _ROUTE_IDENTITY
@@ -130,7 +133,7 @@ async def test_a_notification_to_another_address_in_the_turn_keeps_its_own_addre
     await lua_env.manager.put_route(_ROUTE)
 
     with _turn():
-        await notify_user("hello", channel=_CHANNEL, recipient="site-b:vis-other")
+        await notify_user(ChannelNotification(message="hello", recipient="site-b:vis-other"), channel=_CHANNEL)
 
     [sent] = line.sends
     assert sent.sender_identity is None
@@ -141,38 +144,42 @@ async def test_a_notification_outside_any_conversation_turn_keeps_its_own_addres
     await lua_env.manager.put_route(_ROUTE)
 
     with run_delivery(RunDelivery("rd-plain", None)):
-        await notify_user("hello", channel=_CHANNEL, recipient=f"{_ROUTE_IDENTITY}:{_PARTICIPANT}")
+        await notify_user(
+            ChannelNotification(message="hello", recipient=f"{_ROUTE_IDENTITY}:{_PARTICIPANT}"), channel=_CHANNEL
+        )
 
     [sent] = line.sends
     assert sent.sender_identity is None
 
 
-async def test_an_audience_addressed_notification_to_the_participant_records_the_same_feed_entry(lua_env, line, feed):
+async def test_an_audience_addressed_notification_to_the_participant_records_the_same_feed_entry(lua_env, line):
     await lua_env.manager.put_route(_ROUTE)
 
     with _turn():
-        await notify_user("hello", channel=_CHANNEL, recipient=_PARTICIPANT, audience="alice")
+        await notify_user(
+            ChannelNotification(message="hello", recipient=_PARTICIPANT), channel=_CHANNEL, audience="alice"
+        )
 
     [sent] = line.sends
     assert sent.sender_identity == _ROUTE_IDENTITY
-    [entry] = await notifications_sink.read_notifications(audience="alice")
+    [entry] = await notifications_sink.read_notifications("alice", deployment_wide=False)
     assert entry["message"] == "hello"
     assert entry["recipient"] == _PARTICIPANT
     assert "sender_identity" not in entry
 
 
-async def test_a_feed_only_notification_in_a_turn_records_without_reading_the_conversation(lua_env, feed):
+async def test_a_feed_only_notification_in_a_turn_records_without_reading_the_conversation(lua_env):
     # No route is stored: a channel send would raise resolving the turn's conversation, the
     # in-app feed write never reads it.
     with _turn():
-        assert await notify_user("hello", audience="alice") == []
+        assert await notify_user(ChannelNotification(message="hello"), audience="alice") == []
 
-    [entry] = await notifications_sink.read_notifications(audience="alice")
+    [entry] = await notifications_sink.read_notifications("alice", deployment_wide=False)
     assert entry["message"] == "hello"
 
 
 async def test_a_notification_in_a_turn_whose_route_is_gone_raises(lua_env, line):
     with _turn(), pytest.raises(CompletionDeliveryError, match="no longer exists"):
-        await notify_user("hello", channel=_CHANNEL, recipient=_PARTICIPANT)
+        await notify_user(ChannelNotification(message="hello", recipient=_PARTICIPANT), channel=_CHANNEL)
 
     assert line.sends == []

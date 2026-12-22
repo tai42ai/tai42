@@ -8,6 +8,7 @@ from __future__ import annotations
 import dataclasses
 
 import pytest
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry import (
     RouteRegistry,
@@ -56,6 +57,7 @@ def _record(registry: RouteRegistry, *, methods, action=None, authed=True) -> No
         response_model=None,
         no_body_reason="test fixture: response body not under test",
         action=action,
+        door=TEST_ROUTES_DOOR.name,
     )
 
 

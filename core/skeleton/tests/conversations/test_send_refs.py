@@ -20,33 +20,18 @@ from tai42_skeleton.conversations.persons import thread_door
 from tai42_skeleton.conversations.thread_ids import route_thread_id
 
 from .conftest import LuaEnv, _channel_route, _FakeApp, create_record, owned_keys, sent_ids
-from .test_delivery_channel import FakeChannel as ChunkChannel
-from .test_delivery_channel import WorkerDiedError
+from .delivery_harness import ScriptedSendChannel, WorkerDiedError, leftover_deliveries_cancelled, no_grace_timers
 
 _IDENTITY = "+15550001111"
 _ADDRESS = "+15550002222"
 _CHUNK_CHARS = 10
 
+pytestmark = pytest.mark.usefixtures(no_grace_timers.__name__, leftover_deliveries_cancelled.__name__)
+
 
 @pytest.fixture(autouse=True)
 def _chunked(monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_MAX_MESSAGE_CHARS", f'{{"twilio": {_CHUNK_CHARS}}}')
-
-
-@pytest.fixture(autouse=True)
-def _no_grace_timers(monkeypatch):
-    async def _noop(message_id: str, grace_seconds: float) -> None:
-        return None
-
-    monkeypatch.setattr(delivery_module, "_confirm_after_grace", _noop)
-
-
-@pytest.fixture(autouse=True)
-def _drop_leftover_tasks():
-    yield
-    for task in list(delivery_module._DELIVERY_TASKS):
-        task.cancel()
-    delivery_module._DELIVERY_TASKS.clear()
 
 
 def _wire(monkeypatch, channel) -> None:
@@ -58,10 +43,9 @@ def _reply(message_id: str, answer: str, *, address: str = _ADDRESS, **update) -
     fields = {
         "message_id": message_id,
         "route_name": "line",
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": route_thread_id("line", address),
         "client_address": address,
-        "channel": "twilio",
         "our_identity": _IDENTITY,
         "origin": "client",
         "inbound_text": f"ask {message_id}",
@@ -101,7 +85,7 @@ async def _claimed(lua_env: LuaEnv, message_id: str, token: str) -> Conversation
 async def test_a_reply_failing_part_way_keeps_the_sends_of_the_chunks_already_accepted(lua_env, monkeypatch):
     await lua_env.manager.put_route(_channel_route())
     await create_record(lua_env.store, _reply("m-part", "aaaaaaaaaabbbbbbbbbbcccccccccc"))
-    channel = ChunkChannel("w1", fail_on=2)
+    channel = ScriptedSendChannel("w1", fail_on=2)
     _wire(monkeypatch, channel)
 
     await delivery_channel_module._deliver_channel(lua_env.store, await _claimed(lua_env, "m-part", "t-1"), "t-1")
@@ -115,14 +99,14 @@ async def test_a_reply_failing_part_way_keeps_the_sends_of_the_chunks_already_ac
 async def test_a_resumed_reply_reindexes_its_sent_chunk_once(lua_env, monkeypatch):
     await lua_env.manager.put_route(_channel_route())
     await create_record(lua_env.store, _reply("m-resume", "aaaaaaaaaabbbbbbbbbb"))
-    _wire(monkeypatch, ChunkChannel("w1", crash_on=2))
+    _wire(monkeypatch, ScriptedSendChannel("w1", crash_on=2))
     with pytest.raises(WorkerDiedError):
         await delivery_channel_module._deliver_channel(lua_env.store, await _claimed(lua_env, "m-resume", "t-1"), "t-1")
     # The first chunk was sent, ledgered and indexed before the process stopped.
     assert await lua_env.store.resolve_message_ref("twilio", _IDENTITY, _ADDRESS, "w1-1") == ["m-resume"]
 
     await _expire_claim(lua_env, "m-resume")
-    resuming = ChunkChannel("w2")
+    resuming = ScriptedSendChannel("w2")
     _wire(monkeypatch, resuming)
     await delivery_channel_module._deliver_channel(lua_env.store, await _claimed(lua_env, "m-resume", "t-2"), "t-2")
 
@@ -190,7 +174,7 @@ async def test_an_inbound_resolves_by_its_medium_id_and_a_miss_resolves_to_nothi
 async def test_a_bridge_reply_part_resolves_to_its_record(lua_env, monkeypatch):
     await lua_env.manager.put_route(_channel_route())
     await create_record(lua_env.store, _reply("m-bridge", "hello"))
-    _wire(monkeypatch, ChunkChannel("w1"))
+    _wire(monkeypatch, ScriptedSendChannel("w1"))
 
     await delivery_channel_module._deliver_channel(lua_env.store, await _claimed(lua_env, "m-bridge", "t-1"), "t-1")
 
@@ -243,7 +227,7 @@ async def test_the_refs_carry_the_retention_ttl_once_the_record_is_terminal(lua_
     await lua_env.redis.pexpire(ref, 5000)
     await _claimed(lua_env, "m-ttl", "t-1")
 
-    assert await lua_env.store.mark_failed("m-ttl", 1, time.time(), "t-1", sends=[]) == 1
+    assert (await lua_env.store.mark_failed("m-ttl", 1, time.time(), "t-1", sends=[])).code == 1
 
     retention_ms = lua_env.store.settings.answer_retention_ttl_seconds * 1000
     assert retention_ms - 60_000 < await lua_env.redis.pttl(ref) <= retention_ms

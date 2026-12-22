@@ -30,10 +30,10 @@ import textwrap
 from collections.abc import Iterator
 from pathlib import Path
 
-import psycopg
 import pytest
 
 from tai42_e2e.binaries import tai_bin
+from tai42_e2e.harness_postgres import connect_harness_postgres
 from tai42_e2e.pg import PostgresAdmin
 from tai42_e2e.settings import HarnessSettings
 
@@ -97,18 +97,6 @@ _GATE_SCRIPT = textwrap.dedent(
         sys.exit(3)
     """
 )
-
-
-@pytest.fixture(scope="module")
-def harness_settings() -> HarnessSettings:
-    return HarnessSettings()
-
-
-@pytest.fixture(scope="module")
-def pg_admin(harness_settings: HarnessSettings) -> PostgresAdmin:
-    admin = PostgresAdmin(harness_settings)
-    admin.check_reachable()
-    return admin
 
 
 @pytest.fixture
@@ -194,13 +182,7 @@ def _report(result: subprocess.CompletedProcess[str]) -> str:
 
 def _table_exists(harness: HarnessSettings, dbname: str) -> bool:
     with (
-        psycopg.connect(
-            host=harness.pg_host,
-            port=harness.pg_port,
-            user=harness.pg_user,
-            password=harness.pg_password,
-            dbname=dbname,
-        ) as conn,
+        connect_harness_postgres(harness, dbname) as conn,
         conn.cursor() as cur,
     ):
         cur.execute("SELECT to_regclass(%s) IS NOT NULL", (f"public.{_TABLE}",))

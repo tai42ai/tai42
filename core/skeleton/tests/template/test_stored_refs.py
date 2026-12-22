@@ -2,18 +2,35 @@
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import pytest
 from tai42_contract.conversations import ApiConversationRoute
 from tai42_contract.hooks import HookParams, HookSubject
 from tai42_contract.interactions import ParkableDoorMixin
+from tai42_contract.states import StateBinding
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import TemplateRef
 
 from tai42_skeleton.template.stored_refs import (
+    StoredRefSetting,
+    binding_template_refs,
     condition_template_refs,
     door_contract_template_refs,
     hook_template_refs,
     route_template_refs,
+    stored_ref_settings,
+)
+
+from .._fakes.templated_setting import (
+    HANDLER_ENV,
+    OTHER_PROMPT_ENV,
+    PARENT_ENV,
+    PROMPT_ENV,
+    SHAPE_ENV,
+    HandlerShape,
+    PromptShape,
+    prompted_settings_registered,
 )
 
 _DOOR_SITES = ["start_expr", "cancel_expr", "resume_expr", "extras_expr"]
@@ -33,11 +50,13 @@ def _refs(sites: list[str]) -> list[TemplateRef]:
 
 def _hook(subject_key: TemplatedText, **fields: TemplatedText) -> HookParams:
     return HookParams(
+        owner="k-fire",
         name="h",
         topic="events",
-        tool="forward",
-        execution_key="k-fire",
-        execution_key_fingerprint="fp-fire",
+        target_kind="tool",
+        target_name="forward",
+        runs_as="k-fire",
+        runs_as_fingerprint="fp-fire",
         subject=HookSubject(target_kind="tool", target_name="forward", kind="person", key_expr=subject_key),
         **fields,  # type: ignore[arg-type]
     )
@@ -45,13 +64,14 @@ def _hook(subject_key: TemplatedText, **fields: TemplatedText) -> HookParams:
 
 def _route(**fields: TemplatedText) -> ApiConversationRoute:
     return ApiConversationRoute(
+        owner="k-fire",
         route_name="r",
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="forward",
-        execution_key="k-fire",
+        runs_as="k-fire",
         callback_url="https://example.com/cb",
-        execution_key_fingerprint="fp-fire",
+        runs_as_fingerprint="fp-fire",
         **fields,  # type: ignore[arg-type]
     )
 
@@ -93,3 +113,104 @@ def test_the_condition_reader_answers_the_same_ref_for_the_model_and_the_stored_
 def test_the_condition_reader_raises_over_a_malformed_mapping() -> None:
     with pytest.raises(ValueError, match="takes 'content' or 'id', not both"):
         condition_template_refs({"id": "jq/acl", "content": ".a"})
+
+
+def test_a_hook_s_inline_condition_including_a_stored_file_is_a_reference_at_its_site() -> None:
+    params = HookParams(
+        owner="o",
+        name="h",
+        topic="t",
+        target_kind="tool",
+        target_name="noop",
+        condition=TemplatedText(content='{% include "x/gate" %}'),
+    )
+    assert hook_template_refs(params) == [TemplateRef(id="x/gate", site="condition")]
+
+
+def test_binding_template_refs_answers_each_stored_id_at_its_site_in_field_order():
+    binding = StateBinding.model_validate(
+        {
+            "states": [
+                {
+                    "state": "counter",
+                    "subject_expr": {"id": "jq/subject.jq"},
+                    "scope_expr": {"content": "true"},
+                    "input_injections": [
+                        {"template_jq": "seed", "params": {"id": "jq/params.jq"}, "into": "a"},
+                        {"jq": {"id": "jq/inject.jq"}, "into": "b"},
+                    ],
+                    "updates": [
+                        {"template_jq": "bump", "adapter": {"id": "jq/adapter.jq"}, "op_id": {"id": "jq/op.jq"}},
+                        {"jq": {"id": "jq/custom.jq"}},
+                    ],
+                },
+                {
+                    "state": "other",
+                    "subject_expr": {"content": ".key"},
+                    "scope_expr": {"id": "jq/scope.jq"},
+                },
+            ]
+        }
+    )
+    refs = binding_template_refs(binding)
+    assert [(r.id, r.site) for r in refs] == [
+        ("jq/subject.jq", "states[0].subject_expr"),
+        ("jq/params.jq", "states[0].input_injections[0].params"),
+        ("jq/inject.jq", "states[0].input_injections[1].jq"),
+        ("jq/adapter.jq", "states[0].updates[0].adapter"),
+        ("jq/op.jq", "states[0].updates[0].op_id"),
+        ("jq/custom.jq", "states[0].updates[1].jq"),
+        ("jq/scope.jq", "states[1].scope_expr"),
+    ]
+
+
+def test_binding_template_refs_answers_nothing_for_inline_content_that_loads_no_stored_file():
+    binding = StateBinding.model_validate(
+        {"states": [{"state": "counter", "subject_expr": {"content": ".key"}, "updates": [{"jq": {"content": "[]"}}]}]}
+    )
+    assert binding_template_refs(binding) == []
+
+
+def test_binding_template_refs_answers_a_stored_file_an_inline_slot_includes():
+    binding = StateBinding.model_validate(
+        {"states": [{"state": "counter", "subject_expr": {"content": '{% include "jq/key" %}'}}]}
+    )
+    assert binding_template_refs(binding) == [TemplateRef(id="jq/key", site="states[0].subject_expr")]
+
+
+@pytest.fixture
+def _prompted() -> Iterator[None]:
+    with prompted_settings_registered():
+        yield
+
+
+_FAKE_ENVS = (PROMPT_ENV, OTHER_PROMPT_ENV, SHAPE_ENV, HANDLER_ENV)
+
+
+def _prompt_settings(env: dict[str, str]) -> list[StoredRefSetting]:
+    return [setting for setting in stored_ref_settings(env) if setting.env_var in _FAKE_ENVS]
+
+
+@pytest.mark.usefixtures("_prompted")
+def test_the_settings_naming_stored_files_are_each_set_field_s_env_var_site_and_raw_value_unparsed() -> None:
+    env = {
+        PROMPT_ENV: "hello",
+        OTHER_PROMPT_ENV: '{"id": "x/b"}',
+        SHAPE_ENV: '{"label": "z"}',
+        HANDLER_ENV: '{"tool": "t"}',
+    }
+    assert _prompt_settings(env) == [
+        StoredRefSetting(env_var=PROMPT_ENV, site="prompt", raw="hello", annotation=TemplatedText | None),
+        StoredRefSetting(
+            env_var=OTHER_PROMPT_ENV, site="other_prompt", raw='{"id": "x/b"}', annotation=TemplatedText | None
+        ),
+        StoredRefSetting(env_var=SHAPE_ENV, site="shape", raw='{"label": "z"}', annotation=PromptShape | None),
+        StoredRefSetting(env_var=HANDLER_ENV, site="handler", raw='{"tool": "t"}', annotation=HandlerShape | None),
+    ]
+
+
+@pytest.mark.usefixtures("_prompted")
+def test_the_settings_naming_stored_files_read_a_field_under_its_nesting_group() -> None:
+    (setting,) = _prompt_settings({PARENT_ENV: '{"prompt": {"id": "x/a"}}'})
+    assert (setting.env_var, setting.site) == (PROMPT_ENV, "prompt")
+    assert TemplatedText.model_validate_json(setting.raw) == TemplatedText(id="x/a")

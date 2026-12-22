@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
-from typing import cast
 
 import pytest
-from starlette.requests import Request
 from tai42_contract.app import tai42_app
 from tai42_contract.extensions import ExtensionKind
 
@@ -15,13 +12,8 @@ from tai42_skeleton.extensions.registry import ExtensionRegistry
 from tai42_skeleton.operations.response_models.extensions import ExtensionListing
 from tai42_skeleton.routers import extensions as router
 
-
-def _req() -> Request:
-    return cast(Request, SimpleNamespace(path_params={}))
-
-
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
+from .._http_requests import path_params_request
+from .._http_responses import response_json
 
 
 class _FakeExtensions:
@@ -56,9 +48,9 @@ async def test_list_extensions(install):
     registry.register_extension(_plain, ExtensionKind.WRAPPER, "plain")
     registry.register_extension(_labelled, ExtensionKind.BACKEND, "labelled", config_schema=_LABEL_SCHEMA)
     install(registry.available_extensions())
-    resp = await router.list_extensions(_req())
+    resp = await router.list_extensions(path_params_request())
     assert resp.status_code == 200
-    body = _json(resp)
+    body = response_json(resp)
     assert body == {
         "data": [
             {"name": "labelled", "kind": "backend", "multiple": False, "config_schema": _LABEL_SCHEMA},
@@ -71,5 +63,5 @@ async def test_list_extensions(install):
 
 async def test_list_extensions_empty(install):
     install([])
-    resp = await router.list_extensions(_req())
-    assert _json(resp) == {"data": []}
+    resp = await router.list_extensions(path_params_request())
+    assert response_json(resp) == {"data": []}

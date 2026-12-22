@@ -102,19 +102,21 @@ class RecordIndexMixin(RecordStoreBase):
     async def pending_work(self, *, due_only: bool) -> list[PendingWork]:
         """The records the DELIVERY machine has unfinished work on.
 
-        The listing behind the boot re-drive (``due_only=False``: every ``pending_delivery``
-        and every ``provisional`` record, so the grace timers of those still inside their grace
-        are rescheduled) and the periodic sweep (``due_only=True``: every ``pending_delivery``
-        record, which a dead worker may have stranded, and only the ``provisional`` ones past
-        their grace deadline). Read from the status index, so it costs the work outstanding and
-        not the whole retained keyspace. Terminal and intake records are not read (an intake
-        record is the turn engine's to resolve); an unrecoverable row is moved to the terminal
-        ``failed`` state so it stops being re-enumerated every pass, never silently skipped.
+        The listing behind the boot re-drive (``due_only=False``: every ``provisional`` record,
+        so the grace timers of those still inside their grace are rescheduled) and the periodic
+        sweep (``due_only=True``: only the ``provisional`` ones past their grace deadline). Both
+        list a ``pending_delivery`` record only where it is stranded: minted more than
+        ``delivery_claim_lease_seconds`` ago. A younger one belongs to the worker that minted it.
+        Read from the status index, so it costs the work outstanding and not the whole retained
+        keyspace. Terminal and intake records are not read (an intake record is the turn engine's
+        to resolve); an unrecoverable row is moved to the terminal ``failed`` state so it stops
+        being re-enumerated every pass, never silently skipped.
         """
         work: list[PendingWork] = []
         unreadable_ids: list[str] = []
         wanted = frozenset({DeliveryStatus.PENDING_DELIVERY, DeliveryStatus.PROVISIONAL})
         now = time.time()
+        stranded_before = now - self.settings.delivery_claim_lease_seconds
         async with _records.client_ctx(RedisClient, self.settings.redis) as r:
             candidates = [
                 *await self._indexed_ids(r, frozenset({DeliveryStatus.PENDING_DELIVERY}), now),
@@ -129,11 +131,15 @@ class RecordIndexMixin(RecordStoreBase):
                     # Parse the WHOLE row (content blob included), as list_by_status does: a
                     # row malformed anywhere is caught here, not handed to a delivery that
                     # re-reads it unguarded and re-drives forever.
-                    self._from_hash(hashed)
+                    record = self._from_hash(hashed)
                     status = DeliveryStatus(hashed[_F_STATUS])
                     if status not in wanted:
                         # Moved on between the index read and this one; its new state is
                         # whoever wrote it to answer for.
+                        continue
+                    if status is DeliveryStatus.PENDING_DELIVERY and record.updated_at >= stranded_before:
+                        # Still its minting worker's to claim and send: ``updated_at`` is the mint,
+                        # nothing rewrites it while the record stands ``pending_delivery``.
                         continue
                     grace = hashed.get(_F_GRACE) or ""
                     found = PendingWork(
@@ -145,7 +151,7 @@ class RecordIndexMixin(RecordStoreBase):
                 except (ValueError, KeyError):
                     # One unreadable row must not abort the pass, nor be re-skipped forever:
                     # move it to the terminal failed state so it leaves the sweep and appears
-                    # on the admin failed listing.
+                    # on the failed listing.
                     logger.warning(
                         "conversations: record %r is corrupt; moving it to terminal failed in the delivery sweep",
                         message_id,

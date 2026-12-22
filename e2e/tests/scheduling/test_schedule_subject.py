@@ -18,13 +18,11 @@ Over ``schedule_stack`` (the scheduling home, backend + scheduler process, acces
 from __future__ import annotations
 
 from collections.abc import Callable
-from typing import Any
 
 import pytest
 
-from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e.state_records import declare_state, record_path, record_writes, wait_record
 
 pytestmark = pytest.mark.needs(
     "kind:backend",
@@ -37,27 +35,7 @@ pytestmark = pytest.mark.needs(
 _INTERVAL_SECONDS = 2
 
 _SUBJECT = {"target_kind": "agent", "target_name": "a-42", "kind": "job", "key": "j1"}
-
-
-def _record_path(state: str) -> str:
-    return (
-        f"/api/states/{state}/records/"
-        f"{_SUBJECT['target_kind']}/{_SUBJECT['target_name']}/{_SUBJECT['kind']}/{_SUBJECT['key']}"
-    )
-
-
-async def _declare_state(api: ApiClient, name: str) -> None:
-    await api.put(
-        f"/api/states/{name}",
-        json={
-            "declaration": {
-                "description": "e2e schedule-keyed status",
-                "schema": {"type": "object", "properties": {"last": {"type": "string"}}},
-                "subject_kinds": [_SUBJECT["kind"]],
-                "default_subject_kind": _SUBJECT["kind"],
-            }
-        },
-    )
+_LAST = {"last": {"type": "string"}}
 
 
 @pytest.mark.needs("setting:backend-scheduler-process")
@@ -66,32 +44,30 @@ async def test_scheduled_job_with_subject_writes_record_via_the_schedule_door(
 ) -> None:
     api = schedule_stack.api(port=schedule_stack.port_a)
     state = uniq("jobstatus")
-    await _declare_state(api, state)
+    await declare_state(api, state, _SUBJECT["kind"], _LAST)
 
     schedule_name = uniq("schedule")
     marker = uniq("tick")
     await api.post(
         "/api/schedules",
         json={
-            "tool_name": "state_merge",
+            "target_kind": "tool",
+            "target_name": "state_merge",
             "tool_kwargs": {"state": state, "patch": {"last": marker}},
             "subject": _SUBJECT,
             "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},
             "schedule_name": schedule_name,
         },
     )
+    path = record_path(state, _SUBJECT)
     try:
-
-        async def probe() -> dict[str, Any] | None:
-            return await api.get(_record_path(state))
-
-        record = await wait_for_async(
-            probe, deadline=30.0, message=f"the scheduled fire never wrote the record for {state!r}"
+        record = await wait_record(
+            api, path, lambda written: written is not None, f"the scheduled fire never wrote the record for {state!r}"
         )
         assert record["data"]["last"] == marker
         assert record["subject"] == _SUBJECT
 
-        writes = (await api.get(f"{_record_path(state)}/writes"))["items"]
+        writes = await record_writes(api, path)
         assert writes, "the scheduled write left no ledger row"
         origin = writes[0]["origin"]
         assert origin["door"] == "schedule"
@@ -106,14 +82,15 @@ async def test_malformed_schedule_subject_is_refused_at_create(
 ) -> None:
     api = schedule_stack.api(port=schedule_stack.port_a)
     state = uniq("jobstatus")
-    await _declare_state(api, state)
+    await declare_state(api, state, _SUBJECT["kind"], _LAST)
 
     # A partial subject (no target) can never resolve — refused at create by the model, never persisted.
     resp = await api.request_raw(
         "POST",
         "/api/schedules",
         json={
-            "tool_name": "state_merge",
+            "target_kind": "tool",
+            "target_name": "state_merge",
             "tool_kwargs": {"state": state, "patch": {"last": "x"}},
             "subject": {"kind": "job", "key": "j1"},
             "cadence": {"kind": "interval", "every": _INTERVAL_SECONDS},

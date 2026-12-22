@@ -7,26 +7,24 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import contextmanager
 from datetime import UTC, datetime
 
 import pytest
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.conversations import ReplyTo, ReplyToStatus
 from tai42_contract.interactions import AnswerMismatchPolicy, AskAnswer, InteractionResponse, SuspendedInteraction
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    set_request_identity_claims,
-)
-from tai42_skeleton.access_control.user import CrossIdentityAudienceError
+from tai42_skeleton.access_control.write_audience import AudienceOutsidePersonError, UnknownAudienceError
 from tai42_skeleton.interactions import InteractionStore, InteractionTimeoutError
 from tai42_skeleton.interactions import helper as helper_module
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.tools.builtin import interactions as builtin_interactions
 
-from ..._helpers import await_add_event
+from ..._fakes.caller_identity import bound_caller_identity
+from ..._fakes.client_ctx import client_ctx_recording
+from ..._fakes.principal_rows import principal_rows
+from ..._interactions_store import await_add_event, configure_interactions_store
 
 
 @pytest.fixture(autouse=True)
@@ -36,7 +34,7 @@ def _interactions_store_configured(monkeypatch):
     # presence gate reads this env var. The settings are cached, so clear the cache after
     # setting the env (an earlier test may have cached the unconfigured value) and again on
     # teardown so the configured value does not leak to a later test.
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     interactions_settings.cache_clear()
     yield
     interactions_settings.cache_clear()
@@ -49,13 +47,8 @@ def _restricted(own_id: str, owner: str | None = None) -> Iterator[None]:
     restricted, but the isolation identity is its own id — each key is its own island —
     so the write clamp scopes writes to ``own_id``, never the owner."""
     owner_claim = owner if owner is not None else f"owner-of-{own_id}"
-    claims_token = set_request_identity_claims({OWNER_USER_ID_CLAIM: owner_claim})
-    uid_token = set_request_user_id(own_id)
-    try:
+    with bound_caller_identity(own_id, owner=owner_claim):
         yield
-    finally:
-        reset_request_user_id(uid_token)
-        reset_request_identity_claims(claims_token)
 
 
 class _RecordingHelper:
@@ -342,22 +335,28 @@ async def test_ask_propagates_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
         await builtin_interactions.ask("Still there?")
 
 
-# -- write-side isolation clamp: a restricted caller touches ONLY its own slice ---
+# -- the one write clamp on the ask's door -----------------------------------
 # Exercised end-to-end through the agent-facing builtin shim over the REAL helper
 # (no monkeypatched helper), so the clamp is proven on the surface an agent uses.
 
 
-async def _persisted_audience(fake_redis, store: InteractionStore, *, audience: str | None) -> str | None:
-    """Drive the blocking shim to completion with ``audience``: answer the question
-    the moment it is persisted, capture the ``audience`` off the stored request, and
-    return it (asserting the shim returned the recorded answer)."""
-    captured: dict[str, str | None] = {}
+@pytest.fixture
+def principals(monkeypatch: pytest.MonkeyPatch) -> None:
+    principal_rows(monkeypatch, {"alice": "human", "bob": "human", "robot": "service"})
+
+
+async def _persisted_addressee(
+    fake_redis, store: InteractionStore, *, audience: str | None
+) -> tuple[str | None, str | None, str | None]:
+    """Drive the blocking shim to completion with ``audience``: answer the question the moment
+    it is persisted and return the stored request's ``(audience, audience_kind, key)``."""
+    captured: dict[str, tuple[str | None, str | None, str | None]] = {}
 
     async def answer_when_asked() -> None:
         interaction_id, group_id = await await_add_event(fake_redis, store)
         state = await store.get_state(fake_redis, interaction_id)
         assert state is not None
-        captured["audience"] = state.request.audience
+        captured["addressee"] = (state.request.audience, state.request.audience_kind, state.request.key)
         await store.record_answer(
             fake_redis,
             InteractionResponse(
@@ -371,82 +370,71 @@ async def _persisted_audience(fake_redis, store: InteractionStore, *, audience: 
         )
 
     answerer = asyncio.create_task(answer_when_asked())
-    result = await builtin_interactions.ask("proceed?", audience=audience, timeout=5)
+    result = await builtin_interactions.ask("proceed?", audience=audience, timeout=WAIT_TIMEOUT_S)
     await answerer
     assert result == _answered_json("ok")
-    return captured["audience"]
+    return captured["addressee"]
 
 
-async def test_restricted_ask_rejects_other_identity(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A restricted bob addressing alice is a cross-identity inject/exfil attempt: it
-    # is rejected loudly as an authorization denial (CrossIdentityAudienceError, the
-    # write-side mirror of the answer door's 403) and NO state is written (no redis
-    # connection is even opened, so no InteractionRequest with audience=alice can land
-    # in alice's slice).
+def _no_connection(monkeypatch: pytest.MonkeyPatch) -> list:
     calls: list = []
+    monkeypatch.setattr(helper_module, "client_ctx", client_ctx_recording(calls))
+    return calls
 
-    @asynccontextmanager
-    async def tracking_ctx(*args, **kwargs):
-        calls.append((args, kwargs))
-        yield None
 
-    monkeypatch.setattr(helper_module, "client_ctx", tracking_ctx)
+@pytest.mark.usefixtures("principals")
+async def test_a_member_s_ask_naming_another_person_is_refused_before_any_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    calls = _no_connection(monkeypatch)
     with (
-        _restricted("bob"),
-        pytest.raises(CrossIdentityAudienceError, match="a restricted caller may address only its own identity"),
+        _restricted("k-bob", owner="bob"),
+        pytest.raises(
+            AudienceOutsidePersonError, match="a write may address only a principal of the writer's own person"
+        ),
     ):
         await builtin_interactions.ask("proceed?", audience="alice")
     assert calls == []
 
 
-async def test_restricted_ask_rejects_own_owner(monkeypatch: pytest.MonkeyPatch) -> None:
-    # Under key-keyed isolation each key is its own island, so the caller's OWN OWNER
-    # is a FOREIGN target with no write privilege. A restricted bob (own id bob,
-    # owner-claim alice) addressing its owner alice is rejected loudly as a
-    # CrossIdentityAudienceError and NO redis connection is even opened, so no request
-    # with audience=alice can land in the owner's slice. Pins that the owner is no
-    # longer a privileged write target; an owner-privileged model would let it through.
-    calls: list = []
-
-    @asynccontextmanager
-    async def tracking_ctx(*args, **kwargs):
-        calls.append((args, kwargs))
-        yield None
-
-    monkeypatch.setattr(helper_module, "client_ctx", tracking_ctx)
-    with (
-        _restricted("bob", owner="alice"),
-        pytest.raises(CrossIdentityAudienceError, match="a restricted caller may address only its own identity"),
-    ):
-        await builtin_interactions.ask("proceed?", audience="alice")
+@pytest.mark.usefixtures("principals")
+async def test_an_ask_naming_no_principal_is_refused_before_any_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls = _no_connection(monkeypatch)
+    with pytest.raises(UnknownAudienceError, match="audience ghost names no principal"):
+        await builtin_interactions.ask("proceed?", audience="ghost")
     assert calls == []
 
 
-async def test_restricted_ask_scopes_unset_audience_to_self(monkeypatch, fake_redis, fake_client_ctx) -> None:
-    # An unset audience is scoped to the restricted caller's OWN identity, never its owner.
+@pytest.mark.usefixtures("principals")
+@pytest.mark.parametrize(
+    ("writer", "audience", "addressee"),
+    [
+        pytest.param(
+            {"user_id": "k-bob", "owner": "bob"}, None, ("bob", "human", "k-bob"), id="member-key-unaddressed"
+        ),
+        pytest.param(
+            {"user_id": "k-bob", "owner": "bob"}, "bob", ("bob", "human", "k-bob"), id="member-key-own-principal"
+        ),
+        pytest.param({"user_id": "bob"}, None, ("bob", "human", None), id="member-account-unaddressed"),
+        pytest.param(
+            {"user_id": "root", "is_admin": True}, "robot", ("robot", "service", None), id="administrator-service"
+        ),
+        pytest.param(
+            {"user_id": "k-root", "owner": "root", "is_admin": True},
+            "robot",
+            ("robot", "service", "k-root"),
+            id="administrator-key-service",
+        ),
+        pytest.param({"user_id": "root", "is_admin": True}, None, (None, None, None), id="administrator-unaddressed"),
+    ],
+)
+async def test_the_ask_s_record_carries_the_addressee_its_kind_and_the_raising_key(
+    monkeypatch, fake_redis, fake_client_ctx, writer: dict, audience: str | None, addressee: tuple
+) -> None:
     monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
     store = InteractionStore(helper_module.interactions_settings().key_prefix)
-    with _restricted("bob"):
-        persisted = await _persisted_audience(fake_redis, store, audience=None)
-    assert persisted == "bob"
-
-
-async def test_restricted_ask_allows_own_identity(monkeypatch, fake_redis, fake_client_ctx) -> None:
-    # Addressing its OWN identity passes unchanged.
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    store = InteractionStore(helper_module.interactions_settings().key_prefix)
-    with _restricted("bob"):
-        persisted = await _persisted_audience(fake_redis, store, audience="bob")
-    assert persisted == "bob"
-
-
-async def test_unrestricted_ask_may_address_any_identity(monkeypatch, fake_redis, fake_client_ctx) -> None:
-    # An unrestricted caller (no bound owner claim) is NOT clamped — it may address
-    # any identity.
-    monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
-    store = InteractionStore(helper_module.interactions_settings().key_prefix)
-    persisted = await _persisted_audience(fake_redis, store, audience="alice")
-    assert persisted == "alice"
+    with bound_caller_identity(**writer):
+        assert await _persisted_addressee(fake_redis, store, audience=audience) == addressee
 
 
 # -- the parked-entry tools answer compact entries ---------------------------

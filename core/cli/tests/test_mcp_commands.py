@@ -61,8 +61,10 @@ def test_mcp_set_rejects_malformed_json(monkeypatch: pytest.MonkeyPatch, tmp_pat
         return data_response({})
 
     result = run_cli(monkeypatch, handler, ["mcp", "set", "--file", str(config)])
-    assert result.exit_code != 0
-    assert "valid JSON" in result.output
+    assert result.exit_code == 2, result.output
+    output = visible(result.output)
+    assert "--file" in output
+    assert "must be valid JSON: Expecting property name enclosed in double quotes" in output
 
 
 def test_mcp_set_rejects_wrong_shape(monkeypatch: pytest.MonkeyPatch, tmp_path) -> None:
@@ -319,7 +321,7 @@ def test_mcp_pick_needs_exactly_one_mode(monkeypatch: pytest.MonkeyPatch, args: 
 def test_mcp_pick_refused_for_a_held_tool_exits_non_zero_with_the_holders(monkeypatch: pytest.MonkeyPatch) -> None:
     message = (
         "tool selection of 'srv' cannot unpick 'srv_write' — held by:\n"
-        "- preset 'nightly', which uses 'srv_write'\n"
+        "- preset 'nightly' has base tool 'srv_write'\n"
         "remove those references first, or keep those tools picked"
     )
 
@@ -328,5 +330,5 @@ def test_mcp_pick_refused_for_a_held_tool_exits_non_zero_with_the_holders(monkey
 
     result = run_cli(monkeypatch, handler, ["mcp", "pick", "srv", "--include", "srv_read"])
     assert result.exit_code == 1
-    assert "- preset 'nightly', which uses 'srv_write'" in result.output
+    assert "- preset 'nightly' has base tool 'srv_write'" in result.output
     assert "cannot unpick 'srv_write'" in result.output

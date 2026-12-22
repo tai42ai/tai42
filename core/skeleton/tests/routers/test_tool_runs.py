@@ -14,36 +14,39 @@ import asyncio
 import json
 import time
 from collections.abc import Iterator
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
+from enum import Enum
 from types import SimpleNamespace
-from typing import cast
 from unittest.mock import MagicMock
 
 import pytest
 from starlette.requests import Request
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.app import tai42_app
 from tai42_contract.interactions import RunTerminalFailed
+from tai42_contract.states import StateContext
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
-from tai42_skeleton.access_control.request_scopes import (
-    reset_request_identity_claims,
-    set_request_identity_claims,
-)
 from tai42_skeleton.app import server as server_module
 from tai42_skeleton.interactions import visit as visit_module
 from tai42_skeleton.operations import tool_runs as ops
 from tai42_skeleton.operations.tool_runs import ToolRunStore
+from tai42_skeleton.operations.tools import API_TOOLS_DOOR
 from tai42_skeleton.routers import tool_runs as router
 from tai42_skeleton.routers import tools as tools_router
 from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
-from tai42_skeleton.tools import binding as binding_module
 from tai42_skeleton.tools.binding import ToolBinding
-from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.retry import ToolRetryRegistry
 
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.client_ctx import client_ctx_raising
+from .._fakes.function_tool import function_tool_running
+from .._fakes.runnable_tools import RunnableTools
 from .._fakes.tool_runs_redis import FakeRedis
+from .._http_requests import http_request, path_params_request
+from .._http_responses import response_data, response_error, response_json
+from ._json_body_stand_in import json_body_stand_in
 
 
 def _interactions_double() -> SimpleNamespace:
@@ -60,6 +63,11 @@ def _interactions_double() -> SimpleNamespace:
 
 
 @pytest.fixture(autouse=True)
+def _entered_through_the_tools_door(door_context: StateContext, a_logged_in_caller: None) -> None:
+    """The submit door reads the door its request entered through and its logged-in caller, as its entry binds them."""
+
+
+@pytest.fixture(autouse=True)
 def _tool_runs_store_configured(monkeypatch):
     # the tool-run surface is OFF with no Redis. These tests exercise the ON
     # feature, so configure its store — the fake connection still stands in; only the
@@ -71,82 +79,22 @@ def _tool_runs_store_configured(monkeypatch):
 
 
 def _post(body: bytes) -> Request:
-    scope = {"type": "http", "method": "POST", "path": "/api/tool-runs", "headers": [], "query_string": b""}
-    delivered = {"done": False}
-
-    async def receive():
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _get(run_id: str) -> Request:
-    return cast(Request, SimpleNamespace(path_params={"run_id": run_id}))
+    return http_request("POST", "/api/tool-runs", body=body, after_body="disconnect")
 
 
 def _list(tool_name: str | None = None) -> Request:
-    params = {} if tool_name is None else {"tool_name": tool_name}
-    return cast(Request, SimpleNamespace(query_params=params))
-
-
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
+    return json_body_stand_in(query_params={} if tool_name is None else {"tool_name": tool_name})
 
 
 @contextmanager
 def _identity(*, user_id: str | None = None, owner: str | None = None) -> Iterator[None]:
     """Bind a caller identity for the duration of a door call: ``owner`` set makes it
     a RESTRICTED owned key (isolated to its OWN id ``user_id``, NOT its owner —
-    each key is its own island), ``owner=None`` an unrestricted caller. Binds the same
-    request-scoped seam the access-control guard binds. Tests pass an ``owner``
+    each key is its own island), ``owner=None`` an unrestricted caller. Binds the execution
+    identity the access-control guard binds. Tests pass an ``owner``
     DIFFERENT from ``user_id`` so the key-own-vs-owner distinction is exercised."""
-    claims: dict[str, str] = {} if owner is None else {OWNER_USER_ID_CLAIM: owner}
-    uid_token = set_request_user_id(user_id) if user_id is not None else None
-    claims_token = set_request_identity_claims(claims)
-    try:
+    with bound_caller_identity(user_id, owner=owner):
         yield
-    finally:
-        reset_request_identity_claims(claims_token)
-        if uid_token is not None:
-            reset_request_user_id(uid_token)
-
-
-# -- tools facet stand-in ----------------------------------------------------
-
-
-class _FakeTools:
-    def __init__(self, registered: set[str] | None = None) -> None:
-        self.result: object = None
-        self.exc: Exception | None = None
-        self.gate: asyncio.Event | None = None
-        self.calls: list[tuple] = []
-        # The submit door resolves the name against the registry up front; the
-        # default set covers the tool names the happy-path tests submit.
-        self._registered = registered if registered is not None else {"alpha", "slow"}
-
-    async def get_tools(self):
-        return {name: SimpleNamespace(name=name) for name in self._registered}
-
-    async def has_tool(self, key):
-        return key in self._registered
-
-    async def get_tool(self, key):
-        # The submit door resolves the tool's registration meta (the crash-resume flag) through
-        # this facet method, as the real ``tai42_app.tools`` does.
-        if key not in self._registered:
-            raise UnknownToolError(key)
-        return SimpleNamespace(name=key, meta=None)
-
-    async def run_tool(self, key, arguments, *, offload_sync=False, extras=None):
-        self.calls.append((key, arguments, offload_sync))
-        if self.gate is not None:
-            await self.gate.wait()
-        if self.exc is not None:
-            raise self.exc
-        return self.result
 
 
 # -- wiring ------------------------------------------------------------------
@@ -157,9 +105,7 @@ def wired(monkeypatch):
     fake = FakeRedis()
     settings = ToolRunsSettings()
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
+    ctx = client_ctx_yielding(fake)
 
     clock = {"t": datetime(2026, 1, 1, tzinfo=UTC)}
 
@@ -169,8 +115,10 @@ def wired(monkeypatch):
     # Isolate the per-worker concurrency counter per test (auto-restored).
     monkeypatch.setattr(ops, "_ACTIVE_RUNS", 0)
 
-    def install_tools(registered: set[str] | None = None) -> _FakeTools:
-        tools = _FakeTools(registered)
+    def install_tools(registered: set[str] | None = None) -> RunnableTools:
+        # The submit door resolves the name against the registry up front; the default set
+        # covers the tool names the happy-path tests submit.
+        tools = RunnableTools(registered if registered is not None else {"alpha", "slow"})
         # The submit path drives the shared visit through ``tai42_app.interactions``, so the
         # fake impl carries that seam.
         monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(tools=tools, interactions=_interactions_double()))
@@ -190,11 +138,11 @@ def wired(monkeypatch):
         task.cancel()
 
 
-async def _drain(timeout: float = 2.0) -> None:
+async def _drain() -> None:
     """Run every spawned supervisor to completion (they self-remove on done)."""
     tasks = list(ops._SUPERVISORS)
     if tasks:
-        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), timeout)
+        await asyncio.wait_for(asyncio.gather(*tasks, return_exceptions=True), WAIT_TIMEOUT_S)
 
 
 # -- submit → poll → succeeded ----------------------------------------------
@@ -204,20 +152,20 @@ async def test_submit_returns_202_and_run_id(wired):
     wired.install_tools()
     resp = await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {"x": 2}}'))
     assert resp.status_code == 202
-    assert isinstance(_json(resp)["data"]["run_id"], str)
+    assert isinstance(response_data(resp)["run_id"], str)
     await _drain()
 
 
 async def test_submit_poll_succeeded_round_trip(wired):
     tools = wired.install_tools()
     tools.result = {"ok": 1}
-    run_id = _json(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {"x": 2}}')))["data"]["run_id"]
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {"x": 2}}')))["run_id"]
 
     # Before the run finishes it reads as running (created record + liveness).
-    assert _json(await router.get_run(_get(run_id)))["data"]["status"] == "running"
+    assert response_data(await router.get_run(path_params_request(run_id=run_id)))["status"] == "running"
 
     await _drain()
-    data = _json(await router.get_run(_get(run_id)))["data"]
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
     assert data["status"] == "succeeded"
     assert data["result"] == {"ok": 1}
     assert data["tool_name"] == "alpha"
@@ -231,13 +179,13 @@ async def test_submit_poll_running_then_succeeded_with_gate(wired):
     tools = wired.install_tools()
     tools.result = "done"
     tools.gate = asyncio.Event()
-    run_id = _json(await router.submit_run(_post(b'{"tool_name": "slow", "arguments": {}}')))["data"]["run_id"]
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "slow", "arguments": {}}')))["run_id"]
     await asyncio.sleep(0)  # let the supervisor reach the gate
 
-    assert _json(await router.get_run(_get(run_id)))["data"]["status"] == "running"
+    assert response_data(await router.get_run(path_params_request(run_id=run_id)))["status"] == "running"
     tools.gate.set()
     await _drain()
-    assert _json(await router.get_run(_get(run_id)))["data"]["status"] == "succeeded"
+    assert response_data(await router.get_run(path_params_request(run_id=run_id)))["status"] == "succeeded"
 
 
 # -- failure surfaces as a record -------------------------------------------
@@ -246,9 +194,9 @@ async def test_submit_poll_running_then_succeeded_with_gate(wired):
 async def test_failed_tool_records_failed_and_error(wired):
     tools = wired.install_tools()
     tools.exc = RuntimeError("boom")
-    run_id = _json(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["data"]["run_id"]
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
     await _drain()
-    data = _json(await router.get_run(_get(run_id)))["data"]
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
     assert data["status"] == "failed"
     assert data["error"] == "boom"
     assert "result" not in data
@@ -258,15 +206,15 @@ async def test_failed_tool_records_failed_and_error(wired):
 async def test_a_failed_terminal_records_the_plain_message_and_the_outcome_whole(wired):
     tools = wired.install_tools()
     tools.exc = RunTerminalFailed({"reason": "aborted", "detail": {"n": 1}})
-    run_id = _json(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["data"]["run_id"]
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
     await _drain()
-    data = _json(await router.get_run(_get(run_id)))["data"]
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
     assert data["status"] == "failed"
     assert data["error"] == "tool run failed"
     assert data["outcome"] == {"reason": "aborted", "detail": {"n": 1}}
     assert "result" not in data
     assert data["finished_at"]
-    (entry,) = _json(await router.list_tool_runs(_list("alpha")))["data"]
+    (entry,) = response_data(await router.list_tool_runs(_list("alpha")))
     assert "outcome" not in entry
     assert "error" not in entry
 
@@ -274,9 +222,9 @@ async def test_a_failed_terminal_records_the_plain_message_and_the_outcome_whole
 async def test_a_plain_raise_records_its_message_and_no_outcome(wired):
     tools = wired.install_tools()
     tools.exc = RuntimeError("boom")
-    run_id = _json(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["data"]["run_id"]
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
     await _drain()
-    data = _json(await router.get_run(_get(run_id)))["data"]
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
     assert data["error"] == "boom"
     assert "outcome" not in data
 
@@ -284,14 +232,91 @@ async def test_a_plain_raise_records_its_message_and_no_outcome(wired):
 async def test_a_failed_terminal_whose_outcome_cannot_be_encoded_records_the_named_refusal(wired):
     tools = wired.install_tools()
     tools.exc = RunTerminalFailed({"detail": {"text": "lone \ud800 surrogate"}})
-    run_id = _json(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["data"]["run_id"]
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
     await _drain()
-    data = _json(await router.get_run(_get(run_id)))["data"]
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
     assert data["status"] == "failed"
     assert "'alpha'" in data["error"]
     assert "cannot be JSON-encoded at $" in data["error"]
     assert "detail" in data["error"]
     assert "outcome" not in data
+
+
+@pytest.mark.parametrize("number", [float("nan"), float("inf"), float("-inf")])
+async def test_a_result_holding_a_non_finite_float_records_a_failed_run_naming_why(wired, number):
+    tools = wired.install_tools()
+    tools.result = {"v": [number]}
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
+    await _drain()
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
+    assert data["status"] == "failed"
+    assert data["error"] == f"the result of tool 'alpha' holds a number JSON cannot carry ({number})"
+    assert "result" not in data
+    assert data["finished_at"]
+
+
+async def test_a_failed_terminal_whose_outcome_holds_a_non_finite_float_records_why_and_no_outcome(wired):
+    tools = wired.install_tools()
+    tools.exc = RunTerminalFailed({"detail": {"n": float("nan")}})
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
+    await _drain()
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
+    assert data["status"] == "failed"
+    assert data["error"] == "the outcome of tool 'alpha' holds a number JSON cannot carry (nan)"
+    assert "outcome" not in data
+
+
+class _Colour(Enum):
+    """An enum whose member is no JSON value."""
+
+    RED = "red"
+
+
+async def test_a_failed_terminal_whose_outcome_holds_an_object_json_has_no_form_for_records_why_and_no_outcome(wired):
+    tools = wired.install_tools()
+    tools.exc = RunTerminalFailed({"detail": {"colour": _Colour.RED}})
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
+    await _drain()
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
+    assert data["status"] == "failed"
+    assert data["error"] == "the outcome of tool 'alpha' has no JSON: Object of type _Colour is not JSON serializable"
+    assert "outcome" not in data
+
+
+class _Unprintable:
+    """An object that has no text."""
+
+    def __repr__(self) -> str:
+        raise ValueError("no text")
+
+
+_NUMBER_OF_TOO_MANY_DIGITS = 10**5000
+
+
+@pytest.mark.parametrize(
+    ("held", "reason"),
+    [
+        pytest.param(
+            _Unprintable(),
+            "the outcome of tool 'alpha' has no JSON: Object of type _Unprintable is not JSON serializable",
+            id="an-object",
+        ),
+        pytest.param(
+            _NUMBER_OF_TOO_MANY_DIGITS, "the outcome of tool 'alpha' has no JSON: Exceeds the limit", id="a-number"
+        ),
+        pytest.param({_NUMBER_OF_TOO_MANY_DIGITS: "\ud800"}, "Exceeds the limit", id="a-key-above-a-lone-surrogate"),
+    ],
+)
+async def test_a_failed_terminal_whose_outcome_has_no_text_records_why_and_no_outcome(wired, caplog, held, reason):
+    tools = wired.install_tools()
+    tools.exc = RunTerminalFailed({"detail": held})
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
+    await _drain()
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
+    assert data["status"] == "failed"
+    assert data["error"].startswith(reason)
+    assert "outcome" not in data
+    assert "tool run failed: <dict whose repr raised ValueError>" in caplog.text
 
 
 async def test_unknown_tool_is_rejected_404_before_a_record_is_created(wired):
@@ -301,7 +326,7 @@ async def test_unknown_tool_is_rejected_404_before_a_record_is_created(wired):
     wired.install_tools(registered={"alpha"})
     resp = await router.submit_run(_post(b'{"tool_name": "nope", "arguments": {}}'))
     assert resp.status_code == 404
-    assert "unknown tool" in _json(resp)["error"]
+    assert "unknown tool" in response_error(resp)
     assert list(ops._SUPERVISORS) == []
 
 
@@ -315,10 +340,7 @@ async def test_supervisor_setup_failure_is_logged_loudly(wired, caplog):
     # asyncio's nondeterministic GC-time "never retrieved" message.
     wired.install_tools(registered={"alpha"})
 
-    @asynccontextmanager
-    async def boom_ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        raise RuntimeError("redis gone")
-        yield  # pragma: no cover — unreachable
+    boom_ctx = client_ctx_raising(RuntimeError, "redis gone")
 
     resp = await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}'))
     assert resp.status_code == 202  # the record was created before the supervisor ran
@@ -347,7 +369,7 @@ async def test_concurrency_cap_returns_503_then_frees_slot(wired):
 
     second = await router.submit_run(_post(b'{"tool_name": "slow", "arguments": {}}'))
     assert second.status_code == 503
-    assert "TAI_TOOL_RUNS_MAX_CONCURRENT_RUNS" in _json(second)["error"]
+    assert "TAI_TOOL_RUNS_MAX_CONCURRENT_RUNS" in response_error(second)
 
     # Release the first run and drain it; its done-callback returns the slot.
     tools.gate.set()
@@ -365,22 +387,13 @@ async def test_create_run_failure_returns_the_concurrency_slot(wired):
     # refused.
     wired.install_tools(registered={"alpha"})
 
-    @asynccontextmanager
-    async def boom_ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        raise RuntimeError("redis down")
-        yield  # pragma: no cover — unreachable
-
-    wired.monkeypatch.setattr(ops, "client_ctx", boom_ctx)
+    wired.monkeypatch.setattr(ops, "client_ctx", client_ctx_raising(RuntimeError, "redis down"))
     with pytest.raises(RuntimeError, match="redis down"):
         await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}'))
     assert ops._ACTIVE_RUNS == 0
 
     # A follow-up submit against a working store is accepted, proving the slot came back.
-    @asynccontextmanager
-    async def ok_ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield wired.fake
-
-    wired.monkeypatch.setattr(ops, "client_ctx", ok_ctx)
+    wired.monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(wired.fake))
     resp = await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}'))
     assert resp.status_code == 202
     await _drain()
@@ -395,7 +408,7 @@ async def test_drain_supervisors_records_failed_shutdown_and_drains(wired):
     # string, and the supervisor task set drains.
     tools = wired.install_tools(registered={"slow"})
     tools.gate = asyncio.Event()  # never set — the run is in flight at drain
-    run_id = _json(await router.submit_run(_post(b'{"tool_name": "slow", "arguments": {}}')))["data"]["run_id"]
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "slow", "arguments": {}}')))["run_id"]
     await asyncio.sleep(0)  # let the supervisor reach the gate
     assert [t for t in ops._SUPERVISORS if not t.done()]
 
@@ -415,12 +428,12 @@ async def test_drain_supervisors_does_not_overwrite_a_pre_lost_record(wired, cap
     # the supervisor logs the skip.
     tools = wired.install_tools(registered={"slow"})
     tools.gate = asyncio.Event()
-    run_id = _json(await router.submit_run(_post(b'{"tool_name": "slow", "arguments": {}}')))["data"]["run_id"]
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "slow", "arguments": {}}')))["run_id"]
     await asyncio.sleep(0)
 
     # Drop liveness while still ``running`` and read it: the reader persists ``lost``.
     await wired.fake.delete(wired.store.liveness_key(run_id))
-    assert _json(await router.get_run(_get(run_id)))["data"]["status"] == "lost"
+    assert response_data(await router.get_run(path_params_request(run_id=run_id)))["status"] == "lost"
 
     with caplog.at_level("WARNING"):
         await ops._drain_supervisors()
@@ -447,7 +460,7 @@ async def test_submit_request_errors_match_sync_shape(wired, body, status, fragm
     wired.install_tools()
     resp = await router.submit_run(_post(body))
     assert resp.status_code == status
-    payload = _json(resp)
+    payload = response_json(resp)
     assert set(payload) == {"error"}
     assert fragment in payload["error"]
 
@@ -456,8 +469,8 @@ async def test_sync_route_body_validation_matches(wired):
     # Both doors share the one parser + field shape, so the sync door rejects a bad
     # body identically to the background door.
     wired.install_tools()
-    assert _json(await tools_router.run_tool(_post(b"not json")))["error"] == "invalid JSON body"
-    missing = _json(await tools_router.run_tool(_post(b'{"arguments": {}}')))
+    assert response_error(await tools_router.run_tool(_post(b"not json"))) == "invalid JSON body"
+    missing = response_json(await tools_router.run_tool(_post(b'{"arguments": {}}')))
     assert missing["error"] == "body must contain a non-empty 'tool_name'"
 
 
@@ -465,9 +478,9 @@ async def test_sync_route_body_validation_matches(wired):
 
 
 async def test_get_unknown_run_404(wired):
-    resp = await router.get_run(_get("does-not-exist"))
+    resp = await router.get_run(path_params_request(run_id="does-not-exist"))
     assert resp.status_code == 404
-    assert "not found" in _json(resp)["error"]
+    assert "not found" in response_error(resp)
 
 
 # -- lost reconciliation -----------------------------------------------------
@@ -489,7 +502,7 @@ async def _seed_running(wired, run_id: str, tool_name: str = "alpha") -> None:
 
 async def test_running_with_liveness_is_not_lost(wired):
     await _seed_running(wired, "r1")
-    assert _json(await router.get_run(_get("r1")))["data"]["status"] == "running"
+    assert response_data(await router.get_run(path_params_request(run_id="r1")))["status"] == "running"
 
 
 async def test_process_death_persists_lost_and_stays(wired):
@@ -498,7 +511,7 @@ async def test_process_death_persists_lost_and_stays(wired):
     # ``finally`` ran to write a terminal record.
     await wired.fake.delete(wired.store.liveness_key("r1"))
 
-    data = _json(await router.get_run(_get("r1")))["data"]
+    data = response_data(await router.get_run(path_params_request(run_id="r1")))
     assert data["status"] == "lost"
     assert data["finished_at"]
 
@@ -506,7 +519,7 @@ async def test_process_death_persists_lost_and_stays(wired):
     # liveness key cannot flip it back — reconciliation only acts on running.
     assert (await wired.store.get_run(wired.fake, "r1"))["status"] == "lost"
     await wired.store.refresh_liveness(wired.fake, "r1", wired.settings.liveness_ttl_seconds)
-    assert _json(await router.get_run(_get("r1")))["data"]["status"] == "lost"
+    assert response_data(await router.get_run(path_params_request(run_id="r1")))["status"] == "lost"
 
 
 async def test_terminal_write_cannot_overwrite_a_lost(wired):
@@ -516,7 +529,7 @@ async def test_terminal_write_cannot_overwrite_a_lost(wired):
     # it never flips to ``succeeded``.
     await _seed_running(wired, "r1")
     await wired.fake.delete(wired.store.liveness_key("r1"))
-    assert _json(await router.get_run(_get("r1")))["data"]["status"] == "lost"
+    assert response_data(await router.get_run(path_params_request(run_id="r1")))["status"] == "lost"
 
     persisted = await wired.store.mark_terminal_if_running(
         wired.fake,
@@ -525,7 +538,7 @@ async def test_terminal_write_cannot_overwrite_a_lost(wired):
         wired.settings.result_ttl_seconds,
     )
     assert persisted is False
-    data = _json(await router.get_run(_get("r1")))["data"]
+    data = response_data(await router.get_run(path_params_request(run_id="r1")))
     assert data["status"] == "lost"
     assert "result" not in data
 
@@ -587,11 +600,11 @@ async def test_liveness_refresher_survives_a_transient_refresh_error():
     try:
         # The first refresh raises; a surviving loop reaches a later successful one
         # that finally sets the liveness key.
-        for _ in range(400):
-            if await redis.get(store.liveness_key("r1")) is not None:
-                break
-            await asyncio.sleep(0.01)
-        assert await redis.get(store.liveness_key("r1")) is not None
+
+        async def alive() -> bool:
+            return await redis.get(store.liveness_key("r1")) is not None
+
+        await poll_until(alive)
     finally:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -604,7 +617,7 @@ async def test_liveness_refresher_survives_a_transient_refresh_error():
 async def test_list_missing_tool_name_400(wired):
     resp = await router.list_tool_runs(_list(None))
     assert resp.status_code == 400
-    assert "tool_name" in _json(resp)["error"]
+    assert "tool_name" in response_error(resp)
 
 
 async def test_list_order_and_trim_to_limit(wired):
@@ -625,7 +638,7 @@ async def test_list_order_and_trim_to_limit(wired):
             recent_runs_limit=settings.recent_runs_limit,
         )
 
-    entries = _json(await router.list_tool_runs(_list("alpha")))["data"]
+    entries = response_data(await router.list_tool_runs(_list("alpha")))
     # Newest first, trimmed to the limit.
     assert [e["run_id"] for e in entries] == ["r4", "r3", "r2"]
     for entry in entries:
@@ -642,8 +655,8 @@ async def test_list_entries_carry_no_result_or_error(wired):
         {"status": "succeeded", "finished_at": wired.clock["t"].isoformat(), "result": json.dumps({"secret": 1})},
         wired.settings.result_ttl_seconds,
     )
-    await router.get_run(_get("r1"))  # no effect — already terminal
-    entries = _json(await router.list_tool_runs(_list("alpha")))["data"]
+    await router.get_run(path_params_request(run_id="r1"))  # no effect — already terminal
+    entries = response_data(await router.list_tool_runs(_list("alpha")))
     assert len(entries) == 1
     assert "result" not in entries[0]
     assert "error" not in entries[0]
@@ -653,14 +666,14 @@ async def test_list_entries_carry_no_result_or_error(wired):
 async def test_list_reconciles_lost_for_a_dead_running_entry(wired):
     await _seed_running(wired, "r1")
     await wired.fake.delete(wired.store.liveness_key("r1"))
-    entries = _json(await router.list_tool_runs(_list("alpha")))["data"]
+    entries = response_data(await router.list_tool_runs(_list("alpha")))
     assert entries[0]["status"] == "lost"
 
 
 async def test_list_prunes_a_phantom_index_member(wired):
     # A ZSET member whose record hash expired is pruned and skipped, never listed.
     await wired.fake.zadd(wired.store.recent_key("alpha"), {"ghost": 1.0})
-    entries = _json(await router.list_tool_runs(_list("alpha")))["data"]
+    entries = response_data(await router.list_tool_runs(_list("alpha")))
     assert entries == []
     assert await wired.fake.zrevrange(wired.store.recent_key("alpha"), 0, -1) == []
 
@@ -671,7 +684,7 @@ async def test_list_prunes_a_phantom_index_member(wired):
 async def test_result_ttl_applied_on_create_and_terminal(wired):
     tools = wired.install_tools()
     tools.result = {"ok": True}
-    run_id = _json(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["data"]["run_id"]
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
     run_key = wired.store.run_key(run_id)
     assert wired.fake.ttl_of(run_key) == wired.settings.result_ttl_seconds
     await _drain()
@@ -682,20 +695,13 @@ async def test_result_ttl_applied_on_create_and_terminal(wired):
 # -- end-to-end: a slow SYNC tool outlasting the liveness TTL is NOT lost -----
 
 
-def _function_tool(fn):
-    tool = MagicMock(spec=binding_module.FunctionTool)
-    tool.fn = fn
-    # The real ``FunctionTool`` carries a ``meta`` field (``None`` by default); the submit door
-    # reads it for the crash-resume flag, so the double carries it too.
-    tool.meta = None
-    return tool
-
-
 def _real_binding_for(fn) -> ToolBinding:
     """A real ``ToolBinding`` whose ``get_tool`` yields ``fn`` — the same
     validate/call/offload path the sync door and the supervisor drive, with no
     mocked adapter."""
     app_mock = MagicMock(spec=server_module.TaiMCP)
+    # A tool of an item that names no connector: no connection is resolved for it.
+    app_mock._manifest.connector_of_module.return_value = None
     # A mock app answers every property with a Mock; the dispatch seam must see a
     # REAL empty retry registry (no declarations), never a Mock "policy".
     app_mock._tool_retry_registry = ToolRetryRegistry()
@@ -703,12 +709,12 @@ def _real_binding_for(fn) -> ToolBinding:
     binding = ToolBinding(app_mock)
 
     async def _get_tool(_key: str):
-        return _function_tool(fn)
+        return function_tool_running(fn)
 
     async def _get_tools():
         # The submit door resolves the name against the registry before creating a
         # record; register the submitted name so the real run path is reached.
-        return {"slow": _function_tool(fn)}
+        return {"slow": function_tool_running(fn)}
 
     binding.get_tool = _get_tool  # type: ignore[method-assign]
     binding.get_tools = _get_tools  # type: ignore[method-assign]
@@ -716,7 +722,13 @@ def _real_binding_for(fn) -> ToolBinding:
 
 
 async def _seed(
-    wired, run_id: str, *, tool_name: str = "alpha", user_id: str | None = None, score: float = 1.0
+    wired,
+    run_id: str,
+    *,
+    tool_name: str = "alpha",
+    key: str | None = None,
+    principal: str | None = None,
+    score: float = 1.0,
 ) -> None:
     await wired.store.create_run(
         wired.fake,
@@ -727,20 +739,21 @@ async def _seed(
         result_ttl_seconds=wired.settings.result_ttl_seconds,
         liveness_ttl_seconds=wired.settings.liveness_ttl_seconds,
         recent_runs_limit=wired.settings.recent_runs_limit,
-        user_id=user_id,
+        principal=principal,
+        key=key,
     )
 
 
-async def test_submit_stamps_owning_identity_and_writes_per_identity_index(wired):
+async def test_submit_stamps_principal_and_key_and_writes_the_per_key_index(wired):
     # A restricted owned key (own id "keyA", owner "alice") submits: the run is stamped
-    # with the caller's OWN id "keyA" and pushed onto BOTH the shared index and keyA's
-    # per-identity index — the owner claim ("alice") is NOT the isolation identity.
+    # with the principal "alice" it acts as and the key "keyA" that acted, and pushed onto
+    # BOTH the shared index and keyA's per-key index — the principal is NOT the isolation key.
     wired.install_tools()
     with _identity(user_id="keyA", owner="alice"):
-        run_id = _json(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["data"]["run_id"]
+        run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
     await _drain()
     record = await wired.store.get_run(wired.fake, run_id)
-    assert record["user_id"] == "keyA"
+    assert (record["principal"], record["key"]) == ("alice", "keyA")
     assert run_id in await wired.fake.zrevrange(wired.store.recent_key("alpha", "keyA"), 0, -1)
     assert run_id in await wired.fake.zrevrange(wired.store.recent_key("alpha"), 0, -1)
     # The owner claim is not a slice key — no index was written under it.
@@ -751,16 +764,16 @@ async def test_restricted_get_own_run_200_others_403(wired):
     # keyA owns "ra"; "rb" belongs to a foreign key; "sib" belongs to keyB — a SIBLING
     # owned key of the SAME owner "alice". keyA reads only its own run; both the foreign
     # run AND the same-owner sibling's run are 403 (each key is its own island).
-    await _seed(wired, "ra", user_id="keyA")
-    await _seed(wired, "rb", user_id="bob")
-    await _seed(wired, "sib", user_id="keyB")
+    await _seed(wired, "ra", key="keyA")
+    await _seed(wired, "rb", key="bob")
+    await _seed(wired, "sib", key="keyB")
     with _identity(user_id="keyA", owner="alice"):
-        own = await router.get_run(_get("ra"))
-        assert _json(own)["data"]["run_id"] == "ra"
-        other = await router.get_run(_get("rb"))
-        sibling = await router.get_run(_get("sib"))
+        own = await router.get_run(path_params_request(run_id="ra"))
+        assert response_data(own)["run_id"] == "ra"
+        other = await router.get_run(path_params_request(run_id="rb"))
+        sibling = await router.get_run(path_params_request(run_id="sib"))
     assert other.status_code == 403
-    assert _json(other)["error"] == "run belongs to another identity"
+    assert response_error(other) == "run belongs to another identity"
     # A same-owner sibling key's run is NOT shared — key-keyed isolation, not owner-keyed.
     assert sibling.status_code == 403
 
@@ -768,18 +781,18 @@ async def test_restricted_get_own_run_200_others_403(wired):
 async def test_restricted_list_reads_its_own_index_excluding_other_identities(wired):
     # keyB is a SIBLING owned key of the SAME owner "alice"; its run must still be
     # excluded from keyA's list (key-keyed, not owner-keyed isolation).
-    await _seed(wired, "ra", user_id="keyA", score=1.0)
-    await _seed(wired, "rb", user_id="bob", score=2.0)
-    await _seed(wired, "sib", user_id="keyB", score=3.0)
+    await _seed(wired, "ra", key="keyA", score=1.0)
+    await _seed(wired, "rb", key="bob", score=2.0)
+    await _seed(wired, "sib", key="keyB", score=3.0)
     with _identity(user_id="keyA", owner="alice"):
-        entries = _json(await router.list_tool_runs(_list("alpha")))["data"]
+        entries = response_data(await router.list_tool_runs(_list("alpha")))
     assert [e["run_id"] for e in entries] == ["ra"]
 
 
 async def test_restricted_list_stays_complete_when_shared_window_saturated(wired):
     # The truncation regression: keyA's run is the OLDEST, so a shared bounded window
-    # would evict it once other identities flood past the cap. Its per-identity index
-    # keeps it, so its list stays complete — proving a per-identity index, not a
+    # would evict it once other identities flood past the cap. Its per-key index
+    # keeps it, so its list stays complete — proving a per-key index, not a
     # post-filter over the shared window.
     wired.monkeypatch.setattr(ops, "tool_runs_settings", lambda: ToolRunsSettings(recent_runs_limit=3))
     settings = ops.tool_runs_settings()
@@ -795,7 +808,7 @@ async def test_restricted_list_stays_complete_when_shared_window_saturated(wired
             result_ttl_seconds=settings.result_ttl_seconds,
             liveness_ttl_seconds=settings.liveness_ttl_seconds,
             recent_runs_limit=settings.recent_runs_limit,
-            user_id=own_id,
+            key=own_id,
         )
 
     await seed("keyA-run", "keyA", 0.0)
@@ -804,47 +817,48 @@ async def test_restricted_list_stays_complete_when_shared_window_saturated(wired
 
     # The shared window trimmed to the newest 3 evicted keyA's older run…
     assert "keyA-run" not in await wired.fake.zrevrange(store.recent_key("alpha"), 0, -1)
-    # …but its own per-identity index still lists it complete.
+    # …but its own per-key index still lists it complete.
     with _identity(user_id="keyA", owner="alice"):
-        entries = _json(await router.list_tool_runs(_list("alpha")))["data"]
+        entries = response_data(await router.list_tool_runs(_list("alpha")))
     assert [e["run_id"] for e in entries] == ["keyA-run"]
 
 
 async def test_unrestricted_caller_keeps_full_shared_view(wired):
-    await _seed(wired, "ra", user_id="alice", score=1.0)
-    await _seed(wired, "rb", user_id="bob", score=2.0)
+    await _seed(wired, "ra", key="alice", score=1.0)
+    await _seed(wired, "rb", key="bob", score=2.0)
     # An authenticated but unrestricted caller (no owner claim) reads the shared
     # window and may GET any run.
     with _identity(user_id="op1", owner=None):
-        entries = _json(await router.list_tool_runs(_list("alpha")))["data"]
+        entries = response_data(await router.list_tool_runs(_list("alpha")))
         assert {e["run_id"] for e in entries} == {"ra", "rb"}
-        assert _json(await router.get_run(_get("rb")))["data"]["run_id"] == "rb"
+        assert response_data(await router.get_run(path_params_request(run_id="rb")))["run_id"] == "rb"
 
 
-async def test_record_without_user_id_readable_by_unrestricted_403_to_restricted(wired):
-    # A record with no ``user_id`` field is owned by no identity. An unrestricted caller
-    # reads it; a restricted caller sees absent ≠ theirs and is denied.
-    await _seed(wired, "old", user_id=None)
-    assert "user_id" not in await wired.store.get_run(wired.fake, "old")
-    assert _json(await router.get_run(_get("old")))["data"]["run_id"] == "old"
+async def test_record_no_key_acted_as_readable_by_unrestricted_403_to_restricted(wired):
+    # A record no key acted as carries no ``key``. An unrestricted caller reads it; a
+    # restricted key sees absent ≠ theirs and is denied.
+    await _seed(wired, "old", principal="alice")
+    assert "key" not in await wired.store.get_run(wired.fake, "old")
+    assert response_data(await router.get_run(path_params_request(run_id="old")))["run_id"] == "old"
     with _identity(user_id="keyA", owner="alice"):
-        resp = await router.get_run(_get("old"))
+        resp = await router.get_run(path_params_request(run_id="old"))
     assert resp.status_code == 403
 
 
 async def test_restricted_list_prunes_the_per_identity_index_not_the_shared_one(wired):
     # A phantom (record expired, index member lingers) in a restricted caller's
-    # per-identity index is pruned from THAT index — never the shared one.
+    # per-key index is pruned from THAT index — never the shared one.
     await wired.fake.zadd(wired.store.recent_key("alpha", "keyA"), {"ghost": 1.0})
     await wired.fake.zadd(wired.store.recent_key("alpha"), {"ghost": 1.0})
     with _identity(user_id="keyA", owner="alice"):
-        entries = _json(await router.list_tool_runs(_list("alpha")))["data"]
+        entries = response_data(await router.list_tool_runs(_list("alpha")))
     assert entries == []
     assert await wired.fake.zrevrange(wired.store.recent_key("alpha", "keyA"), 0, -1) == []
     # The shared index was NOT touched by the restricted list's prune.
     assert await wired.fake.zrevrange(wired.store.recent_key("alpha"), 0, -1) == ["ghost"]
 
 
+@pytest.mark.usefixtures("as_the_platform")
 async def test_slow_sync_tool_over_liveness_ttl_is_not_marked_lost(monkeypatch):
     """A genuinely blocking SYNC tool running LONGER than ``liveness_ttl_seconds``
     must never be reconciled to ``lost`` — the exact regression the thread-offload
@@ -861,11 +875,7 @@ async def test_slow_sync_tool_over_liveness_ttl_is_not_marked_lost(monkeypatch):
     fake = FakeRedis(clock=time.monotonic)
     settings = ToolRunsSettings(liveness_ttl_seconds=1)
 
-    @asynccontextmanager
-    async def ctx(client_cls, s=None, *, fresh=False, **kwargs):
-        yield fake
-
-    monkeypatch.setattr(ops, "client_ctx", ctx)
+    monkeypatch.setattr(ops, "client_ctx", client_ctx_yielding(fake))
     monkeypatch.setattr(ops, "tool_runs_settings", lambda: settings)
 
     def slow_sync(x: int) -> dict:
@@ -879,7 +889,7 @@ async def test_slow_sync_tool_over_liveness_ttl_is_not_marked_lost(monkeypatch):
     )
 
     try:
-        run_id = _json(await router.submit_run(_post(b'{"tool_name": "slow", "arguments": {"x": 9}}')))["data"][
+        run_id = response_data(await router.submit_run(_post(b'{"tool_name": "slow", "arguments": {"x": 9}}')))[
             "run_id"
         ]
 
@@ -887,10 +897,10 @@ async def test_slow_sync_tool_over_liveness_ttl_is_not_marked_lost(monkeypatch):
         # refresher (loop free) kept liveness alive, so the run reads running — not
         # lost.
         await asyncio.sleep(1.4)
-        assert _json(await router.get_run(_get(run_id)))["data"]["status"] == "running"
+        assert response_data(await router.get_run(path_params_request(run_id=run_id)))["status"] == "running"
 
-        await _drain(timeout=6.0)
-        data = _json(await router.get_run(_get(run_id)))["data"]
+        await _drain()
+        data = response_data(await router.get_run(path_params_request(run_id=run_id)))
         assert data["status"] == "succeeded"
         assert data["result"] == {"echo": 9}
     finally:
@@ -903,17 +913,17 @@ async def test_slow_sync_tool_over_liveness_ttl_is_not_marked_lost(monkeypatch):
 
 
 async def test_submit_parses_subject_to_the_supervisor(wired):
-    """A body carrying a ``subject`` reaches ``_spawn_supervisor`` as the validated
-    ``StateSubject`` (which later deposits it as the detached run's ``door="api"`` context)."""
-    from tai42_contract.states import StateSubject
+    """A body carrying a ``subject`` reaches ``_spawn_supervisor`` as the submit context the
+    detached run deposits: the door the request entered through, the subject its one candidate."""
+    from tai42_contract.states import SubjectCandidates
 
     from tai42_skeleton.operations.tool_runs import supervisor as supervisor_module
 
     wired.install_tools()
     captured: list = []
 
-    def _spy(run_id, tool_name, arguments, subject=None):
-        captured.append(subject)
+    def _spy(run_id, tool_name, arguments, submit_context):
+        captured.append(submit_context)
 
     wired.monkeypatch.setattr(supervisor_module, "_spawn_supervisor", _spy)
     body = (
@@ -922,7 +932,11 @@ async def test_submit_parses_subject_to_the_supervisor(wired):
     )
     resp = await router.submit_run(_post(body))
     assert resp.status_code == 202
-    assert captured == [StateSubject(target_kind="tool", target_name="acct-42", kind="thread", key="t-1")]
+    (submit_context,) = captured
+    assert submit_context.door == API_TOOLS_DOOR.name
+    assert submit_context.candidates == SubjectCandidates(
+        target_kind="tool", target_name="acct-42", by_kind={"thread": "t-1"}
+    )
 
 
 async def test_submit_without_subject_spawns_with_none(wired):
@@ -931,13 +945,15 @@ async def test_submit_without_subject_spawns_with_none(wired):
     wired.install_tools()
     captured: list = []
 
-    def _spy(run_id, tool_name, arguments, subject=None):
-        captured.append(subject)
+    def _spy(run_id, tool_name, arguments, submit_context):
+        captured.append(submit_context)
 
     wired.monkeypatch.setattr(supervisor_module, "_spawn_supervisor", _spy)
     resp = await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}'))
     assert resp.status_code == 202
-    assert captured == [None]
+    (submit_context,) = captured
+    assert submit_context.door == API_TOOLS_DOOR.name
+    assert submit_context.candidates is None
 
 
 async def test_submit_malformed_subject_is_400(wired):
@@ -948,4 +964,4 @@ async def test_submit_malformed_subject_is_400(wired):
     body = ('{"tool_name": "alpha", "subject": ' + bad + "}").encode()
     resp = await router.submit_run(_post(body))
     assert resp.status_code == 400
-    assert "subject" in _json(resp)["error"]
+    assert "subject" in response_error(resp)

@@ -17,6 +17,7 @@ from tai42_skeleton.operations.registry import OperationMetadata, OperationRegis
 
 if TYPE_CHECKING:
     from tai42_contract.errors import OperationError
+    from tai42_contract.tools import ToolRefsExtractor, ToolRunKind
 
 # The attribute the metadata record is stamped onto the decorated function.
 OPERATION_ATTR = "__operation__"
@@ -33,6 +34,7 @@ _AsyncOpT = TypeVar("_AsyncOpT", bound=AsyncOp)
 def operation(
     *,
     name: str | None = None,
+    tool_name: str | None = None,
     summary: str,
     tags: list[str] | None = None,
     destructive: bool = False,
@@ -47,13 +49,17 @@ def operation(
     query_model: type[BaseModel] | None = None,
     no_body_reason: str | None = None,
     enveloped: bool = True,
+    run_kind: ToolRunKind | None = None,
+    pauses: bool = False,
+    tool_refs: ToolRefsExtractor | None = None,
     registry: OperationRegistry | None = None,
 ) -> Callable[[_AsyncOpT], _AsyncOpT]:
     """Declare a function as an operation and register it.
 
-    ``name`` defaults to the function name. ``errors`` names the typed error
-    classes the operation may raise (the adapter maps them to statuses; the
-    coverage gate asserts each is exercised). ``meta_executor`` marks a
+    ``name`` defaults to the function name. ``tool_name`` is the name its tool face is registered
+    and curated under where the face's name differs from the operation's; ``None``: the
+    operation's name. ``errors`` names the typed error classes the operation may raise (the
+    adapter maps them to statuses; the coverage gate asserts each is exercised). ``meta_executor`` marks a
     "run a tool/agent by name" operation — hardcode-blocked from MCP projection
     (tier 1). ``caller_context`` marks an operation whose parameters are the
     caller's OWN identity, injected at the HTTP edge from the authenticated request
@@ -72,9 +78,10 @@ def operation(
     a read method (which carries no body). It is also what the route adapter parses the
     request with, UNLESS the route supplies a ``context_extractor`` — a door that parses
     its own query/body at the HTTP edge, for which the model is spec metadata only.
-    ``query_model`` is always spec metadata only: nothing parses it, it publishes a
-    model's fields as ``in: query`` parameters for ANY method, which is how a WRITE door
-    documents the query it reads at the edge. Either model's field names — under their
+    ``query_model`` types the query the operation reads on ANY method: the emitted spec
+    publishes its fields as ``in: query`` parameters, and the route adapter parses the
+    query with it, a list field taking every repetition of its key, UNLESS the route
+    supplies a ``context_extractor``. Either model's field names — under their
     aliases where they differ — are the WIRE keys a generated client sends, not the
     operation's Python parameter names.
 
@@ -87,6 +94,13 @@ def operation(
     success envelope; ``enveloped=False`` publishes the model's schema DIRECTLY at the
     top level (a raw non-enveloped body) and REQUIRES a ``response_model`` — the route
     seam raises at registration on ``enveloped=False`` with a bare ``None``.
+
+    ``run_kind`` is the run kind a dispatch of the operation's projected tool starts; its tool face
+    carries it as its ``TOOL_META_RUN_KIND`` declaration. ``None`` (the default): a ``tool`` run.
+    ``pauses`` declares that the operation's projected tool may answer with a park; its tool face
+    carries it as its ``TOOL_META_PAUSES`` declaration.
+    ``tool_refs`` reads the tool names a kwargs blob of the operation's projected tool composes; its
+    tool face is registered with it as its declared extractor.
     """
     target_registry = registry if registry is not None else operation_registry
 
@@ -94,6 +108,7 @@ def operation(
         op_name = name or func.__name__
         metadata = OperationMetadata(
             name=op_name,
+            tool_name=tool_name,
             func=func,
             summary=summary,
             tags=tuple(tags or ()),
@@ -109,6 +124,9 @@ def operation(
             query_model=query_model,
             no_body_reason=no_body_reason,
             enveloped=enveloped,
+            run_kind=run_kind,
+            pauses=pauses,
+            tool_refs=tool_refs,
         )
         target_registry.register(metadata)
         setattr(func, OPERATION_ATTR, metadata)

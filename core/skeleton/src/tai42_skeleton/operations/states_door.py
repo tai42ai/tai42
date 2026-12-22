@@ -12,7 +12,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from pydantic import ValidationError
 from tai42_contract.errors import UnavailableError
 from tai42_contract.states import StateMigration
 from tai42_contract.states.errors import (
@@ -41,6 +40,8 @@ from tai42_contract.states.errors import (
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import ConflictError, NotFoundError, NotSupportedError, ValidationRejectedError
+from tai42_skeleton.operations._paging import cursor_refusal
+from tai42_skeleton.operations.adapter import validate_body
 
 # The machine-readable code the states OFF refusal carries; the message is the store's own.
 NOT_CONFIGURED_CODE = "states-not-configured"
@@ -90,7 +91,8 @@ _ERROR_CODES: dict[type[StatesError], str] = {
 def states_door() -> Iterator[None]:
     """Translate the store's typed errors into the operation error the adapter maps to a status."""
     try:
-        yield
+        with cursor_refusal():
+            yield
     except StatesNotConfiguredError as exc:
         raise NotSupportedError(str(exc), extra={"code": NOT_CONFIGURED_CODE}) from exc
     except StatesError as exc:
@@ -108,10 +110,7 @@ def parse_migration(migration: dict[str, Any] | None) -> StateMigration | None:
     """A request's ``migration`` object as the contract's model; ``422`` when it is not one."""
     if migration is None:
         return None
-    try:
-        return StateMigration.model_validate(migration)
-    except ValidationError as exc:
-        raise ValidationRejectedError(f"invalid migration: {exc.errors(include_url=False)}") from exc
+    return validate_body(StateMigration, migration, "migration", error=ValidationRejectedError)
 
 
 def states_facet() -> Any:

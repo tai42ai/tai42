@@ -1,0 +1,16 @@
+spec_version: 1
+namespace: acme
+name: __PLUGIN_NAME__
+package: acme-tools
+version: 0.0.0
+display_name: Acme
+description: Tools for Acme.
+icon: https://example.invalid/icon.png
+license: Apache-2.0
+homepage: https://example.invalid
+repository: https://example.invalid
+contract: '>=39.0,<40'
+categories: [utilities]
+tags: [tool]
+permissions: {network: true, subprocess: false, filesystem: false}
+provides:

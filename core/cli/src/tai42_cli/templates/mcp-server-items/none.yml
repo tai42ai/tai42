@@ -1,0 +1,29 @@
+  - kind: mcp-server
+    name: acme
+    description: Sample hosted MCP server for Acme, each user connected with their own token.
+    # The item ships the connector ``acme``: it serves the connector's sub-services (no ``mcp``
+    # block of its own), each over the user's own connection.
+    connector:
+      id: acme
+      category: communication
+      ways:
+        - id: token
+          label: Paste an Acme token
+          credential:
+            kind: form
+            # ``target`` MUST match the sub-service transport: ``header`` for an http MCP
+            # server, ``env`` for a stdio one.
+            fields:
+              - key: api_token
+                label: API token
+                target: header
+                required: true
+                secret: true
+      sub_services:
+        acme:
+          id: acme
+          display_name: Acme
+          description: Sample Acme sub-service on a hosted MCP server.
+          mcp_server:
+            type: http
+            url: https://example.invalid/mcp

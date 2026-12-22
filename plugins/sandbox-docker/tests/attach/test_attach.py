@@ -1,8 +1,8 @@
 """The exec attachment against a fake engine on a real socket, over mTLS, plain TCP and a unix socket.
 
-Each test runs on asyncio and on uvloop (see ``conftest``). The engine peer is a blocking
-socket in a thread (see ``engine_peer``), so it keeps writing the command's output after the
-attachment ended the command's stdin, as the daemon does.
+Each test runs on asyncio and on uvloop. The engine peer is a blocking socket in a thread, so it
+keeps writing the command's output after the attachment ended the command's stdin, as the daemon
+does.
 """
 
 from __future__ import annotations
@@ -15,7 +15,7 @@ import logging
 import socket
 import ssl
 import threading
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import cast
 
@@ -23,6 +23,7 @@ import pytest
 import trustme
 from aiodocker.exceptions import DockerError  # pyright: ignore[reportMissingImports]
 from tai42_contract.sandbox import SandboxError, SandboxStreamChunk
+from tai42_kit.unix_socket_testing import unix_socket_dir_at
 
 from tai42_sandbox_docker.attach import ExecAttachment
 from tai42_sandbox_docker.attach_carrier import AttachCarrier
@@ -49,6 +50,10 @@ from .engine_peer import (
 # Large enough that the client's socket buffer is full when stdin ends.
 _PAYLOAD = b"conf-stdin\n" * 400_000
 
+# An engine's output that piles up past the sockets' buffers while nothing reads it: its frames and their count.
+_OUTPUT_FRAME = b"o" * (1 << 15)
+_OUTPUT_FRAME_COUNT = 64
+
 CARRIERS = ["tls", "tcp", "unix"]
 
 # How long a peer waits on the test before it fails instead of hanging.
@@ -63,14 +68,14 @@ def certs() -> EngineCerts:
 class _Engine:
     """Starts a fake engine of one carrier kind and opens attachments to it."""
 
-    def __init__(self, kind: str, certs: EngineCerts, tmp_path: Path) -> None:
+    def __init__(self, kind: str, certs: EngineCerts, uds_dir: Path) -> None:
         self.kind = kind
         self.certs = certs
-        self.tmp_path = tmp_path
+        self.uds_dir = uds_dir
 
     def peer(self, script: Callable[[PeerConnection], None]) -> EnginePeer:
         if self.kind == "unix":
-            return EnginePeer(script, unix_path=str(self.tmp_path / "engine.sock"))
+            return EnginePeer(script, unix_path=str(self.uds_dir / "engine.sock"))
         return EnginePeer(script, tls=self.certs.server_context if self.kind == "tls" else None)
 
     def endpoint(self, peer: EnginePeer) -> EngineEndpoint:
@@ -83,7 +88,7 @@ class _Engine:
     def listener(self) -> tuple[socket.socket, EngineEndpoint]:
         """A listening socket of this carrier kind that runs no engine, and the endpoint that dials it."""
         if self.kind == "unix":
-            path = str(self.tmp_path / "engine.sock")
+            path = str(self.uds_dir / "engine.sock")
             listener = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             listener.bind(path)
             listener.listen(1)
@@ -98,9 +103,16 @@ class _Engine:
         return await ExecAttachment.open(self.endpoint(peer), "exec-1", ssl_context=context)
 
 
+@pytest.fixture
+def uds_dir(tmp_path: Path) -> Iterator[Path]:
+    """The test's ``tmp_path`` as a CWD-relative directory to bind unix sockets in."""
+    with unix_socket_dir_at(tmp_path) as directory:
+        yield directory
+
+
 @pytest.fixture(params=CARRIERS)
-def engine(request: pytest.FixtureRequest, certs: EngineCerts, tmp_path: Path) -> _Engine:
-    return _Engine(request.param, certs, tmp_path)
+def engine(request: pytest.FixtureRequest, certs: EngineCerts, uds_dir: Path) -> _Engine:
+    return _Engine(request.param, certs, uds_dir)
 
 
 def _small_send_buffer(attachment: ExecAttachment) -> None:
@@ -118,6 +130,13 @@ def _accept_until_closed(listener: socket.socket) -> None:
         conn.settimeout(_PEER_WAIT_SECONDS)
         while conn.recv(1 << 16):
             pass
+
+
+def _send_more_output_than_the_socket_holds(conn: PeerConnection) -> None:
+    conn.answer()
+    for _ in range(_OUTPUT_FRAME_COUNT):
+        conn.send_frame(1, _OUTPUT_FRAME)
+    conn.end_output()
 
 
 async def _read_all(attachment: ExecAttachment) -> list[SandboxStreamChunk]:
@@ -152,9 +171,13 @@ async def test_the_attach_starts_the_exec_with_the_engine_hijack_request(engine:
     lines = head.decode().split("\r\n")
     assert lines[0] == "POST /exec/exec-1/start HTTP/1.1"
     authority = "localhost" if engine.kind == "unix" else f"127.0.0.1:{peer.port}"
-    assert {"Host: " + authority, "Connection: Upgrade", "Upgrade: tcp", "Content-Type: application/json"} <= set(
-        lines[1:]
-    )
+    assert {
+        "Host: " + authority,
+        "Connection: Upgrade",
+        "Upgrade: tcp",
+        "Content-Type: application/json",
+        f"Content-Length: {len(body)}",
+    } <= set(lines[1:])
     assert json.loads(body) == {"Detach": False, "Tty": False}
 
 
@@ -228,21 +251,13 @@ async def test_output_frames_are_demultiplexed_into_stdout_and_stderr(engine: _E
 
 
 async def test_output_the_reader_has_not_taken_holds_the_engine_until_it_is_read(engine: _Engine) -> None:
-    frame = b"o" * (1 << 15)
-
-    def script(conn: PeerConnection) -> None:
-        conn.answer()
-        for _ in range(64):
-            conn.send_frame(1, frame)
-        conn.end_output()
-
-    peer = engine.peer(script)
+    peer = engine.peer(_send_more_output_than_the_socket_holds)
     attachment = await engine.open(peer)
     await asyncio.sleep(0.3)  # the engine's output piles up unread
 
     chunks = await _read_all(attachment)
 
-    assert [chunk.data for chunk in chunks] == [frame] * 64
+    assert [chunk.data for chunk in chunks] == [_OUTPUT_FRAME] * _OUTPUT_FRAME_COUNT
     await asyncio.to_thread(peer.join)
 
 
@@ -269,15 +284,7 @@ async def test_taking_the_received_output_returns_it_without_a_read_and_leaves_t
 
 
 async def test_taking_the_received_output_frees_an_engine_held_by_unread_output(engine: _Engine) -> None:
-    frame = b"o" * (1 << 15)
-
-    def script(conn: PeerConnection) -> None:
-        conn.answer()
-        for _ in range(64):
-            conn.send_frame(1, frame)
-        conn.end_output()
-
-    peer = engine.peer(script)
+    peer = engine.peer(_send_more_output_than_the_socket_holds)
     attachment = await engine.open(peer)
     await asyncio.sleep(0.3)  # the engine's output piles up unread until the attachment stops reading
 
@@ -285,7 +292,7 @@ async def test_taking_the_received_output_frees_an_engine_held_by_unread_output(
     rest = await _read_all(attachment)
 
     assert taken
-    assert [chunk.data for chunk in taken + rest] == [frame] * 64
+    assert [chunk.data for chunk in taken + rest] == [_OUTPUT_FRAME] * _OUTPUT_FRAME_COUNT
     await asyncio.to_thread(peer.join)
 
 
@@ -569,19 +576,24 @@ async def test_a_tls_layer_that_refuses_its_close_fails_the_end_of_stdin(
 # -- the endpoints the attachment dials --------------------------------------------------
 
 
-async def test_a_missing_unix_socket_fails_the_attach(tmp_path: Path) -> None:
+async def test_a_missing_unix_socket_fails_the_attach(uds_dir: Path) -> None:
     with pytest.raises(FileNotFoundError):
-        await ExecAttachment.open(UnixSocketEndpoint(path=str(tmp_path / "none.sock")), "exec-1", ssl_context=None)
+        await ExecAttachment.open(UnixSocketEndpoint(path=str(uds_dir / "none.sock")), "exec-1", ssl_context=None)
 
 
 # -- the provider's door -------------------------------------------------------------------
 
 
+def _provider_settings(host: str, *, tls_verify: bool = True) -> DockerSandboxSettings:
+    """The provider's settings for the engine at ``host``."""
+    return DockerSandboxSettings(host=host, netfilter_image="docker:28-dind-rootless", tls_verify=tls_verify)
+
+
 async def test_the_provider_attaches_to_the_configured_engine() -> None:
     peer = EnginePeer(count_stdin)
-    sandbox = DockerSandbox(settings=DockerSandboxSettings(host=f"tcp://127.0.0.1:{peer.port}", tls_verify=False))
+    sandbox = DockerSandbox(settings=_provider_settings(f"tcp://127.0.0.1:{peer.port}", tls_verify=False))
 
-    attachment = await sandbox._attach_exec("exec-1")
+    attachment = await sandbox._engine.attach_exec("exec-1")
     attachment.end_input()
 
     assert await _read_all(attachment) == [SandboxStreamChunk(stream="stdout", data=b"0")]
@@ -591,45 +603,41 @@ async def test_the_provider_attaches_to_the_configured_engine() -> None:
 async def test_the_provider_raises_an_engine_refusal_as_a_sandbox_error() -> None:
     body = json.dumps({"message": "No such exec instance"}).encode()
     peer = EnginePeer(refuse(404, body))
-    sandbox = DockerSandbox(settings=DockerSandboxSettings(host=f"tcp://127.0.0.1:{peer.port}", tls_verify=False))
+    sandbox = DockerSandbox(settings=_provider_settings(f"tcp://127.0.0.1:{peer.port}", tls_verify=False))
 
     with pytest.raises(SandboxError, match="No such exec instance"):
-        await sandbox._attach_exec("exec-1")
+        await sandbox._engine.attach_exec("exec-1")
     await asyncio.to_thread(peer.join)
 
 
-async def test_the_provider_raises_an_untrusted_engine_as_unreachable(certs: EngineCerts) -> None:
+async def test_the_provider_raises_an_untrusted_engine_as_unreachable(
+    certs: EngineCerts, monkeypatch: pytest.MonkeyPatch
+) -> None:
     impostor = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     trustme.CA().issue_cert("127.0.0.1").configure_cert(impostor)
     peer = EnginePeer(count_stdin, tls=impostor)
-    sandbox = DockerSandbox(settings=DockerSandboxSettings(host=f"tcp://127.0.0.1:{peer.port}"))
-    sandbox._connection = (
-        TcpEndpoint(url=f"https://127.0.0.1:{peer.port}", host="127.0.0.1", port=peer.port),
-        certs.client_context,
-    )
-    sandbox._engine_verified = True
+    sandbox = DockerSandbox(settings=_provider_settings(f"tcp://127.0.0.1:{peer.port}"))
+    monkeypatch.setattr(sandbox._engine, "_load_client_identity", lambda settings: (certs.client_context, "identity"))
 
     with pytest.raises(SandboxError, match=r"cannot reach the Docker engine .*\(SSLCertVerificationError\)"):
-        await sandbox._attach_exec("exec-1")
+        await sandbox._engine.attach_exec("exec-1")
 
-    assert not sandbox._engine_verified
     with pytest.raises(ssl.SSLError):
         await asyncio.to_thread(peer.join)
 
 
-async def test_the_provider_raises_an_engine_refusing_the_client_identity_as_unreachable(certs: EngineCerts) -> None:
+async def test_the_provider_raises_an_engine_refusing_the_client_identity_as_unreachable(
+    certs: EngineCerts, monkeypatch: pytest.MonkeyPatch
+) -> None:
     port, finished = _engine_refusing_the_client_identity(certs)
-    sandbox = DockerSandbox(settings=DockerSandboxSettings(host=f"tcp://127.0.0.1:{port}"))
-    sandbox._connection = (
-        TcpEndpoint(url=f"https://127.0.0.1:{port}", host="127.0.0.1", port=port),
-        _without_client_identity(certs),
+    sandbox = DockerSandbox(settings=_provider_settings(f"tcp://127.0.0.1:{port}"))
+    monkeypatch.setattr(
+        sandbox._engine, "_load_client_identity", lambda settings: (_without_client_identity(certs), "identity")
     )
-    sandbox._engine_verified = True
 
     with pytest.raises(SandboxError, match=r"cannot reach the Docker engine .*\(SSLError\)") as raised:
-        await sandbox._attach_exec("exec-1")
+        await sandbox._engine.attach_exec("exec-1")
 
     assert isinstance(raised.value.__cause__, ssl.SSLError)
     assert "TLSV13_ALERT_CERTIFICATE_REQUIRED" in str(raised.value.__cause__)
-    assert not sandbox._engine_verified
     await asyncio.to_thread(finished)

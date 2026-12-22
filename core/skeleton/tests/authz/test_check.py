@@ -11,28 +11,33 @@ from typing import cast
 
 import pytest
 from fastmcp.server.auth import AccessToken
-from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import Response
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.template import TemplateBodyError
+from tai42_kit.doors import register_door
 from tai42_kit.settings import reset_all_settings
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.access_control import role_grants as role_grants_module
 from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
+from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
 from tai42_skeleton.access_control.path_canon import canonicalize_path
 from tai42_skeleton.access_control.role_gate import reset_route_index, resolve_route_meta
-from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY, grantable_feature_tags
+from tai42_skeleton.access_control.role_surface import grantable_feature_tags
+from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier, is_always_public_prefix
 from tai42_skeleton.app.route_registry import load_all_routes, route_registry
 from tai42_skeleton.authz import check, synthesize_path
 from tai42_skeleton.authz.identity import INTERNAL_PRINCIPAL, CallerIdentity, resolve_caller_identity
 from tai42_skeleton.operations import OperationRegistry, operation
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 from tai42_skeleton.template import NoStorageProviderError
 
+from .._fakes.access_control_gate import set_access_control
 from .conftest import FENCED_TEMPLATE_ROUTE, PROBE_ROUTES, SHADOW_ROUTE
 
 
@@ -41,7 +46,7 @@ def _op(reg, route="/api/things/wipe", method="POST"):
     async def wipe(**_):
         return {}
 
-    meta = reg.get("wipe")
+    meta = operation_metadata_of(wipe)
     meta.route_template = route
     meta.http_method = method
     return meta
@@ -137,7 +142,8 @@ def test_internal_principal_allowed():
     asyncio.run(check(INTERNAL_PRINCIPAL, meta, {}, settings=AccessControlSettings()))  # no raise
 
 
-def test_external_no_identity_denied():
+def test_external_no_identity_denied(monkeypatch):
+    set_access_control(monkeypatch, enable=True)
     reg = OperationRegistry()
     meta = _op(reg)
     with pytest.raises(PermissionDeniedError, match="no caller identity"):
@@ -235,6 +241,19 @@ def test_route_resolution_failure_denies_fail_closed(ac_env, bound_app):
     meta = _op(reg)
     with pytest.raises(PermissionDeniedError, match="access denied"):
         asyncio.run(check(CallerIdentity(user_id="alice"), meta, {}, settings=settings))
+
+
+def test_every_route_row_of_one_pattern_counts_at_the_tool_edge(ac_env, bound_app):
+    settings = AccessControlSettings()
+    ac_env.add_route("/things-a", "things", pattern=r"^/api/things/wipe$")
+    ac_env.add_route("/things-b", settings.public_resource_id, pattern=r"^/api/things/wipe$")
+    ac_env.add_route("/elsewhere", "other")
+    ac_env.add_policy("alice", scopes=["other"])
+    ac_env.add_policy("bob", scopes=["things"])
+    meta = _op(OperationRegistry())
+    with pytest.raises(PermissionDeniedError, match="access denied"):
+        asyncio.run(check(CallerIdentity(user_id="alice"), meta, {}, settings=settings))
+    asyncio.run(check(CallerIdentity(user_id="bob"), meta, {}, settings=settings))
 
 
 def test_policy_fetch_failure_denies_fail_closed(ac_env, bound_app):
@@ -338,7 +357,7 @@ def _fenced_op(reg):
     async def fence_probe(**_):
         return {}
 
-    meta = reg.get("fence_probe")
+    meta = operation_metadata_of(fence_probe)
     meta.route_template = FENCED_TEMPLATE_ROUTE
     meta.http_method = "POST"
     return meta
@@ -466,7 +485,8 @@ def test_a_route_added_by_an_in_place_reload_is_dispatchable_without_a_restart()
             reset_all_settings()  # the reload's settings reset drops the index
             # A request in the window builds the index before the route is registered.
             assert resolve_route_meta(added, "POST") is None
-            # The reimport completes: the reload-added router records its route.
+            # The reimport completes: the reload-added router declares its door and records its route.
+            register_door(TEST_ROUTES_DOOR)
             route_registry.record(
                 path=added,
                 methods=["POST"],
@@ -479,6 +499,7 @@ def test_a_route_added_by_an_in_place_reload_is_dispatchable_without_a_restart()
                 response_model=None,
                 no_body_reason="test fixture: response body not under test",
                 action="write",
+                door=TEST_ROUTES_DOOR.name,
             )
             try:
                 meta = _op(OperationRegistry(), route=added)
@@ -495,7 +516,11 @@ def test_a_mounted_surface_is_absent_from_the_route_index():
     gated route: it carries no feature tags, so indexing it would level-gate protocol
     traffic against a tag no role can hold, while its own credential gate is the mount's."""
     route_registry.record_mounted(
-        path="/app/{path:path}", methods=["GET", "POST"], name="sub_mcp_mount", summary="Sub-MCP app mount"
+        path="/app/{path:path}",
+        methods=["GET", "POST"],
+        name="sub_mcp_mount",
+        summary="Sub-MCP app mount",
+        door=TEST_ROUTES_DOOR.name,
     )
     reset_route_index()
     try:
@@ -548,26 +573,36 @@ class _TokenVerifier:
         return AccessToken(token=token, client_id=user, scopes=[], claims={"sub": user})
 
 
-async def _http_allows(headers: dict[str, str], path: str, settings: AccessControlSettings) -> bool:
-    """Run the REAL HTTP edge (auth backend + resource guard) at ``path`` and
-    report whether the request reached the app (allowed) or was denied."""
-    reached = {"v": False}
+async def _drive_http_edge(
+    verifier,
+    headers: dict[str, str],
+    path: str,
+    settings: AccessControlSettings,
+    *,
+    method: str = "POST",
+    inside=None,
+) -> dict:
+    """Drive a request through the REAL HTTP edge (auth backend + resource guard) with
+    ``verifier``; on reaching the guarded app, run ``inside()`` WITHIN the bound request
+    context (where the guard has bound the caller id + the auth backend's effective
+    scopes) and record its result. Returns whether the app was reached (``"v"``) and the
+    inside-context result (``"inside"``)."""
+    reached: dict = {"v": False, "inside": None}
 
     async def sentinel(scope, receive, send):
         reached["v"] = True
+        if inside is not None:
+            reached["inside"] = await inside()
         await send({"type": "http.response.start", "status": 200, "headers": []})
         await send({"type": "http.response.body", "body": b""})
 
-    verifier = AccessControlVerifier(settings)
-    guard = ResourceGuardMiddleware(sentinel, verifier, settings.public_resource_id)
-    backend = AccessControlAuthBackend(
-        cast("AccessControlVerifier", _TokenVerifier({"tok-alice": "alice", "tok-bob": "bob"})), settings
-    )
-    app = AuthenticationMiddleware(guard, backend=backend, on_error=handle_auth_error)
+    guard = ResourceGuardMiddleware(sentinel, AccessControlVerifier(settings), settings.public_resource_id)
+    backend = AccessControlAuthBackend(cast("AccessControlVerifier", verifier), settings)
+    app = AccessDecisionMiddleware(guard, backend=backend, on_error=handle_auth_error)
 
     scope = {
         "type": "http",
-        "method": "POST",
+        "method": method,
         "path": path,
         "query_string": b"",
         "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
@@ -580,7 +615,12 @@ async def _http_allows(headers: dict[str, str], path: str, settings: AccessContr
         return None
 
     await app(scope, receive, send)
-    return reached["v"]
+    return reached
+
+
+async def _http_allows(headers: dict[str, str], path: str, settings: AccessControlSettings) -> bool:
+    """Whether a request at ``path`` bearing ``tok-alice`` or ``tok-bob`` reached the app."""
+    return await _http_reaches(_TokenVerifier({"tok-alice": "alice", "tok-bob": "bob"}), headers, path, settings)
 
 
 def test_http_mcp_parity_for_same_operation(ac_env, bound_app):
@@ -637,40 +677,32 @@ async def _run_owned_key_request(
     settings: AccessControlSettings,
     inside=None,
 ) -> dict:
-    """Drive an owned-key request through the REAL HTTP edge (auth backend + resource
-    guard) to ``entry_path``; on reaching the guarded app, run ``inside()`` WITHIN the
-    bound request context (where the guard has bound the caller id + the auth backend's
-    effective scopes) and record its result. Returns whether the app was reached and the
-    inside-context result."""
-    reached: dict = {"v": False, "inside": None}
+    """Drive a request bearing the owned key's token through the REAL HTTP edge to ``entry_path``."""
+    return await _drive_http_edge(verifier, {"X-Api-Key": f"tok-{verifier._key}"}, entry_path, settings, inside=inside)
 
-    async def sentinel(scope, receive, send):
-        reached["v"] = True
-        if inside is not None:
-            reached["inside"] = await inside()
-        await send({"type": "http.response.start", "status": 200, "headers": []})
-        await send({"type": "http.response.body", "body": b""})
 
-    guard = ResourceGuardMiddleware(sentinel, AccessControlVerifier(settings), settings.public_resource_id)
-    backend = AccessControlAuthBackend(cast("AccessControlVerifier", verifier), settings)
-    app = AuthenticationMiddleware(guard, backend=backend, on_error=handle_auth_error)
+async def _owned_key_mcp_allows(op_meta, verifier: _OwnedKeyVerifier, settings: AccessControlSettings) -> bool:
+    """Whether the owned key's tool decision on ``op_meta`` allows it. Runs INSIDE the bound HTTP
+    request context, reading the identity (claims -> owner reference) + scopes the guard bound —
+    exactly how the request caller's tool decision resolves the caller."""
 
-    scope = {
-        "type": "http",
-        "method": "POST",
-        "path": entry_path,
-        "query_string": b"",
-        "headers": [(b"x-api-key", f"tok-{verifier._key}".encode())],
-    }
+    async def inside() -> bool:
+        identity = resolve_caller_identity()
+        try:
+            await check(identity, op_meta, {}, settings=settings)
+            return True
+        except PermissionDeniedError:
+            return False
 
-    async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
+    reached = await _run_owned_key_request("/mcp", verifier, settings, inside=inside)
+    assert reached["v"] is True  # the owned key reaches the MCP transport
+    return reached["inside"]
 
-    async def send(_message):
-        return None
 
-    await app(scope, receive, send)
-    return reached
+async def _owned_key_http_allows(path: str, verifier: _OwnedKeyVerifier, settings: AccessControlSettings) -> bool:
+    """Whether the owned key's request at ``path`` reached the app."""
+    reached = await _run_owned_key_request(path, verifier, settings)
+    return reached["v"]
 
 
 def test_owned_key_attenuation_parity_http_mcp(ac_env, bound_app):
@@ -698,33 +730,14 @@ def test_owned_key_attenuation_parity_http_mcp(ac_env, bound_app):
     async def _read(**_):
         return {}
 
-    op_write = reg.get("write_thing")
+    op_write = operation_metadata_of(_write)
     op_write.route_template = "/api/things/write"
     op_write.http_method = "POST"
-    op_read = reg.get("read_thing")
+    op_read = operation_metadata_of(_read)
     op_read.route_template = "/api/things/read"
     op_read.http_method = "POST"
 
     verifier = _OwnedKeyVerifier("key1", "owner1")
-
-    async def mcp_allows(op_meta) -> bool:
-        # Runs INSIDE the bound HTTP request context, reading the identity+scopes the
-        # guard bound — exactly how AuthzMiddleware.on_call_tool resolves the caller.
-        async def inside() -> bool:
-            identity = resolve_caller_identity()
-            try:
-                await check(identity, op_meta, {}, settings=settings)
-                return True
-            except PermissionDeniedError:
-                return False
-
-        reached = await _run_owned_key_request("/mcp", verifier, settings, inside=inside)
-        assert reached["v"] is True  # the owned key reaches the MCP transport
-        return reached["inside"]
-
-    async def http_allows(path: str) -> bool:
-        reached = await _run_owned_key_request(path, verifier, settings)
-        return reached["v"]
 
     async def unattenuated_mcp_allows(op_meta) -> bool:
         # The pre-fix behavior: without the carried attenuation the check falls back to
@@ -740,10 +753,10 @@ def test_owned_key_attenuation_parity_http_mcp(ac_env, bound_app):
 
     async def run():
         return (
-            await http_allows("/api/things/write"),
-            await mcp_allows(op_write),
-            await http_allows("/api/things/read"),
-            await mcp_allows(op_read),
+            await _owned_key_http_allows("/api/things/write", verifier, settings),
+            await _owned_key_mcp_allows(op_write, verifier, settings),
+            await _owned_key_http_allows("/api/things/read", verifier, settings),
+            await _owned_key_mcp_allows(op_read, verifier, settings),
             await unattenuated_mcp_allows(op_write),
         )
 
@@ -791,34 +804,14 @@ def test_owned_key_owner_condition_parity_http_mcp(ac_env, bound_app):
     async def _read(**_):
         return {}
 
-    op_write = reg.get("write_thing")
+    op_write = operation_metadata_of(_write)
     op_write.route_template = "/api/things/write"
     op_write.http_method = "POST"
-    op_read = reg.get("read_thing")
+    op_read = operation_metadata_of(_read)
     op_read.route_template = "/api/things/read"
     op_read.http_method = "POST"
 
     verifier = _OwnedKeyVerifier("key1", "owner1")
-
-    async def mcp_allows(op_meta) -> bool:
-        # Runs INSIDE the bound HTTP request context, reading the identity (claims →
-        # owner reference) + scopes the guard bound — exactly how AuthzMiddleware.
-        # on_call_tool resolves the caller.
-        async def inside() -> bool:
-            identity = resolve_caller_identity()
-            try:
-                await check(identity, op_meta, {}, settings=settings)
-                return True
-            except PermissionDeniedError:
-                return False
-
-        reached = await _run_owned_key_request("/mcp", verifier, settings, inside=inside)
-        assert reached["v"] is True  # the owned key reaches the MCP transport
-        return reached["inside"]
-
-    async def http_allows(path: str) -> bool:
-        reached = await _run_owned_key_request(path, verifier, settings)
-        return reached["v"]
 
     async def no_claims_mcp_allows(op_meta) -> bool:
         # Effective scopes carried, but NO claims: the owner the key's STORED policy names
@@ -837,10 +830,10 @@ def test_owned_key_owner_condition_parity_http_mcp(ac_env, bound_app):
 
     async def run():
         return (
-            await http_allows("/api/things/write"),
-            await mcp_allows(op_write),
-            await http_allows("/api/things/read"),
-            await mcp_allows(op_read),
+            await _owned_key_http_allows("/api/things/write", verifier, settings),
+            await _owned_key_mcp_allows(op_write, verifier, settings),
+            await _owned_key_http_allows("/api/things/read", verifier, settings),
+            await _owned_key_mcp_allows(op_read, verifier, settings),
             await no_claims_mcp_allows(op_write),
         )
 
@@ -904,35 +897,8 @@ class _ClaimsVerifier:
 async def _http_reaches(
     verifier, headers: dict[str, str], path: str, settings: AccessControlSettings, method: str = "POST"
 ) -> bool:
-    """Drive a request through the REAL HTTP edge (auth backend + resource guard) with
-    ``verifier`` and report whether it reached the guarded app (allowed vs denied)."""
-    reached = {"v": False}
-
-    async def sentinel(scope, receive, send):
-        reached["v"] = True
-        await send({"type": "http.response.start", "status": 200, "headers": []})
-        await send({"type": "http.response.body", "body": b""})
-
-    guard = ResourceGuardMiddleware(sentinel, AccessControlVerifier(settings), settings.public_resource_id)
-    backend = AccessControlAuthBackend(cast("AccessControlVerifier", verifier), settings)
-    app = AuthenticationMiddleware(guard, backend=backend, on_error=handle_auth_error)
-
-    scope = {
-        "type": "http",
-        "method": method,
-        "path": path,
-        "query_string": b"",
-        "headers": [(k.lower().encode(), v.encode()) for k, v in headers.items()],
-    }
-
-    async def receive():
-        return {"type": "http.request", "body": b"", "more_body": False}
-
-    async def send(_message):
-        return None
-
-    await app(scope, receive, send)
-    return reached["v"]
+    """Whether a request through the REAL HTTP edge with ``verifier`` reached the guarded app (allowed vs denied)."""
+    return (await _drive_http_edge(verifier, headers, path, settings, method=method))["v"]
 
 
 def test_identity_claims_parity_http_mcp(ac_env, bound_app):
@@ -1019,6 +985,7 @@ def _recorded_login_route(*, pre_auth: bool = True):
         request_model=None,
         response_model=None,
         no_body_reason="test fixture: response body not under test",
+        door=TEST_ROUTES_DOOR.name,
     )
     reset_route_index()
     try:

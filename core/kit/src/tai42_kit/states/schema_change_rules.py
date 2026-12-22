@@ -25,7 +25,8 @@ class SchemaChange:
     """One change of ``state``'s effective schema, as its door names it.
 
     ``act`` is what a refusal calls the change ("re-declare", "attach of template 'notes'"). ``template`` and
-    ``path`` are the attachment it is of, both ``None`` for a re-declare.
+    ``path`` are the attachment it is of, both ``None`` for a re-declare. ``migratable`` says whether its door
+    takes a migration, so a refusal offers one only where it can be given.
     """
 
     state: str
@@ -33,6 +34,7 @@ class SchemaChange:
     act: str
     template: str | None = None
     path: list[str] | None = None
+    migratable: bool = True
 
     @property
     def extra(self) -> dict[str, Any]:
@@ -48,7 +50,7 @@ class SchemaChange:
         if reasons := narrowing_reasons(stored_schema, self.effective_schema):
             raise SchemaNarrowsError(
                 f"state {self.state!r} has records and the {self.act} narrows its schema ({'; '.join(reasons)}) — "
-                f"give a migration that rewrites them, or erase the records first",
+                f"{'give a migration that rewrites them, or ' if self.migratable else ''}erase the records first",
                 extra={**self.extra, "reasons": reasons},
             )
 
@@ -102,8 +104,9 @@ def refuse_for_record(
         validate_document(validator, document, where=record)
     except ValueValidationError as exc:
         raise SchemaNarrowsError(
-            f"state {change.state!r} has a record the schema of the {change.act} refuses ({exc}) — give a "
-            f"migration that rewrites the records, or erase or correct the record first",
+            f"state {change.state!r} has a record the schema of the {change.act} refuses ({exc}) — "
+            f"{'give a migration that rewrites the records, or ' if change.migratable else ''}"
+            f"erase or correct the record first",
             extra={**change.extra, "reasons": [str(exc)]},
         ) from exc
 

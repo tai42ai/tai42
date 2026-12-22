@@ -2,14 +2,13 @@
 stream from the same transaction, the rollback of a failed one, a writer blocked on the declaration lock, and an
 attach, a detach and a template replace whose other writes share that transaction.
 
-OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres.
-Without the opt-in the tests SKIP VISIBLY with a clear reason.
+It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
+Postgres. Selected without them, the tests fail.
 """
 
 from __future__ import annotations
 
 import asyncio
-import os
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import Any, LiteralString
@@ -24,19 +23,19 @@ from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.states.service import migration as migration_mod
 
-from .._fakes.recording_storage import MappedStorage
-from .fake_service_store import _CHECK_RESOURCES, _FakeApp, _template_doc
+from .._env_gated_tiers import require_real_pg
+from .._store_sql import fetch_store_value
+from .fake_service_store import _FakeApp, _template_doc
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 
 # Several times the batch the guard's record stream fetches at once.
 _RECORDS = 1200
@@ -79,11 +78,7 @@ def _subject(key: str, kind: str = "thread") -> StateSubject:
 @pytest.fixture
 async def filled(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[StatesService, str]]:
     """A declared state with ``_RECORDS`` records, half under each subject kind."""
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres state-migration test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (one transaction, row locks — no fake)"
-        )
+    require_real_pg("one transaction + row locking")
     reset_all_settings()
     await apply_migrations([states_entry()])
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
@@ -151,6 +146,16 @@ async def test_one_failing_record_rolls_back_every_rewritten_one(
     assert await _tables(state) == before
 
 
+async def _two_writes_wait_on_the_declaration_lock() -> bool:
+    """Whether two statements of the states database wait on a lock in a declaration's ``FOR SHARE`` read now."""
+    waiting = await fetch_store_value(
+        "SELECT count(*) FROM pg_stat_activity WHERE wait_event_type = 'Lock' AND datname = current_database() "
+        "AND query LIKE '%%FROM state_declarations WHERE name = %%FOR SHARE'",
+        component=STATES_COMPONENT,
+    )
+    return waiting == 2
+
+
 async def test_a_writer_waits_for_the_migration_and_is_held_to_the_new_shape(
     filled: tuple[StatesService, str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -160,16 +165,17 @@ async def test_a_writer_waits_for_the_migration_and_is_held_to_the_new_shape(
 
     async def _gated(*args: Any, **kwargs: Any) -> list[Any]:
         started.set()
-        await proceed.wait()
+        await park_until(proceed)
         return await run(*args, **kwargs)
 
     monkeypatch.setattr(migration_mod, "run_jq_bounded", _gated)
     migrating = asyncio.create_task(svc.put_declaration(_decl(state, _NEW), migration=StateMigration(program=_PROGRAM)))
-    await asyncio.wait_for(started.wait(), 30)
+    await wait_reached(started, "the migration's record rewrite")
     old = asyncio.create_task(svc.replace(state, _subject("k1"), {"text": "old"}, origin=WriteOrigin()))
     new = asyncio.create_task(svc.replace(state, _subject("k3"), {"note": "new"}, origin=WriteOrigin()))
-    done, _pending = await asyncio.wait({old, new}, timeout=0.5)
-    assert done == set()
+    await poll_until(_two_writes_wait_on_the_declaration_lock)
+    assert not old.done()
+    assert not new.done()
     proceed.set()
     await migrating
     with pytest.raises(ValueValidationError):
@@ -212,11 +218,10 @@ def _ranked(name: str, field: str = "rank") -> StateTemplateDocument:
 
 @pytest.fixture
 async def attached(
-    filled: tuple[StatesService, str], monkeypatch: pytest.MonkeyPatch
+    filled: tuple[StatesService, str], check_resources_held: None
 ) -> AsyncIterator[tuple[StatesService, str, tuple[str, str]]]:
     """A template attached at ``box`` of two states, in name order, with three ranked records in each."""
     svc, _state = filled
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage(_CHECK_RESOURCES))
     unique = uuid.uuid4().hex[:12]
     template = f"tpl-{unique}"
     states = (f"a_{unique}", f"b_{unique}")
@@ -233,11 +238,9 @@ async def attached(
     await svc.delete_template(template)
 
 
-async def test_an_attach_migrates_every_record_or_leaves_no_attachment(
-    filled: tuple[StatesService, str], monkeypatch: pytest.MonkeyPatch
-) -> None:
+@pytest.mark.usefixtures("check_resources_held")
+async def test_an_attach_migrates_every_record_or_leaves_no_attachment(filled: tuple[StatesService, str]) -> None:
     svc, state = filled
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage(_CHECK_RESOURCES))
     template = f"tpl-{uuid.uuid4().hex[:12]}"
     await svc.put_template(_ranked(template, "score"), replace=False)
     before = await _tables(state)
@@ -342,16 +345,16 @@ async def test_the_write_beside_a_template_replace_reads_the_store_and_its_failu
         before_write=beside,
     )
     with pytest.raises(RuntimeError, match="the file store is down"):
-        await asyncio.wait_for(replace, 30)
+        await asyncio.wait_for(replace, WAIT_TIMEOUT_S)
     assert len(seen) == 2
     assert [await _tables(state) for state in states] == before
 
 
+@pytest.mark.usefixtures("check_resources_held")
 async def test_a_reconcilers_write_is_migrated_with_the_attach_and_rolled_back_with_its_refusal(
-    filled: tuple[StatesService, str], monkeypatch: pytest.MonkeyPatch
+    filled: tuple[StatesService, str],
 ) -> None:
     svc, state = filled
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage(_CHECK_RESOURCES))
     template = f"tpl-{uuid.uuid4().hex[:12]}"
     await svc.put_template(_ranked(template, "score"), replace=False)
 

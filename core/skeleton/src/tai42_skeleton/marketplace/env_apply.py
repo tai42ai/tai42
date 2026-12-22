@@ -16,11 +16,11 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from pydantic import ValidationError
 from tai42_contract.plugins import PluginSpec
 from tai42_kit.plugins import accepts_env, required_env_for_spec
 
 from tai42_skeleton.app.boot_rules import translate_config_invariants
+from tai42_skeleton.config.errors import ManifestSchemaError
 from tai42_skeleton.config.service import ApplyResult, ConfigService
 from tai42_skeleton.marketplace.errors import EnvRevertConflictError, InstallEnvError, InstallStateError
 from tai42_skeleton.marketplace.manifest_apply import apply_composed, composed_manifest_invalid
@@ -37,7 +37,7 @@ def precheck_required_env(cm: Any, spec: PluginSpec, env: dict[str, str] | None)
     """Refuse an install/update whose required env is not supplied, stored, or in the process env.
 
     A readable failure BEFORE any pip work, naming the missing vars. The authoritative refusal is
-    the config pipeline's :func:`~tai42_skeleton.config.boundary.refuse_unresolved_env` at the
+    the config pipeline's :func:`~tai42_skeleton.config.boundary.refuse_dangling_env_markers` at the
     manifest write; this is only the early, named one so an operator sees the gap
     before a minutes-long install begins.
     """
@@ -110,7 +110,9 @@ async def revert_env_write(svc: ConfigService, cm: Any, written: EnvWrite | None
     :class:`EnvRevertConflictError` naming it, and the revert writes nothing. A store read
     outside the exclusion first decides whether a revert is due, so when nothing persisted
     (the pre-persist dangling refusal) no env change fires — no fleet broadcast on a no-op.
-    Runs AFTER any manifest reversal, so no restored marker references a dropped key.
+    Runs AFTER any manifest reversal, so no restored marker references a dropped key. A prior
+    value its settings group refuses is put back as it stood, except one of the settings the
+    validation itself reads: that one refuses the revert.
 
     Returns the revert write's failed span release (``None`` when it released, or nothing
     needed reverting).
@@ -134,7 +136,7 @@ async def revert_env_write(svc: ConfigService, cm: Any, written: EnvWrite | None
             )
         return changes
 
-    return (await svc.apply_derived_env_change(derive)).span_release_error
+    return (await svc.apply_derived_env_change(derive, judge_setting_values=False)).span_release_error
 
 
 async def apply_provides_change(
@@ -157,9 +159,12 @@ async def apply_provides_change(
     never runs a second time). Every supplied value is written, a key the stored env
     already holds included; a new value for a key the deployment sets is the
     pipeline's deployment-owned refusal (:func:`~tai42_skeleton.config.boundary.refuse_deployment_owned`),
-    before anything persists. ``manifest_pointer`` is where the spec's items bind
+    before anything persists. A value is not judged by the loaded settings groups: the version that
+    reads it is not loaded yet, so a value it refuses is stored, a platform setting's included,
+    except one of the settings the validation itself reads.
+    ``manifest_pointer`` is where the spec's items bind
     (:func:`~tai42_skeleton.marketplace.provides.env_manifest_pointer`), named in the orphan report. An
-    unsatisfied required marker or connector-env is the pipeline's unresolved-env
+    unsatisfied required marker is the pipeline's unresolved-env
     refusal, surfaced as :class:`InstallEnvError` naming each missing var +
     json-pointer BEFORE anything persists. The non-atomicity contract is preserved (a
     manifest-persist failure leaves the env write standing and raises
@@ -198,8 +203,10 @@ async def apply_provides_change(
 
     with translate_config_invariants(composed_manifest_invalid):
         try:
-            return await svc.apply_env_and_change(prepare, manifest_pointer=manifest_pointer)
-        except ValidationError as exc:
+            return await svc.apply_env_and_change(
+                prepare, manifest_pointer=manifest_pointer, judge_setting_values=False
+            )
+        except ManifestSchemaError as exc:
             raise composed_manifest_invalid(str(exc)) from exc
         except ValueError as exc:
             # A dangling-marker refusal (each missing required var + json-pointer) or

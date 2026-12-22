@@ -16,6 +16,7 @@ import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.storage import StoragePathConflictError
 from tai42_contract.tools import ReferenceHolder
+from tai42_kit.time_testing import park_until
 from tai42_kit.utils.data.jq_library import JqLibraryProvider, bind_library_provider, current_library
 
 from tai42_skeleton.app import instance
@@ -27,7 +28,8 @@ from tai42_skeleton.template import ResourceManager
 from ..states.fake_service_store import FakeStatesStore
 from ..template._manager_fixtures import _InMemoryStorage
 from .bus import FakeBus
-from .template_holders import app_write_refused_by
+from .stored_use import EveryStoredIdUsable
+from .template_holders import app_held_through_store, app_write_referee
 
 
 class ShapedStorage(_InMemoryStorage):
@@ -40,7 +42,7 @@ class ShapedStorage(_InMemoryStorage):
 
     async def upload(self, path: str, content: str) -> None:
         if self.upload_gate is not None:
-            await self.upload_gate.wait()
+            await park_until(self.upload_gate)
         under = [key for key in self.items if key.startswith(f"{path}/")]
         if under:
             raise StoragePathConflictError(path, under)
@@ -86,7 +88,9 @@ def install_library_place(monkeypatch: pytest.MonkeyPatch, items: dict[str, str]
         store,
         on_evicted=instance.app._fire_template_evicted,
         held_templates=place.held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
+        stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(instance.app._storage_registry, "_provider", store)
     monkeypatch.setattr(instance.app, "_resource_manager_cache", manager)

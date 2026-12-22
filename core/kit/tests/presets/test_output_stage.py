@@ -55,12 +55,9 @@ async def test_a_map_over_a_secret_bearing_value_is_refused_before_jq_runs(monke
 
     monkeypatch.setattr(output_stage, "run_jq_first", _never)
     stage = PresetOutputStage(preset="p", output_map=".token")
-    for value, carries in (({"token": SecretValue("tok-secret")}, False), ({"token": "plain-but-revealed"}, True)):
-        with pytest.raises(PresetOutputError) as caught:
-            await run_output_stage(stage, value, carries_secret=carries)
-        assert str(caught.value) == "preset 'p' output map cannot run over a result that carries a secret"
-        assert "tok-secret" not in str(caught.value)
-        assert "plain-but-revealed" not in str(caught.value)
+    with pytest.raises(PresetOutputError) as caught:
+        await run_output_stage(stage, {"token": SecretValue("tok-secret")})
+    assert str(caught.value) == "preset 'p' output map cannot run over a result that carries a secret"
 
 
 async def test_a_conforming_secret_bearing_value_is_validated_unwrapped_and_returned_sealed() -> None:
@@ -83,14 +80,6 @@ async def test_a_secret_bearing_mismatch_reads_the_value_free_text() -> None:
     assert "tok-x" not in repr(caught.value)
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None
-
-
-async def test_a_revealed_secret_mismatch_reads_the_value_free_text() -> None:
-    stage = PresetOutputStage(preset="p", output_schema=_TOKEN_SCHEMA)
-    with pytest.raises(PresetOutputError) as caught:
-        await run_output_stage(stage, {"token": "tok-x"}, carries_secret=True)
-    assert "tok-x" not in str(caught.value)
-    assert str(caught.value).endswith("breaks the schema's 'minLength' rule: 6 (the value is not shown)")
 
 
 async def test_a_plain_mismatch_quotes_the_instance_and_chains_nothing() -> None:
@@ -158,3 +147,34 @@ def test_the_error_keeps_its_preset_beside_the_message() -> None:
     error = PresetOutputError("preset 'p' output map failed", preset="p")
     assert error.preset == "p"
     assert str(error) == "preset 'p' output map failed"
+
+
+async def test_a_value_too_deep_for_a_schema_that_refers_to_itself_is_the_presets_refusal() -> None:
+    value: dict[str, Any] = {}
+    for _ in range(250):
+        value = {"next": value}
+    linked = {"type": "object", "properties": {"next": {"anyOf": [{"$ref": "#"}, {"type": "null"}]}}}
+    stage = PresetOutputStage(preset="p", output_schema=linked)
+    with pytest.raises(PresetOutputError) as caught:
+        await run_output_stage(stage, value)
+    assert str(caught.value) == (
+        "preset 'p' output does not match its output_schema: value nests too deeply to check against the schema"
+    )
+
+
+async def test_a_deep_mapped_value_meets_a_flat_schema_whole() -> None:
+    deep = "reduce range(3000) as $i (0; [.])"
+    mapped = await run_output_stage(
+        PresetOutputStage(preset="p", output_map=deep, output_schema={"type": "array"}), None
+    )
+    assert isinstance(mapped, list)
+
+
+async def test_a_tuple_is_checked_as_an_array() -> None:
+    numbers = {"items": {"type": "integer"}}
+    stage = PresetOutputStage(preset="p", output_schema={"type": "array", **numbers})
+    assert await run_output_stage(stage, (1, 2)) == (1, 2)
+    with pytest.raises(PresetOutputError, match=r"\$\.a\[0\]"):
+        await run_output_stage(
+            PresetOutputStage(preset="p", output_schema={"properties": {"a": numbers}}), {"a": ("x",)}
+        )

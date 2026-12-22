@@ -27,11 +27,12 @@ from tai42_skeleton.states.service import StatesService, state_context
 from tai42_skeleton.states.store import PostgresStatesStore
 from tai42_skeleton.tools.builtin import states as builtin_states
 
-from ...states.conftest import FakeStatesPg, pg  # noqa: F401  (the in-memory Postgres fixture)
+from ...states.conftest import FakeStatesPg
 
 _CTX = StateContext(
     door="hook",
     candidates=SubjectCandidates(target_kind="agent", target_name="relay", by_kind={"thread": "t-1"}),
+    thread=None,
 )
 
 _BUMP = {
@@ -72,7 +73,7 @@ class _InlineManager:
 
 
 @pytest.fixture
-async def states(pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch, bind_app: Any) -> StatesFacet:  # noqa: F811
+async def states(states_pg: FakeStatesPg, monkeypatch: pytest.MonkeyPatch, bind_app: Any) -> StatesFacet:
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     facet = StatesFacet(SimpleNamespace(_states_service=StatesService(store=PostgresStatesStore())))  # type: ignore[arg-type]
     bind_app(SimpleNamespace(states=facet, storage=SimpleNamespace(resource_manager=_InlineManager())))
@@ -132,14 +133,14 @@ async def test_a_replayed_op_id_is_not_applied_again(states: StatesFacet) -> Non
     assert record["data"] == {"t": {"count": 2}}
 
 
-async def test_the_write_carries_the_tool_and_the_program(states: StatesFacet, pg: FakeStatesPg) -> None:  # noqa: F811
+async def test_the_write_carries_the_tool_and_the_program(states: StatesFacet, states_pg: FakeStatesPg) -> None:
     token = set_current_tool_invocation(ToolInvocation(tool_name="state_apply_program"))
     try:
         with state_context(_CTX):
             await builtin_states.state_apply_program("probe-state", "bump", {"by": 1}, op_id="op-9")
     finally:
         reset_current_tool_invocation(token)
-    write = pg.writes[-1]
+    write = states_pg.writes[-1]
     assert write["consumer"] == "state_apply_program"
     assert write["meta"] == {"template_jq": "bump"}
     assert write["op_id"] == "op-9"

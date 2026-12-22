@@ -7,8 +7,7 @@ the worker's alone. The case builds the gevent-pool runtime that way in a fresh 
 real Redis, with a host-loop task and a pubsub subscription standing in for the host's own, delays
 one job, runs the work loop with rq's scheduler on a worker thread, and prints what happened.
 
-Skipped when no Redis is reachable — set ``TAI_TEST_RQ_REDIS``
-(default ``redis://localhost:6379/15``) to run it.
+An ``integration`` test: ``TAI_TEST_RQ_REDIS`` names the live Redis; selected without it, it fails.
 """
 
 from __future__ import annotations
@@ -23,20 +22,8 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from redis import Redis
 
-_REDIS_URL = os.environ.get("TAI_TEST_RQ_REDIS", "redis://localhost:6379/15")
-
-
-def _redis_reachable(url: str) -> bool:
-    try:
-        Redis.from_url(url).ping()
-    except Exception:
-        return False
-    return True
-
-
-pytestmark = pytest.mark.skipif(not _redis_reachable(_REDIS_URL), reason=f"no Redis reachable at {_REDIS_URL}")
+pytestmark = pytest.mark.integration
 
 # The worker process: patch first and name the prelude, as the gevent pool's process prelude does, and bind asyncio's
 # future chaining after it, as the host's entry does; bind the suite's stub app (``conftest``); on
@@ -146,9 +133,16 @@ _WORKER_SCRIPT = textwrap.dedent(
 _TESTS_DIR = Path(__file__).parent
 
 
-def _run() -> dict[str, Any]:
+def _run(redis_url: str) -> dict[str, Any]:
     completed = subprocess.run(
-        [sys.executable, "-c", _WORKER_SCRIPT, _REDIS_URL, str(_TESTS_DIR), f"tai-gevent-scheduler-{uuid.uuid4().hex}"],
+        [
+            sys.executable,
+            "-c",
+            _WORKER_SCRIPT,
+            redis_url,
+            str(_TESTS_DIR),
+            f"tai-gevent-scheduler-{uuid.uuid4().hex}",
+        ],
         capture_output=True,
         text=True,
         timeout=60,
@@ -160,8 +154,10 @@ def _run() -> dict[str, Any]:
     return json.loads(completed.stdout.strip().splitlines()[-1])
 
 
-def test_a_delayed_job_is_moved_by_a_scheduler_in_the_worker_process_and_the_host_s_loop_runs_on() -> None:
-    outcome = _run()
+def test_a_delayed_job_is_moved_by_a_scheduler_in_the_worker_process_and_the_host_s_loop_runs_on(
+    live_redis: str,
+) -> None:
+    outcome = _run(live_redis)
 
     assert outcome["scheduler_pid"] == outcome["worker_pid"], "rq's scheduler registered from another process"
     assert outcome["work_returned"] is True, "the work loop did not return"

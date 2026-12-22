@@ -9,7 +9,7 @@ from tai42_kit.settings import UnknownOwnedSettingError, refuse_unknown_owned_en
 from tai42_skeleton.settings.owned_settings import OWNED_SETTINGS_MODULES
 from tai42_skeleton.settings.public_base_url import PublicBaseUrlSettings, public_base_url_settings
 
-from .._helpers import set_public_base_url
+from .._deployment_settings import set_public_base_url
 
 
 def test_the_env_name_binds_the_setting(monkeypatch: pytest.MonkeyPatch) -> None:

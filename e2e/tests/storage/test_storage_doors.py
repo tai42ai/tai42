@@ -42,6 +42,10 @@ async def _upload_text(api: ApiClient, resource_id: str, content: str) -> None:
     assert stored == {"id": resource_id, "stored": True}
 
 
+async def _listed_ids(api: ApiClient) -> list[str]:
+    return [row["id"] for row in (await api.get("/api/storage/resources"))["resources"]]
+
+
 async def _upload_bytes(api: ApiClient, resource_id: str, data: bytes) -> None:
     stored = await api.post(
         "/api/storage/resources", json={"id": resource_id, "content_base64": base64.b64encode(data).decode()}
@@ -72,8 +76,7 @@ async def test_storage_identity_and_text_round_trip(core_stack: TaiStack, uniq: 
     content = f"hello {uniq('body')}"
     await _upload_text(api, resource_id, content)
 
-    listing = await api.get("/api/storage/resources")
-    assert resource_id in listing["resources"]
+    assert resource_id in await _listed_ids(api)
 
     stat = await api.get(f"/api/storage/resources/{resource_id}/stat")
     assert stat["id"] == resource_id
@@ -87,8 +90,7 @@ async def test_storage_identity_and_text_round_trip(core_stack: TaiStack, uniq: 
     deleted = await api.delete(f"/api/storage/resources/{resource_id}")
     assert deleted == {"id": resource_id, "deleted": True}
 
-    listing_after = await api.get("/api/storage/resources")
-    assert resource_id not in listing_after["resources"]
+    assert resource_id not in await _listed_ids(api)
 
 
 @pytest.mark.needs("kind:storage")
@@ -159,7 +161,7 @@ async def test_broken_jinja_opens_on_both_doors_with_the_schema_error_on_the_tem
 @pytest.mark.needs("kind:storage")
 async def test_a_missing_object_stat_is_404(core_stack: TaiStack) -> None:
     missing = await core_stack.api().get("/api/storage/resources/missing.txt/stat", expect=404)
-    assert missing == {"error": "resource 'missing.txt' not found"}
+    assert missing == {"error": "file missing.txt is not yours or does not exist"}
 
 
 @pytest.mark.needs("kind:storage")
@@ -227,14 +229,14 @@ async def test_storage_delete_dir_removes_nested_set(core_stack: TaiStack, uniq:
     for resource_id in ids:
         await api.post("/api/storage/resources", json={"id": resource_id, "content_text": "x"})
 
-    listing = await api.get("/api/storage/resources")
-    assert all(resource_id in listing["resources"] for resource_id in ids)
+    listed = await _listed_ids(api)
+    assert all(resource_id in listed for resource_id in ids)
 
     deleted = await api.delete(f"/api/storage/dirs/{directory}")
     assert deleted == {"dir": directory, "deleted": True}
 
-    listing_after = await api.get("/api/storage/resources")
-    assert all(resource_id not in listing_after["resources"] for resource_id in ids)
+    listed_after = await _listed_ids(api)
+    assert all(resource_id not in listed_after for resource_id in ids)
 
 
 @pytest.mark.needs("kind:storage")

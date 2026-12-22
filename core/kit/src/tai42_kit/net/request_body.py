@@ -1,6 +1,6 @@
 """The one bounded request-body reader every ingress door shares.
 
-A public door must count the body's ACTUAL bytes as it streams, never trust a
+A public route must count the body's ACTUAL bytes as it streams, never trust a
 client ``Content-Length``, and raise the moment the count crosses the cap — before
 any parse, signature, or verification work runs over an unbounded read. Every
 channel and callback door caps its own body with its own limit, so the READER is

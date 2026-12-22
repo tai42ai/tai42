@@ -146,8 +146,8 @@ async def test_viewer_base_ceiling_caps_a_write_grant(accounts_stack: TaiStack, 
     assert allowed.status_code == 200, f"a viewer-base holder must read hooks: {allowed.status_code} {allowed.text}"
 
     # The write is denied by the viewer read-only ceiling despite hooks:write (the denial
-    # is the ceiling at authz, before the execution_key is ever bound).
-    denied = await capped.request_raw("POST", "/api/hooks", json=hook_body(uniq, execution_key=uniq("exec")))
+    # is the ceiling at authz, before the runs_as is ever bound).
+    denied = await capped.request_raw("POST", "/api/hooks", json=hook_body(uniq, runs_as=uniq("exec")))
     assert denied.status_code == 403, (
         f"the viewer ceiling must cap the hooks:write grant: {denied.status_code} {denied.text}"
     )

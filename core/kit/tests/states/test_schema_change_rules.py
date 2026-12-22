@@ -69,6 +69,18 @@ def test_a_record_the_changed_schema_refuses_is_named() -> None:
     assert refused.value.extra["state"] == "profile"
 
 
+def test_a_change_whose_door_takes_no_migration_offers_none() -> None:
+    change = SchemaChange(
+        state="profile", effective_schema=_schema(n={"type": "string"}), act="restore", migratable=False
+    )
+    with pytest.raises(SchemaNarrowsError) as narrowed:
+        change.refuse_lost_fields(_STORED)
+    assert str(narrowed.value).endswith(") — erase the records first")
+    with pytest.raises(SchemaNarrowsError) as misfit:
+        refuse_for_record(change, _validator(change), "agent/a thread/t1", {"n": 5})
+    assert str(misfit.value).endswith(") — erase or correct the record first")
+
+
 def test_a_record_that_fits_is_admitted() -> None:
     change = SchemaChange(state="profile", effective_schema=_schema(n={"type": "integer"}), act="re-declare")
     refuse_for_record(change, _validator(change), record_place("agent", "a", "thread", "t1"), {"n": 5})

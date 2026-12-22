@@ -5,25 +5,15 @@ from __future__ import annotations
 
 import pytest
 from pydantic import SecretStr
-from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError, SandboxSessionSpec
-from tai42_kit.sandbox import permissive_policy
+from tai42_contract.sandbox import SandboxError, SandboxExecTimeoutError
 
-from tai42_sandbox_docker.provider import DockerSandbox
-from tai42_sandbox_docker.settings import DockerSandboxSettings
-
-from .conftest import FakeDocker
+from .conftest import FakeDocker, docker_sandbox, session_spec
 
 _SECRET = "super-secret-token-value"
 
 
 def test_spec_env_is_masked_in_repr() -> None:
-    spec = SandboxSessionSpec(
-        image="img:1",
-        workspace_key="ws1",
-        durability="ephemeral",
-        ttl_seconds=300,
-        env={"TOKEN": SecretStr(_SECRET)},
-    )
+    spec = session_spec(env={"TOKEN": SecretStr(_SECRET)})
     assert _SECRET not in repr(spec)
 
 
@@ -42,19 +32,9 @@ async def test_connection_error_never_leaks_env(fake_docker: FakeDocker) -> None
         raise OSError("connection reset")
 
     fake_docker.containers.create = _refuse  # type: ignore[method-assign]
-    sandbox = DockerSandbox(
-        docker=fake_docker, attach=fake_docker.attach_exec, settings=DockerSandboxSettings(host="tcp://engine:2376")
-    )
-    sandbox.bind_policy(permissive_policy())
+    sandbox = docker_sandbox(fake_docker)
 
-    spec = SandboxSessionSpec(
-        image="img:1",
-        workspace_key="wsSec",
-        durability="ephemeral",
-        network="egress",
-        ttl_seconds=300,
-        env={"TOKEN": SecretStr(_SECRET)},
-    )
+    spec = session_spec(workspace_key="wsSec", env={"TOKEN": SecretStr(_SECRET)})
     with pytest.raises(SandboxError) as exc_info:
         await sandbox.create_session(spec)
     assert _SECRET not in str(exc_info.value)

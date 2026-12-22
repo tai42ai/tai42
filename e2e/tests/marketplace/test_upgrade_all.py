@@ -6,7 +6,7 @@ compatible) and zeta installed at 0.1.0 (0.2.0 published but declaring a narrow
 future contract range), one sweep upgrades alpha in place and leaves zeta
 untouched, reporting a per-ref outcome for both — ``upgraded`` for the move,
 ``up-to-date`` with the blocked newer version named for the install whose only
-newer version needs a newer core. The HTTP door and the ``tai plugins upgrade
+newer version needs a newer core. The HTTP door and the ``tai marketplace upgrade
 --all`` CLI drive the same path, each proven on the live process (the SAME
 probe tools answer the expected dist versions after the sweep) and ending
 clean. The ``no-compatible-version`` outcome is exercised by the compat
@@ -28,13 +28,14 @@ from tai42_e2e.fixture_catalog import (
     ZETA_REF,
 )
 from tai42_e2e.marketplace import MarketplaceService
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.pkgsource import BuiltWheel
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
 
 from ._market_support import (
+    FIXTURE_INDEX_LEG,
     cli_env,
-    installed_refs,
     ok_json,
     outcomes_by_ref,
     run_cli,
@@ -43,6 +44,7 @@ from ._market_support import (
 )
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",
@@ -74,7 +76,7 @@ async def _assert_compat_aware_update_picture(stack: TaiStack) -> None:
     """The pre-sweep inventory picture: alpha advertises its compatible update;
     zeta does NOT (its newer version is incompatible and is surfaced as
     ``incompatible_newer``, never as an available update)."""
-    rows = await installed_refs(stack)
+    rows = await installed_refs(stack.api())
     assert rows[ALPHA_REF]["update_available"] is True
     assert rows[ALPHA_REF]["latest"] == "0.2.0"
     assert rows[ZETA_REF]["update_available"] is False
@@ -99,7 +101,7 @@ async def _assert_upgrade_all_outcome(stack: TaiStack, payload: object) -> None:
     await wait_tool_live(stack, _ZETA_TOOL, dist_version=ZETA_COMPAT_VERSION)
 
     async def store_settled() -> bool:
-        rows = await installed_refs(stack)
+        rows = await installed_refs(stack.api())
         alpha = rows.get(ALPHA_REF)
         zeta = rows.get(ZETA_REF)
         if alpha is None or zeta is None:
@@ -130,7 +132,7 @@ async def test_upgrade_all_upgrades_compatible_and_reports_per_ref(
     payload = await stack.api().post("/api/marketplace/upgrade-all")
     await _assert_upgrade_all_outcome(stack, payload)
 
-    assert (await installed_refs(stack))[ALPHA_REF]["update_available"] is False
+    assert (await installed_refs(stack.api()))[ALPHA_REF]["update_available"] is False
     await _uninstall_both(stack)
 
 

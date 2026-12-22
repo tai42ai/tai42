@@ -8,12 +8,13 @@ import asyncio
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from tai42_contract.agent import TOOL_NAME_MAX_LEN
+from tai42_contract.tools import TOOL_NAME_MAX_LEN
 from tai42_kit.llm import ToolNameTooLongError
 
 from tai42_skeleton.app import server as server_module
-from tai42_skeleton.tools import binding as binding_module
 from tai42_skeleton.tools.binding import ToolBinding, UnknownToolError
+
+from ..._fakes.function_tool import function_tool_running
 
 _AT_BOUND = "x" * TOOL_NAME_MAX_LEN
 _PAST_BOUND = "x" * (TOOL_NAME_MAX_LEN + 1)
@@ -25,8 +26,7 @@ def _fake_tool(name):
         return name
 
     fn.__name__ = "fn"
-    fake = MagicMock(spec=binding_module.FunctionTool)
-    fake.fn = fn
+    fake = function_tool_running(fn)
     fake.name = name
     fake.description = "A tool."
     fake.parameters = {"type": "object", "properties": {}}

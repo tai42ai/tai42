@@ -23,12 +23,13 @@ from typing import Any, Concatenate, Literal
 
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind, error_kind
-from tai42_contract.interactions import ParkableRunFailedError, ParkedEntryGoneError, VisitAct
+from tai42_contract.interactions import ParkableRunFailedError, ParkedEntryGoneError, ToolHandOver, VisitAct
 from tai42_contract.monitoring import SpanKind
 
 from tai42_skeleton.authz.execution import bind_execution_identity
 from tai42_skeleton.monitoring import get_monitoring
-from tai42_skeleton.operations.errors import NotFoundError, PermissionDeniedError
+from tai42_skeleton.operations.errors import NotFoundError
+from tai42_skeleton.runs.recorded_values import failure_text, named_error_text
 from tai42_skeleton.states.context import state_context
 
 from . import runtime
@@ -91,11 +92,11 @@ async def interrupted_disposition(job: HookRun, *, attempts_used: int) -> Dispos
     return (await _disposition(job.acted, job.start, attempts_used=attempts_used)).disposition
 
 
-def failure_text(exc: BaseException) -> str:
+def _last_error_text(exc: BaseException) -> str:
     """The ``last_error`` an exception records; a failed take keeps the stored failure it carried."""
     if isinstance(exc, ParkableRunFailedError):
-        return f"{exc}: {exc.error!r}"
-    return f"{type(exc).__name__}: {exc}"
+        return failure_text(f"{exc}: {exc.error!r}")
+    return named_error_text(exc)
 
 
 def untold_claim_text(
@@ -270,7 +271,12 @@ class _Attempt:
         if hook is None:
             raise NotFoundError(f"hook {job.hook!r} on topic {job.topic!r} is no longer registered")
         link_scope: AbstractAsyncContextManager[Any] = (
-            bind_execution_identity(job.dispatch_key.execution_key, bound_fingerprint=job.dispatch_key.fingerprint)
+            bind_execution_identity(
+                job.dispatch_key.runs_as,
+                bound_fingerprint=job.dispatch_key.fingerprint,
+                door=job.door,
+                owner=job.dispatch_key.owner,
+            )
             if job.dispatch_key is not None
             else nullcontext()
         )
@@ -278,28 +284,23 @@ class _Attempt:
             if self.acted == "start":
                 await self._replay_start(hook)
             else:
-                mgr = runtime.manager()
-                if not await mgr._check_condition(hook, job.payload):
-                    await self._finish()
-                    return
                 await runtime.manager()._run_hook(
                     hook,
                     job.payload,
                     job.tool_kwargs_override,
+                    door=job.door,
                     idempotency_key=job.id,
                     mark_acted=self._mark,
                 )
         await self._finish()
 
     async def _replay_start(self, hook: Any) -> None:
-        from tai42_skeleton.hooks.managers.base_hooks_manager import recorded_start
+        from tai42_skeleton.hooks.managers.base_hooks_manager import hook_fire_scope, recorded_start
         from tai42_skeleton.operations.tool_runs import run_recorded
 
         start = self.start
         if start is None:
             raise ValueError(f"hook run {self.job.id} records a start but carries no start spec to replay")
-        if not hook.execution_key:
-            raise PermissionDeniedError(f"hook {hook.name!r} binds no execution key; refusing to fire")
         context_scope: AbstractContextManager[Any] = (
             state_context(start.state_context) if start.state_context is not None else nullcontext()
         )
@@ -307,17 +308,19 @@ class _Attempt:
         async def _on_act(act: VisitAct) -> None:
             await self._mark(act, start)
 
-        async with bind_execution_identity(hook.execution_key, bound_fingerprint=hook.execution_key_fingerprint):
+        async with hook_fire_scope(hook, self.job.door):
             with context_scope:
-                await tai42_app.interactions.visit(
-                    target_name=start.tool,
-                    cancel=[],
-                    resume=[],
-                    start=recorded_start(start.tool, start.input, run_recorded, self.job.id),
-                    extras=start.extras,
-                    state_binding=start.state_binding,
-                    receives_outcome=False,
-                    on_act=_on_act,
+                await tai42_app.interactions.hand_over_to_tool(
+                    ToolHandOver(
+                        target_name=start.tool,
+                        cancel=[],
+                        resume=[],
+                        start=recorded_start(start.tool, start.input, run_recorded, self.job.id),
+                        extras=start.extras,
+                        state_binding=start.state_binding,
+                        receives_outcome=False,
+                        on_act=_on_act,
+                    )
                 )
 
     # -- the marker -------------------------------------------------------------
@@ -377,7 +380,7 @@ class _Attempt:
             if claim_error is not None:
                 text = (
                     f"the {intent.action} claim call failed with: {claim_error}; "
-                    f"settling the claim then failed with: {failure_text(exc)}"
+                    f"settling the claim then failed with: {_last_error_text(exc)}"
                 )
             await self._classify(exc, text=text)
             return "stopped"
@@ -409,7 +412,7 @@ class _Attempt:
                 self.intent = None
             else:
                 try:
-                    settled = await self._settle(self.intent, claim_error=failure_text(exc))
+                    settled = await self._settle(self.intent, claim_error=_last_error_text(exc))
                 except HookRunLeaseLostError:
                     return
                 if settled != "open":
@@ -424,7 +427,7 @@ class _Attempt:
         job = self.job
         kind = error_kind(exc).value
         if text is None:
-            text = failure_text(exc)
+            text = _last_error_text(exc)
         hook_run_metrics().attempt_failures.labels(error_kind=kind).inc()
         settings = runtime.manager().settings
         if self.acted != "" or kind in TERMINAL_KINDS or job.attempts >= settings.run_max_attempts:
@@ -524,7 +527,6 @@ class _Attempt:
 __all__ = [
     "TERMINAL_KINDS",
     "HookRunLeaseLostError",
-    "failure_text",
     "interrupted_disposition",
     "run_attempt",
     "untold_claim_text",

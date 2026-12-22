@@ -11,21 +11,15 @@ the probe tools import it.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable
 from contextlib import AbstractAsyncContextManager
-from typing import cast
+from typing import Any
 
-from pydantic_settings import SettingsConfigDict
 from redis.asyncio import Redis
-from tai42_kit.clients import RedisConnectionSettings, client_ctx
+from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.conversations.pending_reply import RedisCorrelationStore
 
-
-class ProbeRedisSettings(RedisConnectionSettings):
-    """The harness probe Redis, named by ``E2E_PROBE_REDIS_URL``."""
-
-    model_config = SettingsConfigDict(env_prefix="E2E_PROBE_")
+from tai42_e2e_fixtures.probe_record import ProbeRedisSettings, push_probe_record
 
 
 def _connect() -> AbstractAsyncContextManager[Redis]:
@@ -35,12 +29,6 @@ def _connect() -> AbstractAsyncContextManager[Redis]:
 stub_correlation_store = RedisCorrelationStore("e2e:stub_correlation:", _connect)
 
 
-def asked_record_key(recipient: str) -> str:
-    """The probe list each ask delivered to ``recipient`` is recorded onto, in delivery order."""
-    return f"e2e:rec:stub_asked:{recipient}"
-
-
-async def record_asked(recipient: str, record: str) -> None:
-    """Append ``record`` to ``recipient``'s ask list."""
-    async with _connect() as client:
-        await cast(Awaitable[int], client.rpush(asked_record_key(recipient), record))
+async def record_asked(recipient: str, record: dict[str, Any]) -> None:
+    """Append ``record`` to ``recipient``'s ask list ``stub_asked:{recipient}``, in delivery order."""
+    await push_probe_record(f"stub_asked:{recipient}", record)

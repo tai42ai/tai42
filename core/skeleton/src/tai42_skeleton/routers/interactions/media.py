@@ -1,4 +1,4 @@
-"""The unauthenticated served-media capability door ``/api/interactions/media/{media_id}``.
+"""The unauthenticated served-media capability route ``/api/interactions/media/{media_id}``.
 
 ONE capability route over the two stores :func:`~tai42_skeleton.interactions.served_media.load_served_media`
 reads by the same 43-char id; this module turns its record or its refusal into the HTTP answer.
@@ -13,6 +13,7 @@ from tai42_contract.interactions import MEDIA_ID_RE, MediaKind, MediaNotFoundErr
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
+from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR
 from tai42_skeleton.interactions.served_media import load_served_media
 from tai42_skeleton.operations.storage import _content_disposition
 
@@ -31,6 +32,7 @@ def _error(message: str, status: int, *, head: bool) -> Response:
 
 @http_surface().custom_route(
     "/api/interactions/media/{media_id}",
+    door=CONTINUATION_DOOR.name,
     methods=["GET", "HEAD"],
     summary="Serve interaction media stored by reference",
     tags=["interactions"],

@@ -3,13 +3,17 @@
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from typing import TYPE_CHECKING
 
-from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, _base_env
+from tai42_e2e.manifests.core import build_async_park_stack
+from tai42_e2e.manifests.feature_env import PUBLIC_BASE_URL, STUB_CHANNEL_MODULE, _base_env
+from tai42_e2e.manifests.neutral_accounts import with_neutral_accounts
 from tai42_e2e.manifests.tool_entries import (
     _CORE_ROUTERS,
     _EXTENSION_MODULES,
     _PROJECTED_API_TOOLS,
+    _SEAMS_TOOLS_ENTRY,
     _builtin_entries,
     _probe_tools_entry,
 )
@@ -30,7 +34,7 @@ def _auth_manifest(variants: Variants) -> dict:
         # isolation suite can drive a channel-delivered ask — the ticket-contained
         # mode where the callback URL rides the channel — and pin the add-frame carries
         # no ticket.
-        "channel_modules": ["tai42_e2e_fixtures.stub_channel"],
+        "channel_modules": [STUB_CHANNEL_MODULE],
         # The login router mounts the always-public claim-exchange door (POST
         # /api/login/claim) the owned-key onboarding leg exchanges against; the
         # notifications router mounts the internal sink's read/send doors the isolation
@@ -130,6 +134,65 @@ def build_owned_keys_stack(res: StackResources, variants: Variants) -> StackConf
     )
 
 
+def build_runs_scope_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The owned-keys deployment serving the runs index under the caller's scope — the home of
+    who reads whose rows, traces and background runs.
+
+    The owned-keys manifest and env (access control on, accounts sessions and service-owned
+    keys, the tool-runs store, the runs index) plus the seams probes, whose ``e2e_run_probe``
+    and ``e2e_usage_probe`` name the row they run in, and the fixture monitoring backend, which
+    records, so every row carries a trace id the trace routes, mounted with the observability router, are
+    checked against; the export bound is five rows."""
+    owned = build_owned_keys_stack(res, variants)
+    manifest = {
+        **owned.manifest,
+        "routers_modules": [*owned.manifest["routers_modules"], "tai42_skeleton.routers.observability"],
+        "monitoring_module": "tai42_e2e_fixtures.monitor_backend",
+        "tools": [*owned.manifest["tools"], _SEAMS_TOOLS_ENTRY],
+    }
+    return StackConfig(
+        name="runs-scope",
+        topology=Topology.REPLICAS,
+        manifest=manifest,
+        # A small export bound, so one person's handful of runs passes it.
+        env={**owned.env, "TAI_RUNS_EXPORT_MAX_ROWS": "5"},
+        run_backend=True,
+        run_metrics=True,
+        auth=True,
+    )
+
+
+#: The person-feed stack's neutral members, by member id: a member of two principals and a member of one.
+PERSON_FEED_MEMBERS = {"e2e-feed-two": ["e2e-feed-pa", "e2e-feed-pb"], "e2e-feed-one": ["e2e-feed-pc"]}
+
+
+def build_person_feed_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The owned-keys stack with the neutral accounts provider owning ``PERSON_FEED_MEMBERS`` — the home
+    of a member's write addressed to another principal of their own person.
+
+    The members' principals are created through the principals door and act through keys the root
+    mints for them; the provider logs no one in."""
+    base = build_owned_keys_stack(res, variants)
+    return with_neutral_accounts(replace(base, name="person-feed"), PERSON_FEED_MEMBERS)
+
+
+def build_async_park_authz_stack(res: StackResources, variants: Variants) -> StackConfig:
+    """The async-park stack with access control ON — the home of the park rebind under a real
+    second principal.
+
+    Same two-replica, backendless park wiring as ``build_async_park_stack`` (park on A, resolve
+    on B) with the identity provider + Postgres policy store wired ON, so a key acts as its own
+    principal: another principal's key parks, a different identity answers, and the resume runs under the
+    key the park stored. Booted with ``seed_auth=True`` (the fixture passes it to ``boot_stack``) so
+    the stack token is the seeded root key."""
+    from dataclasses import replace
+
+    base = build_async_park_stack(res, variants)
+    manifest = {**base.manifest, "lifecycle_modules": [variants.identity.lifecycle_module]}
+    env = {**base.env, "ACCESS_CONTROL_ENABLE": "true", **variants.identity.auth_provider_env()}
+    return replace(base, name="async-park-authz", manifest=manifest, env=env, auth=True)
+
+
 # The setup door's known token. Pinning a known value drives the gated ``POST /api/setup``
 # initialize path deterministically (the auto-token is logged only by the SET-NX winner, so
 # a spec could not read it) while still exercising the gate. The auto-token SET-NX
@@ -184,8 +247,8 @@ def build_accounts_stack(res: StackResources, variants: Variants) -> StackConfig
     invites in its own ``accounts_*`` tables (applied into the e2e template DB, so
     the per-stack clone carries them); ``redis`` keeps ``sk-`` API keys validatable
     on the same deployment. The public ``/api/login`` aggregator + the plugin's
-    login/users routers are mounted, plus the authed ``/api/system/kinds`` door and the
-    backup doors (the plugin's ``accounts`` archive restores through them).
+    login/users routers are mounted, plus the authed ``/api/system/kinds`` door, the door registry's
+    ``/api/doors`` and the backup doors (the plugin's ``accounts`` archive restores through them).
     Seeded with a root key (``seed_auth=True``) so a spec can compare key-auth and
     session-auth against one stack. The setup door is mounted (``routers.setup``) behind the
     pinned ``TAI_SETUP_TOKEN``; the deployment is seeded, so the door answers 409 and a
@@ -202,6 +265,7 @@ def build_accounts_stack(res: StackResources, variants: Variants) -> StackConfig
             "tai42_skeleton.routers.members",
             "tai42_skeleton.routers.member_actions",
             "tai42_skeleton.routers.system_kinds",
+            "tai42_skeleton.routers.doors",
             "tai42_skeleton.routers.backup",
             "tai42_accounts_postgres.routes_login",
             "tai42_accounts_postgres.routes_users",
@@ -247,7 +311,7 @@ def build_accounts_fresh_stack(res: StackResources, variants: Variants) -> Stack
     install the setup door initializes.
 
     A fresh access-controlled deployment has no credential, and one cannot be seeded without
-    a principal (which would flip ``needs_setup`` false). A one-worker, backend-less stack keeps
+    an owner principal (which would flip ``needs_setup`` false). A one-worker, backend-less stack keeps
     readiness to HTTP ``/health`` alone. Cross-replica session resolution is proven on the
     seeded REPLICAS accounts stack (``test_boot_reload_no_quarantine``); this stack proves
     setup + login-attach + login on a real fresh accounts deployment."""

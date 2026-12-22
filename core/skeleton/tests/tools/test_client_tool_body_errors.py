@@ -2,9 +2,9 @@
 
 A tool body's OWN failure while doing its job becomes a typed, model-visible
 ``ClientToolError`` (the same message shape a FastMCP boundary uses), so an agent's
-tool loop surfaces it instead of aborting. Platform-machinery failures — a vanished
-registration re-resolved on the live-fire path, an identity-gate denial — stay raw
-loud aborts, and cancellation passes through untouched.
+tool loop surfaces it instead of aborting. A platform-machinery failure the seam does not
+name a refusal of the call — an identity gate failing with an error of its own — stays a
+raw loud abort, and cancellation passes through untouched.
 """
 
 from __future__ import annotations
@@ -14,12 +14,19 @@ import logging
 
 import pytest
 from pydantic import BaseModel
-from tai42_contract.tools import TOOL_META_PAUSES, ClientTool, ClientToolError
+from tai42_contract.tools import TOOL_META_PAUSES, ClientToolError
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding import UnknownToolError
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
+
+from .._fakes.mcp_surface import clean_server
+from .._textless_errors import textless_errors
+from .conftest import client_tool_handle
+
+pytestmark = [
+    pytest.mark.usefixtures("door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 
 class _PydanticOut(BaseModel):
@@ -34,23 +41,6 @@ class _SurrogateKeyModel(BaseModel):
     data: dict
 
 
-async def _handle(name: str) -> ClientTool:
-    [handle] = await app.tools.get_client_tools([name])
-    return handle
-
-
-@pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
-
-
 def test_tool_body_exception_becomes_client_tool_error(caplog):
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
@@ -60,7 +50,7 @@ def test_tool_body_exception_becomes_client_tool_error(caplog):
                 """A tool whose body raises while doing its job."""
                 raise ValueError("kaboom")
 
-            handle = await _handle("boom")
+            handle = await client_tool_handle("boom")
 
             with (
                 caplog.at_level(logging.WARNING, logger="tai42_skeleton.tools.binding.client_tools"),
@@ -80,33 +70,97 @@ def test_tool_body_exception_becomes_client_tool_error(caplog):
     asyncio.run(run())
 
 
-def test_machinery_failure_on_live_fire_propagates_unchanged(monkeypatch):
-    # The live-fire branch re-resolves the target; a vanished registration is
-    # platform machinery, so its UnknownToolError propagates raw — never a tool error.
+@textless_errors
+def test_a_body_failure_whose_text_cannot_be_read_is_named_by_its_type(error: Exception) -> None:
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
 
             @app.tools.tool(force=True)
-            async def gone(q: str) -> str:
-                """A tool that would succeed if it still existed."""
-                return q
+            async def boom(q: str) -> str:
+                """A tool whose body raises an error with no text."""
+                raise error
 
-            handle = await _handle("gone")
-
-            # Enter the identity-bound branch, then vanish the registration so the
-            # re-resolution fails as machinery before the body is ever reached.
-            monkeypatch.setattr(app._tool_binding, "_bound_execution_identity", lambda: object())
-            app._tool_binding.remove_tool("gone")
-
-            with pytest.raises(UnknownToolError):
+            handle = await client_tool_handle("boom")
+            with pytest.raises(ClientToolError, match=f"^Error calling tool 'boom': {type(error).__name__}$"):
                 await handle.invoke({"q": "x"})
 
     asyncio.run(run())
 
 
-def test_identity_gate_denial_propagates_unchanged(monkeypatch):
-    # An identity-gate denial is platform machinery: its own exception type propagates
-    # raw, never wrapped as a tool error.
+def test_a_platform_refusal_raised_in_the_tool_body_is_a_client_tool_error_of_its_own_words():
+    from tai42_contract.errors import OperationError
+
+    class _RefusedError(OperationError):
+        status = 409
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def refused(q: str) -> str:
+                """A tool whose body asks a platform check and is refused."""
+                raise _RefusedError("widget w-1 is disabled")
+
+            handle = await client_tool_handle("refused")
+
+            with pytest.raises(ClientToolError) as caught:
+                await handle.invoke({"q": "x"})
+            assert str(caught.value) == "widget w-1 is disabled"
+            assert isinstance(caught.value.__cause__, _RefusedError)
+
+    asyncio.run(run())
+
+
+def test_a_tool_error_the_body_raised_is_a_client_tool_error_of_its_own_words(caplog):
+    # The platform's own bodies raise a refusal as the tool error of its words (``refusals_as_tool_errors``),
+    # and a body may raise a tool error of its own text, from a refusal or from nothing: each answers its own
+    # words, as at the MCP edge, and is no failure logged.
+    from fastmcp.exceptions import ToolError
+    from tai42_contract.errors import OperationError
+
+    from tai42_skeleton.tools.tool_errors import refusals_as_tool_errors
+
+    class _RefusedError(OperationError):
+        status = 409
+
+    async def run() -> None:
+        async with app.app_context(Manifest.model_validate({})):
+
+            @app.tools.tool(force=True)
+            async def core_style(q: str) -> str:
+                """A tool whose body raises its refusal through the platform's helper."""
+                with refusals_as_tool_errors():
+                    raise _RefusedError("agent a-1 is disabled")
+
+            @app.tools.tool(force=True)
+            async def own_text(q: str) -> str:
+                """A tool whose body raises a tool error of its own text from a refusal."""
+                raise ToolError("board b-1 is busy") from _RefusedError("board b-1 is disabled")
+
+            @app.tools.tool(force=True)
+            async def plain_text(q: str) -> str:
+                """A tool whose body raises a tool error of its own text with no refusal behind it."""
+                raise ToolError("board b-1 is full")
+
+            with caplog.at_level(logging.WARNING, logger="tai42_skeleton.tools.binding.client_tools"):
+                for name, words in (
+                    ("core_style", "agent a-1 is disabled"),
+                    ("own_text", "board b-1 is busy"),
+                    ("plain_text", "board b-1 is full"),
+                ):
+                    handle = await client_tool_handle(name)
+                    with pytest.raises(ClientToolError) as caught:
+                        await handle.invoke({"q": "x"})
+                    assert str(caught.value) == words
+                    assert isinstance(caught.value.__cause__, ToolError)
+            assert [r for r in caplog.records if r.name == "tai42_skeleton.tools.binding.client_tools"] == []
+
+    asyncio.run(run())
+
+
+def test_an_identity_gate_failure_of_its_own_propagates_unchanged(monkeypatch):
+    # An identity gate failing with an error that is no refusal of the call is platform
+    # machinery: its own exception type propagates raw, never wrapped as a tool error.
     class GateDeniedError(Exception):
         pass
 
@@ -118,7 +172,7 @@ def test_identity_gate_denial_propagates_unchanged(monkeypatch):
                 """A tool the identity gate refuses to dispatch."""
                 return q
 
-            handle = await _handle("guarded")
+            handle = await client_tool_handle("guarded")
 
             async def _deny(*args, **kwargs):
                 raise GateDeniedError("not allowed")
@@ -143,7 +197,7 @@ def test_cancelled_error_passes_through_untouched():
                 """A tool whose body is cancelled mid-run."""
                 raise asyncio.CancelledError
 
-            handle = await _handle("cancels")
+            handle = await client_tool_handle("cancels")
 
             with pytest.raises(asyncio.CancelledError):
                 await handle.invoke({"q": "x"})
@@ -179,7 +233,7 @@ def test_a_declared_park_returns_the_suspended_interaction_unadapted():
                     caller_interaction_ids=["i2"],
                 )
 
-            handle = await _handle("parks")
+            handle = await client_tool_handle("parks")
             token = set_resume_continuation_tool("agent_resume")
             try:
                 result = await handle.invoke({"q": "x"})
@@ -207,7 +261,7 @@ def test_unencodable_result_becomes_a_model_visible_client_tool_error():
                 """A tool whose dict value holds a lone surrogate."""
                 return {"token": "\ud83d"}
 
-            handle = await _handle("emits")
+            handle = await client_tool_handle("emits")
 
             with pytest.raises(ClientToolError, match=r"emits.*cannot be JSON-encoded at \$\.token"):
                 await handle.invoke({})
@@ -226,7 +280,7 @@ def test_a_pydantic_return_with_a_surrogate_is_refused():
                 """A tool returning a pydantic model whose field holds a lone surrogate."""
                 return _PydanticOut(name="\ud83d")
 
-            handle = await _handle("emits")
+            handle = await client_tool_handle("emits")
 
             with pytest.raises(ClientToolError, match=r"emits.*cannot be JSON-encoded at \$\.name"):
                 await handle.invoke({})
@@ -246,7 +300,7 @@ def test_an_unencodable_model_leaf_becomes_a_model_visible_client_tool_error():
                 """A tool whose payload field is a model the encoder cannot render."""
                 return {"payload": _SurrogateKeyModel(data={"\ud83d": "v"})}
 
-            handle = await _handle("emits")
+            handle = await client_tool_handle("emits")
 
             with pytest.raises(ClientToolError, match=r"emits.*cannot be JSON-encoded at \$\.payload"):
                 await handle.invoke({})
@@ -264,7 +318,7 @@ def test_an_encodable_emoji_return_passes_through():
                 """A tool returning a real, encodable emoji."""
                 return {"emoji": "😀"}
 
-            handle = await _handle("emits")
+            handle = await client_tool_handle("emits")
 
             assert await handle.invoke({}) == {"emoji": "😀"}
 
@@ -301,7 +355,7 @@ def test_tool_body_failed_terminal_renders_the_whole_outcome_as_text():
                 """A driver whose body raises a failed terminal carrying a whole outcome."""
                 raise RunTerminalFailed(outcome)
 
-            handle = await _handle("composed")
+            handle = await client_tool_handle("composed")
 
             with pytest.raises(ClientToolError) as caught:
                 await handle.invoke({})

@@ -35,7 +35,8 @@ from tai42_skeleton.interactions.answer_check import check_answer
 from tai42_skeleton.interactions.question_format import QuestionArguments, question_format
 from tai42_skeleton.interactions.settings import InteractionsSettings
 
-from .._helpers import set_public_base_url
+from .._deployment_settings import set_public_base_url
+from .._interactions_store import configure_interactions_store
 
 # Imported at collection, before any test boots a manifest onto the shared app: a builtin's
 # registration decorators resolve its module against the bound app's manifest.
@@ -49,8 +50,9 @@ _FORM_SCHEMA = {
 }
 _INTEGER = {"type": "integer"}
 _CONTEXT = StateContext(
-    door="conversation",
+    door="api:conversations-messages",
     candidates=SubjectCandidates(target_kind="tool", target_name="t", by_kind={"person": "pA"}),
+    thread=None,
 )
 
 # The ask arguments of each case: (answer_format, the format arguments).
@@ -70,7 +72,7 @@ _CASES: list[tuple[str, dict[str, Any]]] = [
 
 @pytest.fixture(autouse=True)
 def settings(monkeypatch, fake_redis, fake_client_ctx) -> InteractionsSettings:
-    monkeypatch.setenv("INTERACTIONS_REDIS_URL", "redis://localhost:6379/0")
+    configure_interactions_store(monkeypatch)
     set_public_base_url(monkeypatch, "https://cb.example")
     settings = InteractionsSettings()
     monkeypatch.setattr(helper_module, "client_ctx", fake_client_ctx)
@@ -84,7 +86,7 @@ async def _stored_payload(fake_redis, settings: InteractionsSettings, answer_for
     # A free ask is answered by the run's caller, so it parks under a caller-addressed ask.
     to = "caller" if answer_format == "free" else "user"
     tool_token = set_resume_continuation_tool("probe_resume")
-    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", execution_key_fingerprint="fp-1"))
+    id_token = set_execution_identity(CallerIdentity(user_id="svc-key", key_fingerprint="fp-1"))
     try:
         with tool_call_frame(), state_context(_CONTEXT):
             parked = await ask(

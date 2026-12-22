@@ -86,6 +86,17 @@ describe('QuestionControls', () => {
     expect(onAnswer).toHaveBeenCalledWith('int-1', 'ship it');
   });
 
+  it('shows a free question as a text box and sends the reply as typed text', async () => {
+    const user = userEvent.setup();
+    const { onAnswer, onAnswered } = renderCard(question('free'));
+
+    await user.type(screen.getByRole('textbox', { name: 'Deploy to production?' }), '{{"a": 1}');
+    await user.click(screen.getByRole('button', { name: 'Answer' }));
+
+    await waitFor(() => expect(onAnswered).toHaveBeenCalled());
+    expect(onAnswer).toHaveBeenCalledWith('int-1', '{"a": 1}');
+  });
+
   it('refuses to send a blank text answer', () => {
     renderCard(question('text'));
 

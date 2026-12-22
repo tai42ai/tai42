@@ -12,6 +12,10 @@ from dataclasses import dataclass, field
 from typing import Any, Literal, cast
 
 from tai42_contract.states import StateBinding, StateContext
+from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
+
+from tai42_skeleton.utils.finite_json import finite_json
+from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
 HookRunStatus = Literal["pending", "running", "failed"]
 HookRunActed = Literal["", "cancel", "resume", "take", "start"]
@@ -40,10 +44,26 @@ class ReplayClaim:
 
 @dataclass(frozen=True, slots=True)
 class DispatchKey:
-    """The trigger link's execution key and its per-mint fingerprint, bound around every attempt."""
+    """The trigger link's ``runs_as`` key, its per-mint fingerprint and the link's owner, bound around every attempt.
 
-    execution_key: str
-    fingerprint: str
+    The key and the fingerprint are ``None`` for a link minted with access control off; a run
+    carries this whenever a link dispatched it, so every attempt of a link's run binds, the key
+    one of ``owner``'s.
+    """
+
+    runs_as: str | None
+    fingerprint: str | None
+    owner: str
+
+    def to_json(self) -> str:
+        """The key's JSON form."""
+        return json.dumps({"runs_as": self.runs_as, "fingerprint": self.fingerprint, "owner": self.owner})
+
+    @classmethod
+    def from_json(cls, raw: str) -> DispatchKey:
+        """Read a key back from its JSON form."""
+        data = json.loads(raw)
+        return cls(runs_as=data["runs_as"], fingerprint=data["fingerprint"], owner=data["owner"])
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +150,9 @@ class HookRun:
     attempts: int
     next_attempt_at: float
     created_at: float
+    # The registry name of the door the event entered through: ``hook`` for a webhook or a
+    # platform event, ``trigger-link`` for a minted link's fire. Every attempt deposits it.
+    door: str
     tool_kwargs_override: dict[str, Any] | None = None
     dispatch_key: DispatchKey | None = None
     monitoring_disabled: bool = False
@@ -150,19 +173,19 @@ class HookRun:
             "id": self.id,
             "topic": self.topic,
             "hook": self.hook,
-            "payload": json.dumps(self.payload),
+            "payload": finite_json(self.payload, f"the payload of hook job {self.id!r}"),
             "status": self.status,
             "attempts": str(self.attempts),
             "next_attempt_at": repr(self.next_attempt_at),
             "created_at": repr(self.created_at),
+            "door": self.door,
             "acted": self.acted,
         }
         optional: dict[str, str | None] = {
             "tool_kwargs_override": (
                 None if self.tool_kwargs_override is None else json.dumps(self.tool_kwargs_override)
             ),
-            "dispatch_key": None if self.dispatch_key is None else self.dispatch_key.execution_key,
-            "dispatch_fingerprint": None if self.dispatch_key is None else self.dispatch_key.fingerprint,
+            "dispatch_key": None if self.dispatch_key is None else self.dispatch_key.to_json(),
             "monitoring_disabled": "1" if self.monitoring_disabled else None,
             "claimed_by": self.claimed_by,
             "lease_until": None if self.lease_until is None else repr(self.lease_until),
@@ -185,9 +208,7 @@ class HookRun:
         acted = fields.get("acted", "")
         if acted not in _ACTED:
             raise ValueError(f"hook run {fields.get('id')!r} carries an unknown acted marker {acted!r}")
-        dispatch_key = (
-            DispatchKey(fields["dispatch_key"], fields["dispatch_fingerprint"]) if "dispatch_key" in fields else None
-        )
+        dispatch_key = DispatchKey.from_json(fields["dispatch_key"]) if "dispatch_key" in fields else None
         return cls(
             id=fields["id"],
             topic=fields["topic"],
@@ -197,6 +218,7 @@ class HookRun:
             attempts=int(fields["attempts"]),
             next_attempt_at=float(fields["next_attempt_at"]),
             created_at=float(fields["created_at"]),
+            door=fields["door"],
             tool_kwargs_override=(
                 json.loads(fields["tool_kwargs_override"]) if "tool_kwargs_override" in fields else None
             ),
@@ -235,13 +257,39 @@ class HookRunsPage:
     next_cursor: str | None
 
 
-def page_offset(cursor: str | None) -> int:
-    """The offset a hook-runs page cursor names; a cursor that is not a non-negative integer raises."""
-    if cursor is None:
-        return 0
-    if not cursor.isdigit():
-        raise ValueError(f"a hook-runs cursor is a non-negative integer, got {cursor!r}")
-    return int(cursor)
+#: The two sections a hook-runs listing walks, in its order.
+HookRunsSection = Literal["outstanding", "failed"]
+HOOK_RUNS_SECTIONS: tuple[HookRunsSection, ...] = ("outstanding", "failed")
+
+
+@dataclass(frozen=True, slots=True)
+class HookRunsCursor:
+    """The position a hook-runs page continues after: the last run's section and its place there.
+
+    The place's score is the run's due time in ``outstanding`` and its failure time in ``failed``, its
+    member the run id; ``outstanding`` reads in ascending order, ``failed`` in descending.
+    """
+
+    section: HookRunsSection
+    position: SortedSetPosition
+
+    def to_token(self) -> str:
+        """The opaque cursor token a page answers as its ``next_cursor``."""
+        return pack_cursor(self.section, *self.position.to_parts())
+
+    @classmethod
+    def from_token(cls, token: str, sections: tuple[HookRunsSection, ...] = HOOK_RUNS_SECTIONS) -> HookRunsCursor:
+        """The position ``token`` names in a listing of ``sections``.
+
+        :class:`~tai42_kit.utils.keyset_paging.MalformedCursorError` for a token no page of that listing answered.
+        """
+
+        def from_parts(section: str, score: str, run_id: str) -> HookRunsCursor:
+            if section not in sections:
+                raise ValueError(f"the listing walks {sections}, not {section!r}")
+            return cls(section=cast("HookRunsSection", section), position=SortedSetPosition.from_parts(score, run_id))
+
+        return decode_cursor(token, 3, from_parts)
 
 
 RetryOutcome = Literal["ok", "missing", "not_failed", "refused"]
@@ -259,6 +307,7 @@ class RetryResult:
 
 
 __all__ = [
+    "HOOK_RUNS_SECTIONS",
     "AcceptResult",
     "ClaimAction",
     "ClaimIntent",
@@ -267,10 +316,11 @@ __all__ = [
     "HookRunActed",
     "HookRunCounts",
     "HookRunStatus",
+    "HookRunsCursor",
     "HookRunsPage",
+    "HookRunsSection",
     "ReplayClaim",
     "RetryOutcome",
     "RetryResult",
     "StartSpec",
-    "page_offset",
 ]

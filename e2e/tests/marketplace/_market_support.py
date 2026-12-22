@@ -15,8 +15,8 @@ every spec that proves where an install landed.
 The eta fixture's MCP-server drivers (its go-live wait over ``/api/mcp-status`` and
 ``/mcp``) live here too, shared by the mcp-server install and update specs.
 
-The ``tai plugins`` CLI drivers (the real venv ``tai`` binary against a stack, and
-``tai plugins rebuild`` run with a stack's own deployment env)
+The ``tai marketplace`` CLI drivers (the real venv ``tai`` binary against a stack, and
+``tai marketplace rebuild`` run with a stack's own deployment env)
 and the plugin-compat response readers (the resolve path with a ``contract``
 pin, the per-ref upgrade-all outcomes, an installed row's compat block) live
 here too, shared by the CLI-parity and compat specs.
@@ -25,6 +25,7 @@ here too, shared by the CLI-parity and compat specs.
 from __future__ import annotations
 
 import contextlib
+import functools
 import importlib
 import importlib.metadata
 import json
@@ -37,14 +38,22 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import quote
 
+import pytest
 import yaml
 from fastmcp.client.client import CallToolResult
 from packaging.utils import canonicalize_name
 
+from tai42_e2e.binaries import tai_bin
 from tai42_e2e.child_env import child_env
-from tai42_e2e.fixture_catalog import ETA_MCP_TITLE, ETA_MCP_TOOL
+from tai42_e2e.fixture_catalog import ETA_MCP_TITLE, ETA_MCP_TOOL, LAMBDA_TOOL
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.waiting import wait_for_async
+from tai42_e2e.worker_lives import census_lives
+
+#: Every marketplace spec: the mock leg of the ``marketplace-pypi`` seam. The suite's registry is
+#: seeded with forged fixture packages, which real pypi does not hold.
+FIXTURE_INDEX_LEG = pytest.mark.leg("mock", "marketplace-pypi")
 
 
 def probe_payload(result: CallToolResult) -> dict[str, Any]:
@@ -146,7 +155,7 @@ class MarketInstaller:
         # and a ref the test already uninstalled (its clean-tail ran) is skipped.
         for stack, ref, _package in reversed(self._installed):
             with contextlib.suppress(Exception):
-                if ref in await installed_refs(stack):
+                if ref in await installed_refs(stack.api()):
                     await stack.api().post("/api/marketplace/uninstall", json={"ref": ref})
 
 
@@ -220,22 +229,6 @@ def plugin_absent(stack: TaiStack, package: str) -> bool:
     return not layer_holds(stack, package) and not server_environment(stack, package).parent.exists()
 
 
-async def installed_payload(stack: TaiStack) -> dict[str, Any]:
-    """The full installed-inventory body (``GET /api/marketplace/installed``):
-    ``{"installed": [...]}``."""
-    payload = await stack.api().get("/api/marketplace/installed")
-    if not isinstance(payload, dict):
-        raise AssertionError(f"/api/marketplace/installed did not return an object: {payload!r}")
-    if not isinstance(payload.get("installed"), list):
-        raise AssertionError(f"/api/marketplace/installed carries no 'installed' list: {payload!r}")
-    return payload
-
-
-async def installed_refs(stack: TaiStack) -> dict[str, dict[str, Any]]:
-    """The attribution inventory keyed by ref (``GET /api/marketplace/installed``)."""
-    return {row["ref"]: row for row in (await installed_payload(stack))["installed"]}
-
-
 def persisted_manifest(stack: TaiStack) -> dict[str, Any]:
     """The stack's persisted ``manifest.yml`` on disk — the file the installer's
     config pipeline writes the merged manifest back to and a restart re-reads."""
@@ -297,6 +290,37 @@ async def wait_eta_server_mount_live(stack: TaiStack, *, title: str, tool: str, 
     await wait_for_async(live, deadline=deadline, message=f"mcp server {title!r} never went live with tool {tool!r}")
 
 
+async def uninstall_complete(stack: TaiStack, ref: str, package: str, *, mcp_title: str | None = None) -> bool:
+    """Whether ``ref``'s uninstall is complete: its attribution row is gone, the persisted manifest holds no ``mcp``
+    entry titled ``mcp_title`` when one is named, and no plugin environment of the stack holds ``package``."""
+    if ref in await installed_refs(stack.api()):
+        return False
+    if mcp_title is not None and mcp_title in manifest_mcp_titles(stack):
+        return False
+    return plugin_absent(stack, package)
+
+
+async def wait_every_worker_respawned(stack: TaiStack, before: dict[str, tuple[str, int]]) -> None:
+    """Wait until every serve worker of ``before`` bumped its generation and every worker of ``before`` left the census
+    or came back at a later generation."""
+    stack.wait_generation_bump("serve", {n: g for n, (k, g) in before.items() if k == "serve"}, deadline=150.0)
+
+    async def everyone_respawned() -> bool:
+        now = census_lives(stack)
+        return all(name not in now or now[name][1] > generation for name, (_kind, generation) in before.items())
+
+    await wait_for_async(everyone_respawned, deadline=150.0, message="a worker never respawned after the roll")
+
+
+async def probe_pool_url(stack: TaiStack) -> str:
+    """The pool URL the late-loaded settings fixture's tool reads from its settings group."""
+    async with stack.mcp(auth=stack.auth_token) as mcp:
+        result = await mcp.call_tool(LAMBDA_TOOL, {})
+    data = result.data if isinstance(result.data, dict) else result.structured_content
+    assert isinstance(data, dict), f"{LAMBDA_TOOL} returned no result map: {result!r}"
+    return data["pool_url"]
+
+
 async def uninstall_and_assert_clean(
     stack: TaiStack, ref: str, *, package: str, tool_name: str, mcp_title: str | None = None, deadline: float = 30.0
 ) -> None:
@@ -315,30 +339,15 @@ async def uninstall_and_assert_clean(
     await stack.api().post("/api/marketplace/uninstall", json={"ref": ref})
     await wait_tool_absent(stack, tool_name, deadline=deadline)
 
-    async def gone() -> bool:
-        if ref in await installed_refs(stack):
-            return False
-        if mcp_title is not None and mcp_title in manifest_mcp_titles(stack):
-            return False
-        return plugin_absent(stack, package)
-
     await wait_for_async(
-        gone,
+        functools.partial(uninstall_complete, stack, ref, package, mcp_title=mcp_title),
         deadline=deadline,
         message=f"{ref} never fully uninstalled (attribution row, manifest mcp entry, or plugin "
         f"environment holding {package!r} lingered)",
     )
 
 
-# ---- tai plugins CLI drivers --------------------------------------------
-
-
-def tai_bin() -> str:
-    """The real venv ``tai`` console script, next to the interpreter."""
-    candidate = Path(sys.executable).parent / "tai"
-    if not candidate.exists():
-        raise RuntimeError(f"tai console script not found next to interpreter at {candidate}")
-    return str(candidate)
+# ---- tai marketplace CLI drivers ----------------------------------------
 
 
 def cli_env(stack: TaiStack, home: Path) -> dict[str, str]:
@@ -357,9 +366,9 @@ def cli_env(stack: TaiStack, home: Path) -> dict[str, str]:
 
 
 def run_cli(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]:
-    """Run ``tai --json plugins <args>`` and return the completed process."""
+    """Run ``tai --json marketplace <args>`` and return the completed process."""
     return subprocess.run(
-        [tai_bin(), "--json", "plugins", *args],
+        [tai_bin(), "--json", "marketplace", *args],
         env=env,
         capture_output=True,
         text=True,
@@ -369,16 +378,16 @@ def run_cli(env: dict[str, str], *args: str) -> subprocess.CompletedProcess[str]
 
 
 def host_command_env(stack: TaiStack, home: Path) -> dict[str, str]:
-    """The env an operator runs a host-side ``tai plugins`` command with: the env the stack's
+    """The env an operator runs a host-side ``tai marketplace`` command with: the env the stack's
     serve process runs with (its config mode and directory, its manifest, its deployment env),
     with ``home`` as its home and temp directory."""
     return {**child_env(stack, str(home), "serve"), "HOME": str(home)}
 
 
 def run_rebuild(stack: TaiStack, home: Path) -> subprocess.CompletedProcess[str]:
-    """Run the real ``tai plugins rebuild`` with the deployment's env, as an operator does."""
+    """Run the real ``tai marketplace rebuild`` with the deployment's env, as an operator does."""
     return subprocess.run(
-        [tai_bin(), "plugins", "rebuild"],
+        [tai_bin(), "marketplace", "rebuild"],
         env=host_command_env(stack, home),
         capture_output=True,
         text=True,

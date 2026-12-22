@@ -8,7 +8,7 @@ record-read, record-write and migration mixins.
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
-from collections.abc import AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import AbstractAsyncContextManager
 from typing import TYPE_CHECKING, Any, Protocol
 
@@ -61,6 +61,11 @@ class _StoreBase(ABC):
     @abstractmethod
     def begin(self) -> AbstractAsyncContextManager[AsyncConnection[Any]]:
         """A pooled connection with an open transaction — the atomic boundary for multi-statement callers."""
+
+    @staticmethod
+    @abstractmethod
+    def stream_state_records(conn: AsyncConnection[Any], state: str) -> AsyncGenerator[dict[str, Any]]:
+        """Every record of ``state`` in subject order, streamed on ``conn``'s transaction."""
 
     @abstractmethod
     async def _resolve_subject(

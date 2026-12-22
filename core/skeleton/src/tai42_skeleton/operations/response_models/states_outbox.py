@@ -36,7 +36,8 @@ class StatePendingSave(BaseModel):
     operator may discard it), ``pending`` (records not yet applied), ``calls`` (records applied,
     calls queued), ``running`` (a call is running) or ``failed`` (held until an operator retries or
     discards it; ``failed_phase`` says which part failed). ``landed_status`` is the delivery status
-    a held save was released with, ``null`` for any other save.
+    a held save was released with, ``null`` for any other save. ``run_id`` is the runs-index row of the
+    run the save was committed in, ``null`` where it was committed in no dispatch's scope.
     """
 
     id: str
@@ -71,9 +72,11 @@ class StatePendingSavesPage(BaseModel):
 class StatePendingSaveRetried(BaseModel):
     """A retried pending save's state after its records phase.
 
-    ``applied`` — it landed whole and is gone; ``pending`` — it waits behind an older save or a
-    contended subject; ``calls`` / ``running`` — its records applied and its calls are queued or
-    running; ``failed`` — it failed again (``last_error`` says why).
+    ``applied`` — it landed whole and is gone; ``pending`` — its records are not applied yet: it waits
+    behind an older save, for a subject another write holds, or for its next try after a failure that
+    may pass; ``calls`` / ``running`` — its records applied and its calls are queued or running;
+    ``failed`` — it failed again. ``last_error`` is the last failure recorded since the retry, ``null`` when
+    there is none.
     """
 
     id: str

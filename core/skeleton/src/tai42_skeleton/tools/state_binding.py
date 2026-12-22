@@ -16,10 +16,7 @@ binding's save validation and the attach of its templates live in
 
 from __future__ import annotations
 
-from collections.abc import Iterator
-from contextlib import contextmanager
-from contextvars import ContextVar
-from dataclasses import dataclass
+import logging
 from typing import TYPE_CHECKING, Any
 
 from tai42_contract.states import (
@@ -42,41 +39,7 @@ from tai42_skeleton.states.service.unit import current_state_unit
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
 
-
-@dataclass(frozen=True)
-class DeferredBinding:
-    """The merged binding, the run input it saw, and the door id a parking run carries to its terminal.
-
-    Deposited around the OUTERMOST dispatch (after the binding's injections ran) so a run that
-    PARKS deep inside can capture the exact binding, input and door the live apply would have used
-    — then apply the UPDATES once at its real terminal instead of dropping them on the pause.
-    """
-
-    binding: StateBinding
-    run_input: dict[str, Any]
-    door_id: str
-
-
-_deferred_binding: ContextVar[DeferredBinding | None] = ContextVar("tai42_deferred_binding", default=None)
-
-
-def current_deferred_binding() -> DeferredBinding | None:
-    """The merged binding, run input and door id the outermost dispatch deposited, or ``None`` under no binding."""
-    return _deferred_binding.get()
-
-
-@contextmanager
-def deferred_binding_scope(binding: StateBinding, run_input: dict[str, Any], door_id: str) -> Iterator[None]:
-    """Deposit the merged binding (+ its run input + door id) for the span of the outermost dispatch.
-
-    A nested park captures it from :func:`current_deferred_binding`; the token is reset on exit so it
-    never leaks past the dispatch.
-    """
-    token = _deferred_binding.set(DeferredBinding(binding, run_input, door_id))
-    try:
-        yield
-    finally:
-        _deferred_binding.reset(token)
+logger = logging.getLogger(__name__)
 
 
 async def render_slot(app: TaiMCP, slot: str, text: TemplatedText) -> str:
@@ -270,23 +233,17 @@ async def _attach_update_writes(
     arguments: dict[str, Any],
     output: Any,
     door_id: str,
-    *,
-    idempotency_scope: str | None,
-    base_index: int,
 ) -> list[tuple[StateBatchWrite, bool]]:
     """Build one engaged attach's ``updates`` into its write set over the tool ``output``.
 
     Each write is paired with whether its update applies on the reply's outcome. The subject's record
-    is read ONCE and every custom update authors ``$record`` against that one snapshot. A deferred
-    apply (``idempotency_scope`` set) keys each author-op-id-less write on ``<scope>:<index>`` — its
-    position in the whole binding's write set — so a redelivery replays the same ops idempotently.
+    is read ONCE and every custom update authors ``$record`` against that one snapshot. A write
+    carries an ``op_id`` only where its update's author gives one.
     """
     writes: list[tuple[StateBatchWrite, bool]] = []
     record_data: dict[str, Any] | None = None
     for update in attach.updates:
         op_id = await _resolve_op_id(app, attach.state, update.op_id, arguments, output)
-        if op_id is None and idempotency_scope is not None:
-            op_id = f"tai42:park-binding:{idempotency_scope}:{base_index + len(writes)}"
         if update.template_jq is not None:
             if update.adapter is not None:
                 adapter = await render_slot(app, f"update adapter for state {attach.state!r}", update.adapter)
@@ -352,11 +309,12 @@ async def apply_binding_updates(
     CUSTOM update writes as the door's own writer (``door_id`` = the dispatched definition).
     An attach whose ``scope_expr`` predicate is ``false`` is skipped.
 
-    While a states unit of work is bound to the caller's scope the write set STAGES into it rather
-    than landing in the store — so these binding writes read back within the scope and roll back
-    with a discard, exactly as the facet's own read seam serves a bound unit; with no unit open the
-    set is staged into a fresh unit and committed as one pending save, applied after the caller
-    returns, before any later reader of its subjects reads.
+    The LIVE apply (``idempotency_scope`` is ``None``) is a part of its caller's work. While a states
+    unit of work is bound to the caller's scope the write set STAGES into it rather than landing in
+    the store — so these binding writes read back within the scope and roll back with a discard,
+    exactly as the facet's own read seam serves a bound unit; with no unit open the set is staged
+    into a fresh unit and committed as one pending save, applied after the caller returns, before any
+    later reader of its subjects reads.
 
     An update with ``on: "outcome"`` is held by the unit for the conversation turn's reply
     (``on_outcome`` of :meth:`~tai42_contract.states.StateUnit.stage`) instead of staged: it applies
@@ -365,37 +323,71 @@ async def apply_binding_updates(
     loudly.
 
     ``idempotency_scope`` makes a DEFERRED apply (a parked run's updates applied at its real
-    terminal) land exactly once under at-least-once delivery: every item that carries no author
-    ``op_id`` is keyed on ``<scope>:<index>`` so a redelivery re-driving the same terminal replays
-    the same ops the ledger already recorded (``ON CONFLICT DO NOTHING``). The live apply passes
-    ``None`` (one dispatch, one apply) and is unchanged.
+    terminal) land exactly once under at-least-once delivery. The run's end stands whatever becomes of
+    the caller's work, so the set is always a save of its own, never staged into a unit the caller has
+    open, and reads the committed record. The set has one key under its scope, recorded by the
+    transaction that writes it: of several deliveries the one whose key lands writes the whole set, and
+    the others write nothing, also where their evaluation fails over the record the set has changed. A
+    repeat of a written set evaluates nothing, and so does a set closed by :func:`close_update_set`; any
+    other set that was not written is evaluated again.
     """
-    items: list[tuple[StateBatchWrite, bool]] = []
-    for attach in binding.states:
-        if not await _scope_engaged(app, attach, arguments):
-            continue
-        subject = await _resolve_subject(app, attach, arguments)
-        items.extend(
-            await _attach_update_writes(
-                app,
-                attach,
-                subject,
-                arguments,
-                output,
-                door_id,
-                idempotency_scope=idempotency_scope,
-                base_index=len(items),
-            )
-        )
-    on_result = [write for write, held in items if not held]
-    on_outcome = [write for write, held in items if held]
+    if idempotency_scope is not None:
+        await _apply_set_once(app, binding, arguments, output, door_id, set_key=_update_set_key(idempotency_scope))
+        return
+    attaches = [attach for attach in binding.states if await _scope_engaged(app, attach, arguments)]
+    on_result, on_outcome = await _evaluate_updates(app, attaches, arguments, output, door_id)
     unit = current_state_unit()
-    if unit is not None:
-        if items:
+    if unit is None:
+        await app.states.enqueue_batch(on_result, on_outcome=on_outcome)
+    elif on_result or on_outcome:
+        await unit.stage(on_result, on_outcome=on_outcome)
+
+
+def _update_set_key(idempotency_scope: str) -> str:
+    """The ledger key of the one update set applied under ``idempotency_scope``."""
+    return f"tai42:park-binding-set:{idempotency_scope}"
+
+
+async def close_update_set(app: TaiMCP, idempotency_scope: str) -> None:
+    """Close the update set of ``idempotency_scope``: no deferred apply under it writes anything from here on.
+
+    A deferred apply under way either wrote its set before this returns, or writes nothing.
+    """
+    await app.states.record_write_set(_update_set_key(idempotency_scope))
+
+
+async def _evaluate_updates(
+    app: TaiMCP, attaches: list[StateAttach], arguments: dict[str, Any], output: Any, door_id: str
+) -> tuple[list[StateBatchWrite], list[StateBatchWrite]]:
+    """The writes of every attach's ``updates``: those on the result, and those held for the reply's outcome."""
+    writes: list[tuple[StateBatchWrite, bool]] = []
+    for attach in attaches:
+        subject = await _resolve_subject(app, attach, arguments)
+        writes.extend(await _attach_update_writes(app, attach, subject, arguments, output, door_id))
+    return [write for write, held in writes if not held], [write for write, held in writes if held]
+
+
+async def _apply_set_once(
+    app: TaiMCP, binding: StateBinding, arguments: dict[str, Any], output: Any, door_id: str, *, set_key: str
+) -> None:
+    """Write ``binding``'s update set as a save of its own under ``set_key``, unless it is written or closed.
+
+    The unit is opened around the evaluation, so ``$record`` is the committed record and nothing a caller's unit has
+    staged. A set with no update to make asks the store nothing.
+    """
+    attaches = [attach for attach in binding.states if attach.updates and await _scope_engaged(app, attach, arguments)]
+    if not attaches or await app.states.write_set_recorded(set_key):
+        return
+    try:
+        async with app.states.open_unit() as unit:
+            on_result, on_outcome = await _evaluate_updates(app, attaches, arguments, output, door_id)
             await unit.stage(on_result, on_outcome=on_outcome)
-    elif not on_outcome:
-        await app.states.enqueue_batch(on_result)
-    else:
-        async with app.states.open_unit() as fresh:
-            await fresh.stage(on_result, on_outcome=on_outcome)
-            await fresh.commit()
+            await unit.commit(set_key=set_key)
+    except Exception as exc:
+        # A recorded key means the set is settled meanwhile: another delivery wrote it whole, and what failed here was
+        # computed over the record that delivery changed, or the end of its run closed it.
+        if not await app.states.write_set_recorded(set_key):
+            raise
+        logger.info(
+            "state binding: update set %s is already written or closed; this evaluation failed: %s", set_key, exc
+        )

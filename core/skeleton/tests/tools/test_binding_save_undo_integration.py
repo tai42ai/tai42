@@ -1,13 +1,12 @@
 """A REAL Postgres exercise of a binding save that does not complete on a state with a record: its attachment is
 taken back in one transaction, or refused when a record holds a value at the attachment's path.
 
-OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live Postgres.
-Without the opt-in the tests SKIP VISIBLY with a clear reason.
+It needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a live
+Postgres. Selected without them, the tests fail.
 """
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any, LiteralString
@@ -28,13 +27,13 @@ from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools.binding_save import BindingSaveUndoError, saved_binding
 from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
+from .._env_gated_tiers import require_real_pg
 from ..states.fake_service_store import _FakeApp
 from ._binding_save_fixtures import Stored, binding, door_app
 from ._binding_save_fixtures import template as make_template
 
-pytestmark = pytest.mark.integration
+pytestmark = [pytest.mark.integration, pytest.mark.usefixtures("door_context")]
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
 _SUBJECT = StateSubject(target_kind="agent", target_name="a", kind="thread", key="k1")
 
 
@@ -53,11 +52,7 @@ async def _query(sql: LiteralString, params: tuple = ()) -> list[tuple[Any, ...]
 @pytest.fixture
 async def recorded(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[StatesService, str, str]]:
     """The service, a state with one record, and a stored template attached nowhere."""
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres binding-save undo test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (one transaction, row locks — no fake)"
-        )
+    require_real_pg("one transaction + row locking")
     reset_all_settings()
     await apply_migrations([states_entry()])
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)

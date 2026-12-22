@@ -3,7 +3,8 @@
 One ``Protocol`` per feature area, grouped by subsystem into sibling modules. The app
 members are partitioned across these — each member lives in exactly one, save the shared
 leaf names: ``store`` (:class:`AppVersioning` + :class:`AppPresets` + :class:`AppToolMeta`)
-and ``register`` / ``get`` (:class:`AppWebhookVerifiers` + :class:`AppChannels`).
+``register`` (:class:`AppWebhookVerifiers` + :class:`AppChannels` + :class:`AppOwnership` +
+:class:`AppAgentKinds`) and ``get`` (:class:`AppWebhookVerifiers` + :class:`AppChannels` + :class:`AppAgentKinds`).
 Vendor return types follow the ``TYPE_CHECKING`` rule.
 """
 
@@ -12,21 +13,22 @@ from __future__ import annotations
 from tai42_contract.app.facets.authoring import AppPresets, AppToolMeta, AppVersioning
 from tai42_contract.app.facets.compute import AppCompute
 from tai42_contract.app.facets.execution import (
-    AppAgents,
+    AppAgentKinds,
     AppBackends,
     AppExtensions,
     AppSandboxes,
     AppStorage,
 )
 from tai42_contract.app.facets.integrations import AppAccounts, AppConnectors
+from tai42_contract.app.facets.interactions import AppInteractions
 from tai42_contract.app.facets.media import AppMedia
 from tai42_contract.app.facets.messaging import (
     AppChannels,
     AppConversations,
-    AppInteractions,
     AppWebhookVerifiers,
     PendingMessage,
 )
+from tai42_contract.app.facets.ownership import AppOwnership
 from tai42_contract.app.facets.routing import (
     AppHttp,
     DeclaredRouteMetadata,
@@ -48,7 +50,7 @@ from tai42_contract.app.facets.states import AppStates
 __all__ = [
     "AppAccounts",
     "AppAdmin",
-    "AppAgents",
+    "AppAgentKinds",
     "AppBackends",
     "AppBackup",
     "AppChannels",
@@ -63,6 +65,7 @@ __all__ = [
     "AppLifecycle",
     "AppMedia",
     "AppMonitoring",
+    "AppOwnership",
     "AppPresets",
     "AppSandboxes",
     "AppStates",

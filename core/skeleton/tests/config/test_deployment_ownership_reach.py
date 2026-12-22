@@ -28,13 +28,9 @@ from tai42_skeleton.config.deployment_env import DeploymentOwnership, published_
 from tai42_skeleton.hooks.settings import HooksSettings
 from tai42_skeleton.operations import config as config_ops
 
+from .._deployment_env import env_cleared_of, recapture_deployment_env
 from .._fakes.bus import FakeBus
-from .._helpers import recapture_deployment_env
-from .fake_pipeline import (
-    FakeConfigStore,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
-    _service,
-)
+from .fake_pipeline import FakeConfigStore, _service
 
 _PREFIXES = ("HOOKS_", "TAI_RATE_LIMIT_", "TAI_BUS_", "OWNERSHIP_REACH_TEST_")
 _HOOKS_REDIS = "tai42_skeleton.hooks.settings.HooksRedisSettings"
@@ -42,16 +38,8 @@ _HOOKS_REDIS = "tai42_skeleton.hooks.settings.HooksRedisSettings"
 
 @pytest.fixture(autouse=True)
 def _no_deployment_values(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    for key in list(os.environ):
-        if key.upper().startswith(_PREFIXES):
-            monkeypatch.delenv(key)
-    monkeypatch.setattr(applied_env, "_loaded_env_keys", set())
-    yield
-    # A stored-env apply writes ``os.environ`` directly; drop what it wrote before the
-    # monkeypatch restores the values the test started with.
-    for key in list(os.environ):
-        if key.upper().startswith(_PREFIXES):
-            del os.environ[key]
+    with env_cleared_of(monkeypatch, _PREFIXES):
+        yield
 
 
 def _owned_after(monkeypatch: pytest.MonkeyPatch, deployment: dict[str, str]) -> DeploymentOwnership:

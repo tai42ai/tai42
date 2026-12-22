@@ -26,7 +26,7 @@ inherited connection-tuning fields) point the plugin-owned correlation store.
 | `CHANNEL_TELEGRAM_DEFAULT_RECIPIENT` | unset | Chat delivered to when the caller names none; not allowlist-checked. |
 | `CHANNEL_TELEGRAM_HTTP_TIMEOUT_SECONDS` | `30` | Wall-clock budget for one outbound HTTP call. |
 | `CHANNEL_TELEGRAM_OPTION_TAP_TTL_SECONDS` | `86400` | How long a notification's tappable options stay resolvable, so a later tap still bridges the option's text. A select `ask` uses its own remaining answer time instead. |
-| `CHANNEL_TELEGRAM_DEDUPE_TTL` | `172800` | Seconds a refused media's notice stays remembered, so a redelivered update repeats no notice. |
+| `CHANNEL_TELEGRAM_DEDUPE_TTL` | `172800` | Seconds a handled update (and a refused media's notice) stays remembered, so a redelivered update is not handled again. |
 | `CHANNEL_TELEGRAM_API_BASE_URL` | `https://api.telegram.org` | Bot API origin. Overridable so a test stub can stand in; production leaves the default. |
 | `CHANNEL_TELEGRAM_REDIS_URL` | unset | Connection for the correlation store. |
 
@@ -52,8 +52,8 @@ holds its own conversation:
 
 ```bash
 tai conversations create tg-chat \
-  --door channel --target-name chat --execution-key chat-bot \
-  --channel telegram --identity 123456
+  --door channel:telegram --target-name chat --runs-as chat-bot \
+  --identity 123456
 ```
 
 In Studio, pick telegram as the route's Channel; the Our identity field then shows this hint.
@@ -87,7 +87,7 @@ the whole set at most 2048 bytes). Because Telegram redelivers a failed webhook,
 **drops** rather than refuses: an over-cap value is dropped on its own, an over-bound set is
 dropped whole, and the participant's message still bridges. Every drop is logged at
 `WARNING` (naming the door and the bound, never a value) and counted on
-`tai_entry_params_dropped_total{door="telegram"}`.
+`tai_entry_params_dropped_total{door="channel:telegram"}`.
 
 ## Inbound media
 
@@ -121,6 +121,10 @@ update id dedupes a redelivery that later succeeds, and a redelivered update who
 was already refused sends no second notice (the refusal is remembered for
 `CHANNEL_TELEGRAM_DEDUPE_TTL` seconds).
 
+An update already handled is acknowledged when Telegram delivers it again; one that arrives
+while the first delivery of its update id is still being handled is answered `503`, so
+Telegram repeats it once that delivery has finished or failed.
+
 Content a user can send or forward that this channel does not map to a media kind — a
 **poll**, **dice**, **venue**, **contact**, **location**, **game**, **story**, **paid
 media**, **checklist**, **giveaway**, **giveaway winners**, a **rich message** or another content kind
@@ -150,8 +154,11 @@ the ids and addresses it records:
 A message sent as a reply carries `reply_to_message.message_id`, the id of the message it
 quotes in the same chat. The channel hands that id to the platform beside the message, and
 the platform resolves it against the conversation's own records into a typed `reply_to`
-(`{message_id, status, text}`): a `tool` target reads it in its payload, an `agent` target
-through `start_expr`. An inline-keyboard tap is a reply to the message holding the keyboard.
+(`{message_id, status, text}`) on the turn's payload, which a route's `start_expr` reads on
+every target kind; with no `start_expr`, an `agent` or `session` target's session reads the
+default input — the turn's messages and the thread's missed lines as `unseen` — and no `reply_to`.
+An inline-keyboard tap is a reply to the
+message holding the keyboard.
 A message posted in a forum topic, whose `reply_to_message` Telegram fills with the topic's
 first message, is a reply only when the participant replied to another message. A reply to a
 message of another chat (`external_reply`) names no message of this chat, so it quotes none.

@@ -11,19 +11,21 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from tai42_contract.channels import ChannelDeliveryError, Correlation
 from tai42_contract.interactions.models import AnswerMismatchPolicy, AnswerWording, FormWording, Wording
+from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 from tai42_kit.settings import NotConfiguredError
 
 from tai42_channel_whatsapp.correlation import (
     PendingQuestion,
     bump_rejections,
-    claim_inbound,
+    claim_delivery,
     correlation_key,
     is_known_contact,
     mark_known_contact,
     peek_pending,
     release_pending,
     reserve_pending,
+    settle_delivery,
     whatsapp_correlation_store,
 )
 
@@ -62,6 +64,13 @@ async def test_port_set_get_round_trips_port_fields(fake_redis: FakeRedis):
 
 async def test_port_get_unknown_returns_none(fake_redis: FakeRedis):
     assert await whatsapp_correlation_store.get_correlation(_OKEY) is None
+
+
+@pytest.mark.parametrize("ttl", [0, -5])
+async def test_port_non_positive_ttl_raises(fake_redis: FakeRedis, ttl: int):
+    with pytest.raises(ValueError, match="TTL must be positive"):
+        await whatsapp_correlation_store.set_correlation(_OKEY, _corr(), ttl_seconds=ttl)
+    assert fake_redis.store == {}
 
 
 async def test_port_set_is_nx_one_pending_per_pair(fake_redis: FakeRedis):
@@ -131,8 +140,8 @@ async def test_reserve_round_trips_on_mismatch_and_the_whole_wording(fake_redis:
 
     peeked = await peek_pending(_PNID, _WA)
     assert peeked is not None
-    assert peeked.on_mismatch == "bridge"
-    assert peeked.wording == wording.model_dump(mode="json")
+    assert peeked.correlation.on_mismatch is AnswerMismatchPolicy.BRIDGE
+    assert peeked.correlation.wording == wording
 
     got = await whatsapp_correlation_store.get_correlation(_OKEY)
     assert got is not None
@@ -161,8 +170,8 @@ async def test_reserve_peek_round_trip(fake_redis: FakeRedis):
     peeked = await peek_pending(_PNID, _WA)
 
     assert peeked is not None
-    assert peeked.callback_url == _CALLBACK
-    assert peeked.interaction_id == "int-1"
+    assert peeked.correlation.callback_url == _CALLBACK
+    assert peeked.correlation.interaction_id == "int-1"
     # A peek is non-destructive — the record survives a second read.
     assert await peek_pending(_PNID, _WA) is not None
 
@@ -205,7 +214,8 @@ async def test_select_pending_round_trips_options_and_interaction_id(fake_redis:
     peeked = await peek_pending(_PNID, _WA)
 
     assert peeked == PendingQuestion(
-        callback_url=_CALLBACK, timeout_at=timeout_at, options=["staging", "production"], interaction_id="int-9"
+        correlation=Correlation(callback_url=_CALLBACK, interaction_id="int-9", ttl_deadline=timeout_at),
+        options=["staging", "production"],
     )
 
 
@@ -227,7 +237,9 @@ async def test_form_pending_round_trips_schema(fake_redis: FakeRedis):
     peeked = await peek_pending(_PNID, _WA)
 
     assert peeked == PendingQuestion(
-        callback_url=_CALLBACK, timeout_at=timeout_at, interaction_id="int-9", schema=schema, question="Q?"
+        correlation=Correlation(callback_url=_CALLBACK, interaction_id="int-9", ttl_deadline=timeout_at),
+        schema=schema,
+        question="Q?",
     )
 
 
@@ -320,7 +332,7 @@ async def test_bump_rejections_increments_and_preserves_the_record(fake_redis: F
     assert updated is not None
     assert updated.rejections == 1
     # Everything else survives, and the TTL stays the remaining budget.
-    assert updated.interaction_id == "int-9"
+    assert updated.correlation.interaction_id == "int-9"
     assert updated.schema == schema
     assert updated.question == "Q?"
     ttl = fake_redis.ttls[_KEY]
@@ -328,33 +340,40 @@ async def test_bump_rejections_increments_and_preserves_the_record(fake_redis: F
 
 
 async def test_bump_rejections_past_deadline_writes_nothing(fake_redis: FakeRedis):
-    stale = PendingQuestion(callback_url=_CALLBACK, timeout_at=datetime.now(UTC) - timedelta(seconds=1))
+    stale = PendingQuestion(
+        correlation=Correlation(
+            callback_url=_CALLBACK, interaction_id="int-1", ttl_deadline=datetime.now(UTC) - timedelta(seconds=1)
+        )
+    )
     await bump_rejections(_PNID, _WA, stale)
     assert not fake_redis.store
 
 
-# -- the dedupe set, flow-id cache, known-contact marker (unchanged families) ----
+# -- the delivery guard, flow-id cache, known-contact marker (unchanged families) ----
 
 
-async def test_a_message_is_claimed_once_for_the_dedupe_ttl(fake_redis: FakeRedis):
-    async with claim_inbound("wamid.ABC") as claimed:
-        assert claimed is True
-    async with claim_inbound("wamid.ABC") as again:
-        assert again is False
+async def test_a_claimed_wamid_is_in_flight_then_done_for_the_dedupe_ttl(fake_redis: FakeRedis):
+    claim = await claim_delivery("wamid.ABC")
+    assert claim is not None
+    with pytest.raises(DeliveryInFlightError):
+        await claim_delivery("wamid.ABC")
 
+    async with settle_delivery(claim):
+        pass
+
+    assert await claim_delivery("wamid.ABC") is None
+    assert fake_redis.store["channel:whatsapp:seen:wamid.ABC"] == "done"
     assert fake_redis.ttls["channel:whatsapp:seen:wamid.ABC"] == 172_800
 
 
-async def test_a_message_claim_is_released_when_its_processing_raises(fake_redis: FakeRedis):
-    async def process() -> None:
-        async with claim_inbound("wamid.ABC") as claimed:
-            assert claimed is True
-            raise RuntimeError("bridge failed")
+async def test_a_failed_wamid_releases_its_claim_for_the_redelivery(fake_redis: FakeRedis):
+    claim = await claim_delivery("wamid.ABC")
+    assert claim is not None
+    with pytest.raises(RuntimeError):
+        async with settle_delivery(claim):
+            raise RuntimeError("handling failed")
 
-    with pytest.raises(RuntimeError, match="bridge failed"):
-        await process()
-
-    assert "channel:whatsapp:seen:wamid.ABC" not in fake_redis.store
+    assert await claim_delivery("wamid.ABC") is not None
 
 
 async def test_known_contact_marker_round_trip_uses_window_ttl(fake_redis: FakeRedis):
@@ -393,7 +412,7 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
     reset_all_settings()
     monkeypatch.setattr(stub_app.clients, "client_ctx", client_ctx)
 
-    question = PendingQuestion(callback_url=_CALLBACK, timeout_at=_deadline(), interaction_id="int-1")
+    question = PendingQuestion(correlation=_corr())
     for call in (
         whatsapp_correlation_store.set_correlation(_OKEY, _corr(), ttl_seconds=300),
         whatsapp_correlation_store.get_correlation(_OKEY),
@@ -402,6 +421,7 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
         release_pending(_PNID, _WA),
         peek_pending(_PNID, _WA),
         bump_rejections(_PNID, _WA, question),
+        claim_delivery("wamid.ABC"),
         mark_known_contact(_PNID, _WA),
         is_known_contact(_PNID, _WA),
         get_cached_flow_id("WABA-1", "hash-abc"),
@@ -410,13 +430,6 @@ async def test_missing_redis_url_fails_loudly_through_the_kit_client(stub_app, m
     ):
         with pytest.raises(NotConfiguredError, match="CHANNEL_WHATSAPP_REDIS_URL"):
             await call
-
-    async def claim() -> None:
-        async with claim_inbound("wamid.ABC"):
-            pass
-
-    with pytest.raises(NotConfiguredError, match="CHANNEL_WHATSAPP_REDIS_URL"):
-        await claim()
 
 
 async def test_release_pending_for_drops_the_pair_only_for_its_own_ask(fake_redis: FakeRedis):

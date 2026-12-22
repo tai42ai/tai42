@@ -19,7 +19,7 @@ classifiers = [
     "Intended Audience :: Developers",
     "Programming Language :: Python :: 3",
     "Programming Language :: Python :: 3.13",
-    "Operating System :: OS Independent",
+    "Operating System :: POSIX",
     "Typing :: Typed",
 ]
 dependencies = [
@@ -107,18 +107,17 @@ dependencies = [
     # (console script ``tai42-mcp-dynamic-postgres``). A released PyPI package, never a
     # workspace sibling — it carries no [tool.uv.sources] override.
     "tai42-mcp-dynamic-postgres>=0.5,<0.6",
-    # The Claude Agent SDK the agents_claude harness drives the claude_code agent
-    # runner through. An external PyPI package (never a workspace sibling), pinned
-    # to the exact version the agents plugin's CLAUDE_AGENT_SDK_VERSION and the
-    # session image declare, so the harness and the SUT agree byte-for-byte.
-    "claude-agent-sdk==0.2.165",
+    # The Claude Agent SDK the claude_code agent runs on inside the process-based fake
+    # sandbox, whose session processes use this environment. Pinned exactly: the agent
+    # refuses a session whose SDK release is not its own pin.
+    "claude-agent-sdk==0.2.187",
 ]
 
 [project.urls]
 Homepage = "https://tai42.ai"
 
 [project.scripts]
-# Boots the studio_stack profile on a fixed port so the Playwright `ui/` suite's
+# Boots the studio_stack profile on a fixed port so the Playwright UI suite's
 # webServer can point at a known origin. Not used by the pytest suite.
 tai42-e2e-studio-stack = "tai42_e2e.studio_runner:main"
 
@@ -152,9 +151,10 @@ include = ["tai42_e2e*"]
 [tool.setuptools.package-data]
 tai42_e2e = ["py.typed"]
 tai42_e2e_fixtures = ["py.typed"]
+tai42_e2e_kinds = ["py.typed", "tai-plugin.yml"]
 
 [tool.pytest.ini_options]
-# importlib import mode + package-less test dirs (no tests/__init__.py): each test
+# importlib import mode + package-less test dirs: each test
 # module loads under a unique path-derived name, so a whole-repo run collecting
 # every member's ``tests`` tree never collides on shared basenames. Intra-suite
 # helper imports are relative (``from .conftest``), resolving the same under the
@@ -166,6 +166,8 @@ asyncio_default_fixture_loop_scope = "function"
 testpaths = ["tests"]
 xfail_strict = true
 timeout = 120
+# The tai42_e2e.timeout_failures hooks wrap the signal method's handler.
+timeout_method = "signal"
 # A flaky e2e is a real race, never masked; warnings are errors so an
 # un-awaited coroutine or resource leak fails the suite loudly.
 filterwarnings = ["error"]
@@ -173,7 +175,10 @@ markers = [
     # The stacks these modules boot run no backend worker, so they exercise no
     # backend seam. Non-default backend legs deselect them with -m "not
     # backendless" — running them under every backend buys nothing.
-    "backendless: the module's stacks run no backend; skip on non-default backend legs",
+    "backendless: the module's stacks run no backend; non-default backend legs deselect it",
+    # These tests run turns on the real Claude Code engine, so they need a vendor
+    # credential and spend on it. They run in an invocation of their own.
+    "claude_code_real: the test runs the real Claude Code engine against a live vendor credential",
 ]
 
 [tool.uv]
@@ -240,8 +245,13 @@ ignore = [
 [tool.pyright]
 include = ["src", "tests", "fixtures"]
 # Import roots: the harness source, and the etalib fixture distribution's source tree,
-# which the eta fixture server imports as the dependency installed beside it at run time.
-extraPaths = ["src", "fixtures/marketplace_plugins/etalib/src"]
+# which the eta fixture server imports as the dependency installed beside it at run time,
+# and the directory of the package ``engine`` the harness imports by that name.
+extraPaths = [
+    "src",
+    "fixtures/marketplace_plugins/etalib/src",
+    "../plugins/agents/src/tai42_agents/claude_code",
+]
 pythonVersion = "3.13"
 typeCheckingMode = "basic"
 reportMissingImports = "warning"

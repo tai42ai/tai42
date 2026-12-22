@@ -16,9 +16,9 @@ sandbox_module: tai42_sandbox_docker
 
 ## Session image
 
-A session image must provide `sh`, the `setsid`, `mkfifo`, `mv`, `rm`, `cat`, `kill`,
-`readlink`, `ls` and `sleep` commands (`sleep` taking a fractional time), `/proc`, and a
-writable `/tmp`. The provider runs every command inside a small shell wrapper that records
+A session image must provide `sh`, the `setsid`, `mkfifo`, `mv`, `rm`, `cat`, `dd`, `kill`,
+`readlink`, `ls` and `sleep` commands (`sleep` taking a fractional time), `env`, `find` and
+`stat` for a directory's listing, `/proc`, and a writable `/tmp`. The provider runs every command inside a small shell wrapper that records
 what the command's output is connected to, in `/tmp/tai-exec.<id>.out`, then starts the
 command in a process group of its own and writes its process id to a file in `/tmp`; a
 wrapper that cannot record the output's connection, or cannot create the small pipe file it
@@ -26,8 +26,9 @@ holds the command's group with, runs nothing and ends the exec with exit code 12
 line on its stderr. The wrapper keeps a small shell process in the command's group until
 the wrapper ends, so the group keeps its id after the command itself has exited, and a stop
 never signals a group id the container has since given to other processes. Stopping a
-running command (on a kill, a timeout, a one-shot call that fails or is cancelled, or an
-interactive start that fails or is cancelled while it attaches) reads the process-id file
+running command (on a kill, a timeout, a one-shot call that fails or is cancelled or whose
+output passes the exec output bound, or an interactive start that fails or is cancelled
+while it attaches) reads the process-id file
 and kills the command's process group: the command stops, and so does every process it
 started that is still in its group, even when the command itself has already exited. A
 process the command started that left its group is never stopped. The stop then looks
@@ -73,9 +74,16 @@ engine also holds the end of every other command's output in the same session, a
 exit codes, until that reader reads on or its output is closed: another command that ends
 meanwhile ends its output with `SandboxError` once its own grace or its kill's time limit
 has passed, and a `kill()` of such a command returns, since the stop's report does not
-wait on the engine. A command still running at its timeout raises
-`SandboxExecTimeoutError` there, whether its output is read or not and however slowly: its
-output is cut there. When its output ends with the timeout's stop, the timeout counts
+wait on the engine. Either command is read up to the exec output bound
+(`TAI_SANDBOX_EXEC_OUTPUT_MAX_BYTES`, default 1 MiB, stdout and stderr counted together).
+A one-shot exec whose output passes the bound is stopped as at its timeout, and its result
+keeps the output up to the bound, is marked `output_truncated` with the bytes dropped
+counted, and carries the command's exit code, or the one the stop read where the command's
+own did not arrive; when neither is known the call raises `SandboxError`. An interactive
+exec whose output passes the bound is ended by a `kill()`, its output cut at the bound and
+its exit marked `output_truncated` the same way. A command still running at its timeout
+raises `SandboxExecTimeoutError` there, whether its output is read or not and however
+slowly: its output is cut there. When its output ends with the timeout's stop, the timeout counts
 every byte of output the command gave, the output still on its way at the timeout
 included; an output that has not ended within 4 s of the stop is noted on the timeout as a
 count that may miss output. When a process the command started still holds the output
@@ -100,6 +108,11 @@ An output whose stream ends before the command's exit status is known raises
 be running, and a `kill()` still stops it. Reading the output of a command whose container
 is gone raises `SandboxError`. An image without a shell cannot run any command.
 
+A persistent session's image must also provide the `head` command, and its user must be able
+to write to `/workspace` and to the spec's `home_path`: the create writes a marker file into
+both disks. The engine gives a new volume the owner of the image's own directory at that path,
+and root where the image has none there.
+
 ## Configuration
 
 The `SANDBOX_DOCKER_` env group. `SANDBOX_DOCKER_HOST` is required (a
@@ -111,12 +124,28 @@ from files, by default on the canonical `/certs/client` mount
 (`SANDBOX_DOCKER_TLS_CERT_PATH`, `SANDBOX_DOCKER_TLS_KEY_PATH` and
 `SANDBOX_DOCKER_TLS_CA_PATH`, defaulting to `/certs/client/cert.pem`, `key.pem` and
 `ca.pem`); the environment carries only those file paths, never the certificate or key
-material. Resource-cap fallbacks (`SANDBOX_DOCKER_DEFAULT_CPU` /
-`SANDBOX_DOCKER_DEFAULT_MEMORY_MB`), the image `SANDBOX_DOCKER_PULL_POLICY`, the
-opt-in egress-firewall readiness probe (`SANDBOX_DOCKER_READINESS_PROBE_ENABLED` /
-`SANDBOX_DOCKER_READINESS_PROBE_IMAGE` /
-`SANDBOX_DOCKER_READINESS_PROBE_TIMEOUT_SECONDS`), and the shared TTL / reap /
-exec-timeout knobs round out the group.
+material. `SANDBOX_DOCKER_NETFILTER_IMAGE` is required too: the image, pinned by digest, of
+the one-shot container that programs the engine's packet filter, the engine's own image,
+which carries `iptables` and `ip6tables`. Resource-cap fallbacks (`SANDBOX_DOCKER_DEFAULT_CPU` /
+`SANDBOX_DOCKER_DEFAULT_MEMORY_MB`), the image `SANDBOX_DOCKER_PULL_POLICY`, and the
+shared reap interval (`SANDBOX_DOCKER_REAP_INTERVAL_SECONDS`) round out the group.
+
+## Prepared environment
+
+A definition naming an `image` is that image as it is. One naming a `base_image` and packages is
+built once on the engine, on the `tai-sbx-egress` network under the filter, as root, into the
+image `tai-env:<the definition's digest>`: `apt-get update` and `apt-get install` for the `apt`
+packages, the `pip` packages in `/opt/tai-env/venv`, the `npm` packages under `/opt/tai-env/node`,
+then the base image's own user again. The installs run under root's own `pip` and `npm`
+configuration in the base image (its files and `ENV`), so its package index, proxy and certificates
+reach them; the packages land under `/opt/tai-env` whatever its `user`, `prefix`, `target` or
+`bin-links` say, while a `root` or `python` it sets moves them as it moves every other install
+there. `python3` with its `venv` module, where the definition names `pip` packages, and `npm`
+with the `node` it runs on, where it names `npm` packages, come from the base image or from the
+definition's own `apt` packages, which install first. The base image carries `apt-get` where the
+definition names `apt` packages, with `env`, the program those steps set their own variables
+through, where it names `pip` or `apt` packages. The tag present is the
+cache's hit; a failed build raises with its last output lines.
 
 ## Security model
 
@@ -124,23 +153,48 @@ exec-timeout knobs round out the group.
   container.
 - Per-session containers hardened with `no-new-privileges`, all capabilities
   dropped, never privileged, and no host bind mount.
-- Single-workspace-mount isolation invariant: a session mounts ONLY its own
-  workspace volume and can never read the engine's mTLS client identity.
-- Network tiers `none` / `internal` / `egress` map onto the engine's network mode;
-  egress default is OPEN, so tool-result data is exfiltratable under open egress
-  (the egress firewall is provisioned by the deployment that runs the engine).
-- Egress-firewall readiness (opt-in): with `SANDBOX_DOCKER_READINESS_PROBE_ENABLED`,
-  a create first proves the engine's egress firewall is in force — a throwaway,
-  unprivileged probe container on the egress tier must not reach the engine's
-  control address and must reach its own resolver — and refuses the create loudly
-  otherwise. Both probe targets are derived, so there is nothing to mis-set.
+- Own-volumes isolation invariant: a session mounts ONLY its own workspace and home
+  volumes and can never read the engine's mTLS client identity.
+- Three tier networks the provider creates on the engine, `tai-sbx-none`, `tai-sbx-internal`
+  and `tai-sbx-egress` (bridges `tai-sbx-none0`, `tai-sbx-int0`, `tai-sbx-egr0`); a session
+  joins its tier's alone and resolves through the engine's embedded resolver.
+- The provider's own packet filter, programmed by the netfilter helper (a one-shot container of
+  `SANDBOX_DOCKER_NETFILTER_IMAGE` on the daemon's network namespace): two chains per tier,
+  reached by the tier's bridge, one from `DOCKER-USER` for what a session sends through the
+  engine host and one from `INPUT` for what it sends to the engine host's own addresses. The
+  chain `INPUT` jumps to only refuses: what the tier reaches goes on to the engine host's own rules. Every tier reaches
+  the engine's resolvers and the engine hosts; `none` nothing more; `internal` the networks `TAI_SANDBOX_INTERNAL_CIDRS`
+  names; `egress` no private range and the public internet, or only `TAI_SANDBOX_EGRESS_ALLOW`'s
+  addresses. A reload rewrites the chains in one transaction per address family and reaches
+  running sessions at once; a reload whose helper run fails ends every running session.
+- A session's own way hosts are accepted in the chains `TAI-SBX-OWN` and `TAI-SBX-OWN-IN`, one
+  of each path, by its container's MAC address, written before the container starts and removed once it is gone.
+- The filter is installed at registration, at every reload, and again by the next create or
+  environment build after the engine restarts, which the provider reads from the end of the
+  engine's event stream; nothing runs on an engine whose filter is not installed.
+- Under open egress, data a session produces can leave for the public internet;
+  `TAI_SANDBOX_EGRESS_ALLOW` narrows it.
 
-## Durability model
+## Disks, sleep and wake
 
-An ephemeral session's workspace is an anonymous volume reaped with the session; a
-persistent session binds a durable named `tai-sbx-<workspace_key>` volume that
-survives the session and its reap, removed only by an explicit unforced teardown.
+An ephemeral session's workspace is an anonymous volume that goes with its container, its home
+the image's own directory at the spec's `home_path`, if it has one. A persistent session binds
+two named volumes, `tai-sbx.<workspace_key>.workspace` at `/workspace` and
+`tai-sbx.<workspace_key>.home` at the spec's `home_path` (any path but `/workspace`), each marked
+with the session's key at its first create. A sleep removes the container and keeps both; a wake
+runs a new container of the wake's spec over them once both markers read the key, and is refused
+`workspace lost: no marker` or `workspace lost: marker of <key>` (the home's the same) otherwise.
+An explicit teardown removes both, unforced. After an engine restart, the recovery removes the
+stopped containers, sleeps the persistent rows and removes the ephemeral ones.
+
 The durable store is provisioned by the deployment that runs the engine.
+
+## Credential channels
+
+The environment a session is created with is held in one file in the container's `/tmp`, which
+the container's user alone reads and which goes with the container; an exec's own environment
+travels at the front of its stdin. Neither is in any description of the container or an exec,
+nor on any command line. `HOME` is the spec's `home_path` unless that environment names another.
 
 See `docs/index.mdx` and the tai-docs operate page for the full settings table and
 deployment topology.

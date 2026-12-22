@@ -30,7 +30,8 @@ class AppVersioning(Protocol):
     """The generic versioned-document store namespace (``app.versioning``).
 
     This is the platform persistence primitive — append-only versions + an active
-    pointer + rollback over an opaque JSONB body, discriminated by ``kind``. Direct
+    pointer + rollback over an opaque JSON body, read back as it was written,
+    discriminated by ``kind``. Direct
     consumers (e.g. AC policies under ``kind="ac_policy"``) reach it here; presets
     reach it through :class:`AppPresets`, never as a new kind.
     """
@@ -73,9 +74,7 @@ class AppPresets(Protocol):
         ``input_map`` (jq, which needs the ``input_schema``) maps the caller's object
         to the base tool's arguments, merged with ``fixed_kwargs``. An ``output_map``
         (jq) maps the base tool's result, and an ``output_schema`` (an object JSON
-        Schema) validates what the caller receives; on an agent base with no output
-        map the ``output_schema`` is baked into the agent's ``response_format``
-        instead (forcing structured output). ``bind`` is async because it must
+        Schema) validates what the caller receives. ``bind`` is async because it must
         resolve the base ``Tool`` object (via ``app.tools.get_tool(base_tool)``) to
         feed the transform.
         """
@@ -142,10 +141,11 @@ class AppPresets(Protocol):
         """Register the write validator for ``base_tool`` (one per base tool; duplicate registration raises).
 
         A base-tool plugin calls this through the ``tai42_app`` handle when its tool
-        module loads. The validator runs on every write that persists a body —
-        create / save-version / rollback — and in the dry-run ``validate`` verdict,
-        so a body its base tool cannot accept is a loud 400 that never persists. A
-        base tool with no registered validator gets no extra check.
+        module loads. The validator is given the preset's name and the body. It runs on
+        every write that persists a body — create / save-version / rollback — and in
+        the dry-run ``validate`` verdict, so a body its base tool cannot accept is a
+        loud 400 that never persists. A base tool with no registered validator gets no
+        extra check.
         """
         ...
 

@@ -4,9 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
-
-from tai42_contract.states.models import StateDoor
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class StateMigrationEntry(BaseModel):
@@ -25,7 +23,7 @@ class StateMigrationEntry(BaseModel):
     program: str
     records: int
     applied_at: datetime
-    door: StateDoor
+    door: str = Field(min_length=1)
     actor: str | None = None
     template: str | None = None
     path: list[str] | None = None

@@ -12,6 +12,7 @@ declarations are read exactly like the platform's own.
 
 from __future__ import annotations
 
+import copy
 import importlib
 import sys
 from collections.abc import Iterator
@@ -26,16 +27,15 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from starlette.types import Message, Receive, Scope, Send
+from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM
 from tai42_contract.app import tai42_app
 from tai42_kit.utils.data import run_jq_first
 
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import role_gate
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
-from tai42_skeleton.access_control.roles import editor_jq, self_service_routes, viewer_jq
+from tai42_skeleton.access_control.role_surface import editor_jq, self_service_routes, viewer_jq
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.user import TaiUser
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
@@ -43,7 +43,7 @@ from tai42_skeleton.app.mount_map import bind_module
 from tai42_skeleton.app.route_registry import _SpecApp, load_api_routes, route_registry
 
 from ..app._fixtures import synthetic_reach_plugin
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 
 @pytest.fixture
@@ -51,8 +51,7 @@ def synthetic_routes() -> Iterator[ModuleType]:
     """Import the made-up plugin's route modules into the process registry, each under its
     item's mount binding; drop their rows afterwards."""
     routes_before = dict(route_registry._routes)
-    shapes = route_registry._shapes.committed()
-    shapes_before = list(shapes)
+    generation_before = copy.deepcopy(route_registry._generation)
     module_names = [name for name, _binding in synthetic_reach_plugin.ROUTE_ITEMS]
     for name in module_names:
         sys.modules.pop(name, None)
@@ -68,7 +67,7 @@ def synthetic_routes() -> Iterator[ModuleType]:
         for name in module_names:
             sys.modules.pop(name, None)
         route_registry._routes = routes_before
-        shapes[:] = shapes_before
+        route_registry._generation = generation_before
         role_gate.reset_route_index()
         verifier_module.reset_registered_reserved_paths()
 
@@ -96,8 +95,9 @@ def test_platform_login_doors_declare_pre_auth() -> None:
         assert meta.public is True, pair  # type: ignore[attr-defined]
 
 
-def test_identity_introspection_route_declares_any_authenticated() -> None:
-    meta = _by_pair()[("GET", "/api/auth/me")]
+@pytest.mark.parametrize("path", ["/api/auth/me", "/api/me/limits", "/api/doors"])
+def test_a_route_any_authenticated_identity_reaches_declares_so(path: str) -> None:
+    meta = _by_pair()[("GET", path)]
     assert meta.any_authenticated is True  # type: ignore[attr-defined]
     assert meta.authed is True  # type: ignore[attr-defined]
 
@@ -105,7 +105,8 @@ def test_identity_introspection_route_declares_any_authenticated() -> None:
 def test_platform_self_service_declarations() -> None:
     # The platform's own caller self-service surfaces under the control plane: every own-key
     # route of the api-keys subtree, the tokens payload, the mint capabilities, the identity
-    # projection, claim-link creation, the read-only scopes listing and logout.
+    # projection, claim-link creation, the read-only scopes listing, logout, the caller's own
+    # per-person limits, and the door registry the nav is built from.
     declared = {
         (method, meta.path)
         for meta in load_api_routes()
@@ -125,6 +126,8 @@ def test_platform_self_service_declarations() -> None:
         ("POST", "/api/auth/api-keys/{user_id}/policy/rollback"),
         ("POST", "/api/auth/api-keys/{user_id}/scopes"),
         ("POST", "/api/auth/logout"),
+        ("GET", "/api/me/limits"),
+        ("GET", "/api/doors"),
     }
 
 
@@ -193,10 +196,14 @@ async def _asgi_ok(_scope: Scope, _receive: Receive, send: Send) -> None:
 
 
 async def _guard_status(monkeypatch, path: str) -> int:
-    """The status the resource guard answers ``path`` with, over the real verifier and no route rows."""
+    """The status the resource guard answers ``path`` with, over the real verifier and no route rows.
+
+    The scoped key's own policy is stored, so the guard's per-request identity rebuild finds it.
+    """
     settings = AccessControlSettings()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    pg = FakeAccessControlPg()
+    pg.add_policy("scoped-key", scopes=["reports"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-scoped-key"})
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
     guard = ResourceGuardMiddleware(
         _asgi_ok, AccessControlVerifier(settings, providers=[]), settings.public_resource_id
     )
@@ -269,8 +276,7 @@ def test_an_operator_prefix_still_feeds_the_pre_auth_skip() -> None:
 async def test_asset_door_is_public_with_the_defaults_empty(monkeypatch, method: str) -> None:
     settings = AccessControlSettings()
     assert settings.always_public_route_patterns == ()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, FakeAccessControlPg(), FakeRedis())
     verifier = AccessControlVerifier(settings, providers=[])
     ids = await verifier.resolve_resource_ids("/api/plugins/acme-panel/studio/assets/index.js", method)
     assert ids == [settings.public_resource_id]
@@ -278,8 +284,7 @@ async def test_asset_door_is_public_with_the_defaults_empty(monkeypatch, method:
 
 async def test_asset_door_unserved_method_falls_to_resolution(monkeypatch) -> None:
     settings = AccessControlSettings()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(FakeAccessControlPg()))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(FakeRedis()))
+    install_access_control_stores(monkeypatch, FakeAccessControlPg(), FakeRedis())
     verifier = AccessControlVerifier(settings, providers=[])
     ids = await verifier.resolve_resource_ids("/api/plugins/acme-panel/studio/assets/index.js", "POST")
     assert settings.public_resource_id not in ids

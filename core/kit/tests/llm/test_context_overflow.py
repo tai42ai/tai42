@@ -4,9 +4,6 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
-
-pytest.importorskip("langgraph")
-
 from langchain.agents.middleware import (
     ContextEditingMiddleware,
     SummarizationMiddleware,
@@ -18,6 +15,7 @@ from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from tai42_contract.app import tai42_app
 from tai42_contract.template import TemplatedText, TemplateNotFoundError
 
+from tai42_kit.backend.testing import StoredTemplates
 from tai42_kit.llm.middleware import context_overflow as co
 from tai42_kit.llm.middleware.context_overflow import (
     areduce_context,
@@ -26,25 +24,10 @@ from tai42_kit.llm.middleware.context_overflow import (
 from tai42_kit.llm.middleware.trimming import TrimmingMiddleware
 
 
-class _FakeResourceManager:
-    """Renders a templated text like the real manager: a stored id from the map (a
-    missing one raises the seam's ``TemplateNotFoundError``), else the inline content."""
-
-    def __init__(self) -> None:
-        self.resources: dict[str, str] = {}
-
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        if text.id is not None:
-            if text.id not in self.resources:
-                raise TemplateNotFoundError(f"references stored id {text.id!r}, which could not be fetched: not stored")
-            return self.resources[text.id]
-        return text.content or ""
-
-
 @contextmanager
 def _bound_manager():
     """Bind an app whose resource manager renders the summary prompt."""
-    fake = _FakeResourceManager()
+    fake = StoredTemplates()
     app = SimpleNamespace(storage=SimpleNamespace(resource_manager=fake))
     with tai42_app.bound(app):
         yield fake
@@ -145,7 +128,7 @@ class TestMiddlewareFactory:
             _patch_summary_build(),
             _bound_manager() as manager,
         ):
-            manager.resources["sum"] = "STORED PROMPT"
+            manager.templates["sum"] = "STORED PROMPT"
             mws = await context_overflow_middlewares()
         assert isinstance(mws[0], SummarizationMiddleware)
         assert mws[0].summary_prompt == "STORED PROMPT"

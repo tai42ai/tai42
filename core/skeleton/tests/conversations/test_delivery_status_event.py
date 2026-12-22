@@ -17,7 +17,7 @@ from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
-from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.channels import ChannelDeliveryError, ChannelNotification
 from tai42_contract.conversations import DeliveryReceipt
 from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
 
@@ -38,7 +38,7 @@ from tai42_skeleton.conversations.models import (
 )
 from tai42_skeleton.conversations.record_scripts import _F_DATA
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
-from tai42_skeleton.conversations.turn import deliver_agent_completion
+from tai42_skeleton.conversations.turn import deliver_tool_completion
 from tai42_skeleton.hooks import cache as hooks_cache
 from tai42_skeleton.runs.chokepoint import delivery_fire
 
@@ -57,6 +57,9 @@ from .conftest import (
 )
 from .test_send_route_delete import _ENDS
 from .test_send_route_delete import _send as _send_ending
+
+# Every ``notify_user`` send also writes the in-app notifications feed; a route is deleted by its owner.
+pytestmark = pytest.mark.usefixtures("sink_redis", "ownership_gate_off")
 
 _IDENTITY = "+15550001111"
 _ADDRESS = "+15550002222"
@@ -141,10 +144,9 @@ def _reply(message_id: str = "m-1", **update) -> ConversationRecord:
     fields: dict = {
         "message_id": message_id,
         "route_name": "line",
-        "door": "channel",
+        "door": "channel:twilio",
         "thread_id": route_thread_id("line", _ADDRESS),
         "client_address": _ADDRESS,
-        "channel": "twilio",
         "our_identity": _IDENTITY,
         "origin": "client",
         "inbound_text": "hi",
@@ -172,7 +174,7 @@ def _api_reply(message_id: str, *, callback: bool) -> ConversationRecord:
     return ConversationRecord(
         message_id=message_id,
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         thread_id="bridge:chat:alice/user-7",
         client_address="alice/user-7",
         caller_principal="alice",
@@ -218,7 +220,7 @@ async def test_a_medium_accepted_reply_fires_provisional_once(lua_env, hooks):
         "thread_id": route_thread_id("line", _ADDRESS),
         "person_id": None,
         "route_name": "line",
-        "door": "channel",
+        "door": "channel:twilio",
         "channel": "twilio",
         "our_identity": _IDENTITY,
         "client_address": _ADDRESS,
@@ -236,9 +238,11 @@ async def test_a_medium_accepted_reply_fires_provisional_once(lua_env, hooks):
     ("receipt", "code", "status"),
     [(DeliveryReceipt.DELIVERED, 2, "delivered"), (DeliveryReceipt.FAILED, 3, "failed")],
 )
-async def test_a_parked_receipt_applied_on_acceptance_fires_the_status_it_landed(receipt, code, status, lua_env, hooks):
+async def test_a_receipt_taken_during_the_send_fires_the_status_it_settled_on_acceptance(
+    receipt, code, status, lua_env, hooks
+):
     await _claimed(lua_env, _reply("m-1"))
-    assert await lua_env.store.ingest_receipt("m-1", "twilio", "w-1", receipt, time.time()) == 2
+    assert await lua_env.store.ingest_receipt("m-1", "w-1", receipt, time.time()) == 2
     assert hooks.landed() == []
 
     assert await lua_env.store.mark_provisional("m-1", sent("w-1"), 1, time.time(), _TOKEN) == code
@@ -260,8 +264,8 @@ async def test_a_grace_confirmation_fires_delivered(lua_env, hooks):
 async def test_a_receipt_fires_the_status_it_settled(receipt, status, lua_env, hooks):
     await _provisional(lua_env, _reply("m-1"))
 
-    assert await lua_env.store.ingest_receipt("m-1", "twilio", "w-1", receipt, time.time()) == 1
-    assert await lua_env.store.ingest_receipt("m-1", "twilio", "w-1", receipt, time.time()) == 0
+    assert await lua_env.store.ingest_receipt("m-1", "w-1", receipt, time.time()) == 1
+    assert await lua_env.store.ingest_receipt("m-1", "w-1", receipt, time.time()) == 0
 
     assert hooks.statuses("m-1") == ["provisional", status]
 
@@ -283,7 +287,7 @@ async def test_a_receipt_landing_right_after_the_acceptance_fires_each_status_on
     await _claimed(lua_env, _reply("m-1"))
 
     async def _receipt() -> None:
-        assert await lua_env.store.ingest_receipt("m-1", "twilio", "w-1", DeliveryReceipt.DELIVERED, time.time()) == 1
+        assert await lua_env.store.ingest_receipt("m-1", "w-1", DeliveryReceipt.DELIVERED, time.time()) == 1
 
     _after_script(lua_env, monkeypatch, "conversations:record:provisional", _receipt)
 
@@ -361,6 +365,20 @@ async def test_an_operator_hand_send_fires_with_no_turn(lua_env, hooks, channel)
     assert payload["provider_message_ids"] == ["out-1"]
 
 
+async def test_deliver_reports_a_record_that_is_gone_as_not_there(lua_env):
+    assert await delivery_module.deliver("no-such-record") is False
+
+
+async def test_deliver_reports_a_record_already_sent_as_there(lua_env, hooks, channel):
+    await lua_env.manager.put_route(_channel_route())
+    await create_record(lua_env.store, _reply("m-1"))
+    assert await delivery_module.deliver("m-1") is True
+
+    assert await delivery_module.deliver("m-1") is True
+
+    assert len(channel.sends) == 1
+
+
 # -- the api door -------------------------------------------------------------------
 
 
@@ -381,7 +399,7 @@ async def test_an_api_door_reply_fires_delivered(lua_env, hooks, monkeypatch):
     for message_id in ("m-poll", "m-callback", "m-wait"):
         [payload] = hooks.landed(message_id)
         assert payload["status"] == "delivered"
-        assert payload["door"] == "api"
+        assert payload["door"] == "api:conversations-messages"
         assert payload["provider_message_ids"] == []
 
 
@@ -413,7 +431,7 @@ async def test_a_send_record_fires_at_its_end(end, status, delete, lua_env, hook
 
 async def test_a_send_record_end_that_finds_it_already_ended_fires_nothing(lua_env, hooks, channel):
     await lua_env.manager.put_route(_channel_route())
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     [record] = await send_records(lua_env)
     hooks.events.clear()
 
@@ -441,10 +459,9 @@ def _ask_send(message_id: str) -> ConversationRecord:
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=route_thread_id("line", _ADDRESS),
         client_address=_ADDRESS,
-        channel="twilio",
         our_identity=_IDENTITY,
         origin="send",
         sent_by="ask",
@@ -491,14 +508,14 @@ async def test_an_ask_reply_landing_right_after_a_failed_end_fires_each_status_o
 
 
 async def test_an_unrecorded_send_fires_nothing(lua_env, hooks, channel):
-    assert await notify_user("hello", channel="twilio", recipient=_ADDRESS) == ["out-1"]
+    assert await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio") == ["out-1"]
 
     assert await send_records(lua_env) == []
     assert hooks.landed() == []
 
 
 async def test_with_no_conversations_store_a_send_fires_nothing(no_store, hooks, channel):
-    assert await notify_user("hello", channel="twilio", recipient=_ADDRESS) == ["out-1"]
+    assert await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio") == ["out-1"]
 
     assert hooks.landed() == []
 
@@ -564,7 +581,7 @@ async def test_a_completion_record_fires_with_the_turn_it_answers(lua_env, hooks
     await lua_env.manager.put_route(_channel_route())
 
     with delivery_fire("cmpl-1"):
-        await deliver_agent_completion(
+        await deliver_tool_completion(
             thread_id=route_thread_id("line", _ADDRESS),
             message_id="t-1",
             inbound_kind="message",

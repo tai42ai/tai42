@@ -4,56 +4,22 @@ the ``list_format`` filter formats a sequence with that locale's CLDR patterns."
 
 from __future__ import annotations
 
-import mimetypes
-
 import pytest
-from tai42_contract.storage import ObjectStat, Storage
 from tai42_contract.template import TemplateBodyError, TemplatedText, TemplateNotFoundError
 
 from tai42_skeleton.storage import StorageRegistry
 from tai42_skeleton.template import ResourceManager
 
-from .._fakes.listing import keys_under
-from .._fakes.template_holders import app_held_templates, app_write_refused_by
-
-
-class _InMemoryStorage(Storage):
-    def __init__(self, items: dict[str, str] | None = None) -> None:
-        self.items: dict[str, str] = dict(items or {})
-
-    async def load(self, path: str) -> str:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(sorted(self.items), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        self.items[path] = content
-
-    async def delete(self, path: str) -> None:
-        self.items.pop(path, None)
-
-    async def delete_dir(self, path: str) -> None:
-        prefix = path.rstrip("/") + "/"
-        for key in [k for k in self.items if k.startswith(prefix)]:
-            del self.items[key]
-
-    async def stat(self, path: str) -> ObjectStat:
-        content_type, _ = mimetypes.guess_type(path)
-        return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
+from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.stored_use import EveryStoredIdUsable
+from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
 
 
 def _manager(items: dict[str, str]) -> ResourceManager:
     registry = StorageRegistry()
 
     @registry.register_storage
-    class Provider(_InMemoryStorage):
+    class Provider(InMemoryTextStorage):
         def __init__(self) -> None:
             super().__init__(items)
 
@@ -61,7 +27,9 @@ def _manager(items: dict[str, str]) -> ResourceManager:
         registry.provider,
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
+        stored_uses=EveryStoredIdUsable,
     )
 
 

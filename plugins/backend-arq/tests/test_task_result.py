@@ -12,31 +12,11 @@ from arq.jobs import JobStatus, ResultNotFound
 from tai42_backend_arq import inspection, pool
 from tai42_backend_arq.settings import TaskFailedError
 
-from .conftest import backend_tools, handle_of, lease_of
-
-
-class _FakeJob:
-    """Stand-in for ``arq.jobs.Job`` driven by canned status/result behavior."""
-
-    def __init__(self, *, statuses: list[JobStatus], result: Any) -> None:
-        # ``statuses`` is consumed one entry per ``status()`` call; the last
-        # entry is repeated once exhausted.
-        self._statuses = list(statuses)
-        self._result = result
-
-    async def status(self) -> JobStatus:
-        if len(self._statuses) > 1:
-            return self._statuses.pop(0)
-        return self._statuses[0]
-
-    async def result(self, timeout: float | None = None) -> Any:
-        if isinstance(self._result, BaseException):
-            raise self._result
-        return self._result
+from .conftest import FakeJob, HangingJob, backend_tools, handle_of, lease_of
 
 
 async def _run(*, statuses: list[JobStatus], result: Any, timeout: float | None) -> Any:
-    job = _FakeJob(statuses=statuses, result=result)
+    job = FakeJob(statuses=statuses, result=result)
     with (
         patch.object(pool, "arq_connection", lease_of(object())),
         patch.object(inspection, "job_handle", handle_of(lambda *_: job)),
@@ -110,29 +90,20 @@ async def test_own_cancellation_propagates_never_reads_as_stored_abort() -> None
     the same ``await job.result()`` as a replayed stored abort. It must
     propagate as the cancellation it is, never convert into a
     ``TaskFailedError``."""
-    entered = asyncio.Event()
-
-    class _HangingJob:
-        async def status(self) -> JobStatus:
-            return JobStatus.complete
-
-        async def result(self, timeout: float | None = None) -> Any:
-            entered.set()
-            await asyncio.Event().wait()
-
+    job = HangingJob(JobStatus.complete)
     with (
         patch.object(pool, "arq_connection", lease_of(object())),
-        patch.object(inspection, "job_handle", handle_of(lambda *_: _HangingJob())),
+        patch.object(inspection, "job_handle", handle_of(lambda *_: job)),
     ):
         task = asyncio.get_running_loop().create_task(backend_tools().backend_task_result("task-1", timeout=5))
-        await entered.wait()
+        await job.entered.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
 
 
 async def test_task_status_returns_enum_value() -> None:
-    job = _FakeJob(statuses=[JobStatus.queued], result=None)
+    job = FakeJob(statuses=[JobStatus.queued], result=None)
     with (
         patch.object(pool, "arq_connection", lease_of(object())),
         patch.object(inspection, "job_handle", handle_of(lambda *_: job)),

@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import pytest
 from pydantic import BaseModel, Field
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.route_registry import RouteAction, RouteMetadata
 from tai42_skeleton.cli.openapi import _operation as _emit_operation
 from tai42_skeleton.cli.openapi import (
     _query_parameters,
 )
-from tai42_skeleton.operations.conversations import MAX_THREAD_PAGE
 
 from .conftest import schemas_for, schemas_for_pairs
 
@@ -25,26 +25,27 @@ def test_the_thread_read_doors_document_their_query_parameters(spec: dict) -> No
     params = {p["name"]: p for p in threads["parameters"]}
     assert params["route_name"]["in"] == "path"
     # The listing also publishes its optional ``status``/``address`` filters.
-    assert {name for name, p in params.items() if p["in"] == "query"} == {"page", "pageSize", "status", "address"}
-    assert params["page"]["required"] is False
-    assert params["pageSize"]["required"] is False
+    assert {name for name, p in params.items() if p["in"] == "query"} == {"cursor", "page_size", "status", "address"}
+    assert params["cursor"]["required"] is False
+    assert params["page_size"]["required"] is False
     assert params["status"]["required"] is False
     assert params["address"]["required"] is False
-    # Both bounds the door enforces: a page below 1 or past MAX_THREAD_PAGE is a 400, so a
-    # generated client refuses the window before the round trip.
-    assert params["page"]["schema"]["minimum"] == 1
-    assert params["page"]["schema"]["maximum"] == MAX_THREAD_PAGE
 
     transcript = spec["paths"]["/api/conversations/{route_name}/transcript"]["get"]
     assert "requestBody" not in transcript
     read = {p["name"]: p for p in transcript["parameters"]}
     # The transcript also publishes its optional ``q`` text filter.
-    assert {name for name, p in read.items() if p["in"] == "query"} == {"thread_id", "page", "pageSize", "order", "q"}
+    assert {name for name, p in read.items() if p["in"] == "query"} == {
+        "thread_id",
+        "cursor",
+        "page_size",
+        "order",
+        "q",
+    }
     # The one required query value: a client generated without it cannot call the door.
     assert read["thread_id"]["required"] is True
     assert read["thread_id"]["schema"]["type"] == "string"
-    assert read["page"]["schema"]["minimum"] == 1
-    assert read["page"]["schema"]["maximum"] == MAX_THREAD_PAGE
+    assert read["cursor"]["required"] is False
     assert read["order"]["required"] is False
     assert read["order"]["schema"]["enum"] == ["asc", "desc"]
 
@@ -86,49 +87,24 @@ _READ_DOOR_QUERIES: dict[str, tuple[set[str], set[str], set[str]]] = {
     "/api/resources/get": ({"resource_id"}, set(), set()),
     "/api/tool-runs": ({"tool_name"}, set(), set()),
     "/api/hooks": (set(), {"topic"}, set()),
-    "/api/connectors/connections": (set(), {"health", "limit"}, set()),
+    "/api/connections": (set(), {"state", "limit"}, set()),
     "/api/observability/metrics": (set(), {"from", "to", "granularity"}, set()),
-    "/api/observability/runs": (
+    "/api/runs": (
         set(),
-        {
-            "from",
-            "to",
-            "tags",
-            "status",
-            "user",
-            "session",
-            "version",
-            "minCost",
-            "maxCost",
-            "minTokens",
-            "maxTokens",
-            "minLatencyMs",
-            "maxLatencyMs",
-            "sort",
-            "dir",
-            "page",
-            "pageSize",
-        },
+        {"preset", "version", "principal", "session", "interaction", "outcome", "from", "to", "cursor", "page_size"},
         set(),
     ),
-    "/api/observability/runs/export": (
+    "/api/runs/export": (
         set(),
         {
+            "preset",
+            "version",
+            "principal",
+            "session",
+            "interaction",
+            "outcome",
             "from",
             "to",
-            "tags",
-            "status",
-            "user",
-            "session",
-            "version",
-            "minCost",
-            "maxCost",
-            "minTokens",
-            "maxTokens",
-            "minLatencyMs",
-            "maxLatencyMs",
-            "sort",
-            "dir",
             "format",
         },
         set(),
@@ -138,7 +114,7 @@ _READ_DOOR_QUERIES: dict[str, tuple[set[str], set[str], set[str]]] = {
         {"q", "kind", "category", "tags", "namespace", "tier", "contract", "sort", "page", "page_size"},
         {"tags"},
     ),
-    "/api/conversations/{route_name}/messages/search": ({"q"}, {"page", "pageSize"}, set()),
+    "/api/conversations/{route_name}/messages/search": ({"q"}, {"cursor", "page_size"}, set()),
 }
 
 
@@ -195,11 +171,9 @@ def test_required_id_query_params_forbid_what_their_door_refuses(
 # generated client offers no choices and cannot refuse a typo before the round trip.
 _CLOSED_QUERY_VALUE_SETS: dict[tuple[str, str, str], list[str]] = {
     ("/api/observability/metrics", "get", "granularity"): ["hour", "day", "week"],
-    ("/api/observability/runs", "get", "status"): ["error", "success"],
-    ("/api/observability/runs", "get", "sort"): ["createdAt", "cost", "latencyMs", "totalTokens"],
-    ("/api/observability/runs", "get", "dir"): ["asc", "desc"],
-    ("/api/observability/runs/export", "get", "format"): ["csv", "json"],
-    ("/api/connectors/connections", "get", "health"): ["healthy", "reconnect_required", "refresh_failing"],
+    ("/api/runs", "get", "outcome"): ["running", "success", "error", "parked", "aborted"],
+    ("/api/runs/export", "get", "format"): ["csv", "json"],
+    ("/api/connections", "get", "state"): ["connected", "expired", "revoked", "error"],
     ("/api/conversations/{route_name}/transcript", "get", "order"): ["asc", "desc"],
 }
 
@@ -224,9 +198,9 @@ def test_no_query_parameter_publishes_a_nullable_schema(spec: dict) -> None:
                 assert {"type": "null"} not in schema.get("anyOf", []), where
                 assert not ("default" in schema and schema["default"] is None), where
     # Not vacuous: an optional param that pydantic renders as ``T | None`` publishes plain ``T``.
-    (tags,) = [p for p in spec["paths"]["/api/observability/runs"]["get"]["parameters"] if p["name"] == "tags"]
-    assert tags["required"] is False
-    assert tags["schema"]["type"] == "string"
+    (preset,) = [p for p in spec["paths"]["/api/runs"]["get"]["parameters"] if p["name"] == "preset"]
+    assert preset["required"] is False
+    assert preset["schema"]["type"] == "string"
 
 
 def test_query_parameters_describe_at_the_parameter_not_in_the_schema(spec: dict) -> None:
@@ -290,6 +264,7 @@ def _probe_meta(
         success_media_types={method: ("application/json",)},
         action=action,
         query_model=query_model,
+        door=TEST_ROUTES_DOOR.name,
     )
 
 

@@ -44,8 +44,6 @@ def _tracked_data_files(member: Path) -> list[str]:
 @pytest.mark.parametrize("member", _members(), ids=lambda p: str(p.relative_to(ROOT)))
 def test_wheel_carries_every_tracked_data_file(member: Path, tmp_path: Path):
     expected = _tracked_data_files(member)
-    if not expected:
-        pytest.skip("no tracked data files under src")
     name = tomllib.loads((member / "pyproject.toml").read_text())["project"]["name"]
     subprocess.run(
         ["uv", "build", "--package", name, "--wheel", "--out-dir", str(tmp_path)],

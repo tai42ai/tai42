@@ -11,20 +11,27 @@ guard denies the request loudly instead of silently.
 
 from __future__ import annotations
 
+from typing import Any, cast
+
 import pytest
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider, AuthIdentity, IdentityProvider
+from tests._route_door import TEST_ROUTES_DOOR
+from tests._route_generations import ProbeRoute, commit_generation, stage_generation
 
-from tai42_skeleton.access_control import policy as policy_module
 from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control import verifier as verifier_module
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.app.route_registry import RouteRegistry
 
-from .conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
+from .conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    install_access_control_stores,
+)
 
 
 async def _probe_handler(request: Request) -> Response:
@@ -52,6 +59,7 @@ def _build_registry(*entries: tuple[str, list[str], bool]) -> RouteRegistry:
             response_model=None,
             no_body_reason="test fixture: response body not under test",
             public=public,
+            door=TEST_ROUTES_DOOR.name,
         )
     return registry
 
@@ -99,19 +107,14 @@ class _MintProvider(ApiKeyIdentityProvider):
     async def update_description(self, user_id: str, description: str) -> bool:  # pragma: no cover - unused
         return False
 
+    async def has_identity(self, user_id: str) -> bool:  # pragma: no cover - unused
+        raise NotImplementedError
+
     async def list_identities(self) -> list[tuple[str, str]]:  # pragma: no cover - unused
         return []
 
 
-@pytest.fixture(autouse=True)
-def _isolate_registered_reserved_memo():
-    """Drop the module-level SPA-shell reserved-set memo around each test: it outlives any
-    single verifier instance, so a warmed or faked surface would leak into the next test."""
-    verifier_module.reset_registered_reserved_paths()
-    try:
-        yield
-    finally:
-        verifier_module.reset_registered_reserved_paths()
+pytestmark = pytest.mark.usefixtures("isolate_reserved_paths_memo")
 
 
 def _verifier(settings: AccessControlSettings | None = None, identity=None) -> AccessControlVerifier:
@@ -120,8 +123,7 @@ def _verifier(settings: AccessControlSettings | None = None, identity=None) -> A
 
 def _wire(monkeypatch, pg: FakeAccessControlPg, redis: FakeRedis | None = None) -> None:
     """Route/pattern reads → the fake PG store; the version read → the fake Redis."""
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis or FakeRedis()))
+    install_access_control_stores(monkeypatch, pg, redis or FakeRedis())
 
 
 async def test_verify_token_returns_access_token_for_identity():
@@ -222,8 +224,7 @@ async def test_always_public_path_short_circuits_without_store_query(monkeypatch
     pg = FakeAccessControlPg()
     pg.fault = ("SELECT", RuntimeError("store must not be queried"))
     redis = FakeRedis(raise_get=RuntimeError("version must not be read"))
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
     v = _verifier(settings)
     assert await v.resolve_resource_ids("/portal/form") == [settings.public_resource_id]
     assert await v.resolve_resource_ids("/portal") == [settings.public_resource_id]
@@ -358,6 +359,16 @@ async def test_public_exact_and_protected_pattern_both_resolve(monkeypatch):
     assert set(await v.resolve_resource_ids("/mixed")) == {"public", "protected"}
 
 
+async def test_every_row_of_one_pattern_resolves(monkeypatch):
+    settings = AccessControlSettings()
+    pg = FakeAccessControlPg()
+    pg.add_route("/protected-template", "protected", pattern=r"^/mixed$")
+    pg.add_route("/public-template", "public", pattern=r"^/mixed$")
+    _wire(monkeypatch, pg)
+    v = _verifier(settings)
+    assert set(await v.resolve_resource_ids("/mixed")) == {"public", "protected"}
+
+
 async def test_public_auto_normalized_and_protected_explicit_pattern_both_resolve(monkeypatch):
     # Same deny-wins guarantee across the auto-normalized tier and an explicit
     # pattern: an auto-normalized public match must not short-circuit past a
@@ -449,15 +460,12 @@ async def test_route_repoint_visible_to_warm_cache_after_version_bump(monkeypatc
     """A route re-point via management is visible to a second reader the instant
     the policy version is bumped, WITHOUT waiting out the cache ttl — the verifier
     route cache is version-aware, mirroring the policy cache."""
-    from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
+    from tai42_skeleton.access_control import management
 
     settings = AccessControlSettings()
     pg = FakeAccessControlPg()
     redis = FakeRedis(strings={})
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
 
     await management.add_url_to_scope("weak", "/admin")
     v = _verifier(settings)
@@ -478,15 +486,12 @@ async def test_route_repoint_visible_to_warm_cache_after_version_bump(monkeypatc
 async def test_dynamic_pattern_change_visible_after_version_bump(monkeypatch):
     """The dynamic-pattern cache is version-aware too: a pattern registered after
     the cache warmed is visible once the version is bumped, without the ttl."""
-    from tai42_skeleton.access_control import api_key_lifecycle, policy_version
+    from tai42_skeleton.access_control import policy_version
 
     settings = AccessControlSettings()
     pg = FakeAccessControlPg()
     redis = FakeRedis(strings={})
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
+    install_access_control_stores(monkeypatch, pg, redis)
 
     v = _verifier(settings)
     # Warm the dynamic-pattern cache while empty.
@@ -530,27 +535,16 @@ async def test_spa_fallback_only_fires_for_get(monkeypatch):
     assert await v.resolve_resource_ids("/agents") == []
 
 
-async def test_spa_fallback_skips_registered_operational_routes(monkeypatch):
-    # The SPA-shell fallback never opens a REGISTERED route: a GET to a registered non-/api
-    # route is in the DERIVED reserved set, so the shell tier skips it. Proven with a
-    # NON-PUBLIC fake registry — /health, /ready are registered AUTHED, so the declared-public
-    # tier does not fire either — and with no route row they resolve to nothing, which is only
-    # possible if the shell tier refused to open a registered path.
-    from types import SimpleNamespace
+@pytest.mark.usefixtures("route_registry_restored")
+def test_spa_fallback_skips_registered_operational_routes():
+    # The SPA-shell fallback never opens a REGISTERED route: a GET to a served non-/api
+    # route is in the DERIVED reserved set, so the shell tier skips it.
+    from tai42_skeleton.app.route_registry import route_registry
 
-    fake_routes = [
-        SimpleNamespace(path="/health", methods=("GET",), mounted=False),
-        SimpleNamespace(path="/ready", methods=("GET",), mounted=False),
-    ]
-    monkeypatch.setattr(verifier_module, "load_all_routes", lambda: fake_routes)
-    monkeypatch.setattr(
-        verifier_module, "route_registry", _build_registry(("/health", ["GET"], False), ("/ready", ["GET"], False))
-    )
+    commit_generation(route_registry, ProbeRoute("/health"), ProbeRoute("/ready"))
     settings = AccessControlSettings()
-    _wire(monkeypatch, FakeAccessControlPg())
-    v = _verifier(settings)
     for path in ("/health", "/ready"):
-        assert await v.resolve_resource_ids(path, method="GET") == []
+        assert verifier_module.spa_shell_fallback_admits(path, "GET", settings) is False
 
 
 async def test_spa_fallback_skips_openapi_via_supplement(monkeypatch):
@@ -595,68 +589,80 @@ async def test_spa_fallback_master_switch_off(monkeypatch):
     assert await v.resolve_resource_ids("/agents", method="GET") == []
 
 
+@pytest.mark.usefixtures("route_registry_restored")
 async def test_spa_reserved_set_is_derived_not_static(monkeypatch):
     # A NEWLY registered non-/api GET route is automatically in the derived reserved set
     # (the fallback skips it) with NO settings change — pins the no-static-list property.
-    from types import SimpleNamespace
+    from tai42_skeleton.app.route_registry import route_registry
 
-    fake_routes = [
-        SimpleNamespace(path="/newpage", methods=("GET",), mounted=False),
-        SimpleNamespace(path="/api/agents", methods=("GET",), mounted=False),  # /api excluded
-        SimpleNamespace(path="/webhook/{topic}", methods=("GET",), mounted=False),  # templated excluded
-    ]
-    monkeypatch.setattr(verifier_module, "load_all_routes", lambda: fake_routes)
+    commit_generation(
+        route_registry,
+        ProbeRoute("/newpage"),
+        ProbeRoute("/api/agents"),  # /api excluded
+        ProbeRoute("/webhook/{topic}"),  # templated excluded
+    )
+    assert verifier_module.served_reserved_get_paths() == frozenset({"/newpage"})
     settings = AccessControlSettings()
     _wire(monkeypatch, FakeAccessControlPg())
     v = _verifier(settings)
-    # The freshly declared route is reserved (gated) with no static list edit.
-    assert await v.resolve_resource_ids("/newpage", method="GET") == []
+    # The freshly declared route is reserved with no static list edit: the shell tier skips it
+    # and the declared-protection tier gates it.
+    assert verifier_module.spa_shell_fallback_admits("/newpage", "GET", settings) is False
+    assert await v.resolve_resource_ids("/newpage", method="GET") == ["*"]
     # A genuinely unmapped, unregistered path still reaches the shell.
     assert await v.resolve_resource_ids("/otherpage", method="GET") == [settings.public_resource_id]
 
 
-def test_mounted_transport_surfaces_are_not_in_the_derived_reserved_set(monkeypatch):
+def test_mounted_transport_surfaces_are_not_in_the_derived_reserved_set():
     # A mounted transport path is concrete, non-/api and GET — the shape the derivation
     # otherwise reserves — but the SPA shell never answers for it: its mount matches first
     # and gates it on the credential. It is no part of the shell's reserved set.
     from types import SimpleNamespace
 
-    monkeypatch.setattr(
-        verifier_module,
-        "load_all_routes",
-        lambda: [
-            SimpleNamespace(path="/sse", methods=("GET",), mounted=True),
-            SimpleNamespace(path="/ready", methods=("GET",), mounted=False),
-        ],
-    )
-    assert verifier_module.registered_reserved_get_paths() == frozenset({"/ready"})
+    routes = [
+        SimpleNamespace(path="/sse", methods=("GET",), mounted=True),
+        SimpleNamespace(path="/ready", methods=("GET",), mounted=False),
+    ]
+    assert verifier_module.registered_reserved_get_paths(cast(Any, routes)) == frozenset({"/ready"})
 
 
-async def test_reload_added_route_not_served_anonymously_after_reset(monkeypatch):
+@pytest.mark.usefixtures("route_registry_restored")
+async def test_a_reload_added_route_is_reserved_once_its_generation_commits(monkeypatch):
     # The HTTP-edge verifier is built once and baked into the ASGI stack, so the same
-    # instance answers across a reload: its reserved set must not stay frozen on the
-    # pre-reload surface, or a reload-added route is served the anonymous SPA shell.
-    from types import SimpleNamespace
+    # instance answers across a reload: its reserved set follows the committed generation,
+    # or a reload-added route is served the anonymous SPA shell.
+    from tai42_skeleton.app.route_registry import route_registry
 
     settings = AccessControlSettings()
     _wire(monkeypatch, FakeAccessControlPg())
     v = _verifier(settings)  # one persistent verifier across the reload
 
-    # Pre-reload surface: /status is NOT a registered route, so a GET reaches the shell.
-    monkeypatch.setattr(verifier_module, "load_all_routes", list)
+    # Pre-reload surface: /status is NOT a served route, so a GET reaches the shell.
+    commit_generation(route_registry)
     assert await v.resolve_resource_ids("/status", method="GET") == [settings.public_resource_id]
 
-    # The reload re-imports a router that registers an authed GET /status.
-    monkeypatch.setattr(
-        verifier_module, "load_all_routes", lambda: [SimpleNamespace(path="/status", methods=("GET",), mounted=False)]
-    )
-
-    # Until the reset drops it the memo is stale, so /status still gets the anonymous shell.
+    # The reload builds a generation that serves an authed GET /status: the epoch serves it
+    # only once that generation commits.
+    stage_generation(route_registry, ProbeRoute("/status"))
     assert await v.resolve_resource_ids("/status", method="GET") == [settings.public_resource_id]
+    route_registry.commit_staging()
+    assert verifier_module.spa_shell_fallback_admits("/status", "GET", settings) is False
+    assert await v.resolve_resource_ids("/status", method="GET") == ["*"]
 
-    # After the reload's drop the same verifier derives /status into the reserved set.
-    verifier_module.reset_registered_reserved_paths()
-    assert await v.resolve_resource_ids("/status", method="GET") == []
+
+def test_the_served_reserved_set_follows_the_committed_generation(route_registry_restored: None) -> None:
+    # A route served by one generation and left out of the next is reserved while served and
+    # reaches the shell once the next generation commits, though the dedup map keeps it.
+    from tai42_skeleton.app.route_registry import route_registry
+
+    settings = AccessControlSettings()
+    commit_generation(route_registry, ProbeRoute("/probe-status"))
+    assert verifier_module.spa_shell_fallback_admits("/probe-status", "GET", settings) is False
+
+    commit_generation(route_registry)
+
+    assert any(meta.path == "/probe-status" for meta in route_registry.routes())
+    assert verifier_module.spa_shell_fallback_admits("/probe-status", "GET", settings) is True
 
 
 # -- Canonicalization bypass corpus: one canonical form, segment-aware prefixes
@@ -774,7 +780,6 @@ async def test_unregistered_path_is_not_public_even_if_acknowledged(monkeypatch)
     # finds no route and, with the SPA-shell fallback OFF so nothing masks the result, an
     # acknowledged-but-unregistered /health resolves to nothing.
     monkeypatch.setattr(verifier_module, "route_registry", RouteRegistry())  # empty registry
-    monkeypatch.setattr(verifier_module, "load_all_routes", list)
     settings = AccessControlSettings(spa_shell_public=False)
     assert "/health" in settings.acknowledged_public_routes
     _wire(monkeypatch, FakeAccessControlPg())
@@ -912,49 +917,49 @@ async def test_unregistered_api_path_still_fails_closed(monkeypatch):
     assert await v.resolve_resource_ids("/api/does-not-exist", method="GET") == []
 
 
+@pytest.mark.usefixtures("route_registry_restored")
 async def test_declared_protection_tier_claims_a_mounted_transport_from_the_registry(monkeypatch):
     """A registered MOUNTED transport (an MCP/SSE/sub-MCP surface) the operator mapped to no
     row resolves to the universal scope via the registry-derived mounted matcher. The matcher
-    is built from the LIVE registry pass, so a CONFIGURED (non-default) transport path is
+    is built from the served generation, so a CONFIGURED (non-default) transport path is
     covered with no hard-coded literal. A GET here would otherwise fall to the public SPA shell
-    (it is not under /api or /mcp); the tier claims it as an authenticated surface instead —
-    the signed-off transport tightening. A method the mount does not serve stays unresolved."""
+    (it is not under /api or /mcp); the tier claims it as an authenticated surface instead. A
+    method the mount does not serve stays unresolved."""
+    import tai42_skeleton.routers.plugins  # noqa: F401 — the Studio catch-all
     from tai42_skeleton.access_control import role_gate
-    from tai42_skeleton.app.route_registry.registry import RouteRegistry
+    from tai42_skeleton.app.route_registry import route_registry
 
-    tmp = RouteRegistry()
-    tmp.record_mounted(path="/xport-sse", methods=["GET"], name="x-sse", summary="transport")
+    route_registry.record_mounted(
+        path="/xport-sse", methods=["GET"], name="x-sse", summary="transport", door=TEST_ROUTES_DOOR.name
+    )
     # A TEMPLATED sub-MCP mount (``/xport-app/{path:path}``) — a concrete GET beneath it must
-    # also win over the catch-all (the sub-MCP GET exposure the fix closes).
-    tmp.record_mounted(path="/xport-app/{path:path}", methods=["GET"], name="x-app", summary="sub-mcp")
-    sse_mount = next(m for m in tmp.routes() if m.path == "/xport-sse")
-    app_mount = next(m for m in tmp.routes() if m.path == "/xport-app/{path:path}")
+    # also win over the catch-all, else a GET beneath the sub-MCP mount stays shell-public.
+    route_registry.record_mounted(
+        path="/xport-app/{path:path}", methods=["GET"], name="x-app", summary="sub-mcp", door=TEST_ROUTES_DOOR.name
+    )
+    served = route_registry.live_routes()
+    sse_mount = next(m for m in served if m.path == "/xport-sse")
+    app_mount = next(m for m in served if m.path == "/xport-app/{path:path}")
     # a mount is always an authenticated surface
     assert sse_mount.mounted
     assert sse_mount.authed
     assert app_mount.mounted
     assert app_mount.authed
+    # The served generation carries the public SPA catch-all ``/{spa_path:path}`` that matches
+    # every GET path ALONGSIDE the mounts — a mount must win over the catch-all, else a GET
+    # transport stays shell-public.
+    assert any(m.public and "{" in m.path for m in served), "expected the SPA catch-all in the registry"
 
-    # Include the REAL registry (which carries the public SPA catch-all ``/{spa_path:path}``
-    # that matches every GET path) ALONGSIDE the mounts — a mount must win over the
-    # catch-all, else a GET transport stays shell-public (the fresh-deploy transport bug).
-    real_routes = list(role_gate.load_all_routes())
-    assert any(m.public and "{" in m.path for m in real_routes), "expected the SPA catch-all in the registry"
-    monkeypatch.setattr(role_gate, "load_all_routes", lambda: [*real_routes, sse_mount, app_mount])
-    role_gate.reset_route_index()
-    try:
-        # The served-surface resolver returns the MOUNT, not the catch-all, for the GET.
-        served = role_gate.resolve_served_surface("/xport-sse", "GET")
-        assert served is not None
-        assert served.mounted
-        assert served.authed
+    # The served-surface resolver returns the MOUNT, not the catch-all, for the GET.
+    surface = role_gate.resolve_served_surface("/xport-sse", "GET")
+    assert surface is not None
+    assert surface.mounted
+    assert surface.authed
 
-        v = _verifier()
-        _wire(monkeypatch, FakeAccessControlPg(), FakeRedis())
-        # Concrete mount and a concrete path beneath the templated mount both → universal scope.
-        assert await v.resolve_resource_ids("/xport-sse", method="GET") == ["*"]
-        assert await v.resolve_resource_ids("/xport-app/some/tool", method="GET") == ["*"]
-        # A method the mount does not serve is not a served surface → nothing (CASE A).
-        assert await v.resolve_resource_ids("/xport-sse", method="POST") == []
-    finally:
-        role_gate.reset_route_index()
+    v = _verifier()
+    _wire(monkeypatch, FakeAccessControlPg(), FakeRedis())
+    # Concrete mount and a concrete path beneath the templated mount both → universal scope.
+    assert await v.resolve_resource_ids("/xport-sse", method="GET") == ["*"]
+    assert await v.resolve_resource_ids("/xport-app/some/tool", method="GET") == ["*"]
+    # A method the mount does not serve is not a served surface → nothing (CASE A).
+    assert await v.resolve_resource_ids("/xport-sse", method="POST") == []

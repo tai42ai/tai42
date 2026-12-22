@@ -7,21 +7,25 @@ awaits each ``healthcheck()`` (any failure fails the boot loudly);
 provider is left out of the resolution chain;
 ``check_accounts_providers_need_access_control`` refuses to boot when an accounts
 provider is registered while access control is off; ``check_always_public_routes`` enumerates
-the always-public login surface and refuses an authed mount beneath it.
+the always-public login surface and refuses an authed mount beneath it; ``seed_roles`` and
+``seed_deployment_principal`` seed the role templates and the deployment's own principal when
+the skeleton store is configured.
 """
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from types import SimpleNamespace
 
 import pytest
 from pydantic import BaseModel
 from tai42_contract.access_control.identity import AuthIdentity, IdentityProvider
-from tai42_contract.accounts.models import LoginMethod, MemberAction, MemberListing, SessionRevocation
+from tai42_contract.accounts.models import LoginMethod, MemberAction, MemberEntry, MemberListing, SessionRevocation
 from tai42_contract.accounts.provider import AccountsProvider
 from tai42_kit.access_control import registry
 from tai42_kit.accounts import registry as accounts_registry
 from tai42_kit.settings import reset_all_settings
+from tests._route_generations import ProbeRoute, commit_generation, record_route, stage_generation
 
 import tai42_skeleton.access_control.startup as startup
 from tai42_skeleton.access_control.startup import (
@@ -32,9 +36,14 @@ from tai42_skeleton.access_control.startup import (
     check_raw_path_routes_resolvable,
     check_spa_shell_public,
     probe_identity_provider,
+    seed_deployment_principal,
     seed_roles,
     validate_declared_display_names,
 )
+from tai42_skeleton.access_control.user import DEPLOYMENT_CREATED_BY, DEPLOYMENT_KIND, DEPLOYMENT_PRINCIPAL
+
+from .._fakes.memory_versioned_store import MemoryVersionedStore
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 # -- provider healthcheck probe ----------------------------------------------
 
@@ -57,9 +66,9 @@ class _SpyProvider(IdentityProvider):
 
 def _bind_providers(monkeypatch: pytest.MonkeyPatch, providers: dict[str, IdentityProvider], names: list[str]) -> None:
     # Point the configured chain at the given spies and reset the settings cache so the
-    # probe resolves them. The autouse registry fixture restores the baseline afterwards.
+    # probe resolves them.
     for name, spy in providers.items():
-        registry._PROVIDERS._generation.committed()[name] = lambda _settings, spy=spy: spy
+        registry.register_identity_provider(name, lambda _settings, spy=spy: spy)
     import json
 
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", json.dumps(names))
@@ -102,7 +111,7 @@ async def test_provider_probe_first_failure_propagates(monkeypatch: pytest.Monke
 async def test_provider_probe_raises_when_no_identity_provider_registered(monkeypatch: pytest.MonkeyPatch) -> None:
     # Gate enabled, chain DERIVED (no env) and the registry empty: no credential could ever
     # authenticate, so the boot fails loudly rather than minting a dead gate.
-    registry._PROVIDERS._generation.committed().clear()
+    registry.reset_registry()
     monkeypatch.delenv("ACCESS_CONTROL_AUTH_PROVIDERS", raising=False)
     reset_all_settings()
     try:
@@ -132,6 +141,9 @@ class _FakeAccountsProvider(AccountsProvider):
     async def list_members(self) -> MemberListing:
         return MemberListing(members=[], invites=[])
 
+    async def member_of(self, principal_id: str) -> MemberEntry | None:
+        return None
+
     def member_actions(self) -> list[MemberAction]:
         return []
 
@@ -145,25 +157,23 @@ class _FakeAccountsProvider(AccountsProvider):
 async def test_registered_but_unconfigured_accounts_provider_fails_boot(monkeypatch: pytest.MonkeyPatch) -> None:
     # A registered accounts provider missing from the chain would mint sessions that
     # never authenticate — boot must fail loudly naming it.
-    accounts_registry._PROVIDERS._generation.committed()["acct"] = _FakeAccountsProvider
+    accounts_registry.register_accounts_provider("acct", _FakeAccountsProvider)
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["redis"]')
     reset_all_settings()
     try:
         with pytest.raises(RuntimeError, match="acct"):
             await check_accounts_providers_configured()
     finally:
-        accounts_registry._PROVIDERS._generation.committed().pop("acct", None)
         reset_all_settings()
 
 
 async def test_configured_accounts_provider_passes(monkeypatch: pytest.MonkeyPatch) -> None:
-    accounts_registry._PROVIDERS._generation.committed()["acct"] = _FakeAccountsProvider
+    accounts_registry.register_accounts_provider("acct", _FakeAccountsProvider)
     monkeypatch.setenv("ACCESS_CONTROL_AUTH_PROVIDERS", '["acct"]')
     reset_all_settings()
     try:
         await check_accounts_providers_configured()  # no raise
     finally:
-        accounts_registry._PROVIDERS._generation.committed().pop("acct", None)
         reset_all_settings()
 
 
@@ -238,7 +248,7 @@ def test_display_name_validation_passes_single_line_names_and_skips_plain_identi
 async def test_seed_roles_seeds_when_skeleton_database_configured(monkeypatch: pytest.MonkeyPatch) -> None:
     # Access control is enabled and the skeleton database is configured, so the boot
     # seeds the default role templates into the versioned store.
-    import tai42_skeleton.access_control.roles as roles
+    import tai42_skeleton.access_control.role_surface as role_surface
 
     seeded = False
 
@@ -247,7 +257,7 @@ async def test_seed_roles_seeds_when_skeleton_database_configured(monkeypatch: p
         seeded = True
 
     monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    monkeypatch.setattr(roles, "seed_default_roles", _seed)
+    monkeypatch.setattr(role_surface, "seed_default_roles", _seed)
     await seed_roles()
     assert seeded is True
 
@@ -255,14 +265,74 @@ async def test_seed_roles_seeds_when_skeleton_database_configured(monkeypatch: p
 async def test_seed_roles_skips_when_no_versioned_store(monkeypatch: pytest.MonkeyPatch) -> None:
     # Roles live in the versioned document store, so a deployment with the skeleton
     # database unconfigured seeds nothing and never opens a Postgres connection at boot.
-    import tai42_skeleton.access_control.roles as roles
+    import tai42_skeleton.access_control.role_surface as role_surface
 
     async def _seed() -> None:
         raise AssertionError("seed_default_roles must not run without a versioned store")
 
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
-    monkeypatch.setattr(roles, "seed_default_roles", _seed)
+    monkeypatch.setattr(role_surface, "seed_default_roles", _seed)
     await seed_roles()  # no raise, no seed
+
+
+# -- the deployment's own principal seed ----------------------------------------
+
+
+@pytest.fixture
+def access_control_store(monkeypatch: pytest.MonkeyPatch) -> FakeAccessControlPg:
+    """The access-control stores over a fake Postgres and Redis, and an empty in-memory versioned store; no seed."""
+    import tai42_skeleton.versioning as versioning_module
+
+    pg = FakeAccessControlPg()
+    install_access_control_stores(monkeypatch, pg, FakeRedis(strings={}))
+    roles_store = MemoryVersionedStore()
+    monkeypatch.setattr(versioning_module, "versioned_store", lambda: roles_store)
+    return pg
+
+
+async def test_seed_deployment_principal_creates_its_row_under_the_editor_role(
+    access_control_store: FakeAccessControlPg,
+) -> None:
+    from tai42_skeleton.access_control import role_surface, roles
+
+    await role_surface.seed_default_roles()
+    await seed_deployment_principal()
+
+    row = access_control_store.principal(DEPLOYMENT_PRINCIPAL)
+    assert (row["kind"], row["display_name"], row["created_by"], row["disabled"]) == (
+        DEPLOYMENT_KIND,
+        DEPLOYMENT_PRINCIPAL,
+        DEPLOYMENT_CREATED_BY,
+        False,
+    )
+    assert await roles.principal_roles([DEPLOYMENT_PRINCIPAL]) == {DEPLOYMENT_PRINCIPAL: roles.EDITOR_ROLE}
+
+
+async def test_seed_deployment_principal_leaves_an_edited_policy_as_it_is(
+    access_control_store: FakeAccessControlPg,
+) -> None:
+    from tai42_skeleton.access_control import role_surface, roles
+
+    await role_surface.seed_default_roles()
+    await seed_deployment_principal()
+    await roles.apply_role(DEPLOYMENT_PRINCIPAL, "viewer")
+    edited = access_control_store.policy_body(DEPLOYMENT_PRINCIPAL)
+
+    await seed_deployment_principal()
+
+    assert access_control_store.policy_body(DEPLOYMENT_PRINCIPAL) == edited
+    assert [row["user_id"] for row in access_control_store.principals] == [DEPLOYMENT_PRINCIPAL]
+
+
+async def test_seed_deployment_principal_skips_when_no_skeleton_store(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tai42_skeleton.access_control.principal_lifecycle as principal_lifecycle
+
+    async def _seed(role: str) -> bool:
+        raise AssertionError("seed_deployment_principal must not run without a skeleton store")
+
+    monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
+    monkeypatch.setattr(principal_lifecycle, "seed_deployment_principal", _seed)
+    await seed_deployment_principal()  # no raise, no seed
 
 
 # -- canonical route-row audit -------------------------------------------------
@@ -384,13 +454,13 @@ def _bind_spa_check(
     acknowledged: tuple[str, ...] = (),
     spa_shell_public: bool = True,
 ) -> None:
-    """Point ``check_spa_shell_public`` at fixed route metadata + a fixed derived reserved
-    set + fixed settings. The audit reads only ``.path``/``.methods``/``.authed`` per route."""
+    """Point ``check_spa_shell_public`` at fixed route metadata as the generation being built + a fixed
+    derived reserved set + fixed settings. The audit reads only ``.path``/``.methods``/``.authed`` per route."""
     import tai42_skeleton.access_control.verifier as verifier_module
     from tai42_skeleton.app import route_registry as rr
 
-    monkeypatch.setattr(rr.route_registry, "routes", lambda: routes)
-    monkeypatch.setattr(verifier_module, "registered_reserved_get_paths", lambda: frozenset(derived))
+    monkeypatch.setattr(rr.route_registry, "pending_routes", lambda: routes)
+    monkeypatch.setattr(verifier_module, "registered_reserved_get_paths", lambda _routes: frozenset(derived))
     monkeypatch.setattr(
         startup,
         "access_control_settings",
@@ -536,9 +606,9 @@ async def test_spa_check_fails_on_templated_authed_route(monkeypatch: pytest.Mon
 
 
 async def test_spa_check_fails_on_unacknowledged_templated_public_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A TEMPLATED authed=False non-/api route (the webhook door, served POST and GET) is no
-    # longer skipped: unacknowledged, it halts boot exactly like a concrete public-by-declaration
-    # route — and now it is audited on every method, not its GET alone.
+    # A TEMPLATED authed=False non-/api route (the webhook route, served POST and GET) is not
+    # skipped: unacknowledged, it halts boot exactly like a concrete public-by-declaration
+    # route, and it is audited on every method, not its GET alone.
     _bind_spa_check(monkeypatch, [_meta("/universal_webhook/{topic}", ("POST", "GET"), False)], derived=set())
     with pytest.raises(RuntimeError, match=r"/universal_webhook/\{topic\}"):
         await check_spa_shell_public()
@@ -560,17 +630,17 @@ async def test_spa_check_passes_acknowledged_templated_route(monkeypatch: pytest
 
 
 async def test_spa_check_fails_on_unacknowledged_post_only_public_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    # A POST-only authed=False non-/api route serves NO GET, so the old GET-only audit never
-    # saw it. The audit now covers every method: an unacknowledged public POST door halts boot
-    # the same conscious-review step the GET doors require, which is what keeps the boot gate
-    # from weakening when the declared-public tier opens public POST doors.
+    # A POST-only authed=False non-/api route serves NO GET. The audit covers every method: an
+    # unacknowledged public POST route halts boot the same conscious-review step the GET routes
+    # require, which is what keeps the boot gate from weakening when the declared-public tier
+    # opens public POST routes.
     _bind_spa_check(monkeypatch, [_meta("/inbound", ("POST",), False)], derived=set())
     with pytest.raises(RuntimeError, match="/inbound"):
         await check_spa_shell_public()
 
 
 async def test_spa_check_passes_acknowledged_post_only_route(monkeypatch: pytest.MonkeyPatch) -> None:
-    # The same POST-only public door, acknowledged by its registered template, passes boot.
+    # The same POST-only public route, acknowledged by its registered template, passes boot.
     _bind_spa_check(monkeypatch, [_meta("/inbound", ("POST",), False)], derived=set(), acknowledged=("/inbound",))
     await check_spa_shell_public()  # no raise
 
@@ -583,74 +653,126 @@ async def test_spa_check_passes_a_post_only_authed_route(monkeypatch: pytest.Mon
     await check_spa_shell_public()  # no raise
 
 
-async def test_spa_check_passes_on_offline_whole_package_surface() -> None:
-    # EARLY-WARNING over the WHOLE package, not just a started deployment's effective router
-    # set. The boot audit iterates ``route_registry.routes()`` as populated by a STARTED
-    # process — its manifest's effective router set — so a misconfigured TURNED-OFF route
-    # (an authed=False non-/api GET that is not acknowledged) escapes it and only trips the
-    # boot once turned on. Here the whole ``tai42_skeleton.routers`` package is enumerated
-    # OFFLINE: ``load_all_routes`` imports every router module under the no-op spec harness,
-    # where routes are INSPECTED, never served, and records them into the process-wide
-    # registry. Running the REAL classifier — ``check_spa_shell_public`` reused verbatim so
-    # this can never drift from the boot rules — with the DEFAULT acknowledged-public
-    # settings must place every whole-package non-/api/non-/mcp GET route in a valid
-    # spa-shell bucket (acknowledged-public, or authed-and-derived-reserved). A misconfigured
-    # OFF route would FAIL here even though the effective-only boot audit would not see it.
-    from tai42_skeleton.app.route_registry import load_all_routes
+@pytest.fixture
+def whole_package_building(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Import the whole router package offline; the audits judge every route it recorded as the generation built."""
+    from tai42_skeleton.app import route_registry as rr
 
+    rr.load_all_routes()
+    monkeypatch.setattr(rr.route_registry, "pending_routes", rr.route_registry.routes)
+
+
+async def test_spa_check_passes_on_offline_whole_package_surface(whole_package_building: None) -> None:
+    # EARLY-WARNING over the WHOLE package, not just a started deployment's effective router
+    # set. The boot audit judges the generation a STARTED process builds — its manifest's
+    # effective router set — so a misconfigured TURNED-OFF route (an authed=False non-/api GET
+    # that is not acknowledged) escapes it and only trips the boot once turned on. Here the
+    # whole ``tai42_skeleton.routers`` package is imported OFFLINE under the no-op spec harness,
+    # where routes are INSPECTED, never served, and handed to the audit as the generation being
+    # built. Running the REAL classifier — ``check_spa_shell_public`` reused verbatim so this can
+    # never drift from the boot rules — with the DEFAULT acknowledged-public settings must place
+    # every whole-package non-/api/non-/mcp GET route in a valid spa-shell bucket
+    # (acknowledged-public, or authed-and-derived-reserved). A misconfigured OFF route would FAIL
+    # here even though the effective-only boot audit would not see it.
     reset_all_settings()  # DEFAULT acknowledged-public settings — no env override
-    load_all_routes()  # import the whole router package offline into the registry
     await check_spa_shell_public()  # no raise: every whole-package GET route buckets cleanly
 
 
 # -- fenced-route resolvability boot guarantee -------------------------------
 
 
-async def test_check_fenced_routes_resolvable_passes_on_real_surface() -> None:
+async def test_check_fenced_routes_resolvable_passes_on_real_surface(whole_package_building: None) -> None:
     # Every registered fenced/secret route resolves back to itself through the gate's
     # resolver, so the real surface passes the boot guarantee.
-    from tai42_skeleton.access_control.role_gate import reset_route_index
-
-    reset_route_index()
     await check_fenced_routes_resolvable()
 
 
 async def test_check_fenced_routes_resolvable_raises_when_a_fence_does_not_resolve(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, whole_package_building: None
 ) -> None:
     # If a REGISTERED fenced/secret route fails to resolve, the fence would silently fail
     # open — the boot must refuse. Force the resolver to miss on one real fenced route.
     from tai42_skeleton.access_control import role_gate
     from tai42_skeleton.app import route_registry as rr
 
-    rr.load_all_routes()
-    target = next(m for m in rr.route_registry.routes() if m.action in ("fenced", "secret"))
-    original = role_gate.resolve_route_meta
+    target = next(m for m in rr.route_registry.pending_routes() if m.action in ("fenced", "secret"))
+    original = role_gate.RouteIndex.resolve_handler
 
-    def _fake_resolve(path, method):
+    def _fake_resolve(index, path, method):
         if path == target.path:
             return None
-        return original(path, method)
+        return original(index, path, method)
 
-    monkeypatch.setattr(role_gate, "resolve_route_meta", _fake_resolve)
+    monkeypatch.setattr(role_gate.RouteIndex, "resolve_handler", _fake_resolve)
     with pytest.raises(RuntimeError, match="fail open"):
         await check_fenced_routes_resolvable()
+
+
+def _record_unresolvable_routes() -> None:
+    """Record into the generation being built one fenced and one raw-path route that do not resolve to themselves.
+
+    Each is shadowed by a same-owner sibling of the same shape that the index lists first.
+    """
+    from tai42_skeleton.app.route_registry import route_registry
+
+    record_route(route_registry, ProbeRoute("/probe-fence/{a}"))
+    record_route(route_registry, ProbeRoute("/probe-fence/{b}", action="fenced"))
+    record_route(route_registry, ProbeRoute("/probe-raw/{key}"))
+    route_registry.mark_raw_path_matched("/probe-raw/")
+    record_route(route_registry, ProbeRoute("/probe-raw/{a}"))
+
+
+_AUDITS = [
+    pytest.param(check_fenced_routes_resolvable, "fail open", id="fenced"),
+    pytest.param(check_raw_path_routes_resolvable, "do not resolve back to themselves", id="raw-path"),
+]
+
+
+@pytest.mark.parametrize(("audit", "refusal"), _AUDITS)
+@pytest.mark.usefixtures("route_registry_restored")
+async def test_the_audits_judge_the_routes_a_reload_adds_before_their_generation_commits(
+    audit: Callable[[], Awaitable[None]], refusal: str
+) -> None:
+    from tai42_skeleton.app.route_registry import route_registry
+
+    commit_generation(route_registry)
+    stage_generation(route_registry)
+    _record_unresolvable_routes()
+    try:
+        with pytest.raises(RuntimeError, match=refusal):
+            await audit()
+    finally:
+        route_registry.abort_staging()
+
+
+@pytest.mark.parametrize(
+    "audit", [check_fenced_routes_resolvable, check_raw_path_routes_resolvable], ids=["fenced", "raw-path"]
+)
+@pytest.mark.usefixtures("route_registry_restored")
+async def test_the_audits_do_not_judge_a_route_the_reload_drops(audit: Callable[[], Awaitable[None]]) -> None:
+    from tai42_skeleton.app.route_registry import route_registry
+
+    stage_generation(route_registry)
+    _record_unresolvable_routes()
+    route_registry.commit_staging()
+    stage_generation(route_registry)
+    try:
+        await audit()
+    finally:
+        route_registry.abort_staging()
 
 
 # -- raw-path-route resolvability boot guarantee -----------------------------
 
 
-async def test_check_raw_path_routes_resolvable_passes_on_real_surface() -> None:
+async def test_check_raw_path_routes_resolvable_passes_on_real_surface(whole_package_building: None) -> None:
     # Every raw-path-matched record door resolves back to itself under an encoded-slash
     # key, so the real surface passes the boot guarantee.
-    from tai42_skeleton.access_control.role_gate import reset_route_index
-
-    reset_route_index()
     await check_raw_path_routes_resolvable()
 
 
 async def test_check_raw_path_routes_resolvable_raises_when_a_mark_is_missing(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, whole_package_building: None
 ) -> None:
     # A marked raw-path route the resolver refuses under an encoded slash would deny the
     # exact keys its door exists to serve. Simulate the miss by forcing the resolver to
@@ -659,46 +781,14 @@ async def test_check_raw_path_routes_resolvable_raises_when_a_mark_is_missing(
     from tai42_skeleton.access_control.path_canon import MalformedPathError
     from tai42_skeleton.app import route_registry as rr
 
-    rr.load_all_routes()
-    target = next(m for m in rr.route_registry.routes() if m.raw_path_matched)
-    original = role_gate.resolve_route_meta
+    target = next(m for m in rr.route_registry.pending_routes() if m.raw_path_matched)
+    original = role_gate.RouteIndex.resolve_handler
 
-    def _fake_resolve(path, method):
+    def _fake_resolve(index, path, method):
         if path.startswith(target.path.split("{", 1)[0]):
             raise MalformedPathError("simulated missing raw-path mark")
-        return original(path, method)
+        return original(index, path, method)
 
-    monkeypatch.setattr(role_gate, "resolve_route_meta", _fake_resolve)
+    monkeypatch.setattr(role_gate.RouteIndex, "resolve_handler", _fake_resolve)
     with pytest.raises(RuntimeError, match="do not resolve back to themselves"):
         await check_raw_path_routes_resolvable()
-
-
-# -- the gate state handed to the kit ------------------------------------------
-
-
-def test_the_gate_state_declaration_is_registered_first_at_construction() -> None:
-    # Every epoch build (boot and reload) re-declares the gate state before any other
-    # startup handler can enqueue a callback that carries it.
-    from tai42_skeleton.access_control.startup import declare_gate_state_to_kit
-    from tai42_skeleton.app.instance import app
-
-    assert next(iter(app._startup_handlers.values())) is declare_gate_state_to_kit
-
-
-@pytest.mark.parametrize("enabled", [True, False])
-def test_declare_gate_state_to_kit_hands_the_access_control_setting(
-    monkeypatch: pytest.MonkeyPatch, enabled: bool
-) -> None:
-    from tai42_kit.registry import StagedSlot
-    from tai42_kit.utils import worker_secret_capability as capability_module
-
-    from tai42_skeleton.access_control.startup import declare_gate_state_to_kit
-
-    monkeypatch.setattr(capability_module, "_GATE_STATE", StagedSlot())
-    monkeypatch.setenv("ACCESS_CONTROL_ENABLE", "true" if enabled else "false")
-    reset_all_settings()
-    try:
-        declare_gate_state_to_kit()
-    finally:
-        reset_all_settings()
-    assert capability_module.access_control_gate_state() is enabled

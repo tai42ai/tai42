@@ -10,7 +10,7 @@ from typing import Any
 
 from psycopg import AsyncConnection
 from psycopg.rows import dict_row
-from psycopg.types.json import Jsonb
+from psycopg.types.json import Json
 from tai42_kit.clients.impl.postgres import read_connection
 
 from .base import _StoreBase
@@ -78,7 +78,7 @@ class _TemplateStore(_StoreBase):
                 "ON CONFLICT (name) DO UPDATE SET body = EXCLUDED.body, "
                 "shipped_hash = EXCLUDED.shipped_hash, updated_at = now(), "
                 "version = nextval('state_catalog_versions') RETURNING version",
-                (name, Jsonb(body), shipped_hash),
+                (name, Json(body), shipped_hash),
             )
             return int((await cur.fetchone())["version"])
 

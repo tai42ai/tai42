@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import time
 
+from tai42_contract.conversations import channel_door
 from tai42_contract.hooks import HookParams
 from tai42_contract.template import TemplatedText
 
@@ -27,10 +28,9 @@ def _landed(message_id: str, status: DeliveryStatus, **update) -> ConversationRe
     return ConversationRecord(
         message_id=message_id,
         route_name="chat-line",
-        door="channel",
+        door=channel_door("chat-line"),
         thread_id="bridge:chat-line:+15550002222",
         client_address="+15550002222",
-        channel="chat-line",
         our_identity="+15550001111",
         origin="client",
         inbound_text="hi",
@@ -51,9 +51,11 @@ async def test_a_hook_on_the_topic_relays_the_accepted_message_and_not_the_faile
         HookParams(
             name="relay",
             topic=DELIVERY_STATUS_CHANGED_EVENT_TOPIC,
-            tool="relay",
-            execution_key="k-relay",
-            execution_key_fingerprint="fp-relay",
+            target_kind="tool",
+            target_name="relay",
+            owner="k-relay",
+            runs_as="k-relay",
+            runs_as_fingerprint="fp-relay",
             condition=TemplatedText(content='.status == "provisional"'),
             start_expr=TemplatedText(content="{message: .message_id, thread: .thread_id, ids: .provider_message_ids}"),
         )

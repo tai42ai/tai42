@@ -24,24 +24,29 @@ The store is the kit's :class:`~tai42_kit.conversations.pending_reply.RedisCorre
 The reservation is set-if-absent: one pending ask per ``{chat_id}:{message_id}`` anchor, so
 a delivery never silently overwrites a live reservation on the same anchor; a held anchor is
 refused with the kit's ``PendingReplyExistsError``.
+
+Each update (``channel:telegram:seen:{update_id}``), and each refused media's notice, is
+claimed through the kit's inbound-delivery lease (:func:`claim_delivery` /
+:func:`settle_delivery`), so a redelivered update is handled once.
 """
 
 from __future__ import annotations
 
 import json
 from contextlib import AbstractAsyncContextManager
-from typing import TYPE_CHECKING, cast
+from typing import cast
 
 from pydantic import BaseModel, ConfigDict
 from tai42_contract.app import tai42_app
-from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.conversations.inbound_claim import claim_inbound_delivery
+from tai42_kit.clients.impl.redis import KitAsyncRedis, RedisClient
+from tai42_kit.conversations.inbound_claim import (
+    DeliveryClaim,
+    claim_inbound_delivery,
+    settle_inbound_delivery,
+)
 from tai42_kit.conversations.pending_reply import RedisCorrelationStore
 
 from tai42_channel_telegram.settings import telegram_correlation_settings, telegram_settings
-
-if TYPE_CHECKING:
-    from redis.asyncio import Redis
 
 
 class StoredOption(BaseModel):
@@ -134,16 +139,21 @@ async def get_options(chat_id: str, message_id: str) -> list[StoredOption] | Non
     return [StoredOption.model_validate(item) for item in json.loads(raw)]
 
 
-def claim_item(key: str) -> AbstractAsyncContextManager[bool]:
-    """Claim the item ``key`` names (a redelivered update finds it held) for the configured dedupe window.
+async def claim_delivery(delivery_id: str) -> DeliveryClaim | None:
+    """Lease ``delivery_id`` (an ``update_id``, or an update's notice key) before handling it.
 
-    Yields True when this delivery holds the claim; the claim is dropped when the body raises
-    (:func:`~tai42_kit.conversations.inbound_claim.claim_inbound_delivery`).
+    ``None`` = already handled; ``DeliveryInFlightError`` = another delivery is handling it now.
     """
-    return claim_inbound_delivery(_redis_ctx, f"{_SEEN_KEY_PREFIX}{key}", ttl_seconds=telegram_settings().dedupe_ttl)
+    async with _redis_ctx() as r:
+        return await claim_inbound_delivery(r, f"{_SEEN_KEY_PREFIX}{delivery_id}")
 
 
-def _redis_ctx() -> AbstractAsyncContextManager[Redis]:
+def settle_delivery(claim: DeliveryClaim) -> AbstractAsyncContextManager[None]:
+    """Mark ``claim`` handled for ``dedupe_ttl`` when the block returns; release it when the block raises."""
+    return settle_inbound_delivery(_redis_ctx, claim, window_seconds=telegram_settings().dedupe_ttl)
+
+
+def _redis_ctx() -> AbstractAsyncContextManager[KitAsyncRedis]:
     """The plugin's pooled Redis connection for one step (``CHANNEL_TELEGRAM_REDIS_URL``)."""
     return tai42_app.clients.client_ctx(RedisClient, telegram_correlation_settings())
 

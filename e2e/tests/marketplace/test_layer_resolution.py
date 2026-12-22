@@ -28,12 +28,13 @@ from tai42_e2e.fixture_catalog import (
     SHAREDLIB_PACKAGE,
     SHAREDLIB_V1_VERSION,
 )
+from tai42_e2e.marketplace_installed import installed_refs
 from tai42_e2e.stack import TaiStack
 
 from ._market_support import (
+    FIXTURE_INDEX_LEG,
     MarketInstaller,
     image_holds,
-    installed_refs,
     layer_holds,
     layer_site_packages,
     plugin_absent,
@@ -42,6 +43,7 @@ from ._market_support import (
 )
 
 pytestmark = [
+    FIXTURE_INDEX_LEG,
     pytest.mark.backendless,
     pytest.mark.needs(
         "kind:marketplace_store",
@@ -84,7 +86,7 @@ async def test_a_conflicting_second_plugin_is_refused_and_the_first_stays_live(
     assert "conflict" in body["error"], body
 
     # Nothing of nu landed, and mu still answers from the layer it was serving from.
-    assert NU_REF not in await installed_refs(stack)
+    assert NU_REF not in await installed_refs(stack.api())
     assert plugin_absent(stack, NU_PACKAGE)
     assert _layer_versions(stack, SHAREDLIB_PACKAGE) == [SHAREDLIB_V1_VERSION]
     await wait_tool_live(stack, MU_TOOL, dist_version="0.1.0")

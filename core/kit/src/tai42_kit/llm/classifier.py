@@ -31,7 +31,9 @@ from pydantic import BaseModel, Field, JsonValue, TypeAdapter
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
 from tai42_contract.monitoring import MonitoringLevel, SpanKind, TokenUsage
+from tai42_contract.tools import report_dispatch_usage
 
+from tai42_kit.llm._provider_build import Connection, ProviderBuild, declared, provider_build
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.llm.model_label import model_label
 from tai42_kit.llm.replay import replayed_classifier
@@ -240,7 +242,8 @@ def _monitored_classifier(
     one generation span around the whole provider pipeline (request adapter, vendor call,
     response adapter) and records, from the kit's own :class:`ClassifyResponse`, the model
     id, the token usage, and the provider request id; the span's duration is the call's
-    latency. The span joins the run's one trace through :func:`resolve_trace_context` (the
+    latency. The usage is reported once to the dispatch the call runs in, since no
+    chat-model callback reports it. The span joins the run's one trace through :func:`resolve_trace_context` (the
     invoke config's explicit lineage, else the run's ambient deposit); with neither it opens
     under the live span, or as its own root for a standalone call. Emission
     goes through the contract writer, which is fail-safe; a provider failure records the span
@@ -258,11 +261,14 @@ def _monitored_classifier(
     """
 
     def _record(response: ClassifyResponse, span: Any) -> None:
+        usage = _usage(response.usage)
         span.update(
             model=response.model,
-            usage=_usage(response.usage),
+            usage=usage,
             metadata={"request_id": response.request_id} if response.request_id is not None else None,
         )
+        if usage is not None:
+            report_dispatch_usage(usage)
 
     def invoke(request: ClassifyRequest, config: RunnableConfig | None = None) -> ClassifyResponse:
         writer = tai42_app.monitoring.active.writer
@@ -294,37 +300,56 @@ def _monitored_classifier(
 
 
 def _build_classifier(provider: str, **kwargs) -> Runnable[ClassifyRequest, ClassifyResponse]:
-    match provider:
-        case "typesafe":
-            from langchain_typesafe import ClassifierRequest, ClassifierResponse, Question, TypeSafeClassifier
-            from langchain_typesafe.types import State
+    return classifier_build(provider).build(provider, kwargs)
 
-            # Built once per build and captured by the request lambda. Validating each
-            # kit question's JSON dump through the vendor's own question union produces
-            # the vendor question objects and raises loudly on a malformed question.
-            questions_adapter: TypeAdapter[dict[str, Question]] = TypeAdapter(dict[str, Question])
 
-            def _to_vendor_request(request: ClassifyRequest) -> ClassifierRequest:
-                # The contract's ``state`` is any JSON value; the vendor's ``State`` is
-                # narrower (no bare non-string scalar at the root) and rejects an
-                # unsupported root value loudly at call time.
-                return ClassifierRequest(
-                    state=cast(State, request.state),
-                    questions=questions_adapter.validate_python(
-                        {
-                            key: question.model_dump(mode="json", exclude_none=True)
-                            for key, question in request.questions.items()
-                        }
-                    ),
-                )
+def classifier_build(provider: str) -> ProviderBuild[Runnable[ClassifyRequest, ClassifyResponse]]:
+    """How ``provider``'s classifier is built; an unknown provider raises ``ValueError``."""
+    return provider_build(_CLASSIFIER_BUILDS, provider, "classifier")
 
-            def _to_kit_response(response: ClassifierResponse) -> ClassifyResponse:
-                return ClassifyResponse.model_validate(response.model_dump(mode="json"))
 
-            classifier = TypeSafeClassifier(**kwargs)
-            pipeline = RunnableLambda(_to_vendor_request) | classifier | RunnableLambda(_to_kit_response)
-            return _monitored_classifier(
-                replayed_classifier(pipeline, model=model_label(classifier), response_type=ClassifyResponse)
-            )
+def _typesafe_class() -> type[Any]:
+    from langchain_typesafe import TypeSafeClassifier
 
-    raise ValueError(f"Unsupported classifier provider: '{provider}'")
+    return TypeSafeClassifier
+
+
+def _build_typesafe_classifier(cls: type[Any], kwargs: dict[str, Any]) -> Runnable[ClassifyRequest, ClassifyResponse]:
+    from langchain_typesafe import ClassifierRequest, ClassifierResponse, Question
+    from langchain_typesafe.types import State
+
+    # Built once per build and captured by the request lambda. Validating each kit question's JSON dump through
+    # the vendor's own question union produces the vendor question objects and raises loudly on a malformed
+    # question.
+    questions_adapter: TypeAdapter[dict[str, Question]] = TypeAdapter(dict[str, Question])
+
+    def _to_vendor_request(request: ClassifyRequest) -> ClassifierRequest:
+        # The contract's ``state`` is any JSON value; the vendor's ``State`` is narrower (no bare non-string
+        # scalar at the root) and rejects an unsupported root value loudly at call time.
+        return ClassifierRequest(
+            state=cast(State, request.state),
+            questions=questions_adapter.validate_python(
+                {
+                    key: question.model_dump(mode="json", exclude_none=True)
+                    for key, question in request.questions.items()
+                }
+            ),
+        )
+
+    def _to_kit_response(response: ClassifierResponse) -> ClassifyResponse:
+        return ClassifyResponse.model_validate(response.model_dump(mode="json"))
+
+    classifier = cls(**kwargs)
+    pipeline = RunnableLambda(_to_vendor_request) | classifier | RunnableLambda(_to_kit_response)
+    return _monitored_classifier(
+        replayed_classifier(pipeline, model=model_label(classifier), response_type=ClassifyResponse)
+    )
+
+
+_CLASSIFIER_BUILDS: dict[str, ProviderBuild[Runnable[ClassifyRequest, ClassifyResponse]]] = {
+    "typesafe": ProviderBuild(
+        _typesafe_class,
+        lambda cls: Connection(declared(cls, "base_url", "client", "async_client"), declared(cls, "api_key")),
+        _build_typesafe_classifier,
+    ),
+}

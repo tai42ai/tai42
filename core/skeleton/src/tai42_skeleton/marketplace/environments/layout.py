@@ -132,7 +132,7 @@ def server_site_dirs(prefix: Path) -> list[Path]:
     if python is None:
         raise PluginsDirError(
             f"{prefix / 'pyvenv.cfg'} records no Python version, so the site directories of the server build are "
-            "unknown; run 'tai plugins rebuild' against this image"
+            "unknown; run 'tai marketplace rebuild' against this image"
         )
     paths = sysconfig.get_paths(
         scheme="venv", vars={"base": str(prefix), "platbase": str(prefix), "py_version_short": python}

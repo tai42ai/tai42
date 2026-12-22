@@ -6,27 +6,15 @@ the in-memory ``FakeStatesStore`` and the fake-pg-backed real store."""
 from __future__ import annotations
 
 import pytest
-from tai42_contract.app import tai42_app
 from tai42_contract.states.errors import RegimeViolationError, TemplateValidationError
 from tai42_contract.states.models import AttachBody, WriteOrigin
 from tai42_kit.states.templates import validate_template
 
-from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 
-from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _FakeApp, _subject, _template_doc
+from .fake_service_store import _ORIGIN, _STATE, FakeStatesStore, _subject, _template_doc
 
-
-@pytest.fixture(autouse=True)
-def _bound_app(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    with tai42_app.bound(_FakeApp()):
-        yield
-
-
-@pytest.fixture
-def svc() -> StatesService:
-    return StatesService(store=FakeStatesStore())  # type: ignore[arg-type]
+pytestmark = pytest.mark.usefixtures("door_context")
 
 
 async def _attach_template(svc: StatesService, *, declarations: dict, options: dict | None = None) -> None:
@@ -157,26 +145,6 @@ async def test_failed_attach_write_rolls_back_a_reconciler_write(
     assert "closed" not in view.data
 
 
-async def test_skip_reconcilers_runs_validators_but_not_reconcilers(svc: StatesService) -> None:
-    await svc.put_declaration(_STATE)
-    calls: list[str] = []
-
-    async def _validator(state, path, template_doc, declarations, effective):
-        calls.append("validator")
-
-    async def _reconciler(ctx):
-        calls.append("reconciler")
-
-    svc.register_attach_validator(_validator)
-    svc.register_attach_reconciler(_reconciler)
-    decl_template = _template_doc(
-        "m", declarations={"schema": {"type": "object", "properties": {"n": {"type": "integer"}}}}
-    )
-    await svc.put_template(decl_template, replace=False)
-    await svc.attach("alerts", "m", AttachBody(path=["sub"], declarations={"n": 1}), skip_reconcilers=True)
-    assert calls == ["validator"]
-
-
 async def test_reconciler_reads_its_own_in_flight_merge(svc: StatesService) -> None:
     # The record door's read/list_subjects run on the attach transaction, so a reconciler
     # sees the merge it just wrote (read-your-writes) before the attach commits.
@@ -213,26 +181,24 @@ _COMPOSING_TEMPLATE = {
 }
 
 
-async def _setup_composing_ledger(store: object) -> StatesService:
-    rsvc = StatesService(store=store)  # type: ignore[arg-type]
-    await rsvc.put_declaration(_STATE)
-    await rsvc.put_template(_template_doc("ctpl", **_COMPOSING_TEMPLATE), replace=False)
-    await rsvc.attach("alerts", "ctpl", AttachBody(path=[], declarations={}))
-    await rsvc.apply(
+async def _seed_composing_ledger(svc: StatesService) -> None:
+    await svc.put_declaration(_STATE)
+    await svc.put_template(_template_doc("ctpl", **_COMPOSING_TEMPLATE), replace=False)
+    await svc.attach("alerts", "ctpl", AttachBody(path=[], declarations={}))
+    await svc.apply(
         "alerts",
         _subject(key="led1"),
         [{"op": "set_by_key", "path": ["entries"], "key_field": "id", "value": {"id": 1}}],
         op_id=None,
         origin=_ORIGIN,
     )
-    return rsvc
 
 
-async def test_reconciler_apply_closes_a_composing_record_that_merge_cannot(pg: object, store: object) -> None:
+async def test_reconciler_apply_closes_a_composing_record_that_merge_cannot(pg_svc: StatesService) -> None:
     # A record under a ``composing`` write regime cannot be closed with ``merge`` (a
     # whole-path set is a RegimeViolationError); a reconciler closes it with the keyed
     # ``apply`` — exactly what a template fill can write — and the attach commits it.
-    rsvc = await _setup_composing_ledger(store)
+    await _seed_composing_ledger(pg_svc)
     subject = _subject(key="led1")
 
     async def _close(ctx):
@@ -244,15 +210,15 @@ async def test_reconciler_apply_closes_a_composing_record_that_merge_cannot(pg: 
             origin=WriteOrigin(consumer="reconciler"),
         )
 
-    rsvc.register_attach_reconciler(_close)
-    await rsvc.update_attachment_declarations("alerts", "ctpl", {})
-    view = await rsvc.read("alerts", subject)
+    pg_svc.register_attach_reconciler(_close)
+    await pg_svc.update_attachment_declarations("alerts", "ctpl", {})
+    view = await pg_svc.read("alerts", subject)
     assert view is not None
     assert view.data["entries"] == [{"id": 1, "closed": True}]
 
 
-async def test_reconciler_apply_on_a_composing_record_rolls_back_on_refuse(pg: object, store: object) -> None:
-    rsvc = await _setup_composing_ledger(store)
+async def test_reconciler_apply_on_a_composing_record_rolls_back_on_refuse(pg_svc: StatesService) -> None:
+    await _seed_composing_ledger(pg_svc)
     subject = _subject(key="led1")
 
     async def _close_then_refuse(ctx):
@@ -263,10 +229,10 @@ async def test_reconciler_apply_on_a_composing_record_rolls_back_on_refuse(pg: o
         )
         raise TemplateValidationError("refuse after the keyed write")
 
-    rsvc.register_attach_reconciler(_close_then_refuse)
+    pg_svc.register_attach_reconciler(_close_then_refuse)
     with pytest.raises(TemplateValidationError, match="refuse after the keyed write"):
-        await rsvc.update_attachment_declarations("alerts", "ctpl", {})
-    view = await rsvc.read("alerts", subject)
+        await pg_svc.update_attachment_declarations("alerts", "ctpl", {})
+    view = await pg_svc.read("alerts", subject)
     assert view is not None
     assert view.data["entries"] == [{"id": 1}]  # the keyed write rolled back with the refused attach
 

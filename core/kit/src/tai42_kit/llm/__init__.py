@@ -1,11 +1,11 @@
-"""LLM provider factories + the LangGraph checkpoint/store registries.
+"""LLM provider factories + the LangGraph checkpoint registry.
 
 The chat-model, embedding, and classifier factories cache per ``(provider,
 kwargs)`` and import their langchain provider package lazily inside the build;
-the registry accessors return the running event loop's singletons that pool
-checkpoint/store connection resources. Importing this package pulls
-``langchain_core`` / ``langgraph`` — that is the opt-in boundary (the
-``tai42_kit`` top level stays vendor-free).
+the registry accessor returns the running event loop's singleton that pools
+checkpoint connection resources. Importing this package pulls
+``langchain_core`` / ``langgraph`` — that is the opt-in boundary (``import
+tai42_kit`` pulls no LangChain).
 """
 
 from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
@@ -21,7 +21,6 @@ from tai42_kit.llm.models import (
 from tai42_kit.llm.monitoring_callbacks import MonitoringCallbackHandler, declared_chain_payload
 from tai42_kit.llm.replay import ModelCallNotRecordedError, ModelReplayFormatError
 from tai42_kit.llm.run_trace import bind_run_trace
-from tai42_kit.llm.store.store_registry import store_registry
 
 __all__ = [
     "ModelCallNotRecordedError",
@@ -38,6 +37,5 @@ __all__ = [
     "get_embedding_async",
     "get_llm",
     "get_llm_async",
-    "store_registry",
     "system_prompt_cache_mark",
 ]

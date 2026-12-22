@@ -1,4 +1,4 @@
-"""Compute/registration provider facets: agents, backends, sandboxes, storage, extensions."""
+"""Compute/registration provider facets: agent kinds, backends, sandboxes, storage, extensions."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from typing import TYPE_CHECKING, Any, Protocol, TypeVar, overload, runtime_checkable
 
-from tai42_contract.agent import Agent
+from tai42_contract.agent_kinds import AgentKind
 from tai42_contract.backend import Backend
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.sandbox import Sandbox, SandboxPolicy
@@ -17,39 +17,23 @@ from tai42_contract.template.eviction import TemplateEviction
 if TYPE_CHECKING:
     from tai42_contract.tools import JqLibraryReferee, TemplateDeleteReferee
 
-_AgentT = TypeVar("_AgentT", bound=Agent)
 _StorageT = TypeVar("_StorageT", bound=Storage)
 
 
 @runtime_checkable
-class AppAgents(Protocol):
-    """The agent-provider namespace (``app.agents``)."""
+class AppAgentKinds(Protocol):
+    """The agent-kind namespace (``app.agent_kinds``)."""
 
-    def agent(
-        self, name: str, tags: set[str] | None = None, meta: dict[str, Any] | None = None
-    ) -> Callable[[type[_AgentT]], type[_AgentT]]:
-        """Register an :class:`Agent` subclass under ``name`` and auto-register its JSON ``run`` tool.
+    def register(self, kind: AgentKind) -> None:
+        """Register ``kind``, an item's agent kind, from the import of the item's module.
 
-        ``tags`` are the run tool's native tags, set on its constructed tool object.
-        ``meta`` is generic registration metadata threaded onto the same constructed
-        run-tool object (naming no consumer concept — a registrant attaches any key of
-        :mod:`tai42_contract.tools.meta`, e.g. ``TOOL_META_CRASH_RESUME``, which the
-        run-dispatch seam reads). The
-        decorator returns the class unchanged, so the decorated symbol keeps its
-        concrete subclass type.
+        A declaration its registration refuses raises ``ValueError`` naming every refusal, which
+        fails the import, so the plugin cannot load.
         """
         ...
 
-    def get_agent(self, name: str) -> Agent:
-        """Fetch a registered agent instance by name; raise if missing."""
-        ...
-
-    def all_agents(self) -> dict[str, Agent]:
-        """Return every registered agent keyed by registration name.
-
-        The result is a shallow copy, so a caller iterating it cannot mutate the live registry. The preset
-        bind kernel reads the keys to detect an agent base (the run tool binds under the registration name).
-        """
+    def get(self, name: str) -> AgentKind | None:
+        """The installed kind ``name``, or ``None`` where no installed item registers it."""
         ...
 
 
@@ -104,7 +88,7 @@ class AppSandboxes(Protocol):
         session-create chokepoint.
 
         Available REGARDLESS of whether a provider is registered (it reads operator
-        config, not a provider). Mirrors the ``ask`` / ``resolve_connection_auth``
+        config, not a provider). Mirrors the ``ask`` / ``resolve_connection``
         facade accessors that let an in-process plugin read a skeleton-resolved value
         without importing the skeleton; a consumer building a policied spec reads the
         network default and ``scrub_transcript`` here. Implemented in the skeleton,
@@ -159,33 +143,6 @@ class AppStorage(Protocol):
         A by-id render's whole locale fallback chain and every ``{% include %}`` /
         ``{% extends %}`` / ``{% import %}`` target, at any depth. Blocks nest; each records.
         """
-        ...
-
-    def mark_not_backed_up(self, prefix: str) -> None:
-        """Declare that every object under ``prefix`` is left out of backups.
-
-        ``prefix`` is a canonical directory key followed by ``/``; any other value raises
-        ``ValueError``. Declaring the same prefix again is a no-op. Declarations last one
-        serving epoch: declare from a startup handler and a reload handler, like a rename
-        referee.
-        """
-        ...
-
-    def not_backed_up_prefixes(self) -> frozenset[str]:
-        """The prefixes declared through :meth:`mark_not_backed_up` in this epoch."""
-        ...
-
-    def mark_unlisted(self, prefix: str) -> None:
-        """Declare that every object under ``prefix`` is left out of the storage and template listings.
-
-        An unlisted object is still read, downloaded, stat-ed and deleted by its id.
-        ``prefix`` follows the same rule as ``mark_not_backed_up``, and declarations
-        last one serving epoch.
-        """
-        ...
-
-    def unlisted_prefixes(self) -> frozenset[str]:
-        """The prefixes declared through :meth:`mark_unlisted` in this epoch."""
         ...
 
     def register_template_delete_referee(self, referee: TemplateDeleteReferee) -> None:

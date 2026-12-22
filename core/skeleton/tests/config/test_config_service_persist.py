@@ -15,13 +15,8 @@ import pytest
 
 from tai42_skeleton.config.service.results import PersistedChange
 
-from .fake_pipeline import (
-    FakeConfigStore,
-    _oauth_descriptor,
-    _reset_settings_after,  # noqa: F401  — autouse fixture, active on import
-    _service,
-    _with_bus,
-)
+from .._worker_bus import enable_bus
+from .fake_pipeline import FakeConfigStore, _service
 
 
 def _add_server(document: dict[str, Any]) -> None:
@@ -29,7 +24,7 @@ def _add_server(document: dict[str, Any]) -> None:
 
 
 async def test_persist_change_persists_the_mutation_and_converges_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
 
@@ -42,10 +37,12 @@ async def test_persist_change_persists_the_mutation_and_converges_nothing(monkey
 
 
 async def test_converge_reloads_and_broadcasts_the_persisted_change_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    _with_bus(monkeypatch)
+    enable_bus(monkeypatch)
     store = FakeConfigStore(manifest={"mcp": []})
     service, admin, bus = _service(store)
-    persisted = PersistedChange(document={"mcp": []}, span_release_error="OSError: the span stayed held")
+    persisted = PersistedChange(
+        document={"mcp": []}, span_release_error="the store's write span: OSError: the span stayed held"
+    )
 
     result = await service.converge(persisted)
 
@@ -54,33 +51,4 @@ async def test_converge_reloads_and_broadcasts_the_persisted_change_once(monkeyp
     assert len(bus.publish_calls) == 1
     assert bus.publish_calls[0][0] == {"op": "reload_config"}
     assert result.document == {"mcp": []}
-    assert result.span_release_error == "OSError: the span stayed held"
-
-
-async def test_persist_change_of_a_leaving_oauth_connector_writes_its_secret_mark_and_persists_its_document(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    _with_bus(monkeypatch)
-    store = FakeConfigStore(manifest={"connectors": [_oauth_descriptor("acme")]}, env={})
-    service, admin, bus = _service(store)
-
-    leaving = service._apply_change_with_leaving
-    written: list[Any] = []
-
-    async def recording_leaving(*args: Any) -> Any:
-        written.append(await leaving(*args))
-        return written[-1]
-
-    monkeypatch.setattr(service, "_apply_change_with_leaving", recording_leaving)
-
-    def drop(document: dict[str, Any]) -> None:
-        document["connectors"] = []
-
-    persisted = await service.persist_change(drop)
-
-    assert persisted.document["connectors"] == []
-    assert "ACME_CLIENT_SECRET" in store.env["TAI_ENV_SECRET_KEYS"].split(",")
-    [document] = written
-    assert persisted.document == document
-    assert admin.calls == 0
-    assert bus.publish_calls == []
+    assert result.span_release_error == "the store's write span: OSError: the span stayed held"

@@ -4,14 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_skeleton.monitoring import NoOpReader, NoOpWriter, init_monitoring, registry, reset_monitoring
+from tai42_skeleton.monitoring import NoOpReader, NoOpWriter, init_monitoring, registry
 
-
-@pytest.fixture(autouse=True)
-def _reset_registry():
-    reset_monitoring()
-    yield
-    reset_monitoring()
+pytestmark = pytest.mark.usefixtures("monitoring_registry_cleared")
 
 
 class _Backend:

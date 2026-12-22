@@ -94,6 +94,9 @@ configuration at startup):
    `{public base URL}/api/channels/twilio/inbound`, HTTP POST (Twilio console
    or REST API). Configure the inbound webhook URL with `#rp=5xx` (and `#rc=` of
    at least 1) so a message refused while the server reloads is delivered again.
+   The same override covers a redelivery that arrives while the first delivery of
+   its `MessageSid` is still being handled: it is answered `503` and retried once
+   that delivery has finished; a `MessageSid` already handled is acknowledged.
 2. Deploy behind a TLS-terminating proxy you control that sets
    `X-Forwarded-Proto` / `X-Forwarded-Host` — the webhook signature is
    validated against the public URL reconstructed from those headers, so it
@@ -197,10 +200,10 @@ echoed back on the reply.
 | Limit | Consequence | Future |
 |---|---|---|
 | Recipients fixed by operator env (`_ALLOWED_RECIPIENTS`/`_DEFAULT_RECIPIENT`) | A question can only reach a whitelisted or default number — no dynamic/unlisted destinations | Directory-backed recipient resolution |
-| One pending question per number pair | A second concurrent `ask` over this channel fails loudly with `PendingReplyExistsError` while the first is unanswered/unexpired. The pair is released at once when the platform withdraws the first question (a cancel, a route's `cancel_expr`, or an erase of its thread, route or person); nothing is sent to the human | Number pool via Messaging Service sticky sender |
-| SMS-first; WhatsApp freeform only | With `whatsapp:` numbers, a question outside the human's 24h session window is rejected by Twilio (error 63016) as a loud delivery failure. The channel reports that window on every bridged turn as `turn.reply_window` (`open` for 24 hours from each inbound's first receipt, else `closed`; `none` on an SMS pair), read once per turn, so 63016 stays the final check | Approved-template (`ContentSid`) sends |
+| One pending question per number pair | A second concurrent `ask` over this channel fails loudly with `PendingReplyExistsError` while the first is unanswered/unexpired. The pair is released at once when the first question ends anywhere but in the SMS thread (answered elsewhere, expired, or withdrawn by a cancel, a route's `cancel_expr`, or an erase of its thread, route or person); nothing is sent to the human | Number pool via Messaging Service sticky sender |
+| SMS-first; WhatsApp freeform only | With `whatsapp:` numbers, a question outside the human's 24h session window is rejected by Twilio (error 63016) as a loud delivery failure. The channel reports that window on every turn of a tool-targeted route as `turn.reply_window` (`open` for 24 hours from each inbound's first receipt, else `closed`; `none` on an SMS pair), read once per tool turn, so 63016 stays the final check | Approved-template (`ContentSid`) sends |
 | Single send attempt | A transient Twilio outage fails the ask instead of retrying (no idempotency key exists → a blind retry risks double-texting) | App-side dedupe + retry |
-| Send delivery receipts never re-send | The Twilio StatusCallback closes the loop on both legs: a send a conversation record owns (a **bridge** outbound, or a send recorded on a conversation route) has its `delivered`/`read`/`failed`/`undelivered` flip that record (a late failure ends it `failed`, not just the ask's timeout), and a **`notify_user` send** made outside any conversation route has its receipt resolved through the send-outcome index and posted as a `delivery_receipt` event on the originating trace (`ERROR` on failure). Every receipt also releases the platform's hold on the next send to the same participant (the channel declares `confirms_delivery_by_receipt`): a later message waits for the previous one's `delivered`/`read`, at most `CONVERSATIONS_DELIVERY_RECEIPT_WAIT_SECONDS`. The trace event never re-sends or fails the run, and correlates only when a trace was ambient at the send and the interactions store is configured; a status neither leg owns is acked and logged | — |
+| Send delivery receipts never re-send | The Twilio StatusCallback closes the loop on both legs: a send a conversation record owns (a **bridge** outbound, or a send recorded on a conversation route) has each message's `delivered`/`read`/`failed`/`undelivered` kept on that record (one late failure ends it `failed`, not just the ask's timeout; it is `delivered` once every message it sent is reported `delivered` or `read`), and a **`notify_user` send** made outside any conversation route has its receipt resolved through the send-outcome index and posted as a `delivery_receipt` event on the originating trace (`ERROR` on failure). Every receipt also releases the platform's hold on the next send to the same participant (the channel declares `confirms_delivery_by_receipt`): a later message waits for the previous one's `delivered`/`read`, at most `CONVERSATIONS_DELIVERY_RECEIPT_WAIT_SECONDS`. The trace event never re-sends or fails the run, and correlates only when a trace was ambient at the send and the interactions store is configured; a status neither leg owns is acked and logged | — |
 | No timestamp in Twilio's signature scheme | Replay of a captured request validates forever for that URL+body; MessageSid dedupe (48h default window) + HTTPS are the guards | — (Twilio protocol property) |
 
 ## Development
@@ -208,15 +211,15 @@ echoed back on the reply.
 ```bash
 uv venv --python 3.13
 uv pip install --no-sources --group dev --editable .
-uv run --no-sync pytest --cov --cov-report=term-missing
+uv run --no-sync pytest -m "not integration" --cov --cov-report=term-missing
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright
 ```
 
-The live integration suite (`pytest -m integration`) sends real messages via
-the Twilio API and runs only when the `CHANNEL_TWILIO_*` credentials are
-present in the environment; it skips cleanly otherwise.
+The live integration suite (`pytest -m integration`) sends real messages via the
+Twilio API with the `CHANNEL_TWILIO_*` credentials of the environment; without
+one it needs, a test fails naming the variable.
 
 ## License
 

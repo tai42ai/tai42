@@ -12,8 +12,8 @@ the bound set, which holds only the selected tools.
 from __future__ import annotations
 
 import copy
-from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
-from contextlib import asynccontextmanager
+import json
+from collections.abc import Awaitable, Callable, Iterator, Mapping
 from typing import Any, cast
 from unittest.mock import AsyncMock
 
@@ -33,12 +33,18 @@ from tai42_skeleton.operations import BadRequestError, ConflictError, UpstreamEr
 from tai42_skeleton.operations import config as config_ops
 from tai42_skeleton.operations import manifest as manifest_ops
 from tai42_skeleton.operations import settings_profiles as profile_ops
+from tai42_skeleton.operations.holders import JudgedConfig
 from tai42_skeleton.operations.reference_graph import StoredPresets
+from tai42_skeleton.tools import holder_kinds
 from tai42_skeleton.tools.mcp_start import StartId
 
 from .._fakes.bus import FakeBus
 from .._fakes.caller_reach import bound_caller
-from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service, _with_bus
+from .._fakes.client_ctx import client_ctx_raising
+from .._fakes.owned_records import FixtureRecord, registered_records
+from .._fakes.templated_setting import HANDLER_ENV, prompted_settings_registered
+from .._worker_bus import enable_bus
+from .fake_pipeline import FakeConfigStore, FakeReloadAdmin, _service
 
 # Every door here is exercised for an admin caller, who reads each holder by name.
 pytestmark = pytest.mark.usefixtures("admin_caller")
@@ -46,7 +52,8 @@ pytestmark = pytest.mark.usefixtures("admin_caller")
 _URL = "https://example.com/mcp"
 _TAIL = "remove those references first, or keep those tools picked"
 _NOTIFY_MESSAGE = (
-    "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n- preset 'notify', which uses 'acme_send'\n" + _TAIL
+    "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
+    "- preset 'notify' has base tool 'acme_send'\n" + _TAIL
 )
 
 
@@ -67,6 +74,24 @@ def _body(base_tool: str) -> PresetBody:
     return PresetBody(base_tool=base_tool, description="d", fixed_kwargs={}, extensions=[])
 
 
+class _SharedPresets(Mapping[str, FixtureRecord]):
+    """An ownership record, enabled and shared with everyone, for each preset body ``world`` stores now."""
+
+    def __init__(self, world: _World) -> None:
+        self._world = world
+
+    def __getitem__(self, name: str) -> FixtureRecord:
+        if name not in self._world.bodies:
+            raise KeyError(name)
+        return FixtureRecord(owner="maker", visibility="shared", shared_with="*")
+
+    def __iter__(self) -> Iterator[str]:
+        return iter(self._world.bodies)
+
+    def __len__(self) -> int:
+        return len(self._world.bodies)
+
+
 class _World:
     """The stored manifest, env, preset bodies and server listing one test writes against."""
 
@@ -74,19 +99,23 @@ class _World:
         self._monkeypatch = monkeypatch
         self.store = FakeConfigStore(manifest={"mcp": [_entry()]})
         self.bodies: dict[str, PresetBody] = {}
+        self.schedules: dict[str, FixtureRecord] = {}
         self.served: dict[str, list[str]] = {"acme": ["acme_send", "acme_read"]}
         self.listing_error: Exception | None = None
         self.admin = FakeReloadAdmin(served=self.served)
         self.bus = FakeBus(origin="serve-test")
-        _with_bus(monkeypatch)
+        enable_bus(monkeypatch)
         monkeypatch.setattr(instance.app, "_bus", self.bus)
         world = self
 
         async def list_active_bodies(_facet: Any) -> dict[str, PresetBody]:
             return dict(world.bodies)
 
+        records: dict[str, Mapping[str, FixtureRecord]] = {"schedules": self.schedules}
         if stored_bodies:
             monkeypatch.setattr(type(instance.app.presets), "list_active_bodies", list_active_bodies)
+            records["presets"] = _SharedPresets(self)
+        registered_records(monkeypatch, records)
         monkeypatch.setattr(ConfigService, "from_app", classmethod(lambda cls: world.service()))
 
     def service(self) -> ConfigService:
@@ -98,15 +127,19 @@ class _World:
         return next(entry for entry in self.store.manifest["mcp"] if entry["title"] == title)
 
     def referee(self, tool: str, kind: str, name: str) -> None:
+        holder_kind = _KINDS[kind]
+        if holder_kind is holder_kinds.SCHEDULE:
+            self.schedules[name] = FixtureRecord(owner="maker", visibility="shared", shared_with="*")
+
         async def referee(candidates: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
             if tool not in candidates:
                 return {}
-            return {tool: [ReferenceHolder(kind=kind, tag=_TAGS[kind], name=name, summary=f"{kind} {name!r}")]}
+            return {tool: [holder_kind.holder(name=name, summary=f"{kind} {name!r} uses {tool!r}")]}
 
         instance.app.tools.register_rename_referee(referee)
 
 
-_TAGS = {"schedule": "schedules", "preset": "presets"}
+_KINDS = {"schedule": holder_kinds.SCHEDULE, "preset": holder_kinds.PRESET}
 
 
 @pytest.fixture
@@ -343,8 +376,7 @@ async def test_a_registered_rename_referee_refuses_the_unpick(world: _World) -> 
         await _tool_filter(world, _entry(include=["acme_read"]))
 
     assert caught.value.message == (
-        "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
-        "- schedule 'nightly', which uses 'acme_send'\n" + _TAIL
+        "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n- schedule 'nightly' uses 'acme_send'\n" + _TAIL
     )
     assert world.stored()["include"] == []
 
@@ -360,7 +392,7 @@ async def test_a_role_member_reads_the_holders_its_role_reads_and_a_count_of_the
 
     assert caught.value.message == (
         "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
-        "- preset 'notify', which uses 'acme_send'\n"
+        "- preset 'notify' has base tool 'acme_send'\n"
         "- schedule: 1 not readable with your role\n"
         f"{_TAIL}; the others need someone with access to 'schedules'"
     )
@@ -382,7 +414,7 @@ async def test_a_raising_referee_propagates_and_nothing_is_written(world: _World
 async def test_the_states_referee_refuses_a_tool_held_only_by_state_records(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tai42_skeleton.app import tool_rename_referees
+    from tai42_skeleton.app import tool_referees
     from tai42_skeleton.states import db as states_db
     from tai42_skeleton.states.store import PostgresStatesStore
 
@@ -396,14 +428,14 @@ async def test_the_states_referee_refuses_a_tool_held_only_by_state_records(
     monkeypatch.setattr(PostgresStatesStore, "__init__", lambda self: None)
     monkeypatch.setattr(PostgresStatesStore, "count_records_for_targets", count)
     monkeypatch.setattr(PostgresStatesStore, "outbox_outstanding_on_targets", outstanding)
-    instance.app.tools.register_rename_referee(tool_rename_referees._states_referee)
+    instance.app.tools.register_rename_referee(tool_referees._states_referee)
 
     with pytest.raises(ConflictError) as caught:
         await _tool_filter(world, _entry(include=["acme_read"]))
 
     assert caught.value.message == (
         "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
-        "- 3 state records under target tool/acme_send, which uses 'acme_send'\n" + _TAIL
+        "- 3 state records under target tool/acme_send\n" + _TAIL
     )
     assert world.stored()["include"] == []
 
@@ -411,7 +443,6 @@ async def test_the_states_referee_refuses_a_tool_held_only_by_state_records(
 async def test_the_tool_extensions_map_refuses_an_unpick_of_an_extended_tool(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from tai42_skeleton.app import tool_rename_referees
     from tai42_skeleton.manifest import Manifest
 
     extended = {**_entry(), "extensions": {"acme_send": [["ext"]]}}
@@ -419,13 +450,63 @@ async def test_the_tool_extensions_map_refuses_an_unpick_of_an_extended_tool(
     world.bodies = {"notify_ext": _body("acme_send_ext")}
     live = Manifest.model_validate({"mcp": [extended]})
     monkeypatch.setattr(instance.app, "_require_live_manifest", lambda: live)
-    instance.app.tools.register_rename_referee(tool_rename_referees._tool_extensions_referee)
 
     with pytest.raises(ConflictError) as caught:
         await _tool_filter(world, {**extended, "include": ["acme_read"]})
 
     assert ("tool extensions", "acme_send") in {(h["kind"], h["name"]) for h in _holders(caught.value)}
     assert world.stored()["include"] == []
+
+
+async def test_a_write_that_drops_the_extension_entry_of_the_tool_it_unpicks_is_written(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from tai42_skeleton.manifest import Manifest
+
+    extended = {**_entry(), "extensions": {"acme_send": [["ext"]]}}
+    world.store.manifest = {"mcp": [extended]}
+    live = Manifest.model_validate({"mcp": [extended]})
+    monkeypatch.setattr(instance.app, "_require_live_manifest", lambda: live)
+
+    await _update_manifest(world, _entry(include=["acme_read"]))
+
+    assert world.stored() == _entry(include=["acme_read"])
+
+
+# -- a setting naming a tool, judged on the env the write leaves ------------------------------
+
+
+@pytest.fixture
+def setting_world(marker_world: _World, monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
+    """The marker world with no preset, the handler setting registered and both of ``acme``'s tools served."""
+
+    async def has_tool(_self: Any, name: str) -> bool:
+        return name in {"acme_send", "acme_read"}
+
+    marker_world.bodies = {}
+    monkeypatch.setattr(type(instance.app.tools), "has_tool", has_tool)
+    with prompted_settings_registered():
+        yield marker_world
+
+
+async def test_an_env_write_that_points_a_setting_at_the_tool_it_unpicks_is_refused(setting_world: _World) -> None:
+    with pytest.raises(ConflictError) as caught:
+        await config_ops.write_env({"ACME_PICK": "acme_read", HANDLER_ENV: json.dumps({"tool": "acme_send"})})
+
+    assert caught.value.message == (
+        "tool selection of 'acme' cannot unpick 'acme_send' — held by:\n"
+        f"- setting {HANDLER_ENV!r} names 'acme_send' at handler\n" + _TAIL
+    )
+    assert setting_world.store.env_writes == []
+
+
+async def test_an_env_write_that_moves_a_setting_off_the_tool_it_unpicks_is_written(setting_world: _World) -> None:
+    setting_world.store.env[HANDLER_ENV] = json.dumps({"tool": "acme_send"})
+
+    await config_ops.write_env({"ACME_PICK": "acme_read", HANDLER_ENV: json.dumps({"tool": "acme_read"})})
+
+    assert setting_world.store.env["ACME_PICK"] == "acme_read"
+    assert json.loads(setting_world.store.env[HANDLER_ENV]) == {"tool": "acme_read"}
 
 
 async def test_removing_the_whole_entry_is_not_an_unpick(world: _World) -> None:
@@ -468,8 +549,8 @@ async def test_from_every_tool_to_an_include_list_finds_a_served_tool_no_list_na
 
     assert caught.value.message == (
         "tool selection of 'acme' cannot unpick 'acme_send', 'acme_write' — held by:\n"
-        "- preset 'notify', which uses 'acme_send'\n"
-        "- schedule 'nightly', which uses 'acme_write'\n" + _TAIL
+        "- preset 'notify' has base tool 'acme_send'\n"
+        "- schedule 'nightly' uses 'acme_write'\n" + _TAIL
     )
     assert world.admin.listed == ["acme"]
 
@@ -692,10 +773,13 @@ def test_each_selection_write_door_declares_409_502_and_503(op: Any) -> None:
 async def test_unpick_holders_lists_a_preset_once_when_both_legs_name_it(world: _World) -> None:
     world.referee("acme_send", "preset", "notify")
 
-    holders = await unpick_holders(["acme_send"], StoredPresets({"notify": _body("acme_send")}))
+    holders = await unpick_holders(
+        ["acme_send"],
+        JudgedConfig(presets=StoredPresets({"notify": _body("acme_send")}), settings_references=(), tool_extensions={}),
+    )
 
     assert [(h.kind, h.name, h.summary) for h in holders["acme_send"]] == [
-        ("preset", "notify", "preset 'notify', which uses 'acme_send'")
+        ("preset", "notify", "preset 'notify' has base tool 'acme_send'")
     ]
 
 
@@ -710,7 +794,7 @@ async def test_a_check_over_many_leaving_names_reads_and_walks_each_stored_body_
     reads: list[None] = []
     walks: list[str] = []
     list_active_bodies = type(instance.app.presets).list_active_bodies
-    composed_origins = reference_graph._composed_origins
+    preset_references = reference_graph._preset_references
 
     async def counted_read(facet: Any) -> dict[str, PresetBody]:
         reads.append(None)
@@ -718,15 +802,15 @@ async def test_a_check_over_many_leaving_names_reads_and_walks_each_stored_body_
 
     async def counted_walk(name: str, body: PresetBody) -> set[str]:
         walks.append(name)
-        return await composed_origins(name, body)
+        return await preset_references(name, body)
 
     monkeypatch.setattr(type(instance.app.presets), "list_active_bodies", counted_read)
-    monkeypatch.setattr(reference_graph, "_composed_origins", counted_walk)
+    monkeypatch.setattr(reference_graph, "_preset_references", counted_walk)
     before = Manifest.model_validate({"mcp": [_entry()]})
     after = Manifest.model_validate({"mcp": [_entry(include=["acme_read"])]})
 
     with pytest.raises(ConflictError) as caught:
-        await refuse_held_unpicks(before, after, world.admin.served_mcp_names)
+        await refuse_held_unpicks(before, after, world.admin.served_mcp_names, {})
 
     assert caught.value.message == _NOTIFY_MESSAGE
     assert len(reads) == 1
@@ -742,7 +826,11 @@ async def test_a_check_over_many_leaving_names_asks_each_referee_once(world: _Wo
     async def referee(names: frozenset[str]) -> dict[str, list[ReferenceHolder]]:
         asked.append(names)
         return {
-            "acme_b": [ReferenceHolder(kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly'")]
+            "acme_b": [
+                ReferenceHolder(
+                    kind="schedule", tag="schedules", name="nightly", summary="schedule 'nightly' uses 'acme_b'"
+                )
+            ]
         }
 
     instance.app.tools.register_rename_referee(referee)
@@ -750,11 +838,10 @@ async def test_a_check_over_many_leaving_names_asks_each_referee_once(world: _Wo
     after = Manifest.model_validate({"mcp": [_entry(include=["acme_read"])]})
 
     with pytest.raises(ConflictError) as caught:
-        await refuse_held_unpicks(before, after, world.admin.served_mcp_names)
+        await refuse_held_unpicks(before, after, world.admin.served_mcp_names, {})
 
     assert caught.value.message == (
-        "tool selection of 'acme' cannot unpick 'acme_b' — held by:\n"
-        "- schedule 'nightly', which uses 'acme_b'\n" + _TAIL
+        "tool selection of 'acme' cannot unpick 'acme_b' — held by:\n- schedule 'nightly' uses 'acme_b'\n" + _TAIL
     )
     assert asked == [frozenset({"acme_send", "acme_a", "acme_b", "acme_c"})]
 
@@ -768,7 +855,7 @@ async def test_refuse_held_unpicks_joins_every_refusing_title(world: _World) -> 
     after = Manifest.model_validate({"mcp": [_entry(include=["acme_x"]), _entry("beta", include=["beta_x"])]})
 
     with pytest.raises(ConflictError) as caught:
-        await refuse_held_unpicks(before, after, world.admin.served_mcp_names)
+        await refuse_held_unpicks(before, after, world.admin.served_mcp_names, {})
 
     assert caught.value.message.startswith(
         "tool selection of 'acme' cannot unpick 'acme_send'; tool selection of 'beta' cannot unpick 'beta_send' — "
@@ -829,10 +916,7 @@ def store_less_world(monkeypatch: pytest.MonkeyPatch) -> Iterator[_World]:
 
     monkeypatch.delenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", raising=False)
 
-    @asynccontextmanager
-    async def forbid_client_ctx(client_cls: Any, settings: Any = None, **kwargs: Any) -> AsyncIterator[Any]:
-        raise AssertionError("versioned store opened with no skeleton database")
-        yield  # pragma: no cover - unreachable, satisfies the context-manager protocol
+    forbid_client_ctx = client_ctx_raising(AssertionError, "versioned store opened with no skeleton database")
 
     monkeypatch.setattr(store_module, "client_ctx", forbid_client_ctx)
     instance.app._rename_referee_registry.reset()

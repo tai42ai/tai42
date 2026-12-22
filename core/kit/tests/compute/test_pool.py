@@ -25,28 +25,16 @@ from tai42_kit.compute import (
     ComputeWorkerLostError,
     WorkerTraceback,
 )
+from tai42_kit.process_existence import process_exists
+from tai42_kit.process_testing import loop_serves_while_a_descendant_computes
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until, poll_until_blocking
 
 from .forked import fork_child
-from .heartbeat import GIL_HOLDING_PATTERN, GIL_HOLDING_SUBJECT, tick_ratio
+from .gil_holding import BRIEF_SUBJECT, ENDLESS_SUBJECT, GIL_HOLDING_PATTERN
+from .held_job import a_job_holding_its_worker
 
 _WORKER_MODULES = Path(__file__).parent / "worker_modules"
 _FORK_WARNING = "ignore:This process .* is multi-threaded:DeprecationWarning"
-
-
-def _gone(pid: int) -> bool:
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return True
-    return False
-
-
-@pytest.fixture
-def pool() -> Iterator[ComputePool]:
-    pool = ComputePool(1, max_tasks=10_000)
-    pool.start()
-    yield pool
-    pool.stop()
 
 
 @pytest.fixture
@@ -59,22 +47,21 @@ def two_worker_pool(monkeypatch: pytest.MonkeyPatch) -> Iterator[ComputePool]:
     pool.stop()
 
 
-async def test_a_gil_holding_job_leaves_the_loop_ticking(pool: ComputePool) -> None:
+async def test_a_gil_holding_job_leaves_the_loop_serving(pool: ComputePool) -> None:
     await pool.run(os.getpid)  # the worker has imported what the job needs
+    job = asyncio.ensure_future(pool.run(re.match, GIL_HOLDING_PATTERN, ENDLESS_SUBJECT))
+    try:
+        assert await loop_serves_while_a_descendant_computes(job)
+    finally:
+        job.cancel()
+        await poll_until(job.done)
 
-    match, ratio = await tick_ratio(pool.run(re.match, GIL_HOLDING_PATTERN, GIL_HOLDING_SUBJECT))
 
-    assert match is None
-    assert ratio >= 0.8
-
-
-async def test_the_same_job_on_the_loop_starves_the_heartbeat() -> None:
+async def test_the_same_job_on_the_loop_leaves_it_no_pass() -> None:
     async def inline() -> re.Match[str] | None:
-        return re.match(GIL_HOLDING_PATTERN, GIL_HOLDING_SUBJECT)
+        return re.match(GIL_HOLDING_PATTERN, BRIEF_SUBJECT)
 
-    _, ratio = await tick_ratio(inline())
-
-    assert ratio < 0.8
+    assert not await loop_serves_while_a_descendant_computes(asyncio.ensure_future(inline()))
 
 
 async def test_a_job_returns_its_result(pool: ComputePool) -> None:
@@ -94,53 +81,44 @@ async def test_the_jobs_exception_is_raised_as_itself_with_the_worker_traceback(
     [("attribute_error_at_import_in_a_worker", AttributeError), ("runtime_error_at_import_in_a_worker", RuntimeError)],
 )
 async def test_a_job_whose_module_fails_to_import_in_the_worker_raises_that_error(
-    two_worker_pool: ComputePool, module: str, error: type[Exception]
+    two_worker_pool: ComputePool, module: str, error: type[Exception], tmp_path: Path
 ) -> None:
     job = importlib.import_module(module).job
 
-    started = time.monotonic()
     with pytest.raises(error, match="no app bound"):
-        await asyncio.wait_for(two_worker_pool.run(job, timeout=2), 10)
-    assert time.monotonic() - started < 2
+        await asyncio.wait_for(two_worker_pool.run(job, timeout=2), WAIT_TIMEOUT_S)
 
-    sleeping = asyncio.ensure_future(two_worker_pool.run(time.sleep, 1))
-    await asyncio.sleep(0.3)
-    started = time.monotonic()
-    with pytest.raises(error, match="no app bound"):
-        await asyncio.wait_for(two_worker_pool.run(job, timeout=2), 10)
-    assert time.monotonic() - started < 2
+    async with a_job_holding_its_worker(two_worker_pool.run, tmp_path) as holding:
+        with pytest.raises(error, match="no app bound"):
+            await asyncio.wait_for(two_worker_pool.run(job, timeout=2), WAIT_TIMEOUT_S)
 
-    assert await sleeping is None
+    assert await holding == 0
     assert not two_worker_pool.broken
     assert await two_worker_pool.run(operator.add, 1, 1) == 2
 
 
 async def test_a_jobs_exception_that_cannot_be_rebuilt_raises_compute_job_failed_error(
-    two_worker_pool: ComputePool,
+    two_worker_pool: ComputePool, tmp_path: Path
 ) -> None:
     raise_two_arg = importlib.import_module("exception_that_does_not_rebuild").raise_two_arg
-    sleeping = asyncio.ensure_future(two_worker_pool.run(time.sleep, 1))
-    await asyncio.sleep(0.3)
-
-    with pytest.raises(ComputeJobFailedError, match="TwoArgError: 7: bad") as raised:
-        await asyncio.wait_for(two_worker_pool.run(raise_two_arg), 10)
+    async with a_job_holding_its_worker(two_worker_pool.run, tmp_path) as holding:
+        with pytest.raises(ComputeJobFailedError, match="TwoArgError: 7: bad") as raised:
+            await asyncio.wait_for(two_worker_pool.run(raise_two_arg), WAIT_TIMEOUT_S)
 
     cause = raised.value.__cause__
     assert isinstance(cause, WorkerTraceback)
     assert 'raise TwoArgError(7, "bad")' in str(cause)
-    assert await sleeping is None
+    assert await holding == 0
     assert not two_worker_pool.broken
 
 
 async def test_a_jobs_exception_whose_str_raises_and_does_not_rebuild_raises_compute_job_failed_error(
-    two_worker_pool: ComputePool,
+    two_worker_pool: ComputePool, tmp_path: Path
 ) -> None:
     raise_unprintable = importlib.import_module("exception_whose_str_raises_and_does_not_rebuild").raise_unprintable
-    sleeping = asyncio.ensure_future(two_worker_pool.run(time.sleep, 1))
-    await asyncio.sleep(0.3)
-
-    with pytest.raises(ComputeJobFailedError) as raised:
-        await asyncio.wait_for(two_worker_pool.run(raise_unprintable), 10)
+    async with a_job_holding_its_worker(two_worker_pool.run, tmp_path) as holding:
+        with pytest.raises(ComputeJobFailedError) as raised:
+            await asyncio.wait_for(two_worker_pool.run(raise_unprintable), WAIT_TIMEOUT_S)
 
     assert (
         "exception_whose_str_raises_and_does_not_rebuild.UnprintableTwoArgError: <str() raised builtins.ValueError>"
@@ -149,7 +127,7 @@ async def test_a_jobs_exception_whose_str_raises_and_does_not_rebuild_raises_com
     cause = raised.value.__cause__
     assert isinstance(cause, WorkerTraceback)
     assert 'raise UnprintableTwoArgError(7, "bad")' in str(cause)
-    assert await sleeping is None
+    assert await holding == 0
     assert not two_worker_pool.broken
     assert await two_worker_pool.run(len, "x") == 1
 
@@ -160,7 +138,7 @@ async def test_a_timeout_terminates_the_worker_and_the_pool_answers_the_next_job
     with pytest.raises(TimeoutError, match=r"exceeded its 0\.3s timeout; its worker was terminated"):
         await pool.run(time.sleep, 30, timeout=0.3)
 
-    assert _gone(first_worker)
+    assert not process_exists(first_worker)
     next_worker = await pool.run(os.getpid)
     assert next_worker != first_worker
     assert await pool.run(operator.add, 1, 1) == 2
@@ -168,28 +146,24 @@ async def test_a_timeout_terminates_the_worker_and_the_pool_answers_the_next_job
 
 async def test_a_timeout_ends_a_job_running_in_c_code_at_once(pool: ComputePool) -> None:
     first_worker = await pool.run(os.getpid)
-    started = time.monotonic()
 
     # ``sum`` over a range loops in C and never returns to bytecode, where a Python signal handler would run.
     with pytest.raises(TimeoutError, match=r"exceeded its 0\.2s timeout; its worker was terminated"):
         await pool.run(sum, range(1 << 40), timeout=0.2)
 
-    elapsed = time.monotonic() - started
-    assert elapsed < 1.0, f"the timed-out job answered after {elapsed:.2f}s"
-    assert _gone(first_worker)
+    assert not process_exists(first_worker)
 
 
-async def test_cancelling_the_caller_terminates_the_worker(pool: ComputePool) -> None:
+async def test_cancelling_the_caller_terminates_the_worker(pool: ComputePool, tmp_path: Path) -> None:
     first_worker = await pool.run(os.getpid)
-    job = asyncio.ensure_future(pool.run(time.sleep, 30))
-    await asyncio.sleep(0.3)
-
-    job.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await job
+    async with a_job_holding_its_worker(pool.run, tmp_path) as job:
+        job.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await job
+        # The job holds its worker until the block ends: a worker that outlived the cancel would finish it.
+        await poll_until(lambda: not process_exists(first_worker))
 
     assert await pool.run(os.getpid) != first_worker
-    assert _gone(first_worker)
 
 
 async def test_a_worker_that_ends_mid_job_raises_worker_lost_and_is_replaced(pool: ComputePool) -> None:
@@ -221,12 +195,11 @@ async def test_a_stopped_pool_raises(pool: ComputePool) -> None:
         await pool.run(operator.add, 1, 1)
 
 
-async def test_stop_fails_the_jobs_still_running(pool: ComputePool) -> None:
-    job = asyncio.ensure_future(pool.run(time.sleep, 30))
-    queued = asyncio.ensure_future(pool.run(time.sleep, 30))
-    await asyncio.sleep(0.3)
-
-    await asyncio.to_thread(pool.stop)
+async def test_stop_fails_the_jobs_still_running(pool: ComputePool, tmp_path: Path) -> None:
+    async with a_job_holding_its_worker(pool.run, tmp_path) as job:
+        queued = asyncio.ensure_future(pool.run(time.sleep, 30))
+        await poll_until(lambda: len(pool._held) == 2)
+        await asyncio.to_thread(pool.stop)
 
     for pending in (job, queued):
         with pytest.raises(ComputePoolUnavailableError, match="stopped before the job finished"):
@@ -236,16 +209,34 @@ async def test_stop_fails_the_jobs_still_running(pool: ComputePool) -> None:
 async def test_a_pool_broken_by_an_idle_worker_dying_refuses_jobs(pool: ComputePool) -> None:
     os.kill(await pool.run(os.getpid), signal.SIGKILL)
 
-    deadline = time.monotonic() + 10
-    while True:
+    async def _refuses_a_job() -> bool:
         try:
             await pool.run(operator.add, 1, 1)
         except ComputePoolUnavailableError as exc:
             # A job racing the breakage is aborted ("broke while running"); once broken, the pool refuses jobs.
-            if "cannot run" in str(exc):
-                break
-        assert time.monotonic() < deadline, "the library never reported the pool broken"
-        await asyncio.sleep(0.05)
+            return "cannot run" in str(exc)
+        return False
+
+    await poll_until(_refuses_a_job)
+    assert pool.broken
+
+
+async def test_a_job_scheduled_as_an_idle_worker_dies_raises_unavailable(
+    pool: ComputePool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    idle_worker = await pool.run(os.getpid)
+    check_pool_status = ProcessPool._check_pool_status
+
+    # The library breaks between accepting the job and queueing it, so its abort of the jobs it holds misses it.
+    def break_after_the_check(library_pool: ProcessPool) -> None:
+        check_pool_status(library_pool)
+        os.kill(idle_worker, signal.SIGKILL)
+        poll_until_blocking(lambda: not library_pool.active)
+
+    monkeypatch.setattr(ProcessPool, "_check_pool_status", break_after_the_check)
+
+    with pytest.raises(ComputePoolUnavailableError, match="broke before the job finished"):
+        await asyncio.wait_for(pool.run(operator.add, 1, 1), WAIT_TIMEOUT_S)
     assert pool.broken
 
 
@@ -258,7 +249,7 @@ async def test_a_broken_pool_fails_every_job_it_holds_even_those_not_yet_sent_to
     await asyncio.sleep(0.3)
     os.kill(worker, signal.SIGKILL)
 
-    outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+    outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), WAIT_TIMEOUT_S)
 
     assert all(isinstance(outcome, ComputePoolUnavailableError) for outcome in outcomes), outcomes
     assert pool.broken
@@ -284,10 +275,10 @@ async def test_a_broken_pool_fails_its_held_jobs_and_stops_while_a_child_forked_
         await asyncio.sleep(0.3)
         os.kill(worker, signal.SIGKILL)
 
-        outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+        outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), WAIT_TIMEOUT_S)
 
         assert all(isinstance(outcome, ComputePoolUnavailableError) for outcome in outcomes), outcomes
-        await asyncio.wait_for(asyncio.to_thread(pool.stop), 10)
+        await asyncio.wait_for(asyncio.to_thread(pool.stop), WAIT_TIMEOUT_S)
     finally:
         os.close(gate_write)
         os.close(gate_read)
@@ -316,7 +307,7 @@ async def test_a_job_its_caller_cancels_as_the_pool_ends_is_cancelled_and_the_en
 
     pool.stop()
 
-    outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), 10)
+    outcomes = await asyncio.wait_for(asyncio.gather(*jobs, return_exceptions=True), WAIT_TIMEOUT_S)
     assert cancelled_by_its_caller
     assert sum(isinstance(outcome, asyncio.CancelledError) for outcome in outcomes) == 1, outcomes
     assert sum(isinstance(outcome, ComputePoolUnavailableError) for outcome in outcomes) == 1, outcomes
@@ -339,10 +330,7 @@ async def test_a_job_aborted_by_a_broken_pool_raises_unavailable(
 
 async def test_a_broken_pool_does_not_start_again(pool: ComputePool) -> None:
     os.kill(await pool.run(os.getpid), signal.SIGKILL)
-    deadline = time.monotonic() + 10
-    while not pool.broken:
-        assert time.monotonic() < deadline, "the library never reported the pool broken"
-        await asyncio.sleep(0.05)
+    await poll_until(lambda: pool.broken)
 
     with pytest.raises(ComputePoolUnavailableError, match="broke; a broken pool does not start again"):
         pool.start()

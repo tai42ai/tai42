@@ -15,6 +15,7 @@ from typing import Any
 import pytest
 from tai42_contract.states.errors import StatePendingSaveFailedError, StatePendingSaveTimeoutError
 from tai42_contract.states.models import StateContext, SubjectCandidates
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.app.root_task import spawn_root_task
 from tai42_skeleton.states.context import state_context
@@ -22,10 +23,14 @@ from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.drain import run_entry_drain
 from tai42_skeleton.states.outbox.keys import subject_key
 
+from ..conftest import REAL_POSTGRES_FIXTURES
 from ..guarded_writes import guarded
 from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, on_turn, set_states_env
 
-pytestmark = pytest.mark.integration
+pytestmark = [
+    pytest.mark.integration,
+    REAL_POSTGRES_FIXTURES,
+]
 
 
 def _set(field: str, value: Any) -> dict[str, Any]:
@@ -34,7 +39,9 @@ def _set(field: str, value: Any) -> dict[str, Any]:
 
 def _ctx(key: str) -> StateContext:
     return StateContext(
-        door="api", candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": key})
+        door="api:tools",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": key}),
+        thread=None,
     )
 
 
@@ -149,8 +156,9 @@ async def test_the_entry_on_a_calls_row_behind_a_failed_row_raises_at_once(
     await bed.fail(failed)
     with state_context(
         StateContext(
-            door="api",
+            door="api:tools",
             candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "B", "person": "x"}),
+            thread=None,
         )
     ):
         calls_row = await bed.enqueue(calls=(("echo", {}),))
@@ -181,7 +189,7 @@ async def test_the_entry_waits_for_a_running_call_and_proceeds_when_it_is_delete
     await asyncio.sleep(0.2)
     assert not entered.is_set()
     await execute("DELETE FROM state_outbox WHERE id = %s", (row,))
-    await asyncio.wait_for(waiter, 5)
+    await asyncio.wait_for(waiter, WAIT_TIMEOUT_S)
     assert entered.is_set()
 
 
@@ -216,7 +224,7 @@ async def test_the_entry_waits_for_a_held_outcome_and_reads_its_mark_once_releas
     seen: list[Any] = []
 
     async def _enter() -> None:
-        with on_turn(None, door="api"):
+        with on_turn(None, door="api:tools"):
             async with run_entry_drain():
                 seen.append(await marks.svc.read(marks.state, marks.subject()))
 
@@ -224,7 +232,7 @@ async def test_the_entry_waits_for_a_held_outcome_and_reads_its_mark_once_releas
     await asyncio.sleep(0.2)
     assert seen == []
     await outcome_mod.release_outcome_writes(turn, "delivered")
-    await asyncio.wait_for(waiter, 5)
+    await asyncio.wait_for(waiter, WAIT_TIMEOUT_S)
     assert [record.data for record in seen] == [{"m": {"note": "asked:delivered", "n": 1}}]
 
 
@@ -233,7 +241,10 @@ async def test_a_held_outcome_past_the_deadline_times_out_naming_it(
 ) -> None:
     set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
     _turn, row = await _awaiting_row(marks)
-    with on_turn(None, door="api"), pytest.raises(StatePendingSaveTimeoutError, match=f"pending save {row} after 0.3s"):
+    with (
+        on_turn(None, door="api:tools"),
+        pytest.raises(StatePendingSaveTimeoutError, match=f"pending save {row} after 0.3s"),
+    ):
         async with run_entry_drain():
             pytest.fail("the body must not run before the outcome")
 
@@ -246,7 +257,7 @@ async def test_a_waiting_entry_enters_at_once_when_the_held_turn_parks(
     seen: list[Any] = []
 
     async def _enter() -> None:
-        with on_turn(None, door="api"):
+        with on_turn(None, door="api:tools"):
             async with run_entry_drain():
                 seen.append(await marks.svc.read(marks.state, marks.subject()))
 
@@ -255,7 +266,7 @@ async def test_a_waiting_entry_enters_at_once_when_the_held_turn_parks(
     assert seen == []
     # The holding turn lands with its reply pending: what it held parks and holds up nothing.
     assert await outcome_mod.park_outcome_writes(turn) == 1
-    await asyncio.wait_for(waiter, 5)
+    await asyncio.wait_for(waiter, WAIT_TIMEOUT_S)
     assert seen == [None]
 
 
@@ -266,7 +277,7 @@ async def test_a_waiting_entry_raises_at_once_when_the_released_save_fails(
     turn, row = await _awaiting_row(marks)
 
     async def _enter() -> None:
-        with on_turn(None, door="api"):
+        with on_turn(None, door="api:tools"):
             async with run_entry_drain():
                 pytest.fail("the body must not run on a failed save")
 
@@ -280,5 +291,5 @@ async def test_a_waiting_entry_raises_at_once_when_the_released_save_fails(
     await guarded(store, store.delete_attachment, marks.state, template, effective_schema=declaration["schema"])
     await outcome_mod.release_outcome_writes(turn, "delivered")
     with pytest.raises(StatePendingSaveFailedError) as raised:
-        await asyncio.wait_for(waiter, 5)
+        await asyncio.wait_for(waiter, WAIT_TIMEOUT_S)
     assert raised.value.extra == {"save_id": str(row)}

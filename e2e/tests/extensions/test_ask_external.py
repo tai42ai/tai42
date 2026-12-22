@@ -12,7 +12,7 @@ delivers the answer.
 Observable effects asserted: (1) the branch tool's schema is the composed one
 (``callback_url`` hidden, the control params injected); (2) calling it opens a
 pending external interaction whose link is the one the WRAPPED TOOL built from the
-callback url; (3) answering through the public callback door wakes the blocked
+callback url; (3) answering through the public callback route wakes the blocked
 call with that answer."""
 
 from __future__ import annotations
@@ -21,50 +21,13 @@ import asyncio
 import json
 from collections.abc import Callable
 
-import httpx
 import pytest
-import redis as redis_lib
 
-from tai42_e2e import wait_for_async
+from tai42_e2e.interaction_records import callback_ticket
+from tai42_e2e.pending_asks import find_pending
 from tai42_e2e.stack import TaiStack
 
 pytestmark = [pytest.mark.backendless, pytest.mark.needs("probe-tools", "setting:extension:ask_external")]
-
-
-async def _find_pending(stack: TaiStack, question: str, *, deadline: float = 10.0) -> dict:
-    """Poll the paged pending-list door until the pending interaction carrying
-    ``question`` appears; return its payload."""
-    url = f"{stack.origin(stack.port_a)}/api/interactions"
-
-    async def probe() -> dict | None:
-        async with httpx.AsyncClient(timeout=2.0) as client:
-            try:
-                resp = await client.get(url, params={"page": 1, "pageSize": 200})
-                resp.raise_for_status()
-            except httpx.HTTPError:
-                return None
-            for item in resp.json()["data"]["items"]:
-                if isinstance(item, dict) and question in json.dumps(item):
-                    return item
-        return None
-
-    found = await wait_for_async(probe, deadline=deadline, message=f"no pending external interaction for {question!r}")
-    assert found is not None
-    return found
-
-
-def _resolve_ticket(stack: TaiStack, interaction_id: str) -> str:
-    """Recover the callback ticket for ``interaction_id`` from Redis (the ticket is
-    a bearer capability the admin API never serializes)."""
-    host, port = stack.infra.settings.redis_host_port
-    client = redis_lib.Redis(host=host, port=port, db=stack.resources.redis_idx, decode_responses=True)
-    try:
-        for key in client.scan_iter(match=f"{stack.resources.bus_namespace}:interactions:ticket:*"):
-            if client.get(key) == interaction_id:
-                return key.rsplit(":", 1)[-1]
-    finally:
-        client.close()
-    raise AssertionError(f"no callback ticket in Redis for interaction {interaction_id}")
 
 
 async def test_ask_external_branch_presents_the_composed_schema(extensions_stack: TaiStack) -> None:
@@ -93,11 +56,11 @@ async def test_ask_external_opens_the_wrapped_tools_link_and_wakes_on_callback(
 
     ask_task = asyncio.create_task(ask())
     try:
-        pending = await _find_pending(extensions_stack, question)
+        pending = await find_pending(extensions_stack, extensions_stack.port_a, None, question, deadline=10.0)
         interaction_id = pending.get("interaction_id") or pending.get("id")
         assert isinstance(interaction_id, str)
 
-        ticket = _resolve_ticket(extensions_stack, interaction_id)
+        ticket = callback_ticket(extensions_stack, interaction_id)
 
         # The pending interaction carries the link the WRAPPED TOOL built from the
         # platform-minted callback url — the extension called e2e_external_link with

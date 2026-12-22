@@ -13,13 +13,13 @@ from tai42_contract.monitoring import (
     SpanKind,
     SpanWindowItem,
 )
+from tai42_kit.monitoring.decode import decode_payload
 from tai42_kit.monitoring.span_window import sort_span_window
 
 from tai42_monitoring_langfuse.filters import environment_clause, span_clauses, string_clause, window_clauses
 from tai42_monitoring_langfuse.observation_query import (
     ObservationQuery,
     ObservationRow,
-    decode_io,
     observation_kind,
     producer_metadata,
 )
@@ -75,8 +75,8 @@ class SpanWindowQuery(ObservationQuery):
             parent_id=row.parent_observation_id,
             name=row.name,
             tags=list(row.tags or []),
-            input=decode_io(row.input),
-            output=decode_io(row.output),
+            input=decode_payload(row.input),
+            output=decode_payload(row.output),
             metadata=metadata,
             start=row.start_time,
             end=row.end_time,

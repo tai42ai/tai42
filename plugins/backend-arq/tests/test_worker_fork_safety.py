@@ -19,11 +19,10 @@ from typing import Any
 import pytest
 from tai42_kit.backend import fork_safety
 from tai42_kit.fork_gate import JOB_SPAN_WAIT_SECONDS, fork_gate
+from tai42_kit.fork_guard import ForkGuard
 
 from tai42_backend_arq import worker
 from tai42_backend_arq.worker import ArqWorkerRuntime
-
-pytestmark = pytest.mark.skipif(not hasattr(os, "fork"), reason="os.fork is not available on this platform")
 
 
 class _BuiltWorker:
@@ -90,10 +89,9 @@ async def test_a_fork_off_the_loop_waits_out_a_running_reimport_reporting_no_pas
     """A fork on a thread with no loop of its own waits for the re-import; it reports nothing for the poll loop."""
     reports: list[float] = []
     await _built(monkeypatch, reports)
-    guard = fork_gate._fork_hooks.guard
-    assert guard is not None
-    assert guard.timeout == JOB_SPAN_WAIT_SECONDS
-    assert guard.after_in_child is fork_safety.evict_inherited_monitoring
+    assert fork_gate.fork_guard == ForkGuard(
+        timeout=JOB_SPAN_WAIT_SECONDS, after_in_child=fork_safety.evict_inherited_monitoring
+    )
     held = threading.Event()
     released_at: list[float] = []
     forked_at: list[float] = []

@@ -13,9 +13,10 @@ import pytest
 from click.testing import CliRunner
 from jsonschema import Draft202012Validator
 from openapi_spec_validator import validate
-from pydantic import BaseModel, RootModel, computed_field
+from pydantic import BaseModel, RootModel, computed_field, create_model
 from tai42_cli import app as app_module
 from tai42_contract.interactions.models import AnswerFormat
+from tests._route_door import TEST_ROUTES_DOOR
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
 from tai42_skeleton.app.route_registry import RouteMetadata, method_to_action
@@ -46,20 +47,19 @@ def _dangling_refs(document: dict) -> list[str]:
 def test_runs_export_documents_both_csv_and_json_download(spec: dict) -> None:
     # The runs export serves either a CSV body or a JSON download from one GET, so
     # its 200 lists both content types rather than being pinned to CSV alone.
-    content = spec["paths"]["/api/observability/runs/export"]["get"]["responses"]["200"]["content"]
+    content = spec["paths"]["/api/runs/export"]["get"]["responses"]["200"]["content"]
     assert "text/csv" in content
     assert "application/octet-stream" in content
 
 
-def test_a_model_claiming_a_reserved_envelope_name_raises() -> None:
+@pytest.mark.parametrize("name", ["Error", "ReloadingError", "LeavingError", "CompletionOwedError"])
+def test_a_model_claiming_a_reserved_envelope_name_raises(name: str) -> None:
     # A model whose component name would collide with a reserved response-envelope name
-    # (``Error`` / ``ReloadingError`` / ``LeavingError``) must not silently overwrite the envelope: the merge
-    # of its generated definition raises LOUDLY.
-    class Error(BaseModel):
-        detail: str
+    # must not silently overwrite the envelope: the merge of its generated definition raises LOUDLY.
+    model = create_model(name, detail=(str, ...))
 
     with pytest.raises(ValueError, match="reserved"):
-        _component_schemas([(Error, "serialization")], {})
+        _component_schemas([(model, "serialization")], {})
 
 
 def test_assign_component_rejects_a_conflicting_same_name_schema() -> None:
@@ -107,6 +107,7 @@ def _typed_meta(response_model, *, request_model=None, no_body_reason=None, enve
         action="write",
         no_body_reason=no_body_reason,
         enveloped=enveloped,
+        door=TEST_ROUTES_DOOR.name,
     )
 
 
@@ -385,6 +386,7 @@ def test_query_only_model_is_not_published_but_a_referenced_nested_model_is() ->
         success_media_types={"GET": ("application/json",)},
         action="read",
         query_model=OnlyQuery,
+        door=TEST_ROUTES_DOOR.name,
     )
     schemas, components = schemas_for([meta])
     op = _emit_operation(meta, "GET", schemas)
@@ -448,22 +450,27 @@ def test_variant_reached_only_through_a_discriminator_mapping_survives_the_prune
     assert "MappingOnlyVariant" in reachable
 
 
-def test_error_schema_documents_the_optional_machine_readable_code(spec: dict) -> None:
-    # The shared Error component documents both fields the adapter emits: the required
-    # human-readable ``error`` and the OPTIONAL machine-readable ``code`` a refusal opts
-    # into (the 501 not-configured family). ``code`` is a string and absent from
-    # ``required``, so an error carrying only ``error`` still validates — additive and
-    # non-breaking.
+def test_error_schema_documents_the_optional_machine_readable_members(spec: dict) -> None:
+    # The shared Error component states the required human-readable ``error`` and the
+    # OPTIONAL members a client keys a generic follow-up on — ``code`` (the 501
+    # not-configured family), ``field`` (the request-body member a refusal is about) and
+    # ``fields`` (the request members a validation refusal names, present on refusals that
+    # name them). Each is absent from
+    # ``required``, so an error carrying only ``error`` still validates; the component sets
+    # no ``additionalProperties: false``, so a refusal's own riders validate too.
     schema = spec["components"]["schemas"]["Error"]
     assert schema["required"] == ["error"]
     assert schema["properties"]["error"]["type"] == "string"
     assert schema["properties"]["code"]["type"] == "string"
-    assert "code" not in schema["required"]
+    assert schema["properties"]["field"]["type"] == "string"
+    assert schema["properties"]["fields"]["type"] == "array"
 
-    # A bare error and a coded error both validate against the shared component.
     validator = Draft202012Validator({**schema, "components": spec["components"]})
     validator.validate({"error": "boom"})
     validator.validate({"error": "not configured", "code": "marketplace-not-configured"})
+    validator.validate({"error": "kind absent is not registered", "field": "kind"})
+    validator.validate({"error": "invalid request body", "fields": [{"loc": ["name"], "type": "missing"}]})
+    assert not validator.is_valid({"error": "kind absent is not registered", "field": 1})
 
 
 def test_reloading_error_schema_matches_the_gate_body(spec: dict) -> None:
@@ -499,8 +506,8 @@ def test_body_routes_declare_a_request_body(spec: dict, api_routes: list[RouteMe
     # (GET/HEAD) parses its typed parameters from the query string, so even when its
     # operation carries a ``request_model`` it documents no body — a GET request body
     # would misdocument the endpoint. A write body references its model's VALIDATION-mode
-    # component: its bare name, or the ``-Input`` component when the model's validation and
-    # serialization schemas differ.
+    # component, under each media type the route reads its body as: its bare name, or the
+    # ``-Input`` component when the model's validation and serialization schemas differ.
     schemas = spec["components"]["schemas"]
     for meta in api_routes:
         if meta.request_model is None:
@@ -509,10 +516,13 @@ def test_body_routes_declare_a_request_body(spec: dict, api_routes: list[RouteMe
         for method in meta.methods:
             op = _operation(spec, meta, method)
             if method_to_action(method) == "write":
-                ref = op["requestBody"]["content"]["application/json"]["schema"]["$ref"]
-                component = ref.rsplit("/", 1)[-1]
-                assert component in (name, f"{name}-Input"), f"{meta.path} body $ref {ref}"
-                assert component in schemas
+                content = op["requestBody"]["content"]
+                assert list(content) == list(meta.request_media_types or ("application/json",)), meta.path
+                for media_type in content.values():
+                    ref = media_type["schema"]["$ref"]
+                    component = ref.rsplit("/", 1)[-1]
+                    assert component in (name, f"{name}-Input"), f"{meta.path} body $ref {ref}"
+                    assert component in schemas
             else:
                 assert "requestBody" not in op, f"{method} {meta.path} must not document a request body"
 
@@ -685,11 +695,13 @@ def _enum_of(spec: dict, schema: dict) -> list[str]:
         ("TranscriptEnvelope", "order", ["asc", "desc"]),
         ("FoldReport", "mode", ["switch", "merge"]),
         ("MetricsResult", "granularity", ["hour", "day", "week"]),
-        ("ObservabilityRunView", "status", ["error", "success"]),
-        ("PrincipalRef", "kind", ["human", "service"]),
+        ("RunView", "kind", ["tool", "model-call", "turn"]),
+        ("RunView", "outcome", ["running", "success", "error", "parked", "aborted"]),
+        ("PrincipalRef", "kind", ["human", "service", "deployment"]),
+        ("PrincipalCreate", "kind", ["human", "service"]),
         ("ThreadSummaryRow", "last_delivery_status", [status.value for status in DeliveryStatus]),
-        ("ConversationConfigSetResult", "target_kind", ["agent", "tool"]),
-        ("ConversationConfigDeleteResult", "target_kind", ["agent", "tool"]),
+        ("ConversationConfigSetResult", "target_kind", ["agent", "session", "tool"]),
+        ("ConversationConfigDeleteResult", "target_kind", ["agent", "session", "tool"]),
     ],
 )
 def test_a_closed_response_field_publishes_its_values(

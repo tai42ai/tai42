@@ -3,9 +3,9 @@ title: "Google connector"
 description: "Set up the Google Workspace OAuth app, scopes, and credentials for the Gmail, Calendar, Drive, Docs, Sheets, Slides, Chat, and People connector."
 ---
 
-Registers the `google` connector: one OAuth connection per alias, each unlocking
+Registers the `google` connector: each user's own OAuth connection, each unlocking
 Google Workspace MCP sub-services — Gmail, Calendar, Drive, Docs, Sheets, Slides,
-Chat, and People. The plugin is pure descriptor data; the runtime's connector
+Chat, and People. The plugin is descriptor-only: an `mcp-server` item that ships the connector and serves its sub-services; the runtime's connector
 engine runs the OAuth flow, seals the tokens, and reaches Google's hosted MCP
 servers with the connection's own token.
 
@@ -18,40 +18,8 @@ use their own OAuth client before these endpoints answer.
 ## Install
 
 ```bash
-tai plugins install tai42/connector-google \
-  --env CONNECTORS_GOOGLE_CLIENT_ID=...apps.googleusercontent.com \
-  --secret CONNECTORS_GOOGLE_CLIENT_SECRET
+tai marketplace install tai42/connector-google
 ```
-
-Or add it by hand to the manifest under `connectors:` (the descriptor block the
-plugin provides):
-
-```yaml manifest.yml
-connectors:
-  - id: google
-    kind: oauth
-    origin: system
-    category: communication
-    display_name: Google
-    description: Connect Gmail, Calendar, Drive, Docs, Sheets, Slides, Chat, and People.
-    icon_url: https://raw.githubusercontent.com/tai42ai/tai42/main/plugins/connector-google/icon.png
-    oauth:
-      authorize: https://accounts.google.com/o/oauth2/v2/auth
-      token: https://oauth2.googleapis.com/token
-      revoke: https://oauth2.googleapis.com/revoke
-    client_id_env: CONNECTORS_GOOGLE_CLIENT_ID
-    client_secret_env: CONNECTORS_GOOGLE_CLIENT_SECRET
-    sub_services:
-      gmail:
-        id: gmail
-        display_name: Gmail
-        scopes: [openid, email, https://www.googleapis.com/auth/gmail.readonly, https://www.googleapis.com/auth/gmail.compose]
-        mcp_server: {type: http, url: https://gmailmcp.googleapis.com/mcp/v1}
-    extra_authorize_params: {access_type: offline, prompt: consent, include_granted_scopes: "true"}
-```
-
-The manifest block above is trimmed to one sub-service for brevity; the plugin's
-`tai-plugin.yml` carries the full set.
 
 ## Create the Google OAuth client
 
@@ -60,8 +28,7 @@ the APIs behind the services you intend to offer (Gmail, Calendar, Drive, Docs,
 Sheets, Slides, Chat, People). Enroll the Cloud project in Google's Workspace
 Developer Preview Program so the hosted MCP servers accept the token.
 
-Add this exact redirect URI, where `{origin}` is your deployment's public origin (or
-`CONNECTORS_OAUTH_BRIDGE_URL` when you run a shared bridge):
+Add this exact redirect URI, where `{origin}` is your deployment's public origin:
 
 ```
 {origin}/oauth-bridge.html
@@ -71,17 +38,16 @@ The path is the deployment's declared OAuth callback page, `HOSTED_UI_OAUTH_CALL
 (default `/oauth-bridge.html`); a deployment that declares another path registers
 `{origin}` plus that path instead.
 
-Then set the client credentials on the API process:
-
-```bash
-CONNECTORS_GOOGLE_CLIENT_ID=...apps.googleusercontent.com
-CONNECTORS_GOOGLE_CLIENT_SECRET=...
-```
+Then give the platform this app as the connector's **vendor app**: once the plugin is installed, an
+administrator sets its client id and secret in the marketplace on the installed item
+(`tai marketplace connector vendor-app set google google --client-id <id> --client-secret-file <path|->`). The
+secret is stored sealed and never shown again; the platform's own callback above is the one
+redirect URI every connection uses. Each user then connects their own account under Connections
+(`tai connections connect google`).
 
 The engine-wide `CONNECTORS_*` settings — the key-encryption key
 (`CONNECTORS_KEK`), the state HMAC key (`CONNECTORS_STATE_HMAC_KEY`), and the
-redirect-URI allowlist (or `CONNECTORS_OAUTH_BRIDGE_URL` when you run a shared
-bridge) — are shared by every connector and are described in
+redirect-URI allowlist — are shared by every connector and are described in
 [Connectors](/concepts/connectors). The origin you registered with Google must
 appear in the redirect-URI allowlist, and it must be https for anything but a
 local host.
@@ -124,4 +90,4 @@ endpoint.
 ## See also
 
 - [Connectors](/concepts/connectors) — the model, the token lifecycle, and the shared engine settings.
-- [Connect an OAuth provider](/guides/connect-an-oauth-provider) — the end-to-end walkthrough.
+- [Connect an account](/guides/connect-an-oauth-provider) — the end-to-end walkthrough.

@@ -1,7 +1,8 @@
 """The deadline checks have teeth: each FAILS loudly against a provider that breaks exactly
 the deadline property it certifies.
 
-These drive the checks of :mod:`tai42_kit.sandbox.conformance_deadline` against deliberately
+These drive the checks of :mod:`tai42_kit.sandbox.conformance_deadline` and of
+:mod:`tai42_kit.sandbox.conformance_output_holder` against deliberately
 non-conformant fakes: an exec that ignores its timeout, a killed exec whose output never ends,
 one that loses its output or its exit when read late, a timeout that miscounts what was
 received or does not note a process still holding the output.
@@ -14,17 +15,15 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from typing import ClassVar
 
 import pytest
-from pydantic import SecretStr
 from tai42_contract.sandbox import (
     ExecResult,
     SandboxError,
-    SandboxExecHandle,
     SandboxExecTimeoutError,
     SandboxStreamChunk,
     SandboxStreamExit,
 )
 
-from tai42_kit.sandbox import ManagedSandbox, SandboxConformanceConfig, conformance_deadline
+from tai42_kit.sandbox import ManagedSandbox, SandboxConformanceConfig, conformance_deadline, conformance_output_holder
 from tai42_kit.sandbox.conformance_deadline import (
     check_exec_timeout,
     check_interactive_exec_timeout,
@@ -34,14 +33,18 @@ from tai42_kit.sandbox.conformance_deadline import (
     check_late_read_after_exit,
     check_late_read_of_large_output,
     check_output_closed_exec_killed_at_deadline,
-    check_output_holder_at_deadline_times_out,
-    check_signalled_exec_with_output_holder_times_out,
     check_slow_read_of_large_output,
     check_unread_exec_killed_at_deadline,
 )
+from tai42_kit.sandbox.conformance_harness import with_permissive_policy
+from tai42_kit.sandbox.conformance_output_holder import (
+    check_output_holder_at_deadline_times_out,
+    check_signalled_exec_with_output_holder_times_out,
+)
 from tai42_kit.sandbox.exec_kill import OUTPUT_HELD_NOTE
+from tai42_kit.time_testing import in_virtual_time, park_until
 
-from .fakes import FAKE_CONFORMANCE_CONFIG, FakeExecHandle, FakeSandbox, FakeSandboxSession, with_permissive_policy
+from .fakes import FAKE_CONFORMANCE_CONFIG, FakeExecHandle, FakeSandbox, FakeSandboxSession
 
 
 class _KilledTimesOutHandle(FakeExecHandle):
@@ -95,7 +98,7 @@ class _LateReadLosesOutputHandle(FakeExecHandle):
     """Ends an exec read past its deadline with its exit but without the output it produced."""
 
     async def _stream(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
-        await self._ended.wait()
+        await park_until(self._ended)
         yield SandboxStreamExit(exit_code=0)
 
 
@@ -111,7 +114,7 @@ class _LateReadLosesExitHandle(FakeExecHandle):
     """Ends an exec read past its deadline after its output, with no exit item."""
 
     async def _stream(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
-        await self._ended.wait()
+        await park_until(self._ended)
         yield SandboxStreamChunk(stream="stdout", data=bytes(self._buffer))
 
 
@@ -166,7 +169,7 @@ class _CountsReadOutputHandle(FakeExecHandle):
     """Counts on its timeout only the output already handed to the caller: none, read past the deadline."""
 
     async def _stream(self) -> AsyncIterator[SandboxStreamChunk | SandboxStreamExit]:
-        await self._ended.wait()
+        await park_until(self._ended)
         if self._timed_out:
             raise SandboxExecTimeoutError(timeout_seconds=self._timeout_seconds, stdout_len=0, stderr_len=0)
         yield SandboxStreamExit(exit_code=0)
@@ -228,15 +231,8 @@ class _ReaderBoundGraceSandbox(FakeSandbox):
 class _OutputEndIsExecEndSession(FakeSandboxSession):
     """Never kills an exec at its deadline once its output has closed, as though its command had ended."""
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str | None = None,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
-        handle = await super().exec_start(argv, cwd=cwd, env=env, timeout_seconds=timeout_seconds)
+    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
+        handle = super()._interactive(argv, timeout_seconds=timeout_seconds)
         if list(argv) == conformance_deadline._output_closing_exec_argv():
             # The exec's deadline timer is the first one it arms.
             assert isinstance(handle, FakeExecHandle)
@@ -251,14 +247,7 @@ class _OutputEndIsExecEndSandbox(FakeSandbox):
 class _NeverStartsSession(FakeSandboxSession):
     """Starts the unread-exec case's exec without the start marker its command leaves."""
 
-    async def exec_start(
-        self,
-        argv: Sequence[str],
-        *,
-        cwd: str | None = None,
-        env: dict[str, SecretStr] | None = None,
-        timeout_seconds: float,
-    ) -> SandboxExecHandle:
+    def _interactive(self, argv: Sequence[str], *, timeout_seconds: float) -> FakeExecHandle:
         return self.handle_cls(argv, timeout_seconds=timeout_seconds)
 
 
@@ -269,18 +258,18 @@ class _NeverStartsSandbox(FakeSandbox):
 class _ProbeFailsSession(FakeSandboxSession):
     """Fails the unread-exec case's marker probe with an exit code of its own."""
 
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        cwd: str,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
     ) -> ExecResult:
         if tuple(argv) == conformance_deadline._UNREAD_PROBE_ARGV:
             return ExecResult(exit_code=2, stdout="", stderr="sh: no shell here\n")
-        return await super().exec(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
 class _ProbeFailsSandbox(FakeSandbox):
@@ -305,18 +294,18 @@ class _KilledHangsSandbox(FakeSandbox):
 
 
 class _NoTimeoutSession(FakeSandboxSession):
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        cwd: str,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
     ) -> ExecResult:
         if argv[0] == "sleep":
             return ExecResult(exit_code=0, stdout="", stderr="")  # ignores the timeout
-        return await super().exec(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
 class _NoTimeoutSandbox(FakeSandbox):
@@ -387,18 +376,18 @@ class _KillAfterTimeoutHangsSandbox(FakeSandbox):
 class _StopsNoWriterSession(FakeSandboxSession):
     """Fails the one-shot exec that stops the output-holder cases' writer."""
 
-    async def exec(
+    async def _run(
         self,
         argv: Sequence[str],
         *,
-        cwd: str | None = None,
-        env: dict[str, SecretStr] | None = None,
-        stdin: bytes | None = None,
+        cwd: str,
+        env: dict[str, str],
+        stdin: bytes,
         timeout_seconds: float,
     ) -> ExecResult:
-        if tuple(argv) == conformance_deadline._STOP_OUTPUT_WRITER_ARGV:
+        if tuple(argv) == conformance_output_holder._STOP_OUTPUT_WRITER_ARGV:
             return ExecResult(exit_code=1, stdout="", stderr="kill: no such process")
-        return await super().exec(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
+        return await super()._run(argv, cwd=cwd, env=env, stdin=stdin, timeout_seconds=timeout_seconds)
 
 
 class _StopsNoWriterSandbox(FakeSandbox):
@@ -410,6 +399,7 @@ async def test_a_killed_exec_that_ends_in_its_deadline_timeout_is_caught() -> No
         await check_kill_after_deadline(with_permissive_policy(_KilledTimesOutSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 async def test_an_exec_ended_within_its_deadline_that_times_out_when_read_late_is_caught(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -418,6 +408,7 @@ async def test_an_exec_ended_within_its_deadline_that_times_out_when_read_late_i
         await check_late_read_after_exit(with_permissive_policy(_LateReadTimesOutSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 async def test_an_exec_ended_within_its_deadline_that_loses_its_output_when_read_late_is_caught(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -426,6 +417,7 @@ async def test_an_exec_ended_within_its_deadline_that_loses_its_output_when_read
         await check_late_read_after_exit(with_permissive_policy(_LateReadLosesOutputSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 async def test_an_exec_ended_within_its_deadline_that_loses_its_exit_when_read_late_is_caught(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -448,7 +440,7 @@ async def test_a_large_output_exec_that_loses_the_output_its_transport_did_not_t
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(conformance_deadline, "_LATE_READ_TIMEOUT_SECONDS", 0.01)
-    with pytest.raises(AssertionError, match="gave 131072 of the 163840 stdout bytes it wrote when read after it"):
+    with pytest.raises(AssertionError, match="gave 131072 of the 135168 stdout bytes it wrote when read after it"):
         await check_late_read_of_large_output(with_permissive_policy(_TransportBoundSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
@@ -519,7 +511,6 @@ async def test_an_interactive_exec_whose_deadline_ends_it_with_an_exit_item_is_c
 
 def _fast_unread_exec(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(conformance_deadline, "_UNREAD_EXEC_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(conformance_deadline, "_UNREAD_EXEC_SLEEP_SECONDS", 0.05)
     monkeypatch.setattr(conformance_deadline, "_UNREAD_EXEC_MARGIN_SECONDS", 0.05)
 
 
@@ -569,7 +560,7 @@ async def test_an_unread_exec_marker_probe_that_fails_is_caught(monkeypatch: pyt
 
 async def test_a_timeout_that_counts_only_the_output_read_is_caught(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(conformance_deadline, "_TIMED_OUT_EXEC_TIMEOUT_SECONDS", 0.01)
-    with pytest.raises(AssertionError, match="timeout counted stdout 0 and stderr 0 bytes"):
+    with pytest.raises(AssertionError, match="timeout counted stdout 0 bytes and stderr 0 bytes"):
         await check_interactive_timeout_counts_output(
             with_permissive_policy(_CountsReadOutputSandbox()), FAKE_CONFORMANCE_CONFIG
         )
@@ -579,7 +570,9 @@ async def test_a_timeout_that_misses_the_output_its_transport_did_not_take_is_ca
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(conformance_deadline, "_TIMED_OUT_EXEC_TIMEOUT_SECONDS", 0.01)
-    with pytest.raises(AssertionError, match="timeout counted stdout 131072 and stderr 0 bytes of the 163840"):
+    with pytest.raises(
+        AssertionError, match="timeout counted stdout 131072 bytes and stderr 0 bytes of the 135168 to 139264"
+    ):
         await check_interactive_timeout_counts_large_output(
             with_permissive_policy(_TransportBoundSandbox()), FAKE_CONFORMANCE_CONFIG
         )
@@ -614,11 +607,11 @@ _OUTPUT_HOLDER_CHECKS = pytest.mark.parametrize(
 
 
 def _fast_output_holder_exec(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(conformance_deadline, "_TIMED_OUT_EXEC_TIMEOUT_SECONDS", 0.01)
-    monkeypatch.setattr(conformance_deadline, "_TIMED_OUT_EXEC_END_SECONDS", 0.05)
-    monkeypatch.setattr(conformance_deadline, "_KILLED_EXEC_END_SECONDS", 0.05)
+    monkeypatch.setattr(conformance_output_holder, "_HELD_OUTPUT_TIMEOUT_SECONDS", 0.01)
+    monkeypatch.setattr(conformance_output_holder, "_HELD_OUTPUT_END_SECONDS", 0.05)
+    monkeypatch.setattr(conformance_output_holder, "_HELD_OUTPUT_KILL_SECONDS", 0.05)
     monkeypatch.setattr(
-        conformance_deadline,
+        conformance_output_holder,
         "_OUTPUT_HOLDER_READS",
         (
             (0.0, False, "read as it came"),
@@ -628,6 +621,7 @@ def _fast_output_holder_exec(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
+@in_virtual_time
 @_OUTPUT_HOLDER_CHECKS
 async def test_the_fake_passes_the_output_holder_checks(monkeypatch: pytest.MonkeyPatch, check: _Check) -> None:
     _fast_output_holder_exec(monkeypatch)
@@ -643,6 +637,7 @@ async def test_an_exec_read_on_while_a_process_holds_its_output_is_caught(
         await check(with_permissive_policy(_NoDeadlineSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 @_OUTPUT_HOLDER_CHECKS
 async def test_an_exec_ended_while_a_process_holds_its_output_is_caught(
     monkeypatch: pytest.MonkeyPatch, check: _Check
@@ -652,6 +647,7 @@ async def test_an_exec_ended_while_a_process_holds_its_output_is_caught(
         await check(with_permissive_policy(_DeadlineEndsWithExitSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 @_OUTPUT_HOLDER_CHECKS
 async def test_a_held_output_timeout_that_does_not_note_the_holder_is_caught(
     monkeypatch: pytest.MonkeyPatch, check: _Check
@@ -661,6 +657,7 @@ async def test_a_held_output_timeout_that_does_not_note_the_holder_is_caught(
         await check(with_permissive_policy(_HeldOutputUnnotedSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 @_OUTPUT_HOLDER_CHECKS
 async def test_a_held_output_timeout_that_counts_less_than_was_received_is_caught(
     monkeypatch: pytest.MonkeyPatch, check: _Check
@@ -670,6 +667,7 @@ async def test_a_held_output_timeout_that_counts_less_than_was_received_is_caugh
         await check(with_permissive_policy(_HeldOutputUndercountedSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 @_OUTPUT_HOLDER_CHECKS
 async def test_a_kill_that_never_returns_after_a_held_output_timeout_is_caught(
     monkeypatch: pytest.MonkeyPatch, check: _Check
@@ -679,6 +677,7 @@ async def test_a_kill_that_never_returns_after_a_held_output_timeout_is_caught(
         await check(with_permissive_policy(_KillAfterTimeoutHangsSandbox()), FAKE_CONFORMANCE_CONFIG)
 
 
+@in_virtual_time
 @_OUTPUT_HOLDER_CHECKS
 async def test_an_output_holder_case_that_cannot_stop_its_writer_is_caught(
     monkeypatch: pytest.MonkeyPatch, check: _Check

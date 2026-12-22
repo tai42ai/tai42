@@ -2,8 +2,8 @@
 
 ``notify_user(channel="web", options=[...])`` appends ONE ``chat.media`` card to the
 visitor's transcript carrying the tappable options; a tap sends the option's own text
-through the SAME public message door any typed message uses, so the option reaches the
-turn as the visitor's message. The web channel is driven because its own public doors ARE
+through the SAME public message route any typed message uses, so the option reaches the
+turn as the visitor's message. The web channel is driven because its own public routes ARE
 the medium — the visitor's SSE stream is the card surface, and the message door is where a
 tap lands. The tool target records the delivered message, so the assertion is on what the
 turn actually received.
@@ -11,12 +11,11 @@ turn actually received.
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 
 import pytest
 
-from tai42_e2e.waiting import wait_for_async
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.webchat import WebChatClient
 
 from ._bridge_support import BridgeHarness
@@ -37,7 +36,7 @@ async def _web_record_route(bridge: BridgeHarness, uniq: Callable[[str], str], t
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_record",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="web",
         our_identity=identity,
         start_expr="{key: .message, value: .message}",
@@ -93,9 +92,5 @@ async def test_web_notify_options_card_and_a_tapped_option_lands_as_a_message(
     sent = await web.send(option)
     assert sent.status_code == 200, sent.text
 
-    async def _recorded() -> list[dict] | None:
-        records = bridge.stack.records(option)
-        return [json.loads(raw) for raw in records] if records else None
-
-    entries = await wait_for_async(_recorded, deadline=20.0, message="the tapped option never reached the turn")
+    entries = await wait_decoded_records(bridge.stack, option, deadline=20.0)
     assert any(entry["value"] == option for entry in entries)

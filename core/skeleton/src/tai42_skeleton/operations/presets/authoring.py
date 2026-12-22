@@ -10,7 +10,6 @@ from collections.abc import AsyncIterator, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
-from pydantic import TypeAdapter, ValidationError
 from tai42_contract.manifest import ExtensionElement
 from tai42_contract.presets import PresetBody
 from tai42_contract.states.errors import StatesError
@@ -29,56 +28,15 @@ from tai42_skeleton.presets.definition import (
     preset_maps_body_error,
 )
 from tai42_skeleton.presets.manager import branch_input_schema_error, output_schema_extension_clash
+from tai42_skeleton.runs.recorded_values import error_text
 from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding_save import is_binding_refusal
-from tai42_skeleton.tools.template_slots import tool_input_annotations
 
 # This submodule's own package generation, captured at import time (a reload builds a
 # fresh package + submodules together, so each generation's submodule reads its OWN
 # package). ``resolve_caller`` is read through it at call time, so a test's
 # ``monkeypatch.setattr`` on the package attribute is honored.
 _pkg = sys.modules["tai42_skeleton.operations.presets"]
-
-
-async def _agent_authoring_error(base_tool: str, fixed_kwargs: dict[str, Any]) -> str | None:
-    """When ``base_tool`` names a registered agent, the first authoring violation, else ``None`` if valid.
-
-    Returns ``None`` for a NON-agent base — a plain tool preset is governed by the create
-    route's base rules alone. Each baked ``fixed_kwargs`` field must be preset-bakeable for
-    the agent: a ``spec_runnable`` agent honors every ``ToolInput`` field, so all of them
-    are bakeable; otherwise only the fields the agent declares in
-    ``preset_bakeable_fields`` are. A baked field the runtime does not honor is
-    rejected here rather than persisted as a silent no-op bake. An EMPTY
-    ``fixed_kwargs`` bakes nothing, so there is nothing to gate.
-    """
-    agent = instance.app.agents.all_agents().get(base_tool)
-    if agent is None:
-        return None
-
-    # ``fixed_kwargs`` bakes a PARTIAL spec (only the composable fields), so it is
-    # validated field-by-field against the agent's ``ToolInput`` annotations — a full-model
-    # construction would spuriously fail on the run-time-only required fields the
-    # author deliberately leaves unbaked. Each annotation carries its field's pydantic
-    # constraints (``Field(gt=..., min_length=..., pattern=...)``), so a baked value that
-    # violates a declared constraint is refused. The bakeable set is every ``ToolInput``
-    # field for a ``spec_runnable`` agent, else exactly the declared honored fields.
-    annotations = await tool_input_annotations(base_tool)
-    if annotations is None:
-        raise RuntimeError(f"agent {base_tool!r} has no input annotations to read")
-    bakeable = set(annotations) if agent.spec_runnable else set(agent.preset_bakeable_fields)
-    for key, value in fixed_kwargs.items():
-        if key not in annotations:
-            return f"fixed_kwargs field {key!r} is not a field of agent {base_tool!r}'s input"
-        if key not in bakeable:
-            return (
-                f"fixed_kwargs field {key!r} is not preset-bakeable for agent {base_tool!r}: "
-                "the agent is not spec_runnable and does not declare it in preset_bakeable_fields"
-            )
-        try:
-            TypeAdapter(annotations[key]).validate_python(value)
-        except ValidationError as exc:
-            return f"fixed_kwargs field {key!r} is invalid for agent {base_tool!r}: {exc}"
-    return None
 
 
 def _combo_registry_error(extensions: Sequence[Sequence[ExtensionElement]]) -> str | None:
@@ -96,7 +54,6 @@ def _combo_registry_error(extensions: Sequence[Sequence[ExtensionElement]]) -> s
 
 
 async def _output_schema_error(
-    base_tool: str,
     output_schema: TemplatedText | dict[str, Any] | None,
     extensions: Sequence[Sequence[ExtensionElement]],
 ) -> str | None:
@@ -107,22 +64,14 @@ async def _output_schema_error(
 
     The body rules first (:func:`~tai42_skeleton.presets.definition.output_schema_body_error`:
     the schema resolves to a JSON object, passes the draft-2020-12 meta-schema and has an object
-    root), then the live-registry rules: an extension entry that declares the wrapped tool's output
-    shape (registered with ``declares_output_schema=True``) clashes with the field, and an agent base
-    whose run tool does not advertise ``response_format`` cannot force structured output, so it is
-    rejected at authoring rather than let the bake target a missing parameter at bind time. Runs
-    after the combo check, so every extension entry names a registered extension.
+    root), then the live-registry rule: an extension entry that declares the wrapped tool's output
+    shape (registered with ``declares_output_schema=True``) clashes with the field. Runs after the
+    combo check, so every extension entry names a registered extension.
     """
     body_error = await output_schema_body_error(output_schema)
     if body_error is not None or output_schema is None:
         return body_error
-    clash = output_schema_extension_clash(extensions, instance.app.extensions.declares_output_schema)
-    if clash is not None:
-        return clash
-    agent = instance.app.agents.all_agents().get(base_tool)
-    if agent is not None and "response_format" not in agent.ToolInput.model_fields:
-        return f"agent base {base_tool!r} does not support forced structured output (its input has no response_format)"
-    return None
+    return output_schema_extension_clash(extensions, instance.app.extensions.declares_output_schema)
 
 
 async def _input_output_rules_error(
@@ -179,7 +128,7 @@ async def _dry_run_bind_error(
             output_map=output_map,
         )
     except Exception as exc:
-        return f"preset {name!r} cannot bind: {exc}"
+        return f"preset {name!r} cannot bind: {error_text(exc)}"
     for combo in extensions:
         try:
             instance.app.extensions.check_combo(name, combo, base=baked)
@@ -198,7 +147,7 @@ async def _assert_body_binds(body: PresetBody, *, name: str) -> None:
     combo_error = _combo_registry_error(body.extensions)
     if combo_error is not None:
         raise BadRequestError(combo_error)
-    schema_error = await _output_schema_error(body.base_tool, body.output_schema, body.extensions)
+    schema_error = await _output_schema_error(body.output_schema, body.extensions)
     if schema_error is not None:
         raise BadRequestError(schema_error)
     rules_error = await _input_output_rules_error(
@@ -225,8 +174,8 @@ async def _assert_body_binds(body: PresetBody, *, name: str) -> None:
         raise BadRequestError(bind_error)
 
 
-async def _write_validator_error(body: PresetBody) -> str | None:
-    """The base tool's write-validator verdict for the FULL body about to persist.
+async def _write_validator_error(name: str, body: PresetBody) -> str | None:
+    """The base tool's write-validator verdict for the FULL body about to persist under ``name``.
 
     A 400 message joining its blocking issues (one per line), or ``None`` when the base tool
     has no registered validator or it passes. Any exception the validator raises propagates
@@ -235,7 +184,7 @@ async def _write_validator_error(body: PresetBody) -> str | None:
     validator = instance.app.presets.write_validator(body.base_tool)
     if validator is None:
         return None
-    issues = await validator(body)
+    issues = await validator(name, body)
     if issues:
         return "\n".join(issues)
     return None
@@ -260,15 +209,16 @@ async def _body_save_at_door(body: PresetBody, *, name: str) -> AsyncIterator[No
         yield
 
 
-async def _dry_run_body_error(body: PresetBody, *, name: str) -> str | None:
+async def _dry_run_body_error(body: PresetBody, *, name: str, description_given: bool) -> str | None:
     """The document check's dry-run verdict over ``body``: the same rules, the binding validated but never attached.
 
-    A document rule's refusal is its own message; a binding refusal (or any other ``ValueError``)
-    is ``invalid state_binding: …``; ``None`` when the body passes. Any other failure (an unbound
-    or failing states store) is not a verdict on the draft and propagates.
+    ``description_given`` is whether the draft gave its ``description``. A document rule's refusal
+    is its own message; a binding refusal (or any other ``ValueError``) is ``invalid state_binding: …``;
+    ``None`` when the body passes. Any other failure (an unbound or failing states store) is not a
+    verdict on the draft and propagates.
     """
     try:
-        await check_preset_body(body, name=name)
+        await check_preset_body(body, name=name, description_given=description_given)
     except PresetDefinitionError as exc:
         return str(exc)
     except ValueError as exc:

@@ -14,10 +14,10 @@ import logging
 import time
 
 import pytest
-from tai42_contract.channels import ChannelDeliveryError
+from tai42_contract.channels import ChannelDeliveryError, ChannelNotification
 from tai42_contract.conversations import DeliveryReceipt
+from tai42_kit.time_testing import wait_reached
 
-from tai42_skeleton.channels import notify as notify_module
 from tai42_skeleton.channels.notify import notify_user
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import sends as sends_module
@@ -31,22 +31,19 @@ from .conftest import (
     LuaEnv,
     RaisingGatedChannel,
     _channel_route,
+    install_send_channel,
     past_deadline,
     send_records,
 )
 
+# Every ``notify_user`` send also writes the in-app notifications feed.
+pytestmark = [
+    pytest.mark.usefixtures("sink_redis", "delivery_spawns_closed"),
+    pytest.mark.usefixtures("ownership_gate_off"),
+]
+
 _ADDRESS = "+15550002222"
 _THREAD = route_thread_id("line", _ADDRESS)
-
-
-@pytest.fixture(autouse=True)
-def _no_grace_confirms(monkeypatch):
-    monkeypatch.setattr(delivery_module, "_spawn", lambda coro: coro.close())
-
-
-def _install[C: FakeChannel](monkeypatch, channel: C) -> C:
-    monkeypatch.setattr(notify_module, "resolve_channel", lambda name: channel)
-    return channel
 
 
 async def _send(lua_env: LuaEnv, monkeypatch, end: str, *, delete: bool) -> ConversationRecord:
@@ -57,17 +54,19 @@ async def _send(lua_env: LuaEnv, monkeypatch, end: str, *, delete: bool) -> Conv
             return None
 
         monkeypatch.setattr(sends_module, "_complete", _stopped)
-        _install(monkeypatch, FakeChannel())
-        await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+        install_send_channel(monkeypatch, FakeChannel())
+        await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
         [record] = await send_records(lua_env)
         if delete:
             await ops.delete_conversation_route("line")
         await past_deadline(lua_env, record.message_id)
         await delivery_module.sweep_stalled_deliveries()
     else:
-        channel = _install(monkeypatch, GatedChannel() if end == "ok" else RaisingGatedChannel())
-        task = asyncio.ensure_future(notify_user("hello", channel="twilio", recipient=_ADDRESS))
-        await channel.entered.wait()
+        channel = install_send_channel(monkeypatch, GatedChannel() if end == "ok" else RaisingGatedChannel())
+        task = asyncio.ensure_future(
+            notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+        )
+        await wait_reached(channel.entered, "the send entering the channel")
         if delete:
             await ops.delete_conversation_route("line")
         channel.release.set()
@@ -111,9 +110,7 @@ async def test_a_receipt_still_settles_a_send_whose_route_was_deleted(lua_env, m
     record = await _send(lua_env, monkeypatch, "ok", delete=True)
 
     assert await lua_env.store.resolve_outbound("twilio", "out-1") == record.message_id
-    receipt = await lua_env.store.ingest_receipt(
-        record.message_id, "twilio", "out-1", DeliveryReceipt.DELIVERED, time.time()
-    )
+    receipt = await lua_env.store.ingest_receipt(record.message_id, "out-1", DeliveryReceipt.DELIVERED, time.time())
     assert receipt == 1
     settled = await lua_env.store.get_record(record.message_id)
     assert settled is not None

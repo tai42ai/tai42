@@ -22,12 +22,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
-import mimetypes
 import os
-from collections.abc import AsyncIterator
+from collections.abc import Awaitable, Callable, Iterator
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
 
 import fakeredis
 import pytest
@@ -37,8 +35,8 @@ from redis.exceptions import ReadOnlyError
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import FleetOpApplied, FleetOpEffect
 from tai42_contract.errors import ClientDisconnectedError
-from tai42_contract.storage import ObjectStat, Storage
 from tai42_kit.settings import TaiBaseSettings, reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, wait_reached
 
 import tai42_skeleton.app.bus as bus_package
 from tai42_skeleton.app.bus import (
@@ -54,20 +52,20 @@ from tai42_skeleton.app.bus import (
     presence_fresh,
 )
 from tai42_skeleton.app.bus.ops import (
+    BindListedMcps,
     CarryRoll,
     ClearTemplateCache,
     EvictTemplate,
     FleetOp,
     ReloadConfig,
-    ReprobeFailedMcps,
 )
 from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
 from tai42_skeleton.app.discarded_build import DISCARDED_BUILD_STATUS, mark_discarded_build, state_discarded_build
 from tai42_skeleton.app.instance import app
-from tai42_skeleton.app.lifecycle import TaiMCPLifecycleMixin
 from tai42_skeleton.app.lifecycle import bus_subscription as bus_subscription_module
 from tai42_skeleton.app.lifecycle.carried_roll import HeldRoll
 from tai42_skeleton.app.recycle import RECYCLED, RecycleError, RecycleReport, RecycleRow, RecycleStop
+from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.config import recycle_roll as recycle_roll_module
 from tai42_skeleton.config.recycle_policy import CENSUS_TARGET_KINDS, UNREACHABLE_REPORT
 from tai42_skeleton.manifest import Manifest
@@ -76,22 +74,15 @@ from tai42_skeleton.template import resource_manager as rm_mod
 from tai42_skeleton.template.settings import TemplateCacheSettings
 
 from .._fakes.bus import FakeBus
+from .._fakes.client_ctx import client_ctx_on_server
 from .._fakes.kit_redis import KitFakeRedis
-from .._fakes.listing import keys_under
-from .._fakes.template_holders import app_held_templates, app_write_refused_by
+from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.stored_use import EveryStoredIdUsable
+from .._fakes.template_holders import app_held_templates, app_held_through_store, app_write_referee
+from .._worker_bus import enable_bus
+from ._lifecycle_without_server import LifecycleWithoutServer
 
-tai42_app.bind(app)
-
-
-class _Mixin(TaiMCPLifecycleMixin):
-    """Concrete-enough mixin for the hook logic: no server, no config manager."""
-
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        self.preset_manager = cast("Any", SimpleNamespace(reconcile_bases=AsyncMock()))
-
-    def _mcp_tools(self, config, tools, preset_names):  # pragma: no cover - unused here
-        self._mcp_bound_tools[config.title] = {f"{config.title}_t"}
+pytestmark = pytest.mark.usefixtures("process_app_bound")
 
 
 # -- _build_bus: local when unconfigured, real when configured ----------------
@@ -102,7 +93,7 @@ def test_build_bus_is_local_without_a_redis_url(monkeypatch: pytest.MonkeyPatch)
 
     monkeypatch.delenv("TAI_BUS_REDIS_URL", raising=False)
     reset_all_settings()
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = m._build_bus(WorkerKind.serve)
     assert isinstance(bus, WorkerBus)
     assert bus._local is True
@@ -114,10 +105,9 @@ def test_build_bus_is_local_without_a_redis_url(monkeypatch: pytest.MonkeyPatch)
 def test_build_bus_is_real_with_a_redis_url(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_kit.settings import reset_all_settings
 
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", "redis://localhost:6379/0")
-    reset_all_settings()
+    enable_bus(monkeypatch)
     try:
-        m = _Mixin()
+        m = LifecycleWithoutServer()
         bus = m._build_bus(WorkerKind.backend)
         assert bus._local is False
         # A real bus mints name+generation at claim time; its kind is fixed at build.
@@ -136,7 +126,7 @@ def _freeze_monotonic(monkeypatch: pytest.MonkeyPatch, now: float) -> None:
 async def test_apply_bus_op_dispatches_then_fires_hook_with_the_applied_op(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     sentinel = {"status": "ok", "from": "dispatch"}
 
     async def fake_dispatch(op: FleetOp) -> Any:
@@ -157,7 +147,7 @@ async def test_apply_bus_op_dispatches_then_fires_hook_with_the_applied_op(
 
 
 async def test_a_passed_deadline_hands_a_zero_budget(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
 
     async def fake_dispatch(op: FleetOp) -> Any:
         return None
@@ -173,7 +163,7 @@ async def test_a_passed_deadline_hands_a_zero_budget(monkeypatch: pytest.MonkeyP
 
 
 async def test_a_raising_hook_fails_the_op(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
 
     async def fake_dispatch(op: FleetOp) -> Any:
         return {"status": "ok"}
@@ -192,7 +182,7 @@ async def test_a_raising_hook_fails_the_op(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 async def test_a_two_argument_hook_fails_the_op(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
 
     async def fake_dispatch(op: FleetOp) -> Any:
         return {"status": "ok"}
@@ -205,7 +195,7 @@ async def test_a_two_argument_hook_fails_the_op(monkeypatch: pytest.MonkeyPatch)
 
 
 async def test_self_resync_routes_reload_config_through_the_apply_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
     dispatched: list[str] = []
 
@@ -241,7 +231,7 @@ async def test_self_resync_routes_reload_config_through_the_apply_path(monkeypat
 async def test_self_resync_swallows_a_failing_apply_and_stays_live(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
     # A reconnect (boot-ready already latched), so the resync actually reloads.
     m._boot_ready.set()
@@ -271,7 +261,7 @@ async def test_self_resync_swallows_a_failing_apply_and_stays_live(
 
 
 async def test_self_resync_propagates_cancellation(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
     # A reconnect (boot-ready latched), so the resync actually reloads and can cancel.
     m._boot_ready.set()
@@ -288,7 +278,7 @@ async def test_self_resync_propagates_cancellation(monkeypatch: pytest.MonkeyPat
 
 
 async def test_a_successful_self_resync_latches_boot_ready(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
 
     async def ok_dispatch(_op: FleetOp) -> Any:
@@ -305,13 +295,13 @@ async def test_a_successful_self_resync_latches_boot_ready(monkeypatch: pytest.M
     # The registry is now rebuilt and stable — boot-ready is latched and
     # ``wait_until_ready`` resolves at once.
     assert m._boot_ready.is_set()
-    await asyncio.wait_for(m._wait_until_ready(), timeout=1.0)
+    await asyncio.wait_for(m._wait_until_ready(), timeout=WAIT_TIMEOUT_S)
 
 
 async def test_a_failing_reconnect_resync_keeps_boot_ready_latched(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
 
     # Boot (first connect) skips the reload and latches ready — the registry was
@@ -352,7 +342,7 @@ def test_on_fleet_op_applied_is_registered_through_the_lifecycle_facet() -> None
 # -- the subscription states a reload refused at its epoch build in its failed reply --
 
 
-async def _subscribed_failure_payload(m: _Mixin) -> Any:
+async def _subscribed_failure_payload(m: LifecycleWithoutServer) -> Any:
     """Spawn ``m``'s bus subscription over a bus that records it, and return the failure statement it was given."""
     subscribed: dict[str, Any] = {}
     listening = asyncio.Event()
@@ -364,12 +354,12 @@ async def _subscribed_failure_payload(m: _Mixin) -> Any:
 
     m._bus = cast("Any", SimpleNamespace(subscribe=_subscribe))
     m._spawn_bus_subscription()
-    await asyncio.wait_for(listening.wait(), timeout=2.0)
+    await asyncio.wait_for(listening.wait(), timeout=WAIT_TIMEOUT_S)
     return subscribed["failure_payload"]
 
 
 async def test_a_delivered_reload_refused_at_its_epoch_build_fails_its_reply_stating_the_discarded_build() -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     statement = await _subscribed_failure_payload(m)
     try:
         refusal = RuntimeError("plugin migration chain pending")
@@ -385,7 +375,7 @@ async def test_a_delivered_reload_refused_at_its_epoch_build_fails_its_reply_sta
 
 
 async def test_a_delivered_reload_failing_any_other_way_fails_its_reply_stating_nothing() -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     statement = await _subscribed_failure_payload(m)
     try:
         assert statement({"op": "reload_config"}, RuntimeError("reload boom")) is None
@@ -396,7 +386,7 @@ async def test_a_delivered_reload_failing_any_other_way_fails_its_reply_stating_
 async def test_a_join_notice_whose_rebuild_is_refused_at_its_epoch_build_fails_its_reply_stating_nothing() -> None:
     # The notice withdraws applied keys before its rebuild, so the previous epoch keeps serving
     # under an env it was not built under: its state is not the known one a discarded reload leaves.
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     statement = await _subscribed_failure_payload(m)
     try:
         refusal = RuntimeError("plugin migration chain pending")
@@ -443,17 +433,7 @@ def fake_bus_server(monkeypatch: pytest.MonkeyPatch) -> fakeredis.FakeServer:
     """Route the worker bus's connections to one in-process Redis server."""
     server = fakeredis.FakeServer()
 
-    @contextlib.asynccontextmanager
-    async def fake_ctx(
-        client_cls: Any, settings: Any = None, *, fresh: bool = False, **kwargs: Any
-    ) -> AsyncIterator[KitFakeRedis]:
-        client = KitFakeRedis(server=server, decode_responses=True)
-        try:
-            yield client
-        finally:
-            await client.aclose()
-
-    monkeypatch.setattr(bus_package, "client_ctx", fake_ctx)
+    monkeypatch.setattr(bus_package, "client_ctx", client_ctx_on_server(server))
     return server
 
 
@@ -485,7 +465,7 @@ async def test_the_stop_keeps_the_row_recycling_with_its_drain_through_the_shutd
     monkeypatch.setitem(app._shutdown_handlers, "test.read_the_row", read_the_row_from_a_shutdown_handler)
 
     async with app.app_context(Manifest.model_validate({})):
-        async with asyncio.timeout(5.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while not any(r.name == bus.identity.name and r.state is WorkerState.ready for r in await bus.census()):
                 await asyncio.sleep(0.01)
         name = bus.identity.name
@@ -529,7 +509,7 @@ async def test_a_failed_leaving_announce_runs_every_stop_step_and_is_raised_once
 
     async def serve_until_the_row_is_up_then_stop() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while not any(r.name == bus.identity.name for r in await bus.census()):
                     await asyncio.sleep(0.01)
             names.append(bus.identity.name)
@@ -553,6 +533,16 @@ async def test_a_failed_leaving_announce_runs_every_stop_step_and_is_raised_once
     await probe.aclose()
 
 
+def _noting_the_step(steps: list[str], step: str, call: Callable[[], Awaitable[None]]) -> Callable[[], Awaitable[None]]:
+    """``call``, with ``step`` noted in ``steps`` as it is entered."""
+
+    async def noted() -> None:
+        steps.append(step)
+        await call()
+
+    return noted
+
+
 @pytest.mark.usefixtures("app_context_requiring_the_boot_read")
 async def test_a_failed_census_leave_runs_the_teardown_and_is_raised_once_the_stop_ends(
     monkeypatch: pytest.MonkeyPatch, fake_bus_server: fakeredis.FakeServer
@@ -570,24 +560,15 @@ async def test_a_failed_census_leave_runs_the_teardown_and_is_raised_once_the_st
         steps.append("leave_census")
         raise ReadOnlyError("You can't write against a read only replica.")
 
-    teardown_resources = app._teardown_resources
-    clear_epoch = epoch_module.clear_epoch
-
-    async def recorded_teardown() -> None:
-        steps.append("teardown_resources")
-        await teardown_resources()
-
-    async def recorded_clear_epoch() -> None:
-        steps.append("clear_epoch")
-        await clear_epoch()
-
+    recorded_teardown = _noting_the_step(steps, "teardown_resources", app._teardown_resources)
+    recorded_clear_epoch = _noting_the_step(steps, "clear_epoch", epoch_module.clear_epoch)
     monkeypatch.setattr(bus, "_release_claim", a_release_the_replica_refuses)
     monkeypatch.setattr(app, "_teardown_resources", recorded_teardown)
     monkeypatch.setattr(epoch_module, "clear_epoch", recorded_clear_epoch)
 
     async def serve_until_the_row_is_up_then_stop() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while not any(r.name == bus.identity.name for r in await bus.census()):
                     await asyncio.sleep(0.01)
 
@@ -610,16 +591,12 @@ async def test_a_failed_resource_teardown_still_drops_the_serving_generation_and
     bus = WorkerBus(settings, kind=WorkerKind.serve, exit_drain=app.exit_drain.seconds)
     monkeypatch.setattr(app, "_bus", bus)
     steps: list[str] = []
-    clear_epoch = epoch_module.clear_epoch
+    recorded_clear_epoch = _noting_the_step(steps, "clear_epoch", epoch_module.clear_epoch)
     build_serving_core = app._build_serving_core
 
     async def a_teardown_whose_pool_close_fails() -> None:
         steps.append("teardown_resources")
         raise ExceptionGroup("shutdown teardown failed", [OSError("pool close failed")])
-
-    async def recorded_clear_epoch() -> None:
-        steps.append("clear_epoch")
-        await clear_epoch()
 
     def recorded_build_serving_core() -> Any:
         steps.append("build_serving_core")
@@ -627,7 +604,7 @@ async def test_a_failed_resource_teardown_still_drops_the_serving_generation_and
 
     async def serve_until_the_row_is_up_then_stop() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while not any(r.name == bus.identity.name for r in await bus.census()):
                     await asyncio.sleep(0.01)
             monkeypatch.setattr(app, "_teardown_resources", a_teardown_whose_pool_close_fails)
@@ -640,13 +617,6 @@ async def test_a_failed_resource_teardown_still_drops_the_serving_generation_and
     # The teardown failed, and the serving generation was still dropped and the scaffold rebuilt.
     assert steps == ["teardown_resources", "clear_epoch", "build_serving_core"]
     assert raised.group_contains(OSError, match="pool close failed")
-
-
-# The bound on the boot ``app_context`` runs before the worker serves. The boot is CPU-bound (it
-# imports every plugin, projects the operations and lists the tools) with no wait of its own, so
-# coverage tracing triples it and a loaded host stretches it many times over; the bound only
-# stops a hung boot from holding the run.
-_BOOT_BOUND_S = 60.0
 
 
 @pytest.mark.usefixtures("app_context_requiring_the_boot_read")
@@ -672,30 +642,25 @@ async def test_a_second_stop_signal_landing_while_a_background_task_winds_down_c
             await asyncio.Event().wait()
         except asyncio.CancelledError:
             winding_down.set()
-            await wound_down.wait()
+            await park_until(wound_down)
             raise
 
-    teardown_resources = app._teardown_resources
-
-    async def recorded_teardown() -> None:
-        steps.append("teardown_resources")
-        await teardown_resources()
-
+    recorded_teardown = _noting_the_step(steps, "teardown_resources", app._teardown_resources)
     monkeypatch.setattr(app, "_reprobe_failed_mcps_loop", a_reprobe_loop_slow_to_end)
     monkeypatch.setattr(app, "_teardown_resources", recorded_teardown)
 
     async def serve_until_stopped() -> None:
         async with app.app_context(Manifest.model_validate({})):
-            async with asyncio.timeout(5.0):
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while not any(r.name == bus.identity.name for r in await bus.census()):
                     await asyncio.sleep(0.01)
             serving.set()
             await asyncio.Event().wait()
 
     main_task = asyncio.create_task(serve_until_stopped())
-    serving_waiter = asyncio.create_task(serving.wait())
+    serving_waiter = asyncio.create_task(wait_reached(serving, "the worker serving"))
     try:
-        async with asyncio.timeout(_BOOT_BOUND_S):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             await asyncio.wait({serving_waiter, main_task}, return_when=asyncio.FIRST_COMPLETED)
     finally:
         serving_waiter.cancel()
@@ -703,7 +668,7 @@ async def test_a_second_stop_signal_landing_while_a_background_task_winds_down_c
         # The boot ended before the worker served: raise what ended it.
         await main_task
     main_task.cancel()
-    async with asyncio.timeout(5.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await winding_down.wait()
     main_task.cancel()
     wound_down.set()
@@ -725,7 +690,8 @@ async def test_a_second_stop_signal_landing_while_a_background_task_winds_down_c
             logging.WARNING,
             "shutdown stop cut short by CancelledError during re-probe task cancel, which did not finish;"
             " never ran: MCP starts cancel, interactions reaper cancel, sandbox reaper cancel,"
-            " media reaper cancel, monitoring health watch cancel, hook runs stop, credential refreshes close,"
+            " sessions reaper cancel, ownership completer cancel, session holders stop, media reaper cancel,"
+            " monitoring health watch cancel, hook runs stop, credential refreshes close,"
             " shutdown handlers, census leave, resource teardown, serving generation drop, boot scaffold rebuild",
         )
     ]
@@ -761,7 +727,7 @@ async def test_a_roll_handed_to_a_worker_whose_stop_began_with_no_signal_is_refu
     monkeypatch.setitem(app._shutdown_handlers, "test.hand_a_roll", hand_a_roll_from_a_shutdown_handler)
 
     async with app.app_context(Manifest.model_validate({})):
-        async with asyncio.timeout(5.0):
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
             while not any(r.name == bus.identity.name and r.state is WorkerState.ready for r in await bus.census()):
                 await asyncio.sleep(0.01)
 
@@ -770,7 +736,7 @@ async def test_a_roll_handed_to_a_worker_whose_stop_began_with_no_signal_is_refu
 
 
 async def test_a_release_roll_op_releases_the_roll_it_names_and_answers_how_it_started() -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._held_rolls["roll-1"] = HeldRoll(change="this config change")
     raw = {"op": "release_roll", "roll": "roll-1", "change": "this config change"}
 
@@ -781,7 +747,7 @@ async def test_a_release_roll_op_releases_the_roll_it_names_and_answers_how_it_s
 
 
 async def test_a_release_roll_op_naming_no_held_roll_fails() -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
 
     with pytest.raises(LookupError, match="holds no roll roll-9 for this config change"):
         await m._apply_bus_op({"op": "release_roll", "roll": "roll-9", "change": "this config change"}, deadline=1e9)
@@ -795,47 +761,15 @@ async def test_a_release_roll_op_naming_no_held_roll_fails() -> None:
 # real cache control, not a stub.
 
 
-class _StubStorage(Storage):
-    """In-memory provider: enough for a compile-once render + cache eviction."""
-
-    def __init__(self, items: dict[str, str]) -> None:
-        self.items = dict(items)
-
-    async def load(self, path: str) -> str:
-        try:
-            return self.items[path]
-        except KeyError as exc:
-            raise FileNotFoundError(path) from exc
-
-    async def list(self, directory: str | None = None) -> list[str]:
-        return keys_under(sorted(self.items), directory)
-
-    async def upload(self, path: str, content: str) -> None:
-        self.items[path] = content
-
-    async def delete(self, path: str) -> None:
-        self.items.pop(path, None)
-
-    async def delete_dir(self, path: str) -> None:
-        prefix = path.rstrip("/") + "/"
-        for key in [k for k in self.items if k.startswith(prefix)]:
-            del self.items[key]
-
-    async def stat(self, path: str) -> ObjectStat:
-        content_type, _ = mimetypes.guess_type(path)
-        return ObjectStat(content_type=content_type, size=len(await self.load_bytes(path)))
-
-    async def load_range(self, path: str, start: int, length: int) -> bytes:
-        return (await self.load_bytes(path))[start : start + length]
-
-
 def _install_manager(monkeypatch: pytest.MonkeyPatch, items: dict[str, str]) -> ResourceManager:
     monkeypatch.setattr(rm_mod, "template_cache_settings", lambda: TemplateCacheSettings(ttl=300, max_size=8))
     manager = ResourceManager(
-        _StubStorage(items),
+        InMemoryTextStorage(items),
         on_evicted=lambda _eviction: None,
         held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
+        held_through_store=app_held_through_store,
+        write_referee=app_write_referee,
+        stored_uses=EveryStoredIdUsable,
     )
     monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(storage=SimpleNamespace(resource_manager=manager)))
     return manager
@@ -852,7 +786,7 @@ async def test_dispatch_evict_template_drops_the_worker_compilation(monkeypatch:
     assert await manager.render_by_id("m.j2", {"x": 1}) == "v1 1"  # populate this worker's cache
     assert _compiled_size(manager) == 1
 
-    result = await _Mixin()._dispatch_bus_op(EvictTemplate(op="evict_template", path="m.j2"))
+    result = await LifecycleWithoutServer()._dispatch_bus_op(EvictTemplate(op="evict_template", path="m.j2"))
 
     assert result == {"evicted": "m.j2"}
     assert _compiled_size(manager) == 0  # the stale compilation is gone
@@ -864,7 +798,9 @@ async def test_dispatch_evict_template_prefix_drops_only_the_directory(monkeypat
     await manager.render_by_id("other.j2", {"y": 2})
     assert _compiled_size(manager) == 2
 
-    result = await _Mixin()._dispatch_bus_op(EvictTemplate(op="evict_template", path="dir", prefix=True))
+    result = await LifecycleWithoutServer()._dispatch_bus_op(
+        EvictTemplate(op="evict_template", path="dir", prefix=True)
+    )
 
     assert result == {"evicted": "dir"}
     # Only the compilation under the prefix is dropped; the sibling stays cached.
@@ -877,7 +813,7 @@ async def test_an_evict_template_without_a_path_fails_before_anything_applies(mo
     await manager.render_by_id("m.j2", {"x": 1})
     # A malformed fleet op must fail its confirmation, never apply a partial op.
     with pytest.raises(ValueError, match="path"):
-        await _Mixin()._apply_bus_op({"op": "evict_template"}, deadline=1e9)
+        await LifecycleWithoutServer()._apply_bus_op({"op": "evict_template"}, deadline=1e9)
     assert _compiled_size(manager) == 1
 
 
@@ -887,7 +823,7 @@ async def test_dispatch_clear_template_cache_drops_everything(monkeypatch: pytes
     await manager.render_by_id("b.j2", {"y": 2})
     assert _compiled_size(manager) == 2
 
-    result = await _Mixin()._dispatch_bus_op(ClearTemplateCache(op="clear_template_cache"))
+    result = await LifecycleWithoutServer()._dispatch_bus_op(ClearTemplateCache(op="clear_template_cache"))
 
     assert result == {"cleared": True}
     assert _compiled_size(manager) == 0
@@ -913,7 +849,7 @@ async def test_dead_perpetual_task_marks_and_exits_for_every_registration(
     death of any of them, named by its task, marks ``LifecycleState`` and requests this
     process's graceful exit. Parametrized over all six task names so no registration is
     uncovered."""
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = FakeBus()
     m._bus = cast("Any", bus)
 
@@ -933,7 +869,7 @@ async def test_dead_perpetual_task_marks_and_exits_for_every_registration(
 async def test_a_reconnect_resync_hands_its_own_reload_to_the_join(monkeypatch: pytest.MonkeyPatch) -> None:
     # The resyncing worker's own reload is its row in the join's recycle decision: the
     # recycle-class keys it states as moved restart it as they would any worker.
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
     reload = {"status": "ok", "env_keys": 2, "awaiting_respawn": ["BACKEND_MANIFEST_KEY"]}
 
@@ -951,7 +887,7 @@ async def test_a_reconnect_resync_hands_its_own_reload_to_the_join(monkeypatch: 
 
 
 async def test_a_first_connect_that_withdraws_nothing_joins_as_a_clean_worker(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", FakeBus(origin="serve-1"))
     joined: list[dict[str, Any]] = []
     cast("Any", m)._spawn_join = joined.append
@@ -961,20 +897,22 @@ async def test_a_first_connect_that_withdraws_nothing_joins_as_a_clean_worker(mo
     assert joined == [{"awaiting_respawn": []}]
 
 
-async def test_dispatch_reprobe_failed_mcps_reaches_the_admin_with_the_titles(monkeypatch: pytest.MonkeyPatch) -> None:
-    seen: list[list[str]] = []
+async def test_dispatch_bind_listed_mcps_reaches_the_admin_with_the_titles_through_the_gate(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[list[str], bool]] = []
 
-    async def reprobe(titles: list[str]) -> list[dict[str, Any]]:
-        seen.append(list(titles))
+    async def bind(titles: list[str]) -> list[dict[str, Any]]:
+        seen.append((list(titles), reload_gate.reloading))
         return [{"title": t, "status": "ok"} for t in titles]
 
-    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(admin=SimpleNamespace(reprobe_failed_mcps=reprobe)))
+    monkeypatch.setattr(tai42_app, "_impl", SimpleNamespace(admin=SimpleNamespace(bind_listed_mcps=bind)))
 
-    result = await _Mixin()._dispatch_bus_op(ReprobeFailedMcps(op="reprobe_failed_mcps", titles=["a", "b"]))
+    result = await LifecycleWithoutServer()._dispatch_bus_op(BindListedMcps(op="bind_listed_mcps", titles=["a", "b"]))
 
     # The bare per-title list, the shape the publisher's own apply rides on its self entry.
     assert result == [{"title": "a", "status": "ok"}, {"title": "b", "status": "ok"}]
-    assert seen == [["a", "b"]]
+    assert seen == [(["a", "b"], True)]
 
 
 # -- the fleet's deployment names: the join withdraw and the join notice ------
@@ -989,7 +927,7 @@ def _sibling_bus(keys: list[str], settings: BusSettings | None = None) -> FakeBu
     return bus
 
 
-def _reload_returns(m: _Mixin, result: dict[str, Any]) -> list[str]:
+def _reload_returns(m: LifecycleWithoutServer, result: dict[str, Any]) -> list[str]:
     """Answer every reload ``m`` dispatches with ``result``; every other op dispatches as built.
 
     Returns the list the reloads are recorded in.
@@ -1007,17 +945,31 @@ def _reload_returns(m: _Mixin, result: dict[str, Any]) -> list[str]:
     return reloads
 
 
-@pytest.fixture
-def applied_sibling_key(monkeypatch: pytest.MonkeyPatch) -> Any:
-    """A stored copy of ``_SIBLING_KEY`` applied by this process, as its boot apply left it."""
+@contextlib.contextmanager
+def _stored_copy_applied(
+    monkeypatch: pytest.MonkeyPatch, key: str, value: str, *, settings_reset: bool = False
+) -> Iterator[None]:
+    """A stored copy of ``key`` set to ``value`` applied by this process, for the block; the settings re-read on entry
+    and on exit where ``settings_reset``."""
     from tai42_skeleton.app import applied_env
 
     loaded_before = set(applied_env._loaded_env_keys)
-    monkeypatch.setenv(_SIBLING_KEY, "stored-copy")
-    applied_env._loaded_env_keys = {*loaded_before, _SIBLING_KEY}
+    monkeypatch.setenv(key, value)
+    applied_env._loaded_env_keys = {*loaded_before, key}
+    if settings_reset:
+        reset_all_settings()
     yield
-    os.environ.pop(_SIBLING_KEY, None)
+    os.environ.pop(key, None)
     applied_env._loaded_env_keys = loaded_before
+    if settings_reset:
+        reset_all_settings()
+
+
+@pytest.fixture
+def applied_sibling_key(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A stored copy of ``_SIBLING_KEY`` applied by this process, as its boot apply left it."""
+    with _stored_copy_applied(monkeypatch, _SIBLING_KEY, "stored-copy"):
+        yield
 
 
 @pytest.mark.usefixtures("applied_sibling_key")
@@ -1026,7 +978,7 @@ async def test_the_first_join_withdraws_an_applied_key_the_fleet_owns_and_notifi
 ) -> None:
     from tai42_skeleton.app import applied_env
 
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = _sibling_bus([_SIBLING_KEY])
     m._bus = cast("Any", bus)
     _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
@@ -1048,7 +1000,7 @@ async def test_the_first_join_withdraws_an_applied_key_the_fleet_owns_and_notifi
 
 
 async def test_a_reconnect_notifies_the_fleet_again(monkeypatch: pytest.MonkeyPatch) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = _sibling_bus([])
     m._bus = cast("Any", bus)
 
@@ -1069,7 +1021,7 @@ async def test_a_join_notice_makes_a_receiver_withdraw_an_applied_key_the_fleet_
 ) -> None:
     from tai42_skeleton.app import applied_env
 
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", _sibling_bus([_SIBLING_KEY]))
     reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
 
@@ -1085,7 +1037,7 @@ async def test_a_join_notice_makes_a_receiver_withdraw_an_applied_key_the_fleet_
 
 @pytest.mark.usefixtures("applied_sibling_key")
 async def test_a_join_notice_keeps_a_key_no_worker_owns() -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", _sibling_bus([]))
     reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
 
@@ -1106,7 +1058,7 @@ class _DownCensusBus(FakeBus):
 
 @pytest.mark.usefixtures("applied_sibling_key")
 async def test_a_first_join_that_cannot_read_the_census_fails_the_resync(caplog: pytest.LogCaptureFixture) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = _DownCensusBus(origin="serve-1", remotes=["backend-1"])
     m._bus = cast("Any", bus)
 
@@ -1121,7 +1073,7 @@ async def test_a_first_join_that_cannot_read_the_census_fails_the_resync(caplog:
 
 @pytest.mark.usefixtures("applied_sibling_key")
 async def test_a_join_notice_that_cannot_read_the_census_fails_the_op() -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", _DownCensusBus(origin="serve-1", remotes=["backend-1"]))
 
     with pytest.raises(ClientDisconnectedError, match="bus down"):
@@ -1134,7 +1086,7 @@ async def test_a_join_notice_that_cannot_read_the_census_fails_the_op() -> None:
 async def test_a_reconnect_withdraws_a_key_the_fleet_owns_before_it_reloads(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_skeleton.app import applied_env
 
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", _sibling_bus([_SIBLING_KEY]))
     seen_at_reload: list[bool] = []
 
@@ -1152,7 +1104,7 @@ async def test_a_reconnect_withdraws_a_key_the_fleet_owns_before_it_reloads(monk
 
 @pytest.mark.usefixtures("applied_sibling_key")
 async def test_a_first_join_that_withdraws_rebuilds_its_serving_generation_through_the_reload_seam() -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", _sibling_bus([_SIBLING_KEY]))
     reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
     fired: list[tuple[str, frozenset[FleetOpEffect]]] = []
@@ -1168,7 +1120,7 @@ async def test_a_first_join_that_withdraws_rebuilds_its_serving_generation_throu
 
 @pytest.mark.usefixtures("applied_sibling_key")
 async def test_a_first_join_that_withdraws_nothing_rebuilds_nothing() -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", _sibling_bus([]))
     reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
 
@@ -1188,7 +1140,7 @@ async def test_a_join_notice_receiver_reports_every_recycle_class_key_it_still_r
     monkeypatch: pytest.MonkeyPatch, fleet_keys: list[str]
 ) -> None:
     # The receiver carries drift from an earlier change the withdraw has no part in.
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", _sibling_bus(fleet_keys))
     _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": [_UNRELATED_DRIFT]})
     monkeypatch.setattr(bus_subscription_module, "awaiting_respawn", lambda: [_UNRELATED_DRIFT])
@@ -1204,7 +1156,7 @@ async def test_a_sibling_with_unrelated_earlier_drift_is_restarted_by_a_join_as_
 ) -> None:
     from tai42_skeleton.config.recycle_policy import recycle_decision
 
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", _sibling_bus([_SIBLING_KEY]))
     _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": [_UNRELATED_DRIFT]})
     monkeypatch.setattr(bus_subscription_module, "awaiting_respawn", lambda: [_UNRELATED_DRIFT])
@@ -1239,16 +1191,8 @@ class _MemberBus(FakeBus):
 @pytest.fixture
 def applied_stored_bus_url(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A stored copy of the bus URL applied by this process at boot, the bus it is a member of built under it."""
-    from tai42_skeleton.app import applied_env
-
-    loaded_before = set(applied_env._loaded_env_keys)
-    monkeypatch.setenv("TAI_BUS_REDIS_URL", _BUS_URL)
-    applied_env._loaded_env_keys = {*loaded_before, "TAI_BUS_REDIS_URL"}
-    reset_all_settings()
-    yield
-    os.environ.pop("TAI_BUS_REDIS_URL", None)
-    applied_env._loaded_env_keys = loaded_before
-    reset_all_settings()
+    with _stored_copy_applied(monkeypatch, "TAI_BUS_REDIS_URL", _BUS_URL, settings_reset=True):
+        yield
 
 
 def _refusal_errors(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -1256,7 +1200,7 @@ def _refusal_errors(caplog: pytest.LogCaptureFixture) -> list[str]:
     return [message for message in errors if "TAI_BUS_REDIS_URL" in message]
 
 
-async def _assert_the_bus_refusal_ended_the_process(m: _Mixin, bus: _MemberBus) -> None:
+async def _assert_the_bus_refusal_ended_the_process(m: LifecycleWithoutServer, bus: _MemberBus) -> None:
     assert bus.exit_requests == ["bus settings are no longer deployment-given"]
     # The decision to leave begins the leaving: its census row reads ``recycling``.
     await bus.leaving_announced()
@@ -1268,7 +1212,7 @@ async def _assert_the_bus_refusal_ended_the_process(m: _Mixin, bus: _MemberBus) 
 async def test_a_first_join_whose_withdraw_takes_away_the_bus_url_ends_the_process(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = _MemberBus()
     m._bus = cast("Any", bus)
     reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
@@ -1292,7 +1236,7 @@ async def test_a_join_notice_whose_withdraw_takes_away_the_bus_url_fails_the_op_
 ) -> None:
     from tai42_skeleton.app.boot_rules import BusNotDeploymentGivenError
 
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = _MemberBus()
     m._bus = cast("Any", bus)
     reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
@@ -1309,7 +1253,7 @@ async def test_a_join_notice_whose_withdraw_takes_away_the_bus_url_fails_the_op_
 async def test_a_reconnect_whose_withdraw_takes_away_the_bus_url_ends_the_process_without_reloading(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = _MemberBus()
     m._bus = cast("Any", bus)
     reloads = _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
@@ -1331,21 +1275,13 @@ _MEMBER_NAMESPACE = "member"
 def pending_stored_namespace(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A stored ``TAI_BUS_NAMESPACE`` applied by a reload after this process joined its bus under
     the namespace ``_MEMBER_NAMESPACE``: the process stays a member of that bus until a respawn."""
-    from tai42_skeleton.app import applied_env
-
-    loaded_before = set(applied_env._loaded_env_keys)
-    monkeypatch.setenv("TAI_BUS_NAMESPACE", "pending")
-    applied_env._loaded_env_keys = {*loaded_before, "TAI_BUS_NAMESPACE"}
-    reset_all_settings()
-    yield
-    os.environ.pop("TAI_BUS_NAMESPACE", None)
-    applied_env._loaded_env_keys = loaded_before
-    reset_all_settings()
+    with _stored_copy_applied(monkeypatch, "TAI_BUS_NAMESPACE", "pending", settings_reset=True):
+        yield
 
 
 @pytest.mark.usefixtures("applied_sibling_key", "pending_stored_namespace")
 async def test_a_join_notice_whose_withdraw_leaves_the_bus_where_it_was_withdraws_and_keeps_the_process() -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = _sibling_bus([_SIBLING_KEY], BusSettings(namespace=_MEMBER_NAMESPACE))
     m._bus = cast("Any", bus)
     _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
@@ -1361,7 +1297,7 @@ async def test_a_join_notice_whose_withdraw_leaves_the_bus_where_it_was_withdraw
 
 @pytest.mark.usefixtures("pending_stored_namespace")
 async def test_a_join_notice_whose_withdraw_returns_the_namespace_to_the_bus_it_runs_on_keeps_the_process() -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = _sibling_bus(["TAI_BUS_NAMESPACE"], BusSettings(namespace="tai"))
     m._bus = cast("Any", bus)
     _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": []})
@@ -1442,7 +1378,7 @@ def recorded_roll(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
-async def _join_done(m: _Mixin) -> None:
+async def _join_done(m: LifecycleWithoutServer) -> None:
     await asyncio.gather(*m._deployment_keys_join_tasks)
 
 
@@ -1451,14 +1387,14 @@ async def test_the_shutdown_leaves_no_join_running_from_a_resync_that_finishes_d
 ) -> None:
     # A reconnect resync that finishes while the shutdown is cancelling the carried rolls would
     # start a join; once the shutdown has cancelled the bus subscription, no join runs on.
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     resync_may_finish = asyncio.Event()
 
     async def a_join_that_rolls_until_cancelled(_own_reload: dict[str, Any]) -> None:
         await asyncio.Event().wait()
 
     async def a_subscription_mid_resync() -> None:
-        await resync_may_finish.wait()
+        await park_until(resync_may_finish)
         m._spawn_join(dict(_CLEAN_JOIN))
         await asyncio.Event().wait()
 
@@ -1472,7 +1408,7 @@ async def test_the_shutdown_leaves_no_join_running_from_a_resync_that_finishes_d
     m._bus_subscription_task = asyncio.create_task(a_subscription_mid_resync())
     await asyncio.sleep(0)
 
-    async with asyncio.timeout(2.0):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await m._cancel_bus_subscription()
 
     assert m._deployment_keys_join_tasks == set()
@@ -1485,7 +1421,7 @@ _CLEAN_JOIN = {"awaiting_respawn": []}
 async def test_the_join_restarts_the_workers_that_reported_keys_and_leaves_the_confirmed_clean_running(
     recorded_roll: dict[str, Any],
 ) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast(
         "Any",
         _JoinBus(
@@ -1521,7 +1457,7 @@ async def test_a_join_on_a_worker_already_leaving_announces_nothing_and_logs_it(
         fleet_keys=[],
         events=recorded_roll["events"],
     )
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", bus)
     assert bus.decide_departure("a fleet recycle op") is None
 
@@ -1552,7 +1488,7 @@ async def test_the_join_asks_a_worker_that_did_not_confirm_the_announcement_once
         events=recorded_roll["events"],
     )
     bus.rows[2].state = WorkerState.recycling
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", bus)
 
     with caplog.at_level(logging.INFO, logger="tai42_skeleton.config.recycle_roll"):
@@ -1588,7 +1524,7 @@ class _FailedAnnounceBus(_JoinBus):
 async def test_a_failed_announcement_asks_every_pinned_worker_and_keeps_the_joiner_s_own_clean_row(
     recorded_roll: dict[str, Any], caplog: pytest.LogCaptureFixture
 ) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast(
         "Any",
         _FailedAnnounceBus(
@@ -1619,7 +1555,7 @@ async def test_the_join_rolls_a_worker_that_was_resyncing_when_it_announced(reco
         events=recorded_roll["events"],
     )
     bus.rows[1].state = WorkerState.resyncing
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", bus)
 
     await m._resync_on_ready()
@@ -1653,7 +1589,7 @@ async def test_the_join_restarts_a_worker_that_reported_keys_and_left_the_census
     # life leaves (another change's roll recycles it) before the join reads the census again. Its
     # statement belongs to the life pinned before the announcement, so the roll restarts that life
     # and the join names no worker as awaiting a respawn.
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast(
         "Any",
         _LeavingAfterAnswerBus(
@@ -1706,7 +1642,7 @@ async def test_a_census_the_join_cannot_parse_before_its_announcement_still_lets
     # The pin is the join's op-start census: a read that fails pins nothing (WARNING, with its
     # traceback) and the join goes on, so the siblings still withdraw the keys its names own and
     # the one that reported a key is asked once ready, then restarted.
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = _MalformedRowAtPinBus(
         {"backend-1": {"withdrawn": [_SIBLING_KEY], "awaiting_respawn": [_SIBLING_KEY]}},
         fleet_keys=[],
@@ -1753,7 +1689,7 @@ async def test_a_join_that_reads_neither_its_census_nor_its_announcement_leaves_
     # No sibling is pinned and none stated its env, so the join knows of no worker: the roll
     # runs and its own census read names whom to ask, rather than skipping as if every worker
     # were clean.
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     bus = _UnparsableCensusBus(
         {"backend-1": {"withdrawn": [_SIBLING_KEY], "awaiting_respawn": [_SIBLING_KEY]}},
         fleet_keys=[],
@@ -1792,7 +1728,7 @@ class _HeldJoinBus(_JoinBus):
         *,
         expected_at_start: dict[str, int] | None = None,
     ) -> FleetResult:
-        await self.release.wait()
+        await park_until(self.release)
         return await super().publish(op, targets, local, expected_at_start=expected_at_start)
 
 
@@ -1804,10 +1740,10 @@ async def test_the_join_announcement_does_not_hold_the_resync(recorded_roll: dic
         fleet_keys=[],
         events=recorded_roll["events"],
     )
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", bus)
 
-    await asyncio.wait_for(m._resync_on_ready(), 1.0)
+    await asyncio.wait_for(m._resync_on_ready(), WAIT_TIMEOUT_S)
 
     assert m._boot_ready.is_set()
     assert recorded_roll["events"] == []
@@ -1817,7 +1753,7 @@ async def test_the_join_announcement_does_not_hold_the_resync(recorded_roll: dic
 
 
 async def test_a_join_every_worker_confirms_clean_rolls_nothing(recorded_roll: dict[str, Any]) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast(
         "Any",
         _JoinBus(
@@ -1838,7 +1774,7 @@ async def test_a_stopped_join_roll_is_logged_and_does_not_raise(
         stopped=RecycleStop(kind="backend", name="backend-1", detail="boom"),
     )
     recorded_roll["raise"] = RecycleError("recycle: boom", report)
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast(
         "Any",
         _JoinBus(
@@ -1861,7 +1797,7 @@ async def test_a_stopped_join_roll_is_logged_and_does_not_raise(
 async def test_a_joiner_whose_own_withdraw_left_recycle_class_keys_recycles_itself_after_the_roll(
     recorded_roll: dict[str, Any],
 ) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast(
         "Any",
         _JoinBus(
@@ -1881,7 +1817,7 @@ async def test_a_joiner_whose_own_withdraw_left_recycle_class_keys_recycles_itse
 
 @pytest.mark.usefixtures("applied_sibling_key")
 async def test_a_joiner_whose_withdrawn_keys_are_hot_does_not_recycle_itself(recorded_roll: dict[str, Any]) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast(
         "Any",
         _JoinBus(
@@ -1913,21 +1849,15 @@ _RECYCLE_KEY = "BUS_SUBSCRIPTION_TEST_POOL"
 @pytest.fixture
 def applied_lower_case_recycle_key(monkeypatch: pytest.MonkeyPatch) -> Any:
     """A stored copy of the recycle-class key, applied under a lower-case spelling of its name."""
-    from tai42_skeleton.app import applied_env
-
     spelling = _RECYCLE_KEY.lower()
-    loaded_before = set(applied_env._loaded_env_keys)
-    monkeypatch.setenv(spelling, "stored-copy")
-    applied_env._loaded_env_keys = {*loaded_before, spelling}
-    yield spelling
-    os.environ.pop(spelling, None)
-    applied_env._loaded_env_keys = loaded_before
+    with _stored_copy_applied(monkeypatch, spelling, "stored-copy"):
+        yield spelling
 
 
 async def test_a_join_notice_receiver_reports_a_recycle_key_withdrawn_under_another_spelling(
     applied_lower_case_recycle_key: str,
 ) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", _sibling_bus([_RECYCLE_KEY]))
     _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": [_RECYCLE_KEY]})
 
@@ -1939,7 +1869,7 @@ async def test_a_join_notice_receiver_reports_a_recycle_key_withdrawn_under_anot
 async def test_a_first_join_hands_its_reload_naming_a_recycle_key_withdrawn_under_another_spelling_to_the_join(
     applied_lower_case_recycle_key: str,
 ) -> None:
-    m = _Mixin()
+    m = LifecycleWithoutServer()
     m._bus = cast("Any", _sibling_bus([_RECYCLE_KEY]))
     _reload_returns(m, {"status": "ok", "env_keys": 0, "awaiting_respawn": [_RECYCLE_KEY]})
     joined: list[dict[str, Any]] = []

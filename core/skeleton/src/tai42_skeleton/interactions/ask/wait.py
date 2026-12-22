@@ -17,8 +17,8 @@ from tai42_skeleton.conversations.reply_to import resolve_ask_reply_to
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.tools.turn_budget import mark_parked_question
 
-from .delivery import prune
-from .errors import InteractionTimeoutError
+from .delivery import prune, prune_and_complete
+from .errors import InteractionTimeoutError, no_answer_text
 from .timing import DeadlineWindow
 
 
@@ -39,8 +39,10 @@ async def await_answer(
     ``sensitive`` answer wrapped in ``SecretValue``; ``reply_to`` resolved from the ask's
     conversation thread when the reply quoted a message, else ``None``. On timeout or cancel
     the question is pruned (else it inflates the group count and stays claimable by a late
-    callback); a timeout then raises ``InteractionTimeoutError`` naming which of the three end
-    states the question reached.
+    callback); a timeout then raises ``InteractionTimeoutError`` naming which end state the
+    question reached. A cancel that pruned the question withdrew it before its deadline and
+    completes the settle that owes its delivering channel; a timeout prunes at the deadline, which
+    owes nothing.
     """
     loop = asyncio.get_running_loop()
     # Redis BLPOP reads its timeout at 1ms resolution and a 0/negative timeout as
@@ -69,7 +71,7 @@ async def await_answer(
             # open index. The status gate makes the cancelled-after-answer race a no-op.
             # A cleanup failure propagates (chained on the CancelledError context).
             mark_parked_question(exc, interaction_id, question, sensitive)
-            await prune(store, interaction_id, group)
+            await prune_and_complete(store, interaction_id, group)
             raise
     if response is None:
         # Timeout: prune first, else the abandoned question inflates the group count
@@ -77,13 +79,16 @@ async def await_answer(
         # names which of the three end states the question reached.
         result = await prune(store, interaction_id, group)
         if result == "pruned":
-            raise InteractionTimeoutError(
-                f"ask timed out after {window.budget}s with no answer (interaction {interaction_id})"
-            )
+            raise InteractionTimeoutError(no_answer_text(window.budget, interaction_id))
         if result == "answered":
             raise InteractionTimeoutError(
                 f"ask timed out after {window.budget}s; an answer was recorded after the budget "
                 f"and was not returned (interaction {interaction_id})"
+            )
+        if result == "withdrawn":
+            raise InteractionTimeoutError(
+                f"ask timed out after {window.budget}s; the question was withdrawn after the budget "
+                f"(interaction {interaction_id})"
             )
         raise InteractionTimeoutError(
             f"ask timed out after {window.budget}s; the question record was already gone "

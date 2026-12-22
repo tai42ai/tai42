@@ -43,18 +43,6 @@ def test_load_with_fallbacks_empty_string_uses_defaults():
     assert _Cfg().load_with_fallbacks("") == {"host": "localhost", "port": 8080}
 
 
-@pytest.fixture
-def root_logger_restored():
-    """Snapshot the root logger; setup_logging (force=True) replaces its handlers."""
-    root = logging.getLogger()
-    level, handlers = root.level, root.handlers[:]
-    try:
-        yield root
-    finally:
-        root.handlers[:] = handlers
-        root.setLevel(level)
-
-
 def test_setup_logging_sets_root_level(root_logger_restored):
     setup_logging(LoggingSettings(log_level="WARNING"))
     assert root_logger_restored.level == logging.WARNING

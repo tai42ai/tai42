@@ -6,11 +6,13 @@ stack can drive a channel-delivered ``ask`` without loading a real medium
 plugin. Delivery is a no-op success that reports the send's own address and no
 message id: the question is persisted
 and its callback ticket minted before ``deliver`` is called, and the test bridges
-the human's reply back by POSTing that ticket to the public callback door itself —
-so the stub never has to reach an external medium.
+the human's reply back by POSTing that ticket to the public callback route itself —
+so the stub never has to reach an external medium. Like a real channel plugin it
+reads the deployment's public address at startup and refuses to start without it.
 
-Registering NO route keeps the fixture additive: it touches only the channel
-registry, never the ``/api/*`` route table other stacks' gates enumerate.
+Registering channels and a startup check but NO route keeps the fixture
+additive: it never touches the ``/api/*`` route table other stacks' gates
+enumerate.
 
 Beside the deliver-only stub, two working-signal stubs prove the skeleton's
 "working-on-it" refresh loop, shown while a reply is owed, end to end: ``stub_working`` advertises the
@@ -24,16 +26,17 @@ asks they deliver (:mod:`stub_correlation`), so a reply over their medium can an
 
 from __future__ import annotations
 
-import json
 import os
 import time
 from uuid import uuid4
 
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import ChannelDelivery, ChannelNotification, Correlation, SendOutcome
+from tai42_kit.settings import require
 
+from tai42_e2e_fixtures.probe_record import push_probe_record
 from tai42_e2e_fixtures.stub_addressing import StubAddressing
-from tai42_e2e_fixtures.stub_correlation import ProbeRedisSettings, record_asked, stub_correlation_store
+from tai42_e2e_fixtures.stub_correlation import record_asked, stub_correlation_store
 
 STUB_CHANNEL_NAME = "stub"
 
@@ -68,11 +71,11 @@ class _StubChannel(StubAddressing):
 
 
 def _working_signal_record_key(recipient: str) -> str:
-    """The probe list a ``signal_working`` call is recorded onto, keyed by the recipient.
+    """The probe key a ``signal_working`` call is recorded under, keyed by the recipient.
 
     A test addresses a fresh participant, so it reads every call shown to that participant off
     one list."""
-    return f"e2e:rec:working_signal:{recipient}"
+    return f"working_signal:{recipient}"
 
 
 class _CountingWorkingSignalChannel(StubAddressing):
@@ -104,9 +107,7 @@ class _CountingWorkingSignalChannel(StubAddressing):
             wording=delivery.wording,
         )
         await stub_correlation_store.reserve(delivery.interaction_id, entry)
-        await record_asked(
-            outcome.address, json.dumps({"interaction_id": delivery.interaction_id, "recipient": outcome.address})
-        )
+        await record_asked(outcome.address, {"interaction_id": delivery.interaction_id, "recipient": outcome.address})
         return outcome
 
     async def notify(self, notification: ChannelNotification) -> SendOutcome:
@@ -120,13 +121,8 @@ class _CountingWorkingSignalChannel(StubAddressing):
         medium_message_id: str | None = None,
         active: bool = True,
     ) -> None:
-        from collections.abc import Awaitable
-        from typing import cast
-
-        from tai42_kit.clients import client_ctx
-        from tai42_kit.clients.impl.redis import RedisClient
-
-        record = json.dumps(
+        await push_probe_record(
+            _working_signal_record_key(recipient),
             {
                 "active": active,
                 "recipient": recipient,
@@ -134,10 +130,8 @@ class _CountingWorkingSignalChannel(StubAddressing):
                 "sender_identity": sender_identity,
                 "pid": os.getpid(),
                 "at": time.time(),
-            }
+            },
         )
-        async with client_ctx(RedisClient, ProbeRedisSettings()) as client:
-            await cast(Awaitable[int], client.rpush(_working_signal_record_key(recipient), record))
 
 
 tai42_app.channels.register(STUB_CHANNEL_NAME, _StubChannel())
@@ -151,3 +145,9 @@ tai42_app.channels.register(
     WORKING_SIGNAL_OFF_STUB_CHANNEL_NAME,
     _CountingWorkingSignalChannel(working_signal_expiry_seconds=None),
 )
+
+
+@tai42_app.lifecycle.on_startup
+async def _require_public_base_url() -> None:
+    """Abort startup when the deployment declares no public address."""
+    require(tai42_app.http.public_base_url(), f"the {STUB_CHANNEL_NAME} channel", "TAI_PUBLIC_BASE_URL")

@@ -1,20 +1,22 @@
-"""One canonical request-path form for every access-control path decision.
+"""The request path's forms — as sent, as decoded, and canonical — each read in one place.
 
-Every path check — the ``/api``/``/mcp`` exclusion, the reserved-set membership
-test, and the route-table match — runs on ONE canonical string, so two checks can
-never disagree on the shape of a path (the bypass class this closes), and that form
-is the SAME one the router matches. The prefix helper is SEGMENT-aware: ``/api``
-guards ``/api`` and ``/api/...`` but never ``/apiary``.
+A route or middleware that matches a path itself reads the sent or decoded form here,
+with a mounted ``root_path`` stripped as an ordinary route strips it.
+
+On a request, access control's ``/api``/``/mcp`` exclusion, reserved-set membership test
+and route-table match run on the ONE canonical form of its path, so those three checks
+can never disagree on its shape. The prefix helper is SEGMENT-aware:
+``/api`` guards ``/api`` and ``/api/...`` but never ``/apiary``.
 
 The canonical form is the RAW request path split on ``/``, each segment
 percent-decoded exactly ONCE — the single decode the ASGI router applies to an ordinary
-segment and :class:`~tai42_skeleton.app.raw_path_route.RawPathRoute` applies to a
-record ``{key}`` — then re-encoded for only two bytes: ``/`` → ``%2F`` and ``%`` →
-``%25``. The re-encode is reversible, so a data slash inside a segment stays inside ONE
-segment (never a separator) and ``%252F`` (a double-encoded slash — a thread key whose
-principal itself carries ``/``) stays distinguishable from ``%2F`` (a single encoded
-slash). The result is idempotent: canonicalizing a canonical path returns it unchanged,
-so a layer may re-canonicalize freely.
+segment and a raw-path-matched route applies to a record ``{key}`` — then re-encoded
+for only two bytes: ``/`` → ``%2F`` and ``%`` → ``%25``. The re-encode is reversible,
+so a data slash inside a segment stays inside ONE segment (never a separator) and
+``%252F`` (a double-encoded slash — a thread key whose principal itself carries ``/``)
+stays distinguishable from ``%2F`` (a single encoded slash). The result is idempotent:
+canonicalizing a canonical path returns it unchanged, so a layer may re-canonicalize
+freely.
 """
 
 from __future__ import annotations
@@ -80,46 +82,55 @@ def canonicalize_path(path: str) -> str:
     return "/" + "/".join(segments)
 
 
-def request_canonical_path(scope: Mapping[str, Any]) -> str:
-    """The canonical form of the CURRENT request's path, taken from the RAW target.
+def decoded_request_path(scope: Mapping[str, Any]) -> str:
+    """The path an ordinary route matches: the once-decoded ``scope["path"]`` less any mounted ``root_path``."""
+    return strip_root_path(scope["path"], scope.get("root_path", ""))
 
-    Uses ``scope["raw_path"]`` (bytes/ASCII) with any mounted ``root_path`` stripped,
-    so a percent-encoded slash inside a segment (a state record ``{key}``) is
-    reasoned about as ONE segment — the SAME form the router matches. Falls back to
-    the once-decoded ``scope["path"]`` only when the ASGI server supplies no
-    ``raw_path`` (no encoded slash can then be present to lose). A non-ASCII raw
-    target raises :class:`MalformedPathError` (fail-closed).
+
+def sent_request_path(scope: Mapping[str, Any]) -> str | None:
+    """The request's path as sent: the raw target with any mounted ``root_path`` stripped.
+
+    Reads ``scope["raw_path"]``, where a percent-encoded slash inside a segment is still
+    encoded, and falls back to :func:`decoded_request_path` when the ASGI server supplies
+    no ``raw_path`` (no encoded slash can then be present to lose). ``None`` when the raw
+    target is not ASCII: it is no well-formed request path.
     """
     raw = scope.get("raw_path")
-    root_path = scope.get("root_path", "")
     if raw is None:
-        return canonicalize_path(strip_root_path(scope["path"], root_path))
+        return decoded_request_path(scope)
     try:
         target = raw.decode("ascii")
-    except UnicodeDecodeError as exc:
-        raise MalformedPathError("raw request path is not ASCII") from exc
-    return canonicalize_path(strip_root_path(target, root_path))
+    except UnicodeDecodeError:
+        return None
+    return strip_root_path(target, scope.get("root_path", ""))
+
+
+def request_canonical_path(scope: Mapping[str, Any]) -> str:
+    """The canonical form of the CURRENT request's path, built from :func:`sent_request_path`.
+
+    The raw target keeps a percent-encoded slash inside a segment (a state record ``{key}``)
+    to ONE segment — the SAME form the raw-path router matches. A non-ASCII raw target
+    raises :class:`MalformedPathError` (fail-closed).
+    """
+    sent = sent_request_path(scope)
+    if sent is None:
+        raise MalformedPathError("raw request path is not ASCII")
+    return canonicalize_path(sent)
 
 
 def sent_path_is_canonical(scope: Mapping[str, Any]) -> bool:
     """Whether the request's path, as sent, is already the canonical form every access decision reads.
 
-    Compares the raw target that :func:`request_canonical_path` reads (less any mounted
-    ``root_path``) with that function's result. They may differ by one trailing slash at
-    most; a ``.`` or ``..`` segment, an empty segment, or a segment the canonical form
-    would decode makes the request non-canonical, and so does a target with no canonical
-    form at all. A consumer that serves the path as sent uses this to serve exactly the
-    path the gate decided on.
+    Compares :func:`sent_request_path` with :func:`request_canonical_path`'s result. They may
+    differ by one trailing slash at most; a ``.`` or ``..`` segment, an empty segment, or a
+    segment the canonical form would decode makes the request non-canonical, and so does a
+    target with no canonical form at all. A consumer that serves the path as sent uses this
+    to serve exactly the path the gate decided on.
     """
-    raw = scope.get("raw_path")
-    if raw is None:
-        target = scope["path"]
-    else:
-        try:
-            target = raw.decode("ascii")
-        except UnicodeDecodeError:
-            return False
-    sent = strip_root_path(target, scope.get("root_path", "")) or "/"
+    sent = sent_request_path(scope)
+    if sent is None:
+        return False
+    sent = sent or "/"
     try:
         canonical = canonicalize_path(sent)
     except MalformedPathError:

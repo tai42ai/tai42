@@ -12,7 +12,7 @@ import socket
 import stat
 import sys
 import uuid
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
 
 import click
 import uvicorn
@@ -22,9 +22,16 @@ from tai42_skeleton import asgi
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR, require_bus_for_shared_config
 from tai42_skeleton.app.serve_exit import arm_serve_exit
+from tai42_skeleton.app.serving_core import MCP_DOOR
+from tai42_skeleton.authz.execution import deployment_identity_scope
+from tai42_skeleton.cli.inherited_descriptors import keep_descriptors_from_children
 from tai42_skeleton.cli.worker_supervisor import run_workers
 from tai42_skeleton.connectors.meta_log_redactor import register_connector_log_redaction
 from tai42_skeleton.settings.cache import app_args_settings
+
+if TYPE_CHECKING:
+    from tai42_skeleton.app.server import TaiMCP
+    from tai42_skeleton.manifest import Manifest
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +65,7 @@ def create_app():
     # for the same reason.
     setup_logging(logging_settings())
     _enable_fault_handler()
+    keep_descriptors_from_children()
 
     # This worker is a metrics WRITER (its tool calls increment counters), so the
     # multiproc mmap backend must have frozen — verify before serving. The worker
@@ -139,9 +147,21 @@ async def run_stdio():
     # resolve the manifest under it in one seam, so a store-only ``!ENV ${VAR}``
     # marker resolves to its real value before ``start()`` probes any mount.
     manifest = await app.lifecycle.read_boot_manifest()
-    async with app.app_context(manifest):
-        await app.run_async(transport="stdio")
+    await serve_stdio(app, manifest)
     return 0
+
+
+async def serve_stdio(app: "TaiMCP", manifest: "Manifest") -> None:
+    """Serve ``app`` started with ``manifest`` over the stdio transport until its client closes the pipes.
+
+    No guard fronts stdio, so no request binds an identity: the serve binds the deployment's own once,
+    and every request it handles inherits it — with access control off the one principal there is,
+    with it on the identity its live grant builds. A deployment's own that cannot carry authority
+    (disabled, or with no policy) raises :class:`~tai42_skeleton.authz.execution.IdentityBindError` before
+    any request is served.
+    """
+    async with app.app_context(manifest), deployment_identity_scope(MCP_DOOR.name):
+        await app.run_async(transport="stdio")
 
 
 async def run_debug(config_kwargs: dict[str, Any]) -> int:
@@ -214,9 +234,9 @@ def _validate_serve_args(
 ) -> None:
     """Refuse an unserveable argument set with a :class:`click.BadParameter`, and run the worker-bus boot rules.
 
-    Guards: workers ≥ 1; uds not on Windows; uds not with stdio; host/port not set
-    with stdio or uds; ``--stateless-http`` only on an http transport; more than one
-    worker refused for stdio and for a stateful transport without ``--stateless-http``.
+    Guards: workers ≥ 1; uds not with stdio; host/port not set with stdio or uds;
+    ``--stateless-http`` only on an http transport; more than one worker refused for
+    stdio and for a stateful transport without ``--stateless-http``.
     Then the shared-config bus rule (fail loud, naming TAI_BUS_REDIS_URL) runs BEFORE any
     config-manager construction, so a busless shared-config boot refuses on the bus var
     rather than on the provider connection. The workers-need-bus and
@@ -226,9 +246,6 @@ def _validate_serve_args(
     """
     if workers < 1:
         raise click.BadParameter("Number of workers must be at least 1.", param_hint="'-w'/'--workers'")
-
-    if uds and sys.platform == "win32":
-        raise click.BadParameter("Unix Domain Sockets are not supported on Windows.")
 
     if uds and transport == "stdio":
         raise click.BadParameter("'--uds' cannot be used with '--transport stdio'.")

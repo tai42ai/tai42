@@ -14,20 +14,13 @@ from collections.abc import Callable
 import pytest
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.waiting import WaitTimeoutError, wait_for_async
 
-from ._bridge_support import (
-    TWILIO_INBOUND_PATH,
-    BridgeHarness,
-    post_inbound,
-    wait_probe_entries,
-    wait_probe_record,
-    wait_send_to,
-)
+from ._bridge_support import TWILIO_INBOUND_PATH, BridgeHarness, post_inbound, wait_probe_entries, wait_send_to
 from ._overlap_support import probe_start_expr
 
-# FakeTwilio's signed inbound is the 'twilio' mock leg; the tool target runs directly (no LLM).
+# FakeTwilio's signed inbound is the 'twilio' mock leg.
 pytestmark = [
     pytest.mark.needs(
         "kind:channels:twilio",
@@ -39,10 +32,7 @@ pytestmark = [
         "store:redis",
         "topology:replicas",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio"),
-        reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio"),
 ]
 
 # Each turn holds this long, so worker B's turn is provably waiting while worker A's runs.
@@ -63,7 +53,7 @@ async def test_a_busy_thread_passes_to_the_waiting_worker_when_the_turn_ends(
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool="e2e_overlap_probe",
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="twilio",
         our_identity=identity,
         start_expr=probe_start_expr(marker, hold_seconds=_HOLD_SECONDS),
@@ -74,7 +64,7 @@ async def test_a_busy_thread_passes_to_the_waiting_worker_when_the_turn_ends(
     # 1. Message 1's turn runs on worker A and holds the thread (its probe entry is the barrier).
     inbound_a = bridge.twilio_inbound(our_identity=identity, client=client, text=t1, port=port_a)
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound_a, port=port_a)).status_code == 204
-    await wait_probe_record(bridge, marker)
+    await wait_decoded_records(bridge.stack, marker)
 
     # 2. Message 2 is accepted on worker B while A's turn still holds the thread.
     inbound_b = bridge.twilio_inbound(our_identity=identity, client=client, text=t2, port=port_b)

@@ -10,24 +10,54 @@ then the re-key of the absorbed person's parks onto the survivor.
 from __future__ import annotations
 
 import asyncio
+import importlib
 import time
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
-from tai42_contract.channels import ChannelAddress, ChannelDeliveryError, SendOutcome
+import pytest
+from tai42_contract.app import tai42_app
+from tai42_contract.channels import ChannelAddress, ChannelDeliveryError, ChannelNotification, SendOutcome
 from tai42_contract.conversations import AnswerPart, ConversationRoute, Person, PersonAddress, TargetConversationConfig
+from tai42_contract.interactions import PARK_COMPLETION_SUCCEEDED
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-from tai42_skeleton.channels import notify as notify_module
+from tai42_skeleton.app import instance
+from tai42_skeleton.app.facets import StatesFacet
 from tai42_skeleton.channels.notify import notify_user
+from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.models import AskSend, ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.persons import PairingTarget, _address_key_of
 from tai42_skeleton.conversations.sends import SendAttempts, recorded_send
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
+from tai42_skeleton.conversations.turn import api_door as api_door_module
+from tai42_skeleton.conversations.turn import completion_delivery as completion_delivery_module
+from tai42_skeleton.conversations.turn import event_door as event_door_module
+from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.interactions.helper import rekey_park_subjects
+from tai42_skeleton.runs.chokepoint import delivery_fire
+from tai42_skeleton.states.outbox import enqueue as enqueue_module
+from tai42_skeleton.states.service import StatesService
 
-from ..states.conftest import FakeStatesPg
-from .conftest import FakeChannel, LuaEnv, RecordingSaver, _api_route, _channel_route, create_record
+from ..states.conftest import FakeStatesPg, serve_states_store_to_any_client
+from ..states.fake_service_store import _FakeStorage
+from .conftest import (
+    DeclaresNoRunKind,
+    FakeChannel,
+    LuaEnv,
+    RecordingSaver,
+    _api_route,
+    _channel_route,
+    create_record,
+    install_send_channel,
+)
+from .route_thread_writes import writers
+
+# The package re-exports the ``operator_send`` function under the module's own name.
+_operator_send_module = importlib.import_module("tai42_skeleton.conversations.turn.operator_send")
 
 STATE = "assistant_memory"
 TARGET = PairingTarget(target_kind="agent", target_name="echo")
@@ -39,13 +69,26 @@ LINE_B = _channel_route("line-b", LINE_B_IDENTITY)
 CHAT = _api_route("chat")
 CHAT_2 = _api_route("chat-2")
 
+# The persons of the erase cases, each with the addresses it holds.
+P, Q, M, R, S = "p0000001", "q0000001", "m0000001", "r0000001", "s0000001"
+X, Y, Z = "x0000001", "y0000001", "z0000001"
+P1, P2 = "+15550001001", "+15550001002"
+Q1, Q2 = "+15550002001", "+15550002002"
+M1, M2 = "+15550005001", "+15550005002"
+R1, R2 = "+15550006001", "+15550006002"
+S1, S2 = "+15550008001", "+15550008002"
+Y1 = "+15550004001"
+Z1 = "+15550009001"
+#: A second identity ``line`` answers from once it is rewritten in place.
+I2 = "+15550003333"
+LINE_I2 = LINE.model_copy(update={"our_identity": I2})
+
 
 def channel_address(route: ConversationRoute, address: str) -> PersonAddress:
     """``address`` on the channel route ``route``, as the person store keeps it."""
     return PersonAddress(
-        door="channel",
+        door=route.door,
         routes=[route.route_name],
-        channel=route.channel,
         our_identity=route.our_identity,
         address=address,
         linked_at=datetime.now(UTC),
@@ -55,9 +98,8 @@ def channel_address(route: ConversationRoute, address: str) -> PersonAddress:
 def api_address(address: str, *routes: ConversationRoute) -> PersonAddress:
     """The api ``address`` that wrote under ``routes``."""
     return PersonAddress(
-        door="api",
+        door="api:conversations-messages",
         routes=[route.route_name for route in routes],
-        channel=None,
         our_identity=None,
         address=address,
         linked_at=datetime.now(UTC),
@@ -91,7 +133,7 @@ def _park_request(store: Any, interaction_id: str, person_id: str | None):
         candidates = SubjectCandidates(
             target_kind=TARGET.target_kind, target_name=TARGET.target_name, by_kind={"person": person_id}
         )
-        context = StateContext(door="conversation", candidates=candidates)
+        context = StateContext(door="api:conversations-messages", candidates=candidates, thread=None)
     return InteractionRequest(
         interaction_id=interaction_id,
         group_id=f"g-{interaction_id}",
@@ -192,7 +234,6 @@ class World:
             door=route.door,
             thread_id=thread_id,
             client_address=address,
-            channel=route.channel,
             our_identity=route.our_identity,
             origin="client",
             inbound_text="hi",
@@ -206,14 +247,12 @@ class World:
 
     def install_channel(self, monkeypatch, channel: FakeChannel | None = None) -> FakeChannel:
         """Answer every ``notify_user`` channel lookup with ``channel`` (the world's own by default)."""
-        chosen = channel if channel is not None else self.channel
-        monkeypatch.setattr(notify_module, "resolve_channel", lambda name: chosen)
-        return chosen
+        return install_send_channel(monkeypatch, channel if channel is not None else self.channel)
 
     async def notify(self, address: str) -> str:
         """A ``notify_user`` send to the twilio ``address``; answers the send record's id."""
         before = await self.record_ids()
-        await notify_user("hello", channel="twilio", recipient=address)
+        await notify_user(ChannelNotification(message="hello", recipient=address), channel="twilio")
         [message_id] = await self.record_ids() - before
         return message_id
 
@@ -261,7 +300,7 @@ class World:
                 bound=bound,
             )
         )
-        await asyncio.wait_for(entered.wait(), 10)
+        await asyncio.wait_for(entered.wait(), WAIT_TIMEOUT_S)
         [message_id] = await self.record_ids() - before
         return HeldSend(message_id=message_id, task=task, medium=medium)
 
@@ -394,21 +433,263 @@ async def assert_clean(
     assert found == {}, found
 
 
+@pytest.fixture
+def states_pg(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeStatesPg]:
+    """The states store on an in-memory fake Postgres, configured, behind a bound app's ``states`` facet."""
+    fake = FakeStatesPg()
+    serve_states_store_to_any_client(monkeypatch, fake)
+
+    async def _no_dispatch(service, row_id, *, has_records, has_calls):
+        return None
+
+    monkeypatch.setattr(enqueue_module, "dispatch_pending_save", _no_dispatch)
+    app = SimpleNamespace(_states_service=StatesService(), storage=_FakeStorage(), tools=DeclaresNoRunKind())
+    app.states = StatesFacet(app)  # pyright: ignore[reportArgumentType]
+    monkeypatch.setattr(instance, "_app", app)
+    fake.seed_declaration(STATE, subject_kinds=["thread", "person"])
+    with tai42_app.bound(app):
+        yield fake
+
+
+@pytest.fixture
+def scheduled(monkeypatch: pytest.MonkeyPatch) -> list[ConversationRecord]:
+    """The intakes a door scheduled a turn for; no turn runs."""
+    seen: list[ConversationRecord] = []
+
+    async def _schedule(caps, *, intake, **kwargs):
+        seen.append(intake)
+        caps.release_thread_slot(intake.thread_id)
+
+    for module in (intake_module, api_door_module, event_door_module):
+        monkeypatch.setattr(module, "_schedule_turn", _schedule)
+    return seen
+
+
+@pytest.fixture
+async def world(
+    lua_env: LuaEnv,
+    states_pg: FakeStatesPg,
+    interactions_parks: Any,
+    sink_redis: Any,
+    checkpoint_saver: RecordingSaver,
+    monkeypatch: pytest.MonkeyPatch,
+) -> World:
+    """The world on the package's stores, its channel answering every ``notify_user`` lookup."""
+    world = World(lua_env=lua_env, states_pg=states_pg, parks=interactions_parks, saver=checkpoint_saver)
+    world.install_channel(monkeypatch)
+    return world
+
+
+async def thread_writers(world: World, thread: str) -> set[str]:
+    """The writers of the records standing in ``thread``."""
+    return await writers(world.lua_env, thread)
+
+
+async def writer_threads(world: World, writer: str) -> set[str]:
+    """The threads on ``writer``'s visit list."""
+    return await world.redis.smembers(world.settings.keyspace.writer_threads_key(writer))
+
+
+async def standing_records(world: World, message_ids: list[str]) -> list[str]:
+    """The ids of ``message_ids`` whose record still stands."""
+    return [message_id for message_id in message_ids if await world.lua_env.store.get_record(message_id) is not None]
+
+
+async def absorbed_into_pointer(world: World, person_id: str) -> str | None:
+    """The person ``person_id``'s absorbed-into pointer names, if any."""
+    return await world.redis.get(world.settings.keyspace.person_absorbed_into_key(person_id))
+
+
+def person_parks(*person_ids: str) -> tuple[str, ...]:
+    """The thread and person parks ``two_address_person`` makes for each person."""
+    return tuple(f"{person_id}-park-{kind}" for person_id in person_ids for kind in ("thread", "person"))
+
+
+def person_threads(*person_ids: str) -> tuple[str, ...]:
+    """The person thread of each person."""
+    return tuple(person_thread_id(person_id) for person_id in person_ids)
+
+
+def absorbed_into_refusal(person_id: str, survivor: str) -> str:
+    """The refusal an erase of ``person_id``, absorbed into ``survivor``, answers."""
+    return (
+        f"conversation person {person_id!r} was absorbed into person {survivor!r} by a link and is not erased on "
+        f"its own: erase {survivor!r}, which clears {survivor!r} and every person it absorbed, {person_id!r} included"
+    )
+
+
+async def two_address_person(world: World, person_id: str, first: str, second: str, *, age_days: int) -> list[str]:
+    """A person with an address on ``line`` and one on ``line-b``, its conversation in its person thread.
+
+    An inbound on each route, a ``notify_user`` send and an ``ask``, a park on its thread and one on
+    its ``person`` subject, and a ``thread``-subject state. Answers the message ids.
+    """
+    await world.seed(
+        person(person_id, channel_address(LINE, first), channel_address(LINE_B, second), age_days=age_days)
+    )
+    thread = person_thread_id(person_id)
+    ids = [
+        await world.record(f"{person_id}-in-1", LINE, thread, first),
+        await world.record(f"{person_id}-in-2", LINE_B, thread, second),
+        await world.notify(first),
+        await world.ask(second, f"{person_id}-ask", our_identity=LINE_B_IDENTITY),
+    ]
+    await world.park(f"{person_id}-park-thread", thread)
+    await world.park(f"{person_id}-park-person", thread, person_id=person_id)
+    world.thread_state(thread)
+    return ids
+
+
+async def single_address_person(world: World, person_id: str, address: str) -> tuple[str, list[str]]:
+    """A person with one address on ``line``, its conversation in ``bridge:line:{address}``.
+
+    An inbound, a ``notify_user`` send, an ``ask``, a park on the thread, a mode override and a
+    ``thread``-subject state. Answers the thread and the message ids.
+    """
+    await world.seed(person(person_id, channel_address(LINE, address)))
+    thread = route_thread_id(LINE.route_name, address)
+    ids = [
+        await world.record(f"{person_id}-in-1", LINE, thread, address),
+        await world.notify(address),
+        await world.ask(address, f"{person_id}-ask"),
+    ]
+    await world.park(f"{person_id}-park-thread", thread)
+    await world.lua_env.manager.modes.set_mode(thread, "manual")
+    world.thread_state(thread)
+    return thread, ids
+
+
+async def q_chat_on_line(world: World) -> tuple[str, str]:
+    """``Q`` with its address ``Q1`` on ``line`` and one inbound there; answers the thread and the record id."""
+    await world.seed(person(Q, channel_address(LINE, Q1)))
+    thread = route_thread_id(LINE.route_name, Q1)
+    return thread, await world.record(f"{Q}-in-1", LINE, thread, Q1)
+
+
+async def held_operator_send(
+    world: World, monkeypatch: pytest.MonkeyPatch, route: ConversationRoute, address: str
+) -> str:
+    """An operator's message into ``bridge:{route}:{address}``, its delivery held; answers its id.
+
+    The erase forgets the thread's checkpoint either way."""
+    monkeypatch.setattr(_operator_send_module, "spawn_delivery", lambda message_id: None)
+    return await _operator_send_module.operator_send(
+        route=route,
+        thread_id=route_thread_id(route.route_name, address),
+        client_address=address,
+        text="on it",
+        operator_principal="operator-1",
+    )
+
+
+async def answer_newest_turn(world: World, scheduled: list[ConversationRecord]) -> str:
+    """The newest scheduled turn answered, so it leaves intake; answers its id."""
+    intake = scheduled[-1]
+    answered = intake.model_copy(
+        update={"answer_status": "answered", "answer": "ok", "delivery_status": DeliveryStatus.PENDING_DELIVERY}
+    )
+    assert await world.lua_env.store.complete_turn(answered) == 1
+    return intake.message_id
+
+
+async def complete_parked_turn(world: World, monkeypatch: pytest.MonkeyPatch, thread: str, completion_id: str) -> str:
+    """The completion of the turn parked in ``thread``, its delivery held; answers its record id."""
+    monkeypatch.setattr(completion_delivery_module, "spawn_delivery", lambda message_id: None)
+    with delivery_fire(completion_id):
+        out = await completion_delivery_module.deliver_tool_completion(
+            thread_id=thread,
+            inbound_kind="message",
+            target_name=TARGET.target_name,
+            result="done",
+            completion_id=completion_id,
+            status=PARK_COMPLETION_SUCCEEDED,
+        )
+    assert out == {"message_id": completion_id}
+    return completion_id
+
+
+def look_under_the_hold(thread: str) -> Callable[[str, object], bool]:
+    """A pause predicate on the persons' ``outside_writer`` that holds at the look at ``thread``
+    under its hold: the early check looks at it, then the erase before its hold, then under it."""
+    looks: list[str] = []
+
+    def _when(looked: str, _erased: object) -> bool:
+        looks.extend([looked] if looked == thread else [])
+        return looked == thread and len(looks) == 3
+
+    return _when
+
+
+def record_thread_reservations(monkeypatch: pytest.MonkeyPatch, caps: TurnCaps) -> list[str]:
+    """Each thread ``caps`` reserves a slot for, in order; the reservation still runs."""
+    reserved: list[str] = []
+    real_reserve = caps.reserve_thread_slot
+
+    def _reserve_spy(thread_id: str) -> None:
+        reserved.append(thread_id)
+        real_reserve(thread_id)
+
+    monkeypatch.setattr(caps, "reserve_thread_slot", _reserve_spy)
+    return reserved
+
+
 __all__ = [
     "CHAT",
     "CHAT_2",
+    "I2",
     "LINE",
     "LINE_B",
+    "LINE_B_IDENTITY",
+    "LINE_I2",
+    "LINE_IDENTITY",
+    "M1",
+    "M2",
+    "P1",
+    "P2",
+    "Q1",
+    "Q2",
+    "R1",
+    "R2",
+    "S1",
+    "S2",
     "STATE",
     "TARGET",
+    "Y1",
+    "Z1",
     "HeldSend",
+    "M",
+    "P",
+    "Q",
+    "R",
+    "S",
     "World",
+    "X",
+    "Y",
+    "Z",
+    "absorbed_into_pointer",
+    "absorbed_into_refusal",
+    "answer_newest_turn",
     "api_address",
     "assert_clean",
     "channel_address",
+    "complete_parked_turn",
+    "held_operator_send",
     "leftovers",
+    "look_under_the_hold",
     "person",
+    "person_parks",
     "person_thread_id",
+    "person_threads",
+    "q_chat_on_line",
+    "record_thread_reservations",
     "route_thread_id",
+    "scheduled",
+    "single_address_person",
+    "standing_records",
     "state_row",
+    "states_pg",
+    "thread_writers",
+    "two_address_person",
+    "world",
+    "writer_threads",
 ]

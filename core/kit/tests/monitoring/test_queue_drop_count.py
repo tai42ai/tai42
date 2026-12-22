@@ -8,6 +8,7 @@ from tai42_contract.monitoring import SpanKind
 from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.otel.exporter import QueueDropMetricExporter
 from tai42_kit.monitoring.otel.health import ExportHealthCounters
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from .conftest import BlockingExporter
 
@@ -19,7 +20,7 @@ def test_full_queue_drops_are_counted(monkeypatch: pytest.MonkeyPatch):
     writer = OtelWriter(exporter=exporter)
     try:
         writer.open_span(name="first", kind=SpanKind.CHAIN).end()
-        assert exporter.entered.wait(5)
+        assert exporter.entered.wait(WAIT_TIMEOUT_S)
         for i in range(10):
             writer.open_span(name=f"s{i}", kind=SpanKind.CHAIN).end()
         pipeline = writer._pipeline

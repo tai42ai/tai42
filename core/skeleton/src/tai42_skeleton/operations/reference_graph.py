@@ -1,26 +1,31 @@
-"""The preset reference graph and the agent-name space.
+"""The preset reference graph.
 
 The one walk over a kwargs blob (every name it composes, as registry references), the
-uses / used_by maps every stored walk builds from it, and the routes bound to a preset.
+references a typed value and the settings name through it, the uses / used_by maps every
+stored walk builds from it, and the routes bound to a preset.
 """
 
 from __future__ import annotations
 
 import logging
-import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
 from pydantic import TypeAdapter, ValidationError
-from tai42_contract.agent.base import PresetSpec
-from tai42_contract.presets import PresetBody
+from tai42_contract.presets import PRESET_KIND, PresetBody
 from tai42_contract.template import TemplatedText
 from tai42_contract.tools import ComposedToolRef, TemplateRef
+from tai42_kit.model_refusals import refusals_text
+from tai42_kit.template.stored_names import stored_ids_named
+from tai42_kit.typed_stored_refs import TemplatedTextAt, ToolCall, typed_stored_refs
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations.errors import BadRequestError, OperationFailedError
+from tai42_skeleton.operations.record_reach import names_in_reach
 from tai42_skeleton.operations.reference_check import RegistryReference, as_template_ref, assert_references_resolve
-from tai42_skeleton.tools.template_slots import annotated_template_ids
+from tai42_skeleton.template.stored_refs import StoredRefSetting, stored_ref_settings
+from tai42_skeleton.tools import holder_kinds
+from tai42_skeleton.tools.template_slots import annotated_stored_refs
 
 logger = logging.getLogger(__name__)
 
@@ -30,8 +35,6 @@ MAX_REFERENCE_DEPTH = 32
 # The ``code`` a stored walk's 500 carries when an active preset body cannot be walked.
 STORED_PRESET_UNREADABLE = "stored-preset-unreadable"
 
-_INLINE_BASE_KIND = re.compile(r"^(?P<place>.+\.presets\[\d+\]) base_tool$")
-
 
 class ReferenceShapeError(ValueError):
     """A kwargs blob is off the shape its target reads names from; the text is value-free."""
@@ -39,18 +42,6 @@ class ReferenceShapeError(ValueError):
 
 class ExtractorFaultError(RuntimeError):
     """A base tool's ``tool_refs`` or ``template_refs`` extractor broke its contract: a plugin fault."""
-
-
-def _agent_tool_names() -> set[str]:
-    """Every registered agent's declared ``tool_name``.
-
-    A ``tool_name`` can differ from the decorator-registration name: the run tool
-    binds under the REGISTRATION name (so that name is already a live tool the
-    ``name_conflicts`` guard catches), but the ``tool_name`` may not be a bound tool.
-    Keeping the authored-agent name off BOTH sets keeps one unambiguous agent-name
-    space.
-    """
-    return {agent.tool_name for agent in instance.app.agents.all_agents().values()}
 
 
 def base_reference(base_tool: str) -> RegistryReference:
@@ -69,8 +60,11 @@ def schema_references(output_schema: Any, input_schema: Any) -> list[RegistryRef
     refs: list[RegistryReference] = []
     for site, value in (("output_schema", output_schema), ("input_schema", input_schema)):
         schema = _SCHEMA_SLOT.validate_python(value)
-        if isinstance(schema, TemplatedText) and schema.id is not None:
-            refs.append(RegistryReference("stored id", schema.id, "template", site))
+        if isinstance(schema, TemplatedText):
+            refs += [
+                RegistryReference("stored id", resource_id, "template", site)
+                for resource_id in stored_ids_named(schema)
+            ]
     return refs
 
 
@@ -83,7 +77,7 @@ def settled_target(name: str) -> str | None:
     """The tool a blob handed to ``name`` is read over, or ``None`` when no leg reads it.
 
     A registered preset settles through its base, as the run does, until a name that is
-    not a preset (an agent, a base tool, an extension branch tool, or an unserved name the
+    not a preset (a base tool, an extension branch tool, or an unserved name the
     caller's own reference refuses). A preset with an authored input settles on ``None``:
     the run validates the blob against the authored schema and the preset routes it, never
     handing it to its base as given.
@@ -115,75 +109,6 @@ def _too_deep(where: str, site: str | None) -> ReferenceShapeError:
     return ReferenceShapeError(_at(site, f"{where} nests more than {MAX_REFERENCE_DEPTH} levels deep"))
 
 
-def _spec_error_text(exc: ValidationError) -> str:
-    """Pydantic's errors without the input values, ``<loc>: <msg>`` joined by ``; ``."""
-    return "; ".join(
-        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}"
-        for error in exc.errors(include_url=False, include_input=False)
-    )
-
-
-def _tool_names_references(node: dict[str, Any], where: str, site: str | None) -> list[RegistryReference]:
-    tool_names = node.get("tool_names", [])
-    if not isinstance(tool_names, list):
-        raise ReferenceShapeError(_at(site, f"{where}.tool_names must be a list of tool names"))
-    refs: list[RegistryReference] = []
-    for tool_name in tool_names:
-        if not isinstance(tool_name, str):
-            raise ReferenceShapeError(_at(site, f"{where}.tool_names entries must be strings"))
-        refs.append(RegistryReference(f"{where}.tool_names entry", tool_name, "tool", site))
-    return refs
-
-
-def _inline_preset_references(
-    node: dict[str, Any], where: str, site: str | None, inline: list[tuple[str, PresetSpec]]
-) -> list[RegistryReference]:
-    presets = node.get("presets", [])
-    if not isinstance(presets, list):
-        raise ReferenceShapeError(_at(site, f"{where}.presets must be a list of preset specs"))
-    refs: list[RegistryReference] = []
-    for i, entry in enumerate(presets):
-        place = f"{where}.presets[{i}]"
-        try:
-            preset = PresetSpec.model_validate(entry)
-        except ValidationError as exc:
-            raise ReferenceShapeError(
-                _at(site, f"{place} is not a valid preset spec: {_spec_error_text(exc)}")
-            ) from exc
-        # An inline preset's description is the docstring of the tool it binds, read by the model.
-        if not preset.description.strip():
-            raise ReferenceShapeError(_at(site, f"{place} description must not be empty"))
-        refs.append(RegistryReference(f"{place} base_tool", preset.base_tool, "tool", site))
-        inline.append((place, preset))
-    return refs
-
-
-def _agent_spec_references(
-    node: dict[str, Any],
-    where: str,
-    site: str | None,
-    depth: int,
-    inline: list[tuple[str, PresetSpec]],
-) -> list[RegistryReference]:
-    """Leg (i): the ``tool_names`` entries and inline ``presets[i].base_tool`` of one agent spec node, at any depth.
-
-    Recurses ``subagents``; each inline preset that passes its shape legs is appended to
-    ``inline`` with its place, for the walk of its own ``fixed_kwargs``.
-    """
-    if depth > MAX_REFERENCE_DEPTH:
-        raise _too_deep(where, site)
-    refs = _tool_names_references(node, where, site)
-    refs.extend(_inline_preset_references(node, where, site, inline))
-    subagents = node.get("subagents", [])
-    if not isinstance(subagents, list):
-        raise ReferenceShapeError(_at(site, f"{where}.subagents must be a list of sub-agent specs"))
-    for i, entry in enumerate(subagents):
-        if not isinstance(entry, dict):
-            raise ReferenceShapeError(_at(site, f"{where}.subagents[{i}] must be an object"))
-        refs.extend(_agent_spec_references(entry, f"{where}.subagents[{i}]", site, depth + 1, inline))
-    return refs
-
-
 def _extracted_entries[Entry](
     base: str,
     label: str,
@@ -213,9 +138,12 @@ def _extracted_entries[Entry](
 
 
 async def _template_references(
-    base: str, kwargs: dict[str, Any], site: str | None, place: str | None
+    base: str, kwargs: dict[str, Any], site: str | None, place: str | None, depth: int
 ) -> list[RegistryReference]:
-    """Leg (iv): the stored template ids the blob names, from the base's declared extractor, else its annotations."""
+    """Leg (ii): the names the blob's stored-reference slots hold: the base's declared extractor, else its annotations.
+
+    The annotations' tool calls are read over their tools (:func:`typed_references`).
+    """
     extractor = instance.app.tools.template_refs_extractor(base)
     if extractor is not None:
         entries = _extracted_entries(base, "template_refs", TemplateRef, extractor, kwargs, _joined(site, place))
@@ -223,13 +151,40 @@ async def _template_references(
             RegistryReference("stored id", entry.id, "template", _joined(site, place, entry.site)) for entry in entries
         ]
     try:
-        slots = await annotated_template_ids(base, kwargs)
+        items = await annotated_stored_refs(base, kwargs)
     except ValueError as exc:
         raise ReferenceShapeError(_at(_joined(site, place), str(exc))) from exc
+    return await typed_references(items, _joined(site, place), depth=depth)
+
+
+async def _tool_call_references(
+    tool: str, tool_kwargs: dict[str, Any], site: str | None, depth: int
+) -> list[RegistryReference]:
+    """A composed call: its tool, then every name the ``tool_kwargs`` it passes compose, over that tool."""
     return [
-        RegistryReference("stored id", template_id, "template", _joined(site, place, path))
-        for path, template_id in slots
+        RegistryReference("composed tool", tool, "tool", site),
+        *await kwargs_references(tool, tool_kwargs, "tool_kwargs", site, depth=depth + 1),
     ]
+
+
+async def typed_references(
+    items: Sequence[TemplatedTextAt | ToolCall], site: str | None, *, depth: int = 0
+) -> list[RegistryReference]:
+    """The references a typed walk's items name, each at its path under ``site``, in order.
+
+    Each stored id a templated text names is a template reference; a tool call is its tool and its
+    kwargs' own references.
+    """
+    refs: list[RegistryReference] = []
+    for item in items:
+        if isinstance(item, TemplatedTextAt):
+            refs.extend(
+                RegistryReference("stored id", resource_id, "template", _joined(site, item.path))
+                for resource_id in stored_ids_named(item.text)
+            )
+        else:
+            refs.extend(await _tool_call_references(item.tool, item.kwargs, _joined(site, item.path), depth))
+    return refs
 
 
 async def kwargs_references(
@@ -248,12 +203,11 @@ async def kwargs_references(
     holder itself, so its place is left out of an extractor entry's site). The legs over
     ``settled_target(target)``, in order:
 
-    - (i) an agent: its spec's ``tool_names`` and inline ``presets[i].base_tool`` at any depth;
-    - (ii) a base declaring a ``tool_refs`` extractor: each entry it yields, then the walk of
+    - (i) a base declaring a ``tool_refs`` extractor: each entry it yields, then the walk of
       the ``tool_kwargs`` that entry passes, over the entry's tool;
-    - (iv) the stored template ids the blob names: the base's declared ``template_refs``
-      extractor when it has one, else the ``TemplatedText`` fields of its input annotations;
-    - (iii) each inline preset's own ``fixed_kwargs``, over its own base.
+    - (ii) the stored template ids the blob names: the base's declared ``template_refs``
+      extractor when it has one, else the ``TemplatedText`` fields of its input annotations
+      and, over its tool, each tool call those annotations declare.
 
     Raises ``ReferenceShapeError`` on a blob off a leg's shape (value-free text, prefixed
     ``at <site>: `` when a site is set) and ``ExtractorFaultError`` on a broken extractor.
@@ -265,29 +219,37 @@ async def kwargs_references(
         return []
     refs: list[RegistryReference] = []
 
-    inline: list[tuple[str, PresetSpec]] = []
-    if instance.app.agents.all_agents().get(base) is not None:
-        refs.extend(_agent_spec_references(kwargs, where, site, depth, inline))
-
     place = where if not body_root else None
     extractor = instance.app.tools.tool_refs_extractor(base)
     if extractor is not None:
         for entry in _extracted_entries(base, "tool_refs", ComposedToolRef, extractor, kwargs, _joined(site, place)):
             chained = _joined(site, place, entry.site)
-            refs.append(RegistryReference("composed tool", entry.name, "tool", chained))
-            refs.extend(
-                await kwargs_references(entry.name, entry.tool_kwargs or {}, "tool_kwargs", chained, depth=depth + 1)
-            )
+            refs.extend(await _tool_call_references(entry.name, entry.tool_kwargs or {}, chained, depth))
 
-    refs.extend(await _template_references(base, kwargs, site, place))
-
-    for inline_place, preset in inline:
-        refs.extend(
-            await kwargs_references(
-                preset.base_tool, preset.fixed_kwargs, f"{inline_place}.fixed_kwargs", site, depth=depth + 1
-            )
-        )
+    refs.extend(await _template_references(base, kwargs, site, place, depth))
     return refs
+
+
+async def setting_references(setting: StoredRefSetting) -> list[RegistryReference]:
+    """Every name ``setting``'s value names, each at its path under the setting's field, in document order.
+
+    A value its type refuses, or one the walk cannot read, raises ``ValueError`` naming the setting
+    and each refusal, quoting no value; an extractor fault raises ``ExtractorFaultError``.
+    """
+    try:
+        value = TypeAdapter(setting.annotation).validate_json(setting.raw)
+    except ValidationError as exc:
+        refusals = refusals_text(setting.annotation, exc)
+        raise ValueError(f"setting {setting.env_var} is not a valid value: {refusals}") from exc
+    try:
+        return await typed_references(list(typed_stored_refs(value, "")), setting.site)
+    except ValueError as exc:
+        raise ValueError(f"setting {setting.env_var} is not a valid value: {exc}") from exc
+
+
+async def settings_references(env: Mapping[str, str]) -> list[tuple[StoredRefSetting, list[RegistryReference]]]:
+    """Each setting whose type can name stored files that ``env`` gives a value, with its references."""
+    return [(setting, await setting_references(setting)) for setting in stored_ref_settings(env)]
 
 
 async def kwargs_template_refs(tool: str, kwargs: Mapping[str, Any]) -> list[TemplateRef]:
@@ -301,30 +263,14 @@ async def body_references(body: PresetBody) -> list[RegistryReference]:
     return await kwargs_references(body.base_tool, body.fixed_kwargs, "fixed_kwargs", body_root=True)
 
 
-def inline_base_refusal(refs: Iterable[RegistryReference]) -> str | None:
-    """The first inline preset base among ``refs`` that a registered preset stands behind, as a refusal, else ``None``.
-
-    An inline preset's base follows the create door's base rule; a stored walk only collects names.
-    """
-    presets = instance.app.preset_manager
-    for ref in refs:
-        match = _INLINE_BASE_KIND.match(ref.kind)
-        if match is None:
-            continue
-        refusal = presets.base_refusal(ref.name)
-        if refusal is not None:
-            return _at(ref.site, f"{match['place']} {refusal}")
-    return None
-
-
 async def assert_blob_references_resolve(
     head: RegistryReference, target: str, kwargs: dict[str, Any], where: str, *, body_root: bool = False
 ) -> list[RegistryReference]:
     """A write door's check of the blob it stores for ``target``: answers the blob's references when all resolve.
 
     ``head`` is the door's own reference (the base, the hook tool, the scheduled tool),
-    resolved with the blob's. A shape refusal, an inline preset base a preset stands behind,
-    or any unresolved name is a 400; an extractor fault is a 500.
+    resolved with the blob's. A shape refusal or any unresolved name is a 400; an extractor
+    fault is a 500.
     """
     try:
         refs = await kwargs_references(target, kwargs, where, body_root=body_root)
@@ -332,25 +278,40 @@ async def assert_blob_references_resolve(
         raise BadRequestError(str(exc)) from exc
     except ExtractorFaultError as exc:
         raise OperationFailedError(str(exc)) from exc
-    refusal = inline_base_refusal(refs)
-    if refusal is not None:
-        raise BadRequestError(refusal)
     await assert_references_resolve([head, *refs])
     return refs
+
+
+class StoredPresetUnreadableError(OperationFailedError):
+    """A stored preset's active body the reference walk cannot read, rendered for the caller."""
+
+
+async def _unreadable_body_error(name: str, fault: Exception) -> StoredPresetUnreadableError:
+    """The 500 for stored preset ``name``'s walk ``fault``, as the acting caller may read it.
+
+    A caller whose reach holds the row reads its name and the fault, ``code``
+    :data:`STORED_PRESET_UNREADABLE`; any other caller reads a 500 that names no row and quotes
+    nothing of it.
+    """
+    if name in await names_in_reach(PRESET_KIND.key, holder_kinds.PRESET.tag, {name}):
+        return StoredPresetUnreadableError(
+            f"stored preset {name!r}: {fault}", extra={"code": STORED_PRESET_UNREADABLE, "preset": name}
+        )
+    return StoredPresetUnreadableError(
+        "a stored preset you may not read cannot be read by the reference walk; ask its owner to delete it"
+    )
 
 
 async def stored_body_references(name: str, body: PresetBody) -> list[RegistryReference]:
     """Every name stored preset ``name``'s body composes, by :func:`body_references`.
 
-    The one place a stored body's walk fault is answered: a 500 naming the row and the
-    fault, ``code`` :data:`STORED_PRESET_UNREADABLE`, so deleting the row named clears it.
+    The one place a stored body's walk fault is answered: a :class:`StoredPresetUnreadableError`
+    (:func:`_unreadable_body_error`), so deleting the row clears it.
     """
     try:
         return await body_references(body)
     except (ReferenceShapeError, ExtractorFaultError) as exc:
-        raise OperationFailedError(
-            f"stored preset {name!r}: {exc}", extra={"code": STORED_PRESET_UNREADABLE, "preset": name}
-        ) from exc
+        raise await _unreadable_body_error(name, exc) from exc
 
 
 async def _preset_references(name: str, body: PresetBody) -> set[str]:
@@ -369,13 +330,13 @@ async def _composed_origins(name: str, body: PresetBody) -> set[str]:
 
 
 async def _reference_maps(bodies: dict[str, PresetBody]) -> tuple[dict[str, list[str]], dict[str, list[str]]]:
-    """The ``uses`` and ``used_by`` maps over the active preset population, built in one pass.
+    """The ``uses`` and ``used_by`` maps over ``bodies``, the active presets given, built in one pass.
 
-    ``uses[X]`` is the sorted OTHER preset names X's active body composes as tools, directly
-    or through one of their extension branch tools (:func:`_composed_origins`, intersected
-    with the population so base and foreign tools never appear); ``used_by[X]`` is the
-    sorted OTHER presets whose active bodies compose X. Self is never listed on either side.
-    Every population name is a key on both maps, empty when it has no references.
+    ``uses[X]`` is the sorted OTHER names of ``bodies`` X's active body composes as tools,
+    directly or through one of their extension branch tools (:func:`_composed_origins`,
+    intersected with ``bodies`` so base and foreign tools never appear); ``used_by[X]`` is the
+    sorted OTHER names of ``bodies`` whose active bodies compose X. Self is never listed on
+    either side. Every name of ``bodies`` is a key on both maps, empty when it has no references.
     """
     population = set(bodies)
     uses: dict[str, set[str]] = {name: set() for name in bodies}
@@ -393,36 +354,61 @@ async def _reference_maps(bodies: dict[str, PresetBody]) -> tuple[dict[str, list
 
 
 class StoredPresets:
-    """The stored presets' active bodies, read once, each body's composed origins walked at most once.
+    """The stored presets' active bodies, read once, each body's composed tools walked at most once.
 
     One holder check builds one and asks it about every name it judges. Only active bodies are
-    walked: a historical version may still name a tool, judged when it is rolled back. A body
-    whose walk raises keeps no origins, so every later ask that walks it raises again.
+    walked: a historical version may still name a tool, judged when it is rolled back. A body's
+    walk is kept, its composed tools or its :class:`StoredPresetUnreadableError`, so every later
+    ask that reads it answers the same.
     """
 
     def __init__(self, bodies: Mapping[str, PresetBody]) -> None:
         """Over ``bodies``, the stored active bodies keyed by preset name."""
         self.bodies = bodies
-        self._origins: dict[str, set[str]] = {}
+        self._walks: dict[str, set[str] | StoredPresetUnreadableError] = {}
 
     @classmethod
     async def read(cls) -> StoredPresets:
         """Over the stored presets' active bodies, read now."""
         return cls(await instance.app.presets.list_active_bodies())
 
-    async def _origins_of(self, name: str) -> set[str]:
-        origins = self._origins.get(name)
-        if origins is None:
-            origins = self._origins[name] = await _composed_origins(name, self.bodies[name])
-        return origins
+    async def _walk(self, name: str) -> set[str] | StoredPresetUnreadableError:
+        walk = self._walks.get(name)
+        if walk is None:
+            try:
+                walk = await _preset_references(name, self.bodies[name])
+            except StoredPresetUnreadableError as exc:
+                walk = exc
+            self._walks[name] = walk
+        return walk
 
-    async def composers_of(self, tool: str) -> list[str]:
-        """Every OTHER stored preset whose active body composes ``tool`` as a tool, sorted.
+    async def is_unreadable(self, name: str) -> bool:
+        """Whether stored preset ``name``'s active body is one the walk cannot read; ``False`` when none is stored."""
+        return name in self.bodies and isinstance(await self._walk(name), StoredPresetUnreadableError)
 
-        A reference to one of ``tool``'s extension branch tools counts (:func:`_composed_origins`:
-        a rename renames them with it). The preset named ``tool`` is never walked for it.
+    async def compositions_of(self, tool: str, *, readable_only: bool = False) -> dict[str, list[str]]:
+        """Every OTHER stored preset whose active body composes ``tool``, with the names it composes it by, sorted.
+
+        A reference to one of ``tool``'s extension branch tools counts, named as the branch (a rename
+        renames it with ``tool``; its origin is the tool registry's, as :func:`_composed_origins`
+        reads it). The preset named ``tool`` is never walked for it. A body the walk cannot read
+        raises its error, the first in name order; with ``readable_only`` such bodies are left out
+        and the readable ones answer.
         """
-        return sorted([name for name in self.bodies if name != tool and tool in await self._origins_of(name)])
+        base_of = instance.app.tools.base_of
+        compositions: dict[str, list[str]] = {}
+        for name in sorted(self.bodies):
+            if name == tool:
+                continue
+            walk = await self._walk(name)
+            if isinstance(walk, StoredPresetUnreadableError):
+                if readable_only:
+                    continue
+                raise walk
+            names = sorted(composed for composed in walk if base_of(composed) == tool)
+            if names:
+                compositions[name] = names
+        return compositions
 
 
 async def routes_bound_to(names: set[str]) -> dict[str, Any]:

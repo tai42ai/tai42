@@ -17,13 +17,14 @@ def _manager() -> InMemoryConversationsManager:
 
 def _route() -> ConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name="r",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="a",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
-        execution_key_fingerprint="fp",
+        runs_as_fingerprint="fp",
     )
 
 

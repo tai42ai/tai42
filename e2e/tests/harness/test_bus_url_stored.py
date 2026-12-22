@@ -15,6 +15,8 @@ from tai42_e2e import StackResources
 from tai42_e2e.child_env import bus_env, stored_bus_env
 from tai42_e2e.topology import StackConfig, Topology
 
+from ._resources_support import never_booted_resources
+
 pytestmark = pytest.mark.needs("no-stack")
 
 _BUS_URL = "redis://127.0.0.1:6379/3"
@@ -22,19 +24,7 @@ _NAMESPACE = "tai42_e2e_abc123"
 
 
 def _resources() -> StackResources:
-    return StackResources(
-        redis_idx=3,
-        redis_url=_BUS_URL,
-        probe_redis_url="redis://127.0.0.1:6379/0",
-        pg_host="127.0.0.1",
-        pg_port=5432,
-        pg_user="postgres",
-        pg_password="postgres",
-        pg_db="tai42_e2e_probe",
-        storage_root="/tmp/e2e-storage",
-        bus_namespace=_NAMESPACE,
-        bus_redis_url=_BUS_URL,
-    )
+    return never_booted_resources(redis_idx=3, redis_url=_BUS_URL, bus_namespace=_NAMESPACE, bus_redis_url=_BUS_URL)
 
 
 def _config(**fields: object) -> StackConfig:

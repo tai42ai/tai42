@@ -223,6 +223,13 @@ class ConversationsKeyspace:
         """Routing-row key for a route name (a ``:``-free slug)."""
         return f"{self.prefix}:route:{route_name}"
 
+    def route_door_kind_key(self, route_name: str) -> str:
+        """The stored door kind (``api`` or ``channel``) of a route, written and deleted with its row.
+
+        The route put's door-flip guard compares it with the kind the write carries.
+        """
+        return f"{self.prefix}:route_door_kind:{route_name}"
+
     def mode_key(self, thread_id: str) -> str:
         """Per-thread mode-override key → ``agent``/``manual``.
 
@@ -231,6 +238,16 @@ class ConversationsKeyspace:
         """
         _require_key_segment("thread_id", thread_id)
         return f"{self.prefix}:mode:{thread_id}"
+
+    def thread_memories_key(self, thread_id: str) -> str:
+        """Per-thread SET of the checkpoint threads a thread's turns were kept in (no TTL).
+
+        Each member is the self-delimiting JSON ``[provider, checkpoint_thread_id]``. Written by a turn before its
+        dispatch, deleted with the thread's indexes and left by a route delete: the thread's end reaches a memory
+        through it alone. The ``thread_id`` carries ``:`` of its own and so sits LAST.
+        """
+        _require_key_segment("thread_id", thread_id)
+        return f"{self.prefix}:thread_memories:{thread_id}"
 
     def thread_lease_key(self, thread_id: str) -> str:
         """Per-thread cross-worker turn-lease key → the worker token holding it.
@@ -270,11 +287,6 @@ class ConversationsKeyspace:
         """
         _require_key_segment("thread_id", thread_id)
         return f"{self.prefix}:overlap:greeting:{thread_id}"
-
-    @property
-    def route_key_prefix(self) -> str:
-        """The route-row key prefix shared by every stored route (``<prefix>:route:``)."""
-        return f"{self.prefix}:route:"
 
     @property
     def route_names_key(self) -> str:

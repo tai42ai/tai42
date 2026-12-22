@@ -152,13 +152,13 @@ def test_matching_livemode_answers_normally(
     assert result == {"data": {"status": "answered"}}
 
 
-def test_empty_secret_key_names_the_var_on_the_no_stripe_call_path(
+def test_empty_secret_key_is_refused_as_no_key_on_the_no_stripe_call_path(
     stripe_env: Callable[..., None],
 ) -> None:
     # This tool issues no Stripe request, so its only read of the key is the livemode assert -- the
-    # single _secret_key() funnel must still name STRIPE_SECRET_KEY, never complain about ''.
+    # single _secret_key() funnel refuses an empty key as the connection holding no Stripe secret key.
     stripe_env(secret_key="")
-    with pytest.raises(ValueError, match="STRIPE_SECRET_KEY"):
+    with pytest.raises(ValueError, match="Stripe secret key"):
         asyncio.run(confirm_stripe_payment(_event(_session("https://acme.example/cb"))))
 
 

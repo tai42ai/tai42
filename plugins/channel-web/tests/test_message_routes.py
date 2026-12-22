@@ -13,7 +13,7 @@ import pytest
 from starlette.responses import StreamingResponse
 from tai42_contract.channels import SendOutcome
 from tai42_contract.conversations import BlankInboundTextError, ThreadQueueOverflowError
-from tai42_contract.interactions import MediaAlreadyBoundError, MediaKind, MediaNotFoundError
+from tai42_contract.interactions import MediaKind, MediaNotFoundError
 from tai42_kit.conversations.inbound_media import inbound_media_placeholder
 
 import tai42_channel_web.routes  # noqa: F401  (route registration side-effect)
@@ -23,13 +23,13 @@ from .conftest import (
     _FOREIGN_ORIGIN,
     _MESSAGES,
     _STREAM,
-    _TRANSCRIPT_KEY,
     CLIENT_HOST,
     IDENTITY,
     ORIGIN,
     OTHER_IDENTITY,
     SECURE_COOKIE,
     SESSION_TOKEN,
+    TRANSCRIPT_KEY,
     VISITOR_ID,
     FakeRedis,
     _body,
@@ -94,7 +94,7 @@ async def test_messages_bridges_and_appends_inbound(web_env, stub_app, registere
     assert call["text"] == "ship it"
     assert len(call["provider_message_id"]) == 32
     # The inbound entry is appended only after accept, reusing the turn id.
-    payload = json.loads(registered_session.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    payload = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert payload == {"id": "turn-42", "direction": "in", "text": "ship it", "ts": payload["ts"]}
 
 
@@ -102,7 +102,7 @@ async def test_the_turn_cap_keys_on_the_network_bucket_not_the_resettable_visito
     web_env, stub_app, fake_redis: FakeRedis
 ):
     # The rotate-reset attack: the platform mints the visitor id on an unauthenticated
-    # door and the visitor rotates it at will, so a cap keyed on the visitor id would
+    # route and the visitor rotates it at will, so a cap keyed on the visitor id would
     # reset every message. Two sessions minted from the SAME network client must share
     # ONE accountable cap key — the request's network bucket — so the cap bounds them.
     _SECOND_TOKEN = "MZ3n-visitor_session-token-9876543210"
@@ -153,7 +153,7 @@ async def test_messages_canonicalises_the_identity(web_env, stub_app, registered
     )
     assert resp.status_code == 200
     assert stub_app.conversations.accept_calls[0]["our_identity"] == IDENTITY
-    assert _TRANSCRIPT_KEY in registered_session.streams
+    assert TRANSCRIPT_KEY in registered_session.streams
 
 
 async def test_messages_without_a_session_cookie_is_401(web_env, stub_app, fake_redis: FakeRedis):
@@ -361,7 +361,7 @@ async def test_the_same_retry_key_on_another_web_route_is_a_different_dedup_id(
     # Both turns ran, and each text landed on its own route's transcript.
     assert _body(first) == {"data": {"message_id": "turn-alpha"}}
     assert _body(second) == {"data": {"message_id": "turn-beta"}}
-    assert [json.loads(e[1]["data"])["text"] for e in registered_session.streams[_TRANSCRIPT_KEY]] == ["for alpha"]
+    assert [json.loads(e[1]["data"])["text"] for e in registered_session.streams[TRANSCRIPT_KEY]] == ["for alpha"]
     beta_key = f"channel:web:transcript:{OTHER_IDENTITY}:{other_visitor}"
     assert [json.loads(e[1]["data"])["text"] for e in registered_session.streams[beta_key]] == ["for beta"]
 
@@ -403,7 +403,7 @@ async def test_a_retry_of_the_same_key_replaces_its_own_frame_in_place(
         ("web", stub_app.conversations.accept_calls[0]["provider_message_id"]): "turn-1"
     }
     assert _body(first) == _body(retry) == {"data": {"message_id": "turn-1"}}
-    entries = [json.loads(entry[1]["data"]) for entry in registered_session.streams[_TRANSCRIPT_KEY]]
+    entries = [json.loads(entry[1]["data"]) for entry in registered_session.streams[TRANSCRIPT_KEY]]
     assert [entry["id"] for entry in entries] == ["turn-1", "turn-1"]
     # And each frame carries the visitor's own key, so the page can retire the
     # optimistic bubble it drew for the attempt whose response never arrived.
@@ -424,7 +424,7 @@ async def test_two_messages_without_a_retry_key_are_two_turns(web_env, stub_app,
     assert len(stub_app.conversations.turns) == 2
     assert _body(first) == {"data": {"message_id": "turn-1"}}
     assert _body(second) == {"data": {"message_id": "turn-2"}}
-    entries = [json.loads(entry[1]["data"]) for entry in registered_session.streams[_TRANSCRIPT_KEY]]
+    entries = [json.loads(entry[1]["data"]) for entry in registered_session.streams[TRANSCRIPT_KEY]]
     assert [entry["id"] for entry in entries] == ["turn-1", "turn-2"]
 
 
@@ -432,7 +432,7 @@ async def test_a_message_without_a_retry_key_echoes_none(web_env, stub_app, regi
     await _handler(stub_app, _MESSAGES)(
         build_request(json_body={"identity": IDENTITY, "text": "x"}, token=SESSION_TOKEN)
     )
-    payload = json.loads(registered_session.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    payload = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert "client_message_id" not in payload
 
 
@@ -472,7 +472,7 @@ async def test_a_shed_reply_can_never_precede_the_message_that_caused_it(
     await asyncio.gather(*spawned)
 
     assert resp.status_code == 200
-    texts = [json.loads(entry[1]["data"])["text"] for entry in registered_session.streams[_TRANSCRIPT_KEY]]
+    texts = [json.loads(entry[1]["data"])["text"] for entry in registered_session.streams[TRANSCRIPT_KEY]]
     assert texts == ["ship it", "Slow down."]
 
 
@@ -481,7 +481,7 @@ async def test_messages_deeply_nested_body_is_a_400_not_a_recursion_error(
 ):
     # ``json.loads`` raises RecursionError (not ValueError) past the interpreter's
     # recursion limit, and a ~40KiB body nests far deeper than that while staying
-    # under the body cap — an unhandled one is an opaque 500 on a public door. The
+    # under the body cap — an unhandled one is an opaque 500 on a public route. The
     # shared body parse refuses it as invalid JSON instead, the same clean refusal
     # the contract's iterative depth walk gives deep nesting.
     nested = b'{"identity": "x", "text": ' + b"[" * 20000 + b"]" * 20000 + b"}"
@@ -623,7 +623,7 @@ async def test_message_with_one_attachment_binds_then_accepts_and_frames_media(
         "media_size": "1234",
     }
     assert call["text"] == "look"
-    payload = json.loads(registered_session.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    payload = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert payload["media"] == [{"kind": "image", "url": f"/api/interactions/media/{_ATTACHMENT_A}"}]
     assert payload["text"] == "look"
 
@@ -652,7 +652,7 @@ async def test_two_attachments_ride_one_turn_with_the_first_items_parity_params(
     assert call["attachments"] == [first.item, second.item]
     assert call["params"]["media_id"] == _ATTACHMENT_A
     assert call["params"]["media_mime_type"] == "image/png"
-    payload = json.loads(registered_session.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    payload = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert payload["media"] == [
         {"kind": "image", "url": f"/api/interactions/media/{_ATTACHMENT_A}"},
         {"kind": "document", "url": f"/api/interactions/media/{_ATTACHMENT_B}", "filename": "report.pdf"},
@@ -675,7 +675,7 @@ async def test_a_blank_text_message_with_an_attachment_accepts_with_a_placeholde
 
     assert resp.status_code == 200
     assert stub_app.conversations.accept_calls[0]["text"] == inbound_media_placeholder(MediaKind.IMAGE.value)
-    payload = json.loads(registered_session.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    payload = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert payload["text"] == ""
     assert payload["media"] == [{"kind": "image", "url": f"/api/interactions/media/{_ATTACHMENT_A}"}]
 
@@ -693,19 +693,6 @@ async def test_an_unbindable_attachment_is_400_media_unbindable(web_env, stub_ap
     assert _body(resp)["code"] == "media_unbindable"
     assert stub_app.conversations.accept_calls == []
     assert not registered_session.streams
-
-
-async def test_an_already_bound_attachment_is_409_media_already_bound(web_env, stub_app, registered_session: FakeRedis):
-    # An id already bound to ANOTHER message is a loud 409 conflict.
-    stub_app.media.bind_error = MediaAlreadyBoundError("taken")
-    resp = await _handler(stub_app, _MESSAGES)(
-        build_request(
-            json_body={"identity": IDENTITY, "text": "look", "attachment_ids": [_ATTACHMENT_A]}, token=SESSION_TOKEN
-        )
-    )
-    assert resp.status_code == 409
-    assert _body(resp)["code"] == "media_already_bound"
-    assert stub_app.conversations.accept_calls == []
 
 
 async def test_over_the_attachment_count_cap_is_422_before_any_bind(
@@ -906,7 +893,7 @@ async def test_forms_bridges_values_with_rendered_text_and_appends_inbound(
     assert call["form"] == {"name": "Ada", "age": 42}
     assert call["params"] is None
     assert len(call["provider_message_id"]) == 32
-    payload = json.loads(registered_session.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    payload = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert payload == {"id": "turn-77", "direction": "in", "text": "Name: Ada\nage: 42", "ts": payload["ts"]}
 
 
@@ -1003,7 +990,7 @@ async def test_forms_resubmission_is_its_own_participant_message(web_env, stub_a
 
     assert first.status_code == second.status_code == 200
     assert [call["form"] for call in stub_app.conversations.accept_calls] == [{"name": "Ada"}, {"name": "Grace"}]
-    assert len(registered_session.streams[_TRANSCRIPT_KEY]) == 2
+    assert len(registered_session.streams[TRANSCRIPT_KEY]) == 2
     assert _FORM_KEY in registered_session.store
 
 
@@ -1103,7 +1090,7 @@ async def test_forms_derives_the_dedup_id_from_a_retry_key_like_the_messages_doo
 
     first, second = stub_app.conversations.accept_calls
     assert first["provider_message_id"] == second["provider_message_id"] == expected
-    payload = json.loads(registered_session.streams[_TRANSCRIPT_KEY][0][1]["data"])
+    payload = json.loads(registered_session.streams[TRANSCRIPT_KEY][0][1]["data"])
     assert payload["client_message_id"] == key
 
 
@@ -1141,4 +1128,4 @@ async def test_forms_no_frame_is_appended_when_accept_refuses(web_env, stub_app,
     _seed_form(registered_session)
     stub_app.conversations.accept_error = LookupError("no web route matches")
     await _handler(stub_app, _FORMS)(_form_request())
-    assert _TRANSCRIPT_KEY not in registered_session.streams
+    assert TRANSCRIPT_KEY not in registered_session.streams

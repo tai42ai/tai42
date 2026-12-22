@@ -11,14 +11,15 @@ from __future__ import annotations
 
 import pytest
 
-from tai42_contract.agent.base import AgentInterruptedError
 from tai42_contract.channels import ChannelDeliveryError, ChannelInputError
 from tai42_contract.connectors.errors import (
+    ConnectionRefusedByResolverError,
+    ConnectorClientRequiredError,
     ConnectorError,
     MalformedConnectionIdError,
-    OperatorMisconfiguredError,
 )
-from tai42_contract.connectors.service import AliasInUseError
+from tai42_contract.connectors.service import ConnectionConflictError
+from tai42_contract.connectors.store import ConnectionSlot, ConnectionSlotTakenError
 from tai42_contract.conversations import (
     CrossTargetMergeError,
     MultichannelDisabledError,
@@ -34,7 +35,6 @@ from tai42_contract.errors import (
     register_error_kind,
 )
 from tai42_contract.interactions.models.media_errors import (
-    MediaAlreadyBoundError,
     MediaError,
     MediaNotFoundError,
     MediaSourceReadError,
@@ -46,7 +46,6 @@ from tai42_contract.monitoring.errors import (
     MonitoringError,
     MonitoringReadNotServedError,
     MonitoringReadNotSupportedError,
-    MonitoringReadTooBroadError,
     TraceNotFoundError,
 )
 from tai42_contract.presets.errors import (
@@ -57,12 +56,30 @@ from tai42_contract.presets.errors import (
     PresetVersionNotFoundError,
 )
 from tai42_contract.sandbox.errors import (
+    SandboxCreateTakenOverError,
+    SandboxDurabilityChangeError,
+    SandboxEnvironmentNotReadyError,
+    SandboxEphemeralSleepError,
     SandboxError,
     SandboxExecTimeoutError,
     SandboxFileNotFoundError,
+    SandboxIsADirectoryError,
+    SandboxNotADirectoryError,
+    SandboxNotATarStreamError,
+    SandboxPathOutsideWorkspaceError,
+    SandboxPlatformPathError,
+    SandboxPutFileBoundError,
+    SandboxRefusedError,
+    SandboxSessionBeingCreatedError,
+    SandboxSessionHasNoTtlError,
     SandboxSessionNotFoundError,
+    SandboxSessionNotRunningError,
     SandboxSpecRejectedError,
+    SandboxTarMemberOutsideWorkspaceError,
     SandboxUnavailableError,
+    SandboxVerbNotSupportedError,
+    SandboxWorkspaceHeldBySessionError,
+    SandboxWorkspaceHeldError,
 )
 from tai42_contract.settings_profiles.errors import (
     SettingsProfileError,
@@ -128,8 +145,24 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (SandboxFileNotFoundError("/w/a.txt"), ErrorKind.NOT_FOUND),
     (SandboxExecTimeoutError(timeout_seconds=1.0, stdout_len=0, stderr_len=0), ErrorKind.TIMED_OUT),
     (SandboxSpecRejectedError("x"), ErrorKind.BAD_INPUT),
-    # agent
-    (AgentInterruptedError([]), ErrorKind.CANCELLED),
+    (SandboxRefusedError("x"), ErrorKind.CONFLICT),
+    (SandboxSessionHasNoTtlError("s"), ErrorKind.CONFLICT),
+    (SandboxWorkspaceHeldError("k"), ErrorKind.CONFLICT),
+    (SandboxWorkspaceHeldBySessionError("k", "s"), ErrorKind.CONFLICT),
+    (SandboxDurabilityChangeError("k"), ErrorKind.BAD_INPUT),
+    (SandboxSessionBeingCreatedError("k"), ErrorKind.CONFLICT),
+    (SandboxEphemeralSleepError("s"), ErrorKind.CONFLICT),
+    (SandboxEnvironmentNotReadyError("sha256:ab"), ErrorKind.CONFLICT),
+    (SandboxCreateTakenOverError("k"), ErrorKind.UPSTREAM_ERROR),
+    (SandboxVerbNotSupportedError("v", "P"), ErrorKind.UNAVAILABLE),
+    (SandboxPathOutsideWorkspaceError("..", "/workspace"), ErrorKind.BAD_INPUT),
+    (SandboxTarMemberOutsideWorkspaceError("../x"), ErrorKind.BAD_INPUT),
+    (SandboxNotADirectoryError("a.txt"), ErrorKind.CONFLICT),
+    (SandboxSessionNotRunningError("s", "asleep"), ErrorKind.CONFLICT),
+    (SandboxPlatformPathError(".tai42-session"), ErrorKind.BAD_INPUT),
+    (SandboxIsADirectoryError("skills"), ErrorKind.BAD_INPUT),
+    (SandboxPutFileBoundError(2, 1), ErrorKind.BAD_INPUT),
+    (SandboxNotATarStreamError("truncated header"), ErrorKind.BAD_INPUT),
     # versioned-document store
     (DocumentStoreError("k", "n", "m"), ErrorKind.UPSTREAM_ERROR),
     (DocumentExistsError("k", "n"), ErrorKind.CONFLICT),
@@ -156,11 +189,12 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (MonitoringError("m"), ErrorKind.UPSTREAM_ERROR),
     (TraceNotFoundError("m"), ErrorKind.NOT_FOUND),
     (MonitoringReadNotSupportedError("m"), ErrorKind.UNAVAILABLE),
-    (MonitoringReadTooBroadError("m"), ErrorKind.BAD_INPUT),
     (MonitoringReadNotServedError("m"), ErrorKind.BAD_INPUT),
     # connectors family
     (ConnectorError("c"), ErrorKind.UPSTREAM_ERROR),
-    (OperatorMisconfiguredError("ENV_VAR", "provider"), ErrorKind.UNAVAILABLE),
+    (ConnectorClientRequiredError("acme"), ErrorKind.UNAVAILABLE),
+    (ConnectionRefusedByResolverError("connector acme is not installed"), ErrorKind.BAD_INPUT),
+    (ConnectionSlotTakenError(ConnectionSlot("acme", "alice", "private", single=True)), ErrorKind.CONFLICT),
     (MalformedConnectionIdError("bad-id"), ErrorKind.NOT_FOUND),
     # conversations pairing family
     (PairCodeInvalidError("nope"), ErrorKind.BAD_INPUT),
@@ -168,7 +202,7 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (MultichannelDisabledError("off"), ErrorKind.UNAVAILABLE),
     (CrossTargetMergeError("cross"), ErrorKind.BAD_INPUT),
     # connectors service protocol
-    (AliasInUseError("taken"), ErrorKind.CONFLICT),
+    (ConnectionConflictError("taken"), ErrorKind.CONFLICT),
     # webhooks
     (WebhookVerificationError("sig"), ErrorKind.UNAUTHORIZED),
     # served-media seam family (ingest, bind, read)
@@ -178,7 +212,6 @@ _STAMPED_CONTRACT_ERRORS: list[tuple[BaseException, ErrorKind]] = [
     (MediaStoreUnavailableError("x"), ErrorKind.UNAVAILABLE),
     (MediaSourceReadError("x"), ErrorKind.UPSTREAM_ERROR),
     (MediaNotFoundError("x"), ErrorKind.NOT_FOUND),
-    (MediaAlreadyBoundError("x"), ErrorKind.CONFLICT),
 ]
 
 
@@ -346,7 +379,7 @@ def test_client_disconnection_errors_are_transport_errors():
         Exception("unregistered"),
         SandboxExecTimeoutError(timeout_seconds=1, stdout_len=0, stderr_len=0),
         SandboxUnavailableError("down"),
-        OperatorMisconfiguredError("SOME_VAR", "p"),
+        ConnectorClientRequiredError("acme"),
         MediaStoreUnavailableError("no store"),
         MultichannelDisabledError(),
         MonitoringReadNotSupportedError("write-only"),

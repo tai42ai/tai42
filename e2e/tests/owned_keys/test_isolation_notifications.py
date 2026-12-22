@@ -1,10 +1,9 @@
-"""Per-identity isolation A/B negatives on the notifications seam. The operator addresses
-records by AUDIENCE (a who), never by recipient (a where): A sees only what is addressed
-to it, B sees only its own, a broadcast is hidden from a restricted identity, and the
-operator sees everything. A completeness pin proves A reads its OWN per-identity feed
-under a shared-feed flood, and a key-own-vs-owner pin proves isolation follows the key's
-OWN id — a ``notify_user`` with no audience lands on the caller's own id, and addressing
-any foreign identity (including the shared owner) is a loud 403."""
+"""The notifications island of a restricted key, A against B and against the owner: a restricted key
+reads the records its own acts wrote (``key``) and nothing else of its principal's feed, keyed on its
+OWN id and never on its owner, a recipient (a where) never routing the feed. A completeness pin proves
+the key reads its own per-identity feed under a flood of the deployment-wide feed; a siblings pin proves
+two keys of one owner are two islands, and that the one write clamp addresses a key's write to its
+owner's principal, refusing a principal outside that person and an id no principal bears."""
 
 from __future__ import annotations
 
@@ -12,22 +11,21 @@ from collections.abc import Callable
 
 import pytest
 
+from tai42_e2e.keys import create_service_owner, mint_key_for, provision_operator, two_service_identities
 from tai42_e2e.stack import TaiStack
-
-from ._owned_support import create_service_owner, mint_key_for, provision_operator, two_service_identities
 
 pytestmark = pytest.mark.needs("kind:identity", "kind:interactions", "setting:seeded-access-control")
 
 
+def _messages(listing: dict) -> list[str]:
+    return [record["message"] for record in listing["notifications"]]
+
+
 @pytest.mark.needs("kind:accounts", "setting:CHANNELS_NOTIFICATIONS_FEED_MAX=5")
-async def test_notification_audience_isolation_and_completeness(
-    owned_keys_stack: TaiStack, uniq: Callable[[str], str]
-) -> None:
+async def test_notification_key_island_and_completeness(owned_keys_stack: TaiStack, uniq: Callable[[str], str]) -> None:
     owned_a_id, owned_a_raw, owned_b_id, owned_b_raw = await two_service_identities(owned_keys_stack, uniq)
     root = owned_keys_stack.api(port=owned_keys_stack.port_a)
-    # The unrestricted operator: an admin session is a top-level principal with no owner
-    # claim, so it is never confined to a slice — it addresses records by audience and reads
-    # the full shared feed. The seeded admin root key is unrestricted too.
+    # An administrator's session: reads its own feed and the deployment-wide one.
     operator = root.with_token(await provision_operator(owned_keys_stack, root, uniq))
     owned_a = root.with_token(owned_a_raw)
     owned_b = root.with_token(owned_b_raw)
@@ -35,108 +33,75 @@ async def test_notification_audience_isolation_and_completeness(
     msg_a = uniq("na")
     msg_b = uniq("nb")
     msg_broadcast = uniq("bcast")
-    # The operator addresses each record by AUDIENCE (the identity's OWN id), NOT its owner.
-    # msg_a is addressed to A by audience but its recipient (a delivery ADDRESS) is set to
-    # B's identity string, and msg_recip_a is a BROADCAST whose recipient is A's identity
-    # string. Crossing the two axes makes the isolation below pass ONLY if it keys on
-    # audience (a who), never on recipient (a where).
-    await operator.post("/api/notifications", json={"message": msg_a, "audience": owned_a_id, "recipient": owned_b_id})
-    await operator.post("/api/notifications", json={"message": msg_b, "audience": owned_b_id})
+    # A's write carries B's id as its recipient (a delivery ADDRESS): the island keys on the
+    # record's ``key`` (a who), never on its recipient (a where).
+    await owned_a.post("/api/notifications", json={"message": msg_a, "recipient": owned_b_id})
+    await owned_b.post("/api/notifications", json={"message": msg_b})
     await operator.post("/api/notifications", json={"message": msg_broadcast})
-    msg_recip_a = uniq("recipa")
-    await operator.post("/api/notifications", json={"message": msg_recip_a, "recipient": owned_a_id})
 
     a_feed = (await owned_a.get("/api/notifications"))["notifications"]
-    a_messages = [record["message"] for record in a_feed]
-    assert msg_a in a_messages
-    assert msg_b not in a_messages
-    # A broadcast (no audience) is hidden from a restricted identity (default-deny)...
-    assert msg_broadcast not in a_messages
-    # ...and STILL hidden when its recipient names A's own identity: recipient does not
-    # route the in-app feed, so recipient==A alone never pulls a record into A's inbox.
-    assert msg_recip_a not in a_messages
-    # recipient (a where) is independent of audience (a who): A sees msg_a by audience
-    # even though its stored recipient names B, and the recipient is stored untouched.
-    record_a = next(record for record in a_feed if record["message"] == msg_a)
-    assert record_a["audience"] == owned_a_id
+    assert [record["message"] for record in a_feed] == [msg_a]
+    record_a = a_feed[0]
+    assert record_a["key"] == owned_a_id
     assert record_a["recipient"] == owned_b_id
+    # The key's no-audience write is addressed to its owner's principal, a service principal.
+    assert record_a["audience"] == record_a["owner"]
+    assert record_a["audience"] != owned_a_id
 
-    b_messages = [record["message"] for record in (await owned_b.get("/api/notifications"))["notifications"]]
-    assert msg_b in b_messages
-    # B never sees msg_a even though its recipient names B's identity — the in-app
-    # isolation keys on audience (=A), never on recipient.
-    assert msg_a not in b_messages
-    assert msg_broadcast not in b_messages
-    assert msg_recip_a not in b_messages
+    b_messages = _messages(await owned_b.get("/api/notifications"))
+    assert b_messages == [msg_b]
 
-    # The unrestricted operator sees every record, addressed or broadcast.
-    operator_messages = [record["message"] for record in (await operator.get("/api/notifications"))["notifications"]]
-    assert {msg_a, msg_b, msg_broadcast, msg_recip_a} <= set(operator_messages)
+    # A service principal's records are the administrators': on the deployment-wide feed.
+    assert {msg_a, msg_b, msg_broadcast} <= set(_messages(await operator.get("/api/notifications")))
 
-    # Completeness pin: A's addressed record survives a broadcast flood that overflows
-    # the shared feed (feed max is 5 on this stack), proving A reads its OWN per-identity
-    # feed — the shared feed has evicted the record (the sentinel).
+    # Completeness pin: A's own record survives a flood that overflows the deployment-wide
+    # feed (its max is 5 on this stack) — A reads its OWN per-identity feed.
     msg_a2 = uniq("na2")
-    await operator.post("/api/notifications", json={"message": msg_a2, "audience": owned_a_id})
+    await owned_a.post("/api/notifications", json={"message": msg_a2})
     for _ in range(6):
         await operator.post("/api/notifications", json={"message": uniq("flood")})
 
-    a_after = [record["message"] for record in (await owned_a.get("/api/notifications"))["notifications"]]
-    assert msg_a2 in a_after
-    operator_after = [record["message"] for record in (await operator.get("/api/notifications"))["notifications"]]
-    assert msg_a2 not in operator_after
+    assert msg_a2 in _messages(await owned_a.get("/api/notifications"))
+    assert msg_a2 not in _messages(await operator.get("/api/notifications"))
 
 
 async def test_key_own_not_owner_notifications_two_siblings_under_one_owner(
     owned_keys_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    """The key-own-vs-owner pin for the NOTIFICATIONS seam. TWO keys minted under the SAME
-    service owner have the same owner claim but DIFFERENT own ids, so under the key-keyed
-    model each is its OWN island: isolation follows the OWN id, never the shared owner. A
-    restricted caller's ``notify_user`` with no audience lands on ITS OWN id (proven by the
-    stored ``audience`` and by the sibling — same owner — never seeing it), and addressing
-    ANY foreign identity — INCLUDING the shared owner — is a loud 403."""
+    """Two keys minted under one service owner share the owner and differ in their own ids, so each
+    is its own island: what one writes is read by it and never by its sibling."""
     root = owned_keys_stack.api(port=owned_keys_stack.port_a)
     owner_id = await create_service_owner(root, uniq)
-    # Two siblings under the one owner: same owner claim, distinct own ids.
+    other_owner_id = await create_service_owner(root, uniq)
     owned_1_id, owned_1_raw = await mint_key_for(root, uniq, owner_id)
     owned_2_id, owned_2_raw = await mint_key_for(root, uniq, owner_id)
-    assert owned_1_id != owner_id
-    assert owned_2_id != owner_id
     owned_1 = root.with_token(owned_1_raw)
     owned_2 = root.with_token(owned_2_raw)
 
-    # A restricted caller's notify with NO audience is clamped to its OWN id (not the
-    # owner, not escalated to operators): the record lands on its own feed and stores
-    # its own id as the audience.
     msg_self = uniq("self")
     await owned_1.post("/api/notifications", json={"message": msg_self})
     one_feed = (await owned_1.get("/api/notifications"))["notifications"]
-    assert msg_self in [record["message"] for record in one_feed]
     record_self = next(record for record in one_feed if record["message"] == msg_self)
-    assert record_self["audience"] == owned_1_id, "audience=None must clamp to the key's OWN id, not the owner"
+    assert (record_self["audience"], record_self["owner"], record_self["key"]) == (owner_id, owner_id, owned_1_id)
+    assert record_self["about"] is None
 
-    # The SIBLING under the SAME owner never sees it — isolation follows the own id, so
-    # a shared owner does NOT share a feed (the owner-keyed model would leak it here).
-    assert msg_self not in [record["message"] for record in (await owned_2.get("/api/notifications"))["notifications"]]
+    # The sibling under the same owner never reads it.
+    assert msg_self not in _messages(await owned_2.get("/api/notifications"))
 
-    # Addressing the OWNER as an explicit audience is a foreign-identity 403 (the key is
-    # NOT its owner) — the loud cross-identity write denial, not a silent redirect.
-    denied_owner = await owned_1.request_raw(
-        "POST", "/api/notifications", json={"message": uniq("atowner"), "audience": owner_id}
+    # The one write clamp: a principal outside the owner's person is a 403, an id no
+    # principal bears (the sibling key's own id) a 400, the owner's own principal lands.
+    denied = await owned_1.request_raw(
+        "POST", "/api/notifications", json={"message": uniq("other"), "audience": other_owner_id}
     )
-    assert denied_owner.status_code == 403, denied_owner.text
-    # Addressing a SIBLING (also foreign) is a 403 too.
-    denied_sibling = await owned_1.request_raw(
-        "POST", "/api/notifications", json={"message": uniq("atsibling"), "audience": owned_2_id}
+    assert denied.status_code == 403, denied.text
+    assert "a write may address only a principal of the writer's own person" in denied.text
+    no_principal = await owned_1.request_raw(
+        "POST", "/api/notifications", json={"message": uniq("sibling"), "audience": owned_2_id}
     )
-    assert denied_sibling.status_code == 403, denied_sibling.text
-    # Addressing its OWN id explicitly passes.
-    msg_own_explicit = uniq("ownexplicit")
-    allowed = await owned_1.request_raw(
-        "POST", "/api/notifications", json={"message": msg_own_explicit, "audience": owned_1_id}
-    )
+    assert no_principal.status_code == 400, no_principal.text
+    assert f"audience {owned_2_id} names no principal" in no_principal.text
+    msg_owner = uniq("atowner")
+    allowed = await owned_1.request_raw("POST", "/api/notifications", json={"message": msg_owner, "audience": owner_id})
     assert allowed.status_code == 200, allowed.text
-    assert msg_own_explicit in [
-        record["message"] for record in (await owned_1.get("/api/notifications"))["notifications"]
-    ]
+    assert msg_owner in _messages(await owned_1.get("/api/notifications"))
+    assert msg_owner not in _messages(await owned_2.get("/api/notifications"))

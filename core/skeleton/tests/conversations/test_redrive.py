@@ -8,21 +8,21 @@ import time
 
 import pytest
 from tai42_contract.conversations import ReplyTexts, ThreadQueueOverflowError
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import turn as turn_module
-from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
-from tai42_skeleton.conversations.records import ConversationRecordStore
+from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 from tai42_skeleton.conversations.turn import target as target_module
+from tai42_skeleton.conversations.turn_handing import TurnHanding
 
 from .conftest import (
-    BlockingAgent,
-    EchoAgent,
+    BlockingTool,
+    EchoTool,
     FakeChannel,
     FakeManager,
     _all_record_ids,
@@ -33,18 +33,22 @@ from .conftest import (
     _store,
     _tool_channel_route,
     _wire,
+    _wire_tool,
     create_record,
+    echo,
+    serve_tool,
 )
-from .fake_record_redis import FakeRecordRedis
+from .delivery_harness import pass_delivery_lease
+from .stranded_event_records import accepted_event_record, strand_event_record
 
 
-async def test_thread_overflow_writes_no_state_so_the_provider_retry_succeeds(env, monkeypatch):
+async def test_thread_overflow_writes_no_state_so_the_provider_retry_succeeds(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_THREAD_QUEUE_DEPTH", "1")
     caps_module._CAPS_CACHE.clear()
-    agent = BlockingAgent()
+    agent = BlockingTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
 
     first = await turn_module.accept(
@@ -57,7 +61,7 @@ async def test_thread_overflow_writes_no_state_so_the_provider_retry_succeeds(en
         medium_message_id=None,
         reply_to_medium_message_id=None,
     )
-    await asyncio.wait_for(agent.entered.wait(), 2)
+    await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)
 
     # The thread's only slot is taken, so the next message is refused LOUDLY...
     with pytest.raises(ThreadQueueOverflowError):
@@ -101,13 +105,13 @@ async def test_thread_overflow_writes_no_state_so_the_provider_retry_succeeds(en
     assert record.delivery_status is DeliveryStatus.DELIVERED
 
 
-async def test_a_failed_persist_leaves_the_inbound_pair_unclaimed(env, monkeypatch):
+async def test_a_failed_persist_leaves_the_inbound_pair_unclaimed(conversations_env, monkeypatch):
     # The record is persisted BEFORE the claim on every accept path, so a store failure
     # cannot burn the 48h idempotency slot on a message with nothing behind it.
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), FakeChannel())
+    _wire_tool(monkeypatch, echo)
 
     async def _boom(self, record, **kwargs):
         raise RuntimeError("redis is down")
@@ -133,14 +137,14 @@ async def test_a_failed_persist_leaves_the_inbound_pair_unclaimed(env, monkeypat
     assert caps_module.get_turn_caps()._thread_waiters == {}
 
 
-async def test_an_indeterminate_inbound_claim_is_resolved_not_left_at_intake(env, monkeypatch):
+async def test_an_indeterminate_inbound_claim_is_resolved_not_left_at_intake(conversations_env, monkeypatch):
     # The commit point: the create's EVAL — the record and the claim in one step — is APPLIED
     # and only its reply is lost. The pair is now committed to this record, so the provider's
     # redelivery dedupes to it forever — the accept must resolve it before it re-raises, never
     # leave it stranded at intake.
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    _wire_tool(monkeypatch, echo)
     store = _store()
     create_record = records_module.ConversationRecordStore.create_record
 
@@ -180,12 +184,12 @@ async def test_an_indeterminate_inbound_claim_is_resolved_not_left_at_intake(env
     assert caps_module.get_turn_caps()._thread_waiters == {}
 
 
-async def test_a_racing_duplicate_accept_leaves_one_record_and_releases_its_slot(env, monkeypatch):
+async def test_a_racing_duplicate_accept_leaves_one_record_and_releases_its_slot(conversations_env, monkeypatch):
     # Two accepts of the SAME provider message id that both got past the redelivery
     # fast-path read: the atomic claim arbitrates them, and the loser owns nothing.
-    agent = EchoAgent()
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    agent = EchoTool()
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), FakeChannel())
+    serve_tool(monkeypatch, agent)
     store = _store()
     caps = caps_module.get_turn_caps()
     thread_id = "bridge:line:+15550002222"
@@ -193,7 +197,7 @@ async def test_a_racing_duplicate_accept_leaves_one_record_and_releases_its_slot
     async def _attempt(message_id: str) -> str:
         return await intake_module._accept_for_turn(
             store,
-            route=_channel_route(),
+            route=_channel_route(target_kind="tool"),
             channel="twilio",
             message_id=message_id,
             thread_id=thread_id,
@@ -218,13 +222,13 @@ async def test_a_racing_duplicate_accept_leaves_one_record_and_releases_its_slot
     assert len(agent.calls) == 1
 
 
-async def test_a_settings_reload_mid_accept_does_not_leak_the_reserved_slot(env, monkeypatch):
+async def test_a_settings_reload_mid_accept_does_not_leak_the_reserved_slot(conversations_env, monkeypatch):
     # A reload rebuilds the caps, and the turn must keep running against the instance its
     # slot was reserved on: released on any other one, the reservation would sit on the old
     # instance forever and permanently narrow the thread's FIFO.
-    agent = EchoAgent()
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    agent = EchoTool()
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), FakeChannel())
+    serve_tool(monkeypatch, agent)
     reserving_caps = caps_module.get_turn_caps()
 
     create_record = records_module.ConversationRecordStore.create_record
@@ -253,15 +257,15 @@ async def test_a_settings_reload_mid_accept_does_not_leak_the_reserved_slot(env,
     assert reserving_caps._thread_waiters == {}
 
 
-async def test_redrive_claims_and_adopts_a_record_stranded_before_its_claim(env, monkeypatch):
+async def test_redrive_claims_and_adopts_a_record_stranded_before_its_claim(conversations_env, monkeypatch):
     # Crash between persisting the intake record and claiming the pair: nobody owns the
     # pair, so the re-drive claims it on the record's behalf and adopts the record.
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
-    await _create_stranded_intake(store, env, "stranded")
+    await _create_stranded_intake(store, conversations_env, "stranded")
 
     await turn_module.redrive_accepted()
     await _settle()
@@ -273,20 +277,43 @@ async def test_redrive_claims_and_adopts_a_record_stranded_before_its_claim(env,
     assert record.answer == outcome_module._ERROR_ANSWER_TEXT
     assert record.delivery_status is DeliveryStatus.DELIVERED
     assert channel.sends  # the error outcome reached the client
-    # The turn is NOT re-run: it dispatches authorized tools under a real execution key,
+    # The turn is NOT re-run: it dispatches authorized tools under a real runs_as key,
     # so re-running it could repeat a real-world side effect.
     assert agent.calls == []
 
 
-async def test_redrive_of_a_record_stranded_mid_turn_fails_it_and_never_reruns_the_turn(env, monkeypatch):
+async def test_redrive_of_a_record_stranded_mid_dispatch_takes_its_hand_over_back(conversations_env, monkeypatch):
+    # A model call's turn lost mid-dispatch cannot tell whether the call wrote the lines it was handed: the re-drive
+    # keeps no target action, so the lines and the message are owed to the next turn.
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), FakeChannel())
+    serve_tool(monkeypatch, EchoTool())
+    store = _store()
+    await _create_stranded_intake(store, conversations_env, "stranded")
+    assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"
+    stamp = MemoryAppended(target_kind="tool", target_name="echo", lines={"earlier": ["user"]})
+    await store.mark_turn_handed(
+        "stranded", TurnHanding(target=("tool", "echo"), unseen_pending=[], memory_appended=stamp)
+    )
+
+    await turn_module.redrive_accepted()
+    await _settle()
+
+    record = await store.get_record("stranded")
+    assert record is not None
+    assert record.answer_status == "error"
+    assert record.target_action is None
+    assert record.memory_appended is None
+
+
+async def test_redrive_of_a_record_stranded_mid_turn_fails_it_and_never_reruns_the_turn(conversations_env, monkeypatch):
     # Crash mid-turn: the intake lease has lapsed and the record already owns its claim, so
     # the re-drive adopts it and terminally fails it rather than running the agent again.
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
-    await _create_stranded_intake(store, env, "stranded")
+    await _create_stranded_intake(store, conversations_env, "stranded")
     assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"
 
     await turn_module.redrive_accepted()
@@ -301,16 +328,16 @@ async def test_redrive_of_a_record_stranded_mid_turn_fails_it_and_never_reruns_t
     assert agent.calls == []
 
 
-async def test_a_stranded_turn_uses_the_route_reply_texts_error_when_set(env, monkeypatch):
+async def test_a_stranded_turn_uses_the_route_reply_texts_error_when_set(conversations_env, monkeypatch):
     # The stranded-turn repair resolves the record's route best-effort, so the participant sees the
     # route's own ``reply_texts.error`` — the same custom reply a live failed turn would send.
     spanish = "Lo sentimos, algo salió mal. Inténtalo de nuevo."
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(reply_texts=ReplyTexts(error=spanish))), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(reply_texts=ReplyTexts(error=spanish), target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
-    await _create_stranded_intake(store, env, "stranded")
+    await _create_stranded_intake(store, conversations_env, "stranded")
     assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"
 
     await turn_module.redrive_accepted()
@@ -326,21 +353,23 @@ async def test_a_stranded_turn_uses_the_route_reply_texts_error_when_set(env, mo
     assert agent.calls == []
 
 
-async def test_a_stranded_turn_falls_back_to_the_default_when_the_route_lookup_fails(env, monkeypatch):
+async def test_a_stranded_turn_falls_back_to_the_default_when_the_route_lookup_fails(
+    conversations_env, monkeypatch, caplog
+):
     # A route lookup that fails (manager unavailable, route gone, exception) must never make
     # this repair path less robust: it falls back to the built-in default reply.
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    manager = FakeManager(_channel_route())
+    manager = FakeManager(_channel_route(target_kind="tool"))
     _wire(monkeypatch, manager, channel)
 
     async def _boom(name: str):
         raise RuntimeError("route store unavailable")
 
     monkeypatch.setattr(manager, "get_route", _boom)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    serve_tool(monkeypatch, agent)
     store = _store()
-    await _create_stranded_intake(store, env, "stranded")
+    await _create_stranded_intake(store, conversations_env, "stranded")
     assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"
 
     await turn_module.redrive_accepted()
@@ -352,17 +381,21 @@ async def test_a_stranded_turn_falls_back_to_the_default_when_the_route_lookup_f
     assert record.answer == outcome_module._ERROR_ANSWER_TEXT
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
     assert agent.calls == []
+    lookup_failures = [entry for entry in caplog.records if "could not resolve route" in entry.getMessage()]
+    assert [(entry.levelno, type(entry.exc_info[1]) if entry.exc_info else None) for entry in lookup_failures] == [
+        (logging.ERROR, RuntimeError)
+    ]
 
 
-async def test_two_re_drives_adopting_one_stranded_record_still_produce_one_outcome(env, monkeypatch):
+async def test_two_re_drives_adopting_one_stranded_record_still_produce_one_outcome(conversations_env, monkeypatch):
     # The lease gate is not the exactly-once guard. With both workers adopting the same
     # record, the guarded complete_turn transition still admits ONE outcome and the client
     # is sent ONE message.
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    _wire_tool(monkeypatch, echo)
     store = _store()
-    await _create_stranded_intake(store, env, "stranded")
+    await _create_stranded_intake(store, conversations_env, "stranded")
     assert await store.claim_inbound("twilio", "PID1", "stranded") == "stranded"
 
     async def _both_adopt(self, message_id, now, token, lease_seconds):
@@ -379,19 +412,19 @@ async def test_two_re_drives_adopting_one_stranded_record_still_produce_one_outc
     assert resolved.delivery_status is DeliveryStatus.DELIVERED
 
 
-async def test_a_turn_task_that_dies_resolves_its_own_record_without_waiting_for_a_boot(env, monkeypatch):
+async def test_a_turn_task_that_dies_resolves_its_own_record_without_waiting_for_a_boot(conversations_env, monkeypatch):
     # The worker is still alive and has just watched its own turn task fail, so it knows
     # the turn is over: the record is given its error outcome and delivered right there,
     # not held at intake until whenever the process next restarts.
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
 
     async def _die(**kwargs):
         raise RuntimeError("the record store went away mid-turn")
 
-    monkeypatch.setattr(target_module, "_complete_turn", _die)
+    monkeypatch.setattr(target_module, "_resolve_turn_record", _die)
     store = _store()
 
     message_id = await turn_module.accept(
@@ -416,14 +449,14 @@ async def test_a_turn_task_that_dies_resolves_its_own_record_without_waiting_for
     assert caps_module.get_turn_caps()._thread_waiters == {}
 
 
-async def test_redrive_discards_an_intake_record_that_lost_its_claim(env, monkeypatch):
+async def test_redrive_discards_an_intake_record_that_lost_its_claim(conversations_env, monkeypatch):
     # The pair is owned by another attempt, so this record is a stranded loser: it is
     # discarded, and nothing is delivered for it.
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    _wire_tool(monkeypatch, echo)
     store = _store()
-    await _create_stranded_intake(store, env, "loser")
+    await _create_stranded_intake(store, conversations_env, "loser")
     assert await store.claim_inbound("twilio", "PID1", "winner") == "winner"
 
     await turn_module.redrive_accepted()
@@ -433,19 +466,21 @@ async def test_redrive_discards_an_intake_record_that_lost_its_claim(env, monkey
     assert channel.sends == []
 
 
-async def test_redrive_isolates_a_failing_record_and_resolves_the_rest(env, monkeypatch):
+async def test_redrive_isolates_a_failing_record_and_resolves_the_rest(conversations_env, monkeypatch):
     # One record raising must not abandon every other stranded record in the pass, nor abort
     # the boot handler that runs it: the failing record is left for the next pass.
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
 
     async def _strand(message_id: str, provider_message_id: str) -> None:
         await create_record(store, _intake_record(message_id, provider_message_id), intake_token="dead-worker")
         key = ConversationsSettings().keyspace.record_key(message_id)
-        env.seed_hash(key, (await env.hgetall(key)) | {"intake_claim": f"dead-worker:{time.time() - 1}"})
+        conversations_env.seed_hash(
+            key, (await conversations_env.hgetall(key)) | {"intake_claim": f"dead-worker:{time.time() - 1}"}
+        )
 
     # list_by_status orders by member, so "bad" is reached before "good".
     await _strand("bad", "PID1")
@@ -473,44 +508,16 @@ async def test_redrive_isolates_a_failing_record_and_resolves_the_rest(env, monk
     assert agent.calls == []
 
 
-def _accepted_event_record(message_id: str, event_id: str = "evt-1") -> ConversationRecord:
-    from tai42_skeleton.conversations.models import ConversationRecord
-
-    now = time.time()
-    return ConversationRecord(
-        message_id=message_id,
-        route_name="tool-line",
-        door="channel",
-        thread_id="bridge:tool-line:+15550002222",
-        client_address="+15550002222",
-        channel="twilio",
-        our_identity="+15550001111",
-        origin="client",
-        inbound_text="",
-        inbound_kind="event",
-        inbound_event={"event_id": event_id, "kind": "provider.update", "payload": {}},
-        submitted_by="svc-int",
-        delivery_status=DeliveryStatus.ACCEPTED,
-        created_at=now,
-        updated_at=now,
-    )
-
-
-async def _strand_event_record(store: ConversationRecordStore, fake: FakeRecordRedis, record) -> None:
-    await create_record(store, record, intake_token="dead-worker")
-    key = ConversationsSettings().keyspace.record_key(record.message_id)
-    fields = await fake.hgetall(key)
-    fake.seed_hash(key, fields | {"intake_claim": f"dead-worker:{time.time() - 1}"})
-
-
-async def test_redrive_fails_a_stranded_event_record_that_owns_its_claim_without_a_line(env, monkeypatch, caplog):
+async def test_redrive_fails_a_stranded_event_record_that_owns_its_claim_without_a_line(
+    conversations_env, monkeypatch, caplog
+):
     # An event turn is not the participant's own, so its stranded failure is recorded and logged
     # but sends them nothing.
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     store = _store()
-    record = _accepted_event_record("stranded-event")
-    await _strand_event_record(store, env, record)
+    record = accepted_event_record("stranded-event")
+    await strand_event_record(store, conversations_env, record)
     # The record owns its event claim (a crashed worker that claimed before dying).
     assert await store.claim_event("tool-line", "evt-1", "stranded-event") == "stranded-event"
 
@@ -531,14 +538,14 @@ async def test_redrive_fails_a_stranded_event_record_that_owns_its_claim_without
     )
 
 
-async def test_a_redrive_that_loses_the_guard_logs_no_unvoiced_failure(env, monkeypatch, caplog):
+async def test_a_redrive_that_loses_the_guard_logs_no_unvoiced_failure(conversations_env, monkeypatch, caplog):
     # The live turn resolved the record first, so the re-drive's error outcome is never stored and
     # no ERROR line may describe it.
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     store = _store()
-    record = _accepted_event_record("raced-event")
-    await _strand_event_record(store, env, record)
+    record = accepted_event_record("raced-event")
+    await strand_event_record(store, conversations_env, record)
     assert await store.claim_event("tool-line", "evt-1", "raced-event") == "raced-event"
 
     async def _lost_the_guard(self, completed):
@@ -558,12 +565,12 @@ async def test_a_redrive_that_loses_the_guard_logs_no_unvoiced_failure(env, monk
     assert channel.sends == []
 
 
-async def test_redrive_discards_a_stranded_event_record_whose_claim_belongs_elsewhere(env, monkeypatch):
+async def test_redrive_discards_a_stranded_event_record_whose_claim_belongs_elsewhere(conversations_env, monkeypatch):
     channel = FakeChannel()
     _wire(monkeypatch, FakeManager(_tool_channel_route()), channel)
     store = _store()
-    record = _accepted_event_record("loser-event")
-    await _strand_event_record(store, env, record)
+    record = accepted_event_record("loser-event")
+    await strand_event_record(store, conversations_env, record)
     # Another record already owns the event claim, so the stranded one lost it.
     assert await store.claim_event("tool-line", "evt-1", "winner-event") == "winner-event"
 
@@ -575,16 +582,16 @@ async def test_redrive_discards_a_stranded_event_record_whose_claim_belongs_else
 
 
 @pytest.mark.parametrize("transition", ["merge_record", "supersede_record"])
-async def test_an_overlap_terminal_record_is_never_redriven_or_stranded(env, monkeypatch, transition):
+async def test_an_overlap_terminal_record_is_never_redriven_or_stranded(conversations_env, monkeypatch, transition):
     # A merged/superseded record has LEFT ``accepted``, so the intake re-drive (which adopts only
     # lapsed ``accepted`` records) never sees it as stranded, never re-runs its turn and never
     # fails it — the overlap outcome stands, and nothing is sent.
-    agent = EchoAgent()
+    agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    serve_tool(monkeypatch, agent)
     store = _store()
-    await _create_stranded_intake(store, env, "stranded")
+    await _create_stranded_intake(store, conversations_env, "stranded")
     status = DeliveryStatus.MERGED if transition == "merge_record" else DeliveryStatus.SUPERSEDED
     accepted = await store.get_record("stranded")
     assert accepted is not None
@@ -606,4 +613,5 @@ async def test_an_overlap_terminal_record_is_never_redriven_or_stranded(env, mon
     assert channel.sends == []
     # Neither scan the re-drive and the delivery sweep read ever names it.
     assert (await store.list_by_status(frozenset({DeliveryStatus.ACCEPTED}))).items == []
+    pass_delivery_lease(monkeypatch)
     assert [work.message_id for work in await store.pending_work(due_only=False)] == []

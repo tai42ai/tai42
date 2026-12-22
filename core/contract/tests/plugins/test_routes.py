@@ -53,41 +53,6 @@ def _router_item(**overrides: Any) -> dict[str, Any]:
     return item
 
 
-def _connector_provider(**overrides: Any) -> dict[str, Any]:
-    base: dict[str, Any] = {
-        "id": "acme",
-        "display_name": "Acme",
-        "icon_url": "https://cdn.example.com/acme.png",
-        "kind": "oauth",
-        "origin": "system",
-        "category": "productivity",
-        "oauth": {"authorize": "https://acme.example.com/authorize", "token": "https://acme.example.com/token"},
-        "client_id_env": "ACME_CLIENT_ID",
-        "client_secret_env": "ACME_CLIENT_SECRET",
-        "sub_services": {
-            "mail": {
-                "id": "mail",
-                "display_name": "Mail",
-                "scopes": ["mail.read"],
-                "mcp_server": {"type": "http", "url": "https://acme.example.com/mcp"},
-            }
-        },
-    }
-    base.update(overrides)
-    return base
-
-
-def _connector_item(**overrides: Any) -> dict[str, Any]:
-    item: dict[str, Any] = {
-        "kind": "connector",
-        "name": "acme",
-        "provider": _connector_provider(),
-        "description": "Acme connector.",
-    }
-    item.update(overrides)
-    return item
-
-
 def test_route_decl_accepts_literal_and_template_segments():
     from tai42_contract.plugins import RouteDecl
 
@@ -249,7 +214,7 @@ def test_channel_item_routes_are_optional():
     assert with_routes.routes.base == "channels/web"
 
 
-@pytest.mark.parametrize("kind", ["tool", "agent", "extension", "middleware"])
+@pytest.mark.parametrize("kind", ["tool", "agent-kind", "extension", "middleware"])
 def test_non_router_non_channel_items_forbid_routes(kind: str):
     from pydantic import ValidationError
 
@@ -262,19 +227,6 @@ def test_non_router_non_channel_items_forbid_routes(kind: str):
             module="a.b",
             description="d",
             routes={"base": "relay", "paths": [{"path": "/x", "methods": ["GET"], "public": True}]},  # pyright: ignore[reportArgumentType]
-        )
-
-
-def test_connector_item_forbids_routes():
-    from pydantic import ValidationError
-
-    from tai42_contract.plugins import PluginItem
-
-    # A connector is a data item, not a mount owner: ``routes`` is forbidden the
-    # same as for any non-router, non-channel kind.
-    with pytest.raises(ValidationError, match="must not set 'routes'"):
-        PluginItem(
-            **_connector_item(routes={"base": "relay", "paths": [{"path": "/x", "methods": ["GET"], "public": True}]})
         )
 
 

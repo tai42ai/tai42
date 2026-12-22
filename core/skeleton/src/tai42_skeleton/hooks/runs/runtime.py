@@ -54,14 +54,6 @@ def manager() -> BaseHooksManager:
     return cache.get_hooks_manager()
 
 
-def on_serving_loop() -> bool:
-    """Whether the caller runs on this process's serving loop (a task spawned there keeps running)."""
-    from tai42_skeleton.app.instance import built_app
-
-    app = built_app()
-    return app is not None and app.on_serving_loop()
-
-
 def claimed_by() -> str:
     """This process's claimer id."""
     return _CLAIMED_BY
@@ -70,6 +62,17 @@ def claimed_by() -> str:
 def stopping() -> bool:
     """Whether the shutdown stop has begun in this process."""
     return _STOPPING
+
+
+def spawns_attempts_now() -> bool:
+    """Whether an accept or an operator's retry spawns its attempts at once.
+
+    It does on the serving loop with the shutdown stop not begun; otherwise its runs are written unclaimed and due
+    now, for any process's sweep.
+    """
+    from tai42_skeleton.app.instance import on_serving_loop
+
+    return on_serving_loop() and not _STOPPING
 
 
 def set_stopping(value: bool) -> None:
@@ -191,10 +194,10 @@ __all__ = [
     "live_attempt_ids",
     "manager",
     "now",
-    "on_serving_loop",
     "release_slot",
     "set_stopping",
     "spawn_attempt",
+    "spawns_attempts_now",
     "stopping",
     "wake_waiters",
 ]

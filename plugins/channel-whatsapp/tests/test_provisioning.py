@@ -8,12 +8,13 @@ import pytest
 from cryptography.hazmat.primitives import serialization
 from cryptography.hazmat.primitives.asymmetric import rsa
 from tai42_contract.channels import ChannelDeliveryError
+from tai42_kit.clients.testing import queued_response
 from tai42_kit.settings import reset_all_settings
 
 from tai42_channel_whatsapp.flow_crypto import public_key_pem
 from tai42_channel_whatsapp.provisioning import flow_encryption_material, provision_flow_encryption
 
-from .conftest import PHONE_NUMBER_ID, FakeHttpx, response
+from .conftest import PHONE_NUMBER_ID, FakeHttpx
 
 _KEY = rsa.generate_private_key(public_exponent=65537, key_size=2048)
 _PRIVATE_PEM = _KEY.private_bytes(
@@ -34,7 +35,7 @@ def provision_env(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 
 
 async def test_provision_registers_the_derived_public_key(provision_env, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(200, json={"success": True}))
+    fake_httpx.responses.append(queued_response(200, json={"success": True}))
 
     await provision_flow_encryption()
 
@@ -44,7 +45,7 @@ async def test_provision_registers_the_derived_public_key(provision_env, fake_ht
 
 
 async def test_provision_targets_an_explicit_number(provision_env, fake_httpx: FakeHttpx):
-    fake_httpx.responses.append(response(200, json={"success": True}))
+    fake_httpx.responses.append(queued_response(200, json={"success": True}))
 
     await provision_flow_encryption("99999")
 

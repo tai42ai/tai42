@@ -15,12 +15,15 @@ from collections.abc import Iterable, Mapping
 from types import MappingProxyType
 from typing import Any, Final
 
+from pydantic import ValidationError
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.template import TemplatedText
+from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
 from tai42_skeleton.access_control.settings import access_control_settings
+from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
 from tai42_skeleton.backup.registry import BackupMode, _empty_report
 
 # The policy a principal with no policy row exports, and the body a restored principal
@@ -70,11 +73,14 @@ async def export_access_control() -> dict[str, Any]:
 async def _restore_principals(payload: dict[str, Any], report: BackupSectionReport) -> None:
     """Restore principals FIRST so the token restore below finds every owner provisioned.
 
-    Each principal's own policy row (the fingerprint-less role policy) travels with it. An
-    existing principal is identity and is never overwritten; a missing/empty id or a store
-    failure is a loud per-principal error. A policy the store refuses (a scope with no live
-    route, a condition naming a stored template id the store lacks) deletes the principal row
-    just created, so a refused principal leaves nothing behind.
+    Each principal's own policy row (the fingerprint-less role policy) travels with it, and its
+    row, its policy and its ``disabled`` flag land in one transaction. An existing principal is
+    identity and is never overwritten; a missing/empty id or a store failure is a loud
+    per-principal error. A policy the store refuses (a scope with no live route, a condition
+    naming a stored template id the store lacks or a stored file not shared with everyone, read
+    against the files as the storage section leaves them), a reserved identity, and an admin policy
+    on the deployment's own principal leave nothing of the principal. The deployment's own
+    principal restores from its archive row as any other.
 
     A principal whose policy row already exists in Postgres (but whose principal row does
     not — a Redis-only loss recovered from a surviving Postgres) keeps the live policy: the
@@ -97,21 +103,15 @@ async def _restore_principals(payload: dict[str, Any], report: BackupSectionRepo
             report.details["skipped_existing"] += 1
             continue
         try:
-            await management.create_principal_row(
-                user_id, principal["kind"], principal["display_name"], principal.get("created_by")
+            await management.restore_principal(
+                user_id,
+                principal["kind"],
+                principal["display_name"],
+                principal.get("created_by"),
+                principal.get("policy") or _default_policy_body(),
+                bool(principal.get("disabled")),
             )
-            if await management.get_policy_body(user_id) is None:
-                policy = principal.get("policy") or _default_policy_body()
-                try:
-                    await management.create_principal_policy(
-                        user_id, list(policy.get("scopes") or []), policy.get("policy_data"), policy.get("condition")
-                    )
-                except Exception:
-                    # The policy never landed, so the principal row must not survive.
-                    await management.delete_principal_row(user_id)
-                    raise
-            await management.set_principal_disabled_row(user_id, bool(principal.get("disabled")))
-        except (ValueError, KeyError) as exc:
+        except (ValueError, KeyError, DeploymentPrincipalAdminError) as exc:
             report.errors.append(f"principal {user_id!r}: {exc}")
             report.skipped += 1
             continue
@@ -222,8 +222,13 @@ async def _restore_token(token: dict[str, Any], report: BackupSectionReport) -> 
             assert isinstance(owner_user_id, str)  # noqa: S101 — narrowed by the guard above
             stored_condition = token.get("condition")
             # Parse the stored templated-text document back through the contract so a
-            # malformed one raises here, never restores as a silently dropped condition.
-            condition = TemplatedText.model_validate(stored_condition) if stored_condition is not None else None
+            # malformed one is refused here, never restored as a silently dropped condition.
+            try:
+                condition = TemplatedText.model_validate(stored_condition) if stored_condition is not None else None
+            except ValidationError as exc:
+                report.errors.append(f"token {user_id!r}: {refusals_text(TemplatedText, exc)}")
+                report.skipped += 1
+                return
             api_key, _committed_body, _fingerprint = await api_key_lifecycle.add_user_api_key(
                 user_id,
                 description,

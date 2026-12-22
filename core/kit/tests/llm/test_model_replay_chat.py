@@ -5,9 +5,6 @@ import logging
 from typing import Any
 
 import pytest
-
-pytest.importorskip("langgraph")
-
 from langchain.agents.middleware import SummarizationMiddleware
 from langchain_core.callbacks import BaseCallbackHandler
 from langchain_core.exceptions import ContextOverflowError

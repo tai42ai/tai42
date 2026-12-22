@@ -100,7 +100,7 @@ def _check_greeting_placeholders(template: str) -> None:
 class TargetConversationConfig(BaseModel):
     """Per-target configuration for the conversation bridge, keyed by ``(target_kind, target_name)``.
 
-    The key names the agent or tool an inbound turn is routed to.
+    The key names the agent template, session or tool an inbound turn is routed to.
     ``multichannel`` opts the target into person linking; ``greeting_template`` is the
     first-contact greeting, which may reference at most the ``{pairing_code}`` placeholder
     (minted at greeting time). The row carries no server-derived fields, so it IS its own
@@ -116,7 +116,8 @@ class TargetConversationConfig(BaseModel):
     multichannel: bool = False
     greeting_template: str | None = None
     #: The OPTIONAL door-layer state binding a route applies around each turn of its target,
-    #: tool or agent. The route read serves it back so an editor round-trips it.
+    #: whatever its kind: its injections write the turn's input, its updates read the turn's
+    #: value. The route read serves it back so an editor round-trips it.
     state_binding: StateBinding | None = None
 
     @field_validator("target_name")

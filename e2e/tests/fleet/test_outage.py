@@ -46,7 +46,9 @@ from tai42_e2e import Infra, StackConfig, StackResources, Topology, wait_for_asy
 from tai42_e2e.manifests import build_bare_stack
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.tcprelay import TcpRelay, wait_relay_ready
+from tai42_e2e.tool_runs import submit
 from tai42_e2e.variants import bus_census
+from tai42_e2e.worker_lives import worker_generations
 
 from ._fleet import (
     FLEET_WORKERS,
@@ -71,6 +73,16 @@ pytestmark = pytest.mark.backendless
 _UNREACHABLE = {"url": "http://127.0.0.1:1/mcp"}
 
 
+async def _both_serve_workers(stack: TaiStack) -> list:
+    """The serve workers on the census, once both serve replicas registered."""
+
+    async def registered() -> list | None:
+        serve = [worker for worker in stack.census() if worker.kind == "serve"]
+        return serve if len(serve) >= 2 else None
+
+    return await wait_for_async(registered, deadline=20.0, message="the two serve replicas never both registered")
+
+
 # ---- two concurrent writers both persist ---------------------------------
 
 # A liveness bound (a bound on a hang, not a performance limit): twice the slowest legitimate
@@ -93,37 +105,21 @@ _CONNECT_READ_TIMEOUT = 290.0
     "setting:managed-mcp-server",
     "setting:manifest:connectors-fixtures",
 )
-async def test_concurrent_connects_both_persist(
-    fresh_stack: Callable[..., TaiStack], oauth_idp: OAuthIdp, uniq: Callable[[str], str]
-) -> None:
-    """Two connector connects fired at once each APPEND a manifest entry; both
-    survive in the persisted document. Two DISTINCT no-auth providers so the pair is
-    two independent appends (an mcp-config section REPLACE racing an append could
-    lawfully overwrite; two appends cannot). Each retries past the reload gate's 503,
-    and the assertion is the FINAL persisted state, not first-attempt success."""
+async def test_concurrent_connects_both_persist(fresh_stack: Callable[..., TaiStack], oauth_idp: OAuthIdp) -> None:
+    """Two connects of two DISTINCT fixture items' connectors fired at once both persist: each is
+    its own record in the connection store (a connect writes no manifest), and both are listed."""
     stack = fresh_stack(build_fleet_connectors_stack, resource_kwargs=connectors_resource_kwargs(oauth_idp.base_url))
     api = stack.api()
 
-    async def connect(provider_id: str, alias: str) -> dict:
+    async def connect(connector_id: str) -> dict:
         return await api.post(
-            "/api/connectors/connections/start",
-            json={"provider_id": provider_id, "alias": alias, "enabled_sub_services": ["default"]},
-            timeout=_CONNECT_READ_TIMEOUT,
+            "/api/connections/start", json={"connector_id": connector_id}, timeout=_CONNECT_READ_TIMEOUT
         )
 
-    # Fire both writers simultaneously — the race the lost-update regression lives
-    # in (a read-modify-write pair with no serialization would drop one append).
-    alpha, beta = await asyncio.gather(
-        connect("e2e_noauth_alpha", uniq("alpha")),
-        connect("e2e_noauth_beta", uniq("beta")),
-    )
-    alpha_entry = alpha["added_manifest_entries"][0]
-    beta_entry = beta["added_manifest_entries"][0]
+    alpha, beta = await asyncio.gather(connect("e2e_noauth_alpha"), connect("e2e_noauth_beta"))
 
-    document = yaml.safe_load(manifest_file(stack).read_text()) or {}
-    titles = [entry["title"] for entry in document.get("mcp", [])]
-    assert alpha_entry in titles, f"the alpha append was lost by the concurrent writer: {titles}"
-    assert beta_entry in titles, f"the beta append was lost by the concurrent writer: {titles}"
+    listed = {item["connection_id"] for item in (await api.get("/api/connections"))["items"]}
+    assert {alpha["connection_id"], beta["connection_id"]} <= listed, f"a concurrent connect was lost: {listed}"
 
 
 # ---- comment preservation ------------------------------------------------
@@ -270,11 +266,7 @@ async def test_bus_outage_isolates_feature_stores_and_expires_presence(
     # A worker that lost its slot before the sever re-mints and self-resyncs, and a run
     # dispatched while that reload holds the gate gets the retriable ``reloading`` 503, so the
     # call polls past it as every client does; any other answer fails at once.
-    await api.post(
-        "/api/tool-runs",
-        json={"tool_name": "e2e_echo", "arguments": {"payload": "x"}},
-        expect=202,
-    )
+    await submit(api, "e2e_echo", {"payload": "x"})
 
     # The outage outlasts the TTL: every presence key expires on the (directly-read) bus
     # Redis — with the SUT's own bus endpoint severed, no worker can refresh its key.
@@ -313,7 +305,7 @@ async def test_mutation_during_outage_reports_and_fleet_recovers(
     stack, bus_relay = relayed_bus_fleet
     api = stack.api()
 
-    pre_lives = {worker.name: worker.generation for worker in stack.census() if worker.kind == "serve"}
+    pre_lives = worker_generations(stack, "serve")
     bus_relay.sever()
 
     # A 200 (so the local persist + reload committed — a failed local reload would raise)
@@ -445,13 +437,7 @@ async def test_silent_worker_reports_missing_then_converges(
     # ``--workers 1`` master answers the probe from the same pid the bus presence carries).
     b_pid = await _replica_pid(stack, stack.port_b)
 
-    async def both_serve_workers() -> list | None:
-        serve = [worker for worker in stack.census() if worker.kind == "serve"]
-        return serve if len(serve) >= 2 else None
-
-    workers = await wait_for_async(
-        both_serve_workers, deadline=20.0, message="the two serve replicas never both registered"
-    )
+    workers = await _both_serve_workers(stack)
     b_worker = next((worker for worker in workers if worker.pid == b_pid), None)
     assert b_worker is not None, f"no bus slot name matched replica B pid {b_pid}: {workers}"
     b_name = b_worker.name
@@ -551,13 +537,7 @@ async def test_stale_worker_flag_flips_and_broadcast_reports_stale(fresh_stack: 
     # Map replica B's bus slot name via the pid it serves on port_b.
     b_pid = await _replica_pid(stack, stack.port_b)
 
-    async def both_serve_workers() -> list | None:
-        serve = [worker for worker in stack.census() if worker.kind == "serve"]
-        return serve if len(serve) >= 2 else None
-
-    workers = await wait_for_async(
-        both_serve_workers, deadline=20.0, message="the two serve replicas never both registered"
-    )
+    workers = await _both_serve_workers(stack)
     b_name = next((worker.name for worker in workers if worker.pid == b_pid), None)
     assert b_name is not None, f"no bus slot name matched replica B pid {b_pid}: {workers}"
 

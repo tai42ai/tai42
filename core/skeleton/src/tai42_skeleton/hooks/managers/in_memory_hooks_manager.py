@@ -10,18 +10,22 @@ from tai42_contract.hooks.models import HookParams, TopicVerifierBinding
 from tai42_contract.interactions import VisitAct
 
 from tai42_skeleton.hooks.managers.base_hooks_manager import BaseHooksManager
+from tai42_skeleton.hooks.managers.stored_json import hook_json, topic_verifier_json
+from tai42_skeleton.hooks.runs.listing import section_descends, walk_hook_runs
 from tai42_skeleton.hooks.runs.models import (
     ClaimIntent,
     HookRun,
     HookRunActed,
     HookRunCounts,
+    HookRunsCursor,
     HookRunsPage,
+    HookRunsSection,
     ReplayClaim,
     RetryResult,
     StartSpec,
-    page_offset,
 )
 from tai42_skeleton.hooks.settings import HooksSettings
+from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +69,11 @@ class InMemoryHooksManager(BaseHooksManager):
         return sum(len(bucket) for bucket in self._hooks.values())
 
     async def _store_hook(self, params: HookParams) -> bool:
-        """Store a hook by name, moving it off any prior topic's bucket; returns ``True``."""
+        """Store a hook by name, moving it off any prior topic's bucket; returns ``True``.
+
+        One with no JSON that reads back is refused, as on the Redis store: nothing is stored then.
+        """
+        hook_json(params)
         key = self.settings.get_hook_key(params.topic)
 
         prev_topic = self._name_topic_map.get(params.name)
@@ -83,6 +91,13 @@ class InMemoryHooksManager(BaseHooksManager):
         self._name_topic_map[params.name] = params.topic
         return True
 
+    async def rewrite(self, params: HookParams) -> bool:
+        """Replace the hook ``params`` names on its own topic; ``False`` when none is stored there."""
+        if self._name_topic_map.get(params.name) != params.topic:
+            return False
+        self._hooks[self.settings.get_hook_key(params.topic)][params.name] = params
+        return True
+
     async def unregister(self, name: str) -> bool:
         """Remove the hook named ``name``; returns ``True`` when one was present."""
         topic = self._name_topic_map.pop(name, None)
@@ -98,26 +113,29 @@ class InMemoryHooksManager(BaseHooksManager):
         return True
 
     async def list_hooks_by_topic(self, topic: str) -> dict[str, HookParams]:
-        """A copy of the hooks registered under ``topic``, keyed by name."""
+        """A copy of the hooks registered under ``topic``, keyed by name, in name order."""
         key = self.settings.get_hook_key(topic)
         # Return a copy, not the live bucket: ``on_event`` iterates this map
         # across an await (condition render), so a concurrent register/unregister
         # mutating the live dict mid-iteration would raise "dictionary changed
         # size during iteration".
-        return dict(self._hooks.get(key, {}))
+        return dict(sorted(self._hooks.get(key, {}).items()))
 
     async def list_hooks(self) -> dict[str, HookParams]:
-        """Every registered hook across all topics, keyed by name."""
+        """Every registered hook across all topics, keyed by name, in name order."""
         all_hooks: dict[str, HookParams] = {}
         for hooks in self._hooks.values():
             all_hooks.update(hooks)
-        return all_hooks
+        return dict(sorted(all_hooks.items()))
 
     async def set_topic_verifier(self, topic: str, binding: dict[str, Any]) -> None:
-        """Store the verifier ``binding`` for ``topic``, validating its shape on write."""
-        # Validate the shape on write (loud on a wrong shape) so both backends
-        # enforce the same binding contract; store the canonical dict.
-        self._topic_verifiers[topic] = TopicVerifierBinding.model_validate(binding)
+        """Store the verifier ``binding`` for ``topic``, validating its shape on write.
+
+        One with no JSON that reads back is refused, as on the Redis store: the standing one stays.
+        """
+        model = TopicVerifierBinding.model_validate(binding)
+        topic_verifier_json(topic, model)
+        self._topic_verifiers[topic] = model
 
     async def get_topic_verifier(self, topic: str) -> TopicVerifierBinding | None:
         """``topic``'s verifier binding (a frozen model), or ``None`` when none is set."""
@@ -334,18 +352,27 @@ class InMemoryHooksManager(BaseHooksManager):
         return True
 
     async def list_hook_runs(
-        self, status: Literal["outstanding", "failed"] | None, limit: int, cursor: str | None
+        self, status: HookRunsSection | None, limit: int, after: HookRunsCursor | None
     ) -> HookRunsPage:
         """One page of hook runs: outstanding ones soonest due first, then failed ones most recent first."""
-        offset = page_offset(cursor)
-        ordered: list[str] = []
-        if status in (None, "outstanding"):
-            ordered += sorted(self._due, key=lambda run_id: (self._due[run_id], run_id))
-        if status in (None, "failed"):
-            ordered += sorted(self._failed, key=lambda run_id: (-self._failed[run_id], run_id))
-        ids = ordered[offset : offset + limit]
+        ids, following = await walk_hook_runs(self._hook_run_section_after, status, limit, after)
         items = tuple(HookRun.from_fields(dict(self._runs[run_id])) for run_id in ids)
-        return HookRunsPage(items=items, next_cursor=str(offset + limit) if len(ids) == limit else None)
+        return HookRunsPage(items=items, next_cursor=following.to_token() if following is not None else None)
+
+    async def _hook_run_section_after(
+        self, section: HookRunsSection, after: SortedSetPosition | None, count: int
+    ) -> list[SortedSetPosition]:
+        """Up to ``count`` places of ``section`` in its order, past ``after``."""
+        scores = self._due if section == "outstanding" else self._failed
+        descending = section_descends(section)
+        ordered = sorted(
+            (SortedSetPosition(score=score, member=run_id) for run_id, score in scores.items()),
+            key=lambda position: (position.score, position.member),
+            reverse=descending,
+        )
+        if after is not None:
+            ordered = [position for position in ordered if position.follows(after, descending=descending)]
+        return ordered[:count]
 
     async def count_hook_runs(self) -> HookRunCounts:
         """How many hook runs are outstanding and how many are failed."""

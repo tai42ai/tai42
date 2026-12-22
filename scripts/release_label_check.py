@@ -18,8 +18,7 @@ The versions to check come from one of two sources:
 
 Each version is checked by the release API-diff gate (``tai42-api-gate``), the gate
 ``release.yml`` runs on the tag. A package whose directory has no ``pyproject.toml``
-is descriptor-only (no Python surface to diff) and is skipped, as ``release.yml``
-skips it.
+(a descriptor or an npm package) has no Python surface to diff and is skipped.
 
 Inputs: the squash headline and body GitHub renders for the pull request, with the
 repository's allowed merge methods, from a GraphQL response file (``--squash-json``);
@@ -230,13 +229,11 @@ def check(gated: dict[str, tuple[str, str]], packages: dict[str, str], repo_root
         if directory not in packages:
             raise SystemExit(f"::error::{directory} is not a package in {CONFIG}")
         package = packages[directory]
-        # A dir without a pyproject.toml is descriptor-only: its release artifact is a
-        # descriptor, not a wheel, so it has no Python surface to diff. release.yml skips
-        # the gate for it, and so must this check — the gate raises on a missing src/.
+        # A dir without a pyproject.toml releases a descriptor or an npm package, not a
+        # wheel: there is no Python surface to diff, and the gate raises on a missing one.
         if not (repo_root / directory / "pyproject.toml").is_file():
             print(
-                f"release-label-check: {package} ({directory}) is descriptor-only "
-                "(no pyproject.toml, no Python API surface) — skipped."
+                f"release-label-check: {package} ({directory}) has no Python API surface (no pyproject.toml) — skipped."
             )
             continue
         print(f"release-label-check: {package} ({directory}) releases {version} ({label})")

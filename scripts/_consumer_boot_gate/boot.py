@@ -95,12 +95,13 @@ _CORE_ROUTERS = (
 
 # Every builtin tool module the skeleton ships, so a consumer composing a core tool finds it served.
 _CORE_TOOLS = (
+    "tai42_skeleton.tools.builtin.connections",
     "tai42_skeleton.tools.builtin.doors",
     "tai42_skeleton.tools.builtin.file_loader",
     "tai42_skeleton.tools.builtin.get_pairing_code",
     "tai42_skeleton.tools.builtin.interactions",
     "tai42_skeleton.tools.builtin.sandbox_exec",
-    "tai42_skeleton.tools.builtin.set_conversation_mode",
+    "tai42_skeleton.tools.builtin.sessions",
     "tai42_skeleton.tools.builtin.states",
 )
 
@@ -138,7 +139,7 @@ def build_manifest(provides: Provides, identity: IdentityFixture) -> dict:
     if provides.monitoring_module:
         manifest["monitoring_module"] = provides.monitoring_module
     if provides.agents:
-        manifest["agents"] = [{"title": name, "module": module, "include": [name]} for name, module in provides.agents]
+        manifest["agents"] = [{"title": module, "module": module} for module in provides.agents]
     return manifest
 
 
@@ -196,8 +197,8 @@ def _external_service_env(dist_name: str, blackhole_url: str) -> dict[str, str]:
     A deployment supplies these credentials; the gate has no live messaging API, identity
     provider or container engine to point them at, so the endpoint is a black hole by design. The
     boot then exercises install -> import -> registration -> lifecycle up to the external
-    boundary and surfaces a connection-class error there — the signal (see
-    :func:`is_external_service_only`) that the plugin's startup needs an external service
+    boundary and surfaces a connection-class error there — the signal that the plugin's
+    startup needs an external service
     the gate cannot stand in for, distinct from a candidate-core break. This provisions
     config the same way :data:`_BOOT_PLACEHOLDER_ENV` and :func:`_slot_env` do; the
     install-only-vs-broken classification never keys on the distribution name, only on the
@@ -214,7 +215,10 @@ def _external_service_env(dist_name: str, blackhole_url: str) -> dict[str, str]:
             "CHANNEL_TELEGRAM_API_BASE_URL": blackhole_url,
         }
     if dist_name == "tai42-sandbox-docker":
-        return {"SANDBOX_DOCKER_HOST": f"tcp://{urlsplit(blackhole_url).netloc}"}
+        return {
+            "SANDBOX_DOCKER_HOST": f"tcp://{urlsplit(blackhole_url).netloc}",
+            "SANDBOX_DOCKER_NETFILTER_IMAGE": "docker:28-dind-rootless",
+        }
     if dist_name == "tai42-channel-slack":
         return {
             "CHANNEL_SLACK_BOT_USER_ID": "U0BOOTGATE",
@@ -328,7 +332,7 @@ def _seed_access_control(venv_bin: Path, db_name: str, infra: Infra) -> None:
         "hashed=hashlib.sha256(('sk-'+secrets.token_urlsafe(24)).encode()).hexdigest()\n"
         "rc=redis.Redis.from_url(p['redis'],decode_responses=True)\n"
         "try:\n"
-        "    rc.hset('ac:key:'+hashed,mapping={'user_id':'root','description':'boot-gate'})\n"
+        "    rc.hset('ac:key:'+hashed,mapping={'user_id':'root','description':'boot-gate','owner_user_id':'root'})\n"
         "    rc.set('ac:management:key:root',hashed)\n"
         "finally:\n"
         "    rc.close()\n"

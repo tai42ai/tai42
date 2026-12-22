@@ -36,8 +36,12 @@ with warnings.catch_warnings():
     class ChannelDelivery(BaseModel):
         """One question handed to a channel for out-of-band delivery.
 
-        ``callback_url`` is the public ``/api/interactions/callback/{ticket}``
-        answer sink; the channel arranges for the human's reply to reach it.
+        ``callback_url`` is where the human answers. For every format but
+        ``external`` it is the public ``/api/interactions/callback/{ticket}``
+        answer sink, and the channel arranges for the human's reply to reach it.
+        For ``external`` it is the page the human visits: the ask's own link,
+        the callback URL itself for an ask with no link of its own, or the page
+        of a session's question cards for a session's ask sent as a link.
         ``recipient`` is the OPTIONAL caller-requested address (chat id, phone
         number, ...): the channel plugin validates it against its operator-set
         allowlist and refuses to send to an unlisted address; when omitted the
@@ -101,7 +105,7 @@ with warnings.catch_warnings():
         # The ask's digression policy for a rejected reply; the channel carries it onto the
         # ``Correlation`` it parks so the shared answer ladder reads it at the 400 decision.
         on_mismatch: AnswerMismatchPolicy = AnswerMismatchPolicy.RETRY
-        callback_url: str  # public /api/interactions/callback/{ticket} — the answer sink
+        callback_url: str  # the answer sink, or for ``external`` the page the human visits
         timeout_at: datetime  # tz-aware; the plugin may surface a deadline to the human
         # True when the answer body must not be persisted. A channel that stores what passed
         # through it keeps that an answer was given, never the answer.

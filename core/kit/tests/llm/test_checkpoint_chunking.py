@@ -11,9 +11,6 @@ from typing import Any
 
 import orjson
 import pytest
-
-pytest.importorskip("langgraph.checkpoint.redis")
-
 from langgraph.checkpoint.redis.jsonplus_redis import JsonPlusRedisSerializer
 from langgraph.checkpoint.serde.jsonplus import JsonPlusSerializer
 from langgraph.checkpoint.serde.types import _DeltaSnapshot
@@ -130,6 +127,7 @@ def test_a_blob_holding_references_names_them_in_its_closure(store):
 
 
 def test_the_library_markers_are_descended_never_replaced():
+    from tai42_kit.llm.checkpoint.chunking import RedisSnapshot
     from tai42_kit.llm.checkpoint.codec import _walk
 
     chunker = _chunker("redis")
@@ -148,7 +146,7 @@ def test_the_library_markers_are_descended_never_replaced():
     assert isinstance(rewritten["send"], Send)
     assert rewritten["send"].node == "node"
     assert _ref(rewritten["send"].arg["doc"]) is not None
-    assert isinstance(rewritten["snapshot"], _DeltaSnapshot)
+    assert isinstance(rewritten["snapshot"], RedisSnapshot)
     assert _ref(rewritten["snapshot"].value[0]) is not None
 
 

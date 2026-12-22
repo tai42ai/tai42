@@ -10,7 +10,7 @@ from typing import Any, Literal
 from tai42_kit.llm.replay._errors import ModelCallNotRecordedError
 from tai42_kit.llm.replay._key import key_of
 from tai42_kit.llm.replay._store import ReplayStore
-from tai42_kit.llm.settings import model_replay_settings
+from tai42_kit.model_replay_settings import model_replay_settings
 
 logger = logging.getLogger(__name__)
 

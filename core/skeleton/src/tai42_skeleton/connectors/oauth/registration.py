@@ -30,7 +30,7 @@ from tai42_skeleton.connectors.oauth.client import (
 from tai42_skeleton.connectors.settings import connector_engine_config
 
 if TYPE_CHECKING:
-    from tai42_contract.connectors.providers import ProviderDescriptor
+    from tai42_contract.connectors.providers import ConnectorDescriptor
 
     from tai42_skeleton.connectors.oauth.authorization import ResolvedAuthorization
 
@@ -144,7 +144,7 @@ def _parse_answer(payload: Any, *, redirect_uri: str, status: int) -> Registered
 
 
 async def register_client(
-    descriptor: ProviderDescriptor,
+    descriptor: ConnectorDescriptor,
     resolved: ResolvedAuthorization,
     redirect_uri: str,
     *,
@@ -158,7 +158,7 @@ async def register_client(
     """
     endpoint = resolved.registration_endpoint
     if endpoint is None:
-        raise ClientRegistrationError(f"provider {descriptor.id!r}: the authorization server offers no registration")
+        raise ClientRegistrationError(f"connector {descriptor.id}: the authorization server offers no registration")
     body = registration_request(resolved, redirect_uri, scopes)
     try:
         answer = await guarded_request(
@@ -192,7 +192,7 @@ async def register_client(
         )
     registered = _parse_answer(payload, redirect_uri=redirect_uri, status=answer.status)
     logger.info(
-        "connectors: registered a client for provider %s at %s (client_id=%s, method=%s)",
+        "connectors: registered a client for connector %s at %s (client_id=%s, method=%s)",
         descriptor.id,
         resolved.issuer,
         registered.client_id,

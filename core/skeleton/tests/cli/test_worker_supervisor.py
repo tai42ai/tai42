@@ -127,7 +127,6 @@ def test_is_dumping_core_is_false_without_proc(monkeypatch: pytest.MonkeyPatch) 
     assert is_dumping_core(None) is False
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads the Linux /proc status file")
 def test_is_dumping_core_on_this_live_process() -> None:
     import os
 

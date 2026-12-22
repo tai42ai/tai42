@@ -15,6 +15,11 @@ class InteractionTimeoutError(Exception):
     __tai_error_kind__ = ErrorKind.TIMED_OUT
 
 
+def no_answer_text(budget: float, interaction_id: str) -> str:
+    """The timeout text of an ask that reached its end with no answer."""
+    return f"ask timed out after {budget}s with no answer (interaction {interaction_id})"
+
+
 class InteractionLimitError(Exception):
     """Raised when a new ``ask`` call is refused because too many questions are already open.
 

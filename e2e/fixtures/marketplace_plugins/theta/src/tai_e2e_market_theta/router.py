@@ -17,10 +17,24 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from tai42_contract.app import tai42_app
 from tai42_contract.app.responses import OpaqueJson
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
+
+#: The plugin's door: its one public route.
+PLUGIN_DOOR = DoorDeclaration(
+    name="plugin:tai42/e2e-theta",
+    identity="public",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner="tai42/e2e-theta",
+)
+register_door(PLUGIN_DOOR)
 
 
 @tai42_app.http.custom_route(
     "/{slug}",
+    door=PLUGIN_DOOR.name,
     methods=["GET"],
     summary="Theta fixture catch route",
     tags=["e2e-theta"],

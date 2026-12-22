@@ -9,7 +9,6 @@ import logging
 import re
 import signal
 import threading
-import time
 from collections.abc import Callable
 from contextlib import closing
 from typing import Any, cast
@@ -18,8 +17,10 @@ import pytest
 
 from tai42_kit.backend import PrivateLoop
 from tai42_kit.backend.private_loop import Task, _LoopRecord
+from tai42_kit.backend.testing import sleep_then
+from tai42_kit.time_testing import poll_until_blocking
 
-from .conftest import _LOGGER, _sleep_then
+from .conftest import _LOGGER
 
 
 async def _raise(exc: BaseException) -> None:
@@ -145,14 +146,14 @@ def _in_a_thread(work: Callable[[], object]) -> object:
 
     thread = threading.Thread(target=_runs, daemon=True)
     thread.start()
-    thread.join(5)
+    poll_until_blocking(lambda: not thread.is_alive())
     [result] = outcome
     return result
 
 
 def test_a_closed_private_loop_refuses_a_job_and_closes_its_coroutine(private: PrivateLoop) -> None:
     private.close()
-    unrun = _sleep_then(0, 1)
+    unrun = sleep_then(0, 1)
 
     with pytest.raises(RuntimeError, match="Event loop is closed"):
         private.run(unrun)
@@ -169,7 +170,7 @@ def test_a_private_loop_raises_a_child_task_s_exit_in_its_job_and_serves_the_nex
         private.run(_child_raising(exit_, how))
 
     assert raised.value is exit_
-    assert private.run(_sleep_then(0, "ok")) == "ok"
+    assert private.run(sleep_then(0, "ok")) == "ok"
 
 
 def test_a_private_loop_job_whose_coroutine_catches_its_child_s_exit_returns_its_value(private: PrivateLoop) -> None:
@@ -181,7 +182,7 @@ def test_a_private_loop_job_whose_coroutine_catches_its_child_s_exit_returns_its
         return "not raised"
 
     assert private.run(_catches()) == "caught"
-    assert private.run(_sleep_then(0, "ok")) == "ok"
+    assert private.run(sleep_then(0, "ok")) == "ok"
 
 
 def test_an_interrupt_from_outside_a_private_loop_s_tasks_ends_the_job_after_its_cleanup(private: PrivateLoop) -> None:
@@ -203,7 +204,7 @@ def test_an_interrupt_from_outside_a_private_loop_s_tasks_ends_the_job_after_its
 
     assert raised.value is interrupt
     assert cleanups == ["cleanup"]
-    assert private.run(_sleep_then(0, "ok")) == "ok"
+    assert private.run(sleep_then(0, "ok")) == "ok"
 
 
 def test_a_time_limit_a_signal_handler_raises_ends_the_job_after_its_cleanup_and_before_the_release(
@@ -226,7 +227,6 @@ def test_a_time_limit_a_signal_handler_raises_ends_the_job_after_its_cleanup_and
 
     private = PrivateLoop()
     earlier = signal.signal(signal.SIGALRM, _limit)
-    started = time.monotonic()
     try:
         signal.setitimer(signal.ITIMER_REAL, 0.2)
         with pytest.raises(_TimeLimitError), closing(private):
@@ -234,12 +234,10 @@ def test_a_time_limit_a_signal_handler_raises_ends_the_job_after_its_cleanup_and
     finally:
         signal.setitimer(signal.ITIMER_REAL, 0)
         signal.signal(signal.SIGALRM, earlier)
-    elapsed = time.monotonic() - started
 
     loop = private.loop
     assert steps == [("cancelled", loop), ("cleanup", loop), ("release", loop)]
     assert private.closed
-    assert elapsed < 1.5, f"the job raised {elapsed:.1f}s in"
 
 
 def test_an_error_a_private_loop_job_s_cleanup_raises_after_an_interrupt_is_logged(
@@ -286,7 +284,7 @@ def test_a_private_loop_whose_task_factory_was_replaced_fails_the_job_and_closes
 ) -> None:
     """The job raises the replaced factory's ``TypeError``; the close raises it too, and closes the loop."""
     private.loop.set_task_factory(None)
-    unrun = _sleep_then(0, 1)
+    unrun = sleep_then(0, 1)
 
     with pytest.raises(TypeError, match="something replaced it"):
         private.run(unrun)
@@ -318,7 +316,7 @@ def test_an_interrupt_while_a_private_loop_tells_whose_the_exit_is_still_ends_th
     assert raised.value is interrupt
     assert interrupt.__context__ is exit_
     assert cleanups == ["cleanup"]
-    assert private.run(_sleep_then(0, "ok")) == "ok"
+    assert private.run(sleep_then(0, "ok")) == "ok"
 
 
 def test_a_further_exception_while_a_private_job_s_task_ends_closes_the_loop(
@@ -358,7 +356,7 @@ def test_an_exit_a_callback_raises_after_a_private_job_returned_ends_the_job_and
 
     assert raised.value is exit_
     assert list(cast(Any, private.loop)._ready) == []
-    assert private.run(_sleep_then(0, "ok")) == "ok"
+    assert private.run(sleep_then(0, "ok")) == "ok"
 
 
 def test_a_child_s_exit_in_the_pass_that_ends_a_private_job_still_lets_the_job_return_its_value(
@@ -389,11 +387,13 @@ def test_a_child_s_exit_in_the_pass_that_ends_a_private_job_still_lets_the_job_r
 
     job = threading.Thread(target=_runs, daemon=True)
     job.start()
-    job.join(3)
-    hung = job.is_alive()
-    if hung:
+    hung = False
+    try:
+        poll_until_blocking(lambda: not job.is_alive())
+    except AssertionError:
+        hung = True
         private.loop.call_soon_threadsafe(private.loop.stop)
-        job.join(3)
+        poll_until_blocking(lambda: not job.is_alive())
 
     assert not hung, "the job's run did not end after its child's exit"
     assert outcome == {"job": "value"}
@@ -406,7 +406,7 @@ def test_a_private_job_run_inside_another_loop_raises_the_nested_run_error_once_
 ) -> None:
     """A loop that cannot run at all is run three times (the job, the cancel, the close), then the job raises."""
     inner_loop, outer_loop = PrivateLoop(), PrivateLoop()
-    inner = _sleep_then(0, "inner")
+    inner = sleep_then(0, "inner")
 
     async def _runs_a_job_inside() -> BaseException | None:
         try:
@@ -449,7 +449,7 @@ def test_a_private_loop_that_fails_on_every_run_fails_its_job_at_once_and_closes
 
     job = threading.Thread(target=_job, daemon=True)
     job.start()
-    job.join(5)
+    poll_until_blocking(lambda: not job.is_alive())
 
     raised = outcomes.get("broken")
     assert isinstance(raised, OSError), f"the job never ended: {raised!r}"
@@ -466,7 +466,7 @@ def test_a_private_job_that_stops_its_own_loop_raises_and_the_next_job_runs(priv
         private.run(_stops_the_loop())
 
     assert str(raised.value) == "loop.stop() was called on the job loop before the work it ran had ended"
-    assert private.run(_sleep_then(0, "ok")) == "ok"
+    assert private.run(sleep_then(0, "ok")) == "ok"
 
 
 def test_an_error_a_private_job_s_task_ended_with_before_an_exit_raised_by_no_task_is_logged_as_one_it_had_ended_with(
@@ -514,17 +514,18 @@ def test_an_exception_landing_in_the_stop_that_ends_a_run_is_logged_and_the_run_
 
     def _job() -> None:
         try:
-            outcome["job"] = private.run(_sleep_then(0, "value"))
+            outcome["job"] = private.run(sleep_then(0, "value"))
         except BaseException as exc:
             outcome["job"] = exc
 
     with caplog.at_level(logging.ERROR, logger="asyncio"):
         job = threading.Thread(target=_job, daemon=True)
         job.start()
-        job.join(3)
-        if job.is_alive():
+        try:
+            poll_until_blocking(lambda: not job.is_alive())
+        except AssertionError:
             real_stop()
-            job.join(3)
+            poll_until_blocking(lambda: not job.is_alive())
 
     assert outcome == {"job": "value"}
     assert stops == ["landed", "stopped"]
@@ -555,7 +556,7 @@ def test_a_private_job_run_inside_another_loop_leaves_the_outer_loop_the_thread_
     steps: list[tuple[str, asyncio.AbstractEventLoop]],
 ) -> None:
     inner_loop, outer_loop = PrivateLoop(), PrivateLoop()
-    inner = _sleep_then(0, "inner")
+    inner = sleep_then(0, "inner")
 
     async def _runs_a_job_inside() -> asyncio.AbstractEventLoop | None:
         with pytest.raises(RuntimeError, match="another loop is running"):

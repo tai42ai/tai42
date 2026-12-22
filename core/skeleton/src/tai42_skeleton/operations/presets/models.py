@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict
 from tai42_contract.manifest import ExtensionElement
 from tai42_contract.presets import PresetInputMap, PresetOutputMap
 from tai42_contract.states.binding import StateBinding
@@ -21,8 +21,11 @@ class PresetCreate(BaseModel):
     turning the caller's input (described by ``input_schema``, which it needs) into the base
     tool's arguments, with ``$fixed`` holding ``fixed_kwargs``; ``output_map`` is an optional jq
     program reshaping the base tool's result before ``output_schema`` is checked. Each map is the
-    program text or a stored-body reference.
+    program text or a stored-body reference. A key it does not declare — an ownership field the
+    platform writes among them — is refused.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     name: str
     base_tool: str
@@ -46,7 +49,10 @@ class PresetVersionSave(BaseModel):
     ``input_map`` and ``output_map`` (omitted carries, ``null`` clears, a program wins).
     ``description`` carries forward when omitted and is SET by an explicit non-empty string (an
     explicit ``""`` is rejected — the resulting description is validated non-empty on every save).
+    A key it does not declare — an ownership field the platform writes among them — is refused.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     fixed_kwargs: dict[str, Any] | None = None
     extensions: list[list[ExtensionElement]] | None = None

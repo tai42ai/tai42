@@ -13,6 +13,7 @@ import pytest
 import trustme
 from aiohttp import web
 from tai42_contract.sandbox import SandboxError
+from tai42_kit.loop_bound import release_loop_bound_resources
 
 from tai42_sandbox_docker.engine_endpoint import (
     EngineEndpoint,
@@ -22,7 +23,8 @@ from tai42_sandbox_docker.engine_endpoint import (
     rest_connector,
 )
 from tai42_sandbox_docker.provider import DockerSandbox
-from tai42_sandbox_docker.settings import DockerSandboxSettings
+
+from .conftest import docker_settings
 
 
 @pytest.mark.parametrize(
@@ -192,11 +194,10 @@ async def test_the_rest_client_takes_tls_from_the_settings_never_from_the_enviro
     identity.private_key_pem.write_to_path(tmp_path / "key.pem")
     monkeypatch.setenv("DOCKER_TLS_VERIFY", "1")
     monkeypatch.setenv("DOCKER_CERT_PATH", str(tmp_path))
-    sandbox = DockerSandbox(settings=DockerSandboxSettings(host=f"tcp://127.0.0.1:{plain_engine}", tls_verify=False))
+    sandbox = DockerSandbox(settings=docker_settings(host=f"tcp://127.0.0.1:{plain_engine}", tls_verify=False))
 
-    client = await sandbox._engine()
+    client = await sandbox._engine.client()
     try:
         assert await client.version() == {"ApiVersion": "1.43"}
     finally:
-        await client.close()
-        await client.connector.close()
+        await release_loop_bound_resources()

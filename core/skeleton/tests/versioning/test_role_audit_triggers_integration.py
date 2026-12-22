@@ -18,17 +18,14 @@ Proven here:
 * a NON-role_audit kind is entirely unaffected — normal edit / rename / soft-delete
   / hard-delete still work.
 
-OPT-IN: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
-live Postgres. Without the opt-in the tests SKIP VISIBLY with a clear reason (never a
-silent skip).
+Needs a live backend: set ``TAI42_SKELETON_REAL_PG=1`` and point ``TAI_DATABASE_DEFAULT_PG_*`` at a
+live Postgres. Selected without them, the tests fail.
 """
 
 from __future__ import annotations
 
-import os
 import uuid
 from collections.abc import AsyncIterator
-from typing import LiteralString
 
 import psycopg
 import pytest
@@ -36,39 +33,17 @@ from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.settings import reset_all_settings
+from tests._store_sql import execute_store_sql, fetch_store_value
 
 import tai42_skeleton.versioning.store as versioning_store
 from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
+from .._env_gated_tiers import require_real_pg
+
 pytestmark = pytest.mark.integration
 
-_OPT_IN_ENV = "TAI42_SKELETON_REAL_PG"
-
 _AUDIT_KIND = "role_audit"
-
-
-async def _exec(sql: LiteralString, params: tuple | None = None) -> None:
-    # ``params=None`` (not an empty tuple) so psycopg skips placeholder parsing —
-    # the full DDL carries literal ``%`` in the trigger RAISE messages, which an
-    # empty-tuple call would misread as an incomplete placeholder (this mirrors the
-    # production apply path in ``cli/native/db_migrations.py``, which passes no params).
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-    ):
-        await conn.execute(sql, params)
-
-
-async def _fetchval(sql: LiteralString, params: tuple | None = None) -> object:
-    async with (
-        client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
-        pool.connection() as conn,
-        conn.cursor() as cur,
-    ):
-        await cur.execute(sql, params)
-        row = await cur.fetchone()
-    return None if row is None else row[0]
 
 
 async def _cleanup(tag: str) -> None:
@@ -90,11 +65,7 @@ async def _cleanup(tag: str) -> None:
 
 @pytest.fixture
 async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[PostgresVersionedStore, str]]:
-    if os.environ.get(_OPT_IN_ENV) not in ("1", "true", "True"):
-        pytest.skip(
-            f"real-Postgres role_audit trigger test is opt-in: set {_OPT_IN_ENV}=1 and point the "
-            "TAI_DATABASE_DEFAULT_PG_* env at a live Postgres to run it (DB-side triggers have no fake)"
-        )
+    require_real_pg("the DB-side triggers")
     # The suite-wide autouse fixture points the store's ``client_ctx`` at the in-memory
     # versioning fake so the offline suite never opens Postgres; this test needs the REAL
     # thing (the fake cannot exhibit the DB-side append-only audit triggers), so restore the
@@ -113,7 +84,7 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
 
 
 async def _audit_doc_id(kind: str, name: str) -> int:
-    doc_id = await _fetchval(
+    doc_id = await fetch_store_value(
         "SELECT id FROM versioned_documents WHERE kind = %s AND name = %s AND is_active",
         (kind, name),
     )
@@ -144,7 +115,7 @@ async def test_role_audit_version_update_raises(real_store) -> None:
     doc_id = await _audit_doc_id(_AUDIT_KIND, name)
 
     with pytest.raises(psycopg.errors.RaiseException):
-        await _exec(
+        await execute_store_sql(
             "UPDATE versioned_document_versions SET body = %s WHERE document_id = %s AND version = 1",
             ('{"event": "tampered"}', doc_id),
         )
@@ -161,7 +132,7 @@ async def test_role_audit_version_delete_raises(real_store) -> None:
     doc_id = await _audit_doc_id(_AUDIT_KIND, name)
 
     with pytest.raises(psycopg.errors.RaiseException):
-        await _exec(
+        await execute_store_sql(
             "DELETE FROM versioned_document_versions WHERE document_id = %s AND version = 1",
             (doc_id,),
         )

@@ -20,9 +20,8 @@ logger = logging.getLogger(__name__)
 def callback_uri(base: str) -> str:
     """The OAuth callback address on origin ``base``: the declared hosted-UI callback page.
 
-    The provider redirects the popup back to this page — on the originating deployment
-    (single-deployment default) or on the central bridge origin when one is configured. The
-    page reads the signed ``state`` and hands the code onward.
+    The sign-in redirects the popup back to this page on the originating deployment; the page
+    reads the signed ``state`` and hands the code onward.
     """
     return f"{base}{hosted_ui_settings().oauth_callback_path}"
 
@@ -40,20 +39,16 @@ def _resolve_origin(request: Request) -> str:
 
 
 def compute_deployment_origin(request: Request) -> str:
-    """The originating deployment's own origin — always this deployment, never the bridge override.
-
-    Signed into the OAuth ``state`` so a callback routed through the central bridge knows where to
-    bounce the code back.
-    """
+    """The originating deployment's own origin, signed into the OAuth ``state``."""
     return _resolve_origin(request)
 
 
 def validate_origin_allowed(origin: str) -> str:
     """Fail-closed check that ``origin`` is on the operator's redirect allow-list.
 
-    The origin is signed into the OAuth ``state`` and a central bridge trusts it
-    to bounce the auth code back, so an off-list origin (e.g. a spoofed ``Origin``
-    header) must never be signed. Mirrors ``validate_redirect_uri``'s rule; raises
+    The origin is signed into the OAuth ``state`` and the flow's callback is on it,
+    so an off-list origin (e.g. a spoofed ``Origin`` header) must never be signed.
+    Mirrors ``validate_redirect_uri``'s rule; raises
     :class:`RedirectUriNotAllowedError` when the origin is absent from the list.
     """
     allowlist = connector_engine_config().redirect_uri_allowlist_origins
@@ -61,17 +56,3 @@ def validate_origin_allowed(origin: str) -> str:
         logger.warning("connectors: origin rejected (not in redirect allow-list)")
         raise RedirectUriNotAllowedError(f"origin {origin!r} is not in the redirect_uri allow-list")
     return origin
-
-
-def compute_redirect_uri(request: Request) -> str:
-    """Compose the absolute callback URL the operator must allow-list — the URL the provider redirects to.
-
-    With ``CONNECTORS_OAUTH_BRIDGE_URL`` set, the provider redirects to that shared
-    bridge origin instead of this deployment; the bridge then bounces the code back
-    to the origin signed into ``state``. Unset, the provider redirects here
-    directly — a single deployment needs no central bridge. The chosen origin must
-    pass ``validate_redirect_uri``'s allow-list either way.
-    """
-    bridge = connector_engine_config().oauth_bridge_url
-    base = bridge.strip().rstrip("/") if bridge else _resolve_origin(request)
-    return callback_uri(base)

@@ -16,6 +16,7 @@ from tai42_kit.clients import PooledClient
 from tai42_kit.clients.base import _loop_clients
 from tai42_kit.loop_bound import LoopRegistryMap, ResourceRegistry, release_loop_bound_resources
 from tai42_kit.loop_closing import mark_loop_closing
+from tai42_kit.time_testing import park_until, wait_reached
 
 from .loop_bound._registries import closer, registry_with
 
@@ -107,7 +108,7 @@ def _slow_client_cls(created: asyncio.Event, finish: asyncio.Event, made: list[o
             client = object()
             made.append(client)
             created.set()
-            await finish.wait()
+            await park_until(finish)
             return client
 
         async def _close(self, client: object) -> None:
@@ -123,7 +124,7 @@ def test_a_client_whose_creation_ends_after_the_mark_is_closed_and_the_lease_ref
     async def _scenario() -> None:
         created, finish = asyncio.Event(), asyncio.Event()
         lease = asyncio.create_task(_pooled(_slow_client_cls(created, finish, made, closed)))
-        await created.wait()
+        await wait_reached(created, "the client's creation")
         _mark_running_loop_closing()
         finish.set()
         with pytest.raises(RuntimeError, match=_CLOSING):
@@ -141,7 +142,7 @@ def test_a_caller_cancelled_once_its_client_is_created_after_the_mark_is_cancell
     async def _scenario() -> asyncio.Task[None]:
         created, finish = asyncio.Event(), asyncio.Event()
         lease = asyncio.create_task(_pooled(_slow_client_cls(created, finish, made, closed)))
-        await created.wait()
+        await wait_reached(created, "the client's creation")
         _mark_running_loop_closing()
         finish.set()
         # The creation finishes in the loop's next step; the caller is cancelled after it, before it

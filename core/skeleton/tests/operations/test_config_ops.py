@@ -16,12 +16,13 @@ from typing import Any
 import pytest
 from tai42_contract.app import tai42_app
 from tai42_contract.manifest import ApiToolsConfig
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.bus import OpOutcome
 from tai42_skeleton.app.writer_exit import WRITER_EXIT_REASON, open_writer_exit_scope, writer_exit_scope
 from tai42_skeleton.config import recycle_roll
-from tai42_skeleton.operations import BadRequestError, OperationRegistry, operation_metadata_of
+from tai42_skeleton.operations import BadRequestError, OperationRegistry, operation_metadata_of, versioning_gate
 from tai42_skeleton.operations import config as config_ops
 from tai42_skeleton.operations import settings_profiles as profile_ops
 from tai42_skeleton.operations._broadcast import FleetBroadcastError
@@ -29,9 +30,10 @@ from tai42_skeleton.operations.projection import project_operations
 
 from .._fakes.bus import FakeBus
 from .._fakes.mcp_listing import no_mcp_listing
+from .._fakes.projected_tools import ProjectedToolsRecorder, projected_operation_tools
 from .._fakes.write_span import ExclusiveWriteStore
 from .._writer_exit_edge import admit_change
-from ..config.fake_pipeline import ComboChecks
+from ..config.fake_pipeline import FakeLiveSurfaceChecks
 
 
 class _Admin:
@@ -233,16 +235,10 @@ def test_reload_config_projects_with_destructive_hint() -> None:
     reg = OperationRegistry()
     reg.register(operation_metadata_of(config_ops.reload_config))
 
-    class _Rec:
-        def __init__(self) -> None:
-            self.registered: dict[str, dict] = {}
-
-        def tool(self, *, force, name, tags, annotations):
-            self.registered[name] = {"annotations": annotations}
-            return lambda fn: fn
-
-    app = SimpleNamespace(tools=_Rec())
-    names = project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    app = SimpleNamespace(tools=ProjectedToolsRecorder())
+    names = project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     assert "reload_config" in names  # default-in (not authority-changing), destructive
     assert app.tools.registered["reload_config"]["annotations"].destructiveHint is True
 
@@ -401,7 +397,7 @@ def _recording_orchestrate(monkeypatch: pytest.MonkeyPatch, admin: _Admin, bus: 
         config_manager=None,  # type: ignore[arg-type]  — a reload reads no store
         admin=admin,  # type: ignore[arg-type]
         bus=bus,  # type: ignore[arg-type]
-        combo_check=ComboChecks(),
+        live_surface_checks=FakeLiveSurfaceChecks(),
         orchestrate=orchestrate,
     )
     monkeypatch.setattr(config_ops.ConfigService, "from_app", classmethod(lambda cls: service))
@@ -493,26 +489,11 @@ def test_the_env_door_reply_carries_the_operation_verdict_not_the_local_fact(mon
 def _project(op: Any) -> Any:
     """Project one operation through the real projection seam and return its tool function."""
     from tai42_skeleton.operations import OperationRegistry, operation_metadata_of
-    from tai42_skeleton.operations.projection import project_operations
 
     reg = OperationRegistry()
     reg.register(operation_metadata_of(op))
-    registered: dict[str, Any] = {}
-
-    class _Tools:
-        def tool(self, *, force, name, tags, annotations):  # type: ignore[no-untyped-def]
-            def decorator(func):  # type: ignore[no-untyped-def]
-                registered[name] = func
-                return func
-
-            return decorator
-
-    project_operations(
-        SimpleNamespace(tools=_Tools()),
-        ApiToolsConfig(include=[operation_metadata_of(op).name], expose_destructive=True),
-        registry=reg,
-    )
-    return registered[operation_metadata_of(op).name]
+    name = operation_metadata_of(op).name
+    return projected_operation_tools(reg, ApiToolsConfig(include=[name], expose_destructive=True))[name]
 
 
 async def test_a_projected_env_write_runs_the_writer_self_exit_after_its_reply(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -564,7 +545,7 @@ async def test_a_projected_profile_apply_runs_the_applier_self_exit_after_its_re
     )
 
     class _Svc:
-        async def apply_replace_env(self, env, *, save_previous):  # type: ignore[no-untyped-def]
+        async def apply_replace_env(self, env, *, save_previous, judge_setting_values):  # type: ignore[no-untyped-def]
             return _owe_writer_exit(outcome)
 
     class _Store:
@@ -572,7 +553,7 @@ async def test_a_projected_profile_apply_runs_the_applier_self_exit_after_its_re
             return SettingsProfileBody(env={"BACKEND_MANIFEST_KEY": "NEW"}, secret_keys=[])
 
     monkeypatch.setattr(config_ops.ConfigService, "from_app", classmethod(lambda cls: _Svc()))
-    monkeypatch.setattr(profile_ops, "_require_profile_store", lambda: None)
+    monkeypatch.setattr(versioning_gate, "component_store_configured", lambda _component: True)
     monkeypatch.setattr(profile_ops, "_profile_store", lambda: _Store())
 
     reply = await _project(profile_ops.apply_profile)(name="p")

@@ -14,8 +14,8 @@ synthesis and the fences' ``{"method", "path"}`` context need both.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Awaitable, Callable, Collection, Iterator
+from contextlib import AbstractContextManager, contextmanager
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
@@ -24,6 +24,7 @@ from tai42_kit.registry import StagedGeneration
 
 if TYPE_CHECKING:
     from tai42_contract.errors import OperationError
+    from tai42_contract.tools import ToolRefsExtractor, ToolRunKind
 
 
 @dataclass
@@ -37,6 +38,8 @@ class OperationMetadata:
     name: str
     func: Callable[..., Awaitable[object]]
     summary: str
+    # The name the operation's tool face is registered and curated under where it differs from ``name``.
+    tool_name: str | None = None
     tags: tuple[str, ...] = ()
     destructive: bool = False
     reload_gated: bool = False
@@ -61,10 +64,6 @@ class OperationMetadata:
     route_template: str | None = None
     http_method: str | None = None
 
-    # Filled from the adapter's ``path_params`` so authz knows which call
-    # arguments name path segments in ``route_template``.
-    path_params: tuple[str, ...] = field(default_factory=tuple)
-
     # The required-when-``response_model``-is-``None`` justification for an operation that
     # serves no ``{"data": <model>}`` JSON body. Mutually exclusive with ``response_model``.
     no_body_reason: str | None = None
@@ -74,12 +73,45 @@ class OperationMetadata:
     # non-enveloped body). ``enveloped=False`` requires a ``response_model``.
     enveloped: bool = True
 
+    # The run kind a dispatch of the operation's projected tool starts, carried into its ``meta`` as the
+    # ``TOOL_META_RUN_KIND`` declaration at projection; ``None``: a ``tool`` run.
+    run_kind: ToolRunKind | None = None
+
+    # Whether a dispatch of the operation's projected tool may answer with a park, carried into its ``meta`` as
+    # the ``TOOL_META_PAUSES`` declaration at projection.
+    pauses: bool = False
+
+    # Reads the tool names a kwargs blob of the operation's projected tool composes; ``None``: it composes none.
+    tool_refs: ToolRefsExtractor | None = None
+
+    @property
+    def face_name(self) -> str:
+        """The name of the operation's tool face: its declared ``tool_name``, else its own name."""
+        return self.tool_name or self.name
+
+
+@dataclass
+class _OperationGeneration:
+    """One generation's operations, by name and by the name of their tool face, and the faces projected as tools."""
+
+    by_name: dict[str, OperationMetadata] = field(default_factory=dict[str, OperationMetadata])
+    by_face: dict[str, OperationMetadata] = field(default_factory=dict[str, OperationMetadata])
+    projected: frozenset[str] = frozenset()
+
+    def __copy__(self) -> _OperationGeneration:
+        return _OperationGeneration(dict(self.by_name), dict(self.by_face), self.projected)
+
+    def clear(self) -> None:
+        self.by_name.clear()
+        self.by_face.clear()
+        self.projected = frozenset()
+
 
 class OperationRegistry:
-    """In-memory map of every registered operation, keyed by operation name.
+    """In-memory map of every registered operation, keyed by operation name and by tool face name.
 
-    Registering the SAME name twice raises loudly — mirroring the tool binding's
-    duplicate-name guard — so two operations cannot silently claim one name.
+    Registering the SAME name, or the same face name, twice raises loudly — mirroring the tool
+    binding's duplicate-name guard — so two operations cannot silently claim one name or one face.
 
     The registry also states whether it is SETTLED, i.e. whether its silence about a
     name is an answer. A boot/reload tears it down and replays it while the serving
@@ -93,39 +125,44 @@ class OperationRegistry:
         # against; an epoch build stages into a fresh generation promoted in ONE reference
         # assignment only on a successful build. A failed build drops it and never touches
         # the committed surface, so the request path never observes a torn rebuild.
-        self._generation: StagedGeneration[dict[str, OperationMetadata]] = StagedGeneration(dict)
+        self._generation: StagedGeneration[_OperationGeneration] = StagedGeneration(_OperationGeneration)
         self._rebuild_depth = 0
 
     def register(self, metadata: OperationMetadata) -> None:
-        """Register ``metadata``, raising when its name is already registered."""
+        """Register ``metadata``, raising when its name or its face name is already registered."""
         target = self._generation.write_target()
-        existing = target.get(metadata.name)
+        existing = target.by_name.get(metadata.name)
         if existing is not None and existing is not metadata:
             raise ValueError(
                 f"Operation {metadata.name!r} is already registered; "
                 "an operation name must be unique across the registry."
             )
-        target[metadata.name] = metadata
+        facing = target.by_face.get(metadata.face_name)
+        if facing is not None and facing is not metadata:
+            raise ValueError(
+                f"{metadata.face_name!r} is already the tool face of operation {facing.name!r}; "
+                "a tool face name must be unique across the registry."
+            )
+        target.by_name[metadata.name] = metadata
+        target.by_face[metadata.face_name] = metadata
 
-    def get(self, name: str) -> OperationMetadata:
-        """Return the committed operation registered under ``name``, raising ``KeyError`` when absent."""
-        try:
-            return self._generation.committed()[name]
-        except KeyError:
-            raise KeyError(f"Operation {name!r} is not registered.") from None
+    def record_projected(self, faces: Collection[str]) -> None:
+        """Record ``faces`` as the tool faces projected from the generation being built, replacing an earlier record."""
+        self._generation.write_target().projected = frozenset(faces)
 
-    def has(self, name: str) -> bool:
-        """Whether an operation is registered under ``name`` in the committed generation."""
-        return name in self._generation.committed()
+    def projected_face(self, name: str) -> OperationMetadata | None:
+        """The committed operation projected as the tool named ``name``, else ``None``."""
+        committed = self._generation.committed()
+        return committed.by_face.get(name) if name in committed.projected else None
 
     def all(self) -> list[OperationMetadata]:
         """Every COMMITTED operation, ordered by name — the request-path surface."""
-        committed = self._generation.committed()
+        committed = self._generation.committed().by_name
         return [committed[name] for name in sorted(committed)]
 
-    def names(self) -> frozenset[str]:
-        """The names of every committed operation."""
-        return frozenset(self._generation.committed())
+    def face_names(self) -> frozenset[str]:
+        """The tool face names of every committed operation, projected as a tool or not."""
+        return frozenset(self._generation.committed().by_face)
 
     def all_staged(self) -> list[OperationMetadata]:
         """Every operation in the STAGED generation if a build is staging, else the committed one.
@@ -133,15 +170,15 @@ class OperationRegistry:
         The build's own view (the projection reads this so it projects the generation being assembled, not
         the live one).
         """
-        target = self._generation.write_target()
+        target = self._generation.write_target().by_name
         return [target[name] for name in sorted(target)]
 
-    def names_staged(self) -> frozenset[str]:
-        """The names in the STAGED generation if a build is staging, else committed.
+    def face_names_staged(self) -> frozenset[str]:
+        """The tool face names in the STAGED generation if a build is staging, else committed.
 
-        The build's own view (the projection's include/exclude validation).
+        The build's own view (the projection's check of the curated names).
         """
-        return frozenset(self._generation.write_target())
+        return frozenset(self._generation.write_target().by_face)
 
     def clear(self) -> None:
         """Drop every registration from the write target.
@@ -173,6 +210,10 @@ class OperationRegistry:
         """
         self._generation.abort()
 
+    def registrations_kept(self) -> AbstractContextManager[None]:
+        """Run the block; on exit the committed operations are again those registered on entry."""
+        return self._generation.committed_kept()
+
     @contextmanager
     def rebuilding(self) -> Iterator[None]:
         """Mark the surface UNSETTLED for the duration of a teardown + replay.
@@ -199,7 +240,7 @@ class OperationRegistry:
         an app that never started). Both halves must hold — a rebuild that has already
         replayed some records is populated but not yet an answer about the rest.
         """
-        return self._rebuild_depth == 0 and bool(self._generation.committed())
+        return self._rebuild_depth == 0 and bool(self._generation.committed().by_name)
 
 
 # The one process-wide operation registry. The ``@operation`` decorator records

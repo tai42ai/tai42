@@ -27,7 +27,7 @@ from tai42_e2e.manifests import (
     BRIDGE_WHATSAPP_PHONE_ID,
     BRIDGE_WHATSAPP_PHONE_ID_B,
 )
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.session_deadline import SESSION_DEADLINE
 
 from ._bridge_support import (
     INVALID_CODE_TEXT,
@@ -36,7 +36,6 @@ from ._bridge_support import (
     WHATSAPP_INBOUND_PATH,
     BridgeHarness,
     post_inbound,
-    script_reply,
     wait_send_to,
 )
 
@@ -47,23 +46,16 @@ pytestmark = [
         "kind:identity",
         "probe-tools",
         "mutable",
-        "helper:llm",
         "helper:twilio",
         "helper:whatsapp",
-        "setting:agent",
+        "setting:agent-kind:e2e-fake-kind",
         "setting:conversations",
         "setting:seeded-access-control",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("llm")
-        or HarnessSettings().is_real("twilio")
-        or HarnessSettings().is_real("whatsapp"),
-        reason="scripted-LLM + channel stubs are the 'llm'/'twilio'/'whatsapp' mock leg; real under TAI_E2E_REAL",
-    ),
+    pytest.mark.leg("mock", "twilio", "whatsapp"),
 ]
 
 _OFF_TOOL = "e2e_echo"
-_ON_AGENT = "tools_agent"
 _REDELIV_CLIENT = "15559004444"
 
 
@@ -79,7 +71,7 @@ async def test_off_passthrough_uniform_refusal_and_redelivery(
     await bridge.create_tool_channel_route(
         route_name=route_off,
         tool=_OFF_TOOL,
-        execution_key=exec_off,
+        runs_as=exec_off,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM,
         start_expr="{payload: .message}",
@@ -104,14 +96,14 @@ async def test_off_passthrough_uniform_refusal_and_redelivery(
     assert bridge.fake_twilio.sends_matching(INVALID_CODE_TEXT) == []
 
     # --- multichannel ON: an unknown code answers the ONE uniform refusal ------------------
-    await bridge.set_target_config(target_kind="agent", target_name=_ON_AGENT, multichannel=True)
     exec_err = uniq("l15-exec-err")
-    await bridge.mint_key(user_id=exec_err, scopes=["e2e-all"])
+    on_agent = await bridge.session_target(exec_err)
+    await bridge.set_target_config(target_kind="agent", target_name=on_agent, multichannel=True)
     route_err = uniq("l15-route-err").replace("_", "-")
     await bridge.create_channel_route(
         route_name=route_err,
-        agent=_ON_AGENT,
-        execution_key=exec_err,
+        agent=on_agent,
+        runs_as=exec_err,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID,
     )
@@ -129,8 +121,8 @@ async def test_off_passthrough_uniform_refusal_and_redelivery(
     route_re = uniq("l15-route-re").replace("_", "-")
     await bridge.create_channel_route(
         route_name=route_re,
-        agent=_ON_AGENT,
-        execution_key=exec_re,
+        agent=on_agent,
+        runs_as=exec_re,
         channel="whatsapp",
         our_identity=BRIDGE_WHATSAPP_PHONE_ID_B,
     )
@@ -151,8 +143,8 @@ async def test_off_passthrough_uniform_refusal_and_redelivery(
     assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, redelivered, port=port)).status_code == 200
 
     # A settled presence sentinel ordered AFTER the redelivery ON THE SAME THREAD: a plain
-    # passthrough message from _REDELIV_CLIENT on the same route runs a whole agent turn and
-    # delivers its scripted answer. Per-thread FIFO is keyed by (route, client_address), so
+    # passthrough message from _REDELIV_CLIENT on the same route is delivered to the address's
+    # session, whose turn answers it back. Per-thread FIFO is keyed by (route, client_address), so
     # this barrier shares the redelivery's thread — it is dispatched after the redelivery and
     # cannot complete until the redelivery has. Any errant second redeem turn the redelivery
     # might have scheduled would therefore have landed its refusal before the barrier's reply
@@ -160,16 +152,15 @@ async def test_off_passthrough_uniform_refusal_and_redelivery(
     # a DIFFERENT client runs on a DIFFERENT thread and gives no such ordering, and waiting on a
     # refusal COUNT could settle early on [first, errant] before the barrier landed — so the
     # barrier must be a same-thread reply matched by a UNIQUE body, not a refusal tally.
-    barrier_answer = uniq("l15-barrier-ans")
-    script_reply(bridge.llm_stub, barrier_answer)
+    barrier_text = uniq("l15-barrier")
     barrier = bridge.whatsapp_inbound(
         phone_number_id=BRIDGE_WHATSAPP_PHONE_ID_B,
         wa_id=_REDELIV_CLIENT,
-        text=uniq("l15-barrier"),  # plain, non-code, non-command text → passthrough to the agent
+        text=barrier_text,  # plain, non-code, non-command text → passthrough to the session
         wamid=uniq("l15-wamid-b"),
     )
     assert (await post_inbound(bridge.stack, WHATSAPP_INBOUND_PATH, barrier, port=port)).status_code == 200
-    await wait_send_to(bridge.fake_whatsapp, to=_REDELIV_CLIENT, needle=barrier_answer)
+    await wait_send_to(bridge.fake_whatsapp, to=_REDELIV_CLIENT, needle=barrier_text, deadline=SESSION_DEADLINE)
     to_redeliv_client = [
         r for r in bridge.fake_whatsapp.sends_matching(INVALID_CODE_TEXT) if r["to"] == _REDELIV_CLIENT
     ]

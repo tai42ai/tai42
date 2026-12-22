@@ -12,15 +12,17 @@ from typing import Any
 
 import pytest
 from tai42_contract.channels import Correlation
+from tai42_kit.conversations.inbound_claim import DeliveryInFlightError
 from tai42_kit.conversations.pending_reply import PendingReplyExistsError
 from tai42_kit.settings import NotConfiguredError
 
 from tai42_channel_telegram.correlation import (
     StoredOption,
-    claim_item,
+    claim_delivery,
     get_options,
     scoped_correlation_key,
     set_options,
+    settle_delivery,
 )
 from tai42_channel_telegram.correlation import telegram_correlation_store as store
 
@@ -176,22 +178,25 @@ async def test_default_namespace_redis_url_configures_the_store(fake_redis, stub
     assert urls == ["redis://shared:6379/0"]
 
 
-async def test_an_item_is_claimed_once_for_the_dedupe_ttl(fake_redis):
-    async with claim_item("4242:rejected") as claimed:
-        assert claimed is True
-    async with claim_item("4242:rejected") as again:
-        assert again is False
+async def test_a_claimed_update_is_in_flight_then_done_for_the_dedupe_ttl(fake_redis):
+    claim = await claim_delivery("4242")
+    assert claim is not None
+    with pytest.raises(DeliveryInFlightError):
+        await claim_delivery("4242")
 
-    assert fake_redis.ttls["channel:telegram:seen:4242:rejected"] == 172_800
+    async with settle_delivery(claim):
+        pass
+
+    assert await claim_delivery("4242") is None
+    assert fake_redis.data["channel:telegram:seen:4242"] == "done"
+    assert fake_redis.ttls["channel:telegram:seen:4242"] == 172_800
 
 
-async def test_an_item_claim_is_released_when_its_processing_raises(fake_redis):
-    async def process_and_fail() -> None:
-        async with claim_item("4242:rejected") as claimed:
-            assert claimed is True
-            raise RuntimeError("notice failed")
+async def test_a_failed_update_releases_its_claim_for_the_redelivery(fake_redis):
+    claim = await claim_delivery("4242")
+    assert claim is not None
+    with pytest.raises(RuntimeError):
+        async with settle_delivery(claim):
+            raise RuntimeError("handling failed")
 
-    with pytest.raises(RuntimeError, match="notice failed"):
-        await process_and_fail()
-
-    assert "channel:telegram:seen:4242:rejected" not in fake_redis.data
+    assert await claim_delivery("4242") is not None

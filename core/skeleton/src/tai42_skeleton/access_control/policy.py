@@ -69,7 +69,7 @@ def policy_is_empty(policy: AccessPolicy) -> bool:
 
     The ONE spelling of "this principal has no policy": an unknown or deleted key reads
     back as exactly this, so every layer that must refuse such a principal (the tokenless
-    identity build, the tool edge's live re-read, the execution-key bind door, the HTTP
+    identity build, the tool edge's live re-read, the runs_as bind door, the HTTP
     backend's owner check) asks the same question and can never disagree about which
     keys exist.
     """
@@ -83,16 +83,16 @@ class PolicyEnforcer:
         """Bind ``settings`` and build the version-keyed policy cache."""
         self.settings = settings
 
-        # Cache for Policy (Static Rules). The cache is keyed on (user_id,
-        # version): ``version`` is a value the fetch ignores, so a bumped version
-        # simply yields a fresh cache slot — a cross-worker miss that re-reads the
-        # edited policy from redis instead of serving the stale cached copy.
+        # Cache for a principal's policy (its scopes and condition). The cache is keyed on
+        # (user_id, version): ``version`` is a value the fetch ignores, so a bumped version
+        # simply yields a fresh cache slot — a cross-worker miss that re-reads the edited
+        # policy from the access-control store instead of serving the stale cached copy.
         self._policies: AsyncCache[tuple[str, int], AccessPolicy] = AsyncCache(
             maxsize=settings.cache_size, ttl=settings.cache_ttl_seconds
         )
 
     async def get_policy(self, user_id: str) -> AccessPolicy:
-        """Fetch policy (scopes + rules) for a specific user (Cached).
+        """Fetch policy (scopes + condition) for a specific user (Cached).
 
         Reads the current policy version first (a cheap single-key GET) and mixes
         it into the cache key. In a multi-worker deployment a management edit

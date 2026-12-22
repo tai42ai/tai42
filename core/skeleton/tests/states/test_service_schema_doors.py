@@ -16,12 +16,12 @@ from tai42_contract.states.errors import MigrationFailedError, MigrationProgramE
 from tai42_contract.states.migration import StateMigration
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateTemplateDocument, WriteOrigin
 
-from tai42_skeleton.app import instance
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.service import StatesService
 
-from .._fakes.recording_storage import MappedStorage
-from .fake_service_store import _CHECK_RESOURCES, FakeStatesStore, _FakeApp, _subject, _template_doc
+from .fake_service_store import FakeStatesStore, _FakeApp, _subject, _template_doc
+
+pytestmark = pytest.mark.usefixtures("door_context")
 
 
 @pytest.fixture
@@ -30,9 +30,10 @@ def store() -> FakeStatesStore:
 
 
 @pytest.fixture
-def service(monkeypatch: pytest.MonkeyPatch, store: FakeStatesStore) -> Iterator[StatesService]:
+def service(
+    monkeypatch: pytest.MonkeyPatch, store: FakeStatesStore, check_resources_held: None
+) -> Iterator[StatesService]:
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
-    monkeypatch.setattr(instance.app._storage_registry, "_provider", MappedStorage(_CHECK_RESOURCES))
     with tai42_app.bound(_FakeApp()):
         yield StatesService(store=store)  # type: ignore[arg-type]
 

@@ -11,25 +11,23 @@ import asyncio
 
 import pytest
 from starlette.applications import Starlette
-from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import JSONResponse
 from starlette.routing import Route
 from starlette.testclient import TestClient
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
-from tai42_identity_redis import redis_api_key_provider as provider_module
 from tai42_identity_redis.settings import redis_identity_settings
+from tai42_kit.time_testing import wait_reached
 from tai42_kit.utils.data.string_util import hash_api_key
 
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
+from tai42_skeleton.access_control import policy_version
 from tai42_skeleton.access_control.adapter import AuthAdapter
+from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import PolicyVersionScopeMiddleware, ResourceGuardMiddleware
 from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.policy_version_scope import close_policy_version_scope, policy_version_scope
 from tai42_skeleton.access_control.settings import AccessControlSettings, access_control_settings
 
-from .conftest import FakeAccessControlPg, FakeRedis, _FakeApp, make_client_ctx, make_pg_ctx
+from .conftest import FakeAccessControlPg, FakeRedis, install_access_control_pg, install_access_control_redis
 
 _KEY = "things-key"
 _SCOPE = "things-scope"
@@ -53,30 +51,16 @@ class _CountingRedis(FakeRedis):
 
 
 @pytest.fixture
-def bound_app():
-    """Bind a fake ``tai42_app`` so the enforcer can render the (empty) condition."""
-    from tai42_contract.app import tai42_app
-
-    app = _FakeApp()
-    with tai42_app.bound(app):
-        yield app
-
-
-@pytest.fixture
 def fake(monkeypatch: pytest.MonkeyPatch) -> _CountingRedis:
     """A counting fake Redis behind every client the policy read, the bump and the identity provider open."""
     settings = access_control_settings()
-    identity_key = f"{redis_identity_settings().key_prefix}{hash_api_key(_KEY)}"
+    identity_key = redis_identity_settings().record_key(hash_api_key(_KEY))
     redis = _CountingRedis(
         settings.policy_version_key,
         strings={settings.policy_version_key: "3"},
         hashes={identity_key: {"user_id": "u1", "description": "d", "owner_user_id": "owner1"}},
     )
-    ctx = make_client_ctx(redis)
-    monkeypatch.setattr(policy_module, "client_ctx", ctx)
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", ctx)
-    monkeypatch.setattr(policy_version, "client_ctx", ctx)
-    monkeypatch.setattr(provider_module, "client_ctx", ctx)
+    install_access_control_redis(monkeypatch, redis)
     return redis
 
 
@@ -86,7 +70,7 @@ def _stack_client(monkeypatch: pytest.MonkeyPatch, fake: _CountingRedis, seen: d
     pg.add_route("/things", _SCOPE)
     pg.add_policy("u1", scopes=[_SCOPE], policy_data={OWNER_USER_ID_CLAIM: "owner1"})
     pg.add_policy("owner1", scopes=["*"])
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    install_access_control_pg(monkeypatch, pg)
     settings = access_control_settings()
 
     async def things(request):
@@ -135,7 +119,7 @@ def test_the_auth_stack_opens_the_scope_before_authentication() -> None:
     stack: list[object] = [middleware.cls for middleware in AuthAdapter(AccessControlSettings()).get_middleware()]
 
     scope_at = stack.index(PolicyVersionScopeMiddleware)
-    assert scope_at < stack.index(AuthenticationMiddleware)
+    assert scope_at < stack.index(AccessDecisionMiddleware)
     assert scope_at < stack.index(ResourceGuardMiddleware)
 
 
@@ -222,11 +206,11 @@ async def test_concurrent_scopes_hold_separate_versions(fake: _CountingRedis) ->
         with policy_version_scope():
             before = await enforcer.current_policy_version()
             first_read.set()
-            await bumped.wait()
+            await wait_reached(bumped, "the version bump")
             return before, await enforcer.current_policy_version()
 
     async def late() -> int:
-        await first_read.wait()
+        await wait_reached(first_read, "the early scope's first read")
         fake._strings[settings.policy_version_key] = "8"
         bumped.set()
         with policy_version_scope():

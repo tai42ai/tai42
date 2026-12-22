@@ -49,6 +49,7 @@ from tai42_skeleton.operations._broadcast import (
     op_start_census,
     validate_fleet_targets,
 )
+from tai42_skeleton.runs.recorded_values import named_error_text
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.recycle import RecycleReport
@@ -149,8 +150,8 @@ class _BroadcastMixin(_ConfigServiceBase):
         (:class:`~tai42_skeleton.config.recycle_roll.RollFailedError`) — runs after the persist,
         so it surfaces as a :class:`FleetBroadcastError` carrying ``report`` with the roll's
         failure named on its error (:func:`_noting_roll_failure`) and the outcome the failed roll
-        leaves as its :attr:`~FleetBroadcastError.roll`, as does the store's failed write-span
-        release ``span_release_error``, which the error carries too.
+        leaves as its :attr:`~FleetBroadcastError.roll`, as do the write exclusion's failed
+        releases ``span_release_error``, which the error carries too.
         """
         decided = _decision_report(report, writer, local)
         if self._record_reload(writer, pinned, decided):
@@ -286,9 +287,9 @@ class _BroadcastMixin(_ConfigServiceBase):
         this door's local apply and it is the slowest one in the codebase (a full epoch
         rebuild), so it is exactly the window in which a sibling's presence can fade
         unnoticed — the snapshot has to be read before the swap, hence passed in rather
-        than taken here. ``span_release_error`` is the store's failed release of the apply's write
-        span; a raised :class:`FleetBroadcastError` carries it and names it in its report's error,
-        so it is not lost behind the broadcast fault.
+        than taken here. ``span_release_error`` names the apply's write exclusion's failed
+        releases; a raised :class:`FleetBroadcastError` carries it and names it in its report's
+        error, so it is not lost behind the broadcast fault.
         """
         # The swap was this worker's reload: its result states the same fact every reload does.
         from tai42_skeleton.app.lifecycle.config_reload import awaiting_respawn
@@ -305,7 +306,7 @@ class _BroadcastMixin(_ConfigServiceBase):
                 ReloadConfig(op="reload_config"), None, local, expected_at_start=expected_at_start
             )
         except Exception as broadcast_error:
-            error = _noting_span_release(f"{type(broadcast_error).__name__}: {broadcast_error}", span_release_error)
+            error = _noting_span_release(named_error_text(broadcast_error), span_release_error)
             report = FleetResult(op="reload_config", reachable=False, error=error)
             raise await self._settle_failed_recycle(
                 FleetBroadcastError(
@@ -337,7 +338,7 @@ class _BroadcastMixin(_ConfigServiceBase):
             result = await reload_gate.run(self._admin.reload_config, reimports=True)
         except Exception as exc:
             failed = LocalApplyResult(
-                outcome=OpOutcome.failed, payload=discarded_build_statement(exc), error=f"{type(exc).__name__}: {exc}"
+                outcome=OpOutcome.failed, payload=discarded_build_statement(exc), error=named_error_text(exc)
             )
             return failed, None, exc
         return LocalApplyResult(outcome=OpOutcome.applied, payload=result), result, None
@@ -365,10 +366,10 @@ class _BroadcastMixin(_ConfigServiceBase):
         post-record remount): its failed span release is the same change's and is kept on this
         result beside this run's own.
 
-        ``span_release_error`` is the store's error when the write's exclusive span failed to
-        release after the persist. The span's exit is a post-persist step too: its failure is
-        recorded on the result and never raised here; a raised :class:`FleetBroadcastError`
-        carries it and names it in its report's error.
+        ``span_release_error`` names the write exclusion's releases that failed after the
+        persist. Its exit is a post-persist step too: its failures are recorded on the result and
+        never raised here; a raised :class:`FleetBroadcastError` carries them and names them in its
+        report's error.
 
         The writer is the bus member this process acts for: a process that is not itself a
         member (a job child a backend worker forked) runs no local reload — it has no serving
@@ -419,9 +420,9 @@ class _BroadcastMixin(_ConfigServiceBase):
             # caller treats the change as landed-but-propagation-failed and restores or
             # converges rather than half-writing. A local reload that ALSO failed is
             # noted in the report error so it is not lost behind the broadcast error.
-            error = f"{type(broadcast_error).__name__}: {broadcast_error}"
+            error = named_error_text(broadcast_error)
             if local_failure is not None:
-                error = f"{error} (local reload also failed: {type(local_failure).__name__}: {local_failure})"
+                error = f"{error} (local reload also failed: {named_error_text(local_failure)})"
             report = FleetResult(op=op_name, reachable=False, error=_noting_span_release(error, span_release_error))
             raise await self._settle_failed_recycle(
                 FleetBroadcastError(
@@ -545,10 +546,10 @@ class _BroadcastMixin(_ConfigServiceBase):
 
 
 def _noting_span_release(error: str | None, span_release_error: str | None) -> str | None:
-    """A fleet report's ``error`` with the store's failed write-span release appended, when there is one."""
+    """A fleet report's ``error`` with the write exclusion's failed releases appended, each by name, if any."""
     if span_release_error is None:
         return error
-    note = f"the store's write span also failed to release: {span_release_error}"
+    note = f"also failed to release after the write persisted: {span_release_error}"
     return note if error is None else f"{error} ({note})"
 
 
@@ -562,7 +563,7 @@ def _noting_roll_failure(report: FleetResult, roll_error: Exception, *, change: 
     named failed.
     """
     failed = report.error
-    cause = f"{type(roll_error).__name__}: {roll_error}"
+    cause = named_error_text(roll_error)
     if isinstance(roll_error, RollHandOffUnknownError):
         state = also_state = "may have been sent to its member, and its answer is not known"
     else:

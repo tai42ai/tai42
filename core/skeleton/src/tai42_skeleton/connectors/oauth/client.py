@@ -32,10 +32,11 @@ from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.net import GuardedRequestError, UrlGuardError, guarded_request
 
 from tai42_skeleton.connectors.settings import connector_engine_config
+from tai42_skeleton.runs.recorded_values import error_text
 
 if TYPE_CHECKING:
     from tai42_contract.connectors.models import UpstreamRevokeOutcome
-    from tai42_contract.connectors.providers import ProviderDescriptor
+    from tai42_contract.connectors.providers import ConnectorDescriptor
 
     from tai42_skeleton.connectors.oauth.authorization import ResolvedAuthorization, ResolvedClient
 
@@ -216,7 +217,7 @@ def validate_redirect_uri(redirect_uri: str) -> str:
 
 def build_authorize_url(
     *,
-    descriptor: ProviderDescriptor,
+    descriptor: ConnectorDescriptor,
     resolved: ResolvedAuthorization,
     client: ResolvedClient,
     scopes: list[str],
@@ -243,7 +244,9 @@ def build_authorize_url(
         params["scope"] = " ".join(scopes)
     if resolved.resource is not None:
         params["resource"] = resolved.resource
-    params.update(descriptor.extra_authorize_params)
+    sign_in = descriptor.sign_in
+    if sign_in is not None:
+        params.update(sign_in.extra_authorize_params)
     endpoint = resolved.authorization_endpoint
     # RFC 6749 §3.1: an authorization endpoint's own query component is retained.
     separator = "&" if "?" in endpoint else "?"
@@ -426,7 +429,7 @@ def _payload_error(answer: _TokenAnswer) -> str | None:
 
 async def exchange_code(
     *,
-    descriptor: ProviderDescriptor,
+    descriptor: ConnectorDescriptor,
     resolved: ResolvedAuthorization,
     client: ResolvedClient,
     code: str,
@@ -467,7 +470,7 @@ async def exchange_code(
             descriptor.id,
             exc_info=True,
         )
-        raise CodeExchangeFailedError(f"transport error: {exc}") from exc
+        raise CodeExchangeFailedError(f"transport error: {error_text(exc)}") from exc
 
     if answer.status_code != 200:
         logger.warning(
@@ -512,7 +515,7 @@ REFRESH_DEADLINE_SECONDS = OAUTH_HTTP_TIMEOUT_SECONDS
 
 
 async def _send_refresh(
-    descriptor: ProviderDescriptor, resolved: ResolvedAuthorization, form: dict[str, str], headers: dict[str, str]
+    descriptor: ConnectorDescriptor, resolved: ResolvedAuthorization, form: dict[str, str], headers: dict[str, str]
 ) -> _TokenAnswer:
     """Send the refresh request within :data:`REFRESH_DEADLINE_SECONDS`; every transport failure is transient."""
     try:
@@ -538,11 +541,11 @@ async def _send_refresh(
             descriptor.id,
             exc_info=True,
         )
-        raise TokenRefreshFailedError(f"transport error: {exc}", reason="transient") from exc
+        raise TokenRefreshFailedError(f"transport error: {error_text(exc)}", reason="transient") from exc
 
 
 def _refresh_rejection(
-    descriptor: ProviderDescriptor, answer: _TokenAnswer, client: ResolvedClient
+    descriptor: ConnectorDescriptor, answer: _TokenAnswer, client: ResolvedClient
 ) -> TokenRefreshFailedError:
     """Classify a non-200 refresh answer.
 
@@ -586,7 +589,7 @@ def _refresh_rejection(
 
 
 def _refreshed_tokens(
-    descriptor: ProviderDescriptor, answer: _TokenAnswer, *, refresh_token: str, guarded: bool
+    descriptor: ConnectorDescriptor, answer: _TokenAnswer, *, refresh_token: str, guarded: bool
 ) -> TokenResponse:
     """Parse a 200 refresh answer; a provider may omit refresh_token on refresh — the old one is kept."""
     try:
@@ -621,7 +624,7 @@ def _refreshed_tokens(
 
 async def refresh(
     *,
-    descriptor: ProviderDescriptor,
+    descriptor: ConnectorDescriptor,
     resolved: ResolvedAuthorization,
     client: ResolvedClient,
     refresh_token: str,
@@ -660,7 +663,7 @@ class RevokeOutcome:
 
 
 async def revoke(
-    *, descriptor: ProviderDescriptor, resolved: ResolvedAuthorization, client: ResolvedClient | None, token: str
+    *, descriptor: ConnectorDescriptor, resolved: ResolvedAuthorization, client: ResolvedClient | None, token: str
 ) -> RevokeOutcome:
     """Best-effort upstream token revocation at ``resolved.revocation_endpoint``.
 

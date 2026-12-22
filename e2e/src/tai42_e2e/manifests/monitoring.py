@@ -7,9 +7,8 @@ import os
 from collections.abc import Mapping
 from typing import TYPE_CHECKING
 
-from tai42_e2e.manifests.feature_env import _base_env, _llm_env, _memory_agent_state_env, _switch
+from tai42_e2e.manifests.feature_env import _base_env, _llm_env, _memory_checkpoint_env, _switch
 from tai42_e2e.manifests.tool_entries import (
-    _AGENT_ENTRIES,
     _CORE_ROUTERS,
     _PROJECTED_API_TOOLS,
     _builtin_entries,
@@ -51,35 +50,28 @@ def compose_monitoring_resources(environ: Mapping[str, str]) -> dict[str, str]:
 def build_monitoring_stack(res: StackResources, variants: Variants) -> StackConfig:
     """MULTIWORKER(1) with the langfuse monitoring plugin reading the compose-provided
     self-hosted Langfuse and writing through the compose-provided OpenTelemetry
-    collector (opt-in)."""
+    collector (opt-in). The model call's route is mounted, its model the scripted stub."""
     manifest = {
         "default_routers": "none",
         "routers_modules": [
             *_CORE_ROUTERS,
             "tai42_skeleton.routers.observability",
             "tai42_skeleton.routers.agents",
+            "tai42_skeleton.routers.model_call",
             # The runs-index deep-link list: the composed e2e reads a direct/MCP preset
             # run's ``traceId`` back off ``/api/runs`` to prove the row carries the opened
             # trace root's id end to end.
             "tai42_skeleton.routers.runs",
         ],
-        # The probe entry attaches a proxy branch and (this profile) an e2e_echo monitor
-        # branch, so proxy + prometheus + the monitor builtin must all load or extension
-        # validation aborts boot.
+        # The probe entry attaches prometheus and proxy branches, so both must load or
+        # extension validation aborts boot.
         "extensions_modules": [
             "tai42_toolbox.extensions.prometheus",
             "tai42_toolbox.extensions.proxy",
-            "tai42_skeleton.extensions.builtin.monitor",
         ],
         "monitoring_module": "tai42_monitoring_langfuse",
         "storage_module": variants.storage.module,
-        # e2e_echo_monitor traces each standalone call as a TOOL span, giving the langfuse
-        # observability test a real run to read back.
-        "tools": [_probe_tools_entry(with_backend_branches=False, with_monitor_branch=True), *_builtin_entries()],
-        # The base reference agent, traced natively through the agents plugin's
-        # monitoring callbacks, gives the observability test an agent run to read back
-        # alongside the tool run.
-        "agents": [_AGENT_ENTRIES[0]],
+        "tools": [_probe_tools_entry(with_backend_branches=False), *_builtin_entries()],
         "api_tools": _PROJECTED_API_TOOLS,
         "user_tools": ["ask", "reload_config"],
     }
@@ -107,11 +99,8 @@ def build_monitoring_stack(res: StackResources, variants: Variants) -> StackConf
     env["LANGFUSE_SECRET_KEY"] = secret_key
     env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"] = traces_endpoint
     env.update(_OTEL_ENV)
-    # The reference agent wires a checkpointer and runs on the scripted LLM/embedding
-    # stub — pin its checkpoint/store to the in-process memory provider and point its
-    # model access at the stub, exactly as the agents stack does for this agent.
-    env.update(_memory_agent_state_env())
     env.update(_llm_env(res))
+    env.update(_memory_checkpoint_env())
     return StackConfig(
         name="monitoring",
         topology=Topology.MULTIWORKER,

@@ -151,19 +151,6 @@ describe('sendMessage', () => {
     expect(isAttachmentGone(error)).toBe(true);
   });
 
-  it('names an attachment already bound to another message, not an answered question', async () => {
-    fetchMock.mockResolvedValue(
-      reply(409, { error: 'attachment already used', code: 'media_already_bound' }),
-    );
-
-    const error = (await sendMessage('site-alpha', 'x', KEY, null, [MEDIA_ID]).catch(
-      (err: unknown) => err,
-    )) as ChatApiError;
-
-    expect(error.message).toBe('That attachment was already sent with another message.');
-    expect(isAttachmentGone(error)).toBe(true);
-  });
-
   it('treats every other refusal as retryable as far as the attachment goes', async () => {
     fetchMock.mockResolvedValue(reply(400, { error: 'message text is blank' }));
 
@@ -340,10 +327,37 @@ describe('answerQuestion', () => {
     expect(init.body).toBe(JSON.stringify({ answer: true }));
   });
 
-  it('reports a question answered elsewhere in plain language', async () => {
-    fetchMock.mockResolvedValue(reply(409, { error: 'question already answered elsewhere' }));
+  it('names the end a lost answer met by its code, never the door text', async () => {
+    fetchMock.mockResolvedValueOnce(
+      reply(409, { error: 'that question was closed', code: 'question_closed' }),
+    );
+    const closed = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((closed as ChatApiError).message).toBe('That question was closed.');
 
-    await expect(answerQuestion('int-1', true)).rejects.toThrow(/already answered/i);
+    fetchMock.mockResolvedValueOnce(
+      reply(409, { error: 'that question was already answered', code: 'already_answered' }),
+    );
+    const answered = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((answered as ChatApiError).message).toBe('That question was already answered.');
+  });
+
+  it('names an expired question by its code, never the door text', async () => {
+    fetchMock.mockResolvedValueOnce(
+      reply(409, { error: 'that question expired', code: 'question_expired' }),
+    );
+    const expired = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((expired as ChatApiError).message).toBe('That question expired.');
+  });
+
+  it("names a gone question by the question doors' not-found code, not as a missing chat", async () => {
+    fetchMock.mockResolvedValueOnce(
+      reply(404, {
+        error: 'question not found',
+        code: 'question_gone',
+      }),
+    );
+    const gone = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((gone as ChatApiError).message).toBe('That question is no longer open.');
   });
 
   it('names the answer, not a message, when the door refuses the value', async () => {
@@ -492,7 +506,6 @@ describe("the route's refusal words", () => {
       session_ended: 'Session over.',
       wrong_site: 'Wrong site.',
       not_listening: 'Nobody here.',
-      already_answered: 'Done already.',
       busy: 'Hold on.',
       not_switched_on: 'Off.',
       failed: 'Broken.',
@@ -501,7 +514,6 @@ describe("the route's refusal words", () => {
       [401, 'Session over.'],
       [403, 'Wrong site.'],
       [404, 'Nobody here.'],
-      [409, 'Done already.'],
       [429, 'Hold on.'],
       [503, 'Hold on.'],
       [501, 'Off.'],
@@ -531,20 +543,41 @@ describe("the route's refusal words", () => {
     expect((refused as ChatApiError).message).toBe('Your reply was refused.');
   });
 
+  it("draws a lost answer's end from its own member", async () => {
+    mountShellWithWords({ question_closed: 'Closed by the agent.' });
+
+    fetchMock.mockResolvedValueOnce(
+      reply(409, { error: 'that question was closed', code: 'question_closed' }),
+    );
+    const closed = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((closed as ChatApiError).message).toBe('Closed by the agent.');
+  });
+
+  it('draws an expired and a gone question from their own members', async () => {
+    mountShellWithWords({ question_expired: 'Too late now.', question_gone: 'Not open any more.' });
+
+    fetchMock.mockResolvedValueOnce(
+      reply(409, { error: 'that question expired', code: 'question_expired' }),
+    );
+    const expired = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((expired as ChatApiError).message).toBe('Too late now.');
+
+    fetchMock.mockResolvedValueOnce(
+      reply(404, { error: 'question not found', code: 'question_gone' }),
+    );
+    const gone = await answerQuestion('int-1', true).catch((err: unknown) => err);
+    expect((gone as ChatApiError).message).toBe('Not open any more.');
+  });
+
   it('draws the attachment and entry-gate codes from their members', async () => {
     mountShellWithWords({
       attachment_gone: 'Attach it again.',
-      attachment_already_sent: 'Sent before.',
       entry_refused: 'Use your link.',
     });
 
     fetchMock.mockResolvedValueOnce(reply(400, { error: 'gone', code: 'media_unbindable' }));
     const gone = await sendMessage('site-alpha', 'hi', KEY).catch((err: unknown) => err);
     expect((gone as ChatApiError).message).toBe('Attach it again.');
-
-    fetchMock.mockResolvedValueOnce(reply(400, { error: 'bound', code: 'media_already_bound' }));
-    const bound = await sendMessage('site-alpha', 'hi', KEY).catch((err: unknown) => err);
-    expect((bound as ChatApiError).message).toBe('Sent before.');
 
     fetchMock.mockResolvedValueOnce(reply(403, { error: 'entry refused', code: 'entry_refused' }));
     const refused = await rotateSession('site-alpha').catch((err: unknown) => err);
@@ -554,7 +587,7 @@ describe("the route's refusal words", () => {
   it("fills {reason} with the answer door's reason and carries the reason on the error", async () => {
     mountShellWithWords({
       answer_refused: 'Not taken: {reason}',
-      answer_retries_spent: 'Closed now: {reason}',
+      answer_retries_spent: 'Closed now.',
     });
 
     fetchMock.mockResolvedValueOnce(
@@ -566,10 +599,13 @@ describe("the route's refusal words", () => {
     expect((refused as ChatApiError).code).toBe('answer_refused');
 
     fetchMock.mockResolvedValueOnce(
-      reply(400, { error: 'pick a date', code: 'answer_retries_spent', reason: 'pick a date' }),
+      reply(400, {
+        error: 'that question can no longer be answered',
+        code: 'answer_retries_spent',
+      }),
     );
     const spent = await answerQuestion('int-1', 'x').catch((err: unknown) => err);
-    expect((spent as ChatApiError).message).toBe('Closed now: pick a date');
+    expect((spent as ChatApiError).message).toBe('Closed now.');
   });
 
   it("draws the built-in refusal sentences when the route set none, never the door's error", async () => {
@@ -581,11 +617,14 @@ describe("the route's refusal words", () => {
     expect((refused as ChatApiError).reason).toBeNull();
 
     fetchMock.mockResolvedValueOnce(
-      reply(400, { error: 'too late', code: 'answer_retries_spent', reason: 'too late' }),
+      reply(400, {
+        error: 'that question can no longer be answered',
+        code: 'answer_retries_spent',
+      }),
     );
     const spent = await answerQuestion('int-1', 'x').catch((err: unknown) => err);
     expect((spent as ChatApiError).message).toBe(
-      'That answer was not accepted, and that question can no longer be answered. too late',
+      'That answer was not accepted, and that question can no longer be answered.',
     );
 
     fetchMock.mockResolvedValueOnce(reply(403, { error: 'entry refused', code: 'entry_refused' }));
@@ -610,5 +649,23 @@ describe('reactToForm', () => {
       'updating a form returned a malformed form update',
       update,
     );
+  });
+  it("names a reaction for a question no longer open by the question doors' not-found code", async () => {
+    document.body.innerHTML =
+      '<div id="root" data-api-base="/api/channels/web" data-reaction-endpoint="/react/{interaction_id}"></div>';
+    fetchMock.mockResolvedValueOnce(
+      reply(404, { error: 'question not found', code: 'question_gone' }),
+    );
+
+    const gone = await reactToForm(
+      'int-1',
+      { kind: 'field_changed', field: 'qty' },
+      {},
+      new Set(),
+    ).catch((err: unknown) => err);
+
+    expect(gone).toBeInstanceOf(ChatApiError);
+    expect((gone as ChatApiError).message).toBe('That question is no longer open.');
+    expect((gone as ChatApiError).reason).toBeNull();
   });
 });

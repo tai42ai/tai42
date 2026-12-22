@@ -22,7 +22,7 @@ FastMCP + feature collaborators (the ``ServingCore``), the per-epoch in-flight
 accounting, and the periodic loops that must retire with it.
 
 FORK INVARIANT (canonical statement in ``tai42_kit.fork_gate``): the build's
-``rebuild`` step re-imports the manifest modules (``import_or_reload_package``), so while
+``rebuild`` step re-imports the manifest modules (``tai42_skeleton.app.importer``), so while
 a build runs no backend child may be FORKED and no in-process job may RUN — a child
 forked mid-reimport deadlocks on an inherited ``importlib`` per-module lock. Every route
 into a build goes through ``reload_gate.run(..., reimports=True)``, which holds
@@ -300,7 +300,7 @@ class Epoch:
         """Register a cancel-and-await callback for a periodic loop this generation owns.
 
         Covers the marketplace advisories poll, the conversations delivery sweep, the hook-runs
-        sweep and the states outbox sweep. Every registered loop is cancelled when the
+        sweep, the states outbox sweep and the sandbox reap loop. Every registered loop is cancelled when the
         epoch retires, so a retired generation leaves no timer running against the
         fresh one.
         """
@@ -644,12 +644,9 @@ async def _discard_build(
     committed state: the staged registrations are discarded, the env is restored
     (:func:`~tai42_skeleton.app.applied_env.restore_env`), the respawn-class bindings a settings
     group the build registered made are dropped
-    (:func:`~tai42_kit.settings.restore_respawn_class_bindings`), the settings accessor cache is cleared,
-    and the route index is re-derived from the live route registry (a partial reimport may have
-    added routes — the spine route registry dedups and is never rolled back). A lifespan the
-    build entered belongs to the discarded generation and is closed with it.
+    (:func:`~tai42_kit.settings.restore_respawn_class_bindings`), and the settings accessor cache is
+    cleared. A lifespan the build entered belongs to the discarded generation and is closed with it.
     """
-    from tai42_skeleton.access_control.role_gate import reset_route_index
     from tai42_skeleton.app.registry_staging import abort_staging_all
     from tai42_skeleton.tools.binding.surface import bump_tool_surface_generation
 
@@ -660,7 +657,6 @@ async def _discard_build(
     restore_env(snapshot, loaded_before)
     restore_respawn_class_bindings(bindings_before)
     reset_all_settings()
-    reset_route_index()
     await new_epoch.close_transports()
 
 
@@ -688,10 +684,9 @@ async def build_and_swap_epoch(
     proposed_env: Mapping[str, str],
     *,
     ownership: DeploymentOwnership,
-    bring_credentials_up_to_date: Callable[[], Awaitable[Any]] | None = None,
     rebuild: Callable[[Epoch], Awaitable[Any]] | None = None,
     build_serving_app: Callable[[Epoch], Awaitable[ASGIApp]] | None = None,
-    establish_background_loops: Callable[[], Awaitable[None]] | None = None,
+    run_post_swap_handlers: Callable[[], Awaitable[None]] | None = None,
     drain_deadline: float | None = None,
 ) -> Epoch:
     """Build a fresh serving epoch under ``proposed_env`` and swap it in atomically.
@@ -702,8 +697,6 @@ async def build_and_swap_epoch(
 
     Protocol:
 
-    - first, on the still-free serving loop and under the live settings, bring up to date the credentials
-      the build's listing needs (``bring_credentials_up_to_date``): the build blocks the loop it refreshes on;
     - snapshot ``os.environ``, apply ``proposed_env`` (removed-key reconciled), and
       clear the accessor cache with ``reset_all_settings`` so the build reads it;
     - build the new serving surface OFF TO THE SIDE — ``rebuild`` re-initialises the
@@ -717,9 +710,8 @@ async def build_and_swap_epoch(
       cancelled, in-flight work + supervisors drained, transports closed once the work
       that drives or waits on the reload gate has answered, retired pools closed, and its
       settings swept for stale-config leaks once its serving surface is collected),
-      and establish the new generation's loop-affine background loops on THIS serving
-      loop (registered with the new epoch). The applied env STAYS live; the caller
-      persists it;
+      and run the post-swap handlers on THIS serving loop. The applied env STAYS live; the
+      caller persists it;
     - FAILURE: the half-built epoch is DISCARDED (a lifespan it entered is closed),
       ``os.environ`` is restored from the snapshot (restore-on-failure only,
       :func:`~tai42_skeleton.app.applied_env.restore_env`),
@@ -727,14 +719,12 @@ async def build_and_swap_epoch(
       as a discarded build's failure
       (:func:`~tai42_skeleton.app.discarded_build.is_discarded_build_failure`).
 
-    The ``bring_credentials_up_to_date`` / ``rebuild`` / ``build_serving_app`` / ``establish_background_loops``
+    The ``rebuild`` / ``build_serving_app`` / ``run_post_swap_handlers``
     seams default to the running app; injectable so the build/swap/discard contract is exercised in isolation.
     """
     from tai42_skeleton.app.registry_staging import commit_staging_all
 
-    await (bring_credentials_up_to_date or epoch_defaults.default_bring_credentials_up_to_date)()
-
-    establish_background_loops = establish_background_loops or epoch_defaults.default_establish_background_loops
+    run_post_swap_handlers = run_post_swap_handlers or epoch_defaults.default_run_post_swap_handlers
     build = await _build_epoch(proposed_env, ownership, rebuild, build_serving_app)
     new_epoch, serving_app, settings_mark = build.epoch, build.serving_app, build.settings_mark
 
@@ -753,9 +743,7 @@ async def build_and_swap_epoch(
     # serving was built under.
     bind_unbound_respawn_class_env()
     await retire_epoch(old_epoch, retired, drain_deadline)
-    # Post-swap, ON the serving loop: (re)establish this generation's loop-affine
-    # background loops and register them with the now-current epoch. Runs AFTER the
-    # retire cancelled the previous generation's loops, so there is no cross-generation
-    # overlap and no timer outlives its epoch.
-    await _outside_any_request(establish_background_loops)
+    # AFTER the retire cancelled the previous generation's loops, so a loop a handler starts
+    # never overlaps the previous generation's.
+    await _outside_any_request(run_post_swap_handlers)
     return new_epoch

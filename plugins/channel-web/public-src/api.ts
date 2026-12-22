@@ -1,5 +1,5 @@
 /**
- * The chat page's HTTP seam onto its own public doors under this deployment's
+ * The chat page's HTTP seam onto its own public routes under this deployment's
  * web-channel mount.
  *
  * There is NO credential to attach: the visitor's `tai_web_session` cookie is
@@ -80,21 +80,15 @@ export function isStoreOff(error: unknown): boolean {
   return error instanceof ChatApiError && error.code === STORE_OFF_CODE;
 }
 
-/** The message door's codes for an attachment it can no longer bind to the message:
- * its pending record expired or was never this visitor's, or it is already bound to
- * another message. */
-const ATTACHMENT_GONE_CODES: ReadonlySet<string> = new Set([
-  'media_unbindable',
-  'media_already_bound',
-]);
+/** The message door's code for an attachment it can no longer bind to the message:
+ * its pending record expired or was never this visitor's. */
+const ATTACHMENT_GONE_CODE = 'media_unbindable';
 
 /** True when a send was refused because one of its attachments can no longer be
  * bound. Terminal for that one message: re-sending the same ids can only be refused
  * again, so the bubble says the attachment is gone instead of offering a retry. */
 export function isAttachmentGone(error: unknown): boolean {
-  return (
-    error instanceof ChatApiError && error.code !== null && ATTACHMENT_GONE_CODES.has(error.code)
-  );
+  return error instanceof ChatApiError && error.code === ATTACHMENT_GONE_CODE;
 }
 
 /**
@@ -131,12 +125,17 @@ const CODE_MEMBERS: ReadonlyMap<string, TransportMember> = new Map(
     // An attachment the door can no longer bind is refused on every re-send of the
     // same ids: the sentence names the one thing that changes the outcome.
     media_unbindable: 'attachment_gone',
-    media_already_bound: 'attachment_already_sent',
     // The rotate door refuses a new conversation on a gated route without a live code.
     entry_refused: 'entry_refused',
     // The answer door refused the answer's content; the door's reason fills `{reason}`.
     [ANSWER_REFUSED_CODE]: 'answer_refused',
     [ANSWER_RETRIES_SPENT_CODE]: 'answer_retries_spent',
+    // The answer did not land: the sentence names the state the card shows, its badge or
+    // its clock; the question doors' not-found names no cause.
+    already_answered: 'already_answered',
+    question_closed: 'question_closed',
+    question_expired: 'question_expired',
+    question_gone: 'question_gone',
   } satisfies Record<string, TransportMember>),
 );
 
@@ -149,7 +148,6 @@ function statusMember(status: number): TransportMember {
   // top-level navigation, never a fetch from this bundle, so it cannot land here.)
   if (status === 403) return 'wrong_site';
   if (status === 404) return 'not_listening';
-  if (status === 409) return 'already_answered';
   if (status === 429 || status === 503) return 'busy';
   if (status === 501) return 'not_switched_on';
   // The body never reached the door's field rules — it was refused at the size cap

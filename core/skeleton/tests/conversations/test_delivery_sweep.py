@@ -7,252 +7,180 @@ lapsed, never while another's is live."""
 from __future__ import annotations
 
 import asyncio
-import inspect
 import time
 
 import pytest
-from tai42_contract.channels import ChannelDeliveryError, ChannelInputError, SendOutcome
-from tests._helpers import AddressingChannel
+from tai42_kit.time_testing import poll_until
 
 from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_sweep as delivery_sweep_module
-from tai42_skeleton.conversations import ledger as ledger_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import turn as turn_module
-from tai42_skeleton.conversations.models import ConversationRecord, ConversationsIndexLayoutError, DeliveryStatus
+from tai42_skeleton.conversations.models import ConversationsIndexLayoutError, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import FakeManager, create_record, sent
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .conftest import (
+    FakeManager,
+    _FakeApp,
+    create_record,
+    sent,
+)
+from .delivery_harness import (
+    ScriptedSendChannel,
+    answered_channel_record,
+    delivery_claim,
+    delivery_redis,
+    delivery_settings_env,
+    drain_spawned_deliveries,
+    leftover_deliveries_cancelled,
+    no_grace_timers,
+    pass_delivery_lease,
+    stored_record,
+)
+from .fake_record_redis import FakeRecordRedis
+
+pytestmark = pytest.mark.usefixtures(
+    delivery_redis.__name__,
+    delivery_settings_env.__name__,
+    no_grace_timers.__name__,
+    leftover_deliveries_cancelled.__name__,
+)
 
 #: Every answer in this module is chunked at this width, so a handful of characters makes
 #: a genuinely multi-chunk send.
-_CHUNK_CHARS = 10
-
-
-class WorkerDiedError(RuntimeError):
-    """What a channel raises to stand in for the worker vanishing mid-send — not a
-    ``ChannelDeliveryError``, so the executor does not turn it into a ``failed`` record."""
-
-
-class FakeChannel(AddressingChannel):
-    """Records every chunk it is asked to send. ``crash_on`` abandons the send on the nth
-    chunk (a dead worker), ``fail_on`` refuses it the way a provider does, ``input_fail_on``
-    permanently refuses its shape (a ``ChannelInputError``), and ``hang_on`` never returns
-    from it (a send still in flight)."""
-
-    def __init__(
-        self,
-        prefix: str = "out",
-        *,
-        crash_on: int | None = None,
-        fail_on: int | None = None,
-        input_fail_on: int | None = None,
-        hang_on: int | None = None,
-        watch=None,
-    ) -> None:
-        self.sends: list[str] = []
-        self._prefix = prefix
-        self._crash_on = crash_on
-        self._fail_on = fail_on
-        self._input_fail_on = input_fail_on
-        self._hang_on = hang_on
-        self._watch = watch
-
-    async def notify(self, notification) -> SendOutcome:
-        self.sends.append(notification.message)
-        if self._watch is not None:
-            watched = self._watch()
-            if inspect.isawaitable(watched):
-                await watched
-        if self._crash_on is not None and len(self.sends) == self._crash_on:
-            raise WorkerDiedError("the worker died mid-send")
-        if self._fail_on is not None and len(self.sends) == self._fail_on:
-            raise ChannelDeliveryError("the provider refused the chunk")
-        if self._input_fail_on is not None and len(self.sends) == self._input_fail_on:
-            raise ChannelInputError("the provider cannot render the chunk")
-        if self._hang_on is not None and len(self.sends) == self._hang_on:
-            await asyncio.Event().wait()
-        return self.outcome(notification, [f"{self._prefix}-{len(self.sends)}"])
-
-
-class _FakeChannels:
-    def __init__(self, channel: FakeChannel) -> None:
-        self._channel = channel
-
-    def get(self, name: str) -> FakeChannel:
-        return self._channel
-
-
-class _FakeDeliveryApp:
-    def __init__(self, channel: FakeChannel) -> None:
-        self.channels = _FakeChannels(channel)
-
-
-@pytest.fixture(autouse=True)
-def _conversations_env(monkeypatch):
-    monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
-    monkeypatch.setenv("CONVERSATIONS_DELIVERY_CLAIM_LEASE_SECONDS", "120")
-    monkeypatch.setenv("CONVERSATIONS_MAX_MESSAGE_CHARS", f'{{"twilio": {_CHUNK_CHARS}}}')
-
-
-@pytest.fixture(autouse=True)
-def _no_grace_timers(monkeypatch):
-    """The hour-long fallback confirmation a completed channel send schedules is a
-    different mechanism; stubbing it keeps these tests to the send itself."""
-
-    async def _noop(message_id: str, grace_seconds: float) -> None:
-        return None
-
-    monkeypatch.setattr(delivery_module, "_confirm_after_grace", _noop)
-
-
-@pytest.fixture(autouse=True)
-def _drop_leftover_tasks():
-    yield
-    for task in list(delivery_module._DELIVERY_TASKS):
-        task.cancel()
-    delivery_module._DELIVERY_TASKS.clear()
 
 
 @pytest.fixture
-def fake(monkeypatch) -> FakeRecordRedis:
-    """One faked redis behind both the record store and the send ledger, so a test reads
-    the same keyspace the executor writes through."""
-    backing = FakeRecordRedis()
-    monkeypatch.setattr(records_module, "client_ctx", make_record_client_ctx(backing))
-    monkeypatch.setattr(ledger_module, "client_ctx", make_record_client_ctx(backing))
-    return backing
-
-
-@pytest.fixture
-def store(fake: FakeRecordRedis) -> ConversationRecordStore:
+def store(delivery_redis: FakeRecordRedis) -> ConversationRecordStore:
     return ConversationRecordStore(ConversationsSettings())
 
 
-def _record(message_id: str, answer: str) -> ConversationRecord:
-    now = time.time()
-    return ConversationRecord(
-        message_id=message_id,
-        route_name="line",
-        door="channel",
-        thread_id=f"bridge:line:{message_id}",
-        client_address="+15550002222",
-        channel="twilio",
-        our_identity="+15550001111",
-        origin="client",
-        inbound_text=f"ask {message_id}",
-        answer_status="answered",
-        answer=answer,
-        created_at=now,
-        updated_at=now,
-    )
-
-
 def _wire_channel(monkeypatch, channel) -> None:
-    monkeypatch.setattr(delivery_module, "tai42_app", _FakeDeliveryApp(channel))
-
-
-def _claim(fake: FakeRecordRedis, message_id: str) -> tuple[str, float]:
-    """The record's live lease as ``(token, expiry)``; an empty token when it is free."""
-    raw = fake._hashes[ConversationsSettings().keyspace.record_key(message_id)]["claim"]
-    if not raw:
-        return "", 0.0
-    token, expiry = raw.split(":", 1)
-    return token, float(expiry)
-
-
-async def _drain_spawned(store: ConversationRecordStore) -> None:
-    """Await every delivery the sweep spawned."""
-    pending = [task for task in delivery_module._DELIVERY_TASKS if not task.done()]
-    if pending:
-        await asyncio.gather(*pending)
-
-
-async def _get(store: ConversationRecordStore, message_id: str) -> ConversationRecord:
-    record = await store.get_record(message_id)
-    assert record is not None
-    return record
+    monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
 
 
 # -- the periodic sweep reclaims what a dead worker left -----------------------
 
 
-async def test_sweep_redrives_a_record_whose_lease_has_lapsed(monkeypatch, fake, store):
+async def test_sweep_redrives_a_record_whose_lease_has_lapsed(monkeypatch, delivery_redis, store):
     """A worker took the lease and died before sending anything. Once that lease lapses
     the sweep re-drives the record and the answer finally goes out — the boot re-drive
     alone would have found the lease still live and given up for the life of the process.
     """
-    channel = FakeChannel()
+    channel = ScriptedSendChannel()
     _wire_channel(monkeypatch, channel)
-    await create_record(store, _record("m-dead", "the answer"))
+    await create_record(store, answered_channel_record("m-dead", "the answer"))
     # The dead worker's lease, taken 200s ago under a 120s lease: long lapsed.
     assert await store.claim_delivery("m-dead", time.time() - 200, "dead-worker", 120) == 1
+    pass_delivery_lease(monkeypatch)
 
     await delivery_module.sweep_stalled_deliveries()
-    await _drain_spawned(store)
+    await drain_spawned_deliveries()
 
     assert channel.sends == ["the answer"]
-    assert (await _get(store, "m-dead")).delivery_status is DeliveryStatus.PROVISIONAL
+    assert (await stored_record(store, "m-dead")).delivery_status is DeliveryStatus.PROVISIONAL
 
 
-async def test_sweep_leaves_another_workers_live_lease_alone(monkeypatch, fake, store):
+async def test_sweep_leaves_another_workers_live_lease_alone(monkeypatch, delivery_redis, store):
     """Under the supported multi-worker deployment a lease found pending may be somebody
     else's send in flight. The sweep must not steal it."""
-    channel = FakeChannel()
+    channel = ScriptedSendChannel()
     _wire_channel(monkeypatch, channel)
-    await create_record(store, _record("m-live", "the answer"))
+    await create_record(store, answered_channel_record("m-live", "the answer"))
     assert await store.claim_delivery("m-live", time.time(), "other-worker", 120) == 1
+    pass_delivery_lease(monkeypatch)
 
     await delivery_module.sweep_stalled_deliveries()
-    await _drain_spawned(store)
+    await drain_spawned_deliveries()
 
     assert channel.sends == []
-    assert (await _get(store, "m-live")).delivery_status is DeliveryStatus.PENDING_DELIVERY
-    assert _claim(fake, "m-live")[0] == "other-worker"
+    assert (await stored_record(store, "m-live")).delivery_status is DeliveryStatus.PENDING_DELIVERY
+    assert delivery_claim(delivery_redis, "m-live")[0] == "other-worker"
 
 
-async def test_sweep_confirms_a_provisional_record_past_its_grace(monkeypatch, fake, store):
+async def _reply_minted(store: ConversationRecordStore, message_id: str) -> None:
+    """A record written with its answer, as a session's reply is."""
+    await create_record(store, answered_channel_record(message_id, "the answer"))
+
+
+async def _late_answer_minted(store: ConversationRecordStore, message_id: str) -> None:
+    """The answer of a message whose turn ran past the delivery lease, written now."""
+    answered = answered_channel_record(message_id, "the answer")
+    accepted_at = answered.created_at - store.settings.delivery_claim_lease_seconds - 60
+    intake = {"delivery_status": DeliveryStatus.ACCEPTED, "answer_status": None, "answer": None}
+    accepted = answered.model_copy(update={**intake, "created_at": accepted_at, "updated_at": accepted_at})
+    await create_record(store, accepted, intake_token="turn-worker")
+    assert await store.complete_turn(answered.model_copy(update={"created_at": accepted_at})) == 1
+
+
+@pytest.mark.parametrize("mint", [_reply_minted, _late_answer_minted])
+@pytest.mark.parametrize("recovery", [delivery_module.sweep_stalled_deliveries, delivery_module.redrive_pending])
+async def test_a_record_a_pass_leaves_to_its_minting_worker_is_driven_by_a_sweep_once_the_lease_has_passed(
+    monkeypatch, delivery_redis, store, recovery, mint
+):
+    """Its worker may still be on the way to its claim, so neither pass drives a record this young; where that
+    worker died instead, a later sweep sends the answer."""
+    channel = ScriptedSendChannel()
+    _wire_channel(monkeypatch, channel)
+    await mint(store, "m-minted")
+
+    await recovery()
+    await drain_spawned_deliveries()
+
+    assert channel.sends == []
+    assert delivery_claim(delivery_redis, "m-minted")[0] == ""
+    assert (await stored_record(store, "m-minted")).delivery_status is DeliveryStatus.PENDING_DELIVERY
+
+    pass_delivery_lease(monkeypatch)
+    await delivery_module.sweep_stalled_deliveries()
+    await drain_spawned_deliveries()
+
+    assert channel.sends == ["the answer"]
+    assert (await stored_record(store, "m-minted")).delivery_status is DeliveryStatus.PROVISIONAL
+
+
+async def test_sweep_confirms_a_provisional_record_past_its_grace(monkeypatch, delivery_redis, store):
     """The worker that scheduled the fallback confirmation died holding it, so nothing in
     the process would ever close the record. The sweep does."""
-    _wire_channel(monkeypatch, FakeChannel())
-    await create_record(store, _record("m-prov", "the answer"))
+    _wire_channel(monkeypatch, ScriptedSendChannel())
+    await create_record(store, answered_channel_record("m-prov", "the answer"))
     # Sent a whole grace window (and a second) ago, so its grace has run out.
     sent_at = time.time() - ConversationsSettings().delivery_grace_seconds - 1
     await store.mark_provisional("m-prov", sent("out-1"), 1, sent_at, "tok")
 
     await delivery_module.sweep_stalled_deliveries()
-    await _drain_spawned(store)
+    await drain_spawned_deliveries()
 
-    assert (await _get(store, "m-prov")).delivery_status is DeliveryStatus.DELIVERED
+    assert (await stored_record(store, "m-prov")).delivery_status is DeliveryStatus.DELIVERED
 
 
-async def test_sweep_does_not_confirm_a_provisional_record_still_within_grace(monkeypatch, fake, store):
-    _wire_channel(monkeypatch, FakeChannel())
-    await create_record(store, _record("m-young", "the answer"))
+async def test_sweep_does_not_confirm_a_provisional_record_still_within_grace(monkeypatch, delivery_redis, store):
+    _wire_channel(monkeypatch, ScriptedSendChannel())
+    await create_record(store, answered_channel_record("m-young", "the answer"))
     await store.mark_provisional("m-young", sent("out-1"), 1, time.time(), "tok")
 
     await delivery_module.sweep_stalled_deliveries()
-    await _drain_spawned(store)
+    await drain_spawned_deliveries()
 
-    assert (await _get(store, "m-young")).delivery_status is DeliveryStatus.PROVISIONAL
+    assert (await stored_record(store, "m-young")).delivery_status is DeliveryStatus.PROVISIONAL
 
 
-async def test_sweep_fails_a_record_that_has_spent_every_attempt(monkeypatch, fake, store):
+async def test_sweep_fails_a_record_that_has_spent_every_attempt(monkeypatch, delivery_redis, store):
     """A record no re-drive can finish must not be swept forever: once its attempts are
     spent it becomes a loud, retained ``failed`` instead."""
-    channel = FakeChannel()
+    channel = ScriptedSendChannel()
     _wire_channel(monkeypatch, channel)
-    await create_record(store, _record("m-spent", "the answer"))
+    await create_record(store, answered_channel_record("m-spent", "the answer"))
     for _ in range(ConversationsSettings().delivery_max_attempts):
         await store.bump_attempt("m-spent")
+    pass_delivery_lease(monkeypatch)
 
     await delivery_module.sweep_stalled_deliveries()
-    await _drain_spawned(store)
+    await drain_spawned_deliveries()
 
     assert channel.sends == []
-    assert (await _get(store, "m-spent")).delivery_status is DeliveryStatus.FAILED
+    assert (await stored_record(store, "m-spent")).delivery_status is DeliveryStatus.FAILED
 
 
 # -- the periodic loop drives both recovery passes -----------------------------
@@ -287,10 +215,7 @@ async def test_the_periodic_loop_runs_every_recovery_pass(monkeypatch):
     monkeypatch.setattr(records_module.ConversationRecordStore, "prune_expired_terminal_indexes", _prune_pass)
 
     loop = asyncio.create_task(delivery_sweep_module._sweep_loop(0.01))
-    for _ in range(200):
-        if ran.count("prune") >= 2:
-            break
-        await asyncio.sleep(0.01)
+    await poll_until(lambda: ran.count("prune") >= 2)
     loop.cancel()
     with pytest.raises(asyncio.CancelledError):
         await loop
@@ -361,13 +286,13 @@ async def test_stopping_the_sweep_cancels_and_clears_it(monkeypatch):
     await delivery_sweep_module.stop_delivery_sweep()  # nothing running: a clean no-op
 
 
-async def test_sweep_moves_unrecoverable_row_to_failed(monkeypatch, fake, store):
+async def test_sweep_moves_unrecoverable_row_to_failed(monkeypatch, delivery_redis, store):
     """A corrupt ``pending_delivery`` index member the sweep cannot parse is moved to the
     terminal ``failed`` state, so it leaves the pending scan for good and surfaces on the
-    admin failed listing as an unreadable row — never re-skipped every pass."""
-    _wire_channel(monkeypatch, FakeChannel())
+    failed-delivery listing as an unreadable row — never re-skipped every pass."""
+    _wire_channel(monkeypatch, ScriptedSendChannel())
     settings = ConversationsSettings()
-    fake.seed_hash(
+    delivery_redis.seed_hash(
         settings.keyspace.record_key("bad"),
         {
             "data": "{not json",
@@ -378,12 +303,12 @@ async def test_sweep_moves_unrecoverable_row_to_failed(monkeypatch, fake, store)
             "updated_at": "1",
         },
     )
-    await fake.zadd(settings.keyspace.status_index_key("pending_delivery"), {"bad": float("inf")})
+    await delivery_redis.zadd(settings.keyspace.status_index_key("pending_delivery"), {"bad": float("inf")})
 
     await delivery_module.sweep_stalled_deliveries()
-    await _drain_spawned(store)
+    await drain_spawned_deliveries()
 
-    assert fake._hashes[settings.keyspace.record_key("bad")]["delivery_status"] == "failed"
+    assert delivery_redis._hashes[settings.keyspace.record_key("bad")]["delivery_status"] == "failed"
     assert [w.message_id for w in await store.pending_work(due_only=False)] == []
     failed = await store.list_by_status(frozenset({DeliveryStatus.FAILED}))
     assert failed.items == []
@@ -394,52 +319,54 @@ async def test_sweep_moves_unrecoverable_row_to_failed(monkeypatch, fake, store)
 
 
 async def _provisional(store: ConversationRecordStore, message_id: str, sent_at: float) -> None:
-    await create_record(store, _record(message_id, "the answer"))
+    await create_record(store, answered_channel_record(message_id, "the answer"))
     await store.mark_provisional(message_id, sent("out-1"), 1, sent_at, "tok")
 
 
-def _count_row_reads(fake: FakeRecordRedis) -> list[str]:
+def _count_row_reads(delivery_redis: FakeRecordRedis) -> list[str]:
     reads: list[str] = []
-    real = fake.hgetall
+    real = delivery_redis.hgetall
 
     async def hgetall(key: str) -> dict[str, str]:
         reads.append(key.rsplit(":", 1)[-1])
         return await real(key)
 
-    fake.hgetall = hgetall  # type: ignore[method-assign]
+    delivery_redis.hgetall = hgetall  # type: ignore[method-assign]
     return reads
 
 
-async def test_a_provisional_record_is_indexed_at_its_grace_deadline(fake, store):
+async def test_a_provisional_record_is_indexed_at_its_grace_deadline(delivery_redis, store):
     settings = ConversationsSettings()
     sent_at = time.time()
     await _provisional(store, "m-prov", sent_at)
 
-    score = await fake.zscore(settings.keyspace.status_index_key(DeliveryStatus.PROVISIONAL.value), "m-prov")
-    grace_deadline = float(fake._hashes[settings.keyspace.record_key("m-prov")]["grace_deadline"])
+    score = await delivery_redis.zscore(settings.keyspace.status_index_key(DeliveryStatus.PROVISIONAL.value), "m-prov")
+    grace_deadline = float(delivery_redis._hashes[settings.keyspace.record_key("m-prov")]["grace_deadline"])
     assert score == pytest.approx(sent_at + settings.delivery_grace_seconds)
     assert score == grace_deadline
 
 
-async def test_the_periodic_sweep_reads_only_the_due_provisional_records(monkeypatch, fake, store):
-    _wire_channel(monkeypatch, FakeChannel())
+async def test_the_periodic_sweep_reads_only_the_due_provisional_records(monkeypatch, delivery_redis, store):
+    _wire_channel(monkeypatch, ScriptedSendChannel())
     grace = ConversationsSettings().delivery_grace_seconds
     await _provisional(store, "m-due", time.time() - grace - 1)
     for index in range(3):
         await _provisional(store, f"m-young-{index}", time.time())
-    reads = _count_row_reads(fake)
+    reads = _count_row_reads(delivery_redis)
 
     await delivery_module.sweep_stalled_deliveries()
-    await _drain_spawned(store)
+    await drain_spawned_deliveries()
 
     assert [read for read in reads if read.startswith("m-young")] == []
-    assert (await _get(store, "m-due")).delivery_status is DeliveryStatus.DELIVERED
+    assert (await stored_record(store, "m-due")).delivery_status is DeliveryStatus.DELIVERED
     for index in range(3):
-        assert (await _get(store, f"m-young-{index}")).delivery_status is DeliveryStatus.PROVISIONAL
+        assert (await stored_record(store, f"m-young-{index}")).delivery_status is DeliveryStatus.PROVISIONAL
 
 
-async def test_the_boot_redrive_reads_every_provisional_record_and_reschedules_the_young(monkeypatch, fake, store):
-    _wire_channel(monkeypatch, FakeChannel())
+async def test_the_boot_redrive_reads_every_provisional_record_and_reschedules_the_young(
+    monkeypatch, delivery_redis, store
+):
+    _wire_channel(monkeypatch, ScriptedSendChannel())
     grace = ConversationsSettings().delivery_grace_seconds
     await _provisional(store, "m-due", time.time() - grace - 1)
     await _provisional(store, "m-young", time.time())
@@ -449,27 +376,29 @@ async def test_the_boot_redrive_reads_every_provisional_record_and_reschedules_t
         rescheduled.append(message_id)
 
     monkeypatch.setattr(delivery_module, "_confirm_after_grace", _record_reschedule)
-    reads = _count_row_reads(fake)
+    reads = _count_row_reads(delivery_redis)
 
     await delivery_module.redrive_pending()
-    await _drain_spawned(store)
+    await drain_spawned_deliveries()
 
     assert {"m-due", "m-young"} <= set(reads)
     assert rescheduled == ["m-young"]
-    assert (await _get(store, "m-due")).delivery_status is DeliveryStatus.DELIVERED
+    assert (await stored_record(store, "m-due")).delivery_status is DeliveryStatus.DELIVERED
 
 
-async def test_a_provisional_member_indexed_without_its_deadline_refuses_the_boot_redrive(monkeypatch, fake, store):
-    _wire_channel(monkeypatch, FakeChannel())
+async def test_a_provisional_member_indexed_without_its_deadline_refuses_the_boot_redrive(
+    monkeypatch, delivery_redis, store
+):
+    _wire_channel(monkeypatch, ScriptedSendChannel())
     await _provisional(store, "m-old-layout", time.time())
     key = ConversationsSettings().keyspace.status_index_key(DeliveryStatus.PROVISIONAL.value)
-    await fake.zadd(key, {"m-old-layout": float("inf")})
+    await delivery_redis.zadd(key, {"m-old-layout": float("inf")})
 
     with pytest.raises(ConversationsIndexLayoutError, match="m-old-layout"):
         await delivery_module.redrive_pending()
 
 
-async def test_the_status_listing_lists_every_provisional_record(monkeypatch, fake, store):
+async def test_the_status_listing_lists_every_provisional_record(monkeypatch, delivery_redis, store):
     grace = ConversationsSettings().delivery_grace_seconds
     await _provisional(store, "m-due", time.time() - grace - 1)
     await _provisional(store, "m-young", time.time())

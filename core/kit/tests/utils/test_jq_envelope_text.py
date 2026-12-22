@@ -1,4 +1,4 @@
-"""The evaluation envelope reaches jq as JSON text, from orjson where it matches ``json.dumps``, else from it."""
+"""The evaluation envelope reaches jq as JSON text, the text ``json.dumps`` gives but for its stated changes."""
 
 import collections
 import dataclasses
@@ -10,11 +10,8 @@ import math
 import uuid
 from typing import Any, NamedTuple
 
-import pytest
-
-pytest.importorskip("jq")
-
 import numpy as np
+import pytest
 
 from tai42_kit.utils.data.jq_util import run_jq_bounded, run_jq_first
 from tai42_kit.utils.data.jq_worker import JqSource, compile_jq, envelope
@@ -197,10 +194,14 @@ class TestKeyParity:
             await run_jq_first(".", payload)
         assert str(exc.value) == "Object of type Decimal is not JSON serializable"
 
-    async def test_an_int_key_beside_a_plain_enum_value_raises_todays_text(self):
-        with pytest.raises(TypeError) as exc:
-            await run_jq_first(".", {1: "a", "e": _Plain.X})
-        assert str(exc.value) == "Object of type _Plain is not JSON serializable"
+    async def test_an_int_key_changes_no_value_beside_it(self):
+        payload = {1: "a", "e": _Plain.X, "n": math.inf, "u": uuid.UUID(int=1)}
+        assert await run_jq_first(".", payload) == {"1": "a", "e": "x", "n": None, "u": str(uuid.UUID(int=1))}
+
+    @pytest.mark.parametrize("payload", [{"a": "\ud800"}, {1: "\ud800"}], ids=["text_keys", "int_key"])
+    async def test_a_lone_surrogate_is_refused(self, payload):
+        with pytest.raises(TypeError, match="surrogates not allowed"):
+            await run_jq_first(".", payload)
 
 
 def _nested_dicts(depth: int) -> Any:
@@ -227,35 +228,6 @@ class TestNestingDepth:
     async def test_a_moderately_deep_envelope_gives_todays_result(self, build):
         payload = build(200)
         assert await run_jq_first(".", payload) == _through_json_dumps(payload)
-
-
-class TestJsonDumpsRunsOnlyOnTheFallbackTexts:
-    @pytest.fixture
-    def dumps_calls(self, monkeypatch):
-        calls: list[Any] = []
-        real = json.dumps
-
-        def _spy(obj, *args, **kwargs):
-            calls.append(obj)
-            return real(obj, *args, **kwargs)
-
-        monkeypatch.setattr(json, "dumps", _spy)
-        return calls
-
-    async def test_an_all_str_key_envelope_never_reaches_json_dumps(self, dumps_calls):
-        await run_jq_first(".", {"a": [1, 2.5, "s", None, True], "b": _VALUES["namedtuple"]})
-        await run_jq_first(".", _nested_dicts(200))
-        await run_jq_bounded(".[]", [1, 2], limit=2)
-        assert dumps_calls == []
-
-    @pytest.mark.parametrize(
-        "payload",
-        [{1: "int key"}, {"big": 2**70}, _nested_dicts(300), _nested_lists(300)],
-        ids=["non_str_key", "big_int", "deep_dicts", "deep_lists"],
-    )
-    async def test_a_fallback_text_sends_the_envelope_to_json_dumps_once(self, dumps_calls, payload):
-        await run_jq_first(".", payload)
-        assert len(dumps_calls) == 1
 
 
 class TestEnvelopeShape:

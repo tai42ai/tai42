@@ -14,20 +14,26 @@ from tai42_contract.conversations import (
     ConversationRouteCreate,
     ReplyTexts,
 )
+from tai42_contract.ownership import RecordOutOfReachError
 from tai42_contract.template import TemplatedText
+from tai42_kit.clients.testing import client_ctx_yielding
 
+from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.operations import conversations as ops
-from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, ValidationRejectedError
-from tai42_skeleton.storage import StorageRegistry
-from tai42_skeleton.template import ResourceManager
+from tai42_skeleton.operations.errors import BadRequestError, NotFoundError, NotSupportedError, ValidationRejectedError
 
-from .._fakes.recording_storage import MappedStorage
-from .._fakes.template_holders import app_held_templates, app_write_refused_by
-from ..template.test_resource_manager import _InMemoryStorage
-from .conftest import DOOR_RULE_REFUSALS, _assert_park_cancelled, _seed_park, create_record
+from .._fakes.access_control_gate import set_access_control
+from .._fakes.caller_identity import bound_caller_identity
+from .._fakes.live_principals import every_owner_live
+from .._fakes.memory_resource_manager import resource_manager_holding
+from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.session_target_owner import sessions_owned_by
+from .._fakes.stored_file_ownership import HeldStoredFiles, install_stored_file_ownership
+from .conftest import DOOR_RULE_REFUSALS, _assert_park_cancelled, _seed_park, conversations_router, create_record
 
 
 class _FakeRouteRequest:
@@ -54,10 +60,9 @@ async def _seed_thread_on(route_name: str, *, door: str, thread_id: str) -> None
             door=door,  # type: ignore[arg-type]
             thread_id=thread_id,
             client_address="alice/user-1",
-            caller_principal="alice" if door == "api" else None,
-            callback_url="https://example.com/cb" if door == "api" else None,
-            channel="twilio" if door == "channel" else None,
-            our_identity="+15550001111" if door == "channel" else None,
+            caller_principal="alice" if door == "api:conversations-messages" else None,
+            callback_url="https://example.com/cb" if door == "api:conversations-messages" else None,
+            our_identity="+15550001111" if door.startswith("channel:") else None,
             origin="client",
             inbound_text="ask",
             answer_status="answered",
@@ -72,16 +77,16 @@ async def _seed_thread_on(route_name: str, *, door: str, thread_id: str) -> None
 async def test_create_api_route_mints_and_shows_the_secret_once(wired):
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     assert result["created"] is True
     assert result["callback_secret"]  # shown once here
     # The stored fingerprint is the one the bind derived, never a client value.
-    assert wired.rows["chat"].execution_key_fingerprint == "fp-derived"
+    assert wired.rows["chat"].runs_as_fingerprint == "fp-derived"
     assert wired.rows["chat"].callback_secret == result["callback_secret"]
     # The route view withholds the secret.
     assert "callback_secret" not in result["route"]
@@ -95,24 +100,16 @@ async def test_route_create_seam_binds_extractor_to_the_operation(wired):
 
     Once WITHOUT the key in the body (the default path) and once WITH a
     positive override (proving it persists to the stored row)."""
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
     from tai42_skeleton.operations.decorator import operation_metadata_of
 
-    # The conversations router registers its routes against the ``tai42_app`` handle at
-    # import time (as the runtime and the routers test conftest do), so bind a built app for
-    # that one-shot import; the extractor and the operation themselves need no bound app to
-    # run, and the operation still resolves its agents/manager through the ``wired`` fakes.
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     op = operation_metadata_of(ops.create_conversation_route)
     base = {
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "relay",
-        "execution_key": "svc",
+        "runs_as": "svc",
         "callback_url": "https://example.com/cb",
     }
 
@@ -140,20 +137,16 @@ async def test_route_create_seam_persists_reply_texts(wired):
     """The same extractor -> operation -> store seam carries ``reply_texts``: a body that sets
     the catalogue lands it on the stored row, and a body that omits it stores ``None`` (the
     built-in replies apply at turn time)."""
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
     from tai42_skeleton.operations.decorator import operation_metadata_of
 
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     op = operation_metadata_of(ops.create_conversation_route)
     base = {
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "relay",
-        "execution_key": "svc",
+        "runs_as": "svc",
         "callback_url": "https://example.com/cb",
     }
 
@@ -176,18 +169,13 @@ async def test_route_create_seam_persists_reply_texts(wired):
 
 
 async def test_route_create_seam_refuses_a_malformed_reply_catalogue(wired):
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     base = {
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "relay",
-        "execution_key": "svc",
+        "runs_as": "svc",
         "callback_url": "https://example.com/cb",
     }
     with pytest.raises(BadRequestError, match="reply_texts"):
@@ -197,7 +185,12 @@ async def test_route_create_seam_refuses_a_malformed_reply_catalogue(wired):
 
 async def test_the_operation_stores_and_refuses_reply_texts_on_a_direct_call(wired):
     # The MCP tool and a direct call bypass the HTTP extractor; the operation validates the same catalogue.
-    fields: dict[str, Any] = {"target_kind": "agent", "target_name": "relay", "execution_key": "svc", "door": "api"}
+    fields: dict[str, Any] = {
+        "target_kind": "agent",
+        "target_name": "relay",
+        "runs_as": "svc",
+        "door": "api:conversations-messages",
+    }
     await ops.create_conversation_route(
         route_name="chat", reply_texts=cast(Any, {"slow_down": "Más despacio."}), **fields
     )
@@ -210,24 +203,40 @@ async def test_the_operation_stores_and_refuses_reply_texts_on_a_direct_call(wir
     assert "other" not in wired.rows
 
 
+async def test_the_operation_refuses_a_route_body_with_the_http_door_text(wired):
+    _extract_route_create = conversations_router()._extract_route_create
+
+    sent = "sent-value-7f3a"
+    fields: dict[str, Any] = {
+        "door": "api:conversations-messages",
+        "target_kind": "agent",
+        "target_name": "relay",
+        "runs_as": "svc",
+        "reply_texts": {"pairing_code": sent},
+    }
+    with pytest.raises(BadRequestError) as at_http:
+        await _extract_route_create(cast(Any, _FakeRouteRequest(fields, "chat")))
+    with pytest.raises(BadRequestError) as at_operation:
+        await ops.create_conversation_route(route_name="chat", **fields)
+    assert str(at_operation.value) == str(at_http.value)
+    assert sent not in str(at_operation.value)
+    assert wired.rows == {}
+
+
 async def test_route_create_seam_persists_locale(wired):
     """The same extractor -> operation -> store seam carries the route's default ``locale``: a
     body that sets it lands the canonicalized default on the stored row (and the public view),
     and a body that omits it stores ``None`` (no route default)."""
-    from tai42_contract.app import tai42_app
-
-    from tai42_skeleton.app import instance
     from tai42_skeleton.operations.decorator import operation_metadata_of
 
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers.conversations import _extract_route_create
+    _extract_route_create = conversations_router()._extract_route_create
 
     op = operation_metadata_of(ops.create_conversation_route)
     base = {
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "agent",
         "target_name": "relay",
-        "execution_key": "svc",
+        "runs_as": "svc",
         "callback_url": "https://example.com/cb",
     }
 
@@ -252,10 +261,10 @@ async def test_route_create_seam_persists_locale(wired):
 async def test_create_defaults_initial_mode_to_agent_and_surfaces_it(wired):
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     # The default surfaces in the stored row and the public view.
@@ -266,10 +275,10 @@ async def test_create_defaults_initial_mode_to_agent_and_surfaces_it(wired):
 async def test_create_stores_a_manual_initial_mode(wired):
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
         initial_mode="manual",
     )
@@ -280,16 +289,14 @@ async def test_create_stores_a_manual_initial_mode(wired):
     assert got["initial_mode"] == "manual"
 
 
-async def test_create_manual_on_a_memoryless_agent_is_allowed(wired):
-    # Manual is valid for EVERY target: an agent that leaves append_thread_messages the ABC
-    # default holds no thread memory to feed, so its manual-mode inbound records silently — the
-    # create never refuses on target memory.
+async def test_create_manual_on_an_agent_template_target_is_allowed(wired):
+    # Manual is valid for EVERY target: the create never refuses on the target.
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="mute",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
         initial_mode="manual",
     )
@@ -301,10 +308,10 @@ async def test_create_manual_on_a_tool_target_is_allowed(wired):
     # A tool target holds no thread memory to append, so manual mode is always allowed for it.
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="echo-tool",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
         initial_mode="manual",
     )
@@ -315,11 +322,10 @@ async def test_create_manual_on_a_tool_target_is_allowed(wired):
 async def test_create_channel_route_carries_no_secret(wired):
     result = await ops.create_conversation_route(
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
-        channel="twilio",
+        runs_as="svc",
         our_identity="+15550001111",
     )
     assert result["callback_secret"] is None
@@ -331,10 +337,10 @@ async def test_create_poll_only_api_route_carries_no_secret(wired):
     # reads its answers back from the poll door.
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
     )
     assert result["created"] is True
     assert result["callback_secret"] is None
@@ -345,22 +351,22 @@ async def test_create_poll_only_api_route_carries_no_secret(wired):
 async def test_create_is_an_upsert(wired):
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc2",
+        runs_as="svc2",
         callback_url="https://example.com/cb2",
     )
     assert result["created"] is False
-    assert wired.rows["chat"].execution_key == "svc2"
+    assert wired.rows["chat"].runs_as == "svc2"
 
 
 async def test_a_channel_identity_is_stored_canonicalized(wired):
@@ -368,11 +374,10 @@ async def test_a_channel_identity_is_stored_canonicalized(wired):
     # canonicalized — a verbatim row would match nothing and hide duplicates.
     await ops.create_conversation_route(
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
-        channel="twilio",
+        runs_as="svc",
         our_identity="  +15550001111  ",
     )
     assert wired.rows["line"].our_identity == "+15550001111"
@@ -381,11 +386,10 @@ async def test_a_channel_identity_is_stored_canonicalized(wired):
 async def test_a_second_route_claiming_one_channel_identity_is_refused(wired):
     await ops.create_conversation_route(
         route_name="line-a",
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
-        channel="twilio",
+        runs_as="svc",
         our_identity="+15550001111 ",
     )
     # The same number under a different spelling is one identity, so the second route is
@@ -393,11 +397,10 @@ async def test_a_second_route_claiming_one_channel_identity_is_refused(wired):
     with pytest.raises(BadRequestError, match="already routed by 'line-a'"):
         await ops.create_conversation_route(
             route_name="line-b",
-            door="channel",
+            door="channel:twilio",
             target_kind="agent",
             target_name="relay",
-            execution_key="svc",
-            channel="twilio",
+            runs_as="svc",
             our_identity="+15550001111",
         )
     assert "line-b" not in wired.rows
@@ -406,17 +409,16 @@ async def test_a_second_route_claiming_one_channel_identity_is_refused(wired):
 async def test_a_route_may_re_claim_its_own_channel_identity(wired):
     # The create door is an UPSERT: editing a row must not trip over the identity that row
     # itself already holds.
-    for execution_key in ("svc", "svc2"):
+    for runs_as in ("svc", "svc2"):
         await ops.create_conversation_route(
             route_name="line",
-            door="channel",
+            door="channel:twilio",
             target_kind="agent",
             target_name="relay",
-            execution_key=execution_key,
-            channel="twilio",
+            runs_as=runs_as,
             our_identity="+15550001111",
         )
-    assert wired.rows["line"].execution_key == "svc2"
+    assert wired.rows["line"].runs_as == "svc2"
 
 
 async def test_the_same_identity_on_another_channel_is_a_different_route(wired):
@@ -425,11 +427,10 @@ async def test_the_same_identity_on_another_channel_is_a_different_route(wired):
     for route_name, channel in (("line", "twilio"), ("tg", "telegram")):
         await ops.create_conversation_route(
             route_name=route_name,
-            door="channel",
+            door=f"channel:{channel}",
             target_kind="agent",
             target_name="relay",
-            execution_key="svc",
-            channel=channel,
+            runs_as="svc",
             our_identity="+15550001111",
         )
     assert set(wired.rows) == {"line", "tg"}
@@ -438,14 +439,13 @@ async def test_the_same_identity_on_another_channel_is_a_different_route(wired):
 async def test_create_rejects_a_colon_channel_name(wired):
     # The channel name qualifies the dedupe and outbound-index keys ahead of the provider's
     # own id, so a ``:`` in it would move that boundary.
-    with pytest.raises(BadRequestError, match=r"channel\.channel\n  String should match pattern"):
+    with pytest.raises(BadRequestError, match=r"(?s)invalid conversation route: .*door is neither"):
         await ops.create_conversation_route(
             route_name="line",
-            door="channel",
+            door="channel:twi:lio",
             target_kind="agent",
             target_name="relay",
-            execution_key="svc",
-            channel="twi:lio",
+            runs_as="svc",
             our_identity="+15550001111",
         )
     assert wired.rows == {}
@@ -455,10 +455,10 @@ async def test_create_rejects_unknown_agent(wired):
     with pytest.raises(BadRequestError, match=r"^route target agent 'ghost' is not a registered agent$"):
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="agent",
             target_name="ghost",
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
 
@@ -467,11 +467,10 @@ async def test_create_refuses_a_channel_no_plugin_registered(wired):
     with pytest.raises(BadRequestError, match=r"^route channel 'ghost' is not a registered channel$"):
         await ops.create_conversation_route(
             route_name="line",
-            door="channel",
+            door="channel:ghost",
             target_kind="agent",
             target_name="relay",
-            execution_key="svc",
-            channel="ghost",
+            runs_as="svc",
             our_identity="+15550001111",
         )
     assert wired.rows == {}
@@ -481,22 +480,17 @@ def test_the_http_door_answers_a_400_naming_an_unregistered_channel(wired):
     from starlette.applications import Starlette
     from starlette.routing import Route
     from starlette.testclient import TestClient
-    from tai42_contract.app import tai42_app
 
-    from tai42_skeleton.app import instance
-
-    with tai42_app.bound(instance.build_app()):
-        from tai42_skeleton.routers import conversations as router
+    router = conversations_router()
 
     routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
     response = TestClient(Starlette(routes=routes)).post(
         "/api/conversations/line",
         json={
-            "door": "channel",
+            "door": "channel:ghost",
             "target_kind": "agent",
             "target_name": "relay",
-            "execution_key": "svc",
-            "channel": "ghost",
+            "runs_as": "svc",
             "our_identity": "+15550001111",
         },
     )
@@ -509,11 +503,10 @@ async def test_an_unknown_target_and_an_unknown_channel_are_one_refusal_target_f
     with pytest.raises(BadRequestError) as caught:
         await ops.create_conversation_route(
             route_name="line",
-            door="channel",
+            door="channel:ghost",
             target_kind="agent",
             target_name="ghost-agent",
-            execution_key="svc",
-            channel="ghost",
+            runs_as="svc",
             our_identity="+15550001111",
         )
     assert str(caught.value) == (
@@ -531,10 +524,10 @@ async def test_an_api_route_never_reads_the_channel_registry(wired, monkeypatch)
     monkeypatch.setattr(instance.app.channels, "names", _unread)
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
     )
     assert result["created"] is True
 
@@ -542,12 +535,12 @@ async def test_an_api_route_never_reads_the_channel_registry(wired, monkeypatch)
 async def test_create_tool_route_validates_tool_and_compiles_exprs(wired):
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="echo-tool",
         start_expr=TemplatedText(content="{message: .message, who: .sender}"),
         reply_expr=TemplatedText(content=".reply // null"),
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     assert result["created"] is True
@@ -561,12 +554,12 @@ async def test_create_tool_route_validates_tool_and_compiles_exprs(wired):
 async def test_create_tool_route_renders_and_stores_by_id_exprs(wired):
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="echo-tool",
         start_expr=TemplatedText(id="route-payload"),
         reply_expr=TemplatedText(id="route-reply"),
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     assert result["created"] is True
@@ -583,10 +576,10 @@ async def test_create_refuses_an_id_the_store_lacks(wired, field: str):
     with pytest.raises(BadRequestError) as caught:
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="tool",
             target_name="echo-tool",
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
             **exprs,
         )
@@ -600,10 +593,10 @@ async def test_create_rejects_unknown_tool(wired):
     with pytest.raises(BadRequestError, match=r"^route target tool 'ghost-tool' is not a registered tool$"):
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="tool",
             target_name="ghost-tool",
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
 
@@ -612,11 +605,11 @@ async def test_create_rejects_invalid_start_expr(wired):
     with pytest.raises(BadRequestError, match="start_expr is refused"):
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="tool",
             target_name="echo-tool",
             start_expr=TemplatedText(content="{unterminated"),
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
 
@@ -625,11 +618,11 @@ async def test_create_rejects_invalid_reply_expr(wired):
     with pytest.raises(BadRequestError, match="reply_expr is refused"):
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="tool",
             target_name="echo-tool",
             reply_expr=TemplatedText(content=".["),
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
 
@@ -639,7 +632,7 @@ async def test_create_compiles_the_door_exprs_with_their_declared_variables(wire
     # ``$asks``; each is declared at create-time compilation, so a create referencing them succeeds.
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="echo-tool",
         start_expr=TemplatedText(content="{ids: [$parked[].id]}"),
@@ -647,7 +640,7 @@ async def test_create_compiles_the_door_exprs_with_their_declared_variables(wire
         resume_expr=TemplatedText(content="null"),
         extras_expr=TemplatedText(content="{n: ($parked | length)}"),
         reply_expr=TemplatedText(content="{t: $turn.id, a: ($asks | length), p: ($parked | length)}"),
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     assert result["created"] is True
@@ -659,58 +652,93 @@ async def test_create_rejects_a_reply_expr_reading_an_undeclared_variable(wired)
     with pytest.raises(BadRequestError, match="start_expr is refused"):
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="tool",
             target_name="echo-tool",
             start_expr=TemplatedText(content="{a: $asks}"),
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
 
 
-async def test_create_accepts_the_door_exprs_on_an_agent_target(wired):
-    # Both target kinds may carry the parkable-door jqs and a reply_expr: the turn engine evaluates
-    # them the same way for an agent run as for a tool dispatch.
-    result = await ops.create_conversation_route(
+async def test_create_refuses_a_tool_target_only_expr_on_an_agent_target(wired):
+    with pytest.raises(
+        BadRequestError,
+        match=r"^invalid conversation route: (?s:.*)conversation route chat targets an agent; "
+        r"resume_expr and extras_expr can only shape a tool target's turn",
+    ):
+        await ops.create_conversation_route(
+            route_name="chat",
+            door="api:conversations-messages",
+            target_kind="agent",
+            target_name="relay",
+            start_expr=TemplatedText(content="{text: .message}"),
+            resume_expr=TemplatedText(content="null"),
+            extras_expr=TemplatedText(content="{}"),
+            reply_expr=TemplatedText(content=".text"),
+            runs_as="svc",
+            callback_url="https://example.com/cb",
+        )
+    assert "chat" not in wired.rows
+
+
+async def test_create_stores_a_start_and_a_reply_expr_on_an_agent_target(wired):
+    await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        start_expr=TemplatedText(content="{user_message: {content: .message}}"),
-        reply_expr=TemplatedText(content=".reply"),
-        execution_key="svc",
+        start_expr=TemplatedText(content="{text: .message}"),
+        reply_expr=TemplatedText(content=".text"),
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    assert result["created"] is True
-    assert result["route"]["target_kind"] == "agent"
-    assert result["route"]["start_expr"]["content"] == "{user_message: {content: .message}}"
-    assert result["route"]["reply_expr"]["content"] == ".reply"
+    assert wired.rows["chat"].start_expr == TemplatedText(content="{text: .message}")
+    assert wired.rows["chat"].reply_expr == TemplatedText(content=".text")
+
+
+async def test_create_refuses_a_tool_target_only_expr_on_a_session_target(wired, monkeypatch):
+    sessions_owned_by(monkeypatch, DEPLOYMENT_PRINCIPAL)
+    with pytest.raises(
+        BadRequestError,
+        match=r"conversation route chat targets a session; cancel_expr can only shape a tool target's turn",
+    ):
+        await ops.create_conversation_route(
+            route_name="chat",
+            door="api:conversations-messages",
+            target_kind="session",
+            target_name="s-1",
+            cancel_expr=TemplatedText(content="null"),
+            runs_as="svc",
+            callback_url="https://example.com/cb",
+        )
+    assert "chat" not in wired.rows
 
 
 async def test_create_rejects_a_colon_route_name(wired):
-    with pytest.raises(BadRequestError, match=r"api\.route_name\n  String should match pattern"):
+    with pytest.raises(BadRequestError, match=r"^invalid conversation route: route_name: String should match pattern"):
         await ops.create_conversation_route(
             route_name="bad:name",
-            door="api",
+            door="api:conversations-messages",
             target_kind="agent",
             target_name="relay",
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
 
 
 async def test_create_bind_refusal_leaves_no_row(wired, monkeypatch):
-    async def _refuse(caller, execution_key):
+    async def _refuse(caller, kind, runs_as, *, owner=None):
         raise BadRequestError("not yours")
 
-    monkeypatch.setattr(ops, "assert_execution_key_bindable", _refuse)
+    monkeypatch.setattr(ops, "assert_runs_as_bindable", _refuse)
     with pytest.raises(BadRequestError, match="not yours"):
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="agent",
             target_name="relay",
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
     assert "chat" not in wired.rows
@@ -729,7 +757,10 @@ async def test_create_binding_an_account_is_a_400_and_leaves_no_row(wired, monke
         def __init__(self, _settings: AccessControlSettings) -> None:
             pass
 
-        async def get_policy(self, user_id: str) -> AccessPolicy:
+        async def current_policy_version(self) -> int:
+            return 0
+
+        async def get_policy_at(self, user_id: str, version: int) -> AccessPolicy:
             return account if user_id == "alice" else AccessPolicy(scopes=[])
 
     async def _get_principal(user_id: str) -> dict | None:
@@ -738,24 +769,25 @@ async def test_create_binding_an_account_is_a_400_and_leaves_no_row(wired, monke
     async def _caller() -> authority.Caller:
         return authority.Caller(caller_id="alice", policy=account, is_admin=False, owner_claim=None)
 
-    monkeypatch.setattr(authority, "access_control_settings", lambda: AccessControlSettings(enable=True))
+    set_access_control(monkeypatch, enable=True)
+    every_owner_live(monkeypatch)
     monkeypatch.setattr(authority, "policy_enforcer", _Enforcer)
     monkeypatch.setattr(management, "get_principal", _get_principal)
-    monkeypatch.setattr(ops, "assert_execution_key_bindable", authority.assert_execution_key_bindable)
+    monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
     monkeypatch.setattr(ops, "resolve_caller", _caller)
 
-    with pytest.raises(BadRequestError) as refused:
+    with bound_caller_identity("alice"), pytest.raises(BadRequestError) as refused:
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="agent",
             target_name="relay",
-            execution_key="alice",
+            runs_as="alice",
             callback_url="https://example.com/cb",
         )
     assert refused.value.message == (
-        "execution key 'alice' is an account, not an api key; a route, hook, trigger link or schedule runs as an "
-        "api key, so bind an api key instead"
+        "runs_as key 'alice' is an account, not an api key; a route, hook, trigger link or schedule runs as an "
+        "api key, so set runs_as to an api key instead"
     )
     assert "chat" not in wired.rows
 
@@ -763,16 +795,16 @@ async def test_create_binding_an_account_is_a_400_and_leaves_no_row(wired, monke
 async def test_get_withholds_the_secret_and_404s_unknown(wired):
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     view = await ops.get_conversation_route("chat")
     assert "callback_secret" not in view
     assert view["route_name"] == "chat"
-    with pytest.raises(NotFoundError):
+    with pytest.raises(RecordOutOfReachError, match=r"^route missing is not yours or does not exist$"):
         await ops.get_conversation_route("missing")
 
 
@@ -784,10 +816,10 @@ async def test_get_rejects_a_colon_route_name(wired):
 async def test_list_withholds_secrets(wired):
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     listed = await ops.list_conversation_routes()
@@ -804,22 +836,24 @@ async def test_list_counts_an_indexed_route_with_no_row(monkeypatch):
     from tai42_skeleton.conversations.managers import redis_conversations_manager as redis_module
     from tai42_skeleton.conversations.managers.redis_conversations_manager import RedisConversationsManager
 
-    from .conftest import FakeRedis, make_client_ctx
+    from .conftest import FakeRedis
 
+    set_ownership_gate(monkeypatch, enable=False)
     fake = FakeRedis()
-    monkeypatch.setattr(redis_module, "client_ctx", make_client_ctx(fake))
+    monkeypatch.setattr(redis_module, "client_ctx", client_ctx_yielding(fake))
     manager = RedisConversationsManager(ConversationsSettings())
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: manager)
 
     def _route(name: str) -> ConversationRoute:
         return ApiConversationRoute(
+            owner="svc",
             route_name=name,
-            door="api",
+            door="api:conversations-messages",
             target_kind="agent",
             target_name="relay",
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
-            execution_key_fingerprint="fp-1",
+            runs_as_fingerprint="fp-1",
             callback_secret="sec-1",
         )
 
@@ -836,10 +870,10 @@ async def test_list_counts_an_indexed_route_with_no_row(monkeypatch):
 async def test_delete_removes_then_404s(wired):
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     assert (await ops.delete_conversation_route("chat"))["removed"] is True
@@ -852,10 +886,10 @@ async def test_delete_reclaims_the_routes_thread_indexes(wired, record_redis):
     # delete that left them behind stranded them in redis forever.
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     settings = ConversationsSettings()
@@ -866,7 +900,7 @@ async def test_delete_reclaims_the_routes_thread_indexes(wired, record_redis):
             ConversationRecord(
                 message_id=f"m{index}",
                 route_name="chat",
-                door="api",
+                door="api:conversations-messages",
                 thread_id=f"bridge:chat:alice/user-{index}",
                 client_address=f"alice/user-{index}",
                 caller_principal="alice",
@@ -895,13 +929,13 @@ async def test_an_interrupted_delete_is_finished_by_a_retry_instead_of_404ing(wi
     # no longer routes. A retry that answered 404 would leave those keys unnameable forever.
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_thread_on("chat", door="api", thread_id="bridge:chat:alice/user-1")
+    await _seed_thread_on("chat", door="api:conversations-messages", thread_id="bridge:chat:alice/user-1")
     settings = ConversationsSettings()
     inner = record_redis.zrem
     blown = False
@@ -937,105 +971,126 @@ async def test_flipping_the_door_of_a_route_that_holds_threads_is_refused(wired,
     # threads the route already holds; it is refused rather than half-applied.
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_thread_on("chat", door="api", thread_id="bridge:chat:alice/user-1")
+    await _seed_thread_on("chat", door="api:conversations-messages", thread_id="bridge:chat:alice/user-1")
 
     with pytest.raises(BadRequestError, match="holds 1 thread"):
         await ops.create_conversation_route(
             route_name="chat",
-            door="channel",
+            door="channel:twilio",
             target_kind="agent",
             target_name="relay",
-            execution_key="svc",
-            channel="twilio",
+            runs_as="svc",
             our_identity="+15550001111",
         )
     # Refused BEFORE any write: the row still routes exactly as it did.
-    assert wired.rows["chat"].door == "api"
+    assert wired.rows["chat"].door == "api:conversations-messages"
 
 
 async def test_a_thread_opened_during_the_edit_still_refuses_the_door_flip(wired, record_redis, monkeypatch):
     # A count read a few awaits before the write is no guard at all: the edit resolves its
-    # target, compiles its exprs and binds its execution key in between, and a first message
+    # target, compiles its exprs and binds its runs_as key in between, and a first message
     # landing in that window opens the very thread the refusal exists to protect — after
     # which the flip lands anyway, and the revert is refused too.
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
 
-    async def _bind_while_a_first_message_lands(caller, execution_key):
-        await _seed_thread_on("chat", door="api", thread_id="bridge:chat:alice/user-1")
+    async def _bind_while_a_first_message_lands(caller, kind, runs_as, *, owner=None):
+        await _seed_thread_on("chat", door="api:conversations-messages", thread_id="bridge:chat:alice/user-1")
         return "fp-derived"
 
-    monkeypatch.setattr(ops, "assert_execution_key_bindable", _bind_while_a_first_message_lands)
+    monkeypatch.setattr(ops, "assert_runs_as_bindable", _bind_while_a_first_message_lands)
 
     with pytest.raises(BadRequestError, match="holds 1 thread"):
         await ops.create_conversation_route(
             route_name="chat",
-            door="channel",
+            door="channel:twilio",
             target_kind="agent",
             target_name="relay",
-            execution_key="svc",
-            channel="twilio",
+            runs_as="svc",
             our_identity="+15550001111",
         )
-    assert wired.rows["chat"].door == "api"
+    assert wired.rows["chat"].door == "api:conversations-messages"
 
 
 async def test_the_door_of_a_route_holding_no_thread_is_still_editable(wired, record_redis):
     # The refusal is about orphaning threads, not about the door being immutable.
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
-        channel="twilio",
+        runs_as="svc",
         our_identity="+15550001111",
     )
     assert result["created"] is False
-    assert wired.rows["chat"].door == "channel"
+    assert wired.rows["chat"].door.startswith("channel:")
 
 
 async def test_an_edit_that_keeps_the_door_is_untouched_by_the_guard(wired, record_redis):
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
-    await _seed_thread_on("chat", door="api", thread_id="bridge:chat:alice/user-1")
+    await _seed_thread_on("chat", door="api:conversations-messages", thread_id="bridge:chat:alice/user-1")
 
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc2",
+        runs_as="svc2",
         callback_url="https://example.com/cb2",
     )
     assert result["created"] is False
-    assert wired.rows["chat"].execution_key == "svc2"
+    assert wired.rows["chat"].runs_as == "svc2"
+
+
+async def test_a_channel_change_on_a_route_holding_threads_is_written(wired, record_redis):
+    # A channel change keeps the door kind, so the route's threads stay keyed as they are.
+    await ops.create_conversation_route(
+        route_name="line",
+        door="channel:twilio",
+        target_kind="agent",
+        target_name="relay",
+        runs_as="svc",
+        our_identity="+15550001111",
+    )
+    await _seed_thread_on("line", door="channel:twilio", thread_id="bridge:line:+15550002001")
+
+    result = await ops.create_conversation_route(
+        route_name="line",
+        door="channel:telegram",
+        target_kind="agent",
+        target_name="relay",
+        runs_as="svc",
+        our_identity="+15550001111",
+    )
+    assert result["created"] is False
+    assert wired.rows["line"].door == "channel:telegram"
 
 
 async def test_unclaimed_channel_identity_rejects_a_blank_identity(wired):
@@ -1049,7 +1104,6 @@ async def test_unclaimed_channel_identity_rejects_a_blank_identity(wired):
 
 async def test_operations_501_without_a_backend(monkeypatch):
     from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
-    from tai42_skeleton.operations.errors import NotSupportedError
 
     monkeypatch.setattr(ops, "get_conversations_manager", lambda: InMemoryConversationsManager(ConversationsSettings()))
     with pytest.raises(NotSupportedError):
@@ -1062,20 +1116,33 @@ async def test_operations_501_without_a_backend(monkeypatch):
         await ops.delete_conversation_thread("chat", "bridge:chat:+15550001111")
 
 
+async def test_the_route_kind_holds_no_record_without_a_backend(monkeypatch):
+    # A principal's end walks every registered kind; a deployment with no routing table holds
+    # no route, so the walk reads none instead of failing for a backend the end does not need.
+    from tai42_skeleton.conversations.managers.in_memory_conversations_manager import InMemoryConversationsManager
+
+    monkeypatch.setattr(ops, "get_conversations_manager", lambda: InMemoryConversationsManager(ConversationsSettings()))
+    registration = ops.route_registration()
+    assert await registration.list_by_owner("alice") == []
+    assert await registration.records_named(["chat"]) == []
+    with pytest.raises(RecordOutOfReachError):
+        await registration.write_enabled("chat", False)
+
+
 async def test_delete_route_cascade_cancels_every_thread_park(wired, record_redis, interactions_parks):
     store, fake = interactions_parks
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     thread_a = "bridge:chat:alice/user-0"
     thread_b = "bridge:chat:alice/user-1"
-    await _seed_thread_on("chat", door="api", thread_id=thread_a)
-    await _seed_thread_on("chat", door="api", thread_id=thread_b)
+    await _seed_thread_on("chat", door="api:conversations-messages", thread_id=thread_a)
+    await _seed_thread_on("chat", door="api:conversations-messages", thread_id=thread_b)
     await _seed_park(store, fake, interaction_id="ia", group_id="ga", thread_id=thread_a)
     await _seed_park(store, fake, interaction_id="ib", group_id="gb", thread_id=thread_b)
 
@@ -1097,14 +1164,14 @@ async def test_delete_route_cancels_parks_before_removing_the_routing_row(
     store, fake = interactions_parks
     await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     thread = "bridge:chat:alice/user-0"
-    await _seed_thread_on("chat", door="api", thread_id=thread)
+    await _seed_thread_on("chat", door="api:conversations-messages", thread_id=thread)
     await _seed_park(store, fake, interaction_id="ia", group_id="ga", thread_id=thread)
 
     from tai42_skeleton.interactions import helper as interactions_helper
@@ -1131,7 +1198,7 @@ async def test_delete_route_cancels_parks_before_removing_the_routing_row(
     await _assert_park_cancelled(store, fake, interaction_id="ia", thread_id=thread)
 
 
-# -- the owner-keyed target bind validator + the platform asking-agent rule ----
+# -- the owner-keyed target bind validator + the platform asking-model-call rule ----
 
 
 async def test_create_consults_the_owner_validator_and_refuses_on_messages(wired):
@@ -1147,10 +1214,10 @@ async def test_create_consults_the_owner_validator_and_refuses_on_messages(wired
     with pytest.raises(ValidationRejectedError, match="reads a state nothing binds"):
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="tool",
             target_name="echo-tool",
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
     assert "chat" not in wired.rows
@@ -1166,10 +1233,10 @@ async def test_create_passes_when_the_owner_validator_returns_no_messages(wired)
 
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="echo-tool",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     assert result["created"] is True
@@ -1186,10 +1253,10 @@ async def test_a_validator_for_tool_a_does_not_run_for_tool_b(wired):
 
     result = await ops.create_conversation_route(
         route_name="chat",
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="echo-tool",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     assert result["created"] is True
@@ -1211,10 +1278,10 @@ async def test_a_preset_over_a_tool_inherits_its_base_tools_validator(wired):
     with pytest.raises(ValidationRejectedError, match="owner validator ran for echo-preset"):
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="tool",
             target_name="echo-preset",
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
     assert seen["name"] == "echo-preset"
@@ -1268,10 +1335,10 @@ async def test_owner_validator_receives_the_full_route_model_and_candidate(wired
     with pytest.raises(ValidationRejectedError, match="reading start_expr"):
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="tool",
             target_name="echo-tool",
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
             start_expr=TemplatedText(content="{message: .message}"),
         )
@@ -1284,136 +1351,6 @@ async def test_owner_validator_receives_the_full_route_model_and_candidate(wired
     # echo-tool is a base tool, not a preset, so its candidate body is None.
     assert seen["candidate"] is None
     assert "chat" not in wired.rows
-
-
-async def test_platform_rule_refuses_an_asking_agent_with_no_reply_resume(wired):
-    """The platform's own asking-agent rule runs with NO registration (it is plain bind-check code,
-    not a registry entry): an agent whose tool_names include ``ask`` bound with neither ``reply_expr``
-    nor ``resume_expr`` is refused, and no row is written."""
-    with pytest.raises(ValidationRejectedError, match="no reply_expr and no resume_expr"):
-        await ops.create_conversation_route(
-            route_name="chat",
-            door="api",
-            target_kind="agent",
-            target_name="asker",
-            execution_key="svc",
-            callback_url="https://example.com/cb",
-        )
-    assert "chat" not in wired.rows
-
-
-async def test_platform_rule_refuses_when_only_one_expr_is_present(wired):
-    """The asking agent needs BOTH exprs: a route giving only ``reply_expr`` is still refused, the
-    message naming the one still missing."""
-    with pytest.raises(ValidationRejectedError, match="no resume_expr"):
-        await ops.create_conversation_route(
-            route_name="chat",
-            door="api",
-            target_kind="agent",
-            target_name="asker",
-            execution_key="svc",
-            callback_url="https://example.com/cb",
-            reply_expr=TemplatedText(content=".result"),
-        )
-    assert "chat" not in wired.rows
-
-
-async def test_platform_rule_passes_an_asking_agent_with_reply_and_resume(wired):
-    """The asking agent binds cleanly once the route carries both ``reply_expr`` and ``resume_expr``."""
-    result = await ops.create_conversation_route(
-        route_name="chat",
-        door="api",
-        target_kind="agent",
-        target_name="asker",
-        execution_key="svc",
-        callback_url="https://example.com/cb",
-        reply_expr=TemplatedText(content=".result"),
-        resume_expr=TemplatedText(content="$parked[0].id"),
-    )
-    assert result["created"] is True
-
-
-async def test_platform_rule_ignores_a_non_asking_agent(wired):
-    """The platform rule only fires for an agent that can ask: a plain agent (no ``ask`` in its
-    tool_names) binds with no exprs at all."""
-    result = await ops.create_conversation_route(
-        route_name="chat",
-        door="api",
-        target_kind="agent",
-        target_name="relay",
-        execution_key="svc",
-        callback_url="https://example.com/cb",
-    )
-    assert result["created"] is True
-
-
-async def test_platform_rule_fires_for_an_asking_agent_reached_as_a_tool(wired):
-    """An agent reached through the ``tool`` kind (its run tool) resolves to the agent, so the
-    asking-agent rule fires there too — a second name is not a way around the check."""
-    with pytest.raises(ValidationRejectedError, match="no reply_expr and no resume_expr"):
-        await ops.create_conversation_route(
-            route_name="chat",
-            door="api",
-            target_kind="tool",
-            target_name="asker",
-            execution_key="svc",
-            callback_url="https://example.com/cb",
-        )
-    assert "chat" not in wired.rows
-
-
-async def test_platform_rule_reads_baked_tool_names_for_a_preset_over_an_agent(wired):
-    """A preset over an agent binds only as ``tool`` and BAKES the agent's tool_names; the asking-agent
-    rule reads the baked list from the candidate body. A preset baking ``ask`` with no reply/resume is
-    refused; one baking an empty list overrides the agent to not-asking and binds."""
-    from tai42_contract.presets import PresetBody
-
-    from tai42_skeleton.conversations.target_validators import target_bind_refusal_lines
-
-    route = ApiConversationRouteCreate(
-        route_name="chat",
-        door="api",
-        target_kind="tool",
-        target_name="asker-preset",
-        execution_key="svc",
-        callback_url="https://example.com/cb",
-    )
-
-    asking = PresetBody(base_tool="asker", description="d", fixed_kwargs={"tool_names": ["ask"]})
-    lines = await target_bind_refusal_lines(route, asking)
-    assert any("no reply_expr and no resume_expr" in line for line in lines)
-
-    quiet = PresetBody(base_tool="asker", description="d", fixed_kwargs={"tool_names": []})
-    assert await target_bind_refusal_lines(route, quiet) == []
-
-
-async def test_platform_rule_names_the_agent_and_the_preset_that_runs_it(wired):
-    """The asking-agent line names the agent a route targets directly, and names both the preset and
-    the agent it runs when the route targets a preset over the agent."""
-    from tai42_contract.conversation_target import ConversationTargetKind
-    from tai42_contract.presets import PresetBody
-
-    from tai42_skeleton.conversations.target_validators import target_bind_refusal_lines
-
-    def _route(target_kind: ConversationTargetKind, target_name: str) -> ApiConversationRouteCreate:
-        return ApiConversationRouteCreate(
-            route_name="chat",
-            door="api",
-            target_kind=target_kind,
-            target_name=target_name,
-            execution_key="svc",
-            callback_url="https://example.com/cb",
-        )
-
-    assert await target_bind_refusal_lines(_route("agent", "asker"), None) == [
-        "agent 'asker' can ask its caller (its tool_names include 'ask') but the route declares no "
-        "reply_expr and no resume_expr: a caller-ask has no reply/resume path"
-    ]
-    asking = PresetBody(base_tool="asker", description="d", fixed_kwargs={"tool_names": ["ask"]})
-    assert await target_bind_refusal_lines(_route("tool", "asker-preset"), asking) == [
-        "preset 'asker-preset' runs agent 'asker', which can ask its caller (its tool_names include 'ask') "
-        "but the route declares no reply_expr and no resume_expr: a caller-ask has no reply/resume path"
-    ]
 
 
 # -- A preset write re-checks the routes still bound to the preset ----
@@ -1438,10 +1375,10 @@ async def test_bound_route_recheck_refuses_a_save_that_would_break_it(wired, mon
     # A route bound to a preset over echo-tool (its target resolves to the echo-tool owner).
     await ops.create_conversation_route(
         route_name="r1",
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="echo-preset",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     # The write-chain helper reads routes through the conversations module's manager.
@@ -1471,10 +1408,11 @@ async def test_bound_route_recheck_ignores_a_preset_no_route_binds(wired, monkey
 
 
 async def test_a_route_bound_to_the_preset_is_a_delete_holder(wired, monkeypatch):
-    """A route bound to the preset is a ``conversation route`` holder of its delete."""
+    """A route bound to the preset is a ``conversation route`` holder of its delete, through the armed route referee."""
     import tai42_skeleton.conversations as conv_pkg
-    from tai42_skeleton.app import instance
-    from tai42_skeleton.operations.holders import delete_holders
+    from tai42_skeleton.app import instance, tool_referees
+    from tai42_skeleton.operations.holders import JudgedConfig, delete_holders
+    from tai42_skeleton.operations.reference_graph import StoredPresets
 
     async def _validator(create: ConversationRouteCreate, candidate: object) -> list[str]:
         return []
@@ -1482,33 +1420,37 @@ async def test_a_route_bound_to_the_preset_is_a_delete_holder(wired, monkeypatch
     instance.app.conversations.register_target_validator("tool", "echo-tool", _validator)
     await ops.create_conversation_route(
         route_name="r1",
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="echo-preset",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     monkeypatch.setattr(conv_pkg, "get_conversations_manager", lambda: wired)
+    instance.app.tools.register_delete_referee(tool_referees._conversation_route_referee)
+    config = await JudgedConfig.build(presets=StoredPresets({}), env={}, tool_extensions={})
 
-    holders = await delete_holders("echo-preset", [])
+    holders = await delete_holders(["echo-preset"], config)
     assert [holder.model_dump() for holder in holders] == [
         {
             "kind": "conversation route",
             "tag": "conversations",
             "name": "r1",
             "locator": {},
-            "summary": "conversation route 'r1'",
+            "summary": "conversation route 'r1' targets 'echo-preset'",
+            "owned_kind": "routes",
         }
     ]
     # A preset no route targets has no route holder.
-    assert await delete_holders("other-preset", []) == []
+    assert await delete_holders(["other-preset"], config) == []
 
 
 async def test_a_route_bound_to_a_branch_of_the_preset_is_a_delete_holder_naming_the_branch(wired, monkeypatch):
     """A delete removes the preset's extension branch tools too, so a route bound to a branch holds it."""
     import tai42_skeleton.conversations as conv_pkg
-    from tai42_skeleton.app import instance
-    from tai42_skeleton.operations.holders import delete_holders
+    from tai42_skeleton.app import instance, tool_referees
+    from tai42_skeleton.operations.holders import JudgedConfig, delete_holders
+    from tai42_skeleton.operations.reference_graph import StoredPresets
 
     async def _validator(create: ConversationRouteCreate, candidate: object) -> list[str]:
         return []
@@ -1516,16 +1458,19 @@ async def test_a_route_bound_to_a_branch_of_the_preset_is_a_delete_holder_naming
     instance.app.conversations.register_target_validator("tool", "echo-tool", _validator)
     await ops.create_conversation_route(
         route_name="r1",
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="echo-tool",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://example.com/cb",
     )
     monkeypatch.setattr(conv_pkg, "get_conversations_manager", lambda: wired)
+    instance.app.tools.register_delete_referee(tool_referees._conversation_route_referee)
 
     # ``echo-tool`` stands in for a branch the preset ``echo-preset`` binds.
-    holders = await delete_holders("echo-preset", ["echo-tool"])
+    holders = await delete_holders(
+        ["echo-preset", "echo-tool"], await JudgedConfig.build(presets=StoredPresets({}), env={}, tool_extensions={})
+    )
     assert [holder.summary for holder in holders] == ["conversation route 'r1' targets 'echo-tool'"]
 
 
@@ -1542,10 +1487,10 @@ async def test_a_bind_refusal_is_a_422_carrying_the_validator_lines(wired):
     with pytest.raises(ValidationRejectedError) as caught:
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="tool",
             target_name="echo-tool",
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
     assert str(caught.value) == "probe refusal"
@@ -1553,7 +1498,7 @@ async def test_a_bind_refusal_is_a_422_carrying_the_validator_lines(wired):
 
 
 async def test_the_delegation_check_runs_before_the_bind_check(wired, monkeypatch):
-    # A caller who may not bind the execution key reads the delegation refusal: the target's bind
+    # A caller who may not set the runs_as key reads the delegation refusal: the target's bind
     # check (which would also refuse) never runs.
     from tai42_skeleton.app import instance
     from tai42_skeleton.operations.errors import ForbiddenError
@@ -1564,18 +1509,18 @@ async def test_the_delegation_check_runs_before_the_bind_check(wired, monkeypatc
         consulted.append(create.route_name)
         return ["probe refusal"]
 
-    async def _refuse(caller, execution_key):
-        raise ForbiddenError(f"access denied: may not bind {execution_key!r}")
+    async def _refuse(caller, kind, runs_as, *, owner=None):
+        raise ForbiddenError(f"access denied: may not bind {runs_as!r}")
 
     instance.app.conversations.register_target_validator("tool", "echo-tool", _probe)
-    monkeypatch.setattr(ops, "assert_execution_key_bindable", _refuse)
+    monkeypatch.setattr(ops, "assert_runs_as_bindable", _refuse)
     with pytest.raises(ForbiddenError, match="may not bind 'svc'"):
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="tool",
             target_name="echo-tool",
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
     assert consulted == []
@@ -1585,21 +1530,19 @@ async def test_the_delegation_check_runs_before_the_bind_check(wired, monkeypatc
 async def test_a_duplicate_channel_claim_reads_the_full_prefixed_text(wired):
     await ops.create_conversation_route(
         route_name="r",
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
-        channel="twilio",
+        runs_as="svc",
         our_identity="i",
     )
     with pytest.raises(BadRequestError) as caught:
         await ops.create_conversation_route(
             route_name="r2",
-            door="channel",
+            door="channel:twilio",
             target_kind="agent",
             target_name="relay",
-            execution_key="svc",
-            channel="twilio",
+            runs_as="svc",
             our_identity="i",
         )
     assert str(caught.value) == "invalid conversation route: channel 'twilio' identity 'i' is already routed by 'r'"
@@ -1610,11 +1553,11 @@ async def test_an_uncompilable_start_expr_reads_the_full_prefixed_text(wired):
     with pytest.raises(BadRequestError, match=r"^invalid conversation route: start_expr is refused: "):
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="tool",
             target_name="echo-tool",
             start_expr=TemplatedText(content="{unterminated"),
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
     assert "chat" not in wired.rows
@@ -1623,41 +1566,23 @@ async def test_an_uncompilable_start_expr_reads_the_full_prefixed_text(wired):
 async def test_the_channel_identity_is_stored_canonical(wired):
     await ops.create_conversation_route(
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         target_kind="agent",
         target_name="relay",
-        execution_key="svc",
-        channel="twilio",
+        runs_as="svc",
         our_identity="  +15550001111 ",
     )
     assert wired.rows["line"].our_identity == "+15550001111"
 
 
-@pytest.mark.parametrize(("overrides", "location"), DOOR_RULE_REFUSALS)
-async def test_the_operation_refuses_each_door_rule_with_a_400(wired, overrides: dict, location: str):
+@pytest.mark.parametrize(("overrides", "rule"), DOOR_RULE_REFUSALS)
+async def test_the_operation_refuses_each_door_rule_with_a_400(wired, overrides: dict, rule: str):
     # The MCP tool and a direct call bypass the HTTP extractor; the operation validates the same union.
-    fields = {"route_name": "line", "target_kind": "agent", "target_name": "relay", "execution_key": "svc", **overrides}
-    with pytest.raises(BadRequestError, match="invalid conversation route") as caught:
+    fields = {"route_name": "line", "target_kind": "agent", "target_name": "relay", "runs_as": "svc", **overrides}
+    with pytest.raises(BadRequestError, match=r"^invalid conversation route: ") as caught:
         await ops.create_conversation_route(**fields)
-    assert location in str(caught.value) or (location == "door" and "union_tag_invalid" in str(caught.value))
+    assert rule in caught.value.message
     assert wired.rows == {}
-
-
-def _real_resource_manager(resources: dict[str, str]) -> ResourceManager:
-    """A real resource manager over an in-memory store holding ``resources``."""
-
-    class _Store(_InMemoryStorage):
-        def __init__(self) -> None:
-            super().__init__(resources)
-
-    registry = StorageRegistry()
-    registry.register_storage(_Store)
-    return ResourceManager(
-        registry.provider,
-        on_evicted=lambda _eviction: None,
-        held_templates=app_held_templates,
-        write_refused_by=app_write_refused_by,
-    )
 
 
 @pytest.mark.parametrize(
@@ -1676,15 +1601,171 @@ async def test_create_rejects_a_start_expr_that_cannot_be_rendered(wired, monkey
     from tai42_skeleton.app import instance
 
     resources = {"broken-payload": "{{ oops"}
-    monkeypatch.setattr(instance.app.storage, "resource_manager", _real_resource_manager(resources))
-    monkeypatch.setattr(instance.app.storage, "provider", MappedStorage(resources))
+    monkeypatch.setattr(instance.app.storage, "resource_manager", resource_manager_holding(resources))
+    held = InMemoryTextStorage.sharing(resources)
+    monkeypatch.setattr(instance.app.storage, "provider", held)
+    install_stored_file_ownership(monkeypatch, HeldStoredFiles(held))
     with pytest.raises(BadRequestError, match=message):
         await ops.create_conversation_route(
             route_name="chat",
-            door="api",
+            door="api:conversations-messages",
             target_kind="tool",
             target_name="echo-tool",
             start_expr=start_expr,
-            execution_key="svc",
+            runs_as="svc",
             callback_url="https://example.com/cb",
         )
+
+
+# -- the runs_as write rule ----------------------------------------------------------
+
+
+async def _create_api_route(**fields: Any) -> dict[str, Any]:
+    return await ops.create_conversation_route(
+        route_name="chat",
+        door="api:conversations-messages",
+        target_kind="agent",
+        target_name="relay",
+        callback_url="https://example.com/cb",
+        **fields,
+    )
+
+
+async def test_create_without_runs_as_with_access_control_on_is_refused(wired, monkeypatch):
+    from tai42_skeleton.operations import _authority as authority
+
+    set_access_control(monkeypatch, enable=True)
+    every_owner_live(monkeypatch)
+    monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
+    with bound_caller_identity("root"), pytest.raises(BadRequestError) as refused:
+        await _create_api_route()
+    assert refused.value.message == "a route needs a key to run as: set runs_as"
+    assert "chat" not in wired.rows
+
+
+async def test_create_naming_runs_as_with_access_control_off_is_refused(wired, monkeypatch):
+    from tai42_skeleton.operations import _authority as authority
+
+    set_access_control(monkeypatch, enable=False)
+    monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
+    with pytest.raises(BadRequestError) as refused:
+        await _create_api_route(runs_as="svc")
+    assert refused.value.message == "runs_as names a key the owner does not hold"
+    assert "chat" not in wired.rows
+
+
+async def test_create_naming_no_key_with_access_control_off_stores_none(wired, monkeypatch):
+    from tai42_skeleton.operations import _authority as authority
+
+    set_access_control(monkeypatch, enable=False)
+    monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
+    await _create_api_route()
+    assert wired.rows["chat"].runs_as is None
+    assert wired.rows["chat"].runs_as_fingerprint is None
+
+
+async def test_create_binds_a_session_target_of_the_route_owner(wired, monkeypatch):
+    sessions_owned_by(monkeypatch, DEPLOYMENT_PRINCIPAL)
+    result = await ops.create_conversation_route(
+        route_name="chat",
+        door="api:conversations-messages",
+        target_kind="session",
+        target_name="s-1",
+        runs_as="svc",
+        callback_url="https://example.com/cb",
+    )
+    assert result["created"] is True
+    assert (result["route"]["target_kind"], result["route"]["target_name"]) == ("session", "s-1")
+
+
+async def test_create_refuses_a_session_target_of_another_principal(wired, monkeypatch):
+    sessions_owned_by(monkeypatch, "someone-else")
+    with pytest.raises(BadRequestError, match=r"^session s-1 is not yours$") as refused:
+        await ops.create_conversation_route(
+            route_name="chat",
+            door="api:conversations-messages",
+            target_kind="session",
+            target_name="s-1",
+            runs_as="svc",
+            callback_url="https://example.com/cb",
+        )
+    assert refused.value.extra == {"field": "target_name"}
+    assert wired.rows == {}
+
+
+def test_the_http_door_answers_a_400_for_a_session_target_not_the_owner_s(wired, monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    router = conversations_router()
+
+    sessions_owned_by(monkeypatch, "someone-else")
+    routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
+    response = TestClient(Starlette(routes=routes)).post(
+        "/api/conversations/chat",
+        json={
+            "door": "api:conversations-messages",
+            "target_kind": "session",
+            "target_name": "s-1",
+            "runs_as": "svc",
+            "callback_url": "https://example.com/cb",
+        },
+    )
+    assert response.status_code == 400
+    assert response.json() == {"error": "session s-1 is not yours", "field": "target_name"}
+    assert wired.rows == {}
+
+
+def test_the_http_door_names_runs_as_on_its_refusal(wired, monkeypatch):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    from tai42_skeleton.operations import _authority as authority
+
+    router = conversations_router()
+
+    set_access_control(monkeypatch, enable=False)
+    monkeypatch.setattr(ops, "assert_runs_as_bindable", authority.assert_runs_as_bindable)
+    routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
+    response = TestClient(Starlette(routes=routes)).post(
+        "/api/conversations/chat",
+        json={
+            "door": "api:conversations-messages",
+            "target_kind": "agent",
+            "target_name": "relay",
+            "runs_as": "svc",
+            "callback_url": "https://example.com/cb",
+        },
+    )
+    assert response.status_code == 400
+    assert response.json() == {"error": "runs_as names a key the owner does not hold", "field": "runs_as"}
+    assert wired.rows == {}
+
+
+def test_the_http_door_answers_a_400_for_a_door_expr_on_an_agent_target(wired):
+    from starlette.applications import Starlette
+    from starlette.routing import Route
+    from starlette.testclient import TestClient
+
+    router = conversations_router()
+
+    routes = [Route("/api/conversations/{route_name}", router.create_conversation_route, methods=["POST"])]
+    response = TestClient(Starlette(routes=routes)).post(
+        "/api/conversations/chat",
+        json={
+            "door": "api:conversations-messages",
+            "target_kind": "agent",
+            "target_name": "relay",
+            "runs_as": "svc",
+            "callback_url": "https://example.com/cb",
+            "extras_expr": {"content": "{}"},
+        },
+    )
+    assert response.status_code == 400
+    assert (
+        "conversation route chat targets an agent; extras_expr can only shape a tool target's turn"
+        in response.json()["error"]
+    )
+    assert wired.rows == {}

@@ -5,13 +5,13 @@ Thin wrappers over the ``/api/mcp-config*`` and ``/api/mcp-status*`` routes.
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Annotated, Any
 
 import typer
 
-from tai42_cli.commands._common import app_context, covers, emit_result, seg
+from tai42_cli.commands._add_entries import read_add_entries
+from tai42_cli.commands._common import app_context, covers, emit_result, parse_json_value, read_text_file, seg
 from tai42_cli.render import print_json, print_records
 
 app = typer.Typer(
@@ -19,32 +19,6 @@ app = typer.Typer(
     help="Inspect and configure mounted MCP servers.",
     no_args_is_help=True,
 )
-
-
-def _load_add_entries(file: Path) -> list[Any]:
-    """Read an ``add``-file's entries into a list.
-
-    Accepts ONE entry object, a bare JSON array, or an object with an
-    ``"entries"`` list. An object is a single entry unless it has an
-    ``"entries"`` key, whose value must then be a list.
-    """
-    try:
-        parsed = json.loads(file.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise typer.BadParameter(f"file must be valid JSON: {exc}", param_hint="--file") from exc
-    if isinstance(parsed, dict):
-        if "entries" not in parsed:
-            return [parsed]
-        entries = parsed["entries"]
-        if isinstance(entries, list):
-            return entries
-        # an "entries" key that is not a list is a malformed wrapper, not a single entry
-    if isinstance(parsed, list):
-        return parsed
-    raise typer.BadParameter(
-        "file must be one entry object, a JSON array of entries, or an object with an 'entries' list",
-        param_hint="--file",
-    )
 
 
 @app.command("status")
@@ -79,9 +53,7 @@ def set_mcp_config(
     ctx: typer.Context,
     file: Annotated[
         Path,
-        typer.Option(
-            "--file", exists=True, dir_okay=False, readable=True, help="A JSON file with the full 'mcp' list."
-        ),
+        typer.Option("--file", dir_okay=False, readable=True, help="A JSON file with the full 'mcp' list."),
     ],
 ) -> None:
     """Replace the MCP config section from a JSON file and hot-reload.
@@ -92,10 +64,7 @@ def set_mcp_config(
     Example: ``tai mcp set --file mcp.json``
     """
     ctx_obj = app_context(ctx)
-    try:
-        parsed = json.loads(file.read_text(encoding="utf-8"))
-    except json.JSONDecodeError as exc:
-        raise typer.BadParameter(f"file must be valid JSON: {exc}", param_hint="--file") from exc
+    parsed = parse_json_value(read_text_file(file, param_hint="--file"), param_hint="--file")
     if isinstance(parsed, dict) and "mcp" in parsed:
         mcp = parsed["mcp"]
     elif isinstance(parsed, list):
@@ -113,9 +82,7 @@ def add_mcp_entries(
     ctx: typer.Context,
     file: Annotated[
         Path,
-        typer.Option(
-            "--file", exists=True, dir_okay=False, readable=True, help="A JSON file with the MCP entries to add."
-        ),
+        typer.Option("--file", dir_okay=False, readable=True, help="A JSON file with the MCP entries to add."),
     ],
     replace: Annotated[
         bool,
@@ -131,7 +98,7 @@ def add_mcp_entries(
     Example: ``tai mcp add --file entries.json``
     """
     ctx_obj = app_context(ctx)
-    entries = _load_add_entries(file)
+    entries = read_add_entries(file)
     with ctx_obj.client() as client:
         data = client.post("/api/mcp-config/entries", json={"entries": entries, "replace": replace})
     emit_result(ctx_obj, data)

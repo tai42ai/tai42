@@ -5,13 +5,13 @@ from __future__ import annotations
 
 import base64
 import uuid
-from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import client_ctx_by_class
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.store.redis_pg as redis_pg
@@ -43,6 +43,10 @@ class _FakeRedis:
         return 1
 
 
+# Every swept row is a private connection of ``acme``: (connector_id, owner, visibility, single).
+_SLOT = ("acme", "user:alice", "private", True)
+
+
 class _FakeCursor:
     def __init__(self, pg: _FakePg) -> None:
         self._pg = pg
@@ -57,17 +61,15 @@ class _FakeCursor:
 
     async def execute(self, sql, params=()):
         norm = " ".join(sql.split())
-        if norm.startswith("SELECT connection_id, provider_id, alias, encrypted_blob, session_expires_at"):
+        if norm.startswith("SELECT connection_id, connector_id, owner, visibility, single, encrypted_blob"):
             if "WHERE connection_id = %s" in norm:
                 # The store's durable re-read of one row after a CAS miss.
                 cid = str(params[0])
                 row = self._pg.rows.get(cid)
-                self._one = None if row is None else (uuid.UUID(cid), "acme", cid, row["blob"], row["exp"])
+                self._one = None if row is None else (uuid.UUID(cid), *_SLOT, row["blob"], row["exp"])
             else:
                 # The store's full listing — EVERY row, expired included.
-                self._all = [
-                    (uuid.UUID(cid), "acme", cid, r["blob"], r["exp"]) for cid, r in sorted(self._pg.rows.items())
-                ]
+                self._all = [(uuid.UUID(cid), *_SLOT, r["blob"], r["exp"]) for cid, r in sorted(self._pg.rows.items())]
         elif norm.startswith("UPDATE"):
             # CAS: params = (new_blob, session_expires_at, conn_uuid, expected_blob).
             cid = str(params[2])
@@ -129,17 +131,8 @@ def sweep_fakes(monkeypatch):
     redis = _FakeRedis()
     pg = _FakePg()
 
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is RedisClient:
-            yield redis
-        elif client_cls is PostgresClient:
-            yield pg
-        else:
-            raise AssertionError(f"unexpected client {client_cls!r}")
-
     # The sweep enumerates, re-reads and writes back through the token store.
-    monkeypatch.setattr(redis_pg, "client_ctx", fake_client_ctx)
+    monkeypatch.setattr(redis_pg, "client_ctx", client_ctx_by_class({RedisClient: redis, PostgresClient: pg}))
     return pg, redis
 
 
@@ -319,7 +312,7 @@ async def test_sweep_sustained_cas_contention_fails_after_max_retries(sweep_fake
 
 
 def _client_row(store: FakeClientStore):
-    return store.add_row(provider_id="remote", issuer="https://as.example.com", client_id="dyn", source="dynamic")
+    return store.add_row(connector_id="remote", issuer="https://as.example.com", client_id="dyn", source="dynamic")
 
 
 async def test_the_sweep_rewrites_stale_client_rows_and_reports_them(sweep_fakes, monkeypatch, client_store_fake):

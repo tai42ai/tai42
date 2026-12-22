@@ -34,16 +34,8 @@ class ThreadAddressUnknownError(ValueError):
     """
 
 
-class EventTargetNotToolError(NotSupportedError):
-    """The event door named a route whose target is an AGENT.
-
-    An event carries a structured payload and no rendered text, so there is nothing to hand an agent turn;
-    only a tool target (which maps the payload through its ``start_expr``) may run an event.
-    """
-
-
 class CompletionDeliveryError(RuntimeError):
-    """The resumed answer of an async-parked agent turn could not be delivered.
+    """The resumed answer of an async-parked tool turn could not be delivered.
 
     Its thread could not be reversed to a live route + address. Raised loudly so the completion
     continuation's at-least-once seam retains and retries rather than dropping the answer.

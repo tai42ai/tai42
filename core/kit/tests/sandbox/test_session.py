@@ -1,7 +1,7 @@
-"""``ManagedSandboxSession`` base methods — the bookkeeping a provider inherits.
+"""The kit session's bookkeeping, which no provider runtime session carries.
 
 ``id`` / ``info()`` / ``touch()`` / ``destroy()`` all route through the owning
-:class:`ManagedSandbox` ledger, so a provider reimplements none of them.
+:class:`ManagedSandbox` ledger, so a provider implements none of them.
 """
 
 from __future__ import annotations
@@ -9,40 +9,23 @@ from __future__ import annotations
 from datetime import timedelta
 
 import pytest
-from tai42_contract.sandbox import SandboxSessionNotFoundError, SandboxSessionSpec
+from tai42_contract.sandbox import SandboxSessionNotFoundError
 
-from tai42_kit.sandbox import permissive_policy
+from tai42_kit.sandbox.conformance_harness import runtime_of, with_permissive_policy
 
-from .fakes import FakeSandbox
-
-
-def _spec(**overrides: object) -> SandboxSessionSpec:
-    base: dict[str, object] = {
-        "image": "fake:image",
-        "workspace_key": "ws",
-        "durability": "ephemeral",
-        "network": "egress",
-        "ttl_seconds": 300,
-    }
-    base.update(overrides)
-    return SandboxSessionSpec(**base)  # pyright: ignore[reportArgumentType]
+from .fakes import FakeSandbox, session_spec
 
 
-def _bound() -> FakeSandbox:
-    sandbox = FakeSandbox()
-    sandbox.bind_policy(permissive_policy())
-    return sandbox
-
-
-async def test_id_is_the_provider_assigned_id() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec())
-    assert session.id == "sess-0"
+async def test_id_is_the_ledger_id_never_the_provider_s_object_id() -> None:
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec())
+    assert session.id.startswith("sbx-")
+    assert (await runtime_of(session)).id.startswith("sess-")
 
 
 async def test_info_is_built_from_the_ledger_and_round_trips_workspace_path() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec(workspace_key="alpha", labels={"k": "v"}))
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec(workspace_key="alpha", labels={"k": "v"}))
 
     info = await session.info()
     assert info.id == session.id
@@ -54,9 +37,10 @@ async def test_info_is_built_from_the_ledger_and_round_trips_workspace_path() ->
 
 
 async def test_touch_extends_expires_at_through_the_ledger() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec())
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec())
     before = (await session.info()).expires_at
+    assert before is not None
 
     sandbox.clock += timedelta(seconds=120)
     await session.touch()
@@ -65,11 +49,12 @@ async def test_touch_extends_expires_at_through_the_ledger() -> None:
 
 
 async def test_destroy_delegates_through_the_owning_sandbox() -> None:
-    sandbox = _bound()
-    session = await sandbox.create_session(_spec())
+    sandbox = with_permissive_policy(FakeSandbox())
+    session = await sandbox.create_session(session_spec())
+    runtime_id = (await runtime_of(session)).id
 
     await session.destroy()
 
-    assert (session.id, True) in sandbox.destroyed
+    assert [act for act in sandbox.acts if act[0] == "destroy compute"] == [("destroy compute", runtime_id)]
     with pytest.raises(SandboxSessionNotFoundError):
         await sandbox.get_session(session.id)

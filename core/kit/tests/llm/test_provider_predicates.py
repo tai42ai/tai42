@@ -12,9 +12,6 @@ from collections.abc import Sequence
 from typing import Any
 
 import pytest
-
-pytest.importorskip("langgraph")
-
 from langchain.agents import create_agent
 from langchain_core.language_models import BaseChatModel
 from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage
@@ -30,8 +27,7 @@ from tai42_kit.llm.models import cache_mark_key, requires_leading_user_turn, sys
 
 _PROVIDERS = ("anthropic", "mistral", "openai", "google", "xai", "ollama", "huggingface")
 
-# The recorded table (hosted entries are confirmed by the real-LLM leg
-# ``e2e/tests/agents/test_leading_user_turn_real_leg.py``).
+# The recorded table (a hosted entry is whether the provider's server refuses a bare assistant-first call).
 _LEADING_USER = {
     "anthropic": False,
     "openai": True,
@@ -52,16 +48,8 @@ _CACHE_MARK_KEY = {
 }
 
 
-def _build_llm_providers() -> set[str]:
-    """The provider names ``_build_llm``'s ``match`` accepts, read from its source."""
-    import inspect
-
-    source = inspect.getsource(models._build_llm)
-    return {line.split('"')[1] for line in source.splitlines() if line.strip().startswith('case "')}
-
-
 def test_the_tables_cover_every_build_llm_provider() -> None:
-    assert _build_llm_providers() == set(_PROVIDERS) == set(_LEADING_USER) == set(_CACHE_MARK_KEY)
+    assert set(models._CHAT_BUILDS) == set(_PROVIDERS) == set(_LEADING_USER) == set(_CACHE_MARK_KEY)
 
 
 @pytest.mark.parametrize("provider", _PROVIDERS)

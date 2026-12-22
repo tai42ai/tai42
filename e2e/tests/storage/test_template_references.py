@@ -6,8 +6,9 @@ a hook, a preset or a setting names cannot be deleted through either delete door
 directory, until that holder lets go.
 
 Over ``bridge_stack``: access control ON with the seeded root, the presets, hooks,
-schedules, conversations, api-keys, config, storage and templates doors, and the
-``tools_agent`` agent.
+schedules, conversations, api-keys, config, storage and templates doors, and the probe
+tools, ``e2e_system_prompt_probe`` among them, whose input carries the stored-template slot
+``system_prompt``.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote
 
 import pytest
 
@@ -29,10 +31,12 @@ pytestmark = pytest.mark.needs(
     "setting:seeded-key-id=bridge-root",
 )
 
-# The seeded root key's id: the root may bind it as any hook's, route's or schedule's identity.
+# The seeded root key's id: the root holds it, so binds it as its hooks' and routes' identity.
 _ROOT_KEY_ID = "bridge-root"
 _SUMMARY_PROMPT_ENV = "SUMMARIZATION_MIDDLEWARE_SUMMARY_PROMPT"
 _UNREACHABLE_CALLBACK = "https://127.0.0.1:9/callback"
+# The probe tool whose input carries the stored-template slot ``system_prompt``.
+_PROMPT_PROBE = "e2e_system_prompt_probe"
 
 
 def _root_api(bridge_stack: tuple[TaiStack, str]) -> ApiClient:
@@ -62,8 +66,9 @@ def _hook(name: str, tool: str, uniq: Callable[[str], str], **fields: Any) -> di
     return {
         "name": name,
         "topic": uniq("events").replace("_", "-"),
-        "tool": tool,
-        "execution_key": _ROOT_KEY_ID,
+        "target_kind": "tool",
+        "target_name": tool,
+        "runs_as": _ROOT_KEY_ID,
         **fields,
     }
 
@@ -76,7 +81,7 @@ def _held_refusal(subject: str, *lines: str) -> str:
 async def _assert_held(api: ApiClient, template_id: str, kind: str, line: str) -> None:
     """Both file deletes and both directory deletes answer 409 naming the one holder; the object stays."""
     directory = template_id.rsplit("/", 1)[0]
-    file_refusal = _held_refusal(f"stored template {template_id!r}", line)
+    file_refusal = _held_refusal(f"file {template_id}", line)
     dir_refusal = _held_refusal(f"directory {directory!r}", line)
     for method, path, body, refusal in (
         ("DELETE", f"/api/storage/resources/{template_id}", None, file_refusal),
@@ -111,16 +116,16 @@ async def test_a_preset_naming_a_missing_output_schema_is_refused_until_it_is_st
         await api.delete(f"/api/storage/resources/{schema_id}")
 
 
-async def test_an_agent_prompt_id_is_read_at_the_preset_and_hook_doors(
+async def test_a_prompt_slot_id_is_read_at_the_preset_and_hook_doors(
     bridge_stack: tuple[TaiStack, str], uniq: Callable[[str], str]
 ) -> None:
     api = _root_api(bridge_stack)
     prompt_id = f"{uniq('prompts')}/missing"
-    name = uniq("agent-preset")
+    name = uniq("prompt-preset")
     prompt = {"system_prompt": {"id": prompt_id}}
-    body = {"name": name, "base_tool": "tools_agent", "description": "agent", "fixed_kwargs": prompt}
+    body = {"name": name, "base_tool": _PROMPT_PROBE, "description": "prompt slot", "fixed_kwargs": prompt}
     assert await _refused(api, "POST", "/api/presets", body) == _missing(prompt_id, "system_prompt")
-    hook = _hook(uniq("agent-hook"), "tools_agent", uniq, tool_kwargs=prompt)
+    hook = _hook(uniq("prompt-hook"), _PROMPT_PROBE, uniq, tool_kwargs=prompt)
     assert await _refused(api, "POST", "/api/hooks", hook) == _missing(prompt_id, "tool_kwargs > system_prompt")
     # A locale variant alone does not satisfy the bare id.
     await _upload(api, f"{prompt_id}@he", "shalom")
@@ -145,17 +150,17 @@ async def test_every_other_definition_door_reads_its_stored_ids(
     hook = _hook(uniq("gate-hook"), "e2e_echo", uniq, condition={"id": jq_id})
     route_name = uniq("ref-route").replace("_", "-")
     route = {
-        "door": "api",
+        "door": "api:conversations-messages",
         "target_kind": "tool",
         "target_name": "e2e_echo",
-        "execution_key": _ROOT_KEY_ID,
+        "runs_as": _ROOT_KEY_ID,
         "callback_url": _UNREACHABLE_CALLBACK,
         "reply_expr": {"id": jq_id},
     }
     schedule = {
-        "tool_name": "e2e_echo",
+        "target_kind": "tool",
+        "target_name": "e2e_echo",
         "tool_kwargs": {"payload": "once"},
-        "execution_key": _ROOT_KEY_ID,
         "start_expr": {"id": jq_id},
     }
     key_user = uniq("ref-key")
@@ -175,6 +180,8 @@ async def test_every_other_definition_door_reads_its_stored_ids(
     ]
 
     await _upload(api, jq_id, ".")
+    # The key's condition renders as the key's own principal at its requests: the file is in its reach.
+    await api.post(f"/api/storage/resources/{quote(jq_id)}/share", json={"with": "*"})
     await api.post("/api/hooks", json=hook)
     await api.post(f"/api/conversations/{route_name}", json=route)
     await api.post("/api/schedules", json=schedule)
@@ -210,8 +217,8 @@ async def test_a_template_a_preset_prompt_names_is_held_until_the_preset_is_dele
     await _upload(api, prompt_id, "You answer briefly.")
     body = {
         "name": name,
-        "base_tool": "tools_agent",
-        "description": "agent",
+        "base_tool": _PROMPT_PROBE,
+        "description": "prompt slot",
         "fixed_kwargs": {"system_prompt": {"id": prompt_id}},
     }
     await api.post("/api/presets", json=body)
@@ -229,13 +236,15 @@ async def test_a_template_the_summary_prompt_setting_names_is_held(
     api = _root_api(bridge_stack)
     prompt_id = f"{uniq('prompts')}/summary"
     await _upload(api, prompt_id, "Summarize the conversation.")
+    # A deployment-wide setting may name only a stored file shared with everyone.
+    await api.post(f"/api/storage/resources/{quote(prompt_id)}/share", json={"with": "*"})
     setting = json.dumps({"id": prompt_id})
     await api.post("/api/config/env", json={"env": {_SUMMARY_PROMPT_ENV: setting}})
     try:
         line = f"setting {_SUMMARY_PROMPT_ENV!r} names {prompt_id!r} at summary_prompt"
         response = await api.request_raw("DELETE", f"/api/storage/resources/{prompt_id}")
         assert response.status_code == 409, response.text
-        assert response.json()["error"] == _held_refusal(f"stored template {prompt_id!r}", line)
+        assert response.json()["error"] == _held_refusal(f"file {prompt_id}", line)
     finally:
         inline = json.dumps({"content": "Summarize the conversation."})
         await api.post("/api/config/env", json={"env": {_SUMMARY_PROMPT_ENV: inline}})

@@ -1,5 +1,5 @@
-"""The read seam every read shares: its requests, retries and errors, and the row helpers: input and output,
-tokens, kinds and producer metadata."""
+"""The read seam every read shares: its requests, retries and errors, and the row helpers: tokens, kinds and
+producer metadata."""
 
 from __future__ import annotations
 
@@ -9,17 +9,14 @@ from email.utils import format_datetime
 
 import httpx
 import pytest
-from tai42_contract.monitoring import MonitoringError, SpanKind
+from tai42_contract.monitoring import MonitoringError, ObservationNotFoundError, SpanKind
 
-from tai42_monitoring_langfuse.filters import trace_ids_clause
 from tai42_monitoring_langfuse.measures import _measure_value
 from tai42_monitoring_langfuse.observation_query import (
     EXPAND_METADATA,
-    decode_io,
     observation_kind,
     producer_metadata,
     token_counts,
-    total_tokens,
 )
 
 from ._fake_langfuse import FakeLangfuse
@@ -151,20 +148,10 @@ async def test_the_first_page_sends_no_cursor_and_the_next_sends_the_server_curs
 
 async def test_expand_metadata_is_sent_only_when_asked(fake: FakeLangfuse, reader):
     fake.run("t1", T0)
-    await reader.list_traces(from_timestamp=T0)
-    assert fake.calls_of("observations")
-    assert all("expandMetadata" not in params for params in fake.calls_of("observations"))
-    fake.calls.clear()
-    await reader.get_trace("t1")
-    assert [params["expandMetadata"] for params in fake.calls_of("observations")] == [EXPAND_METADATA]
-
-
-@pytest.mark.parametrize(
-    ("raw", "decoded"),
-    [('{"a":1}', {"a": 1}), ("hello", "hello"), ("[1, 2]", [1, 2]), (None, None), ({"a": 1}, {"a": 1})],
-)
-def test_io_decodes_json_text_and_keeps_plain_text(raw, decoded):
-    assert decode_io(raw) == decoded
+    with pytest.raises(ObservationNotFoundError):
+        await reader.get_observation("t1", "absent")
+    # The observation read expands the metadata; the trace probe after it does not.
+    assert [params.get("expandMetadata") for params in fake.calls_of("observations")] == [EXPAND_METADATA, None]
 
 
 @pytest.mark.parametrize(
@@ -185,18 +172,17 @@ def test_each_langfuse_type_maps_to_a_neutral_kind(langfuse_type, kind):
 
 
 @pytest.mark.parametrize(
-    ("usage", "counts", "total"),
+    ("usage", "counts"),
     [
-        ({"input": 3, "output": 4, "total": 7}, (3, 4, 7), 7),
-        ({"input": 3, "output": 4}, (3, 4, None), 7),
-        ({"output": 0}, (None, 0, None), 0),
-        ({}, (None, None, None), None),
-        (None, (None, None, None), None),
+        ({"input": 3, "output": 4, "total": 7}, (3, 4, 7)),
+        ({"input": 3, "output": 4}, (3, 4, None)),
+        ({"output": 0}, (None, 0, None)),
+        ({}, (None, None, None)),
+        (None, (None, None, None)),
     ],
 )
-def test_tokens_read_from_the_usage_details(usage, counts, total):
+def test_tokens_read_from_the_usage_details(usage, counts):
     assert tuple(token_counts(usage).values()) == counts
-    assert total_tokens(usage) == total
 
 
 def test_producer_metadata_reads_the_flat_attribute_keys():
@@ -209,8 +195,8 @@ def test_producer_metadata_reads_the_flat_attribute_keys():
     assert producer_metadata(metadata, "o") == {"k": "v", "tai42.step_role": "tool-call", "tai42.timing": {"ms": 3}}
 
 
-def test_producer_metadata_decodes_an_encoded_object():
-    assert producer_metadata({"attributes.tai42.metadata": '{"k": 1}'}, "o") == {"k": 1}
+def test_a_promoted_string_the_server_decoded_stays_that_string():
+    assert producer_metadata({"attributes.tai42.timing": "42"}, "o") == {"tai42.timing": "42"}
 
 
 @pytest.mark.parametrize("metadata", [None, {}, {"team": "blue"}])
@@ -230,11 +216,6 @@ def test_a_producer_value_that_is_no_object_is_refused():
 
 def test_the_expanded_metadata_keys_name_every_producer_key():
     assert EXPAND_METADATA.split(",") == ["attributes", "tai42.metadata", "tai42.step_role", "tai42.timing"]
-
-
-def test_an_empty_trace_id_clause_is_refused():
-    with pytest.raises(ValueError, match="at least one trace id"):
-        trace_ids_clause([])
 
 
 @pytest.mark.parametrize(

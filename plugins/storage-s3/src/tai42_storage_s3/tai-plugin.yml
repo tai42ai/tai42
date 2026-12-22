@@ -27,3 +27,10 @@ provides:
     description: Storage backend serving text, binary, and media content over an S3 bucket.
     tags:
       - s3
+    settings:
+      - key: STORAGE_S3_ACCESS_KEY
+        secret: true
+        stands_for: deployment
+      - key: STORAGE_S3_SECRET_KEY
+        secret: true
+        stands_for: deployment

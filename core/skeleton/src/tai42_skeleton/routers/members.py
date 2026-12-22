@@ -13,10 +13,28 @@ It is a thin adapter over :func:`tai42_skeleton.operations.members.list_members`
 from __future__ import annotations
 
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.operations import operation_metadata_of, register_operation_route
 from tai42_skeleton.operations.members import list_members as _list_members_op
 
+#: The members family's door.
+API_MEMBERS_DOOR = DoorDeclaration(
+    name="api:members",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(API_MEMBERS_DOOR)
+
 list_members = register_operation_route(
-    tai42_app, operation_metadata_of(_list_members_op), path="/api/auth/members", method="GET", action="secret"
+    tai42_app,
+    operation_metadata_of(_list_members_op),
+    door=API_MEMBERS_DOOR.name,
+    path="/api/auth/members",
+    method="GET",
+    action="secret",
 )

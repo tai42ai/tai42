@@ -387,14 +387,22 @@ def test_check_passes_when_nothing_is_gated(monkeypatch, tmp_path) -> None:
     assert calls == []
 
 
-def test_check_skips_a_descriptor_only_package(monkeypatch, tmp_path) -> None:
-    # A dir without a pyproject.toml is descriptor-only (no Python surface): the gate is
-    # not run for it, but a packaged sibling in the same pull request still is.
+def test_check_skips_a_package_without_a_python_surface(monkeypatch, tmp_path) -> None:
+    # A dir without a pyproject.toml (a descriptor, an npm package) has no Python surface:
+    # the gate is not run for it, but a packaged sibling in the same pull request still is.
     _packaged(tmp_path, "core/kit")
     (tmp_path / "plugins" / "connector-atlassian").mkdir(parents=True)
     calls = _record_gate(monkeypatch)
-    packages = {**PACKAGES, "plugins/connector-atlassian": "tai42-connector-atlassian"}
-    gated = {"core/kit": ("7.0.3", "label"), "plugins/connector-atlassian": ("2.0.13", "label")}
+    packages = {
+        **PACKAGES,
+        "plugins/connector-atlassian": "tai42-connector-atlassian",
+        "e2e/helper": "@acme/helper",
+    }
+    gated = {
+        "core/kit": ("7.0.3", "label"),
+        "plugins/connector-atlassian": ("2.0.13", "label"),
+        "e2e/helper": ("1.0.0", "label"),
+    }
     assert rlc.check(gated, packages, tmp_path) == 0
     assert calls == [("tai42-kit", "core/kit", "7.0.3")]
 

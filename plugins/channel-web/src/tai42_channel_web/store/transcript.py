@@ -13,16 +13,20 @@ from collections import Counter
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tai42_channel_web.settings import web_settings
 from tai42_channel_web.store.connection import _as_str, _mint_id, _now_iso, _redis
+
+if TYPE_CHECKING:
+    from redis.asyncio.client import Pipeline
 
 logger = logging.getLogger(__name__)
 
 MESSAGE_EVENT = "chat.message"
 QUESTION_EVENT = "chat.question"
 ANSWERED_EVENT = "chat.answered"
+SETTLED_EVENT = "chat.settled"
 MEDIA_EVENT = "chat.media"
 FORM_EVENT = "chat.form"
 UNAVAILABLE_EVENT = "chat.unavailable"
@@ -98,24 +102,28 @@ async def transcript_order(identity: str, address: str) -> AsyncIterator[None]:
             del _transcript_locks[key]
 
 
-async def _append(identity: str, address: str, event: str, data: dict[str, Any]) -> None:
-    """XADD one frame to the pair's transcript stream, trimmed to the cap with a refreshed TTL.
+def _queue_append(pipe: Pipeline, identity: str, address: str, event: str, data: dict[str, Any]) -> None:
+    """Queue on ``pipe`` the XADD of one frame to the pair's transcript stream and the stream's TTL refresh.
 
-    Trims EXACTLY to the max-entries cap and refreshes the key TTL — one pipeline, so an
-    append is a single round trip and the TTL cannot be left behind by a lost second
-    command.
+    Trims EXACTLY to the max-entries cap; the two commands travel together so the TTL cannot be
+    left behind by a lost second command.
     """
     settings = web_settings()
     key = transcript_key(identity, address)
+    pipe.xadd(
+        key,
+        {"event": event, "data": json.dumps(data)},
+        maxlen=settings.transcript_max_entries,
+        approximate=False,
+    )
+    pipe.expire(key, settings.transcript_ttl_seconds)
+
+
+async def _append(identity: str, address: str, event: str, data: dict[str, Any]) -> None:
+    """XADD one frame to the pair's transcript stream, trimmed to the cap with a refreshed TTL, in one round trip."""
     async with _redis() as redis:
         pipe = redis.pipeline()
-        pipe.xadd(
-            key,
-            {"event": event, "data": json.dumps(data)},
-            maxlen=settings.transcript_max_entries,
-            approximate=False,
-        )
-        pipe.expire(key, settings.transcript_ttl_seconds)
+        _queue_append(pipe, identity, address, event, data)
         await pipe.execute()
 
 
@@ -229,10 +237,12 @@ async def append_question(
 ) -> str:
     """Append one ``chat.question`` entry (the UI renders the per-format widget) and return its id.
 
-    ``callback_url`` is a bearer ticket for the interaction, so it is carried in the
-    frame ONLY when the widget itself must open it (the ``external`` format);
-    otherwise the key is absent and the ticket never leaves the server, where every
-    other format answers by interaction id through this plugin's own door.
+    ``callback_url`` is the page an ``external`` widget opens (the callback URL, the
+    ask's own link, or a session's question-card page); it may embed the interaction's
+    bearer ticket, so it is carried in the frame ONLY when the widget itself must open
+    it (the ``external`` format); otherwise the key is absent and the ticket never
+    leaves the server, where every other format answers by interaction id through this
+    plugin's own door.
 
     ``schema`` is the ``form`` question's JSON answer schema — display-input material
     the page's form widget renders, never a secret — carried in the frame ONLY when
@@ -313,6 +323,25 @@ async def append_answered(
         data["answer"] = answer
     await _append(identity, address, ANSWERED_EVENT, data)
     return answered_id
+
+
+def _settled_data(interaction_id: str, end: str) -> dict[str, Any]:
+    """One ``chat.settled`` frame's data: the question ended elsewhere, so it carries how it ended and no answer."""
+    return {"id": _mint_id(), "interaction_id": interaction_id, "end": end, "ts": _now_iso()}
+
+
+def queue_settled(pipe: Pipeline, identity: str, address: str, interaction_id: str, end: str) -> str:
+    """Queue on ``pipe`` one ``chat.settled`` entry (the UI settles the question's widget with ``end``); its id."""
+    data = _settled_data(interaction_id, end)
+    _queue_append(pipe, identity, address, SETTLED_EVENT, data)
+    return data["id"]
+
+
+async def append_settled(identity: str, address: str, interaction_id: str, end: str) -> str:
+    """Append one ``chat.settled`` entry (the UI settles the question's widget with ``end``); its id."""
+    data = _settled_data(interaction_id, end)
+    await _append(identity, address, SETTLED_EVENT, data)
+    return data["id"]
 
 
 async def append_form(

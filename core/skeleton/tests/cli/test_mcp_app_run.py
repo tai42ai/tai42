@@ -8,23 +8,18 @@ The launcher wiring runs up to (but not through) the blocking server start —
 
 from __future__ import annotations
 
-import logging
 import os
 
 import click
 import pytest
 from starlette.applications import Starlette
-from tai42_kit.logging import redaction as kit_redaction
 
 import tai42_skeleton.cli.mcp_app as mcp_app
 from tai42_skeleton.app.boot_rules import SERVE_WORKERS_VAR
 
-from .conftest import (  # noqa: F401
-    _HTTP_SCOPE,
+from .conftest import (
     _FakeApp,
-    _FakeConfigManager,
     _FakeInnerApp,
-    _FakeLifecycle,
     _FakeUvicorn,
     _stale_uds_socket,
 )
@@ -32,18 +27,20 @@ from .conftest import (  # noqa: F401
 _LOGGING_RELOAD_KEY = "tai42_skeleton.app.instance.apply_logging_settings"
 
 
-@pytest.fixture(autouse=True)
-def _restore_log_record_factory():
-    """Save/restore the process-global record factory and its monotonic redaction
-    scope around every test: the CLI seams install the connector-secret redactor at
-    process scope, so this keeps one test's install from leaking onward."""
-    saved_factory = logging.getLogRecordFactory()
-    saved_scope = kit_redaction._SCOPE
-    try:
-        yield
-    finally:
-        logging.setLogRecordFactory(saved_factory)
-        kit_redaction._SCOPE = saved_scope
+pytestmark = pytest.mark.usefixtures("log_record_factory_restored")
+
+
+def _record_asyncio_run(monkeypatch: pytest.MonkeyPatch) -> list:
+    """Stand in for the CLI's ``asyncio.run``: each coroutine handed to it is closed unrun and recorded."""
+    calls: list = []
+
+    def fake_asyncio_run(coro):
+        coro.close()
+        calls.append(coro)
+        return 0
+
+    monkeypatch.setattr(mcp_app.asyncio, "run", fake_asyncio_run)
+    return calls
 
 
 @pytest.fixture(autouse=True)
@@ -89,29 +86,19 @@ def _defaults() -> tuple[str, int]:
     return settings.host, settings.port
 
 
-def test_uds_on_windows_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_app.sys, "platform", "win32")
-    host, port = _defaults()
-    with pytest.raises(click.BadParameter, match="Unix Domain Sockets"):
-        mcp_app.run_mcp_app("m.yaml", "sse", host, port, workers=1, uds="/tmp/s.sock")
-
-
-def test_uds_with_stdio_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
+def test_uds_with_stdio_rejected() -> None:
     host, port = _defaults()
     with pytest.raises(click.BadParameter, match="cannot be used with '--transport stdio'"):
         mcp_app.run_mcp_app("m.yaml", "stdio", host, port, workers=1, uds="/tmp/s.sock")
 
 
-def test_stdio_with_nondefault_host_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
+def test_stdio_with_nondefault_host_rejected() -> None:
     _, port = _defaults()
     with pytest.raises(click.BadParameter, match="should not be set"):
         mcp_app.run_mcp_app("m.yaml", "stdio", "0.0.0.0", port, workers=1)
 
 
-def test_stdio_with_multiple_workers_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
+def test_stdio_with_multiple_workers_rejected() -> None:
     host, port = _defaults()
     with pytest.raises(click.BadParameter, match="Multiple workers"):
         mcp_app.run_mcp_app("m.yaml", "stdio", host, port, workers=2)
@@ -121,9 +108,8 @@ def test_stdio_with_multiple_workers_rejected(monkeypatch: pytest.MonkeyPatch) -
 
 
 @pytest.mark.parametrize("transport", ["http", "streamable-http", "sse"])
-def test_stateful_transport_multiple_workers_rejected(transport: str, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_stateful_transport_multiple_workers_rejected(transport: str) -> None:
     """Every stateful HTTP/SSE transport refuses workers>1, naming the fix."""
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     host, port = _defaults()
     with pytest.raises(click.BadParameter) as excinfo:
         mcp_app.run_mcp_app("m.yaml", transport, host, port, workers=2)
@@ -137,7 +123,6 @@ def test_stateful_transport_multiple_workers_rejected(transport: str, monkeypatc
 
 @pytest.mark.parametrize("transport", ["http", "streamable-http"])
 def test_stateless_http_lifts_multi_worker_refusal(transport: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     recorded: list = []
     monkeypatch.setattr(mcp_app, "run_workers", lambda target, **kw: recorded.append((target, kw)))
@@ -151,8 +136,7 @@ def test_stateless_http_lifts_multi_worker_refusal(transport: str, monkeypatch: 
 
 
 @pytest.mark.parametrize("transport", ["sse", "stdio"])
-def test_stateless_http_with_non_http_transport_rejected(transport: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
+def test_stateless_http_with_non_http_transport_rejected(transport: str) -> None:
     host, port = _defaults()
     # ``stdio``/``uds`` also refuse a non-default host, so keep them at defaults.
     args = (host, port) if transport == "sse" else _defaults()
@@ -162,7 +146,6 @@ def test_stateless_http_with_non_http_transport_rejected(transport: str, monkeyp
 
 def test_stateless_http_clears_env_when_off(monkeypatch: pytest.MonkeyPatch) -> None:
     """A run WITHOUT --stateless-http clears any stale env flag from a prior run."""
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     monkeypatch.setenv("TAI_STATELESS_HTTP", "1")
     monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: None)
@@ -174,7 +157,6 @@ def test_stateless_http_clears_env_when_off(monkeypatch: pytest.MonkeyPatch) -> 
 
 
 def test_run_mcp_app_uds_cleans_stale_before_bind(monkeypatch: pytest.MonkeyPatch, uds_dir) -> None:
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     path = str(uds_dir / "run.sock")
     _stale_uds_socket(path)
@@ -193,16 +175,8 @@ def test_run_mcp_app_uds_cleans_stale_before_bind(monkeypatch: pytest.MonkeyPatc
 
 
 def test_run_mcp_app_stdio_path(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
-    calls: list = []
-
-    def fake_asyncio_run(coro):
-        coro.close()
-        calls.append(coro)
-        return 0
-
-    monkeypatch.setattr(mcp_app.asyncio, "run", fake_asyncio_run)
+    calls = _record_asyncio_run(monkeypatch)
     host, port = _defaults()
 
     rc = mcp_app.run_mcp_app("manifest.yaml", "stdio", host, port, workers=1, uvicorn_kwargs=None)
@@ -220,7 +194,6 @@ def test_run_mcp_app_activates_multiproc_env_before_wipe(monkeypatch: pytest.Mon
     import tai42_skeleton.routers.metrics_settings as ms
     import tai42_skeleton.routers.prometheus as prom
 
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     monkeypatch.setattr(mcp_app.asyncio, "run", lambda coro: coro.close() or 0)
 
@@ -250,7 +223,6 @@ def test_run_mcp_app_activates_multiproc_env_before_wipe(monkeypatch: pytest.Mon
 
 def test_run_mcp_app_single_worker_path_calls_uvicorn_run(monkeypatch: pytest.MonkeyPatch) -> None:
     # One worker has no supervisor: it is served by ``uvicorn.run`` itself.
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     recorded: list = []
     monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: recorded.append((target, kw)))
@@ -271,7 +243,6 @@ def test_run_mcp_app_single_worker_path_calls_uvicorn_run(monkeypatch: pytest.Mo
 def test_run_mcp_app_multi_worker_path_calls_run_workers(monkeypatch: pytest.MonkeyPatch) -> None:
     # More than one worker runs under the worker-death-reporting supervisor, with the
     # same target and uvicorn kwargs ``uvicorn.run`` takes.
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     recorded: list = []
     monkeypatch.setattr(mcp_app, "run_workers", lambda target, **kw: recorded.append((target, kw)))
@@ -293,7 +264,6 @@ def test_run_mcp_app_multi_worker_path_calls_run_workers(monkeypatch: pytest.Mon
 
 
 def test_run_mcp_app_uds_path_binds_socket(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     recorded: list = []
     monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: recorded.append((target, kw)))
@@ -309,16 +279,8 @@ def test_run_mcp_app_uds_path_binds_socket(monkeypatch: pytest.MonkeyPatch) -> N
 
 
 def test_run_mcp_app_debug_environment_runs_debug(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.setenv("TAI_RUN_MODE", "debug")
-    calls: list = []
-
-    def fake_asyncio_run(coro):
-        coro.close()
-        calls.append(coro)
-        return 0
-
-    monkeypatch.setattr(mcp_app.asyncio, "run", fake_asyncio_run)
+    calls = _record_asyncio_run(monkeypatch)
     host, port = _defaults()
 
     rc = mcp_app.run_mcp_app("manifest.yaml", "http", host, port, workers=1)
@@ -329,16 +291,8 @@ def test_run_mcp_app_debug_environment_runs_debug(monkeypatch: pytest.MonkeyPatc
 
 def test_run_mcp_app_debug_run_mode_case_insensitive(monkeypatch: pytest.MonkeyPatch) -> None:
     # ``debug`` matches regardless of case.
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.setenv("TAI_RUN_MODE", "DEBUG")
-    calls: list = []
-
-    def fake_asyncio_run(coro):
-        coro.close()
-        calls.append(coro)
-        return 0
-
-    monkeypatch.setattr(mcp_app.asyncio, "run", fake_asyncio_run)
+    calls = _record_asyncio_run(monkeypatch)
     host, port = _defaults()
 
     rc = mcp_app.run_mcp_app("manifest.yaml", "http", host, port, workers=1)
@@ -350,7 +304,6 @@ def test_run_mcp_app_debug_run_mode_case_insensitive(monkeypatch: pytest.MonkeyP
 def test_run_mcp_app_unknown_run_mode_raises(monkeypatch: pytest.MonkeyPatch) -> None:
     # Any other non-empty value fails loudly rather than silently falling through
     # to the normal multi-worker path.
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.setenv("TAI_RUN_MODE", "production")
     monkeypatch.setattr(mcp_app.uvicorn, "run", lambda *a, **kw: pytest.fail("uvicorn.run must not be reached"))
     monkeypatch.setattr(mcp_app.asyncio, "run", lambda *a, **kw: pytest.fail("asyncio.run must not be reached"))
@@ -366,7 +319,6 @@ def test_run_mcp_app_unknown_run_mode_raises(monkeypatch: pytest.MonkeyPatch) ->
 
 
 def test_run_mcp_app_normal_path_logs_worker_count(monkeypatch: pytest.MonkeyPatch, caplog) -> None:
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     monkeypatch.setattr(mcp_app, "run_workers", lambda target, **kw: None)
     # run_mcp_app configures logging (basicConfig force=True, which would drop the
@@ -388,7 +340,6 @@ def test_run_mcp_app_configures_logging_on_serve_path(monkeypatch: pytest.Monkey
     # master/stdio/debug servers it dispatches to stay unconfigured. This is the
     # positive guard: ``setup_logging`` IS invoked with the resolved
     # ``logging_settings()`` before the (faked) uvicorn launch.
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     monkeypatch.setattr(mcp_app, "run_workers", lambda target, **kw: None)
     recorded: list = []
@@ -403,7 +354,6 @@ def test_run_mcp_app_configures_logging_on_serve_path(monkeypatch: pytest.Monkey
 
 def test_run_mcp_app_enables_the_fault_handler(monkeypatch: pytest.MonkeyPatch) -> None:
     # The serve master arms the fault handler (all threads, to stderr) before launching.
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: None)
     enabled: list = []
@@ -435,7 +385,6 @@ def test_enable_fault_handler_without_stderr_leaves_it_off(monkeypatch: pytest.M
 
 
 def test_run_mcp_app_merges_uvicorn_kwargs(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     recorded: list = []
     monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: recorded.append((target, kw)))
@@ -455,7 +404,6 @@ def test_run_mcp_app_sets_graceful_shutdown_default(monkeypatch: pytest.MonkeyPa
     # The normal (uvicorn.run) path carries the settings-backed default.
     from tai42_kit.settings import reset_all_settings
 
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     monkeypatch.delenv("APP_ARGS_TIMEOUT_GRACEFUL_SHUTDOWN", raising=False)
     reset_all_settings()
@@ -474,7 +422,6 @@ def test_run_mcp_app_debug_path_carries_graceful_shutdown(patch_app_seam, monkey
     # The debug path builds a uvicorn.Config from the same config_kwargs, so the
     # setting reaches it too.
     patch_app_seam(_FakeApp(_FakeInnerApp()))
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.setenv("TAI_RUN_MODE", "debug")
     fake_uvicorn = _FakeUvicorn()
     monkeypatch.setattr(mcp_app, "uvicorn", fake_uvicorn)
@@ -493,7 +440,6 @@ def test_run_mcp_app_debug_path_carries_graceful_shutdown(patch_app_seam, monkey
 
 def test_cli_graceful_shutdown_extra_arg_overrides_setting(monkeypatch: pytest.MonkeyPatch) -> None:
     # A shipped ``--timeout-graceful-shutdown`` CLI extra-arg wins over the default.
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     recorded: list = []
     monkeypatch.setattr(mcp_app.uvicorn, "run", lambda target, **kw: recorded.append((target, kw)))
@@ -507,7 +453,6 @@ def test_cli_graceful_shutdown_extra_arg_overrides_setting(monkeypatch: pytest.M
 def test_run_mcp_app_graceful_shutdown_env_override(monkeypatch: pytest.MonkeyPatch) -> None:
     from tai42_kit.settings import reset_all_settings
 
-    monkeypatch.setattr(mcp_app.sys, "platform", "linux")
     monkeypatch.delenv("TAI_RUN_MODE", raising=False)
     monkeypatch.setenv("APP_ARGS_TIMEOUT_GRACEFUL_SHUTDOWN", "7")
     reset_all_settings()

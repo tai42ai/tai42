@@ -22,7 +22,8 @@ class ThreadRetentionError(ValueError):
 class ThreadRetention:
     """How long a checkpoint thread is kept, in minutes, bounded by the platform's values.
 
-    ``waiting_minutes``: after its last write, while its owner may still continue it.
+    ``waiting_minutes``: after its last write, while its owner may still continue it; longer where a run
+    waits on it for longer.
     ``finished_minutes``: after its owner marked it finished.
 
     Every value is checked when it is built, so every seam that takes one (the saver views, the

@@ -1,5 +1,5 @@
 """Storage-contract behavior tests — the ``ObjectStat`` value type, the abstract
-``stat`` / ``load_range`` members, the text-bridging binary defaults on ``Storage``,
+``stat`` / ``load_range`` members, the set-delete and text-bridging binary defaults on ``Storage``,
 the ``storage_module`` field on ``Manifest``, and the ``resource_manager`` facet on
 ``AppStorage``.
 
@@ -15,13 +15,21 @@ import asyncio
 import builtins
 import inspect
 import mimetypes
+import re
 
 import pydantic
 import pytest
 
 from tai42_contract.app import AppStorage
 from tai42_contract.manifest import Manifest
-from tai42_contract.storage import ObjectStat, Storage, StoredObject, directory_prefix
+from tai42_contract.storage import (
+    ObjectStat,
+    Storage,
+    StoredObject,
+    canonical_store_key,
+    directory_prefix,
+    is_name_segment,
+)
 
 
 class _MemoryTextStorage(Storage):
@@ -46,12 +54,9 @@ class _MemoryTextStorage(Storage):
         self._store[path] = content
 
     async def delete(self, path: str) -> None:
-        self._store.pop(path, None)
-
-    async def delete_dir(self, path: str) -> None:
-        prefix = path.rstrip("/") + "/"
-        for key in [k for k in self._store if k.startswith(prefix)]:
-            del self._store[key]
+        if path not in self._store:
+            raise FileNotFoundError(path)
+        del self._store[path]
 
     async def stat(self, path: str) -> ObjectStat:
         if path not in self._store:
@@ -118,7 +123,7 @@ def test_storage_without_load_range_cannot_be_instantiated():
 
 
 def _methods_except(name: str) -> dict[str, object]:
-    members = ("load", "list", "upload", "delete", "delete_dir", "stat", "load_range")
+    members = ("load", "list", "upload", "delete", "stat", "load_range")
     return {m: _MemoryTextStorage.__dict__[m] for m in members if m != name}
 
 
@@ -135,6 +140,27 @@ def test_load_range_zero_length_answers_empty_without_a_read():
     asyncio.run(store.upload("a.txt", "abcdef"))
     assert asyncio.run(store.load_range("a.txt", 0, 0)) == b""
     assert store.range_reads == 0
+
+
+# -- Storage set-delete default -------------------------------------------------
+
+
+def test_delete_objects_deletes_the_set_through_delete_and_takes_an_absent_one_as_deleted():
+    store = _MemoryTextStorage()
+    asyncio.run(store.upload("d/a.txt", "a"))
+    asyncio.run(store.upload("d/b.txt", "b"))
+    asyncio.run(store.upload("keep.txt", "k"))
+    asyncio.run(store.delete_objects(["d/a.txt", "d/absent.txt", "d/b.txt"]))
+    assert asyncio.run(store.list()) == ["keep.txt"]
+
+
+def test_delete_objects_propagates_a_failure_other_than_absence():
+    class _RefusingStorage(_MemoryTextStorage):
+        async def delete(self, path: str) -> None:
+            raise PermissionError(path)
+
+    with pytest.raises(PermissionError):
+        asyncio.run(_RefusingStorage().delete_objects(["x.txt"]))
 
 
 # -- Storage binary text-bridge defaults ----------------------------------------
@@ -172,15 +198,54 @@ def test_stored_object_is_frozen():
         stored.data = b"y"  # pyright: ignore[reportAttributeAccessIssue]
 
 
-@pytest.mark.parametrize(("directory", "prefix"), [("a/b", "a/b/"), ("a/b/", "a/b/"), ("/a", "a/")])
+@pytest.mark.parametrize(
+    ("directory", "prefix"),
+    [("a/b", "a/b/"), ("a/b/", "a/b/"), ("/a", "a/"), ("....", "..../"), (" ", " /"), ("/ . /", " . /")],
+)
 def test_directory_prefix_is_the_directory_and_one_slash(directory: str, prefix: str):
     assert directory_prefix(directory) == prefix
 
 
-@pytest.mark.parametrize("directory", ["", "/", "//", " "])
-def test_directory_prefix_refuses_a_blank_directory(directory: str):
-    with pytest.raises(ValueError, match="A directory path is required"):
+@pytest.mark.parametrize("directory", ["", "/", "//", ".", "/./", "a/..", "../a"])
+def test_directory_prefix_refuses_the_root_and_above_it(directory: str):
+    with pytest.raises(
+        ValueError,
+        match=f"^A directory path is required; {re.escape(repr(directory))} is the storage root or above it.$",
+    ):
         directory_prefix(directory)
+
+
+@pytest.mark.parametrize("directory", ["a//b", "a/./b", "a/b/..", "a\x00b", "a\\b", "/a/\x00/"])
+def test_directory_prefix_refuses_a_directory_that_is_no_store_key(directory: str):
+    with pytest.raises(ValueError, match=f"^{re.escape(repr(directory))} is no directory: "):
+        directory_prefix(directory)
+
+
+@pytest.mark.parametrize("key", ["a", "a/b", "....", " ", " . "])
+def test_canonical_store_key_admits_a_key_of_slash_separated_names(key: str):
+    assert canonical_store_key(key) == key
+
+
+@pytest.mark.parametrize("key", ["", "/a", "a/", "a//b", "a/./b", "a/.."])
+def test_canonical_store_key_refuses_a_key_with_a_segment_that_is_no_name(key: str):
+    message = f"non-canonical store key {key!r}: a key is '/'-separated names with no empty, '.' or '..' segment"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        canonical_store_key(key)
+
+
+@pytest.mark.parametrize("key", ["a\\b", "a\x00b"])
+def test_canonical_store_key_refuses_a_key_holding_a_backslash_or_a_nul(key: str):
+    message = f"non-canonical store key {key!r}: a key holds no backslash and no NUL"
+    with pytest.raises(ValueError, match=f"^{re.escape(message)}$"):
+        canonical_store_key(key)
+
+
+@pytest.mark.parametrize(
+    ("segment", "named"),
+    [("a", True), ("....", True), (" ", True), (" . ", True), ("", False), (".", False), ("..", False)],
+)
+def test_is_name_segment_admits_every_segment_but_empty_dot_and_dot_dot(segment: str, named: bool):
+    assert is_name_segment(segment) is named
 
 
 def test_upload_bytes_bridges_through_upload():

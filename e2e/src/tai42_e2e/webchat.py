@@ -1,7 +1,7 @@
-"""Client for the web channel plugin's public chat doors (``/api/channels/web``).
+"""Client for the web channel plugin's public chat routes (``/api/channels/web``).
 
 The web channel has no vendor, so there is no recording stub to point it at: its own
-public doors ARE the medium. A visitor holds exactly ONE credential — the secret token
+public routes ARE the medium. A visitor holds exactly ONE credential — the secret token
 the chat page mints into the ``tai_web_session`` cookie — and the durable conversation
 ADDRESS behind it (the ``visitor_id``) is never sent to the client: the page registers
 the pair server-side and every door resolves the cookie through that registration.
@@ -28,6 +28,8 @@ from typing import cast
 
 import httpx
 import redis as redis_lib
+
+from tai42_e2e.sse import sse_frames
 
 SESSION_COOKIE = "tai_web_session"
 
@@ -343,21 +345,17 @@ class WebChatClient:
             if response.status_code != 200:
                 await response.aread()
                 raise AssertionError(f"web stream door refused: HTTP {response.status_code}: {response.text[:500]}")
-            buffer = ""
-            async for chunk in response.aiter_text():
-                buffer += chunk
-                while "\n\n" in buffer:
-                    raw, buffer = buffer.split("\n\n", 1)
-                    event, data = _parse_frame(raw)
-                    if event is None:
-                        continue  # a keepalive comment carries no event line
-                    if event == _BACKLOG_DONE:
-                        if until is None:
-                            return collected
-                        continue
-                    collected.append((event, data))
-                    if until is not None and until(event, data):
+            async for raw in sse_frames(response):
+                event, data = _parse_frame(raw)
+                if event is None:
+                    continue  # a keepalive comment carries no event line
+                if event == _BACKLOG_DONE:
+                    if until is None:
                         return collected
+                    continue
+                collected.append((event, data))
+                if until is not None and until(event, data):
+                    return collected
         raise AssertionError(f"web stream closed before {_BACKLOG_DONE if until is None else 'the awaited frame'}")
 
 

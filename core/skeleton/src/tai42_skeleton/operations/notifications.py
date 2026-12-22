@@ -1,21 +1,19 @@
 """Notifications operations — read the internal inbox and send a notification.
 
-* ``list_notifications`` returns the deployment's internal notifications feed —
-  channel-less sends plus any audience-addressed notification (recorded even when
-  a channel also delivers it) — newest-first.
+* ``list_notifications`` returns what the caller may read of the internal notifications
+  feed — their principal's records (a restricted key: the records of its own acts) and, for an
+  administrator, the deployment-wide ones — newest-first.
 * ``notify_user`` sends a human ONE fire-and-forget message — on a named channel,
   or (channel omitted) recorded to the internal notifications sink the Studio inbox
   reads. No reply, no blocking wait. It delivers over the channels feature's
   ``notify_user`` helper, mapping the helper's loud
   failures to the operation's typed errors: a blank message with no media to carry
   it / unknown channel /
-  blank recipient/audience — or a caller-supplied ``sender_identity`` (an
-  internal-only control) — or a channel's permanent refusal of the input's shape
-  (a :class:`ChannelInputError`, retrying cannot succeed) — is a
-  :class:`BadRequestError` (400), a restricted caller
-  addressing another identity is a cross-identity authorization denial mapped to a
-  :class:`ForbiddenError` (403) — the same 403 the read-side answer door raises for the
-  symmetric read denial — a channel that cannot notify
+  blank recipient/audience, an audience naming no principal — or a caller-supplied
+  ``sender_identity`` (an internal-only control) — or a channel's permanent refusal of the
+  input's shape (a :class:`ChannelInputError`, retrying cannot succeed) — is a
+  :class:`BadRequestError` (400), a non-administrator addressing a principal outside their
+  own person is a :class:`ForbiddenError` (403), a channel that cannot notify
   is a :class:`NotSupportedError` (501), and a channel delivery failure splits on the
   raised error's ``retryable``: a transient one is a :class:`UnavailableError` (503)
   carrying the medium's ``retry_after`` when present, a permanent refusal is an
@@ -35,6 +33,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from tai42_contract.channels import (
     ChannelDeliveryError,
     ChannelInputError,
+    ChannelNotification,
     ChannelTemplate,
     Option,
     OptionSection,
@@ -53,12 +52,14 @@ from tai42_contract.interactions.models import (
     check_form_tag,
 )
 
-from tai42_skeleton.access_control.user import CrossIdentityAudienceError, request_identity
+from tai42_skeleton.access_control.user import bound_identity, restricted_identity
+from tai42_skeleton.access_control.write_audience import AudienceOutsidePersonError
 from tai42_skeleton.channels.notifications_sink import read_notifications
 from tai42_skeleton.channels.notify import SenderIdentityNotAllowedError
 from tai42_skeleton.channels.notify import notify_user as _notify_user
 from tai42_skeleton.interactions.settings import interactions_store_configured
 from tai42_skeleton.operations import BadRequestError, ForbiddenError, NotSupportedError, UpstreamError, operation
+from tai42_skeleton.operations.adapter import validate_body
 from tai42_skeleton.operations.response_models.notifications import NotificationListing, NotifyResult
 
 with warnings.catch_warnings():
@@ -75,7 +76,7 @@ with warnings.catch_warnings():
         """A notification to send.
 
         The ``message`` text, an optional named ``channel`` that carries it (omit to record to the internal sink),
-        an optional per-call ``recipient`` delivery address, and an optional ``audience`` identity whose in-app
+        an optional per-call ``recipient`` delivery address, and an optional ``audience`` principal whose in-app
         inbox shows it (honored even with a channel set; distinct from ``recipient``).
         """
 
@@ -87,9 +88,10 @@ with warnings.catch_warnings():
         audience: str | None = Field(
             default=None,
             description=(
-                "The identity (user_id) whose in-app inbox shows this (honored even with a channel set); "
-                "leave unset for an operator/broadcast notification. Distinct from recipient, which is a "
-                "channel delivery address."
+                "The principal whose in-app inbox shows this (honored even with a channel set). Left unset, "
+                "a non-administrator's notification is addressed to their own principal and an "
+                "administrator's is deployment-wide. Distinct from recipient, which is a channel delivery "
+                "address."
             ),
         )
         sender_identity: str | None = Field(
@@ -267,18 +269,23 @@ with warnings.catch_warnings():
 
 @operation(summary="List internal notifications", tags=["notifications"], response_model=NotificationListing)
 async def list_notifications() -> dict:
-    """List internal notifications, newest-first.
+    """List the internal notifications the caller may read, newest-first, each ``id`` once.
 
-    A RESTRICTED caller reads its OWN per-identity feed (complete within its own
-    bound — never truncated by other identities' volume, never a broadcast); an
-    UNRESTRICTED caller reads the shared feed unchanged (the operator view).
+    A restricted key reads its own feed — the records its own acts wrote and those about a run it
+    ran; every other caller reads its principal's feed — the records it wrote, those addressed to
+    it and those about a thing it owns — and an administrator the deployment-wide feed beside it.
     """
     # OFF gate: the internal feed lives on the interactions Redis; with none
     # configured the honest answer is the empty collection — no store touched.
     if not interactions_store_configured():
         return {"notifications": []}
-    _user_id, restricted = request_identity()
-    return {"notifications": await read_notifications(audience=restricted)}
+    identity = bound_identity()
+    if identity is None or identity.principal is None:
+        raise RuntimeError("the notifications feed is read as a principal, and none is bound")
+    restricted = restricted_identity()
+    if restricted is not None:
+        return {"notifications": await read_notifications(restricted, deployment_wide=False)}
+    return {"notifications": await read_notifications(identity.principal, deployment_wide=identity.principal_is_admin)}
 
 
 @operation(
@@ -327,7 +334,10 @@ async def notify_user(
       with no channel (the internal sink has no submission door) or one the channel's form
       subset/hook refuses, or a channel's permanent refusal of the input's
       shape (retrying cannot succeed) → 400;
-    * a restricted caller addressing another identity (cross-identity denial) → 403;
+    * a ``media``, ``header`` or form page's image naming a stored media by its served reference that is unknown,
+      expired or another principal's pending upload → 400; on a send into no conversation (no
+      channel, or an address no conversation route covers) any pending upload → 400;
+    * a non-administrator addressing a principal outside their own person → 403;
     * a channel that cannot notify, or does not advertise the
       ``media``/``template``/``options``/``schema`` capability the send needs → 501;
     * a transient channel delivery failure (the raised error's ``retryable``) → 503,
@@ -376,8 +386,9 @@ async def notify_user(
     member on a notification with no such surface is a 400. It is display content, so an
     ``audience``-addressed send records it on the in-app feed.
 
-    ``audience`` addresses the in-app record to an identity's feed; it is honored
-    even when a channel also delivers the message (channel push AND in-app record).
+    ``audience`` addresses the in-app record to a principal; it is honored even when a
+    channel also delivers the message (channel push AND in-app record). An ``audience`` naming
+    no principal is a 400 ``audience <id> names no principal``.
     ``sender_identity`` is the sending identity a channel message leaves FROM, which the
     platform sets to the conversation's identity when the message goes to the participant of
     the conversation the running turn answers; a caller may not supply it here and a set value
@@ -394,31 +405,30 @@ async def notify_user(
                 "sender_identity is set by the platform from the conversation a send goes into and "
                 "cannot be supplied by a caller"
             )
-        await _notify_user(
-            message,
-            channel=channel,
-            recipient=recipient,
-            audience=audience,
-            media=media,
-            template=template,
-            options=options,
-            location=location,
-            sections=sections,
-            header=header,
-            footer=footer,
-            schema=schema,
-            data=data,
-            pages=pages,
-            form_tag=form_tag,
-            wording=wording,
+        notification = validate_body(
+            ChannelNotification,
+            {
+                "message": message,
+                "recipient": recipient,
+                "media": media,
+                "template": template,
+                "options": options,
+                "location": location,
+                "sections": sections,
+                "header": header,
+                "footer": footer,
+                "schema": schema,
+                "data": data,
+                "pages": pages,
+                "form_tag": form_tag,
+                "wording": wording,
+            },
+            "notification",
         )
+        await _notify_user(notification, channel=channel, audience=audience)
     except SenderIdentityNotAllowedError as exc:
         raise BadRequestError(str(exc)) from exc
-    except CrossIdentityAudienceError as exc:
-        # A restricted caller addressing another identity is a cross-identity boundary
-        # violation — an AUTHORIZATION denial (403), the write-side mirror of the read
-        # door's ForbiddenError, NOT a bad request. Genuine input-validation errors stay
-        # the ValueError→400 below.
+    except AudienceOutsidePersonError as exc:
         raise ForbiddenError(str(exc)) from exc
     except ValueError as exc:
         raise BadRequestError(str(exc)) from exc

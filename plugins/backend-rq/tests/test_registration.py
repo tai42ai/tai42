@@ -24,12 +24,12 @@ async def test_unsupported_tool_raises_unsupported_backend_tool(name, app):
 
 
 def test_backend_class_is_registered(app):
-    assert RqBackend in app.backends.registered
+    assert app.backends.registered_cls is RqBackend
     assert tai42_backend_rq.RqBackend is RqBackend
 
 
 def test_backend_extensions_are_registered(app):
-    registered = dict(app.extensions.registered)
     for extension_name in ("sync_task", "schedule_task", "async_task"):
-        assert registered[extension_name] is ExtensionKind.BACKEND
-        assert callable(app.extensions.factories[extension_name])
+        kind, factory = app.extensions.registered[extension_name]
+        assert kind is ExtensionKind.BACKEND
+        assert callable(factory)

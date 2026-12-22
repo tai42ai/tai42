@@ -2,13 +2,12 @@
 selection, with its bind state; with no listing held, the server's failed record or its absence answers.
 
 Drives the REAL app (``instance.app``) with a faked MCP listing, so the bind lists the faked tools;
-the ``pg`` fixture is the stateful in-memory store.
+the ``versioning_pg`` fixture is the stateful in-memory store.
 """
 
 from __future__ import annotations
 
 import asyncio
-from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -16,11 +15,8 @@ import mcp
 import pytest
 from tai42_contract.errors import UnavailableError
 from tai42_contract.manifest import MCPConfig, TaiMCPConfig
-from tai42_contract.presets import PresetBody
-from tai42_kit.clients.impl.postgres import PostgresClient
 
 import tai42_skeleton.settings.mcp_settings as mcp_settings_module
-import tai42_skeleton.versioning.store as store_module
 from tai42_skeleton.app import instance
 from tai42_skeleton.app.epoch import Epoch, building
 from tai42_skeleton.app.reload_gate import reload_gate
@@ -28,10 +24,16 @@ from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations import NotFoundError, UpstreamError
 from tai42_skeleton.operations.manifest import list_mcp_advertised_tools
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 from tai42_skeleton.tools.mcp_start import McpStartPending, StartId
 
-from ...versioning.conftest import FakeVersioningPg
+from ..._fakes.mcp_surface import presets_and_tools_removed_after
+from ..._fakes.preset_ownership import store_preset_body
+
+pytestmark = [
+    pytest.mark.usefixtures(presets_and_tools_removed_after.__name__),
+    pytest.mark.usefixtures("ownership_gate_off"),
+]
+
 
 _OBJECT = {"type": "object", "properties": {}}
 
@@ -62,47 +64,10 @@ def _manifest(*entries: TaiMCPConfig) -> Manifest:
     )
 
 
-@pytest.fixture
-def pg(monkeypatch) -> FakeVersioningPg:
-    fake = FakeVersioningPg()
-
-    @asynccontextmanager
-    async def fake_client_ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake: {client_cls!r}")
-        yield fake
-
-    monkeypatch.setattr(store_module, "client_ctx", fake_client_ctx)
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
-    return fake
-
-
-@pytest.fixture(autouse=True)
-def _reset_preset_registry():
-    yield
-    mgr = instance.app.preset_manager
-
-    async def _clear() -> None:
-        for name in list(mgr.registered_names()):
-            await mgr.remove(name)
-        provider = instance.app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(instance.app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    for name in list(mgr.quarantined_names()):
-        mgr.drop_quarantine(name)
-
-
 def _listing(monkeypatch, tools: list[mcp.types.Tool]) -> AsyncMock:
     probe = AsyncMock(return_value=tools)
     monkeypatch.setattr(instance.app, "_probe_mcp", probe)
     return probe
-
-
-async def _seed(name: str, base_tool: str) -> None:
-    body = PresetBody(base_tool=base_tool, description="d", fixed_kwargs={}, extensions=[])
-    await instance.app.versioning.store.create("preset", name, body.model_dump())
 
 
 async def _reload(title: str) -> dict[str, Any]:
@@ -247,10 +212,10 @@ def test_a_module_include_name_no_module_produces_still_fails_the_boot(monkeypat
     asyncio.run(run())
 
 
-def test_a_stored_preset_owning_a_selected_name_reads_preset_conflict(pg, monkeypatch):
+def test_a_stored_preset_owning_a_selected_name_reads_preset_conflict(versioning_pg, monkeypatch):
     async def run():
         _listing(monkeypatch, _tools("send", "read", "delete"))
-        await _seed("acme_send", "echo")
+        await store_preset_body("acme_send", "echo")
         async with instance.app.app_context(_manifest(_cfg(include=["acme_send", "acme_read"]))):
             rows = _by_name(await instance.app.admin.advertised_mcp_tools("acme"))
             assert rows["acme_delete"]["selected"] is False
@@ -277,11 +242,13 @@ def test_an_unusable_schema_reads_unusable_schema_and_is_not_served(monkeypatch)
     asyncio.run(run())
 
 
-def test_a_bound_server_whose_reload_failed_reads_the_rows_of_its_last_bind_and_launches_no_start(pg, monkeypatch):
+def test_a_bound_server_whose_reload_failed_reads_the_rows_of_its_last_bind_and_launches_no_start(
+    versioning_pg, monkeypatch
+):
     async def run():
         tools = [_tool("send"), _tool("read", {"type": "object", "properties": {"q": {"anyOf": []}}}), _tool("delete")]
         _listing(monkeypatch, tools)
-        await _seed("acme_send", "echo")
+        await store_preset_body("acme_send", "echo")
         async with instance.app.app_context(_manifest(_cfg())):
             failing = AsyncMock(side_effect=TimeoutError("down"))
             instance.app._probe_mcp = failing  # type: ignore[method-assign]
@@ -334,10 +301,10 @@ async def _not_loaded(title: str) -> UnavailableError:
     return caught.value
 
 
-def test_a_deregistered_server_answers_503_not_loaded_until_a_reload_binds_it_again(pg, monkeypatch):
+def test_a_deregistered_server_answers_503_not_loaded_until_a_reload_binds_it_again(versioning_pg, monkeypatch):
     async def run():
         _listing(monkeypatch, _tools("send", "read"))
-        await _seed("acme_send", "echo")
+        await store_preset_body("acme_send", "echo")
         async with instance.app.app_context(_manifest(_cfg())):
             assert _reasons(await instance.app.admin.advertised_mcp_tools("acme"))["acme_send"] == "preset_conflict"
             await _deregister("acme")
@@ -396,11 +363,11 @@ def test_a_selection_grafted_after_the_bind_reads_pending_bind_until_a_reload_bi
     asyncio.run(run())
 
 
-def test_a_re_fired_start_whose_probe_fails_drops_every_bind_record_of_the_last_start(pg, monkeypatch):
+def test_a_re_fired_start_whose_probe_fails_drops_every_bind_record_of_the_last_start(versioning_pg, monkeypatch):
     async def run():
         tools = [_tool("send"), _tool("read", {"type": "object", "properties": {"q": {"anyOf": []}}}), _tool("delete")]
         probe = _listing(monkeypatch, tools)
-        await _seed("acme_send", "echo")
+        await store_preset_body("acme_send", "echo")
         manifest = _manifest(_cfg())
         async with instance.app.app_context(manifest):
             assert _reasons(await instance.app.admin.advertised_mcp_tools("acme")) == {

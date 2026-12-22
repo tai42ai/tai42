@@ -8,7 +8,7 @@ reply came and never its body; an ask answered by the operator holds no reply. T
 could-not-deliver notice is a send record of its own. A vendor status for a send's id settles
 the send record, and a reply refused part-way keeps the ids of the parts already accepted.
 
-Every leg reads the records back through the admin transcript door, so ``sends`` (the per-part
+Every leg reads the records back through the route owner's transcript, so ``sends`` (the per-part
 provider ids) is present.
 """
 
@@ -24,24 +24,24 @@ from typing import Any
 from urllib.parse import urlencode
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT, BRIDGE_TWILIO_FROM, BRIDGE_WHATSAPP_PHONE_ID
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.recorded_sends import wait_one_send
+from tai42_e2e.route_reply_texts import ERROR_ANSWER_TEXT
 from tai42_e2e.waiting import WaitTimeoutError, wait_for_async
 
 from ._bridge_support import (
-    ERROR_ANSWER_TEXT,
-    TWILIO_INBOUND_PATH,
+    ECHO_START,
+    ECHO_TOOL,
     WHATSAPP_INBOUND_PATH,
     BridgeHarness,
-    cancel_and_join,
     post_inbound,
-    script_reply,
+    post_twilio_text,
     tool_text,
+    transcript_path,
     wait_channel_send_count,
     wait_record_status,
-    wait_twilio_send,
-    wait_whatsapp_send,
 )
 
 pytestmark = [
@@ -50,25 +50,17 @@ pytestmark = [
         "kind:channels:whatsapp",
         "kind:identity",
         "probe-tools",
-        "helper:llm",
         "helper:twilio",
         "helper:whatsapp",
-        "setting:agent",
         "setting:conversations",
         "setting:seeded-access-control",
         "setting:router:notifications",
         "setting:tool:ask",
         "setting:tool:notify_user",
     ),
-    pytest.mark.skipif(
-        HarnessSettings().is_real("twilio")
-        or HarnessSettings().is_real("whatsapp")
-        or HarnessSettings().is_real("llm"),
-        reason="FakeTwilio + FakeWhatsApp + scripted-LLM are the 'twilio'/'whatsapp'/'llm' mock leg",
-    ),
+    pytest.mark.leg("mock", "twilio", "whatsapp"),
 ]
 
-_AGENT = "tools_agent"
 # Over the ten-chunk ceiling of a twilio reply (1600 characters a chunk), so the channel refuses it.
 _REFUSED_ANSWER_CHARS = 16_500
 # Enough tokens to split a twilio reply into several chunks, the marker in every chunk.
@@ -79,16 +71,12 @@ def _random_identity() -> str:
     return f"+1555{secrets.randbelow(10**7):07d}"
 
 
-def _transcript_path(route_name: str, thread_id: str) -> str:
-    return f"/api/conversations/{route_name}/transcript?{urlencode({'thread_id': thread_id, 'order': 'asc'})}"
-
-
 def _thread_id(route_name: str, address: str) -> str:
     return f"bridge:{route_name}:{address}"
 
 
 async def _transcript(bridge: BridgeHarness, route_name: str, address: str) -> list[dict[str, Any]]:
-    return (await bridge.api().get(_transcript_path(route_name, _thread_id(route_name, address))))["items"]
+    return (await bridge.api().get(transcript_path(route_name, _thread_id(route_name, address), order="asc")))["items"]
 
 
 async def _wait_transcript(
@@ -104,7 +92,9 @@ async def _wait_transcript(
 
     async def probe() -> list[dict[str, Any]] | None:
         # A thread no record has reached yet reads the uniform 404.
-        response = await bridge.api().request_raw("GET", _transcript_path(route_name, _thread_id(route_name, address)))
+        response = await bridge.api().request_raw(
+            "GET", transcript_path(route_name, _thread_id(route_name, address), order="asc")
+        )
         if response.status_code == 404:
             return None
         assert response.status_code == 200, response.text
@@ -118,12 +108,18 @@ async def _wait_transcript(
         raise AssertionError(f"the thread of {address} on {route_name} never settled; last read: {seen!r}") from exc
 
 
-async def _agent_route(bridge: BridgeHarness, uniq: Callable[[str], str], identity: str, *, channel: str) -> str:
+async def _echo_route(bridge: BridgeHarness, uniq: Callable[[str], str], identity: str, *, channel: str) -> str:
+    """A route onto the echo tool, which answers each message back."""
     route_name = uniq("sr-route").replace("_", "-")
-    execution_key = uniq("sr-exec")
-    await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
-    await bridge.create_channel_route(
-        route_name=route_name, agent=_AGENT, execution_key=execution_key, channel=channel, our_identity=identity
+    runs_as = uniq("sr-exec")
+    await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
+    await bridge.create_tool_channel_route(
+        route_name=route_name,
+        tool=ECHO_TOOL,
+        runs_as=runs_as,
+        channel=channel,
+        our_identity=identity,
+        start_expr=ECHO_START,
     )
     return route_name
 
@@ -142,20 +138,20 @@ async def _default_route(
 
     An ask and a ``notify_user`` go from that identity (a caller never names the identity a send
     goes from), and only one route may hold a ``(channel, our_identity)`` pair, so each leg that
-    needs it takes it in turn. The route serves the agent, or with ``tool`` that tool, started
+    needs it takes it in turn. The route serves the echo tool, or with ``tool`` that tool, started
     with ``tool_start`` and answering ``tool_reply``.
     """
     identity = BRIDGE_TWILIO_FROM if channel == "twilio" else BRIDGE_WHATSAPP_PHONE_ID
     if tool is None:
-        route_name = await _agent_route(bridge, uniq, identity, channel=channel)
+        route_name = await _echo_route(bridge, uniq, identity, channel=channel)
     else:
         route_name = uniq("sr-tool-route").replace("_", "-")
-        execution_key = uniq("sr-tool-exec")
-        await bridge.mint_key(user_id=execution_key, scopes=["e2e-all"])
+        runs_as = uniq("sr-tool-exec")
+        await bridge.mint_key(user_id=runs_as, scopes=["e2e-all"])
         await bridge.create_tool_channel_route(
             route_name=route_name,
             tool=tool,
-            execution_key=execution_key,
+            runs_as=runs_as,
             channel=channel,
             our_identity=identity,
             start_expr=tool_start,
@@ -165,12 +161,6 @@ async def _default_route(
         yield route_name
     finally:
         await bridge.api().delete(f"/api/conversations/{route_name}")
-
-
-async def _twilio_message(bridge: BridgeHarness, identity: str, text: str) -> None:
-    port = bridge.stack.port_b
-    inbound = bridge.twilio_inbound(our_identity=identity, client=BRIDGE_TWILIO_CLIENT, text=text, port=port)
-    assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound, port=port)).status_code == 204
 
 
 async def _call_tool(bridge: BridgeHarness, name: str, arguments: dict[str, Any]) -> Any:
@@ -188,9 +178,11 @@ async def test_a_mid_turn_notify_sits_in_its_turn(bridge: BridgeHarness, uniq: C
     async with _default_route(
         bridge, uniq, channel="twilio", tool="notify_user", tool_start=start, tool_reply=reply
     ) as route_name:
-        await _twilio_message(bridge, BRIDGE_TWILIO_FROM, "hello")
-        sent = await wait_twilio_send(bridge.fake_twilio, notice)
-        await wait_twilio_send(bridge.fake_twilio, reply)
+        await post_twilio_text(
+            bridge, "hello", our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, port=bridge.stack.port_b
+        )
+        sent = await wait_one_send(bridge.fake_twilio, notice)
+        await wait_one_send(bridge.fake_twilio, reply)
 
         turn, send = await _wait_transcript(
             bridge, route_name, BRIDGE_TWILIO_CLIENT, lambda items: len(items) == 2 and items[0]["answer"] == reply
@@ -211,7 +203,7 @@ async def test_an_out_of_turn_notify_starts_the_thread_and_the_next_message_cont
             bridge, "notify_user", {"message": notice, "channel": "twilio", "recipient": BRIDGE_TWILIO_CLIENT}
         )
         assert "notification sent via 'twilio'" in tool_text(result)
-        sent = await wait_twilio_send(bridge.fake_twilio, notice)
+        sent = await wait_one_send(bridge.fake_twilio, notice)
 
         (listed,) = (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["items"]
         assert listed["thread_id"] == _thread_id(route_name, BRIDGE_TWILIO_CLIENT)
@@ -225,15 +217,16 @@ async def test_an_out_of_turn_notify_starts_the_thread_and_the_next_message_cont
         assert send["sends"] == [{"part": 0, "chars": len(notice), "provider_message_ids": [sent["sid"]]}]
 
         answer = uniq("sr-out-answer")
-        script_reply(bridge.llm_stub, answer)
-        await _twilio_message(bridge, BRIDGE_TWILIO_FROM, "thanks")
-        await wait_twilio_send(bridge.fake_twilio, answer)
+        await post_twilio_text(
+            bridge, answer, our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, port=bridge.stack.port_b
+        )
+        await wait_one_send(bridge.fake_twilio, answer)
 
         first, turn = await _wait_transcript(
             bridge, route_name, BRIDGE_TWILIO_CLIENT, lambda items: len(items) == 2 and items[1]["answer"] == answer
         )
         assert first["message_id"] == send["message_id"]
-        assert (turn["origin"], turn["inbound_text"]) == ("client", "thanks")
+        assert (turn["origin"], turn["inbound_text"]) == ("client", answer)
         assert (await bridge.api().get(f"/api/conversations/{route_name}/threads"))["total"] == 1
 
 
@@ -261,11 +254,13 @@ async def _ask_answered_over_the_channel(
     async with _default_route(bridge, uniq, channel="twilio") as route_name:
         task = asyncio.create_task(_call_tool(bridge, tool, arguments))
         try:
-            await wait_twilio_send(bridge.fake_twilio, question)
-            await _twilio_message(bridge, BRIDGE_TWILIO_FROM, reply)
+            await wait_one_send(bridge.fake_twilio, question)
+            await post_twilio_text(
+                bridge, reply, our_identity=BRIDGE_TWILIO_FROM, client=BRIDGE_TWILIO_CLIENT, port=bridge.stack.port_b
+            )
             result = await asyncio.wait_for(task, timeout=15.0)
         finally:
-            await cancel_and_join(task)
+            await cancel_and_wait(task)
         assert (result.data.answer if tool == "ask" else result.data) == reply
         record = await _ask_record(bridge, route_name, question)
         delivered = await wait_record_status(bridge, route_name, record["message_id"], {"delivered"})
@@ -318,13 +313,13 @@ async def test_an_ask_the_operator_answers_holds_no_reply(bridge: BridgeHarness,
     async with _default_route(bridge, uniq, channel="twilio") as route_name:
         task = asyncio.create_task(_call_tool(bridge, "ask", {"question": question, "channel": "twilio"}))
         try:
-            await wait_twilio_send(bridge.fake_twilio, question)
+            await wait_one_send(bridge.fake_twilio, question)
             record = await _ask_record(bridge, route_name, question)
             interaction_id = record["ask"]["interaction_id"]
             await bridge.api().post(f"/api/interactions/{interaction_id}/answer", json={"answer": answer})
             result = await asyncio.wait_for(task, timeout=15.0)
         finally:
-            await cancel_and_join(task)
+            await cancel_and_wait(task)
         assert result.data.answer == answer
 
         (after,) = await _transcript(bridge, route_name, BRIDGE_TWILIO_CLIENT)
@@ -337,11 +332,16 @@ async def test_an_ask_the_operator_answers_holds_no_reply(bridge: BridgeHarness,
 
 async def test_the_could_not_deliver_notice_is_a_send_record(bridge: BridgeHarness, uniq: Callable[[str], str]) -> None:
     identity = _random_identity()
-    route_name = await _agent_route(bridge, uniq, identity, channel="twilio")
-    script_reply(bridge.llm_stub, "x" * _REFUSED_ANSWER_CHARS)
+    route_name = await _echo_route(bridge, uniq, identity, channel="twilio")
 
-    await _twilio_message(bridge, identity, "tell me everything")
-    sent = await wait_twilio_send(bridge.fake_twilio, ERROR_ANSWER_TEXT)
+    await post_twilio_text(
+        bridge,
+        "x" * _REFUSED_ANSWER_CHARS,
+        our_identity=identity,
+        client=BRIDGE_TWILIO_CLIENT,
+        port=bridge.stack.port_b,
+    )
+    sent = await wait_one_send(bridge.fake_twilio, ERROR_ANSWER_TEXT)
 
     turn, notice = await _wait_transcript(
         bridge,
@@ -363,7 +363,7 @@ async def test_a_whatsapp_status_for_a_send_settles_its_record(
     bridge.fake_whatsapp.receipts.withhold(notice)
     async with _default_route(bridge, uniq, channel="whatsapp") as route_name:
         await _call_tool(bridge, "notify_user", {"message": notice, "channel": "whatsapp", "recipient": wa_id})
-        sent = await wait_whatsapp_send(bridge.fake_whatsapp, notice)
+        sent = await wait_one_send(bridge.fake_whatsapp, notice)
         (record,) = await _wait_transcript(bridge, route_name, wa_id, lambda items: len(items) == 1)
         assert record["sends"] == [{"part": 0, "chars": len(notice), "provider_message_ids": [sent["wamid"]]}]
         assert record["delivery_status"] == "provisional"
@@ -381,9 +381,9 @@ async def test_a_reply_refused_part_way_keeps_the_ids_of_the_parts_sent(
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     identity = _random_identity()
-    route_name = await _agent_route(bridge, uniq, identity, channel="twilio")
+    route_name = await _echo_route(bridge, uniq, identity, channel="twilio")
     marker = uniq("sr-partial")
-    script_reply(bridge.llm_stub, " ".join(f"{marker}-{index:04d}" for index in range(_LONG_ANSWER_TOKENS)))
+    long_text = " ".join(f"{marker}-{index:04d}" for index in range(_LONG_ANSWER_TOKENS))
 
     async def refuse_after_the_first_chunk() -> None:
         # The stub has already kept the chunk it is refusing; the could-not-deliver notice
@@ -393,9 +393,11 @@ async def test_a_reply_refused_part_way_keeps_the_ids_of_the_parts_sent(
 
     bridge.fake_twilio.send_barrier = refuse_after_the_first_chunk
     try:
-        await _twilio_message(bridge, identity, "tell me a lot")
+        await post_twilio_text(
+            bridge, long_text, our_identity=identity, client=BRIDGE_TWILIO_CLIENT, port=bridge.stack.port_b
+        )
         first = (await wait_channel_send_count(bridge.fake_twilio, marker, 2))[0]
-        notice_sent = await wait_twilio_send(bridge.fake_twilio, ERROR_ANSWER_TEXT)
+        notice_sent = await wait_one_send(bridge.fake_twilio, ERROR_ANSWER_TEXT)
 
         record, notice = await _wait_transcript(
             bridge,

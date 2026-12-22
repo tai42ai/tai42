@@ -16,15 +16,18 @@ from contextlib import contextmanager
 from types import SimpleNamespace
 
 import pytest
-from tai42_contract.channels import ChannelDeliveryError, InboundBridge, SendOutcome
+from tai42_contract.channels import ChannelDeliveryError, ChannelNotification, InboundBridge, SendOutcome
 from tai42_contract.conversations import (
     AnswerPart,
     ConversationTurnRef,
+    DeliveryReceipt,
     InboundRejectionReason,
     TargetConversationConfig,
     reset_conversation_turn,
     set_conversation_turn,
 )
+from tai42_contract.states import StateContext
+from tai42_kit.time_testing import wait_reached
 
 from tai42_skeleton.app.conversations_facet import ConversationsFacet
 from tai42_skeleton.app.instance import app as skeleton_app
@@ -38,7 +41,9 @@ from tai42_skeleton.conversations.channel_refusal import notify_refusal
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.record_send import SETTLE_ERROR
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
+from tai42_skeleton.states.context import state_context
 
+from .._refused_characters import refused_characters
 from .conftest import (
     FakeChannel,
     GatedChannel,
@@ -51,6 +56,9 @@ from .conftest import (
     sending_ids,
     standing_person,
 )
+
+# Every ``notify_user`` send also writes the in-app notifications feed.
+pytestmark = pytest.mark.usefixtures("sink_redis")
 
 _IDENTITY = "+15550001111"
 _ADDRESS = "+15550002222"
@@ -100,7 +108,7 @@ async def test_the_record_is_sending_before_the_medium_call_and_in_no_thread(lua
     channel = channels(GatedChannel(during))
     channel.release.set()
     before = time.time()
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
 
     record, member, score, thread_members = channel.seen
     settings = lua_env.store.settings
@@ -123,7 +131,7 @@ async def test_a_completed_send_is_provisional_with_its_sends_outbound_index_and
     await _routed(lua_env)
     channels(FakeChannel())
 
-    assert await notify_user("hello", channel="twilio", recipient=_ADDRESS) == ["out-1"]
+    assert await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio") == ["out-1"]
 
     [record] = await send_records(lua_env)
     settings = lua_env.store.settings
@@ -138,6 +146,70 @@ async def test_a_completed_send_is_provisional_with_its_sends_outbound_index_and
     assert len(grace_confirms) == 1
 
 
+@pytest.mark.parametrize(
+    ("early", "status"),
+    [
+        ({"out-1": DeliveryReceipt.FAILED}, DeliveryStatus.FAILED),
+        ({"out-1": DeliveryReceipt.DELIVERED}, DeliveryStatus.PROVISIONAL),
+        ({"out-1": DeliveryReceipt.DELIVERED, "out-2": DeliveryReceipt.DELIVERED}, DeliveryStatus.DELIVERED),
+    ],
+)
+async def test_a_send_completes_to_the_verdict_of_the_receipts_that_landed_before_it(early, status, lua_env, channels):
+    await _routed(lua_env)
+
+    class _ReportedEarly(FakeChannel):
+        async def notify(self, notification) -> SendOutcome:
+            for provider_id, receipt in early.items():
+                await lua_env.store.signal_receipt("twilio", provider_id, receipt)
+            return self.outcome(notification, ["out-1", "out-2"])
+
+    channels(_ReportedEarly())
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+
+    [record] = await send_records(lua_env)
+    assert record.delivery_status is status
+    assert record.receipts == {pid: DeliveryStatus(receipt.value) for pid, receipt in early.items()}
+    index = lua_env.store.settings.keyspace.status_index_key(status.value)
+    assert await lua_env.redis.zrange(index, 0, -1) == [record.message_id]
+    retained = await lua_env.redis.pttl(lua_env.store.settings.keyspace.record_key(record.message_id)) > 0
+    assert retained is (status is not DeliveryStatus.PROVISIONAL)
+
+
+async def _notified_with_an_early_receipt(lua_env, channels, receipt: DeliveryReceipt) -> ConversationRecord:
+    """The record of a ``notify_user`` send whose message ``out-1`` was reported before the send returned."""
+    await _routed(lua_env)
+    await lua_env.store.signal_receipt("twilio", "out-1", receipt, errors=[{"code": 41}])
+    channels(FakeChannel())
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+    [record] = await send_records(lua_env)
+    return record
+
+
+async def test_a_send_record_whose_message_was_reported_failed_before_the_send_returned_ends_failed_and_says_so(
+    lua_env, channels, caplog
+):
+    with caplog.at_level(logging.INFO):
+        record = await _notified_with_an_early_receipt(lua_env, channels, DeliveryReceipt.FAILED)
+
+    assert record.delivery_status is DeliveryStatus.FAILED
+    [line] = [r for r in caplog.records if "before the send returned" in r.getMessage()]
+    assert line.levelno == logging.ERROR
+    assert "'out-1' FAILED" in line.getMessage()
+    assert record.message_id in line.getMessage()
+
+
+async def test_a_send_record_whose_message_was_reported_delivered_before_the_send_returned_says_so(
+    lua_env, channels, caplog
+):
+    with caplog.at_level(logging.INFO):
+        record = await _notified_with_an_early_receipt(lua_env, channels, DeliveryReceipt.DELIVERED)
+
+    assert record.delivery_status is DeliveryStatus.DELIVERED
+    [line] = [r for r in caplog.records if "before the send returned" in r.getMessage()]
+    assert line.levelno == logging.INFO
+    assert "'out-1' delivered" in line.getMessage()
+
+
 async def test_a_failing_sending_write_raises_and_nothing_is_sent(lua_env, channels, monkeypatch):
     await _routed(lua_env)
     channel = channels(FakeChannel())
@@ -148,7 +220,7 @@ async def test_a_failing_sending_write_raises_and_nothing_is_sent(lua_env, chann
     monkeypatch.setattr(lua_env.store, "begin_send_record", _down)
 
     with pytest.raises(ConnectionError, match="records redis down"):
-        await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+        await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     assert channel.sends == []
     assert await send_records(lua_env) == []
 
@@ -166,7 +238,7 @@ async def test_a_send_past_its_bound_ends_outcome_unknown_and_raises_not_retryab
     channels(GatedChannel())
 
     with caplog.at_level(logging.WARNING), pytest.raises(ChannelDeliveryError) as raised:
-        await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+        await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
 
     assert raised.value.retryable is False
     [record] = await send_records(lua_env)
@@ -187,7 +259,7 @@ async def test_a_stranded_sending_row_past_its_deadline_settles_outcome_unknown_
         return None
 
     monkeypatch.setattr(sends_module, "_complete", _stopped)
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     [record] = await send_records(lua_env)
     assert record.delivery_status is DeliveryStatus.SENDING
     await past_deadline(lua_env, record.message_id)
@@ -215,7 +287,7 @@ async def test_a_sending_row_inside_its_deadline_is_left_alone_by_both_passes(lu
         return None
 
     monkeypatch.setattr(sends_module, "_complete", _stopped)
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     [record] = await send_records(lua_env)
 
     await delivery_module.sweep_stalled_deliveries()
@@ -236,7 +308,7 @@ async def test_extending_a_sending_rows_settle_deadline_keeps_it_out_of_the_sett
         return None
 
     monkeypatch.setattr(sends_module, "_complete", _stopped)
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     [record] = await send_records(lua_env)
     await past_deadline(lua_env, record.message_id)
     moved_to = time.time() + 60
@@ -253,7 +325,7 @@ async def test_extending_a_sending_rows_settle_deadline_keeps_it_out_of_the_sett
 async def test_extending_the_settle_deadline_of_an_ended_send_record_changes_nothing(lua_env, channels):
     await _routed(lua_env)
     channels(FakeChannel())
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     [record] = await send_records(lua_env)
 
     assert await lua_env.store.extend_settle_deadline(record.message_id, time.time() + 60) is False
@@ -272,7 +344,7 @@ async def test_deliver_on_a_sending_row_sends_nothing(lua_env, channels, monkeyp
         return None
 
     monkeypatch.setattr(sends_module, "_complete", _stopped)
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
     [record] = await send_records(lua_env)
 
     assert await lua_env.store.claim_delivery(record.message_id, time.time(), "tok", 30) == 0
@@ -299,7 +371,9 @@ async def test_a_failed_completion_write_logs_error_marks_the_span_returns_the_i
     monkeypatch.setattr(lua_env.store, "complete_send_record", _down)
 
     with caplog.at_level(logging.ERROR):
-        assert await notify_user("hello", channel="twilio", recipient=_ADDRESS) == ["out-1"]
+        assert await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio") == [
+            "out-1"
+        ]
 
     [record] = await send_records(lua_env)
     assert record.delivery_status is DeliveryStatus.SENDING
@@ -325,10 +399,9 @@ async def _lead(lua_env: LuaEnv, address: str = _ADDRESS) -> ConversationRecord:
     lead = ConversationRecord(
         message_id="lead-1",
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=route_thread_id("line", address),
         client_address=address,
-        channel="twilio",
         our_identity=_IDENTITY,
         provider_message_id="inbound-1",
         origin="client",
@@ -345,9 +418,10 @@ async def test_notify_inside_a_turn_lands_in_the_turn_thread_naming_the_turn(lua
     await _routed(lua_env)
     lead = await _lead(lua_env)
     channels(FakeChannel())
-    token = set_conversation_turn(ConversationTurnRef(thread_id=lead.thread_id, message_id="lead-1", route_name="line"))
+    token = set_conversation_turn(ConversationTurnRef(message_id="lead-1", route_name="line"))
     try:
-        await notify_user("from the turn", channel="twilio", recipient=_ADDRESS)
+        with state_context(StateContext(door="channel:twilio", candidates=None, thread=lead.thread_id)):
+            await notify_user(ChannelNotification(message="from the turn", recipient=_ADDRESS), channel="twilio")
     finally:
         reset_conversation_turn(token)
 
@@ -361,11 +435,33 @@ async def test_notify_inside_a_turn_lands_in_the_turn_thread_naming_the_turn(lua
     assert set(members) == {"lead-1", record.message_id}
 
 
+@pytest.mark.parametrize(
+    "run_thread",
+    [pytest.param(route_thread_id("line", "+15550004444"), id="another-thread"), pytest.param(None, id="no-thread")],
+)
+async def test_a_send_in_a_turn_lands_in_the_turn_thread_whatever_thread_its_run_belongs_to(
+    run_thread, lua_env, channels
+):
+    await _routed(lua_env)
+    lead = await _lead(lua_env)
+    channels(FakeChannel())
+    token = set_conversation_turn(ConversationTurnRef(message_id="lead-1", route_name="line"))
+    try:
+        with state_context(StateContext(door="channel:twilio", candidates=None, thread=run_thread)):
+            await notify_user(ChannelNotification(message="from the turn", recipient=_ADDRESS), channel="twilio")
+    finally:
+        reset_conversation_turn(token)
+
+    [record] = await send_records(lua_env)
+    assert record.thread_id == lead.thread_id
+    assert record.turn_message_id == "lead-1"
+
+
 async def test_notify_outside_a_turn_creates_the_route_thread_of_its_address(lua_env, channels):
     await _routed(lua_env)
     channels(FakeChannel())
 
-    await notify_user("hello", channel="twilio", recipient=_ADDRESS)
+    await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
 
     [record] = await send_records(lua_env)
     thread_id = route_thread_id("line", _ADDRESS)
@@ -384,7 +480,7 @@ async def test_notify_to_a_linked_person_lands_in_the_person_thread(lua_env, cha
     await lua_env.seed_person(person.model_copy(update={"addresses": [*person.addresses, second]}))
     channels(FakeChannel())
 
-    await notify_user("hello", channel="twilio", recipient="+15550003333")
+    await notify_user(ChannelNotification(message="hello", recipient="+15550003333"), channel="twilio")
 
     [record] = await send_records(lua_env)
     assert record.thread_id == person_thread_id("15550003333")
@@ -395,9 +491,12 @@ async def test_notify_inside_a_turn_to_another_participant_lands_in_that_partici
     await _routed(lua_env)
     lead = await _lead(lua_env)
     channels(FakeChannel())
-    token = set_conversation_turn(ConversationTurnRef(thread_id=lead.thread_id, message_id="lead-1", route_name="line"))
+    token = set_conversation_turn(ConversationTurnRef(message_id="lead-1", route_name="line"))
     try:
-        await notify_user("for someone else", channel="twilio", recipient="+15550004444")
+        with state_context(StateContext(door="channel:twilio", candidates=None, thread=lead.thread_id)):
+            await notify_user(
+                ChannelNotification(message="for someone else", recipient="+15550004444"), channel="twilio"
+            )
     finally:
         reset_conversation_turn(token)
 
@@ -429,7 +528,7 @@ async def test_the_outcome_address_places_the_record_where_an_inbound_from_it_la
     await _routed(lua_env)
     channels(_HandleChannel())
 
-    await notify_user("hello", channel="twilio", recipient="@handle")
+    await notify_user(ChannelNotification(message="hello", recipient="@handle"), channel="twilio")
 
     [record] = await send_records(lua_env)
     assert record.client_address == "12345"
@@ -443,13 +542,47 @@ async def test_a_send_that_raises_is_placed_under_its_pre_send_address(lua_env, 
     channels(_HandleChannel(fail=True))
 
     with pytest.raises(ChannelDeliveryError, match="the medium refused the send"):
-        await notify_user("hello", channel="twilio", recipient="@handle")
+        await notify_user(ChannelNotification(message="hello", recipient="@handle"), channel="twilio")
 
     [record] = await send_records(lua_env)
     assert record.delivery_status is DeliveryStatus.FAILED
     assert record.client_address == "@handle"
     assert record.thread_id == route_thread_id("line", "@handle")
     assert "the medium refused the send" in (record.error or "")
+
+
+@refused_characters
+async def test_a_failed_send_ends_failed_with_the_characters_a_store_refuses_replaced_in_its_error(
+    text, held, lua_env, channels
+):
+    class _Refusing(FakeChannel):
+        async def notify(self, notification):
+            raise ChannelDeliveryError(text, retryable=False)
+
+    await _routed(lua_env)
+    channels(_Refusing())
+
+    with pytest.raises(ChannelDeliveryError) as raised:
+        await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+
+    assert str(raised.value) == text
+    [record] = await send_records(lua_env)
+    assert (record.delivery_status, record.error) == (DeliveryStatus.FAILED, f"ChannelDeliveryError: {held}")
+
+
+async def test_a_failed_send_whose_error_has_no_text_is_recorded_by_its_type(lua_env, channels):
+    class _Wordless(FakeChannel):
+        async def notify(self, notification):
+            raise TimeoutError
+
+    await _routed(lua_env)
+    channels(_Wordless())
+
+    with pytest.raises(TimeoutError):
+        await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+
+    [record] = await send_records(lua_env)
+    assert (record.delivery_status, record.error) == (DeliveryStatus.FAILED, "TimeoutError")
 
 
 async def test_a_send_with_no_route_goes_out_unrecorded_and_keeps_its_trace_index(
@@ -470,7 +603,9 @@ async def test_a_send_with_no_route_goes_out_unrecorded_and_keeps_its_trace_inde
     monkeypatch.setattr(notify_module, "active_trace_id", lambda: "trace-1")
 
     with caplog.at_level(logging.DEBUG, logger=sends_module.logger.name):
-        assert await notify_user("hello", channel="twilio", recipient=_ADDRESS) == ["out-1"]
+        assert await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio") == [
+            "out-1"
+        ]
 
     assert await send_records(lua_env) == []
     assert any("goes out unrecorded" in message for message in caplog.messages)
@@ -482,7 +617,7 @@ async def test_a_send_with_no_route_goes_out_unrecorded_and_keeps_its_trace_inde
 
 async def _cancel_in_flight(channel: GatedChannel, call) -> None:
     task = asyncio.ensure_future(call())
-    await channel.entered.wait()
+    await wait_reached(channel.entered, "the send entering the channel")
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
@@ -504,7 +639,9 @@ async def test_a_cancelled_notify_ends_outcome_unknown_and_the_cancellation_prop
     channel = channels(GatedChannel())
 
     with caplog.at_level(logging.WARNING):
-        await _cancel_in_flight(channel, lambda: notify_user("hello", channel="twilio", recipient=_ADDRESS))
+        await _cancel_in_flight(
+            channel, lambda: notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio")
+        )
 
     [record] = await send_records(lua_env)
     await _assert_cancelled_unknown(lua_env, record, caplog)
@@ -515,10 +652,9 @@ async def _refused_reply(lua_env: LuaEnv) -> ConversationRecord:
     reply = ConversationRecord(
         message_id="reply-1",
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=route_thread_id("line", _ADDRESS),
         client_address=_ADDRESS,
-        channel="twilio",
         our_identity=_IDENTITY,
         provider_message_id="inbound-1",
         origin="client",
@@ -674,7 +810,7 @@ async def test_a_cancelled_facet_send_recorded_ends_outcome_unknown_and_propagat
 async def test_with_no_conversations_store_notify_still_sends_and_returns_the_ids(no_store, channels):
     channel = channels(FakeChannel())
 
-    assert await notify_user("hello", channel="twilio", recipient=_ADDRESS) == ["out-1"]
+    assert await notify_user(ChannelNotification(message="hello", recipient=_ADDRESS), channel="twilio") == ["out-1"]
 
     assert [sent.message for sent in channel.sends] == ["hello"]
     assert no_store == []

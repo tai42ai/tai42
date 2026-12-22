@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import json
 from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from starlette.requests import Request
@@ -13,26 +12,14 @@ from tai42_contract.sub_mcp import RouteConfig
 
 from tai42_skeleton.routers import sub_mcp as router
 
-
-def _req(**path_params) -> Request:
-    return cast(Request, SimpleNamespace(path_params=path_params))
+from .._fakes.access_control_gate import set_access_control
+from .._http_requests import http_request, path_params_request
+from .._http_responses import response_data, response_error, response_json
+from ..access_control.conftest import install_access_control_redis
 
 
 def _body_req(body: bytes) -> Request:
-    scope = {"type": "http", "method": "POST", "path": "/api/sub-mcp", "headers": [], "query_string": b""}
-    delivered = {"done": False}
-
-    async def receive():
-        if delivered["done"]:
-            return {"type": "http.disconnect"}
-        delivered["done"] = True
-        return {"type": "http.request", "body": body, "more_body": False}
-
-    return Request(scope, receive)
-
-
-def _json(resp) -> dict:
-    return json.loads(bytes(resp.body))
+    return http_request("POST", "/api/sub-mcp", body=body, after_body="disconnect")
 
 
 class _FakeRouter:
@@ -76,20 +63,18 @@ def install(monkeypatch, serve_tools, bind_sub_mcp_router):
     isolated; it is seeded from ``routes`` so the store-backed GET/DELETE see the
     same state the fake router is primed with.
     """
-    from tai42_skeleton.access_control import api_key_lifecycle, policy_version
     from tai42_skeleton.app import instance
     from tai42_skeleton.sub_mcp import service
     from tai42_skeleton.sub_mcp import store as sub_mcp_store
 
-    from ..access_control.conftest import FakeRedis, make_client_ctx
+    from ..access_control.conftest import FakeRedis
 
     # A successful register/unregister bumps the policy version (so cached capability
     # projections re-read the new mount set) through the mount-change listener the
     # composition root wires; the bump goes through ``policy_version``'s Redis — point it at a
     # per-test FakeRedis so the bump is observable and never hits a backend.
     redis = FakeRedis(strings={}, hashes={})
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(redis))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(redis))
+    install_access_control_redis(monkeypatch, redis)
     monkeypatch.setattr(service, "_mount_change_listeners", [])
     service.on_mount_changed(instance._invalidate_policy_cache)
 
@@ -122,11 +107,11 @@ def install(monkeypatch, serve_tools, bind_sub_mcp_router):
 
 async def test_list_serializes_routes(install):
     install({"weather": RouteConfig(tools=["get_forecast"], transport="http")})
-    resp = await router.list_sub_mcp(_req())
+    resp = await router.list_sub_mcp(path_params_request())
     assert resp.status_code == 200
     # Each entry carries the served mount: the URL the app is served at and the access pattern
     # mapping every sub-path of it, so a client never rebuilds either.
-    assert _json(resp) == {
+    assert response_json(resp) == {
         "data": {
             "weather": {
                 "tools": ["get_forecast"],
@@ -138,10 +123,16 @@ async def test_list_serializes_routes(install):
     }
 
 
+async def test_list_is_ordered_by_slug(install):
+    install({slug: RouteConfig(tools=["get_forecast"], transport="http") for slug in ("relay", "alerts", "events")})
+    resp = await router.list_sub_mcp(path_params_request())
+    assert list(response_json(resp)["data"]) == ["alerts", "events", "relay"]
+
+
 async def test_list_empty(install):
     install({})
-    resp = await router.list_sub_mcp(_req())
-    assert _json(resp) == {"data": {}}
+    resp = await router.list_sub_mcp(path_params_request())
+    assert response_json(resp) == {"data": {}}
 
 
 # -- POST /api/sub-mcp -------------------------------------------------------
@@ -151,7 +142,7 @@ async def test_register_happy(install):
     fake = install({})
     resp = await router.register_sub_mcp(_body_req(b'{"slug": "weather", "tools": ["get_forecast"]}'))
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"slug": "weather", "tools": ["get_forecast"], "transport": "http"}}
+    assert response_json(resp) == {"data": {"slug": "weather", "tools": ["get_forecast"], "transport": "http"}}
     assert fake.registered == [("weather", ["get_forecast"], "http")]
     # The registration is durable: it persisted to the store, not just the router.
     stored = await fake.store.get_route("weather")
@@ -165,7 +156,7 @@ async def test_register_with_transport(install):
         _body_req(b'{"slug": "weather", "tools": ["get_forecast"], "transport": "sse"}')
     )
     assert resp.status_code == 200
-    assert _json(resp)["data"]["transport"] == "sse"
+    assert response_data(resp)["transport"] == "sse"
     assert fake.registered == [("weather", ["get_forecast"], "sse")]
 
 
@@ -175,7 +166,7 @@ async def test_register_invalid_transport_400(install):
         _body_req(b'{"slug": "weather", "tools": ["get_forecast"], "transport": "carrier-pigeon"}')
     )
     assert resp.status_code == 400
-    assert "transport" in _json(resp)["error"]
+    assert "transport" in response_error(resp)
 
 
 async def test_register_bad_slug_400(install):
@@ -184,7 +175,7 @@ async def test_register_bad_slug_400(install):
     install({})
     resp = await router.register_sub_mcp(_body_req(b'{"slug": "a/b", "tools": ["get_forecast"]}'))
     assert resp.status_code == 400
-    assert "slug" in _json(resp)["error"]
+    assert "slug" in response_error(resp)
 
 
 async def test_register_slug_with_trailing_newline_400(install):
@@ -193,7 +184,7 @@ async def test_register_slug_with_trailing_newline_400(install):
     install({})
     resp = await router.register_sub_mcp(_body_req(b'{"slug": "weather\\n", "tools": ["get_forecast"]}'))
     assert resp.status_code == 400
-    assert "slug" in _json(resp)["error"]
+    assert "slug" in response_error(resp)
 
 
 async def test_register_unknown_tools_400_names_every_miss(install):
@@ -202,7 +193,7 @@ async def test_register_unknown_tools_400_names_every_miss(install):
         _body_req(b'{"slug": "weather", "tools": ["get_forecast", "ghost", "phantom"]}')
     )
     assert resp.status_code == 400
-    assert _json(resp)["error"] == (
+    assert response_error(resp) == (
         "served tool 'ghost' is not a registered tool\nserved tool 'phantom' is not a registered tool"
     )
     assert fake.store._routes == {}
@@ -212,14 +203,14 @@ async def test_register_missing_slug_400(install):
     install({})
     resp = await router.register_sub_mcp(_body_req(b'{"tools": ["x"]}'))
     assert resp.status_code == 400
-    assert "slug" in _json(resp)["error"]
+    assert "slug" in response_error(resp)
 
 
 async def test_register_missing_tools_400(install):
     install({})
     resp = await router.register_sub_mcp(_body_req(b'{"slug": "weather"}'))
     assert resp.status_code == 400
-    assert "tools" in _json(resp)["error"]
+    assert "tools" in response_error(resp)
 
 
 async def test_register_non_string_tools_400(install):
@@ -232,7 +223,7 @@ async def test_register_bad_json_400(install):
     install({})
     resp = await router.register_sub_mcp(_body_req(b"nope"))
     assert resp.status_code == 400
-    assert "invalid JSON" in _json(resp)["error"]
+    assert "invalid JSON" in response_error(resp)
 
 
 async def test_register_non_object_body_400(install):
@@ -240,7 +231,7 @@ async def test_register_non_object_body_400(install):
     install({})
     resp = await router.register_sub_mcp(_body_req(b"[1, 2]"))
     assert resp.status_code == 400
-    assert "JSON object" in _json(resp)["error"]
+    assert "JSON object" in response_error(resp)
 
 
 # -- DELETE /api/sub-mcp/{slug} ----------------------------------------------
@@ -248,9 +239,9 @@ async def test_register_non_object_body_400(install):
 
 async def test_unregister_happy(install):
     fake = install({"weather": RouteConfig(tools=["get_forecast"])})
-    resp = await router.unregister_sub_mcp(_req(slug="weather"))
+    resp = await router.unregister_sub_mcp(path_params_request(slug="weather"))
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"slug": "weather", "removed": True}}
+    assert response_json(resp) == {"data": {"slug": "weather", "removed": True}}
     assert fake.unregistered == ["weather"]
     # Removed from the durable store, not just the local router.
     assert await fake.store.get_route("weather") is None
@@ -261,9 +252,9 @@ async def test_unregister_store_only_slug_succeeds(install):
     # bound in this worker's router. It must still be deletable from here.
     fake = install({})
     await fake.store.save_route("remote", RouteConfig(tools=["get_forecast"]))
-    resp = await router.unregister_sub_mcp(_req(slug="remote"))
+    resp = await router.unregister_sub_mcp(path_params_request(slug="remote"))
     assert resp.status_code == 200
-    assert _json(resp) == {"data": {"slug": "remote", "removed": True}}
+    assert response_json(resp) == {"data": {"slug": "remote", "removed": True}}
     # It was store-only, so nothing was torn down locally, but the store row is gone.
     assert fake.unregistered == []
     assert await fake.store.get_route("remote") is None
@@ -276,9 +267,9 @@ async def test_list_reads_store_not_local_cache(install):
     # local router never saw it.
     fake = install({})
     await fake.store.save_route("remote", RouteConfig(tools=["get_forecast"], transport="sse"))
-    resp = await router.list_sub_mcp(_req())
+    resp = await router.list_sub_mcp(path_params_request())
     assert resp.status_code == 200
-    assert _json(resp) == {
+    assert response_json(resp) == {
         "data": {
             "remote": {
                 "tools": ["get_forecast"],
@@ -294,19 +285,20 @@ async def test_list_reads_store_not_local_cache(install):
 
 async def test_unregister_unknown_404(install):
     fake = install({})
-    resp = await router.unregister_sub_mcp(_req(slug="ghost"))
+    resp = await router.unregister_sub_mcp(path_params_request(slug="ghost"))
     assert resp.status_code == 404
-    assert "not found" in _json(resp)["error"]
+    assert "not found" in response_error(resp)
     assert fake.unregistered == []
 
 
 # -- policy-version bump on mount mutation (projection invalidation) ----------
 
 
-async def test_register_and_unregister_bump_policy_version(install):
+async def test_register_and_unregister_bump_policy_version(install, monkeypatch):
     # A mount is a reachable surface, so registering or unregistering one must invalidate
     # cached capability projections exactly as a route-table edit does — by bumping the
-    # policy version.
+    # policy version, which access control on does.
+    set_access_control(monkeypatch, enable=True)
     from tai42_skeleton.access_control.settings import access_control_settings
 
     version_key = access_control_settings().policy_version_key
@@ -318,7 +310,7 @@ async def test_register_and_unregister_bump_policy_version(install):
     v1 = int(fake.redis._strings[version_key])
     assert v1 == v0 + 1
 
-    resp = await router.unregister_sub_mcp(_req(slug="weather"))
+    resp = await router.unregister_sub_mcp(path_params_request(slug="weather"))
     assert resp.status_code == 200
     v2 = int(fake.redis._strings[version_key])
     assert v2 == v1 + 1
@@ -336,7 +328,7 @@ async def test_failed_register_and_unregister_do_not_bump_version(install):
     assert resp.status_code == 400
     assert version_key not in fake.redis._strings
 
-    resp = await router.unregister_sub_mcp(_req(slug="ghost"))
+    resp = await router.unregister_sub_mcp(path_params_request(slug="ghost"))
     assert resp.status_code == 404
     assert version_key not in fake.redis._strings
 
@@ -364,11 +356,11 @@ async def test_register_and_unregister_with_the_gate_off_need_no_gate_redis(inst
     _gate_off_without_gate_redis(monkeypatch)
 
     resp = await router.register_sub_mcp(_body_req(b'{"slug": "weather", "tools": ["get_forecast"]}'))
-    assert resp.status_code == 200, _json(resp)
+    assert resp.status_code == 200, response_json(resp)
     assert fake.registered == [("weather", ["get_forecast"], "http")]
 
-    resp = await router.unregister_sub_mcp(_req(slug="weather"))
-    assert resp.status_code == 200, _json(resp)
+    resp = await router.unregister_sub_mcp(path_params_request(slug="weather"))
+    assert resp.status_code == 200, response_json(resp)
     assert fake.unregistered == ["weather"]
 
 

@@ -9,7 +9,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
-from tai42_contract.channels import Correlation, InboundAnswerOutcome
+from tai42_contract.channels import InboundAnswerOutcome
 from tai42_contract.interactions.models import MediaKind
 
 from tai42_channel_slack.blocks import SELECT_ACTION_PREFIX
@@ -26,9 +26,10 @@ from .conftest import (
     body_json,
     fake_open_media_stream,
     make_ingested,
-    make_interactive_body,
     make_request,
+    seed_correlation,
     signed_headers,
+    signed_interactive_request,
 )
 
 pytestmark = pytest.mark.usefixtures("slack_env")
@@ -36,16 +37,12 @@ pytestmark = pytest.mark.usefixtures("slack_env")
 _PARENT_TS = "1712345678.000100"
 _OWN_TS = "1712345679.000200"
 _CALLBACK = "http://gateway/api/interactions/callback/ticket-7"
+_CORR_KEY = f"channel:slack:corr:{_PARENT_TS}"
 _LADDER_ARMS = [InboundAnswerOutcome.FORWARDED, InboundAnswerOutcome.BRIDGED]
 
 
 def _signed_event(event: dict[str, Any]):
     body = json.dumps({"type": "event_callback", "event_id": "Ev001", "event": event}).encode()
-    return make_request(body, signed_headers(body, TEST_SIGNING_SECRET))
-
-
-def _signed_interactive(payload: dict[str, Any]):
-    body = make_interactive_body(payload)
     return make_request(body, signed_headers(body, TEST_SIGNING_SECRET))
 
 
@@ -65,20 +62,12 @@ def _thread_reply(**overrides: Any) -> dict[str, Any]:
     return _message(thread_ts=_PARENT_TS, **overrides)
 
 
-def _seed_correlation(fake_redis, thread_ts: str = _PARENT_TS) -> None:
-    key = f"channel:slack:corr:{thread_ts}"
-    fake_redis.store[key] = Correlation(
-        callback_url=_CALLBACK, interaction_id="int-7", ttl_deadline=datetime(2999, 1, 1, tzinfo=UTC)
-    ).model_dump_json()
-    fake_redis.ttls[key] = 300
-
-
 # --- a typed message ----------------------------------------------------------------------------
 
 
 @pytest.mark.parametrize("outcome", _LADDER_ARMS)
 async def test_a_thread_reply_answering_an_ask_hands_the_ladder_bridge_the_parent_ts(fake_redis, channels, outcome):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = outcome
 
     await slack_inbound(_signed_event(_thread_reply()))
@@ -93,31 +82,31 @@ async def test_a_thread_reply_with_no_pending_ask_hands_accept_the_parent_ts(fak
 
     assert channels.inbound_calls == []
     (call,) = stub_conversations.accept_calls
-    assert call.reply_to_medium_message_id == _PARENT_TS
+    assert call["reply_to_medium_message_id"] == _PARENT_TS
 
 
 async def test_a_thread_reply_whose_ask_is_gone_at_the_ladder_bridges_with_the_parent_ts(
     fake_redis, channels, stub_conversations
 ):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
     channels.inbound_outcome = InboundAnswerOutcome.NO_CORRELATION
 
     await slack_inbound(_signed_event(_thread_reply()))
 
     (call,) = stub_conversations.accept_calls
-    assert call.reply_to_medium_message_id == _PARENT_TS
+    assert call["reply_to_medium_message_id"] == _PARENT_TS
 
 
 async def test_a_thread_reply_outside_the_ask_channels_hands_accept_the_parent_ts(
     fake_redis, channels, stub_conversations
 ):
-    _seed_correlation(fake_redis)
+    seed_correlation(fake_redis, _CORR_KEY, _CALLBACK)
 
     await slack_inbound(_signed_event(_thread_reply(channel="C0OUTSIDE")))
 
     assert channels.inbound_calls == []
     (call,) = stub_conversations.accept_calls
-    assert call.reply_to_medium_message_id == _PARENT_TS
+    assert call["reply_to_medium_message_id"] == _PARENT_TS
 
 
 async def test_a_thread_parent_quotes_nothing(fake_redis, channels, stub_conversations):
@@ -125,7 +114,7 @@ async def test_a_thread_parent_quotes_nothing(fake_redis, channels, stub_convers
     await slack_inbound(_signed_event(_message(thread_ts=_OWN_TS)))
 
     (call,) = stub_conversations.accept_calls
-    assert call.reply_to_medium_message_id is None
+    assert call["reply_to_medium_message_id"] is None
 
 
 @pytest.mark.parametrize("thread_ts", [None, "", 42], ids=["absent", "empty", "non_string"])
@@ -135,7 +124,7 @@ async def test_a_message_outside_any_thread_quotes_nothing(fake_redis, stub_conv
     await slack_inbound(_signed_event(event))
 
     (call,) = stub_conversations.accept_calls
-    assert call.reply_to_medium_message_id is None
+    assert call["reply_to_medium_message_id"] is None
 
 
 # --- a file share ---------------------------------------------------------------------------------
@@ -165,7 +154,7 @@ async def test_every_file_of_a_threaded_file_share_hands_accept_the_parent_ts(
     response = await slack_inbound(_signed_event(event))
 
     assert body_json(response) == {"status": "accepted"}
-    assert [call.reply_to_medium_message_id for call in stub_conversations.accept_calls] == [_PARENT_TS, _PARENT_TS]
+    assert [call["reply_to_medium_message_id"] for call in stub_conversations.accept_calls] == [_PARENT_TS, _PARENT_TS]
 
 
 async def test_a_file_share_outside_any_thread_quotes_nothing(fake_redis, stub_conversations, stub_media, monkeypatch):
@@ -177,7 +166,7 @@ async def test_a_file_share_outside_any_thread_quotes_nothing(fake_redis, stub_c
     await slack_inbound(_signed_event(event))
 
     (call,) = stub_conversations.accept_calls
-    assert call.reply_to_medium_message_id is None
+    assert call["reply_to_medium_message_id"] is None
 
 
 async def test_the_caption_of_a_refused_threaded_file_share_hands_accept_the_parent_ts(fake_redis, stub_conversations):
@@ -187,8 +176,8 @@ async def test_the_caption_of_a_refused_threaded_file_share_hands_accept_the_par
 
     assert len(stub_conversations.rejected_calls) == 1
     (call,) = stub_conversations.accept_calls
-    assert call.text == "just a note"
-    assert call.reply_to_medium_message_id == _PARENT_TS
+    assert call["text"] == "just a note"
+    assert call["reply_to_medium_message_id"] == _PARENT_TS
 
 
 # --- an option tap ----------------------------------------------------------------------------------
@@ -211,7 +200,7 @@ async def test_a_tap_answering_an_ask_hands_the_ladder_bridge_the_tapped_message
     await store_correlation("171.1", _CALLBACK, "int-1", datetime.now(UTC) + timedelta(minutes=10))
     channels.inbound_outcome = outcome
 
-    await slack_interactive(_signed_interactive(_select_tap()))
+    await slack_interactive(signed_interactive_request(_select_tap()))
 
     (call,) = channels.inbound_calls
     assert call.bridge.medium_message_id is None
@@ -219,11 +208,11 @@ async def test_a_tap_answering_an_ask_hands_the_ladder_bridge_the_tapped_message
 
 
 async def test_a_tap_with_no_pending_ask_hands_accept_the_tapped_message_ts(fake_redis, channels, stub_conversations):
-    await slack_interactive(_signed_interactive(_select_tap()))
+    await slack_interactive(signed_interactive_request(_select_tap()))
 
     assert channels.inbound_calls == []
     (call,) = stub_conversations.accept_calls
-    assert call.reply_to_medium_message_id == "171.1"
+    assert call["reply_to_medium_message_id"] == "171.1"
 
 
 async def test_a_tap_whose_ask_is_gone_at_the_ladder_bridges_with_the_tapped_message_ts(
@@ -232,10 +221,10 @@ async def test_a_tap_whose_ask_is_gone_at_the_ladder_bridges_with_the_tapped_mes
     await store_correlation("171.1", _CALLBACK, "int-1", datetime.now(UTC) + timedelta(minutes=10))
     channels.inbound_outcome = InboundAnswerOutcome.NO_CORRELATION
 
-    await slack_interactive(_signed_interactive(_select_tap()))
+    await slack_interactive(signed_interactive_request(_select_tap()))
 
     (call,) = stub_conversations.accept_calls
-    assert call.reply_to_medium_message_id == "171.1"
+    assert call["reply_to_medium_message_id"] == "171.1"
 
 
 async def test_a_tap_outside_the_ask_channels_hands_accept_the_tapped_message_ts(
@@ -243,11 +232,11 @@ async def test_a_tap_outside_the_ask_channels_hands_accept_the_tapped_message_ts
 ):
     await store_correlation("171.1", _CALLBACK, "int-1", datetime.now(UTC) + timedelta(minutes=10))
 
-    await slack_interactive(_signed_interactive(_select_tap(channel_id="C0OUTSIDE")))
+    await slack_interactive(signed_interactive_request(_select_tap(channel_id="C0OUTSIDE")))
 
     assert channels.inbound_calls == []
     (call,) = stub_conversations.accept_calls
-    assert call.reply_to_medium_message_id == "171.1"
+    assert call["reply_to_medium_message_id"] == "171.1"
 
 
 # --- a modal submission ------------------------------------------------------------------------------
@@ -266,7 +255,7 @@ async def test_a_modal_submission_quotes_nothing(fake_redis, channels):
         },
     }
 
-    await slack_interactive(_signed_interactive(submission))
+    await slack_interactive(signed_interactive_request(submission))
 
     (call,) = channels.inbound_calls
     assert call.bridge.reply_to_medium_message_id is None

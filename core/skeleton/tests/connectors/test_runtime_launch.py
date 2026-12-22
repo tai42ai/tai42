@@ -4,24 +4,21 @@ from __future__ import annotations
 
 import pytest
 from tai42_contract.connectors.providers import (
+    ConnectorDescriptor,
     McpServerDescriptor,
-    ProviderDescriptor,
     SubServiceDescriptor,
 )
 
 from tai42_skeleton.connectors.runtime.launch import mcp_config_for, resolve_mcp_server
 
-from .conftest import make_noauth_http_descriptor, make_noauth_stdio_descriptor
+from .conftest import form_way, make_form_http_descriptor, make_form_stdio_descriptor
 
 
 def _stdio_provider(*, pkg_manager, pkg_version=None, entry_point="tai-mcp-x"):
-    return ProviderDescriptor(
+    return ConnectorDescriptor(
         id="prov",
-        display_name="Prov",
-        icon_url="https://prov.test/i.png",
-        kind="none",
-        origin="system",
         category="data",
+        ways=[form_way([])],
         pkg_manager=pkg_manager,
         pkg_version=pkg_version,
         sub_services={
@@ -35,7 +32,7 @@ def _stdio_provider(*, pkg_manager, pkg_version=None, entry_point="tai-mcp-x"):
 
 
 def test_returns_declared_mcp_server_as_is():
-    desc = make_noauth_http_descriptor()
+    desc = make_form_http_descriptor()
     server = resolve_mcp_server(desc, "main")
     assert server.type == "http"
     assert server.url == "https://httpsvc.test/mcp"
@@ -67,7 +64,7 @@ def test_npx_without_version():
 
 
 def test_default_stdio_descriptor_uses_uvx_pinned():
-    server = resolve_mcp_server(make_noauth_stdio_descriptor(), "search")
+    server = resolve_mcp_server(make_form_stdio_descriptor(), "search")
     assert server.args == ["--from", "tai-mcp-widgets==1.2.3", "tai-mcp-widgets"]
 
 
@@ -87,7 +84,7 @@ def test_missing_pkg_manager_raises():
 
 def test_neither_mcp_server_nor_entry_point_raises():
     """Belt-and-braces guard: a sub-service with neither launch path set."""
-    desc = make_noauth_stdio_descriptor()
+    desc = make_form_stdio_descriptor()
     # Force the invariant-broken state past the contract validator.
     object.__setattr__(desc.sub_services["search"], "entry_point", None)
     with pytest.raises(ValueError, match="neither mcp_server nor entry_point"):

@@ -9,9 +9,7 @@ the kill stops that child too. The last kills a command that writes without paus
 lands with part of an output frame received: its output still ends with the killed status,
 never an error.
 
-Docker-gated: the parent conftest keeps this module out of collection unless
-``TAI_E2E_SANDBOX_DOCKER=1``, and it skips LOUDLY when ``SANDBOX_DOCKER_TEST_HOST``
-names no engine.
+Docker-gated: collected only with ``TAI_E2E_SANDBOX_DOCKER=1``.
 """
 
 from __future__ import annotations
@@ -21,7 +19,7 @@ import signal
 import pytest
 from tai42_contract.sandbox import SandboxSessionSpec, SandboxStreamChunk, SandboxStreamExit
 
-from ._support import TEST_IMAGE, open_sandbox, requires_engine
+from ._support import TEST_HOME, TEST_IMAGE, open_sandbox
 
 _KILLED_EXIT_CODE = 128 + signal.SIGKILL
 
@@ -33,7 +31,6 @@ _LIST_ZOMBIES = (
 )
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_killed_execs_leave_no_zombie_and_end_with_the_killed_status() -> None:
     spec = SandboxSessionSpec(
@@ -41,6 +38,7 @@ async def test_killed_execs_leave_no_zombie_and_end_with_the_killed_status() -> 
         workspace_key="exec-kill-reap",
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
     async with open_sandbox() as sandbox:
@@ -69,7 +67,6 @@ _PROCESS_STATE = (
 )
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_a_kill_stops_the_child_a_command_started_in_its_process_group() -> None:
     spec = SandboxSessionSpec(
@@ -77,6 +74,7 @@ async def test_a_kill_stops_the_child_a_command_started_in_its_process_group() -
         workspace_key="exec-kill-group",
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
     async with open_sandbox() as sandbox:
@@ -97,7 +95,6 @@ async def test_a_kill_stops_the_child_a_command_started_in_its_process_group() -
             await session.destroy()
 
 
-@requires_engine
 @pytest.mark.needs("no-stack", "helper:docker-engine")
 async def test_a_kill_of_a_command_writing_without_pause_ends_its_output_with_the_killed_status() -> None:
     spec = SandboxSessionSpec(
@@ -105,6 +102,7 @@ async def test_a_kill_of_a_command_writing_without_pause_ends_its_output_with_th
         workspace_key="exec-kill-chatty",
         durability="ephemeral",
         network="egress",
+        home_path=TEST_HOME,
         ttl_seconds=300,
     )
     async with open_sandbox() as sandbox:

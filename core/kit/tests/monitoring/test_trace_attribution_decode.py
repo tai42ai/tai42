@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from tai42_contract.monitoring import MonitoringError
 
-from tai42_kit.monitoring.otel.attributes import decode_trace_metadata, decode_trace_tags
+from tai42_kit.monitoring.decode import decode_trace_metadata, decode_trace_tags
 
 
 @pytest.mark.parametrize("value", ['{"channel": "sms"}', {"channel": "sms"}])

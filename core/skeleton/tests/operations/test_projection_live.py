@@ -4,14 +4,14 @@ Boots the app through the real ``app.app_context`` harness with an ``api_tools``
 manifest that loads no management tool modules and enables projection, then
 asserts the projected surface end-to-end:
 
-1. the projected tool surface is exactly the expected op surface — the 189
-   default-projected ops (244 total - 51 tier-2 default-excluded - 4 tier-1
+1. the projected tool surface is exactly the expected op surface — the 235
+   default-projected ops (290 total - 51 tier-2 default-excluded - 4 tier-1
    hardcode-blocked);
 2. ``destructiveHint`` is present on destructive ops (a DELETE, a mutating POST)
    and absent on reads (a GET);
 3. a manifest that BOTH hand-binds a tool named after a projected op AND
    projects that op fails boot loudly (the duplicate-bind collision guard);
-4. a tier-2 op (``/api/auth/*`` / ``update_manifest``) is absent by default but
+4. a tier-2 op (access-control / ``update_manifest``) is absent by default but
    projects when named in ``api_tools.include``;
 5. a tier-1 meta-executor (``run_tool`` + ``submit_run`` + ``create_schedule``) stays
    hardcode-absent even when explicitly listed in ``api_tools.include`` (loud startup
@@ -19,9 +19,7 @@ asserts the projected surface end-to-end:
 6. ``user_tools`` curation still works alongside ``api_tools``.
 
 These boot the FULL product router set so every operation carries its route
-template + method (the tier-2 ``/api/auth/*`` prefix classification and the
-DELETE-forces-destructive rule both need the route attached), matching a
-realistic production manifest shape.
+template + method, matching a realistic production manifest shape.
 """
 
 from __future__ import annotations
@@ -29,6 +27,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import pkgutil
+from types import SimpleNamespace
 
 import pytest
 from tai42_contract.manifest import ApiToolsConfig
@@ -40,20 +39,91 @@ from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_operations
 from tai42_skeleton.operations.registry import operation_registry
 
+from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._operation_faces import faced_operation
+
+pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
+
 # Infra router modules that carry NO projectable operation (metrics/health/native
 # helpers). Excluded from the boot list so the stack loads only the operation-bearing
 # routers — importing the prometheus/metrics modules mutates process-global
 # multiproc state, which would leak into the metrics-CLI tests.
 _INFRA_ROUTERS = frozenset(
-    {"_tool_call", "health", "metrics", "metrics_settings", "observability_support", "prometheus", "tool_runs_settings"}
+    {
+        "_tool_call",
+        "health",
+        "metrics",
+        "metrics_settings",
+        "observability_query",
+        "observability_views",
+        "prometheus",
+        "tool_runs_settings",
+    }
+)
+
+
+# The operations off the default surface, includable by name.
+_TIER2_OPS = frozenset(
+    {
+        "add_scope_url",
+        "apply_profile",
+        "create_api_key",
+        "create_claim_link",
+        "create_conversation_route",
+        "create_principal",
+        "create_role",
+        "create_trigger_link",
+        "delete_principal",
+        "delete_role",
+        "delete_scope",
+        "delete_topic_verifier",
+        "delete_trigger_link",
+        "edit_api_key",
+        "exchange_claim_token",
+        "get_capabilities",
+        "import_backup",
+        "invoke_member_action",
+        "list_member_actions",
+        "list_members",
+        "list_policy_versions",
+        "list_principals",
+        "list_public_routes",
+        "list_role_versions",
+        "list_roles",
+        "list_routes",
+        "list_scopes",
+        "list_tokens_payload",
+        "logout",
+        "marketplace_install",
+        "marketplace_uninstall",
+        "marketplace_update",
+        "marketplace_upgrade_all",
+        "modify_api_key_scopes",
+        "modify_role_grants",
+        "pin_public_route",
+        "put_vendor_app",
+        "reencrypt_connector_tokens",
+        "register_hook",
+        "remove_scope_url",
+        "revoke_api_key",
+        "rollback_policy",
+        "rollback_role",
+        "set_topic_verifier",
+        "setup_deployment",
+        "unpin_public_route",
+        "update_api_tools",
+        "update_manifest",
+        "update_principal",
+        "update_role",
+        "validate_condition",
+    }
 )
 
 
 def _all_router_modules() -> list[str]:
     """Every OPERATION-bearing module in the product ``routers`` package — the HTTP
     surface a realistic deployment mounts, so each op's route template + method
-    attach before projection (the tier-2 ``/api/auth/*`` prefix classification and
-    the DELETE-forces-destructive rule both need the route attached)."""
+    attach before projection."""
     return [
         info.name
         for info in pkgutil.iter_modules(_routers_pkg.__path__, _routers_pkg.__name__ + ".")
@@ -69,19 +139,16 @@ def _restore_global_app_surface():
     app._manifest = None
     surface_before = {(m.path, m.methods) for m in load_all_routes()}  # offline full import
     routes_before = dict(route_registry._routes)
-    ops_before = dict(operation_registry._generation.committed())
-    routing_before = {n: (m.route_template, m.http_method, m.path_params) for n, m in ops_before.items()}
+    routing_before = [(m, m.route_template, m.http_method) for m in operation_registry.all()]
     try:
-        yield
+        with operation_registry.registrations_kept():
+            yield
     finally:
         app._manifest = manifest_before
         route_registry._routes.clear()
         route_registry._routes.update(routes_before)
-        operation_registry._generation.committed().clear()
-        operation_registry._generation.committed().update(ops_before)
-        for name, (template, method, path_params) in routing_before.items():
-            metadata = operation_registry._generation.committed()[name]
-            metadata.route_template, metadata.http_method, metadata.path_params = template, method, path_params
+        for metadata, template, method in routing_before:
+            metadata.route_template, metadata.http_method = template, method
         # The restored table must read back the complete offline surface — a partial
         # restore would leave the started/curated boot state leaking to the next reader.
         assert {(m.path, m.methods) for m in load_all_routes()} == surface_before
@@ -98,27 +165,7 @@ def _manifest(**api_tools: object) -> Manifest:
     )
 
 
-class _RecordingTools:
-    """Captures ``app.tools.tool(...)`` calls the projection makes, so a test can
-    measure the projected set without binding onto the shared FastMCP server."""
-
-    def __init__(self) -> None:
-        self.registered: dict[str, object] = {}
-
-    def tool(self, *, force, name, tags, annotations):
-        def decorator(func):
-            self.registered[name] = annotations
-            return func
-
-        return decorator
-
-
-class _RecordingApp:
-    def __init__(self) -> None:
-        self.tools = _RecordingTools()
-
-
-# -- the projected surface is exactly the 189 default ops ---------
+# -- the projected surface is exactly the 235 default ops ---------
 
 
 def test_projected_surface_is_the_expected_op_count():
@@ -131,20 +178,21 @@ def test_projected_surface_is_the_expected_op_count():
             tier2 = sorted(op.name for op in ops if is_tier2(op) and not is_tier1(op))
 
             # The registered surface decomposes by projection tier (each asserted below):
-            # 244 total = 4 tier-1 (hardcode-blocked from projection) + 51 tier-2
-            # (default-excluded, includable) + 189 tier-0 (default-projected). A destructive
+            # 290 total = 4 tier-1 (hardcode-blocked from projection) + 51 tier-2
+            # (default-excluded, includable) + 235 tier-0 (default-projected). A destructive
             # tier-0 op is still default-projected under ``expose_destructive`` — a data write
             # or purge (``delete_*``, ``erase_*``, ``prune_runs``, ``prune_state_retention``)
             # is destructive but not authority_changing, so it stays tier-0 like
             # ``delete_conversation_config``; authority_changing writes (roles, api keys,
-            # api_tools) and the ``/api/auth/`` family are the tier-2 set. The 31 states-surface
+            # api_tools) and the ``access-control`` feature are the tier-2 set. The 31 states-surface
             # doors (module + state ``list``/``get``/``put``/``delete``, the record CRUD plus
             # ``search``/``fold``/``apply`` doors, the schema ``validate``/``check`` doors, the
             # mount/subjects/consumers/stats reads, ``prune_state_retention``, the pending-save
             # ``list``/``retry``/``discard`` doors, the migration history and the attachment holders reads) are all
             # tier-0 CRUD over the states service, and the three hook-run doors (``list_hook_runs``,
-            # ``retry_hook_run``, ``discard_hook_run``) are tier-0 like them.
-            assert total == 244, total
+            # ``retry_hook_run``, ``discard_hook_run``) and the jq library's ``put_jq_library_files`` are
+            # tier-0 like them.
+            assert total == 290, total
             # Tier-1 (never projectable): the three meta-executors, each running a
             # caller-named tool, plus ``get_me`` (``caller_context=True``).
             assert tier1 == ["create_schedule", "get_me", "run_tool", "submit_run"], tier1
@@ -158,91 +206,46 @@ def test_projected_surface_is_the_expected_op_count():
             # create_conversation_route and apply_profile (the env-replace + fleet-recycle
             # door), plus the granular-config authority ops update_api_tools and
             # modify_role_grants (authority_changing) and modify_api_key_scopes (tier-2 by the
-            # ``/api/auth/`` route prefix, like the sibling api-key ops) plus setup_deployment
+            # ``access-control`` tag, like the sibling api-key ops) plus setup_deployment
             # (authority_changing — the public deployment-initialize door, off /api/auth, that
             # must never project) — plus ``reencrypt_connector_tokens`` (the connector-token
-            # KEK-rotation convergence sweep, authority_changing) plus ``set_connector_client`` (stores a
-            # provider's client secret, authority_changing) plus the four principals doors
+            # KEK-rotation convergence sweep, authority_changing) plus ``put_vendor_app`` (stores a
+            # connector's vendor app and its client secret, authority_changing) plus the four principals doors
             # (all under /api/auth/principals*) plus list_members (under /api/auth/members) plus the
             # two member-actions doors (list_member_actions under /api/auth/member-actions and
             # invoke_member_action, authority_changing, under /api/auth/member-actions/invoke) — 51 in
             # all. ``get_me`` is tier-1 hardcode-blocked, not tier-2.
-            assert set(tier2) == {
-                "add_scope_url",
-                "apply_profile",
-                "create_api_key",
-                "create_claim_link",
-                "create_conversation_route",
-                "create_principal",
-                "create_role",
-                "create_trigger_link",
-                "delete_principal",
-                "delete_role",
-                "delete_scope",
-                "delete_topic_verifier",
-                "delete_trigger_link",
-                "edit_api_key",
-                "exchange_claim_token",
-                "get_capabilities",
-                "import_backup",
-                "invoke_member_action",
-                "list_member_actions",
-                "list_members",
-                "list_policy_versions",
-                "list_principals",
-                "list_public_routes",
-                "list_role_versions",
-                "list_roles",
-                "list_routes",
-                "list_scopes",
-                "list_tokens_payload",
-                "logout",
-                "marketplace_install",
-                "marketplace_uninstall",
-                "marketplace_update",
-                "marketplace_upgrade_all",
-                "modify_api_key_scopes",
-                "modify_role_grants",
-                "pin_public_route",
-                "reencrypt_connector_tokens",
-                "register_hook",
-                "remove_scope_url",
-                "revoke_api_key",
-                "set_connector_client",
-                "set_topic_verifier",
-                "rollback_policy",
-                "setup_deployment",
-                "rollback_role",
-                "unpin_public_route",
-                "update_api_tools",
-                "update_manifest",
-                "update_principal",
-                "update_role",
-                "validate_condition",
-            }, tier2
+            assert set(tier2) == _TIER2_OPS, tier2
 
-            # The default-projected surface = 189 (every op that is neither tier-1 nor
+            # The default-projected surface = 235 (every op that is neither tier-1 nor
             # tier-2, destructive tier-0 ops included under the default ``expose_destructive``),
             # measured two ways.
-            recorder = _RecordingApp()
+            recorder = SimpleNamespace(tools=ProjectedToolsRecorder())
             projected = project_operations(recorder, ApiToolsConfig(), registry=reg)
-            assert len(projected) == 189, len(projected)
-            assert total - len(tier2) - len(tier1) == 189
+            assert len(projected) == 235, len(projected)
+            assert total - len(tier2) - len(tier1) == 235
 
-            # The LIVE booted tool surface is the 189 projected ops PLUS the two
-            # force-registered hidden mechanism tools the conversations router installs at
-            # startup: ``conversation_deliver`` (a parked AGENT turn's resumed answer) and
-            # ``deliver_tool_completion`` (a parked TOOL turn's terminal, mapped via reply_expr),
-            # both fired through ``run_tool`` by the resumer. Neither is an api_tools projection
-            # (``projected`` stays 189) — they are mandatory bridges registered independently of
-            # the api_tools toggle and carried on the live surface like any hidden tool, so the
-            # live count is 191.
-            hidden_bridges = {"conversation_deliver", "deliver_tool_completion"}
+            # The LIVE booted tool surface is the 235 projected ops PLUS the four
+            # force-registered hidden mechanism tools installed at startup: the conversations
+            # router's ``deliver_tool_completion`` (a parked TOOL turn's terminal, mapped via
+            # reply_expr), the sessions' ``session_answer`` (a session ask's end put on its
+            # session's queue), and the model call's ``model_call_resume`` (an answer to a paused
+            # model call's question) and ``model_call_deliver_chained`` (a nested run's end), each
+            # fired through ``run_tool`` by the resumer. None is an api_tools projection
+            # (``projected`` stays 235) — they are mandatory mechanisms registered independently
+            # of the api_tools toggle and carried on the live surface like any hidden tool, so
+            # the live count is 239.
+            hidden_bridges = {
+                "deliver_tool_completion",
+                "session_answer",
+                "model_call_resume",
+                "model_call_deliver_chained",
+            }
             live = await app.tools.get_tools()
             assert set(live) == set(projected) | hidden_bridges
             for name in hidden_bridges:
                 assert (live[name].meta or {}).get("tai42/hidden") is True
-            assert len(live) == 191
+            assert len(live) == 239
 
             # Tier-1 and default tier-2 never appear on the live surface.
             assert "run_tool" not in live
@@ -255,7 +258,7 @@ def test_projected_surface_is_the_expected_op_count():
                 "discard_state_pending_save",
             } <= set(live)
             assert "update_manifest" not in live  # tier-2, not included
-            assert "delete_scope" not in live  # tier-2 by /api/auth prefix
+            assert "delete_scope" not in live  # tier-2 by the access-control tag
 
     asyncio.run(run())
 
@@ -273,7 +276,7 @@ def test_destructive_hint_present_on_mutations_absent_on_reads():
                 ann = live[name].annotations
                 return getattr(ann, "destructiveHint", None) if ann is not None else None
 
-            # A DELETE op (destructive auto-forced by the adapter).
+            # A DELETE op (declared destructive).
             assert hint("unregister_hook") is True
             # A mutating POST op tagged destructive.
             assert hint("remove_tool") is True
@@ -290,16 +293,21 @@ def test_stored_entry_reads_project_as_reads_and_get_template_returns_its_schema
     """``read_resource`` projects at the tier of ``stat_resource``; ``get_template`` keeps its
     projection and its tool result is the ``TemplateEntry``: the content and the inferred
     schema side by side."""
-    from .._fakes.recording_storage import RecordingStorage
+    from .._fakes.memory_storage import InMemoryBytesStorage
+    from .._fakes.ownership_check import set_ownership_gate
+    from .._fakes.stored_file_ownership import install_stored_file_ownership, records_of
 
-    read_op = operation_registry.get("read_resource")
-    stat_op = operation_registry.get("stat_resource")
+    read_op = faced_operation(operation_registry, "read_resource")
+    stat_op = faced_operation(operation_registry, "stat_resource")
     assert (is_tier1(read_op), is_tier2(read_op)) == (is_tier1(stat_op), is_tier2(stat_op)) == (False, False)
-    store = RecordingStorage({"greet.txt": (b"Hello {{ name }}", "text/plain")})
+    store = InMemoryBytesStorage()
+    store.put("greet.txt", b"Hello {{ name }}", "text/plain")
 
     async def run():
         async with app.app_context(_manifest()):
             monkeypatch.setattr(app._storage_registry, "_provider", store)
+            install_stored_file_ownership(monkeypatch, records_of(store.items))
+            set_ownership_gate(monkeypatch, enable=False)
             live = await app.tools.get_tools()
             for name in ("read_resource", "stat_resource", "get_template"):
                 ann = live[name].annotations
@@ -346,9 +354,8 @@ def test_interactions_read_tools_are_agent_callable():
             assert page == {
                 "items": [],
                 "total": 0,
-                "page": 1,
                 "page_size": 50,
-                "next_page": None,
+                "next_cursor": None,
                 "truncated": False,
             }
             parked = await app.tools.run_tool("list_pending_interactions", {})
@@ -391,13 +398,46 @@ def test_tier2_absent_by_default_but_projects_when_included():
         async with app.app_context(_manifest()):
             live = await app.tools.get_tools()
             assert "update_manifest" not in live  # authority_changing flag
-            assert "add_scope_url" not in live  # /api/auth/* prefix
+            assert "add_scope_url" not in live  # access-control tag
 
         # Explicitly included: they project as real live tools.
         async with app.app_context(_manifest(include=["update_manifest", "add_scope_url"])):
             live = await app.tools.get_tools()
             assert "update_manifest" in live
             assert "add_scope_url" in live
+
+    asyncio.run(run())
+
+
+def test_an_include_of_an_operation_whose_router_is_not_mounted_is_skipped_with_a_warning(caplog):
+    """No router serving the operation is mounted, so its tool is not projected, even named in ``include``,
+    and the skip is a WARNING naming why."""
+
+    def manifest(**api_tools: object) -> Manifest:
+        return Manifest.model_validate({"api_tools": {"enabled": True, **api_tools}, "default_routers": "none"})
+
+    async def run():
+        with caplog.at_level(logging.WARNING, logger="tai42_skeleton.operations.projection"):
+            async with app.app_context(manifest(include=["create_api_key"])):
+                live = await app.tools.get_tools()
+                assert "create_api_key" not in live
+                assert "list_system_kinds" not in live
+                assert sorted(_TIER2_OPS & live.keys()) == []
+
+    asyncio.run(run())
+
+    warned = [r.getMessage() for r in caplog.records if r.levelno >= logging.WARNING]
+    assert any("'create_api_key'" in m and "its route is not served" in m for m in warned)
+
+
+def test_every_operation_a_mounted_router_serves_is_served_by_the_route_registrys_own_answer():
+    """Whether an operation's route is served is the route registry's answer, the one the projection reads."""
+
+    async def run():
+        async with app.app_context(_manifest()):
+            routed = [op.name for op in operation_registry.all() if op.route_template is not None]
+            assert "model_call" in routed
+            assert [name for name in routed if not route_registry.serves_operation(name)] == []
 
     asyncio.run(run())
 
@@ -437,7 +477,7 @@ def test_get_me_is_caller_context_tier1_never_projectable(caplog):
     async def run():
         async with app.app_context(_manifest()):
             reg = operation_registry
-            get_me_op = reg.get("get_me")
+            get_me_op = faced_operation(reg, "get_me")
             # Classified tier-1 (never projectable), NOT tier-2 (includable).
             assert is_tier1(get_me_op)
             assert not (is_tier2(get_me_op) and not is_tier1(get_me_op))
@@ -445,7 +485,9 @@ def test_get_me_is_caller_context_tier1_never_projectable(caplog):
             # Absent from the default live surface AND from the raw projected set.
             live = await app.tools.get_tools()
             assert "get_me" not in live
-            projected = project_operations(_RecordingApp(), ApiToolsConfig(), registry=reg)
+            projected = project_operations(
+                SimpleNamespace(tools=ProjectedToolsRecorder()), ApiToolsConfig(), registry=reg
+            )
             assert "get_me" not in projected
 
         # Even when explicitly included it stays off the surface, with a loud log naming
@@ -480,13 +522,14 @@ def test_user_tools_curation_coexists_with_api_tools():
             }
         )
         async with app.app_context(manifest):
-            # api_tools projected the surface: the 189 projected ops plus the two
-            # force-registered hidden completion mechanisms the conversations router installs at
-            # startup (``conversation_deliver`` + ``deliver_tool_completion``), so 191 live.
+            # api_tools projected the surface: the 235 projected ops plus the four
+            # force-registered hidden mechanisms installed at startup (``deliver_tool_completion``,
+            # ``session_answer``, ``model_call_resume`` and ``model_call_deliver_chained``), so 239
+            # live.
             live = await app.tools.get_tools()
             assert "remove_tool" in live
             assert "list_hooks" in live
-            assert len(live) == 191
+            assert len(live) == 239
 
             # user_tools curation is preserved and surfaced to the tool-picking surface (the
             # read-time view over the registered set). It lives on the LIVE in-process
@@ -507,7 +550,7 @@ def test_list_channels_tool_returns_entries_with_identity_hints():
     ``GET /api/channels``: each registered channel's name and its declared hint."""
     from tai42_contract.channels import ChannelDelivery, SendOutcome
 
-    from .._helpers import DeliverOnlyChannel
+    from .._fakes.addressing_channels import DeliverOnlyChannel
 
     class _Plain(DeliverOnlyChannel):
         async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
@@ -553,7 +596,7 @@ def test_create_conversation_route_tool_refuses_an_unregistered_channel(monkeypa
         raise AssertionError("the channel refusal comes before the bind check")
 
     monkeypatch.setattr(conversations_ops, "get_conversations_manager", lambda: _DurableManager())
-    monkeypatch.setattr(conversations_ops, "assert_execution_key_bindable", _no_bind)
+    monkeypatch.setattr(conversations_ops, "assert_runs_as_bindable", _no_bind)
 
     async def run():
         async with app.app_context(_manifest(include=["create_conversation_route"])):
@@ -564,11 +607,10 @@ def test_create_conversation_route_tool_refuses_an_unregistered_channel(monkeypa
                     "create_conversation_route",
                     {
                         "route_name": "line",
-                        "door": "channel",
+                        "door": "channel:ghost",
                         "target_kind": "tool",
                         "target_name": "list_channels",
-                        "execution_key": "svc",
-                        "channel": "ghost",
+                        "runs_as": "svc",
                         "our_identity": "+15550001111",
                     },
                 )

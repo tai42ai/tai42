@@ -9,6 +9,7 @@ collision semantics and the final ``Manifest.model_validate`` acceptance.
 from __future__ import annotations
 
 import pytest
+from tai42_contract.plugins import PluginSpec
 
 from tai42_skeleton.app.route_defaults import STUDIO_SPA_ROUTER
 from tai42_skeleton.manifest import Manifest
@@ -22,7 +23,7 @@ from tai42_skeleton.marketplace.manifest_patch import (
     update_provides,
 )
 
-from ._specs import connector_item, make_spec
+from ._specs import connector_item, make_spec, skill_item
 
 
 def _item(kind: str, name: str, module: str) -> dict:
@@ -44,11 +45,27 @@ def test_apply_tool_adds_a_config_row_titled_by_module() -> None:
     assert manifest["tools"] == [{"title": "pkg.tools.uuid", "module": "pkg.tools.uuid"}]
 
 
-def test_apply_agent_adds_a_config_row() -> None:
-    spec = make_spec(provides=[_item("agent", "helper", "pkg.agents.helper")])
+def test_apply_agent_kind_adds_a_row_of_the_agents_section_and_its_connector() -> None:
+    connector = {
+        "id": "kind_signin",
+        "ways": [
+            {
+                "id": "form",
+                "label": "Key",
+                "credential": {
+                    "kind": "form",
+                    "fields": [{"key": "token", "label": "Token", "target": "header", "secret": True}],
+                },
+            }
+        ],
+    }
+    spec = make_spec(provides=[{**_item("agent-kind", "engine", "pkg.kinds.engine"), "connector": connector}])
     manifest: dict = {}
     apply_provides(manifest, spec)
-    assert manifest["agents"] == [{"title": "pkg.agents.helper", "module": "pkg.agents.helper"}]
+    assert manifest["agents"] == [{"title": "pkg.kinds.engine", "module": "pkg.kinds.engine"}]
+    assert [(entry["item"], entry["connector"]["id"]) for entry in manifest["connectors"]] == [
+        ("engine", "kind_signin")
+    ]
 
 
 def test_apply_tools_sharing_a_module_coalesce_to_one_entry() -> None:
@@ -84,44 +101,65 @@ def test_apply_identity_targets_lifecycle_modules() -> None:
     assert manifest["lifecycle_modules"] == ["pkg.idp"]
 
 
-def test_apply_connector_appends_provider_descriptor_to_connectors() -> None:
-    # A connector is a DATA item: its ``provider`` descriptor is appended to the
-    # manifest ``connectors`` list (descriptor_entry), never a module.
-    spec = make_spec(package=None, provides=[connector_item("acme")])
+def _connector_spec() -> PluginSpec:
+    return make_spec(package=None, contract=None, provides=[connector_item("acme")])
+
+
+def test_apply_connector_appends_its_installed_entry_and_a_managed_entry_per_sub_service() -> None:
+    # An item that ships a connector adds its installed-connector entry to ``connectors`` and, for
+    # each sub-service it serves, one managed ``mcp`` entry ``<item>_<sub_service>`` for everyone.
     manifest: dict = {}
-    apply_provides(manifest, spec)
-    assert [entry["id"] for entry in manifest["connectors"]] == ["acme"]
-    assert manifest["connectors"][0]["kind"] == "oauth"
-    assert "module" not in manifest["connectors"][0]
+    apply_provides(manifest, _connector_spec())
+    [entry] = manifest["connectors"]
+    assert (entry["item"], entry["cardinality"], entry["connector"]["id"]) == ("acme", "one", "acme")
+    assert [(e["title"], e["managed"]) for e in manifest["mcp"]] == [
+        ("acme_main", {"connector_id": "acme", "sub_service": "main"})
+    ]
 
 
-def test_connector_collides_on_existing_provider_id() -> None:
-    spec = make_spec(package=None, provides=[connector_item("acme")])
-    manifest: dict = {"connectors": [{"id": "acme", "kind": "none"}]}
+def test_connector_collides_on_an_installed_connector_of_the_same_id() -> None:
+    spec = _connector_spec()
+    installed: dict = {}
+    apply_provides(installed, spec)
+    manifest: dict = {"connectors": installed["connectors"]}
     found = collisions(manifest, spec)
-    assert found == ["connectors entry with id 'acme' already exists"]
+    assert found == ["connectors entry of connector 'acme' already exists"]
     with pytest.raises(ManifestCollisionError):
         apply_provides(manifest, spec)
 
 
-def test_connector_remove_drops_by_id_and_is_convergent() -> None:
-    spec = make_spec(package=None, provides=[connector_item("acme")])
+def test_connector_remove_drops_its_entries_and_is_convergent() -> None:
+    spec = _connector_spec()
     manifest: dict = {}
     apply_provides(manifest, spec)
     assert remove_provides(manifest, spec) is True
     assert manifest["connectors"] == []
+    assert manifest["mcp"] == []
     # A second removal is a convergent no-op, never an error.
     assert remove_provides(manifest, spec) is False
 
 
-def test_connector_and_tool_coexist_in_one_spec() -> None:
-    # A community-style spec mixing a code tool with a data connector: the tool binds
-    # to ``tools`` (config_row) and the connector to ``connectors`` (descriptor_entry).
-    spec = make_spec(provides=[_item("tool", "gen-uuid", "pkg.tools.uuid"), connector_item("iota")])
+def test_a_tool_item_shipping_a_connector_names_it_on_its_row() -> None:
+    # A module item that ships a connector: its row binds to ``tools`` naming the connector, and the
+    # connector's installed entry lands in ``connectors``.
+    tool = _item("tool", "gen-uuid", "pkg.tools.uuid")
+    tool["connector"] = {
+        "id": "iota",
+        "ways": [
+            {
+                "id": "key",
+                "label": "Key",
+                "credential": {
+                    "kind": "form",
+                    "fields": [{"key": "token", "label": "Token", "target": "env", "secret": True}],
+                },
+            }
+        ],
+    }
     manifest: dict = {}
-    apply_provides(manifest, spec)
-    assert manifest["tools"] == [{"title": "pkg.tools.uuid", "module": "pkg.tools.uuid"}]
-    assert [entry["id"] for entry in manifest["connectors"]] == ["iota"]
+    apply_provides(manifest, make_spec(provides=[tool]))
+    assert manifest["tools"] == [{"title": "pkg.tools.uuid", "module": "pkg.tools.uuid", "connector": "iota"}]
+    assert [entry["connector"]["id"] for entry in manifest["connectors"]] == ["iota"]
 
 
 def test_apply_webhook_verifier_appends_to_its_module_list() -> None:
@@ -463,6 +501,58 @@ def test_revert_refuses_to_overwrite_a_slot_another_edit_set() -> None:
     manifest["backend_module"] = "operator_replacement"
     with pytest.raises(ManifestCollisionError, match="operator_replacement"):
         revert_provides(manifest, undo)
+
+
+# -- skill entry ---------------------------------------------------------------
+
+
+def _skill_spec(version: str = "1.0.0", *, description: str = "Take notes") -> PluginSpec:
+    return make_spec(version=version, provides=[skill_item(description=description)])
+
+
+def test_apply_skill_appends_its_name_the_installed_version_and_its_description() -> None:
+    manifest: dict = {}
+    apply_provides(manifest, _skill_spec("1.2.0"))
+    assert manifest == {"skills": [{"name": "notes", "version": "1.2.0", "description": "Take notes"}]}
+    assert Manifest.model_validate(manifest).skills[0].version == "1.2.0"
+
+
+def test_skill_collides_on_a_hand_written_entry_of_the_same_name() -> None:
+    manifest: dict = {"skills": [{"name": "notes", "version": "0.1", "description": "mine"}]}
+    assert collisions(manifest, _skill_spec()) == ["skills entry named 'notes' already exists"]
+    with pytest.raises(ManifestCollisionError, match="skills entry named 'notes' already exists"):
+        apply_provides(manifest, _skill_spec())
+    assert manifest == {"skills": [{"name": "notes", "version": "0.1", "description": "mine"}]}
+
+
+def test_skill_collides_on_an_installed_entry_of_the_same_name() -> None:
+    manifest: dict = {}
+    apply_provides(manifest, _skill_spec("1.0.0"))
+    assert collisions(manifest, _skill_spec("2.0.0")) == ["skills entry named 'notes' already exists"]
+
+
+def test_remove_skill_drops_its_entry_by_name_and_is_convergent() -> None:
+    other = {"name": "other", "version": "3.0", "description": "kept"}
+    manifest: dict = {"skills": [{"name": "notes", "version": "0.9", "description": "edited"}, other]}
+    assert remove_provides(manifest, _skill_spec()) is True
+    assert manifest == {"skills": [other]}
+    assert remove_provides(manifest, _skill_spec()) is False
+
+
+def test_update_swaps_the_skill_entry_to_the_new_version_and_its_revert_puts_the_old_back() -> None:
+    old_entry = {"name": "notes", "version": "1.0.0", "description": "Take notes"}
+    manifest: dict = {"skills": [old_entry]}
+    undo = update_provides(manifest, _skill_spec("1.0.0"), _skill_spec("2.0.0", description="Take better notes"))
+    assert manifest == {"skills": [{"name": "notes", "version": "2.0.0", "description": "Take better notes"}]}
+    revert_provides(manifest, undo)
+    assert manifest == {"skills": [old_entry]}
+
+
+def test_revert_of_a_skill_install_drops_its_entry_and_the_field_it_created() -> None:
+    manifest: dict = {}
+    undo = apply_provides(manifest, _skill_spec())
+    revert_provides(manifest, undo)
+    assert manifest == {}
 
 
 # -- env-selected config: documented no-op across all three ------------------

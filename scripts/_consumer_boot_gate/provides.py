@@ -43,10 +43,9 @@ class Provides:
     storage_module: str | None = None
     sandbox_module: str | None = None
     monitoring_module: str | None = None
-    # The agent runtimes the plugin registers, each ``(name, module)`` — mounted as
-    # one ``agents`` manifest entry per name so importing every module fires its
-    # ``@agent`` decorator and registers.
-    agents: list[tuple[str, str]] = field(default_factory=list)
+    # The modules of the agent kinds the plugin registers — mounted as one ``agents``
+    # manifest row per module, as an install writes it, so importing each registers its kinds.
+    agents: list[str] = field(default_factory=list)
     # Provide kinds the gate cannot mount into a boot (their provider's boot
     # lifecycle needs a live external service), each ``(kind, reason)`` — reported
     # ``install-only`` so the pass is never silent.
@@ -130,9 +129,9 @@ def _add_identity(provides: Provides, entry: dict, module: str) -> None:
         provides.lifecycle.append(module)
 
 
-def _add_agent(provides: Provides, entry: dict, module: str) -> None:
-    if entry.get("name"):
-        provides.agents.append((entry["name"], module))
+def _add_agent_kind(provides: Provides, entry: dict, module: str) -> None:
+    if module not in provides.agents:
+        provides.agents.append(module)
 
 
 # The per-``provides``-kind handler for each ADDITIVE surface, each mounting ``module``
@@ -144,7 +143,7 @@ _ADDITIVE_HANDLERS = {
     "channel": _add_channel,
     "extension": _add_extension,
     "identity": _add_identity,
-    "agent": _add_agent,
+    "agent-kind": _add_agent_kind,
 }
 
 
@@ -170,7 +169,7 @@ def read_provides(plugin_yaml: dict) -> Provides:
     registered provider (its name joins the auth-provider chain, its module is
     mounted), the lifecycle kinds -> lifecycle, the scalar-slot kinds
     (``backend``/``storage``/``sandbox``/``monitoring``) -> their single manifest slot,
-    ``agent`` -> an agents entry (name + module); a top-level ``lifecycle_modules`` is
+    ``agent-kind`` -> an agents row per module; a top-level ``lifecycle_modules`` is
     appended too. A kind whose provider cannot be exercised by a boot
     (``config`` — see :data:`_INSTALL_ONLY_KINDS`) is recorded on ``install_only`` so
     it is reported, never mounted. One plugin is booted ALONE, so the exclusive slots

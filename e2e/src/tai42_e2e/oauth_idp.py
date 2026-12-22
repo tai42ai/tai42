@@ -4,6 +4,8 @@ full OAuth connect + refresh flow against a stub instead of a live vendor."""
 
 from __future__ import annotations
 
+import asyncio
+import threading
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -23,18 +25,29 @@ class _OAuthState:
     # When set, ``/authorize`` redirects back with an OAuth error instead of a
     # code — the scripted authorization-denied path the browser-e2e negative drives.
     deny: bool = False
+    # Every token ``/revoke`` was asked to revoke, and whether it refuses the next request.
+    revoked_tokens: list[str] = field(default_factory=list)
+    refuse_revocation: bool = False
+    # While set, each ``/revoke`` waits for it before it answers; the calls waiting on it now.
+    revocation_gate: threading.Event | None = None
+    waiting_revocations: int = 0
+    # While set, each code exchange at ``/token`` waits for it before it answers; the calls waiting on it now.
+    exchange_gate: threading.Event | None = None
+    waiting_exchanges: int = 0
 
 
 class OAuthIdp:
     """A deterministic in-memory OAuth2 authorization server for the connector suite.
 
     ``/authorize`` redirects back to the connector callback with a code, ``/token``
-    grants and refreshes access tokens, and refresh grants are counted for the
-    refresh-lock test. Access tokens are opaque; the lifetime ``/token`` reports is
-    controllable so a test can force the next-issued token already expired. The
-    authorization decision is scriptable (:meth:`set_deny`, or the ``/_deny`` /
-    ``/_allow`` control endpoints over HTTP) so a test can drive the refused-consent
-    negative in which ``/authorize`` redirects back with ``error=access_denied``."""
+    grants and refreshes access tokens (a code exchange's answer held until released,
+    :meth:`hold_code_exchanges`), refresh grants are counted for the
+    refresh-lock test, and ``/revoke`` records each revoked token (its refusal scriptable,
+    :meth:`set_refuse_revocation`, or its answer held until released, :meth:`hold_revocations`).
+    Access tokens are opaque; the lifetime ``/token`` reports is controllable so a test can
+    force the next-issued token already expired. The authorization decision is scriptable
+    (:meth:`set_deny`, or the ``/_deny`` / ``/_allow`` control endpoints over HTTP) so a test
+    can drive the refused-consent negative in which ``/authorize`` redirects back with ``error=access_denied``."""
 
     def __init__(self, host: str = "127.0.0.1", port: int | None = None) -> None:
         self.host = host
@@ -70,6 +83,45 @@ class OAuthIdp:
         instead of granting one — the authorization-refused negative."""
         self._state.deny = deny
 
+    @property
+    def revoked_tokens(self) -> list[str]:
+        """Every token ``/revoke`` was asked to revoke, in order."""
+        return list(self._state.revoked_tokens)
+
+    def set_refuse_revocation(self, refuse: bool) -> None:
+        """Script ``/revoke``: when ``refuse`` is true it answers ``503`` (the revocation fails)."""
+        self._state.refuse_revocation = refuse
+
+    def hold_revocations(self) -> None:
+        """Hold every ``/revoke`` from now on open, its token recorded, until :meth:`release_revocations`."""
+        self._state.revocation_gate = threading.Event()
+
+    def release_revocations(self) -> None:
+        """Let every held ``/revoke`` answer, and stop holding the next."""
+        gate, self._state.revocation_gate = self._state.revocation_gate, None
+        if gate is not None:
+            gate.set()
+
+    @property
+    def waiting_revocations(self) -> int:
+        """How many ``/revoke`` calls are held open now."""
+        return self._state.waiting_revocations
+
+    def hold_code_exchanges(self) -> None:
+        """Hold every code exchange at ``/token`` from now on open until :meth:`release_code_exchanges`."""
+        self._state.exchange_gate = threading.Event()
+
+    def release_code_exchanges(self) -> None:
+        """Let every held code exchange answer, and stop holding the next."""
+        gate, self._state.exchange_gate = self._state.exchange_gate, None
+        if gate is not None:
+            gate.set()
+
+    @property
+    def waiting_code_exchanges(self) -> int:
+        """How many code exchanges are held open now."""
+        return self._state.waiting_exchanges
+
     def start(self) -> None:
         self._server.start()
 
@@ -94,6 +146,13 @@ class OAuthIdp:
             grant = await _form_or_json(request)
             if grant.get("grant_type") == "refresh_token":
                 self._state.refresh_count += 1
+            gate = self._state.exchange_gate
+            if grant.get("grant_type") == "authorization_code" and gate is not None:
+                self._state.waiting_exchanges += 1
+                try:
+                    await asyncio.to_thread(gate.wait)
+                finally:
+                    self._state.waiting_exchanges -= 1
             access = f"at-{uuid.uuid4().hex}"
             refresh = f"rt-{uuid.uuid4().hex}"
             self._state.issued_access_tokens.append(access)
@@ -106,6 +165,21 @@ class OAuthIdp:
                     "scope": "read",
                 }
             )
+
+        @app.post("/revoke")
+        async def revoke(request: Request) -> JSONResponse:
+            body = await _form_or_json(request)
+            self._state.revoked_tokens.append(str(body.get("token", "")))
+            gate = self._state.revocation_gate
+            if gate is not None:
+                self._state.waiting_revocations += 1
+                try:
+                    await asyncio.to_thread(gate.wait)
+                finally:
+                    self._state.waiting_revocations -= 1
+            if self._state.refuse_revocation:
+                return JSONResponse({"error": "temporarily_unavailable"}, status_code=503)
+            return JSONResponse({})
 
         # Out-of-process control: a Playwright spec in a separate Node process flips the
         # denial knob over HTTP (the in-process ``set_deny`` cannot cross the boundary).

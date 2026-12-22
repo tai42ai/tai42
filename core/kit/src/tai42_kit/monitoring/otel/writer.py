@@ -30,7 +30,6 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-import orjson
 from opentelemetry import trace as otel_trace
 from opentelemetry.context import Context
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
@@ -62,6 +61,7 @@ from tai42_kit.monitoring.otel.attribution import (
 )
 from tai42_kit.monitoring.otel.exporter import CountingSpanExporter, QueueDropMetricExporter
 from tai42_kit.monitoring.otel.health import ExportHealthCounters
+from tai42_kit.utils.json_bytes import json_bytes
 
 logger = logging.getLogger(__name__)
 
@@ -227,15 +227,15 @@ class OtelWriter:
                 "monitoring could not encode a %s value for record %r: %s", type_name, record_name, exc
             )
             self._health.add_record_failed(f"cannot encode a {type_name} value for record {record_name!r}: {exc}")
-            return orjson.dumps({UNENCODABLE_KEY: type_name}).decode()
+            return json_bytes({UNENCODABLE_KEY: type_name}).decode()
 
     def metadata_attributes(self, metadata: Mapping[str, Any], record_name: str) -> dict[str, str]:
-        """Promoted keys as their own string attributes, every other key inside one ``tai42.metadata`` JSON object."""
+        """Promoted keys as their own JSON attributes, every other key inside one ``tai42.metadata`` JSON object."""
         out: dict[str, str] = {}
         rest: dict[str, Any] = {}
         for key, value in metadata.items():
             if key in PROMOTED_METADATA_KEYS:
-                out[key] = str(value) if isinstance(value, str) else self.encode_field(value, record_name)
+                out[key] = self.encode_field(value, record_name)
             else:
                 rest[key] = value
         if rest:

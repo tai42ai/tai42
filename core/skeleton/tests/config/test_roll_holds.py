@@ -15,6 +15,8 @@ import pytest
 from tai42_skeleton.config import roll_holds
 from tai42_skeleton.config.roll_holds import enter_roll_holds, register_roll_hold
 
+from .._fakes.refused_roll_hold import refused_roll_hold
+
 
 @pytest.fixture(autouse=True)
 def _no_registered_holds(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -63,13 +65,8 @@ async def test_an_unregistered_name_raises_before_any_hold_is_entered() -> None:
 async def test_a_hold_whose_entry_fails_exits_the_holds_already_entered() -> None:
     events: list[str] = []
 
-    @asynccontextmanager
-    async def refused() -> AsyncIterator[None]:
-        raise ConnectionError("the store refused the session")
-        yield
-
     register_roll_hold("first", _recording("first", events))
-    register_roll_hold("refused", refused)
+    register_roll_hold("refused", refused_roll_hold)
 
     with pytest.raises(ConnectionError, match="refused the session"):
         async with enter_roll_holds(["first", "refused"]):

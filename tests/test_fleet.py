@@ -13,6 +13,7 @@ import pytest
 import yaml
 from packaging.specifiers import SpecifierSet
 from packaging.version import Version
+from tai42_contract.plugins import PluginItemKind
 from tai42_kit.plugins import load_plugin_spec, read_dir_docs, validate_docs
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -53,6 +54,19 @@ PACKAGED_DIRS = _plugin_dirs_with(lambda d: (d / "pyproject.toml").is_file())
 DESCRIPTOR_DIRS = _plugin_dirs_with(lambda d: not (d / "pyproject.toml").is_file())
 PACKAGED_PATHS = [d.relative_to(ROOT).as_posix() for d in PACKAGED_DIRS]
 DESCRIPTOR_PATHS = [d.relative_to(ROOT).as_posix() for d in DESCRIPTOR_DIRS]
+
+
+def _npm_package_dirs() -> list[Path]:
+    """The dirs whose ``package.json`` is published to npm: one not marked private."""
+    return [
+        manifest.parent
+        for manifest in sorted(ROOT.glob("*/*/package.json"))
+        if json.loads(manifest.read_text()).get("private") is not True
+    ]
+
+
+NPM_DIRS = _npm_package_dirs()
+NPM_PATHS = [d.relative_to(ROOT).as_posix() for d in NPM_DIRS]
 
 # name -> current pyproject version, over all members (for cap admission)
 SIBLING_VERSIONS: dict[str, str] = {}
@@ -211,8 +225,8 @@ def test_manifest_sanity():
     manifest_keys = set(manifest.keys())
 
     # The release-please universe = packaged workspace members (core/*, e2e, and
-    # every packaged plugin) unioned with the descriptor-only plugin dirs.
-    expected = set(MEMBER_PATHS) | set(DESCRIPTOR_PATHS)
+    # every packaged plugin), the descriptor-only plugin dirs and the npm packages.
+    expected = set(MEMBER_PATHS) | set(DESCRIPTOR_PATHS) | set(NPM_PATHS)
     assert config_keys == manifest_keys == expected, (
         f"config={sorted(config_keys)} manifest={sorted(manifest_keys)} expected={sorted(expected)}"
     )
@@ -237,6 +251,33 @@ def test_manifest_sanity():
         )
 
 
+@pytest.mark.parametrize("package_dir", NPM_DIRS, ids=NPM_PATHS)
+def test_npm_package_releases_under_its_own_name(package_dir: Path):
+    path = package_dir.relative_to(ROOT).as_posix()
+    entry = _root_config()["packages"][path]
+    package = json.loads((package_dir / "package.json").read_text())
+
+    assert entry["release-type"] == "node"
+    assert entry["package-name"] == package["name"]
+    assert _manifest()[path] == package["version"], f"{path}: manifest={_manifest()[path]} != {package['version']}"
+    for sidecar in ("LICENSE", "NOTICE", "README.md", "CHANGELOG.md"):
+        assert (package_dir / sidecar).is_file(), f"{path}: missing {sidecar}"
+
+
+@pytest.mark.parametrize("package_dir", NPM_DIRS, ids=NPM_PATHS)
+def test_npm_package_tag_reaches_the_npm_lane_alone(package_dir: Path):
+    path = package_dir.relative_to(ROOT).as_posix()
+    tag = f"{_root_config()['packages'][path]['component']}-v*"
+    workflows = ROOT / ".github" / "workflows"
+
+    def tags(workflow: str) -> list[str]:
+        # YAML 1.1 reads the bare key ``on`` as the boolean true.
+        return yaml.safe_load((workflows / workflow).read_text())[True]["push"]["tags"]
+
+    assert tag in tags("release-npm.yml")
+    assert tags("release.yml")[-1] == f"!{tag}"
+
+
 def test_release_pr_is_rebuilt_on_every_target_branch_push():
     # sync-lock derives the release PR's ranges from the tree the PR was built on;
     # a PR left at an older base would merge ranges that no longer match main.
@@ -247,7 +288,7 @@ def test_release_pr_is_rebuilt_on_every_target_branch_push():
 _UNPUBLISHED_SUBDIRS = ("tests", "examples")
 
 
-@pytest.mark.parametrize("member_dir", MEMBER_DIRS, ids=MEMBER_PATHS)
+@pytest.mark.parametrize("member_dir", [*MEMBER_DIRS, *NPM_DIRS], ids=[*MEMBER_PATHS, *NPM_PATHS])
 def test_a_members_unpublished_trees_attribute_no_release(member_dir: Path):
     path = member_dir.relative_to(ROOT).as_posix()
     excluded = _root_config()["packages"][path].get("exclude-paths", [])
@@ -265,9 +306,10 @@ def test_a_members_unpublished_trees_attribute_no_release(member_dir: Path):
 def test_descriptor_only_plugins(plugin_dir: Path):
     """A descriptor-only plugin: a valid package-less spec, a first-party docs
     tree, the required sidecar files, version lockstep, and a contract range that
-    admits the workspace contract version.
+    admits the workspace contract version — none where every item is an
+    ``mcp-server`` item, which imports no contract.
 
-    A descriptor-only component carries no pyproject pin to preserve, so its
+    A descriptor-only component carries no pyproject pin to preserve, so a declared
     on-disk ``contract:`` range is held to admitting the workspace contract, and a
     hand-authored pin refusing the contract is caught."""
     spec = load_plugin_spec(plugin_dir / "tai-plugin.yml")
@@ -281,6 +323,9 @@ def test_descriptor_only_plugins(plugin_dir: Path):
     version_txt = (plugin_dir / "version.txt").read_text().strip()
     assert version_txt == spec.version, f"{plugin_dir.name}: version.txt={version_txt} != yml version {spec.version}"
 
+    if all(item.kind is PluginItemKind.MCP_SERVER for item in spec.provides):
+        assert spec.contract is None, f"{plugin_dir.name}: an all-mcp-server plugin declares no contract range"
+        return
     assert spec.contract is not None, f"{plugin_dir.name}: descriptor plugin must declare a contract range"
     assert SpecifierSet(spec.contract).contains(CONTRACT_VERSION, prereleases=True), (
         f"{plugin_dir.name}: contract {spec.contract!r} does not admit workspace contract {CONTRACT_VERSION}"
@@ -347,7 +392,6 @@ HARNESS_API = {
 
 
 def test_harness_public_api_present():
-    pytest.importorskip("tai42_e2e", reason="tai42-e2e not installed in this venv")
     import importlib
 
     for module_name, names in HARNESS_API.items():

@@ -5,264 +5,58 @@ from __future__ import annotations
 
 import asyncio
 import re
-import time
-from contextlib import asynccontextmanager
 from datetime import datetime
 
 import pytest
-from pydantic import BaseModel
-from tai42_contract.agent import Agent
 from tai42_contract.conversations import (
     ApiConversationRoute,
     ChannelConversationRoute,
     ConversationRoute,
-    ConversationTargetKind,
     OverlapPolicy,
     ReplyTexts,
     TargetConversationConfig,
     TurnSupersededError,
 )
-from tai42_contract.template import TemplatedText
-from tai42_kit.utils import render as door_contract_module
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until
 from tai42_kit.utils.data.string_util import hash_api_key
-from tests._helpers import AddressingChannel
-from tests.agent._memoryless import MemorylessTestAgent
 
-from tai42_skeleton.authz.identity import CallerIdentity
-from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import delivery as delivery_module
-from tai42_skeleton.conversations import ledger as ledger_module
-from tai42_skeleton.conversations import mode as mode_module
-from tai42_skeleton.conversations import pair_codes as pair_codes_module
 from tai42_skeleton.conversations import persons as persons_module
-from tai42_skeleton.conversations import records as records_module
-from tai42_skeleton.conversations import redeem_throttle as throttle_module
-from tai42_skeleton.conversations import target_config as target_config_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import DeliveryStatus
 from tai42_skeleton.conversations.pair_codes import ConversationPairCodeStore, MintingConversation
-from tai42_skeleton.conversations.persons import ConversationPersonStore, PairingTarget
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import accessors as accessors_module
-from tai42_skeleton.conversations.turn import agent_turn as agent_turn_module
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
-from tai42_skeleton.conversations.turn import overlap as overlap_module
 from tai42_skeleton.conversations.turn import pairing as pairing_module
-from tai42_skeleton.conversations.turn import reply_window as reply_window_module
-from tai42_skeleton.conversations.turn import tool_turn as tool_turn_module
-from tai42_skeleton.utils import redis_lease as redis_lease_module
 
-from .conftest import FakeManager, _connected, _settle, rendered_user_message
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
-
-_CODE_RE = re.compile(r"LINK-[A-Z0-9]{8}")
-
-
-class _EchoInput(BaseModel):
-    user_message: TemplatedText | None = None
-
-
-class EchoAgent(MemorylessTestAgent):
-    tool_name = "echo"
-    ToolInput = _EchoInput
-
-    def __init__(self) -> None:
-        self.calls: list[tuple[str, str | None]] = []
-
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        text = rendered_user_message(user_message)
-        self.calls.append((text, thread_id))
-        return f"echo: {text}"
-
-
-class FakeChannel(AddressingChannel):
-    # A neutral fixture channel declares its OWN outbound split cap through the generic
-    # ``max_message_chars`` seam, read off the channel by the conversation-delivery machine.
-    max_message_chars = 1600
-
-    def __init__(self) -> None:
-        self.sends: list = []
-
-    async def notify(self, notification):
-        self.sends.append(notification)
-        return self.outcome(notification, [f"out-{len(self.sends)}"])
-
-
-class _FakeChannels:
-    def __init__(self, channel: FakeChannel) -> None:
-        self._channel = channel
-
-    def get(self, name: str) -> FakeChannel:
-        return self._channel
-
-
-class _FakeApp:
-    def __init__(self, channel: FakeChannel) -> None:
-        self.channels = _FakeChannels(channel)
-
-
-class _FakeTemplateResourceManager:
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
-        assert text.content is not None
-        return text.content
-
-
-class _FakeTemplateStorage:
-    def __init__(self) -> None:
-        self.resource_manager = _FakeTemplateResourceManager()
-
-
-class _FakeTemplateApp:
-    def __init__(self) -> None:
-        self.storage = _FakeTemplateStorage()
-
-
-def _channel_route(route_name: str = "line-a", channel: str = "twilio", our_identity: str = "+15550001111"):
-    return ChannelConversationRoute(
-        route_name=route_name,
-        door="channel",
-        target_kind="agent",
-        target_name="assistant",
-        execution_key="svc",
-        channel=channel,
-        our_identity=our_identity,
-        execution_key_fingerprint="fp-1",
-    )
-
-
-def _api_route(route_name: str = "chat"):
-    return ApiConversationRoute(
-        route_name=route_name,
-        door="api",
-        target_kind="agent",
-        target_name="assistant",
-        execution_key="svc",
-        callback_url="https://cb.example/x",
-        callback_secret="sec-1",
-        execution_key_fingerprint="fp-1",
-    )
-
-
-@pytest.fixture
-def env(monkeypatch):
-    monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
-    monkeypatch.setenv("CONVERSATIONS_DELIVERY_GRACE_SECONDS", "1")
-    caps_module._CAPS_CACHE.clear()
-    fake = FakeRecordRedis()
-    ctx = make_record_client_ctx(fake)
-    for module in (
-        records_module,
-        ledger_module,
-        mode_module,
-        persons_module,
-        pair_codes_module,
-        target_config_module,
-        throttle_module,
-        redis_lease_module,
-        overlap_module,
-    ):
-        monkeypatch.setattr(module, "client_ctx", ctx)
-
-    @asynccontextmanager
-    async def _bind(execution_key, *, bound_fingerprint):
-        yield CallerIdentity(user_id=execution_key)
-
-    monkeypatch.setattr(agent_turn_module, "bind_execution_identity", _bind)
-    monkeypatch.setattr(tool_turn_module, "bind_execution_identity", _bind)
-
-    async def _allow(identity, agent_name, **kwargs):
-        return None
-
-    monkeypatch.setattr(agent_turn_module, "authorize_execution_agent_run", _allow)
-    return fake
-
-
-def _wire(monkeypatch, manager: FakeManager, channel: FakeChannel | None = None, agent: Agent | None = None) -> None:
-    monkeypatch.setattr(cache_module, "get_conversations_manager", lambda: manager)
-    monkeypatch.setattr(delivery_module, "get_conversations_manager", lambda: manager)
-    monkeypatch.setattr(tool_turn_module, "tai42_app", _FakeTemplateApp())
-    monkeypatch.setattr(door_contract_module, "tai42_app", _FakeTemplateApp())
-    if channel is not None:
-        # The reply's send and the turn's reply-window read resolve the SAME registered channel.
-        monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
-        monkeypatch.setattr(reply_window_module, "tai42_app", _FakeApp(channel))
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"assistant": agent or EchoAgent()})
-
-
-def _seed_config(
-    fake: FakeRecordRedis,
-    *,
-    target_kind: ConversationTargetKind = "agent",
-    target_name: str = "assistant",
-    multichannel: bool = True,
-    greeting_template: str | None = None,
-) -> None:
-    config = TargetConversationConfig(
-        target_kind=target_kind, target_name=target_name, multichannel=multichannel, greeting_template=greeting_template
-    )
-    fake.seed_target_config(config)
-
-
-def _tool_route(
-    route_name: str = "tool-line",
-    our_identity: str = "+15550001111",
-    *,
-    start_expr: str | None = None,
-):
-    return ChannelConversationRoute(
-        route_name=route_name,
-        door="channel",
-        target_kind="tool",
-        target_name="pinger",
-        start_expr=TemplatedText(content=start_expr) if start_expr is not None else None,
-        execution_key="svc",
-        channel="twilio",
-        our_identity=our_identity,
-        execution_key_fingerprint="fp-1",
-    )
-
-
-class _FakeTools:
-    def __init__(self, fn) -> None:
-        self.fn = fn
-
-    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None):
-        return self.fn(arguments)
-
-
-def _wire_tool(monkeypatch, fn) -> None:
-    monkeypatch.setattr(accessors_module, "_tools", lambda: _FakeTools(fn))
-
-
-def _accepting_callback():
-    async def _post(url, body, signature, timeout_seconds):
-        return 200
-
-    return _post
-
-
-def _store() -> ConversationRecordStore:
-    return ConversationRecordStore(ConversationsSettings())
-
-
-def _person_store() -> ConversationPersonStore:
-    return ConversationPersonStore(ConversationsSettings())
-
-
-_TARGET = PairingTarget(target_kind="agent", target_name="assistant")
-
-
-_TOOL_TARGET = PairingTarget(target_kind="tool", target_name="pinger")
-
-
-async def _answer_of(message_id: str) -> str:
-    record = await _store().get_record(message_id)
-    assert record is not None
-    assert record.answer is not None
-    return record.answer
+from .conftest import (
+    DeclaresNoRunKind,
+    FakeChannel,
+    FakeManager,
+    _accepting_callback,
+    _connected,
+    _settle,
+    _store,
+    _wire_tool,
+    record_is,
+)
+from .pairing_harness import (
+    ASSISTANT_TARGET,
+    LINK_CODE_RE,
+    TOOL_TARGET,
+    answer_of,
+    mint_via_link,
+    pairing_api_route,
+    pairing_channel_route,
+    pairing_tool_route,
+    person_store,
+    seed_target_config,
+    wire_pairing,
+)
 
 
 def test_classify_is_exact_match_and_first_code_wins():
@@ -297,49 +91,29 @@ def test_classify_form_rendered_text_is_passthrough():
     assert isinstance(classify("/unlink: true"), Passthrough)
 
 
-async def _mint_via_link(monkeypatch, fake, route, *, address="+15550002222", provider="PID-L") -> str:
-    channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(route), channel)
-    mid = await turn_module.accept(
-        "twilio",
-        route.our_identity,
-        address,
-        address,
-        "/link",
-        provider,
-        medium_message_id=None,
-        reply_to_medium_message_id=None,
-    )
-    await _settle()
-    answer = await _answer_of(mid)
-    match = _CODE_RE.search(answer)
-    assert match is not None, answer
-    return match.group(0)
-
-
-async def test_link_mints_a_code_reply(env, monkeypatch):
-    _seed_config(env)
-    route = _channel_route()
-    code = await _mint_via_link(monkeypatch, env, route)
+async def test_link_mints_a_code_reply(conversations_env, monkeypatch):
+    seed_target_config(conversations_env)
+    route = pairing_channel_route()
+    code = await mint_via_link(monkeypatch, conversations_env, route)
     assert code.startswith("LINK-")
     # A provisional person was created for the sender, and NO agent turn ran for /link.
-    person = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550001111", address="+15550002222"
+    person = await person_store().get_person(
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550001111", address="+15550002222"
     )
     assert person is not None
 
 
-async def test_redeem_across_two_routes_merges_and_switches_the_person_thread(env, monkeypatch):
-    _seed_config(env)
-    route_a = _channel_route(route_name="line-a", our_identity="+15550001111")
-    route_b = _channel_route(route_name="line-b", our_identity="+15550009999")
+async def test_redeem_across_two_routes_merges_and_switches_the_person_thread(conversations_env, monkeypatch):
+    seed_target_config(conversations_env)
+    route_a = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
+    route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999")
 
     # addrA mints on route A.
-    code = await _mint_via_link(monkeypatch, env, route_a, address="+1000", provider="PID-A")
+    code = await mint_via_link(monkeypatch, conversations_env, route_a, address="+1000", provider="PID-A")
 
     # addrB redeems on route B — the redeem turn itself keys the PRE-merge route thread.
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(route_a, route_b), channel)
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), channel)
     redeem_mid = await turn_module.accept(
         "twilio",
         "+15550009999",
@@ -357,8 +131,8 @@ async def test_redeem_across_two_routes_merges_and_switches_the_person_thread(en
     assert "linked" in (redeem_record.answer or "").lower()
 
     # The two addresses now belong to one person.
-    person = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550009999", address="+2000"
+    person = await person_store().get_person(
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}
@@ -380,13 +154,13 @@ async def test_redeem_across_two_routes_merges_and_switches_the_person_thread(en
     assert next_record.thread_id == f"bridge:@person:{person.person_id}"
 
 
-async def test_unlink_detaches_and_returns_to_the_route_thread(env, monkeypatch):
-    _seed_config(env)
-    route_a = _channel_route(route_name="line-a", our_identity="+15550001111")
-    route_b = _channel_route(route_name="line-b", our_identity="+15550009999")
-    code = await _mint_via_link(monkeypatch, env, route_a, address="+1000", provider="PID-A")
+async def test_unlink_detaches_and_returns_to_the_route_thread(conversations_env, monkeypatch):
+    seed_target_config(conversations_env)
+    route_a = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
+    route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999")
+    code = await mint_via_link(monkeypatch, conversations_env, route_a, address="+1000", provider="PID-A")
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(route_a, route_b), channel)
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), channel)
     await turn_module.accept(
         "twilio",
         "+15550009999",
@@ -411,10 +185,10 @@ async def test_unlink_detaches_and_returns_to_the_route_thread(env, monkeypatch)
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert "no longer linked" in (await _answer_of(unlink_mid)).lower()
+    assert "no longer linked" in (await answer_of(unlink_mid)).lower()
 
-    solo = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550009999", address="+2000"
+    solo = await person_store().get_person(
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert solo is not None
     assert [a.address for a in solo.addresses] == ["+2000"]
@@ -436,10 +210,10 @@ async def test_unlink_detaches_and_returns_to_the_route_thread(env, monkeypatch)
     assert next_record.thread_id == "bridge:line-b:+2000"
 
 
-async def test_unlink_on_a_never_linked_address_is_a_loud_answered_reply(env, monkeypatch):
-    _seed_config(env)
+async def test_unlink_on_a_never_linked_address_is_a_loud_answered_reply(conversations_env, monkeypatch):
+    seed_target_config(conversations_env)
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), channel)
     mid = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -457,9 +231,9 @@ async def test_unlink_on_a_never_linked_address_is_a_loud_answered_reply(env, mo
     assert "nothing to unlink" in (record.answer or "").lower()
 
 
-async def test_invalid_code_is_an_answered_uniform_reply(env, monkeypatch):
-    _seed_config(env)
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
+async def test_invalid_code_is_an_answered_uniform_reply(conversations_env, monkeypatch):
+    seed_target_config(conversations_env)
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
     mid = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -477,26 +251,26 @@ async def test_invalid_code_is_an_answered_uniform_reply(env, monkeypatch):
     assert record.answer == pairing_module._INVALID_CODE_TEXT
 
 
-async def test_cross_target_redeem_is_an_answered_refusal(env, monkeypatch):
-    _seed_config(env)
+async def test_cross_target_redeem_is_an_answered_refusal(conversations_env, monkeypatch):
+    seed_target_config(conversations_env)
     # A code minted on a DIFFERENT target: redeeming it here merges across targets and refuses.
     other = TargetConversationConfig(target_kind="tool", target_name="pinger", multichannel=True)
-    env.seed_target_config(other)
+    conversations_env.seed_target_config(other)
     tool_route = ChannelConversationRoute(
+        owner="svc",
         route_name="tool-line",
-        door="channel",
+        door="channel:twilio",
         target_kind="tool",
         target_name="pinger",
-        execution_key="svc",
-        channel="twilio",
+        runs_as="svc",
         our_identity="+15557770000",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
-    agent_route = _channel_route(route_name="line-a", our_identity="+15550001111")
+    agent_route = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
 
     # Mint on the tool target.
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(tool_route, agent_route), channel)
+    wire_pairing(monkeypatch, FakeManager(tool_route, agent_route), channel)
     tool_mint = await turn_module.accept(
         "twilio",
         "+15557770000",
@@ -508,7 +282,7 @@ async def test_cross_target_redeem_is_an_answered_refusal(env, monkeypatch):
         reply_to_medium_message_id=None,
     )
     await _settle()
-    tool_mint_match = _CODE_RE.search(await _answer_of(tool_mint))
+    tool_mint_match = LINK_CODE_RE.search(await answer_of(tool_mint))
     assert tool_mint_match is not None
     code = tool_mint_match.group(0)
 
@@ -530,13 +304,13 @@ async def test_cross_target_redeem_is_an_answered_refusal(env, monkeypatch):
     assert record.answer == pairing_module._INVALID_CODE_TEXT
 
 
-async def test_a_store_fault_mid_redeem_is_a_loud_error_outcome_not_invalid_code(env, monkeypatch):
-    _seed_config(env)
-    route_a = _channel_route(route_name="line-a", our_identity="+15550001111")
-    route_b = _channel_route(route_name="line-b", our_identity="+15550009999")
-    code = await _mint_via_link(monkeypatch, env, route_a, address="+1000", provider="PID-A")
+async def test_a_store_fault_mid_redeem_is_a_loud_error_outcome_not_invalid_code(conversations_env, monkeypatch):
+    seed_target_config(conversations_env)
+    route_a = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
+    route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999")
+    code = await mint_via_link(monkeypatch, conversations_env, route_a, address="+1000", provider="PID-A")
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(route_a, route_b), channel)
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), channel)
 
     # The merge (an infra round-trip) faults: NOT a pairing domain error, so it must take the
     # standard client-safe ERROR outcome, never masquerade as an invalid code.
@@ -563,19 +337,19 @@ async def test_a_store_fault_mid_redeem_is_a_loud_error_outcome_not_invalid_code
     assert "redis reset" in record.error
 
 
-async def test_a_store_fault_mid_redeem_uses_the_route_reply_texts_error_when_set(env, monkeypatch):
+async def test_a_store_fault_mid_redeem_uses_the_route_reply_texts_error_when_set(conversations_env, monkeypatch):
     # The pairing infra-fault path (turn.py:911) resolves the participant-facing reply through the
     # route: a route carrying ``reply_texts.error`` sends THAT custom notice, while the record's
     # internal ``error`` detail keeps the diagnosable wording.
     spanish = "Lo sentimos, algo salió mal. Inténtalo de nuevo."
-    _seed_config(env)
-    route_a = _channel_route(route_name="line-a", our_identity="+15550001111")
-    route_b = _channel_route(route_name="line-b", our_identity="+15550009999").model_copy(
+    seed_target_config(conversations_env)
+    route_a = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
+    route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999").model_copy(
         update={"reply_texts": ReplyTexts(error=spanish)}
     )
-    code = await _mint_via_link(monkeypatch, env, route_a, address="+1000", provider="PID-A")
+    code = await mint_via_link(monkeypatch, conversations_env, route_a, address="+1000", provider="PID-A")
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(route_a, route_b), channel)
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), channel)
 
     async def _boom(self, a, b):
         raise RuntimeError("redis reset mid-merge")
@@ -601,11 +375,10 @@ async def test_a_store_fault_mid_redeem_uses_the_route_reply_texts_error_when_se
     assert "redis reset" in record.error
 
 
-async def test_first_contact_greeting_prepends_to_the_answer_once(env, monkeypatch):
-    _seed_config(env, greeting_template="Welcome!")
-    agent = EchoAgent()
+async def test_first_contact_greeting_prepends_to_the_answer_once(conversations_env, monkeypatch):
+    seed_target_config(conversations_env, greeting_template="Welcome!")
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel, agent=agent)
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), channel)
 
     first = await turn_module.accept(
         "twilio",
@@ -618,7 +391,7 @@ async def test_first_contact_greeting_prepends_to_the_answer_once(env, monkeypat
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert (await _answer_of(first)) == "Welcome!\n\necho: hi"
+    assert (await answer_of(first)) == "Welcome!\n\necho: hi"
 
     # The SECOND message from the same address is past first contact — no greeting.
     second = await turn_module.accept(
@@ -632,13 +405,12 @@ async def test_first_contact_greeting_prepends_to_the_answer_once(env, monkeypat
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert (await _answer_of(second)) == "echo: again"
+    assert (await answer_of(second)) == "echo: again"
 
 
-async def test_greeting_with_no_template_and_no_config_does_not_fire(env, monkeypatch):
-    _seed_config(env, greeting_template=None)
-    agent = EchoAgent()
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel(), agent=agent)
+async def test_greeting_with_no_template_and_no_config_does_not_fire(conversations_env, monkeypatch):
+    seed_target_config(conversations_env, greeting_template=None)
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
     mid = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -650,13 +422,12 @@ async def test_greeting_with_no_template_and_no_config_does_not_fire(env, monkey
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert (await _answer_of(mid)) == "echo: hi"
+    assert (await answer_of(mid)) == "echo: hi"
 
 
-async def test_greeting_with_placeholder_mints_a_live_code(env, monkeypatch):
-    _seed_config(env, greeting_template="Hi! Pair with {pairing_code}")
-    agent = EchoAgent()
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel(), agent=agent)
+async def test_greeting_with_placeholder_mints_a_live_code(conversations_env, monkeypatch):
+    seed_target_config(conversations_env, greeting_template="Hi! Pair with {pairing_code}")
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
     mid = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -668,21 +439,21 @@ async def test_greeting_with_placeholder_mints_a_live_code(env, monkeypatch):
         reply_to_medium_message_id=None,
     )
     await _settle()
-    answer = await _answer_of(mid)
-    match = _CODE_RE.search(answer)
+    answer = await answer_of(mid)
+    match = LINK_CODE_RE.search(answer)
     assert match is not None
     # The minted code is live: it redeems from another conversation.
     assert answer.startswith("Hi! Pair with LINK-")
 
 
-async def test_first_contact_redeem_greets_and_links_in_one_reply(env, monkeypatch):
+async def test_first_contact_redeem_greets_and_links_in_one_reply(conversations_env, monkeypatch):
     # A first admitted message that is itself a redeem greets AND links.
-    _seed_config(env, greeting_template="Welcome!")
-    route_a = _channel_route(route_name="line-a", our_identity="+15550001111")
-    route_b = _channel_route(route_name="line-b", our_identity="+15550009999")
-    code = await _mint_via_link(monkeypatch, env, route_a, address="+1000", provider="PID-A")
+    seed_target_config(conversations_env, greeting_template="Welcome!")
+    route_a = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
+    route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999")
+    code = await mint_via_link(monkeypatch, conversations_env, route_a, address="+1000", provider="PID-A")
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(route_a, route_b), channel)
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), channel)
 
     # addrB's FIRST message is the redeem.
     mid = await turn_module.accept(
@@ -696,26 +467,25 @@ async def test_first_contact_redeem_greets_and_links_in_one_reply(env, monkeypat
         reply_to_medium_message_id=None,
     )
     await _settle()
-    answer = await _answer_of(mid)
+    answer = await answer_of(mid)
     assert answer.startswith("Welcome!\n\n")
     assert "linked" in answer.lower()
 
 
-async def test_a_redeem_of_a_tool_minted_code_ensures_the_minting_side(env, monkeypatch):
+async def test_a_redeem_of_a_tool_minted_code_ensures_the_minting_side(conversations_env, monkeypatch):
     # A code whose minting address has no admitted inbound yet: the redeem side still honors
     # it, creating the minting provisional row, and the merge succeeds.
-    _seed_config(env)
-    route_b = _channel_route(route_name="line-b", our_identity="+15550009999")
-    _wire(monkeypatch, FakeManager(route_b), FakeChannel())
+    seed_target_config(conversations_env)
+    route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999")
+    wire_pairing(monkeypatch, FakeManager(route_b), FakeChannel())
 
     # Mint a code directly for an address that never sent an inbound (as the tool would).
     code, _expires = await ConversationPairCodeStore(ConversationsSettings()).mint(
         MintingConversation(
-            target_kind="agent",
+            target_kind="tool",
             target_name="assistant",
             route_name="line-a",
-            door="channel",
-            channel="twilio",
+            door="channel:twilio",
             our_identity="+15550001111",
             address="+1000",
         )
@@ -731,22 +501,22 @@ async def test_a_redeem_of_a_tool_minted_code_ensures_the_minting_side(env, monk
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert "linked" in (await _answer_of(mid)).lower()
-    person = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550009999", address="+2000"
+    assert "linked" in (await answer_of(mid)).lower()
+    person = await person_store().get_person(
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}
 
 
-async def test_a_locked_source_does_not_burn_a_valid_code_and_leaks_no_oracle(env, monkeypatch):
+async def test_a_locked_source_does_not_burn_a_valid_code_and_leaks_no_oracle(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_REDEEM_BACKOFF_THRESHOLD", "1")
-    _seed_config(env)
-    route_a = _channel_route(route_name="line-a", our_identity="+15550001111")
-    route_b = _channel_route(route_name="line-b", our_identity="+15550009999")
-    good_code = await _mint_via_link(monkeypatch, env, route_a, address="+1000", provider="PID-A")
+    seed_target_config(conversations_env)
+    route_a = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
+    route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999")
+    good_code = await mint_via_link(monkeypatch, conversations_env, route_a, address="+1000", provider="PID-A")
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(route_a, route_b), channel)
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), channel)
 
     # Two invalid redeems from addrB arm the backoff lock (threshold 1).
     replies = []
@@ -762,7 +532,7 @@ async def test_a_locked_source_does_not_burn_a_valid_code_and_leaks_no_oracle(en
             reply_to_medium_message_id=None,
         )
         await _settle()
-        replies.append(await _answer_of(mid))
+        replies.append(await answer_of(mid))
 
     # Now redeem the GENUINELY VALID code while locked: refused with the SAME uniform reply...
     locked_mid = await turn_module.accept(
@@ -776,15 +546,17 @@ async def test_a_locked_source_does_not_burn_a_valid_code_and_leaks_no_oracle(en
         reply_to_medium_message_id=None,
     )
     await _settle()
-    locked_reply = await _answer_of(locked_mid)
+    locked_reply = await answer_of(locked_mid)
     assert locked_reply == pairing_module._INVALID_CODE_TEXT
     assert set(replies) == {pairing_module._INVALID_CODE_TEXT}  # no oracle: every reply identical
 
     # ...and the valid code was NOT consumed — the lock refused before the code store.
-    assert ConversationsSettings().keyspace.pair_code_key(hash_api_key(good_code)) in env._strings
+    assert ConversationsSettings().keyspace.pair_code_key(hash_api_key(good_code)) in conversations_env._strings
 
 
-async def test_api_redeem_throttle_keys_on_the_caller_not_the_rotatable_external_user_id(env, monkeypatch):
+async def test_api_redeem_throttle_keys_on_the_caller_not_the_rotatable_external_user_id(
+    conversations_env, monkeypatch
+):
     # Bypass regression: the api door's redeem throttle SOURCE is the authenticated
     # ``caller_principal``, NOT the caller-composed ``client_address`` (which embeds the FREE
     # ``external_user_id``). An attacker with ONE principal who supplies a FRESH
@@ -794,18 +566,18 @@ async def test_api_redeem_throttle_keys_on_the_caller_not_the_rotatable_external
     # fails against the pre-fix code (the valid redeem below would succeed and consume the
     # code).
     monkeypatch.setenv("CONVERSATIONS_REDEEM_BACKOFF_THRESHOLD", "2")
-    _seed_config(env)
-    channel_route = _channel_route(route_name="line-a", our_identity="+15550001111")
-    api_route = _api_route("chat")
-    good_code = await _mint_via_link(monkeypatch, env, channel_route, address="+1000", provider="PID-A")
-    _wire(monkeypatch, FakeManager(channel_route, api_route))
+    seed_target_config(conversations_env)
+    channel_route = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
+    api_route = pairing_api_route("chat")
+    good_code = await mint_via_link(monkeypatch, conversations_env, channel_route, address="+1000", provider="PID-A")
+    wire_pairing(monkeypatch, FakeManager(channel_route, api_route))
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
 
     # Three invalid redeems from ONE caller "mallory", each under a DIFFERENT external_user_id
     # (one past the threshold of 2 → the lock arms on the caller, if the source is the caller).
     for index in range(3):
         res = await turn_module.submit_api_message(
-            "chat", f"victim-{index}", "LINK-QQQQQQQQ", "mallory", 5, client_connected=_connected
+            "chat", f"victim-{index}", "LINK-QQQQQQQQ", "mallory", WAIT_TIMEOUT_S, client_connected=_connected
         )
         await _settle()
         assert res.answer is not None
@@ -815,24 +587,24 @@ async def test_api_redeem_throttle_keys_on_the_caller_not_the_rotatable_external
     # another external_user_id) is refused with the SAME uniform reply and does NOT consume
     # the live code — proving external_user_id rotation no longer evades the throttle.
     locked = await turn_module.submit_api_message(
-        "chat", "victim-final", good_code, "mallory", 5, client_connected=_connected
+        "chat", "victim-final", good_code, "mallory", WAIT_TIMEOUT_S, client_connected=_connected
     )
     await _settle()
     assert locked.answer is not None
     assert locked.answer.answer == pairing_module._INVALID_CODE_TEXT
-    assert ConversationsSettings().keyspace.pair_code_key(hash_api_key(good_code)) in env._strings
+    assert ConversationsSettings().keyspace.pair_code_key(hash_api_key(good_code)) in conversations_env._strings
 
 
-async def test_first_contact_link_greeting_and_reply_share_one_live_code(env, monkeypatch):
+async def test_first_contact_link_greeting_and_reply_share_one_live_code(conversations_env, monkeypatch):
     # A first-contact /link with a {pairing_code} greeting must mint EXACTLY ONE code: the
     # greeting and the link reply present the SAME code, and it stays LIVE (redeemable). Pre-fix
     # the greeting minted code A and the Link branch minted code B, rotation deleted A, and
     # the greeting showed a now-dead code — so this test fails against the pre-fix code (two
     # distinct codes appear in the one reply).
-    _seed_config(env, greeting_template="Welcome! Pair with {pairing_code}")
-    route_a = _channel_route(route_name="line-a", our_identity="+15550001111")
-    route_b = _channel_route(route_name="line-b", our_identity="+15550009999")
-    _wire(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
+    seed_target_config(conversations_env, greeting_template="Welcome! Pair with {pairing_code}")
+    route_a = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
+    route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999")
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
 
     mid = await turn_module.accept(
         "twilio",
@@ -845,11 +617,11 @@ async def test_first_contact_link_greeting_and_reply_share_one_live_code(env, mo
         reply_to_medium_message_id=None,
     )
     await _settle()
-    answer = await _answer_of(mid)
+    answer = await answer_of(mid)
 
     # Exactly ONE distinct code across the whole reply, present in BOTH the greeting and the
     # link line (greeting is prefixed, then "\n\n", then the link reply).
-    codes = set(_CODE_RE.findall(answer))
+    codes = set(LINK_CODE_RE.findall(answer))
     assert len(codes) == 1
     (code,) = codes
     greeting_line, link_line = answer.split("\n\n", 1)
@@ -868,15 +640,14 @@ async def test_first_contact_link_greeting_and_reply_share_one_live_code(env, mo
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert "linked" in (await _answer_of(redeem)).lower()
+    assert "linked" in (await answer_of(redeem)).lower()
 
 
 @pytest.mark.parametrize("text", ["/link", "/unlink", "LINK-ABCD1234"])
-async def test_multichannel_off_passes_pairing_syntax_through_as_plain_text(env, monkeypatch, text):
+async def test_multichannel_off_passes_pairing_syntax_through_as_plain_text(conversations_env, monkeypatch, text):
     # No config row → multichannel OFF (default-false): every pairing form reaches the
-    # target agent verbatim and NO person row is created.
-    agent = EchoAgent()
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel(), agent=agent)
+    # target verbatim and NO person row is created.
+    tools = wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
     mid = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -888,18 +659,17 @@ async def test_multichannel_off_passes_pairing_syntax_through_as_plain_text(env,
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert agent.calls == [(text, "bridge:line-a:+2000")]
-    assert (await _answer_of(mid)) == f"echo: {text}"
-    person = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550001111", address="+2000"
+    assert [call["arguments"]["message"] for call in tools.calls] == [text]
+    assert (await answer_of(mid)) == f"echo: {text}"
+    person = await person_store().get_person(
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550001111", address="+2000"
     )
     assert person is None
 
 
-async def test_config_present_but_multichannel_false_is_also_off(env, monkeypatch):
-    _seed_config(env, multichannel=False, greeting_template="Welcome!")
-    agent = EchoAgent()
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel(), agent=agent)
+async def test_config_present_but_multichannel_false_is_also_off(conversations_env, monkeypatch):
+    seed_target_config(conversations_env, multichannel=False, greeting_template="Welcome!")
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
     mid = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -912,16 +682,16 @@ async def test_config_present_but_multichannel_false_is_also_off(env, monkeypatc
     )
     await _settle()
     # No greeting, no code, plain passthrough.
-    assert (await _answer_of(mid)) == "echo: /link"
+    assert (await answer_of(mid)) == "echo: /link"
 
 
-async def test_redelivery_of_a_redeem_does_not_double_redeem(env, monkeypatch):
-    _seed_config(env)
-    route_a = _channel_route(route_name="line-a", our_identity="+15550001111")
-    route_b = _channel_route(route_name="line-b", our_identity="+15550009999")
-    code = await _mint_via_link(monkeypatch, env, route_a, address="+1000", provider="PID-A")
+async def test_redelivery_of_a_redeem_does_not_double_redeem(conversations_env, monkeypatch):
+    seed_target_config(conversations_env)
+    route_a = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
+    route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999")
+    code = await mint_via_link(monkeypatch, conversations_env, route_a, address="+1000", provider="PID-A")
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(route_a, route_b), channel)
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), channel)
 
     first = await turn_module.accept(
         "twilio",
@@ -947,22 +717,22 @@ async def test_redelivery_of_a_redeem_does_not_double_redeem(env, monkeypatch):
     )
     await _settle()
     assert first == second
-    person = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550009999", address="+2000"
+    person = await person_store().get_person(
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}
 
 
-async def test_a_detached_address_is_not_re_greeted_on_its_next_message(env, monkeypatch):
+async def test_a_detached_address_is_not_re_greeted_on_its_next_message(conversations_env, monkeypatch):
     # A detached address gets a fresh provisional row at detach time, so its NEXT inbound is
     # not a row creation and is not greeted — created=False at the TURN level, not just store.
-    _seed_config(env, greeting_template="Welcome!")
-    route_a = _channel_route(route_name="line-a", our_identity="+15550001111")
-    route_b = _channel_route(route_name="line-b", our_identity="+15550009999")
-    code = await _mint_via_link(monkeypatch, env, route_a, address="+1000", provider="PID-A")
+    seed_target_config(conversations_env, greeting_template="Welcome!")
+    route_a = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
+    route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999")
+    code = await mint_via_link(monkeypatch, conversations_env, route_a, address="+1000", provider="PID-A")
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(route_a, route_b), channel)
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), channel)
     await turn_module.accept(
         "twilio",
         "+15550009999",
@@ -997,16 +767,16 @@ async def test_a_detached_address_is_not_re_greeted_on_its_next_message(env, mon
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert (await _answer_of(nxt)) == "echo: hi"  # no "Welcome!" prefix
+    assert (await answer_of(nxt)) == "echo: hi"  # no "Welcome!" prefix
 
 
-async def test_a_rate_shed_first_contact_creates_no_person_row(env, monkeypatch):
+async def test_a_rate_shed_first_contact_creates_no_person_row(conversations_env, monkeypatch):
     # A shed message writes no person row: the greeting fires on the first ADMITTED message,
     # never a shed one (a shed first contact consumes nothing).
     monkeypatch.setenv("CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR", "1")
     caps_module._CAPS_CACHE.clear()
-    _seed_config(env, greeting_template="Welcome!")
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
+    seed_target_config(conversations_env, greeting_template="Welcome!")
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
 
     # addr-A drains the shared cap bucket; addr-B's FIRST message shares it and is shed.
     await turn_module.accept(
@@ -1035,16 +805,18 @@ async def test_a_rate_shed_first_contact_creates_no_person_row(env, monkeypatch)
     assert shed_record is not None
     assert shed_record.answer == intake_module._SLOW_DOWN_TEXT
     # No person row for the shed first contact.
-    person = await _person_store().get_person(
-        _TARGET, door="channel", channel="twilio", our_identity="+15550001111", address="visitor-b"
+    person = await person_store().get_person(
+        ASSISTANT_TARGET, door="channel:twilio", our_identity="+15550001111", address="visitor-b"
     )
     assert person is None
 
 
-async def test_greeting_due_first_contact_with_a_silent_tool_outcome_delivers_the_greeting_only(env, monkeypatch):
-    _seed_config(env, target_kind="tool", target_name="pinger", greeting_template="Welcome!")
+async def test_greeting_due_first_contact_with_a_silent_tool_outcome_delivers_the_greeting_only(
+    conversations_env, monkeypatch
+):
+    seed_target_config(conversations_env, target_kind="tool", target_name="pinger", greeting_template="Welcome!")
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_tool_route()), channel)
+    wire_pairing(monkeypatch, FakeManager(pairing_tool_route()), channel)
     _wire_tool(monkeypatch, lambda kw: None)  # a silent tool outcome
 
     mid = await turn_module.accept(
@@ -1066,17 +838,13 @@ async def test_greeting_due_first_contact_with_a_silent_tool_outcome_delivers_th
     assert [n.message for n in channel.sends] == ["Welcome!"]
 
 
-async def test_greeting_due_first_contact_with_an_error_outcome_keeps_the_greeting(env, monkeypatch):
-    _seed_config(env, greeting_template="Welcome!")
+async def test_greeting_due_first_contact_with_an_error_outcome_keeps_the_greeting(conversations_env, monkeypatch):
+    seed_target_config(conversations_env, greeting_template="Welcome!")
 
-    class _BoomAgent(MemorylessTestAgent):
-        tool_name = "boom"
-        ToolInput = _EchoInput
+    def _boom(_kwargs: dict) -> str:
+        raise RuntimeError("tool blew up")
 
-        async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-            raise RuntimeError("agent blew up")
-
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel(), agent=_BoomAgent())
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel(), tool=_boom)
     mid = await turn_module.accept(
         "twilio",
         "+15550001111",
@@ -1094,12 +862,12 @@ async def test_greeting_due_first_contact_with_an_error_outcome_keeps_the_greeti
     assert record.answer == f"Welcome!\n\n{outcome_module._ERROR_ANSWER_TEXT}"
     assert [p.message for p in record.answer_parts or []] == ["Welcome!", outcome_module._ERROR_ANSWER_TEXT]
     assert record.error is not None
-    assert "agent blew up" in record.error
+    assert "tool blew up" in record.error
     assert await _store().read_owed_greeting(record.thread_id) is None
 
 
-async def test_an_owed_greeting_rides_ahead_of_a_failed_outcome_as_a_leading_part(env, monkeypatch):
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
+async def test_an_owed_greeting_rides_ahead_of_a_failed_outcome_as_a_leading_part(conversations_env, monkeypatch):
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
     await _store().record_owed_greeting("bridge:line:+2000", "Welcome!", carries_pair_code=False)
     failed = outcome_module._FailedOutcome(error="detail", reply=None)
 
@@ -1123,15 +891,6 @@ _OUR = "+15550001111"
 _ADDR = "+2000"
 
 
-async def _poll_until(predicate, *, timeout: float = 5.0) -> None:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        if await predicate():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("condition not met within the timeout")
-
-
 class _YieldingTool:
     """A tool that yields (raises TurnSupersededError) on its first call and replies after."""
 
@@ -1146,47 +905,45 @@ class _YieldingTool:
         return self._reply
 
 
-class _BlockingAssistant(MemorylessTestAgent):
-    """An agent registered as ``assistant`` that blocks until released — so the overlap watcher can
-    cancel its first turn while a newer message is accepted."""
-
-    tool_name = "assistant"
-    ToolInput = _EchoInput
+class _BlockingAssistant(DeclaresNoRunKind):
+    """An ``assistant`` tool registry whose dispatch blocks until released — so the overlap watcher can cancel its
+    first turn while a newer message is accepted."""
 
     def __init__(self) -> None:
         self.entered = asyncio.Event()
         self.release = asyncio.Event()
 
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
+    async def run_tool(self, key: str, arguments: dict, *, offload_sync: bool = False, extras=None) -> str:
         self.entered.set()
-        await self.release.wait()
-        return f"echo: {rendered_user_message(user_message)}"
+        await park_until(self.release)
+        return f"echo: {arguments['message']}"
 
 
-def _cancel_agent_route(route_name: str = "line-a", our_identity: str = _OUR) -> ConversationRoute:
-    return _channel_route(route_name=route_name, our_identity=our_identity).model_copy(
+def _cancel_route(route_name: str = "line-a", our_identity: str = _OUR) -> ConversationRoute:
+    return pairing_channel_route(route_name=route_name, our_identity=our_identity).model_copy(
         update={"overlap": OverlapPolicy(running="cancel")}
     )
 
 
 def _tool_api_route(route_name: str = "chat") -> ConversationRoute:
     return ApiConversationRoute(
+        owner="svc",
         route_name=route_name,
-        door="api",
+        door="api:conversations-messages",
         target_kind="tool",
         target_name="pinger",
-        execution_key="svc",
+        runs_as="svc",
         callback_url="https://cb.example/x",
         callback_secret="sec-1",
-        execution_key_fingerprint="fp-1",
+        runs_as_fingerprint="fp-1",
     )
 
 
-async def test_a_greeting_carries_to_the_successor_when_the_first_turn_yields(env, monkeypatch):
+async def test_a_greeting_carries_to_the_successor_when_the_first_turn_yields(conversations_env, monkeypatch):
     # The channel/bridge door: a first-contact turn yields before it delivers, so its owed greeting
     # rides the next turn that delivers instead of being dropped.
-    _seed_config(env, target_kind="tool", target_name="pinger", greeting_template="Welcome!")
-    _wire(monkeypatch, FakeManager(_tool_route()), FakeChannel())
+    seed_target_config(conversations_env, target_kind="tool", target_name="pinger", greeting_template="Welcome!")
+    wire_pairing(monkeypatch, FakeManager(pairing_tool_route()), FakeChannel())
     _wire_tool(monkeypatch, _YieldingTool())
 
     first = await turn_module.accept(
@@ -1201,26 +958,27 @@ async def test_a_greeting_carries_to_the_successor_when_the_first_turn_yields(en
         "twilio", _OUR, _ADDR, _ADDR, "again", "PID-2", medium_message_id=None, reply_to_medium_message_id=None
     )
     await _settle()
-    assert (await _answer_of(second)) == "Welcome!\n\nok"
+    assert (await answer_of(second)) == "Welcome!\n\nok"
 
 
-async def test_a_greeting_carries_to_the_successor_when_the_first_turn_is_cancelled(env, monkeypatch):
+async def test_a_greeting_carries_to_the_successor_when_the_first_turn_is_cancelled(conversations_env, monkeypatch):
     # The overlap watcher cancels a first-contact turn in favour of a newer message; the owed
     # greeting rides the surviving successor turn.
     monkeypatch.setenv("CONVERSATIONS_OVERLAP_CANCEL_POLL_SECONDS", "0.02")
     caps_module._CAPS_CACHE.clear()
-    _seed_config(env, greeting_template="Welcome!")
+    seed_target_config(conversations_env, greeting_template="Welcome!")
     agent = _BlockingAssistant()
-    _wire(monkeypatch, FakeManager(_cancel_agent_route()), FakeChannel(), agent=agent)
+    wire_pairing(monkeypatch, FakeManager(_cancel_route()), FakeChannel())
+    monkeypatch.setattr(accessors_module, "_tools", lambda: agent)
 
     first = await turn_module.accept(
         "twilio", _OUR, _ADDR, _ADDR, "one", "PID-1", medium_message_id=None, reply_to_medium_message_id=None
     )
-    await asyncio.wait_for(agent.entered.wait(), 2)  # the first turn is running (and blocking)
+    await asyncio.wait_for(agent.entered.wait(), WAIT_TIMEOUT_S)  # the first turn is running (and blocking)
     second = await turn_module.accept(
         "twilio", _OUR, _ADDR, _ADDR, "two", "PID-2", medium_message_id=None, reply_to_medium_message_id=None
     )
-    await _poll_until(lambda: _record_status(first, DeliveryStatus.SUPERSEDED))
+    await poll_until(lambda: record_is(first, DeliveryStatus.SUPERSEDED))
     agent.release.set()  # let the surviving second turn deliver
     await _settle()
 
@@ -1228,19 +986,14 @@ async def test_a_greeting_carries_to_the_successor_when_the_first_turn_is_cancel
     assert r1 is not None
     assert r1.delivery_status is DeliveryStatus.SUPERSEDED
     # The greeting rode the successor turn, not the cancelled first one.
-    assert (await _answer_of(second)) == "Welcome!\n\necho: two"
+    assert (await answer_of(second)) == "Welcome!\n\necho: two"
 
 
-async def _record_status(message_id: str, status: DeliveryStatus) -> bool:
-    record = await _store().get_record(message_id)
-    return record is not None and record.delivery_status is status
-
-
-async def test_a_greeting_carries_to_the_successor_on_the_api_door(env, monkeypatch):
+async def test_a_greeting_carries_to_the_successor_on_the_api_door(conversations_env, monkeypatch):
     # The api door owes and carries a first-contact greeting the same way: a yielded first turn
     # leaves it owed, the next delivering turn prepends it.
-    _seed_config(env, target_kind="tool", target_name="pinger", greeting_template="Welcome!")
-    _wire(monkeypatch, FakeManager(_tool_api_route()))
+    seed_target_config(conversations_env, target_kind="tool", target_name="pinger", greeting_template="Welcome!")
+    wire_pairing(monkeypatch, FakeManager(_tool_api_route()))
     monkeypatch.setattr(delivery_module, "_post_callback", _accepting_callback())
     _wire_tool(monkeypatch, _YieldingTool())
 
@@ -1257,10 +1010,10 @@ async def test_a_greeting_carries_to_the_successor_on_the_api_door(env, monkeypa
     assert r2.answer == "Welcome!\n\nok"
 
 
-async def test_the_owed_greeting_is_consumed_exactly_once(env, monkeypatch):
+async def test_the_owed_greeting_is_consumed_exactly_once(conversations_env, monkeypatch):
     # Only the FIRST delivering successor prepends the greeting; a later turn finds none owed.
-    _seed_config(env, target_kind="tool", target_name="pinger", greeting_template="Welcome!")
-    _wire(monkeypatch, FakeManager(_tool_route()), FakeChannel())
+    seed_target_config(conversations_env, target_kind="tool", target_name="pinger", greeting_template="Welcome!")
+    wire_pairing(monkeypatch, FakeManager(pairing_tool_route()), FakeChannel())
     _wire_tool(monkeypatch, _YieldingTool())
 
     await turn_module.accept(
@@ -1276,15 +1029,15 @@ async def test_the_owed_greeting_is_consumed_exactly_once(env, monkeypatch):
     )
     await _settle()
 
-    assert (await _answer_of(second)) == "Welcome!\n\nok"  # consumed here
-    assert (await _answer_of(third)) == "ok"  # nothing left owed
+    assert (await answer_of(second)) == "Welcome!\n\nok"  # consumed here
+    assert (await answer_of(third)) == "ok"  # nothing left owed
 
 
-async def test_no_greeting_is_owed_when_none_is_due(env, monkeypatch):
+async def test_no_greeting_is_owed_when_none_is_due(conversations_env, monkeypatch):
     # A first-contact turn on a target with NO greeting template owes nothing, so a yielded first
     # turn leaves the successor with a plain reply — no phantom prefix.
-    _seed_config(env, target_kind="tool", target_name="pinger", greeting_template=None)
-    _wire(monkeypatch, FakeManager(_tool_route()), FakeChannel())
+    seed_target_config(conversations_env, target_kind="tool", target_name="pinger", greeting_template=None)
+    wire_pairing(monkeypatch, FakeManager(pairing_tool_route()), FakeChannel())
     _wire_tool(monkeypatch, _YieldingTool())
 
     await turn_module.accept(
@@ -1295,18 +1048,19 @@ async def test_no_greeting_is_owed_when_none_is_due(env, monkeypatch):
         "twilio", _OUR, _ADDR, _ADDR, "again", "PID-2", medium_message_id=None, reply_to_medium_message_id=None
     )
     await _settle()
-    assert (await _answer_of(second)) == "ok"
+    assert (await answer_of(second)) == "ok"
     # No owed-greeting key was ever written for the thread.
-    assert ConversationsSettings().keyspace.owed_greeting_key("bridge:tool-line:+2000") not in env._strings
+    assert (
+        ConversationsSettings().keyspace.owed_greeting_key("bridge:tool-line:+2000") not in conversations_env._strings
+    )
 
 
-async def test_the_owed_greeting_is_read_from_the_shared_store_cross_worker(env, monkeypatch):
+async def test_the_owed_greeting_is_read_from_the_shared_store_cross_worker(conversations_env, monkeypatch):
     # The owed greeting lives in the shared record redis, so a greeting a SIBLING worker parked
     # (written directly here) is consumed by this worker's next delivering turn — the cross-worker
     # carry.
-    _seed_config(env, greeting_template="Welcome!")
-    agent = EchoAgent()
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel(), agent=agent)
+    seed_target_config(conversations_env, greeting_template="Welcome!")
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
 
     # A first-contact turn delivers and consumes its own greeting; the person now exists.
     await turn_module.accept(
@@ -1316,39 +1070,45 @@ async def test_the_owed_greeting_is_read_from_the_shared_store_cross_worker(env,
 
     # A sibling worker's superseded first-contact turn parked an owed greeting on the thread.
     thread_id = "bridge:line-a:+2000"
-    env._strings[ConversationsSettings().keyspace.owed_greeting_key(thread_id)] = "Carried!"
+    conversations_env._strings[ConversationsSettings().keyspace.owed_greeting_key(thread_id)] = "Carried!"
 
     # This worker's next turn (past first contact) reads and burns it from the shared store.
     nxt = await turn_module.accept(
         "twilio", _OUR, _ADDR, _ADDR, "again", "PID-2", medium_message_id=None, reply_to_medium_message_id=None
     )
     await _settle()
-    assert (await _answer_of(nxt)) == "Carried!\n\necho: again"
-    assert ConversationsSettings().keyspace.owed_greeting_key(thread_id) not in env._strings  # burned once
+    assert (await answer_of(nxt)) == "Carried!\n\necho: again"
+    assert (
+        ConversationsSettings().keyspace.owed_greeting_key(thread_id) not in conversations_env._strings
+    )  # burned once
 
 
-async def test_a_lost_persist_guard_leaves_the_greeting_owed_for_the_successor(env, monkeypatch):
+async def test_a_lost_persist_guard_leaves_the_greeting_owed_for_the_successor(conversations_env, monkeypatch):
     # A first-contact turn's outcome delivers the greeting, but a re-drive resolved its record first
     # (its intake lease lapsed and the sweep adopted it). The guarded persist then loses and raises,
     # and because the greeting was only READ — never burned — it stays owed and rides the next
     # delivering turn instead of being dropped.
     from tai42_skeleton.conversations.turn import target as target_module
 
-    _seed_config(env, greeting_template="Welcome!")
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel(), agent=EchoAgent())
+    seed_target_config(conversations_env, greeting_template="Welcome!")
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
 
     raised: list[RuntimeError] = []
     real_persist = target_module._persist_completed
     resolved_elsewhere = {"done": False}
 
-    async def _resolve_elsewhere_then_persist(completed, message_id, *, owed_greeting_thread_id=None):
+    async def _resolve_elsewhere_then_persist(completed, message_id, *, route, owed_greeting_thread_id=None):
         # The first turn that would deliver a greeting: move its record out of intake first, exactly
         # as a re-drive that resolved it would, so this worker's guarded write loses.
         if owed_greeting_thread_id is not None and not resolved_elsewhere["done"]:
             resolved_elsewhere["done"] = True
-            env._hashes[ConversationsSettings().keyspace.record_key(message_id)]["delivery_status"] = "pending_delivery"
+            conversations_env._hashes[ConversationsSettings().keyspace.record_key(message_id)]["delivery_status"] = (
+                "pending_delivery"
+            )
         try:
-            return await real_persist(completed, message_id, owed_greeting_thread_id=owed_greeting_thread_id)
+            return await real_persist(
+                completed, message_id, route=route, owed_greeting_thread_id=owed_greeting_thread_id
+            )
         except RuntimeError as exc:
             raised.append(exc)
             raise
@@ -1364,22 +1124,22 @@ async def test_a_lost_persist_guard_leaves_the_greeting_owed_for_the_successor(e
     assert len(raised) == 1  # the persist lost its guard and raised loudly
     assert "no longer at intake" in str(raised[0])
     # The greeting was read, never burned, so it is still owed on the thread.
-    assert env._strings[ConversationsSettings().keyspace.owed_greeting_key(thread_id)] == "Welcome!"
+    assert conversations_env._strings[ConversationsSettings().keyspace.owed_greeting_key(thread_id)] == "Welcome!"
 
     # The next delivering turn prepends and burns it — a greeting once due is never dropped.
     second = await turn_module.accept(
         "twilio", _OUR, _ADDR, _ADDR, "again", "PID-2", medium_message_id=None, reply_to_medium_message_id=None
     )
     await _settle()
-    assert (await _answer_of(second)) == "Welcome!\n\necho: again"
-    assert ConversationsSettings().keyspace.owed_greeting_key(thread_id) not in env._strings
+    assert (await answer_of(second)) == "Welcome!\n\necho: again"
+    assert ConversationsSettings().keyspace.owed_greeting_key(thread_id) not in conversations_env._strings
 
 
-async def test_the_owed_greeting_is_burned_after_the_persist(env, monkeypatch):
+async def test_the_owed_greeting_is_burned_after_the_persist(conversations_env, monkeypatch):
     # Order is the guarantee: the burn (DEL) runs only AFTER the record's guarded persist, so a
     # persist that loses its guard never reaches the burn and the greeting stays owed.
-    _seed_config(env, greeting_template="Welcome!")
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel(), agent=EchoAgent())
+    seed_target_config(conversations_env, greeting_template="Welcome!")
+    wire_pairing(monkeypatch, FakeManager(pairing_channel_route()), FakeChannel())
 
     thread_id = "bridge:line-a:+2000"
     order: list[str] = []
@@ -1403,18 +1163,20 @@ async def test_the_owed_greeting_is_burned_after_the_persist(env, monkeypatch):
     await _settle()
 
     assert order == ["complete_turn", "burn_owed_greeting"]  # burned after the persist, not before
-    assert (await _answer_of(first)) == "Welcome!\n\necho: hi"
-    assert ConversationsSettings().keyspace.owed_greeting_key(thread_id) not in env._strings
+    assert (await answer_of(first)) == "Welcome!\n\necho: hi"
+    assert ConversationsSettings().keyspace.owed_greeting_key(thread_id) not in conversations_env._strings
 
 
-async def test_a_carried_greeting_code_is_still_live_and_redeemable(env, monkeypatch):
+async def test_a_carried_greeting_code_is_still_live_and_redeemable(conversations_env, monkeypatch):
     # A first-contact greeting that carries a {pairing_code} is minted on a turn that yields before it
     # delivers. The successor turn delivers the greeting with the SAME rendered code, and that code is
     # still live: another conversation redeems it and the two link.
-    _seed_config(env, target_kind="tool", target_name="pinger", greeting_template="Pair with {pairing_code}")
-    route_a = _tool_route(route_name="line-a", our_identity="+15550001111")
-    route_b = _tool_route(route_name="line-b", our_identity="+15550009999")
-    _wire(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
+    seed_target_config(
+        conversations_env, target_kind="tool", target_name="pinger", greeting_template="Pair with {pairing_code}"
+    )
+    route_a = pairing_tool_route(route_name="line-a", our_identity="+15550001111")
+    route_b = pairing_tool_route(route_name="line-b", our_identity="+15550009999")
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), FakeChannel())
     _wire_tool(monkeypatch, _YieldingTool())
 
     # addrA's first-contact turn yields, leaving the code-bearing greeting owed on the thread.
@@ -1441,9 +1203,9 @@ async def test_a_carried_greeting_code_is_still_live_and_redeemable(env, monkeyp
         reply_to_medium_message_id=None,
     )
     await _settle()
-    answer = await _answer_of(second)
+    answer = await answer_of(second)
     assert answer.startswith("Pair with LINK-")
-    match = _CODE_RE.search(answer)
+    match = LINK_CODE_RE.search(answer)
     assert match is not None, answer
     code = match.group(0)
 
@@ -1459,9 +1221,9 @@ async def test_a_carried_greeting_code_is_still_live_and_redeemable(env, monkeyp
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert "linked" in (await _answer_of(redeem_mid)).lower()
-    person = await _person_store().get_person(
-        _TOOL_TARGET, door="channel", channel="twilio", our_identity="+15550009999", address="+2000"
+    assert "linked" in (await answer_of(redeem_mid)).lower()
+    person = await person_store().get_person(
+        TOOL_TARGET, door="channel:twilio", our_identity="+15550009999", address="+2000"
     )
     assert person is not None
     assert {a.address for a in person.addresses} == {"+1000", "+2000"}
@@ -1479,18 +1241,18 @@ _ROUTE_PAIRING_TEXTS = ReplyTexts(
 
 
 def _worded_route(route_name: str, our_identity: str) -> ConversationRoute:
-    return _channel_route(route_name=route_name, our_identity=our_identity).model_copy(
+    return pairing_channel_route(route_name=route_name, our_identity=our_identity).model_copy(
         update={"reply_texts": _ROUTE_PAIRING_TEXTS}
     )
 
 
-async def test_each_pairing_reply_draws_the_route_words(env, monkeypatch):
+async def test_each_pairing_reply_draws_the_route_words(conversations_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_REDEEM_BACKOFF_THRESHOLD", "1")
-    _seed_config(env)
+    seed_target_config(conversations_env)
     route_a = _worded_route("line-a", "+15550001111")
     route_b = _worded_route("line-b", "+15550009999")
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(route_a, route_b), channel)
+    wire_pairing(monkeypatch, FakeManager(route_a, route_b), channel)
 
     # /link renders the route's template with the code and its ISO-8601 expiry.
     link_mid = await turn_module.accept(
@@ -1504,7 +1266,7 @@ async def test_each_pairing_reply_draws_the_route_words(env, monkeypatch):
         reply_to_medium_message_id=None,
     )
     await _settle()
-    link_answer = await _answer_of(link_mid)
+    link_answer = await answer_of(link_mid)
     match = re.fullmatch(r"Tu código es (LINK-[A-Z0-9]{8}), válido hasta (\S+)\.", link_answer)
     assert match is not None, link_answer
     code, expiry = match.groups()
@@ -1522,7 +1284,7 @@ async def test_each_pairing_reply_draws_the_route_words(env, monkeypatch):
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert await _answer_of(not_linked) == "No hay nada que separar."
+    assert await answer_of(not_linked) == "No hay nada que separar."
 
     # A redeem of a valid code links the two.
     linked = await turn_module.accept(
@@ -1536,7 +1298,7 @@ async def test_each_pairing_reply_draws_the_route_words(env, monkeypatch):
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert await _answer_of(linked) == "Listo, conversaciones unidas."
+    assert await answer_of(linked) == "Listo, conversaciones unidas."
 
     # /unlink detaches it.
     unlinked = await turn_module.accept(
@@ -1550,7 +1312,7 @@ async def test_each_pairing_reply_draws_the_route_words(env, monkeypatch):
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert await _answer_of(unlinked) == "Listo, ya no están unidas."
+    assert await answer_of(unlinked) == "Listo, ya no están unidas."
 
     # An invalid code, and then a locked source, both draw the route's refusal.
     invalid = await turn_module.accept(
@@ -1564,7 +1326,7 @@ async def test_each_pairing_reply_draws_the_route_words(env, monkeypatch):
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert await _answer_of(invalid) == "Ese código no sirve."
+    assert await answer_of(invalid) == "Ese código no sirve."
     locked = await turn_module.accept(
         "twilio",
         "+15550009999",
@@ -1576,4 +1338,4 @@ async def test_each_pairing_reply_draws_the_route_words(env, monkeypatch):
         reply_to_medium_message_id=None,
     )
     await _settle()
-    assert await _answer_of(locked) == "Ese código no sirve."
+    assert await answer_of(locked) == "Ese código no sirve."

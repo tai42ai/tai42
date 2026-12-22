@@ -1,4 +1,4 @@
-"""The loud path of a pending save that failed: a log, the operator notification, the platform event.
+"""The loud path of a pending save that failed: a log, the notice of the failure, the platform event.
 
 A failed save holds its subjects until an operator retries or discards it, so its failure is
 surfaced on every channel a deployment watches.
@@ -21,7 +21,7 @@ STATE_OUTBOX_SAVE_FAILED_EVENT_TOPIC = "states_outbox_save_failed"
 
 
 async def report_failed(row: OutboxRow, *, error_kind: str | None) -> None:
-    """Report ``row``, now failed: ERROR log, operator notification, the platform event.
+    """Report ``row``, now failed: ERROR log, the notice of the failed save, the platform event.
 
     ``error_kind`` is the failure's contract error kind, ``None`` when no exception caused it.
     """
@@ -35,10 +35,11 @@ async def report_failed(row: OutboxRow, *, error_kind: str | None) -> None:
         row.subject_keys,
         error,
     )
-    await notify_operators(
+    await notify_failed_save(
         f"A pending state save failed; its subjects are held until it is retried or discarded. "
         f"Save {row.id}, run {row.run_id or '-'}, phase {phase}: {error}",
         save_id=row.id,
+        run_id=row.run_id,
     )
     payload: dict[str, Any] = {
         "save_id": str(row.id),
@@ -48,7 +49,9 @@ async def report_failed(row: OutboxRow, *, error_kind: str | None) -> None:
         "error_kind": error_kind,
         "error": error,
     }
-    from .apply import on_serving_loop, spawn_tracked
+    from tai42_skeleton.app.instance import on_serving_loop
+
+    from .apply import spawn_tracked
 
     emit_failed = emit_platform_event(
         STATE_OUTBOX_SAVE_FAILED_EVENT_TOPIC, payload, failure_desc=f"for pending save {row.id}"
@@ -60,19 +63,40 @@ async def report_failed(row: OutboxRow, *, error_kind: str | None) -> None:
         await emit_failed
 
 
-async def notify_operators(message: str, *, save_id: int) -> None:
-    """Write ``message`` to the operator notification feed; a feed that cannot take it is logged and counted."""
-    from tai42_skeleton.channels.notifications_sink import record_notification
+async def notify_failed_save(message: str, *, save_id: int, run_id: str | None) -> None:
+    """Write ``message`` as the notice about failed save ``save_id``; a feed that cannot take it is logged, counted.
+
+    A save staged in a run's scope (``run_id``) is about that run, so the principal and key its
+    runs-index row records read it too; a row the index no longer holds, or that cannot be read,
+    names neither.
+    """
+    from tai42_skeleton.channels.notifications_sink import NotificationSubject, record_notification
     from tai42_skeleton.interactions.settings import interactions_store_configured
+    from tai42_skeleton.runs.store import get_run_index_store
 
     if not interactions_store_configured():
-        logger.error(
-            "states outbox: no notification feed is configured to tell operators about pending save %s", save_id
-        )
+        logger.error("states outbox: no notification feed is configured to tell of failed pending save %s", save_id)
         outbox_metrics().notify_failures.inc()
         return
+    subject = None
+    if run_id is not None:
+        run = None
+        try:
+            run = await get_run_index_store().get(run_id)
+        except Exception:
+            # The notice is still written for the deployment-wide feed, unless the write itself fails;
+            # only the run's principal's and key's copies are lost.
+            logger.exception(
+                "states outbox: the run %s could not be read for the notice of pending save %s", run_id, save_id
+            )
+            outbox_metrics().notice_reader_lookup_failures.inc()
+        subject = NotificationSubject.run(
+            run_id,
+            principal=run.principal if run is not None else None,
+            key=run.key if run is not None else None,
+        )
     try:
-        await record_notification(message)
+        await record_notification(message, subject=subject)
     except Exception:
-        logger.exception("states outbox: the operator notification for pending save %s could not be written", save_id)
+        logger.exception("states outbox: the notice of failed pending save %s could not be written", save_id)
         outbox_metrics().notify_failures.inc()

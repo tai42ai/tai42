@@ -45,12 +45,15 @@ class _FullApiKeyProvider(ApiKeyIdentityProvider):
         self._store[user_id] = description
         return True
 
+    async def has_identity(self, user_id: str) -> bool:
+        return user_id in self._store
+
     async def list_identities(self) -> list[tuple[str, str]]:
         return list(self._store.items())
 
 
 class _PartialApiKeyProvider(ApiKeyIdentityProvider):
-    # Deliberately missing update_description / list_identities.
+    # Deliberately missing update_description / has_identity / list_identities.
     async def validate_token(self, token: str) -> AuthIdentity | None:
         return None
 
@@ -70,6 +73,8 @@ def test_full_subclass_implements_every_method():
         assert await provider.update_description("alice", "phone") is True
         assert await provider.list_identities() == [("alice", "phone")]
         assert await provider.update_description("bob", "x") is False
+        assert await provider.has_identity("alice") is True
+        assert await provider.has_identity("bob") is False
         assert await provider.revoke("alice") is True
         assert await provider.revoke("alice") is False
 

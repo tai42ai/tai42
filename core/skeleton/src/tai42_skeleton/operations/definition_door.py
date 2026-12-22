@@ -29,8 +29,8 @@ def definition_door(definition: str) -> Iterator[None]:
     A binding refusal is a 404 when it names something absent (a state, a template, a program), a
     409 when the state as it is stored refuses the attach (an occupied path, records or held saves the
     attach's schema does not fit), otherwise a 400; a non-store ``ValueError`` (a jq that does
-    not compile, a model that does not validate, a write service's own refusal) is a 400. The
-    message is ``invalid <definition>: <the refusal's own text>``.
+    not compile, a write service's own refusal) is a 400. The message is
+    ``invalid <definition>: <the refusal's own text>``.
     """
     try:
         yield

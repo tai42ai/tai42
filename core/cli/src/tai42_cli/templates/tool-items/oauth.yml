@@ -1,0 +1,26 @@
+  - kind: tool
+    name: acme_status
+    # The module the package ships; importing it registers the tool.
+    module: acme_tools.tools
+    description: Report the status of an Acme account, as the user's own Acme sign-in.
+    # The item ships the connector ``acme``: each call receives the acting user's connection
+    # of it (``call_connection()``). Another item of the same plugin may name it with
+    # ``uses_connector: acme`` instead of shipping its own.
+    connector:
+      id: acme
+      category: communication
+      ways:
+        - id: signin
+          label: Sign in with Acme
+          credential:
+            kind: oauth
+            # Leave ``endpoints`` and ``issuer`` out to have the engine read them from the
+            # service's metadata at connect time. The OAuth client is the connector's vendor
+            # app, set by an administrator in the marketplace once the item is installed.
+            oauth:
+              endpoints:
+                authorize: https://example.invalid/oauth/authorize
+                token: https://example.invalid/oauth/token
+                revoke: https://example.invalid/oauth/revoke
+              issuer: https://example.invalid
+              extra_authorize_params: {access_type: offline}

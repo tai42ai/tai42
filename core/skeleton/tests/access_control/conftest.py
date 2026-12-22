@@ -2,16 +2,14 @@
 
 Two stand-ins, no real backends:
 
-* :class:`FakeRedis` — the kit ``RedisClient`` surface the auth gate touches: the
-  plain-Redis ``get``/``incr`` policy-version counter and the ``hgetall``/``hset``
-  live-context hashes. Yielded through the ``client_ctx`` seam via
-  :func:`make_client_ctx`.
-* :class:`FakeAccessControlPg` — a stateful in-memory Postgres modelling the two
-  policy tables (``access_control_policies`` + ``access_control_routes``), mirroring
-  ``tests/versioning/conftest.py``'s ``FakeVersioningPg``: it interprets the store's
-  SQL by normalized prefix, snapshots/restores the tables on a transaction rollback,
-  enforces the ``UNIQUE`` constraints, and takes an injectable ``fault``. Yielded via
-  :func:`make_pg_ctx`.
+* :class:`FakeRedis` — an in-memory plain Redis of string and hash keys, installed by
+  :func:`install_access_control_redis`.
+* :class:`FakeAccessControlPg` — a stateful in-memory Postgres modelling the
+  ``access_control_policies``, ``access_control_routes`` and
+  ``access_control_principals`` tables: it interprets the store's SQL by normalized
+  prefix, snapshots/restores the tables on a transaction rollback, enforces the
+  ``UNIQUE`` constraints, and takes an injectable ``fault``. Installed as both of the
+  store's pools by :func:`install_access_control_pg`.
 """
 
 from __future__ import annotations
@@ -19,10 +17,9 @@ from __future__ import annotations
 import asyncio
 import copy
 import fnmatch
-import os
 import re
-from collections.abc import Awaitable, Callable
-from contextlib import asynccontextmanager
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -32,45 +29,47 @@ from psycopg.errors import UniqueViolation
 from redis.exceptions import WatchError
 from tai42_contract.access_control.identity import ApiKeyIdentityProvider
 from tai42_kit.clients.impl.postgres import Json, PostgresClient
+from tai42_kit.clients.testing import client_ctx_by_class, client_ctx_yielding
+from tai42_kit.settings import reset_all_settings
 
-from .._fakes.recording_storage import MappedStorage
-from .._helpers import inline_templated_text
+from .._deployment_settings import turn_default_database_on
+from .._fakes.access_control_gate import set_access_control
+from .._fakes.memory_storage import InMemoryTextStorage
+from .._fakes.ownership_check import set_ownership_gate
+from .._fakes.stored_file_ownership import HeldStoredFiles, install_held_stored_files
+from .._fakes.template_renderer import FakeTemplateRenderer
+from .._identity_provider import install_sole_identity_provider
+
+
+@pytest.fixture(autouse=True)
+def _access_control_on(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Access control on for every test here; a test of the gate-off path turns it off itself."""
+    set_access_control(monkeypatch, enable=True)
 
 
 @pytest.fixture(autouse=True)
 def _default_database(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The policy store resolves its Postgres through the registry; these offline
-    tests fake the transport, so they model a configured deployment with the default
-    database on. A test wanting it absent deletes the var itself.
-
-    Under the real-Postgres integration opt-in (``TAI42_SKELETON_REAL_PG``) this stands
-    down: the store integration layer connects to the operator-provided
-    TAI_DATABASE_DEFAULT_PG_* and a fake password would break the real connection."""
-    if os.environ.get("TAI42_SKELETON_REAL_PG") in ("1", "true", "True"):
-        return
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+    turn_default_database_on(monkeypatch)
 
 
 class FakeRedis:
-    """Matches exactly the redis operations the access_control modules call."""
+    """An in-memory plain Redis of string and hash keys. Expiry applies to string keys only, on a fake clock
+    that only :meth:`advance` moves."""
 
     def __init__(
         self,
         *,
         strings: dict | None = None,
         hashes: dict | None = None,
-        sets: dict | None = None,
         raise_get: Exception | None = None,
         raise_hgetall: Exception | None = None,
     ) -> None:
         self._strings = strings or {}
         self._hashes = hashes or {}
-        self._sets: dict[str, set[str]] = sets or {}
         self._raise_get = raise_get
         self._raise_hgetall = raise_hgetall
 
-        # TTL modelling for the claim-link store's ``SET ... EX`` / ``GETDEL``: a
-        # per-key deadline against a test-driven clock (``advance`` moves it forward),
+        # A per-key deadline against a test-driven clock (``advance`` moves it forward),
         # so ``EX`` is honored deterministically without wall-clock sleeps.
         self._expiry: dict[str, float] = {}
         self._now: float = 0.0
@@ -78,14 +77,13 @@ class FakeRedis:
         # Optimistic-lock bookkeeping for the WATCH/MULTI pipeline below. Every
         # write bumps a global revision and stamps it on the touched key; a
         # ``watch`` snapshots those stamps and ``execute`` aborts (WatchError) when
-        # a watched key's stamp moved. ``force_conflict_key`` and
-        # ``execute_hooks`` let a test drive that abort deterministically, and
-        # ``watch_conflicts`` counts the aborts a retry recovered from.
+        # a watched key's stamp moved.
         self._rev = 0
         self._key_rev: dict[str, int] = {}
-        self.force_conflict_key: str | None = None
-        self.execute_hooks: list[Callable[[], Awaitable[None]]] = []
-        self.watch_conflicts = 0
+
+    def policy_version(self) -> int:
+        """The ``ac:policy_version`` counter as the bumps left it, ``0`` before the first."""
+        return int(self._strings.get("ac:policy_version", "0"))
 
     def _touch(self, key: str) -> None:
         self._rev += 1
@@ -93,7 +91,7 @@ class FakeRedis:
 
     def advance(self, seconds: float) -> None:
         """Move the fake clock forward, so a key past its ``EX`` deadline reads as
-        expired — the claim-link TTL time-travel helper."""
+        expired."""
         self._now += seconds
 
     def _purge_if_expired(self, key: str) -> None:
@@ -119,8 +117,8 @@ class FakeRedis:
         return value
 
     async def getdel(self, key):
-        """Atomic read-and-delete — the claim-link single-use burn. Returns the value
-        and removes the key, or ``None`` when absent/expired."""
+        """Atomic read-and-delete: returns the value and removes the key, or ``None``
+        when absent/expired."""
         self._purge_if_expired(key)
         value = self._strings.pop(key, None)
         if value is not None:
@@ -133,10 +131,10 @@ class FakeRedis:
             raise self._raise_hgetall
         return dict(self._hashes.get(key, {}))
 
-    # -- write / scan surface (the provisioning module's mutations) ----------
+    # -- write / scan surface ------------------------------------------------
 
     async def set(self, key, value, *, ex=None, nx=False):
-        # ``nx``: only write when the key is absent (claim-link create), returning
+        # ``nx``: only write when the key is absent, returning
         # ``None`` on a collision as redis does. ``ex``: an expiry in seconds against the
         # fake clock.
         self._purge_if_expired(key)
@@ -150,9 +148,6 @@ class FakeRedis:
         self._touch(key)
         return True
 
-    async def mget(self, keys):
-        return [self._strings.get(k) for k in keys]
-
     async def incr(self, key):
         value = int(self._strings.get(key, "0")) + 1
         self._strings[key] = str(value)
@@ -162,10 +157,9 @@ class FakeRedis:
     async def delete(self, *keys):
         removed = 0
         for key in keys:
-            present = any(key in store for store in (self._strings, self._hashes, self._sets))
+            present = any(key in store for store in (self._strings, self._hashes))
             self._strings.pop(key, None)
             self._hashes.pop(key, None)
-            self._sets.pop(key, None)
             self._expiry.pop(key, None)
             # Redis marks a key modified (invalidating a WATCH) only when DEL
             # actually removes something; a DEL of an absent key dirties nothing.
@@ -182,63 +176,12 @@ class FakeRedis:
         self._touch(key)
         return new_fields
 
-    async def hget(self, key, field):
-        return self._hashes.get(key, {}).get(field)
-
-    async def hdel(self, key, *fields):
-        h = self._hashes.get(key, {})
-        removed = sum(1 for f in fields if h.pop(f, None) is not None)
-        # Redis marks a key modified (invalidating a WATCH) only when HDEL actually
-        # removes a field; an HDEL of an absent field is a no-op that must NOT bump
-        # the key's watch revision, or an unrelated writer would spuriously abort a
-        # concurrent transaction watching this key.
-        if removed:
-            self._touch(key)
-        return removed
-
-    # -- set surface (per-scope ``scope_urls`` aggregate) --------------------
-    #
-    # SADD/SREM only bump the key's watch revision when they actually change the
-    # set — matching redis, which marks a key dirty (and so invalidates a WATCH)
-    # only on a real mutation. An empty set is deleted, as redis does, so an
-    # existing ``scope_urls`` key always holds at least one url.
-
-    async def sadd(self, key, *members):
-        members = {str(m) for m in members}
-        s = self._sets.setdefault(key, set())
-        added = len(members - s)
-        if added:
-            s |= members
-            self._touch(key)
-        return added
-
-    async def srem(self, key, *members):
-        s = self._sets.get(key)
-        if not s:
-            return 0
-        removed = len(s & {str(m) for m in members})
-        if removed:
-            s -= {str(m) for m in members}
-            if not s:
-                del self._sets[key]
-            self._touch(key)
-        return removed
-
-    async def smembers(self, key):
-        return set(self._sets.get(key, set()))
-
-    async def scard(self, key):
-        return len(self._sets.get(key, set()))
-
-    async def sismember(self, key, member):
-        return str(member) in self._sets.get(key, set())
-
     async def scan_iter(self, match):
         # Redis SCAN matches keys across every value type with GLOB semantics, so
         # ``fnmatch`` is the faithful stand-in: a metacharacter mid-``match`` (``*``,
         # ``?``, ``[``) matches exactly as redis would, not merely as a prefix.
         seen: set[str] = set()
-        for store in (self._strings, self._hashes, self._sets):
+        for store in (self._strings, self._hashes):
             for key in list(store):
                 if key not in seen and fnmatch.fnmatchcase(key, match):
                     seen.add(key)
@@ -251,8 +194,7 @@ class _FakePipeline:
     Before ``multi()`` the pipeline is in immediate mode: read commands hit the
     store now and return a value. ``multi()`` opens the transactional block, after
     which write commands are QUEUED (returning the pipeline) and applied together
-    only on ``execute()``. ``execute`` first fires any test-injected hook and the
-    forced-conflict switch, then aborts with ``WatchError`` if a watched key's
+    only on ``execute()``. ``execute`` aborts with ``WatchError`` if a watched key's
     revision moved since it was watched; otherwise it applies the queue in order
     and returns each command's result. Every path resets the pipeline so the same
     object is reusable across optimistic-lock retries, exactly as redis-py does.
@@ -291,23 +233,8 @@ class _FakePipeline:
     async def get(self, key):
         return await self._fake.get(key)
 
-    async def hget(self, key, field):
-        return await self._fake.hget(key, field)
-
     async def hgetall(self, key):
         return await self._fake.hgetall(key)
-
-    async def mget(self, keys):
-        return await self._fake.mget(keys)
-
-    async def smembers(self, key):
-        return await self._fake.smembers(key)
-
-    async def scard(self, key):
-        return await self._fake.scard(key)
-
-    async def sismember(self, key, member):
-        return await self._fake.sismember(key, member)
 
     # -- queued writes (after MULTI) -----------------------------------------
 
@@ -315,35 +242,14 @@ class _FakePipeline:
         self._queue.append(("set", (key, value)))
         return self
 
-    def delete(self, *keys) -> _FakePipeline:
-        self._queue.append(("delete", keys))
-        return self
-
     def hset(self, key, mapping) -> _FakePipeline:
         self._queue.append(("hset", (key, mapping)))
         return self
 
-    def hdel(self, key, *fields) -> _FakePipeline:
-        self._queue.append(("hdel", (key, fields)))
-        return self
-
-    def sadd(self, key, *members) -> _FakePipeline:
-        self._queue.append(("sadd", (key, members)))
-        return self
-
-    def srem(self, key, *members) -> _FakePipeline:
-        self._queue.append(("srem", (key, members)))
-        return self
-
     async def execute(self, raise_on_error: bool = True) -> list:
         try:
-            if self._fake.execute_hooks:
-                await self._fake.execute_hooks.pop(0)()
-            if self._fake.force_conflict_key is not None:
-                self._fake._touch(self._fake.force_conflict_key)
             for key, snapshot in self._watched.items():
                 if self._fake._key_rev.get(key, 0) != snapshot:
-                    self._fake.watch_conflicts += 1
                     raise WatchError("watched key changed")
             results: list = []
             for op, args in self._queue:
@@ -355,66 +261,18 @@ class _FakePipeline:
     async def _apply(self, op: str, args: tuple):
         if op == "set":
             return await self._fake.set(*args)
-        if op == "delete":
-            return await self._fake.delete(*args)
         if op == "hset":
             return await self._fake.hset(*args)
-        if op == "hdel":
-            key, fields = args
-            return await self._fake.hdel(key, *fields)
-        if op == "sadd":
-            key, members = args
-            return await self._fake.sadd(key, *members)
-        if op == "srem":
-            key, members = args
-            return await self._fake.srem(key, *members)
         raise AssertionError(f"unhandled queued op {op!r}")
 
 
-def make_client_ctx(fake: FakeRedis):
-    """A drop-in for ``tai42_kit.clients.client_ctx`` yielding ``fake`` for any
-    client class, ignoring the settings/pool/fresh arguments."""
-
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield fake
-
-    return _ctx
-
-
-@pytest.fixture
-def make_ctx():
-    return make_client_ctx
-
-
 @pytest.fixture(autouse=True)
-def _isolate_identity_registry():
-    """Snapshot + restore the module-level identity-provider registry around each
-    test, so a test that registers (or clears) a provider never leaks into the
-    next. The skeleton's interim ``redis`` registration (registered at the provider
-    module's import) is captured by the baseline snapshot and restored, so tests
-    that build the real ``AuthAdapter`` still resolve ``auth_providers=["redis"]``."""
-    from tai42_kit.access_control import registry
+def _no_owned_kinds(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An app with no owned kind registered: a principal's end here holds nothing to list, pass or remove."""
+    from tai42_skeleton.app import instance
+    from tai42_skeleton.app.server import TaiMCP
 
-    saved = dict(registry._PROVIDERS._generation.committed())
-    try:
-        yield
-    finally:
-        registry._PROVIDERS._generation.committed().clear()
-        registry._PROVIDERS._generation.committed().update(saved)
-
-
-class _FakeResourceManager:
-    """Renders a templated-text condition by returning its inline ``content`` unchanged
-    (the auth gate's policy condition is inline jq), recording each call. It resolves no
-    stored resource."""
-
-    def __init__(self) -> None:
-        self.calls: list = []
-
-    async def render_templated_text(self, text, locale=None):
-        self.calls.append(text)
-        return inline_templated_text(text)
+    monkeypatch.setattr(instance, "_app", TaiMCP(name="access-control"))
 
 
 class _FakeStorage:
@@ -422,7 +280,7 @@ class _FakeStorage:
     real ``AppStorage`` shape the auth backend reaches through."""
 
     def __init__(self) -> None:
-        self.resource_manager = _FakeResourceManager()
+        self.resource_manager = FakeTemplateRenderer()
 
 
 class _FakeAccounts:
@@ -459,9 +317,9 @@ class _FakeApp:
         return None
 
 
-@pytest.fixture
-def bound_app():
-    """Bind a fake app onto ``tai42_app`` for the test, restoring whatever was bound before."""
+@contextmanager
+def fake_app_bound() -> Iterator[_FakeApp]:
+    """A fake app bound onto ``tai42_app`` inside the block, whatever was bound before restored after it."""
     from tai42_contract.app import tai42_app
 
     app = _FakeApp()
@@ -485,6 +343,14 @@ _PRINCIPAL_SELECT = (
     "SELECT user_id, kind, display_name, created_by, disabled, created_at FROM access_control_principals"
 )
 
+# The statement a guarded mutation of a principal takes the principal guard's lock with.
+GUARD_LOCK_SQL = "SELECT pg_advisory_xact_lock(%s)"
+# The statements an owner's write issues, in the store's own words: a share of the principal
+# guard's lock, the named records' lock, and the read of the owners' standing.
+SHARE_LOCK_SQL = "SELECT pg_advisory_xact_lock_shared(%s)"
+RECORD_LOCK_SQL = "SELECT count(pg_advisory_xact_lock(%s, key)) FROM unnest(%s::int4[]) AS key"
+PRINCIPALS_READ_SQL = f"{_PRINCIPAL_SELECT} WHERE user_id = ANY(%s)"
+
 
 def _principal_tuple(row: dict) -> tuple:
     """A principal row as the ``_PRINCIPAL_COLUMNS`` tuple the store reads."""
@@ -500,8 +366,8 @@ def _principal_tuple(row: dict) -> tuple:
 
 class _PolicyUserViolation(UniqueViolation):
     """A UniqueViolation carrying the ``user_id`` unique-constraint name, as psycopg
-    reports a duplicate policy row (``diag`` is a read-only property, so — like
-    ``FakeVersioningPg`` — the name is a class attribute)."""
+    reports a duplicate policy row (``diag`` is a read-only property, so the name is a
+    class attribute)."""
 
     diag: Any = SimpleNamespace(constraint_name=_POLICY_USER_UNIQUE)
 
@@ -519,9 +385,11 @@ class _PgTxn:
             copy.deepcopy(self._pg.routes),
             copy.deepcopy(self._pg.principals),
         )
+        self._pg.open_transactions += 1
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> bool:
+        self._pg.open_transactions -= 1
         if exc_type is not None and self._snapshot is not None:
             self._pg.policies, self._pg.routes, self._pg.principals = self._snapshot
         return False
@@ -617,25 +485,31 @@ class _PgCursor:
                     p["condition"] = _unwrap(condition)
                     self.rowcount = 1
         elif norm.startswith("SELECT url, scope_id FROM access_control_routes"):
+            matched = pg.routes
             if "<>" in norm:
                 (public,) = params
-                self._all = [(r["url"], r["scope_id"]) for r in pg.routes if r["scope_id"] != public]
-            else:
-                self._all = [(r["url"], r["scope_id"]) for r in sorted(pg.routes, key=lambda r: r["url"])]
+                matched = [r for r in matched if r["scope_id"] != public]
+            if norm.endswith("ORDER BY url"):
+                matched = sorted(matched, key=lambda r: r["url"])
+            self._all = [(r["url"], r["scope_id"]) for r in matched]
         elif norm.startswith("SELECT url FROM access_control_routes WHERE scope_id"):
             (scope_id,) = params
             # Emulate the real query's ORDER BY faithfully: sort only when the SQL
             # asks for it, so a dropped ORDER BY surfaces instead of being masked.
             matched = [r for r in pg.routes if r["scope_id"] == scope_id]
-            if "ORDER BY url" in norm:
+            if norm.endswith("ORDER BY url"):
                 matched = sorted(matched, key=lambda r: r["url"])
             self._all = [(r["url"],) for r in matched]
         elif norm.startswith("SELECT url, pattern FROM access_control_routes"):
-            self._all = [
-                (r["url"], r["pattern"]) for r in sorted(pg.routes, key=lambda r: r["url"]) if r["pattern"] is not None
-            ]
+            matched = [r for r in pg.routes if r["pattern"] is not None]
+            if norm.endswith("ORDER BY url"):
+                matched = sorted(matched, key=lambda r: r["url"])
+            self._all = [(r["url"], r["pattern"]) for r in matched]
         elif norm.startswith("SELECT pattern, url FROM access_control_routes"):
-            self._all = [(r["pattern"], r["url"]) for r in pg.routes if r["pattern"] is not None]
+            matched = [r for r in pg.routes if r["pattern"] is not None]
+            if norm.endswith("ORDER BY url"):
+                matched = sorted(matched, key=lambda r: r["url"])
+            self._all = [(r["pattern"], r["url"]) for r in matched]
         elif norm.startswith("SELECT scope_id FROM access_control_routes WHERE url"):
             (url,) = params
             row = next((r for r in pg.routes if r["url"] == url), None)
@@ -680,17 +554,28 @@ class _PgCursor:
                     p["condition"],
                 )
             )
-        elif norm.startswith("SELECT pg_advisory_xact_lock"):
+        elif norm.startswith(("SELECT pg_advisory_xact_lock", "SELECT count(pg_advisory_xact_lock(")):
             # A no-op in the single-threaded fake — it cannot model advisory locks.
             self._one = (None,)
-        elif norm.startswith("SELECT count(*) FROM access_control_principals"):
-            self._one = (len(pg.principals),)
-        elif norm.startswith("SELECT p.scopes, p.policy_data, p.condition FROM access_control_principals pr JOIN"):
-            (user_id,) = params
-            enabled = {pr["user_id"] for pr in pg.principals if not pr["disabled"] and pr["user_id"] != user_id}
-            self._all = [
-                (list(p["scopes"]), p["policy_data"], p["condition"]) for p in pg.policies if p["user_id"] in enabled
-            ]
+        elif norm.startswith(
+            "SELECT pr.user_id, pr.kind, p.scopes, p.policy_data, p.condition FROM access_control_principals pr JOIN"
+        ):
+            (excluding,) = params
+            enabled = {
+                pr["user_id"]: pr["kind"] for pr in pg.principals if not pr["disabled"] and pr["user_id"] != excluding
+            }
+            self._all = sorted(
+                (p["user_id"], enabled[p["user_id"]], list(p["scopes"]), p["policy_data"], p["condition"])
+                for p in pg.policies
+                if p["user_id"] in enabled
+            )
+        elif norm.startswith("SELECT works_on FROM principal_ends") or (
+            norm.startswith("SELECT id, principal,") and "FROM principal_ends WHERE principal = " in norm
+        ):
+            # No principal has ended with something to work on in the fake: nothing passes to anyone, no act is open.
+            self._all = []
+        elif norm.startswith("UPDATE principal_ends"):
+            self.rowcount = 0
         elif norm.startswith(
             "SELECT pr.user_id, p.scopes, p.policy_data, p.condition FROM access_control_principals pr"
         ):
@@ -706,12 +591,7 @@ class _PgCursor:
                     rows.append((pr["user_id"], list(p["scopes"]), p["policy_data"], p["condition"]))
             self._all = rows
         elif norm.startswith("INSERT INTO access_control_principals"):
-            # The full form carries created_by; the first-principal form hardcodes NULL.
-            if "NULL)" in norm:
-                user_id, kind, display_name = params
-                created_by = None
-            else:
-                user_id, kind, display_name, created_by = params
+            user_id, kind, display_name, created_by = params
             if any(pr["user_id"] == user_id for pr in pg.principals):
                 raise UniqueViolation(f"duplicate principal {user_id!r}")
             row = {
@@ -724,6 +604,9 @@ class _PgCursor:
             }
             pg.principals.append(row)
             self._one = _principal_tuple(row)
+        elif norm.startswith(_PRINCIPAL_SELECT) and "WHERE user_id = ANY" in norm:
+            (user_ids,) = params
+            self._all = [_principal_tuple(pr) for pr in pg.principals if pr["user_id"] in user_ids]
         elif norm.startswith(_PRINCIPAL_SELECT) and "WHERE user_id" in norm:
             (user_id,) = params
             pr = next((pr for pr in pg.principals if pr["user_id"] == user_id), None)
@@ -731,8 +614,9 @@ class _PgCursor:
         elif norm.startswith(_PRINCIPAL_SELECT) and "ORDER BY" in norm:
             ordered = sorted(pg.principals, key=lambda pr: (pr["created_at"], pr["user_id"]))
             self._all = [_principal_tuple(pr) for pr in ordered]
-        elif norm.startswith("SELECT 1 FROM access_control_principals LIMIT 1"):
-            self._one = (1,) if pg.principals else None
+        elif norm.startswith("SELECT 1 FROM access_control_principals WHERE kind <> %s LIMIT 1"):
+            (deployment_kind,) = params
+            self._one = (1,) if any(pr["kind"] != deployment_kind for pr in pg.principals) else None
         elif norm.startswith("UPDATE access_control_principals SET display_name"):
             display_name, user_id = params
             pr = next((pr for pr in pg.principals if pr["user_id"] == user_id), None)
@@ -781,18 +665,24 @@ class _PgConn:
     def cursor(self) -> _PgCursor:
         return _PgCursor(self._pg)
 
+    async def execute(self, sql: str, params: tuple = ()) -> _PgCursor:
+        cursor = _PgCursor(self._pg)
+        await cursor.execute(sql, params)
+        return cursor
+
     def transaction(self) -> _PgTxn:
         return _PgTxn(self._pg)
 
 
 class FakeAccessControlPg:
-    """In-memory stand-in for the two access-control policy tables."""
+    """In-memory stand-in for the access-control policies, routes and principals tables."""
 
     def __init__(self) -> None:
         self.policies: list[dict] = []
         self.routes: list[dict] = []
         self.principals: list[dict] = []
         self.executed: list[str] = []
+        self.open_transactions = 0
         self.fault: tuple[str, Exception] | None = None
         self._policy_seq = 0
         self._route_seq = 0
@@ -866,26 +756,93 @@ class FakeAccessControlPg:
         return {r["url"] for r in self.routes if r["scope_id"] == scope_id}
 
 
-def make_pg_ctx(fake: FakeAccessControlPg):
-    """A drop-in for ``client_ctx`` yielding ``fake`` for the PostgresClient."""
+def install_access_control_pg(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessControlPg) -> FakeAccessControlPg:
+    """Make ``fake`` the access-control store's Postgres: its skeleton pool and its principal guard's pool."""
+    import tai42_skeleton.access_control.store as store_module
 
-    @asynccontextmanager
-    async def _ctx(client_cls, settings=None, **kwargs):
-        if client_cls is not PostgresClient:
-            raise AssertionError(f"unexpected client_cls in fake pg: {client_cls!r}")
-        yield fake
+    async def _guard_pool(role: str) -> FakeAccessControlPg:
+        assert role == store_module.PRINCIPAL_GUARD_ROLE
+        return fake
 
-    return _ctx
+    monkeypatch.setattr(store_module, "client_ctx", client_ctx_by_class({PostgresClient: fake}))
+    monkeypatch.setattr(store_module, "dedicated_pool", _guard_pool)
+    return fake
+
+
+def install_access_control_on(monkeypatch: pytest.MonkeyPatch, fake: FakeAccessControlPg) -> FakeAccessControlPg:
+    """Turn access control on over ``fake`` as the access-control store's Postgres, the ownership rule enforced."""
+    turn_default_database_on(monkeypatch)
+    reset_all_settings()
+    install_access_control_pg(monkeypatch, fake)
+    set_ownership_gate(monkeypatch, enable=True)
+    return fake
+
+
+def install_access_control_redis(monkeypatch: pytest.MonkeyPatch, fake: FakeRedis) -> FakeRedis:
+    """Make ``fake`` every access-control plain Redis: the policy enforcer's, the API-key lifecycle's, the
+    policy-version counter's and the default identity provider's."""
+    from tai42_identity_redis import redis_api_key_provider
+
+    from tai42_skeleton.access_control import api_key_lifecycle, policy, policy_version
+
+    ctx = client_ctx_yielding(fake)
+    for module in (policy, api_key_lifecycle, policy_version, redis_api_key_provider):
+        monkeypatch.setattr(module, "client_ctx", ctx)
+    return fake
+
+
+def install_access_control_stores(monkeypatch: pytest.MonkeyPatch, pg: FakeAccessControlPg, redis: FakeRedis) -> None:
+    """Serve the access-control store from ``pg`` and every access-control Redis from ``redis``. The store resolves
+    its bound database through the registry, so the default database is turned on."""
+    turn_default_database_on(monkeypatch)
+    install_access_control_pg(monkeypatch, pg)
+    install_access_control_redis(monkeypatch, redis)
+
+
+@pytest.fixture
+def isolate_reserved_paths_memo():
+    """Drop the module-level SPA-shell reserved-set memo around the test: it outlives any
+    single verifier instance, so a warmed or faked surface would leak into the next test."""
+    from tai42_skeleton.access_control import verifier as verifier_module
+
+    verifier_module.reset_registered_reserved_paths()
+    try:
+        yield
+    finally:
+        verifier_module.reset_registered_reserved_paths()
+
+
+@pytest.fixture
+def held_files(monkeypatch: pytest.MonkeyPatch) -> HeldStoredFiles:
+    """The stored files' records over an empty content store, access control on.
+
+    ``jq/acl`` is no stored file until a test records it.
+    """
+    files = install_held_stored_files(monkeypatch, InMemoryTextStorage({}))
+    set_ownership_gate(monkeypatch, enable=True)
+    return files
+
+
+# The operator-set setup token ``operator_token`` pins.
+SETUP_TOKEN = "setup-token-xyz"
+
+
+@pytest.fixture
+def operator_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pin an operator-set setup token, gate on, so the token resolves without a Redis auto-token."""
+    from pydantic import SecretStr
+
+    from tai42_skeleton.access_control.settings import access_control_settings, setup_settings
+
+    monkeypatch.setattr(setup_settings(), "token", SecretStr(SETUP_TOKEN))
+    monkeypatch.setattr(setup_settings(), "open", False)
+    monkeypatch.setattr(access_control_settings(), "enable", True)
 
 
 @pytest.fixture
 def pg(monkeypatch) -> FakeAccessControlPg:
-    """A fake Postgres wired over the store module's ``client_ctx`` seam."""
-    import tai42_skeleton.access_control.store as store_module
-
-    fake = FakeAccessControlPg()
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(fake))
-    return fake
+    """A fake Postgres wired over the store module's ``client_ctx`` and ``dedicated_pool`` seams."""
+    return install_access_control_pg(monkeypatch, FakeAccessControlPg())
 
 
 # -- the api-key suites: spy identity provider, owner seed, cache-bump counter -----
@@ -931,30 +888,25 @@ class SpyApiKeyProvider(ApiKeyIdentityProvider):
         self.identities[user_id] = description
         return True
 
+    async def has_identity(self, user_id: str) -> bool:
+        return user_id in self.identities
+
     async def list_identities(self) -> list[tuple[str, str]]:
         return list(self.identities.items())
 
 
 @pytest.fixture
 def provider() -> SpyApiKeyProvider:
-    """Register a spy provider as ``"redis"`` (the default ``auth_providers`` entry); the
-    autouse registry-isolation fixture restores the real registration afterwards."""
-    from tai42_kit.access_control import registry
-
+    """Register a spy provider as ``"redis"`` (the default ``auth_providers`` entry), the test's one provider."""
     spy = SpyApiKeyProvider()
-    registry._PROVIDERS._generation.committed()["redis"] = lambda _settings: spy
+    install_sole_identity_provider(spy)
     return spy
 
 
 @pytest.fixture
 def redis(monkeypatch) -> FakeRedis:
     """The AC Redis backing the live-context delete + the version counter."""
-    from tai42_skeleton.access_control import api_key_lifecycle, policy_version
-
-    fake = FakeRedis(strings={})
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", make_client_ctx(fake))
-    monkeypatch.setattr(policy_version, "client_ctx", make_client_ctx(fake))
-    return fake
+    return install_access_control_redis(monkeypatch, FakeRedis(strings={}))
 
 
 @pytest.fixture
@@ -981,11 +933,58 @@ def bumps(monkeypatch) -> list[int]:
 @pytest.fixture
 def store_holding(monkeypatch: pytest.MonkeyPatch):
     """Install a template storage holding exactly the given stored ids."""
-    from tai42_skeleton.app import instance
 
-    def _install(*ids: str) -> MappedStorage:
-        storage = MappedStorage(dict.fromkeys(ids, ".ok"))
-        monkeypatch.setattr(instance.app._storage_registry, "_provider", storage)
+    def _install(*ids: str) -> InMemoryTextStorage:
+        storage = InMemoryTextStorage(dict.fromkeys(ids, ".ok"))
+        install_held_stored_files(monkeypatch, storage)
         return storage
 
     return _install
+
+
+# -- the seeded default roles, their holders and the auth backend over them ------------------
+
+
+@pytest.fixture
+async def seeded_role_store(monkeypatch: pytest.MonkeyPatch, bound_app):
+    """The in-memory versioned store holding the seeded default roles, the role caches reset."""
+    import tai42_skeleton.versioning as versioning_module
+    from tai42_skeleton.access_control import role_grants as role_grants_module
+    from tai42_skeleton.access_control.role_gate import reset_route_index
+    from tai42_skeleton.access_control.role_surface import seed_default_roles
+
+    from .._fakes.memory_versioned_store import MemoryVersionedStore
+
+    # The route harness rebinds a minimal app when the bound one has no ``http`` seam; this keeps the fake bound.
+    bound_app.http = object()
+    mem = MemoryVersionedStore()
+    monkeypatch.setattr(versioning_module, "versioned_store", lambda: mem)
+    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "secret")
+    role_grants_module.reset_role_grants_cache()
+    reset_route_index()
+    await seed_default_roles()
+    return mem
+
+
+@pytest.fixture
+def role_holders(seeded_role_store, pg: FakeAccessControlPg) -> FakeAccessControlPg:
+    """The seeded roles with one policy holding each: ``ed`` the ``editor`` role, ``vw`` the ``viewer`` role."""
+    from tai42_skeleton.access_control.role_surface import editor_jq, viewer_jq
+    from tai42_skeleton.access_control.roles import ROLE_POINTER_KEY
+
+    pg.add_policy("ed", scopes=["*"], condition={"content": editor_jq()}, policy_data={ROLE_POINTER_KEY: "editor"})
+    pg.add_policy("vw", scopes=["*"], condition={"content": viewer_jq()}, policy_data={ROLE_POINTER_KEY: "viewer"})
+    return pg
+
+
+@pytest.fixture
+def role_holders_auth_backend(monkeypatch: pytest.MonkeyPatch, role_holders: FakeAccessControlPg):
+    """The auth backend over the role holders' tokens ``ed`` and ``vw`` and an administrator's ``root``."""
+    from tai42_skeleton.access_control import policy as policy_module
+    from tai42_skeleton.access_control.settings import AccessControlSettings
+
+    from ._auth_backend import TokenTableVerifier, auth_backend
+
+    role_holders.add_policy("root", scopes=["*"])
+    monkeypatch.setattr(policy_module, "client_ctx", client_ctx_yielding(FakeRedis()))
+    return auth_backend(TokenTableVerifier({"ed": "ed", "vw": "vw", "root": "root"}), AccessControlSettings())

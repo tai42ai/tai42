@@ -73,17 +73,6 @@ _ENTRY_POINTS: dict[str, Callable[[pytest.MonkeyPatch], BaseException | None]] =
 }
 
 
-@pytest.fixture(autouse=True)
-def _restored_environ() -> Iterator[None]:
-    """The dotenv load writes ``os.environ`` directly; put it back after each test."""
-    saved = os.environ.copy()
-    try:
-        yield
-    finally:
-        os.environ.clear()
-        os.environ.update(saved)
-
-
 @pytest.fixture
 def _traced() -> Iterator[None]:
     """Run the test with a trace function set, as under a debugger."""

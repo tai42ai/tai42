@@ -16,14 +16,17 @@ both roles with schemas that differ between the modes is split into pydantic's
 ``-Input`` / ``-Output`` components automatically, and each ``$ref`` resolves to the
 component for its role; a model used in one mode keeps its bare name.
 
-The three sources of a ``503`` are kept apart, because they answer with different
-bodies. A route's ``error_statuses`` are the statuses it answers with the plain
-``{"error": ...}`` envelope, so a declared ``503`` (an operation's
-``UnavailableError``) documents that envelope. The other two are declared by flags and
-this module owns their shapes: the reload gate (``reload_gated``) answers the
-constant-message ``ReloadingError`` body plus the ``Retry-After`` header, and the
-leaving refusal (``answers_leaving``) answers the ``LeavingError`` body naming why the
-worker leaves. A route carrying several publishes one ``503`` admitting each of its bodies.
+The sources of a ``503`` are kept apart, because they answer with different bodies
+or mean different things. A route's ``error_statuses`` are the statuses it answers
+with the plain ``{"error": ...}`` envelope, so a declared ``503`` (an operation's
+``UnavailableError``) documents that envelope as a retriable refusal. The others are
+declared by flags: the reload gate (``reload_gated``) answers the constant-message
+``ReloadingError`` body plus the ``Retry-After`` header, and the leaving refusal
+(``answers_leaving``) answers the ``LeavingError`` body naming why the worker
+leaves, both retriable; a landed change's owed completion (``answers_completion_owed``)
+answers the ``CompletionOwedError`` body marked ``completion_owed``, described as
+landed, not retriable. This module owns the three shapes. A route carrying several
+publishes one ``503`` admitting each of its bodies and naming each meaning.
 
 Emission is OFFLINE by construction: the registry is populated purely by
 importing the router modules, so no database, Redis, or live config/manifest is
@@ -63,6 +66,7 @@ _SERIALIZATION: JsonSchemaMode = "serialization"
 _ERROR_SCHEMA = "Error"
 _RELOADING_ERROR_SCHEMA = "ReloadingError"
 _LEAVING_ERROR_SCHEMA = "LeavingError"
+_COMPLETION_OWED_ERROR_SCHEMA = "CompletionOwedError"
 
 _PATH_PARAM = re.compile(r"\{([^}:]+)(?::([^}]+))?\}")
 
@@ -89,11 +93,16 @@ _STATUS_DESCRIPTIONS: dict[int, str] = {
     500: "Internal server error.",
 }
 
-# What each ``503`` body says happened, in the order a route's one ``503`` slot lists its
-# bodies; the slot's description names the reason of each body it admits.
+# What each retriable ``503`` body says happened, in the order a route's one ``503`` slot lists
+# its bodies; the slot's description names the reason of each body it admits.
 _UNAVAILABLE_REASON = "the server cannot serve this request right now"
 _RELOADING_REASON = "the server is applying a config reload"
 _LEAVING_REASON = "this worker is leaving and begins no change"
+# The owed completion's ``503`` follows a change that landed, so it is no transient refusal.
+_COMPLETION_OWED_DESCRIPTION = (
+    'Marked "completion_owed", the answer is no refusal: a change the request made landed, and the '
+    "error names it and what is not done."
+)
 
 
 def _openapi_path(path: str) -> str:
@@ -131,9 +140,11 @@ def _operation_id(method: str, path: str) -> str:
     return f"{method.lower()}_{slug}"
 
 
-# Envelope schema names the emitter reserves for the shared ``{"error": ...}`` and
-# reloading responses; a request/response model may never claim one.
-_RESERVED_SCHEMA_NAMES = frozenset({_ERROR_SCHEMA, _RELOADING_ERROR_SCHEMA, _LEAVING_ERROR_SCHEMA})
+# Envelope schema names the emitter reserves for the shared error responses; a
+# request/response model may never claim one.
+_RESERVED_SCHEMA_NAMES = frozenset(
+    {_ERROR_SCHEMA, _RELOADING_ERROR_SCHEMA, _LEAVING_ERROR_SCHEMA, _COMPLETION_OWED_ERROR_SCHEMA}
+)
 
 
 def _assign_component(components: dict[str, Any], name: str, schema: dict[str, Any]) -> None:
@@ -369,29 +380,43 @@ def _error_response(status: int) -> dict[str, Any]:
 def _unavailable_response(meta: RouteMetadata) -> dict[str, Any] | None:
     """The route's one ``503`` slot, admitting the body of every source of a ``503`` it carries.
 
-    The sources: a declared ``503`` (``503`` in ``error_statuses``) answers the plain ``Error``
-    envelope; the reload gate (``reload_gated``) the constant-message ``ReloadingError`` body plus
-    the ``Retry-After`` header it stamps; the leaving refusal (``answers_leaving``) the
-    ``LeavingError`` body. One source publishes its body's ``$ref``; several publish ``anyOf`` —
-    not ``oneOf``: ``Error`` is open (it constrains only ``error``), so a reloading or leaving
-    body satisfies two branches, and under ``oneOf``, which demands exactly one match, the route's
-    own answer would fail its own spec. ``None`` for a route with no source.
+    The retriable sources: a declared ``503`` (``503`` in ``error_statuses``) answers the plain
+    ``Error`` envelope; the reload gate (``reload_gated``) the constant-message ``ReloadingError``
+    body plus the ``Retry-After`` header it stamps; the leaving refusal (``answers_leaving``) the
+    ``LeavingError`` body. A landed change's owed completion (``answers_completion_owed``) answers
+    the ``CompletionOwedError`` body and is described apart, since its change landed. One shape
+    publishes its body's ``$ref``; several publish ``anyOf`` — not ``oneOf``: ``Error`` is open (it
+    constrains only ``error``), so each other body satisfies two branches, and under
+    ``oneOf``, which demands exactly one match, the route's own answer would fail its own spec.
+    ``None`` for a route with no source.
     """
-    sources = [
-        (shape, reason)
-        for shape, reason, present in (
-            (_ERROR_SCHEMA, _UNAVAILABLE_REASON, 503 in meta.error_statuses),
-            (_RELOADING_ERROR_SCHEMA, _RELOADING_REASON, meta.reload_gated),
-            (_LEAVING_ERROR_SCHEMA, _LEAVING_REASON, meta.answers_leaving),
+    shapes = [
+        shape
+        for shape, present in (
+            (_ERROR_SCHEMA, 503 in meta.error_statuses),
+            (_RELOADING_ERROR_SCHEMA, meta.reload_gated),
+            (_LEAVING_ERROR_SCHEMA, meta.answers_leaving),
+            (_COMPLETION_OWED_ERROR_SCHEMA, meta.answers_completion_owed),
         )
         if present
     ]
-    if not sources:
+    if not shapes:
         return None
-    refs: list[dict[str, Any]] = [{"$ref": f"{_REF_PREFIX}{shape}"} for shape, _ in sources]
-    reasons = ", or ".join(reason for _, reason in sources)
+    reasons = ", or ".join(
+        reason
+        for reason, present in (
+            (_UNAVAILABLE_REASON, 503 in meta.error_statuses),
+            (_RELOADING_REASON, meta.reload_gated),
+            (_LEAVING_REASON, meta.answers_leaving),
+        )
+        if present
+    )
+    descriptions = [f"{reasons[0].upper()}{reasons[1:]}; retry shortly."] if reasons else []
+    if meta.answers_completion_owed:
+        descriptions.append(_COMPLETION_OWED_DESCRIPTION)
+    refs: list[dict[str, Any]] = [{"$ref": f"{_REF_PREFIX}{shape}"} for shape in shapes]
     response: dict[str, Any] = {
-        "description": f"{reasons[0].upper()}{reasons[1:]}; retry shortly.",
+        "description": " ".join(descriptions),
         "content": {"application/json": {"schema": refs[0] if len(refs) == 1 else {"anyOf": refs}}},
     }
     if meta.reload_gated:
@@ -451,20 +476,22 @@ def _operation(meta: RouteMetadata, method: str, schemas: _ComponentSchemas) -> 
     if parameters:
         operation["parameters"] = parameters
 
-    # A body-reading (write) method takes a JSON ``requestBody`` from its
-    # ``request_model`` in validation mode; a read method documents the model as query
-    # params instead.
+    # A body-reading (write) method takes a ``requestBody`` from its ``request_model`` in
+    # validation mode, under each media type the route reads it as; a read method documents
+    # the model as query params instead.
     if meta.request_model is not None and method_to_action(method) == "write":
+        body_schema = schemas.ref(meta.request_model, _VALIDATION)
         operation["requestBody"] = {
             "required": True,
-            "content": {"application/json": {"schema": schemas.ref(meta.request_model, _VALIDATION)}},
+            "content": {
+                media_type: {"schema": body_schema} for media_type in meta.request_media_types or ("application/json",)
+            },
         }
 
     if meta.authed:
         operation["security"] = [{_SECURITY_SCHEME: []}]
 
-    # A destructive route (an operation flagged ``destructive`` or a DELETE the
-    # adapter auto-forced) advertises it so a client can gate the call.
+    # A destructive route advertises it so a client can gate the call.
     if meta.destructive:
         operation["x-destructive"] = True
 
@@ -548,6 +575,26 @@ def build_openapi_spec() -> dict[str, Any]:
                         "Optional: absent when the error carries only a human-readable message."
                     ),
                 },
+                "field": {
+                    "type": "string",
+                    "description": "The request-body member a refusal is about, present on refusals that name one.",
+                },
+                "fields": {
+                    "type": "array",
+                    "description": (
+                        "The members of the request — its body's, or its query's — a validation refusal names: "
+                        "each one's location and the failure's type, never the value sent. Present on refusals "
+                        "that name them."
+                    ),
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "loc": {"type": "array", "items": {"anyOf": [{"type": "string"}, {"type": "integer"}]}},
+                            "type": {"type": "string"},
+                        },
+                        "required": ["loc", "type"],
+                    },
+                },
             },
             "required": ["error"],
         },
@@ -569,6 +616,18 @@ def build_openapi_spec() -> dict[str, Any]:
                 },
             },
             "required": ["error", "leaving"],
+        },
+        _COMPLETION_OWED_ERROR_SCHEMA: {
+            "type": "object",
+            "properties": {
+                "error": {"type": "string"},
+                "completion_owed": {
+                    "type": "boolean",
+                    "const": True,
+                    "description": "A change the request made landed; the error names it and what is not done.",
+                },
+            },
+            "required": ["error", "completion_owed"],
         },
     }
 

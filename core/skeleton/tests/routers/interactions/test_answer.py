@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
-import json
 from datetime import UTC, datetime, timedelta
 
+import pytest
 from tai42_contract.interactions import AnswerFormat, InteractionRequest
 
 from tai42_skeleton.interactions import InteractionStore
-from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.routers import interactions as router
 
-from ._harness import _identity, _json, _plain_request, _seed, _seed_addressed, make_request
+from ..._http_responses import response_error
+from ._harness import _identity, _plain_request, _seed, _seed_addressed, make_request
 
 
 async def test_answer_unknown_interaction_404(wired):
@@ -25,7 +25,7 @@ async def test_answer_external_rejected_400(wired):
     req = make_request("POST", path_params={"interaction_id": "i1"}, body=b'{"answer":"x"}')
     resp = await router.answer(req)
     assert resp.status_code == 400
-    assert "callback URL" in _json(resp)["error"]
+    assert "callback URL" in response_error(resp)
 
 
 async def test_answer_text_then_second_is_409(wired):
@@ -124,26 +124,40 @@ async def test_answer_lost_race_is_409(wired, monkeypatch):
     assert resp.status_code == 409
 
 
-async def test_answer_deeply_nested_object_400_not_500(wired):
-    # The human door shares the callback door's serialization guard: a FORM answer
-    # that passes a permissive schema but blows the serializer must 400, not 500.
-    schema = {"type": "object"}  # permissive: validates any object in O(1)
-    req = _plain_request(wired.store, AnswerFormat.FORM, payload={"schema": schema})
+@pytest.mark.parametrize("levels", [230, 3000])
+async def test_an_answer_too_deep_to_store_is_refused_400_naming_why_and_nothing_is_recorded(wired, levels):
+    req = _plain_request(wired.store, AnswerFormat.FORM, payload={"schema": {"type": "object"}})
     await wired.store.add(wired.fake, req, idle_ttl=86400)
-    nested: dict = {}
-    cur = nested
-    for _ in range(3000):
-        cur["a"] = {}
-        cur = cur["a"]
-    body = json.dumps({"answer": nested}).encode()
+    body = b'{"answer":' + b'{"a":' * levels + b"1" + b"}" * levels + b"}"
     resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=body))
     assert resp.status_code == 400
+    assert response_error(resp).startswith("the answer of interaction 'p1' cannot be stored and read back: ")
+    state = await wired.store.get_state(wired.fake, "p1")
+    assert state is not None
+    assert (state.status, state.response) == ("pending", None)
+
+
+@pytest.mark.parametrize(("number", "shown"), [("NaN", "nan"), ("Infinity", "inf"), ("-Infinity", "-inf")])
+async def test_an_answer_holding_a_non_finite_number_is_refused_400_naming_why_and_nothing_is_recorded(
+    wired, number, shown
+):
+    # The body parses (Python's JSON reader takes these tokens), but JSON cannot carry the number:
+    # the answer is refused rather than recorded as null, and the ask stays pending.
+    req = _plain_request(wired.store, AnswerFormat.FORM, payload={"schema": {"type": "object"}})
+    await wired.store.add(wired.fake, req, idle_ttl=86400)
+    body = b'{"answer":{"x":[1.5,' + number.encode() + b"]}}"
+    resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=body))
+    assert resp.status_code == 400
+    assert response_error(resp) == f"the answer of interaction 'p1' holds a number JSON cannot carry ({shown})"
+    state = await wired.store.get_state(wired.fake, "p1")
+    assert state is not None
+    assert (state.status, state.response) == ("pending", None)
 
 
 async def test_answer_invalid_json_body_400(wired):
     resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=b"not json"))
     assert resp.status_code == 400
-    assert _json(resp)["error"] == "invalid JSON body"
+    assert response_error(resp) == "invalid JSON body"
 
 
 async def test_answer_missing_answer_key_400(wired):
@@ -151,56 +165,61 @@ async def test_answer_missing_answer_key_400(wired):
     assert resp.status_code == 400
 
 
-async def test_audience_holder_answers_addressed_200(wired):
-    await _seed_addressed(wired, "ad", "gad", "keyA")
+def _answer(iid: str):
+    return router.answer(make_request("POST", path_params={"interaction_id": iid}, body=b'{"answer":"x"}'))
+
+
+async def test_the_key_of_an_ask_answers_it_200(wired):
+    await _seed_addressed(wired, "ad", "gad", "alice", key="keyA")
     with _identity(user_id="keyA", owner="alice"):
-        resp = await router.answer(make_request("POST", path_params={"interaction_id": "ad"}, body=b'{"answer":"x"}'))
+        resp = await _answer("ad")
     assert resp.status_code == 200
 
 
-async def test_other_restricted_answers_addressed_403(wired):
-    # Addressed to keyA; a DIFFERENT key keyB (even were it same-owner) is denied.
-    await _seed_addressed(wired, "ad", "gad", "keyA")
-    with _identity(user_id="keyB", owner="bob"):
-        resp = await router.answer(make_request("POST", path_params={"interaction_id": "ad"}, body=b'{"answer":"x"}'))
+async def test_a_sibling_key_answers_an_ask_of_another_key_403(wired):
+    # The ask's key is keyA; a DIFFERENT key keyB of the same owner is denied.
+    await _seed_addressed(wired, "ad", "gad", "alice", key="keyA")
+    with _identity(user_id="keyB", owner="alice"):
+        resp = await _answer("ad")
     assert resp.status_code == 403
-    assert _json(resp)["error"] == "interaction is addressed to another identity"
+    assert response_error(resp) == "interaction is addressed to another identity"
 
 
-async def test_unrestricted_answers_addressed_200(wired):
-    # The operator can always unblock a stuck addressed question.
-    await _seed_addressed(wired, "ad", "gad", "alice")
-    with _identity(user_id="op1", owner=None):
-        resp = await router.answer(make_request("POST", path_params={"interaction_id": "ad"}, body=b'{"answer":"x"}'))
+async def test_the_addressed_account_answers_its_ask_and_is_recorded_as_the_answerer_200(wired):
+    await _seed_addressed(wired, "ad", "gad", "alice", key="keyA")
+    with _identity(user_id="alice"):
+        resp = await _answer("ad")
     assert resp.status_code == 200
-
-
-async def test_unrestricted_answers_unaddressed_200(wired):
-    await _seed_addressed(wired, "un", "gun", None)
-    with _identity(user_id="op1", owner=None):
-        resp = await router.answer(make_request("POST", path_params={"interaction_id": "un"}, body=b'{"answer":"x"}'))
-    assert resp.status_code == 200
-
-
-async def test_restricted_answers_unaddressed_403(wired):
-    await _seed_addressed(wired, "un", "gun", None)
-    with _identity(user_id="keyA", owner="alice"):
-        resp = await router.answer(make_request("POST", path_params={"interaction_id": "un"}, body=b'{"answer":"x"}'))
-    assert resp.status_code == 403
-    assert _json(resp)["error"] == "restricted identities may answer only interactions addressed to them"
-
-
-async def test_answer_no_auth_records_namespaced_sentinel(wired):
-    # With access control disabled no caller identity is bound; the recorded
-    # ``answered_by`` is the reserved namespaced sentinel, not a bare "anonymous"
-    # that could collide with a real user id.
-    await wired.store.add(wired.fake, _plain_request(wired.store, AnswerFormat.TEXT), idle_ttl=86400)
-    resp = await router.answer(make_request("POST", path_params={"interaction_id": "p1"}, body=b'{"answer":"hi"}'))
-    assert resp.status_code == 200
-    state = await wired.store.get_state(wired.fake, "p1")
+    state = await wired.store.get_state(wired.fake, "ad")
     assert state is not None
     assert state.response is not None
-    assert state.response.answered_by == "system:no-auth"
-    assert state.response.answered_by == ops._NO_AUTH_ANSWERED_BY
-    # The sentinel is namespaced (``system:`` prefix), so it can't be a real id.
-    assert ops._NO_AUTH_ANSWERED_BY.startswith("system:")
+    assert state.response.answered_by == "alice"
+
+
+@pytest.mark.parametrize(
+    ("user_id", "is_admin"), [("bob", False), ("root", True)], ids=["a-member", "an-administrator"]
+)
+async def test_another_caller_answers_an_addressed_ask_403(wired, user_id, is_admin):
+    await _seed_addressed(wired, "ad", "gad", "alice")
+    with _identity(user_id=user_id, is_admin=is_admin):
+        resp = await _answer("ad")
+    assert resp.status_code == 403
+    assert response_error(resp) == "interaction is addressed to another identity"
+
+
+async def test_an_administrator_answers_an_unaddressed_ask_200(wired):
+    await _seed_addressed(wired, "un", "gun", None)
+    with _identity(user_id="op1", is_admin=True):
+        resp = await _answer("un")
+    assert resp.status_code == 200
+
+
+@pytest.mark.parametrize(
+    ("user_id", "owner"), [("alice", None), ("keyA", "alice")], ids=["a-member-s-account", "a-member-s-key"]
+)
+async def test_a_member_answers_an_unaddressed_ask_403(wired, user_id, owner):
+    await _seed_addressed(wired, "un", "gun", None)
+    with _identity(user_id=user_id, owner=owner):
+        resp = await _answer("un")
+    assert resp.status_code == 403
+    assert response_error(resp) == "interaction is addressed to the administrators"

@@ -22,11 +22,18 @@ from tai42_contract.backend import (
     SCHEDULE_CADENCE_ADAPTER,
     SCHEDULE_CADENCE_KEY,
     SCHEDULE_EXTENSION,
+    SCHEDULE_KIND,
     SCHEDULE_NAME_KEY,
 )
 from tai42_contract.extensions import ExtensionKind
+from tai42_contract.ownership import created_ownership
 from tai42_kit.utils.data import makefun_func_name
-from tai42_kit.utils.schedule_subject import SCHEDULE_STAMPED_DOOR_OPTS, SCHEDULE_STATE_BINDING_REQUEST_KEY
+from tai42_kit.utils.schedule_subject import (
+    SCHEDULE_STAMPED_DOOR_OPTS,
+    SCHEDULE_STATE_BINDING_REQUEST_KEY,
+)
+
+from tai42_skeleton.ownership import creating_owner
 
 _BACKEND_MODULE = "tests.app._fixtures.schedule_tools"
 
@@ -62,11 +69,15 @@ def schedule_task(func: Callable[..., Any], name: str, description: str) -> Call
         cadence = SCHEDULE_CADENCE_ADAPTER.validate_python(kwargs.pop(SCHEDULE_CADENCE_KEY))
         stored = {key: value for key, value in kwargs.items() if value is not None}
         captured_schedules.append({"name": schedule_name, "cadence": cadence, "kwargs": dict(stored)})
+        existing = backend.store.get(schedule_name)
         backend.store[schedule_name] = {
             "args": list(args),
             "kwargs": {**stored, backend.TOOL_NAME_KEY: name},
             "cadence": cadence.model_dump(mode="json"),
-            "enabled": True,
+            "paused": False,
+            "ownership": created_ownership(creating_owner(SCHEDULE_KIND))
+            if existing is None
+            else existing["ownership"],
         }
         return {"scheduled": schedule_name}
 

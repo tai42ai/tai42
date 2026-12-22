@@ -9,9 +9,9 @@ yielded by the turn body under a cooperative yield — it delivers nothing, so t
 the first successor turn that delivers prepends it, exactly once.
 
 The greeting is due on every door whose accept builds a multichannel context and creates the person row:
-the CHANNEL door (``turn/intake.py`` ``accept``, ``door="channel"`` — twilio/whatsapp/web), the API door
-(``turn/api_door.py``, ``door="api"``), and the interactions inbound-answer BRIDGE arm (which reaches the
-same ``accept`` seam). The EVENT door is excluded: it runs no person-WRITE path and mints no greeting
+the CHANNEL door (``turn/intake.py`` ``accept``, a ``channel:<name>`` door — twilio/whatsapp/web), the API
+door (``turn/api_door.py``, ``api:conversations-messages``), and the interactions inbound-answer BRIDGE arm
+(which reaches the same ``accept`` seam). The EVENT door is excluded: it runs no person-WRITE path and mints no greeting
 (``turn/target.py`` — "no provisional mint, no greeting"). These legs cover cancel and yield on the
 channel door and cancel on the API and bridge doors; the greeting template is a fixed string so the
 delivered greeting message is exact.
@@ -27,26 +27,19 @@ from urllib.parse import urlencode
 import pytest
 
 from tai42_e2e.manifests import BRIDGE_TWILIO_CLIENT
-from tai42_e2e.settings import HarnessSettings
+from tai42_e2e.probe_records import wait_decoded_records
 from tai42_e2e.waiting import wait_for_async
 
 from ._bridge_support import (
     TWILIO_INBOUND_PATH,
     BridgeHarness,
+    create_web_tool_route,
+    open_visitor,
     post_inbound,
-    wait_probe_record,
     wait_record_status,
     wait_send_to,
 )
-from ._overlap_support import (
-    create_web_tool_route,
-    joined,
-    open_visitor,
-    probe_start_expr,
-    reply_matching,
-    send_web,
-    yield_start_expr,
-)
+from ._overlap_support import joined, probe_start_expr, reply_matching, send_web, yield_start_expr
 
 _PROBE = "e2e_overlap_probe"
 _YIELD = "e2e_overlap_yield"
@@ -93,7 +86,7 @@ async def test_greeting_rides_the_successor_when_a_first_contact_turn_is_cancell
     # 1. Message 1 is the first contact: its person row is created, its greeting minted and owed, and
     #    its turn holds at the probe barrier.
     id1 = await send_web(web, t1)
-    await wait_probe_record(bridge, marker)
+    await wait_decoded_records(bridge.stack, marker)
 
     # 2. Two newer messages cancel the held first-contact turn; message 3's turn survives and answers.
     id2 = await send_web(web, t2)
@@ -145,7 +138,7 @@ async def test_greeting_rides_the_successor_when_a_first_contact_turn_yields_on_
     # 1. Message 1 is the first contact: its greeting is minted and owed. Its turn gathers, records its
     #    ``entered`` barrier, and begins watching the pending seam.
     id1 = await send_web(web, t1)
-    await wait_probe_record(bridge, f"{marker}:entered")
+    await wait_decoded_records(bridge.stack, f"{marker}:entered")
 
     # 2. A newer message lands pending; message 1 reads it and yields its turn to it.
     id2 = await send_web(web, t2)
@@ -180,7 +173,7 @@ async def test_greeting_rides_the_successor_on_the_api_door_when_the_first_conta
     await bridge.create_tool_api_route(
         route_name=route_name,
         tool=_PROBE,
-        execution_key=exec_key,
+        runs_as=exec_key,
         callback_url=_UNREACHABLE_CALLBACK,
         start_expr=probe_start_expr(marker, hold_seconds=_DOOR_HOLD_SECONDS),
         overlap={"running": "cancel", "deliver": "one"},
@@ -232,10 +225,7 @@ async def test_greeting_rides_the_successor_on_the_api_door_when_the_first_conta
     assert record["successor_id"] == data2["message_id"]
 
 
-@pytest.mark.skipif(
-    HarnessSettings().is_real("twilio"),
-    reason="FakeTwilio is the 'twilio' mock leg; the real leg runs under TAI_E2E_REAL",
-)
+@pytest.mark.leg("mock", "twilio")
 @pytest.mark.needs("kind:channels:twilio", "helper:twilio")
 async def test_greeting_rides_the_successor_on_the_bridge_door_when_the_first_contact_turn_is_cancelled(
     bridge: BridgeHarness, uniq: Callable[[str], str]
@@ -254,7 +244,7 @@ async def test_greeting_rides_the_successor_on_the_bridge_door_when_the_first_co
     await bridge.create_tool_channel_route(
         route_name=route_name,
         tool=_PROBE,
-        execution_key=exec_key,
+        runs_as=exec_key,
         channel="twilio",
         our_identity=identity,
         start_expr=probe_start_expr(marker, hold_seconds=_DOOR_HOLD_SECONDS),
@@ -268,7 +258,7 @@ async def test_greeting_rides_the_successor_on_the_bridge_door_when_the_first_co
     #    that turn holds at the probe barrier.
     inbound1 = bridge.twilio_inbound(our_identity=identity, client=client, text=t1, port=port)
     assert (await post_inbound(bridge.stack, TWILIO_INBOUND_PATH, inbound1, port=port)).status_code == 204
-    await wait_probe_record(bridge, marker)
+    await wait_decoded_records(bridge.stack, marker)
 
     # 2. A newer bridged inbound cancels the held turn; its own turn survives and replies.
     inbound2 = bridge.twilio_inbound(our_identity=identity, client=client, text=t2, port=port)

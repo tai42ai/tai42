@@ -15,6 +15,7 @@ from tai42_e2e import wait_absent_async, wait_for_async
 from tai42_e2e._threaded import ThreadedServer
 from tai42_e2e.channel_stubs import FakeTwilio, FakeWhatsApp, ReceiptDoor
 from tai42_e2e.ports import allocate_port
+from tai42_e2e.started_servers import started
 
 pytestmark = pytest.mark.needs("no-stack")
 
@@ -51,32 +52,17 @@ class _Door:
 
 @pytest.fixture
 def door() -> Iterator[_Door]:
-    door = _Door()
-    door.start()
-    try:
-        yield door
-    finally:
-        door.stop()
+    yield from started(_Door())
 
 
 @pytest.fixture
 def whatsapp() -> Iterator[FakeWhatsApp]:
-    stub = FakeWhatsApp()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from started(FakeWhatsApp())
 
 
 @pytest.fixture
 def twilio() -> Iterator[FakeTwilio]:
-    stub = FakeTwilio()
-    stub.start()
-    try:
-        yield stub
-    finally:
-        stub.stop()
+    yield from started(FakeTwilio())
 
 
 async def _whatsapp_send(stub: FakeWhatsApp, body: str) -> str:

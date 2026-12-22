@@ -18,6 +18,7 @@ from typing import Any
 import pytest
 from redis.exceptions import ResponseError
 from tai42_contract.conversations import Person, PersonAddress
+from tai42_kit.clients.testing import client_ctx_yielding
 
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations.persons import ConversationPersonStore
@@ -25,7 +26,7 @@ from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.thread_ids import person_thread_id, route_thread_id
 from tai42_skeleton.operations.errors import ConflictError
 
-from .fake_record_redis import FakeRecordRedis, make_record_client_ctx
+from .fake_record_redis import FakeRecordRedis
 
 _THREAD = route_thread_id("line", "+15550002001")
 _OTHER = route_thread_id("line", "+15550005001")
@@ -91,7 +92,7 @@ def store(request, monkeypatch) -> Store:
         return Store(persons=env.manager.persons, client=env.redis, torn=ResponseError)
     monkeypatch.setenv("CONVERSATIONS_REDIS_URL", "redis://localhost:1/0")
     fake = FakeRecordRedis()
-    monkeypatch.setattr(persons_module, "client_ctx", make_record_client_ctx(fake))
+    monkeypatch.setattr(persons_module, "client_ctx", client_ctx_yielding(fake))
     return Store(persons=ConversationPersonStore(ConversationsSettings()), client=fake, torn=RuntimeError)
 
 
@@ -189,9 +190,8 @@ async def test_a_thread_that_is_not_route_keyed_is_refused(store):
 
 def _person(person_id: str) -> Person:
     address = PersonAddress(
-        door="channel",
+        door="channel:twilio",
         routes=["line"],
-        channel="twilio",
         our_identity="+15550001111",
         address="+15550002001",
         linked_at=datetime.now(UTC),

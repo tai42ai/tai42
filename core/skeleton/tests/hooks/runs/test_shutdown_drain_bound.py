@@ -13,9 +13,11 @@ import logging
 from types import SimpleNamespace
 
 import pytest
+from tai42_kit.time_testing import in_virtual_time
 
 from tai42_skeleton.hooks.runs import runtime
 from tai42_skeleton.hooks.runs.sweep import shutdown_drain_seconds, stop_hook_runs_sweep
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
 _GRACE = 0.2
 
@@ -61,6 +63,7 @@ def test_the_declared_drain_is_twice_the_grace(attempts: dict[str, asyncio.Task[
     assert shutdown_drain_seconds() == 2 * _GRACE
 
 
+@in_virtual_time
 async def test_a_healthy_stop_ends_within_the_declared_drain_with_no_error(
     attempts: dict[str, asyncio.Task[None]], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -73,11 +76,12 @@ async def test_a_healthy_stop_ends_within_the_declared_drain_with_no_error(
     await stop_hook_runs_sweep()
     elapsed = loop.time() - started
 
-    assert elapsed < shutdown_drain_seconds()
+    assert elapsed == pytest.approx(1.5 * _GRACE)
     assert all(task.done() for task in attempts.values())
     assert not [r for r in caplog.records if r.levelno >= logging.ERROR]
 
 
+@in_virtual_time
 async def test_an_attempt_ignoring_its_cancel_is_reported_before_the_third_wait(
     attempts: dict[str, asyncio.Task[None]], caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -99,12 +103,10 @@ async def test_an_attempt_ignoring_its_cancel_is_reported_before_the_third_wait(
     finally:
         logging.getLogger("tai42_skeleton.hooks.runs.sweep").removeHandler(stamp)
         # The stand-in honours a third cancel.
-        wedged.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await wedged
+        await cancel_and_wait(wedged)
 
-    # The first ERROR lands once the declared drain is spent, before the third grace begins.
+    # The first ERROR lands as the declared drain is spent, before the third grace begins.
     [first] = first_error_at
-    assert shutdown_drain_seconds() <= first - started < shutdown_drain_seconds() + _GRACE
+    assert first - started == pytest.approx(shutdown_drain_seconds())
     errors = [r for r in caplog.records if r.levelno >= logging.ERROR]
     assert len(errors) == 2

@@ -129,6 +129,26 @@ def test_error_result_is_not_cached_and_is_returned(monkeypatch):
     asyncio.run(scenario())
 
 
+def test_an_awaitable_a_plain_tool_returns_is_awaited_and_its_result_cached():
+    calls = 0
+
+    async def answer(text: str) -> str:
+        nonlocal calls
+        calls += 1
+        return text.upper()
+
+    def backing(text: str):
+        return answer(text)
+
+    cached = cache(backing, "backing", "desc")
+
+    async def scenario() -> list[str]:
+        return [await cached("hi"), await cached("hi")]
+
+    assert asyncio.run(scenario()) == ["HI", "HI"]
+    assert calls == 1
+
+
 def test_single_flight_runs_backing_once():
     calls = 0
 

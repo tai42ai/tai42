@@ -34,6 +34,7 @@ from tai42_skeleton.marketplace.environments.targets import PlacedPin, place_row
 from tai42_skeleton.marketplace.errors import PluginMigrationError
 from tai42_skeleton.marketplace.manifest_patch import ProvidesUndo
 from tai42_skeleton.marketplace.pip import PipRunner, run_pip
+from tai42_skeleton.marketplace.skill_files import WrittenSkillFolders
 from tai42_skeleton.marketplace.store import MarketplaceInstallStore
 
 logger = logging.getLogger(__name__)
@@ -120,16 +121,19 @@ class _InstallerBase:
         change: OperationChange | None,
         provides_undo: ProvidesUndo | None,
         env_written: env_apply.EnvWrite | None,
+        written_folders: WrittenSkillFolders | None,
     ) -> str | None:
-        """Reverse the operation's environment swap, manifest patch and env write (:func:`unwind.unwind_operation`).
+        """Reverse the operation's environment swap, manifest patch, env write and created skill folders.
 
-        A FRESH ``svc`` + ``cm`` are reached, since a prior reload may have swapped app internals.
+        The reversal is :func:`unwind.unwind_operation`'s. A FRESH ``svc`` + ``cm`` are reached,
+        since a prior reload may have swapped app internals.
         """
         return await unwind.unwind_operation(
             step_error,
             change=change,
             provides_undo=provides_undo,
             env_written=env_written,
+            written_folders=written_folders,
             svc=self._svc(),
             cm=self._cm(),
         )

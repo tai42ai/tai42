@@ -19,7 +19,8 @@ from tai42_skeleton.conversations.target_config import ConversationTargetConfigS
 class DoorFlipRefusedError(Exception):
     """Raised by :meth:`BaseConversationsManager.put_route` when a door flip would strand held threads.
 
-    The write would change the ``door`` of a route that already holds threads.
+    The write would change the door KIND (``api`` ↔ ``channel``) of a route that already holds
+    threads; a change of channel keeps the kind and is written.
     Carries what the refusing step read, so the caller's operator-facing message
     names the state the write was actually refused against and not a count read a
     round trip earlier.
@@ -38,7 +39,7 @@ class BaseConversationsManager(ABC):
     """The routing-row store — keyspace 4 of the conversation bridge.
 
     The durable, backed-up mapping from an inbound door to the agent a turn runs and
-    the execution key it runs AS. The in-memory backend refuses every operation with
+    the runs_as key it runs AS. The in-memory backend refuses every operation with
     a loud 501.
 
     Also the one place every conversations store is served from: each accessor builds its
@@ -105,11 +106,21 @@ class BaseConversationsManager(ABC):
         existing row of the same name.
 
         Raise :class:`DoorFlipRefusedError` — writing nothing — when the row already stored
-        under that name carries a DIFFERENT ``door`` and the route's thread index is not
-        empty. The stored door, the thread count and the write are ONE step: the two doors
-        key their threads differently, so a flip that landed while a first message was
-        opening a thread would lock that thread's owner out of a transcript they own, and
-        the revert would then be refused too.
+        under that name carries a door of a DIFFERENT KIND (``api`` ↔ ``channel``) and the
+        route's thread index is not empty; a change of channel keeps the kind and is written.
+        The stored door kind, the thread count and the write are ONE step: the two kinds key
+        their threads differently, so a flip that landed while a first message was opening a
+        thread would lock that thread's owner out of a transcript they own, and the revert
+        would then be refused too.
+        """
+        ...
+
+    @abstractmethod
+    async def rewrite_route(self, route: ConversationRoute) -> bool:
+        """Replace the stored row ``route`` names with ``route``, its door unchanged; ``False`` when none is stored.
+
+        The write of a route whose definition is unchanged — its ownership fields rewritten — so it
+        takes none of the route write service's rules and never stores a route a delete removed.
         """
         ...
 

@@ -21,6 +21,7 @@ from pathlib import Path
 import httpx
 import pytest
 from tai42_kit.net import UrlGuardError
+from tai42_kit.time_testing import in_virtual_time
 
 from tai42_skeleton.marketplace import pip as pip_module
 from tai42_skeleton.marketplace.errors import (
@@ -356,6 +357,7 @@ async def test_run_pip_nonzero_raises_pip_failed_carrying_argv_code_output(monke
     assert exc.value.output == "resolution failed"
 
 
+@in_virtual_time
 async def test_run_pip_cancel_kills_process_group_and_awaits_child(monkeypatch: pytest.MonkeyPatch) -> None:
     proc = _FakeProc(hang=True)
     _patch_exec(monkeypatch, proc)
@@ -372,6 +374,7 @@ async def test_run_pip_cancel_kills_process_group_and_awaits_child(monkeypatch: 
     assert proc.waited is True
 
 
+@in_virtual_time
 async def test_run_pip_cancel_swallows_process_lookup_race(monkeypatch: pytest.MonkeyPatch) -> None:
     proc = _FakeProc(hang=True)
     _patch_exec(monkeypatch, proc)

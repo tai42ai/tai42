@@ -7,6 +7,7 @@ import asyncio
 import pytest
 
 from tai42_kit.sandbox import read_while_feeding
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
 
 class _Pipe:
@@ -28,7 +29,7 @@ class _Pipe:
 
 async def test_the_feed_and_the_read_run_together_so_a_full_pipe_never_blocks_the_feed() -> None:
     pipe = _Pipe(capacity=2)
-    async with asyncio.timeout(5):
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
         await read_while_feeding(pipe.drain, pipe.feed)
     assert pipe.read == list(range(10))
 

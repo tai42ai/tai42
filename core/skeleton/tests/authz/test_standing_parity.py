@@ -1,7 +1,7 @@
 """Every door reads a principal's standing the same way: one table of principals through every door.
 
 The doors: the HTTP edge (backend + resource guard), the tool edge for a request, the
-agent-run fire door, the execution-key assert, the bind scan (the key assert plus the
+key authority assert, the bind scan (the key assert plus the
 token-free evaluability read), the capability projection, the operations caller resolution,
 and claim-link creation. A principal with no standing — disabled, or owned by a disabled or
 policy-less owner — is refused at every door; a credential whose owner claim is not the
@@ -16,42 +16,45 @@ from typing import Any, cast
 
 import pytest
 from fastmcp.server.auth import AccessToken
-from starlette.middleware.authentication import AuthenticationMiddleware
 from starlette.responses import PlainTextResponse
 from starlette.types import Message
 from tai42_contract.access_control import (
     KEY_FINGERPRINT_CLAIM,
     OWNER_USER_ID_CLAIM,
-    reset_request_user_id,
-    set_request_user_id,
 )
 from tai42_contract.app import tai42_app
+from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.access_control import api_key_lifecycle, policy_version, projection
 from tai42_skeleton.access_control import claim_links as claim_links_module
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
+from tai42_skeleton.access_control import projection
 from tai42_skeleton.access_control.adapter import handle_auth_error
 from tai42_skeleton.access_control.backend import AccessControlAuthBackend
 from tai42_skeleton.access_control.claim_links import ClaimLinkError, create_claim_link
+from tai42_skeleton.access_control.decision import AccessDecisionMiddleware
 from tai42_skeleton.access_control.middleware import ResourceGuardMiddleware
 from tai42_skeleton.access_control.policy import policy_enforcer
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.access_control.verifier import AccessControlVerifier
 from tai42_skeleton.authz import check
 from tai42_skeleton.authz.execution import (
-    ExecutionKeyAuthorityError,
-    ExecutionKeyScan,
-    assert_key_carries_authority,
-    authorize_execution_agent_run,
+    IdentityAuthorityError,
+    RunsAsScan,
+    assert_identity_carries_authority,
 )
 from tai42_skeleton.authz.identity import CallerIdentity
 from tai42_skeleton.operations import OperationRegistry, operation
 from tai42_skeleton.operations._authority import resolve_caller
+from tai42_skeleton.operations.decorator import operation_metadata_of
 from tai42_skeleton.operations.errors import PermissionDeniedError
 
-from ..access_control.conftest import FakeAccessControlPg, FakeRedis, make_client_ctx, make_pg_ctx
-from .conftest import _FakeApp
+from .._fakes.access_control_gate import set_access_control
+from .._fakes.caller_identity import bound_caller_identity
+from ..access_control.conftest import (
+    FakeAccessControlPg,
+    FakeRedis,
+    _FakeApp,
+    install_access_control_stores,
+)
 
 _TRUE = {"content": "true"}
 
@@ -76,17 +79,13 @@ def _fingerprint(principal: str) -> str:
 
 @pytest.fixture
 def table(monkeypatch: pytest.MonkeyPatch) -> Iterator[FakeAccessControlPg]:
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+    """The principals' standing table over a faked policy store, under access control on."""
+    set_access_control(monkeypatch, enable=True)
     pg = FakeAccessControlPg()
     redis = FakeRedis()
-    rctx = make_client_ctx(redis)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
-    monkeypatch.setattr(policy_module, "client_ctx", rctx)
-    monkeypatch.setattr(api_key_lifecycle, "client_ctx", rctx)
-    monkeypatch.setattr(policy_version, "client_ctx", rctx)
-    monkeypatch.setattr(claim_links_module, "client_ctx", rctx)
+    install_access_control_stores(monkeypatch, pg, redis)
+    monkeypatch.setattr(claim_links_module, "client_ctx", client_ctx_yielding(redis))
     monkeypatch.setattr(projection, "_registry_routes", list)
-    monkeypatch.setattr(projection, "_all_agent_names", list)
     monkeypatch.setattr(projection, "_mintable", lambda: False)
 
     async def _no_mounts() -> dict:
@@ -146,7 +145,7 @@ async def _http(principal: str) -> bool:
     guard = ResourceGuardMiddleware(
         endpoint, AccessControlVerifier(settings, providers=[]), settings.public_resource_id
     )
-    app = AuthenticationMiddleware(
+    app = AccessDecisionMiddleware(
         guard,
         backend=AccessControlAuthBackend(cast("AccessControlVerifier", _Verifier()), settings),
         on_error=handle_auth_error,
@@ -182,7 +181,7 @@ async def _tool_edge(principal: str) -> bool:
     async def read_things(**_: Any) -> dict:
         return {}
 
-    meta = reg.get("read_things")
+    meta = operation_metadata_of(read_things)
     meta.route_template = "/api/things/read"
     meta.http_method = "POST"
     identity = CallerIdentity(user_id=principal, claims=_verified_claims(principal), effective_scopes=("*",))
@@ -193,31 +192,20 @@ async def _tool_edge(principal: str) -> bool:
     return True
 
 
-async def _agent_run_fire(principal: str) -> bool:
-    identity = CallerIdentity(
-        user_id=principal, claims=_fire_claims(principal), execution_key_fingerprint=_fingerprint(principal)
-    )
-    try:
-        await authorize_execution_agent_run(identity, "faker", settings=_settings())
-    except PermissionDeniedError:
-        return False
-    return True
-
-
 async def _key_assert(principal: str) -> bool:
     try:
-        await assert_key_carries_authority(
+        await assert_identity_carries_authority(
             policy_enforcer(_settings()), principal, bound_fingerprint=_fingerprint(principal)
         )
-    except ExecutionKeyAuthorityError:
+    except IdentityAuthorityError:
         return False
     return True
 
 
 async def _bind_scan(principal: str) -> bool:
     try:
-        await ExecutionKeyScan().assert_usable(principal, bound_fingerprint=_fingerprint(principal))
-    except ExecutionKeyAuthorityError:
+        await RunsAsScan().assert_usable("hook", principal, bound_fingerprint=_fingerprint(principal))
+    except IdentityAuthorityError:
         return False
     return True
 
@@ -231,13 +219,11 @@ async def _projection(principal: str) -> bool:
 
 
 async def _caller(principal: str) -> bool:
-    token = set_request_user_id(principal)
     try:
-        await resolve_caller()
+        with bound_caller_identity(principal):
+            await resolve_caller()
     except PermissionDeniedError:
         return False
-    finally:
-        reset_request_user_id(token)
     return True
 
 
@@ -245,7 +231,7 @@ async def _claim_link(principal: str, monkeypatch: pytest.MonkeyPatch) -> bool:
     monkeypatch.setattr(claim_links_module, "_verifier", lambda _settings: _Verifier())
     try:
         await create_claim_link(
-            api_key=principal, caller_id="admin", caller_is_admin=True, caller_owner_claim=None, ttl_seconds=None
+            api_key=principal, caller_id="admin", caller_is_admin=True, caller_principal="admin", ttl_seconds=None
         )
     except ClaimLinkError as exc:
         if exc.status != 400:
@@ -257,7 +243,6 @@ async def _claim_link(principal: str, monkeypatch: pytest.MonkeyPatch) -> bool:
 _DOORS: dict[str, Callable[..., Awaitable[bool]]] = {
     "http": _http,
     "tool-edge": _tool_edge,
-    "agent-run-fire": _agent_run_fire,
     "key-assert": _key_assert,
     "bind-scan": _bind_scan,
     "projection": _projection,

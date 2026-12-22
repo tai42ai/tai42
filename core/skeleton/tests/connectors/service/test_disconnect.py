@@ -1,40 +1,47 @@
-"""Tear down a connection: upstream revoke policy, local purge, and the lock that keeps
-an in-flight patch from stranding manifest entries against a deleted record."""
+"""Tear down a connection: upstream revoke policy, local purge, and the lock that keeps an
+in-flight patch from writing the record back after it was purged; and the slot claim's purge of a
+lapsed holder, the same removal, before the write that claims its slot."""
 
 from __future__ import annotations
 
 import asyncio
+import logging
 from contextlib import asynccontextmanager
 
 import pytest
+from tai42_contract.connectors.models import ConnectionRecord
+from tai42_contract.connectors.service import ConnectionConflictError
+from tai42_kit.time_testing import park_until
 
 from tai42_skeleton.connectors.oauth import client as oauth_client
+from tai42_skeleton.connectors.providers import registry
 from tai42_skeleton.connectors.service.connection_service import (
     ConnectionNotFoundError,
     disconnect,
     patch_sub_services,
+    start_connect,
+    start_reconnect,
+    write_sharing,
 )
 
-from ..conftest import CID, make_noauth_record, make_oauth_record
-from .conftest import _FANOUT, ORIGIN, REDIRECT
+from ..conftest import CID, CID2, OWNER, make_form_record, make_oauth_record
+from .conftest import (
+    ORIGIN,
+    PURGE_LOGGER,
+    assert_one_purge_warning,
+    hold_the_private_slot,
+    install_in_place,
+    recording_order,
+    two_way_descriptor,
+)
 
 
 async def test_disconnect_no_auth_skips_revoke(harness):
-    cs_mod, records, store, _, events, providers = harness
-    records[CID] = make_noauth_record()
-    # Seed the connection's managed entry so disconnect is observed removing it.
-    cs_mod.ConfigService.from_app().seed(
-        descriptor=providers["widgets"], enabled_sub_services=["search"], alias="main", connection_id=CID
-    )
+    _, records, store, _, _, _ = harness
+    records[CID] = make_form_record()
     result = await disconnect(connection_id=CID)
     assert result.upstream_revoke_outcome == "skipped"
     assert CID in store.deleted
-    # The managed entry left through the pipeline (validate + reload + broadcast).
-    assert events["removed"] == ["widgets_search_main"]
-    assert result.removed_manifest_entries == ["widgets_search_main"]
-    assert cs_mod.ConfigService.from_app().doc["mcp"] == []
-    # A disconnect always removes managed entries through the pipeline ⇒ fleet report.
-    assert result.fanout == _FANOUT
 
 
 async def test_disconnect_oauth_revokes(harness, monkeypatch):
@@ -48,19 +55,25 @@ async def test_disconnect_oauth_revokes(harness, monkeypatch):
     result = await disconnect(connection_id=CID)
     assert result.upstream_revoke_outcome == "success"
     assert CID in store.deleted
-    # The oauth disconnect removes managed entries through the pipeline ⇒ fleet report.
-    assert result.fanout == _FANOUT
+
+
+async def test_disconnect_of_a_revoked_oauth_record_holding_no_grant_sends_no_revoke(harness, monkeypatch):
+    _, records, store, _, _, _ = harness
+    records[CID] = make_oauth_record(connection_id=CID).rewritten(
+        {"state": "revoked", "access_token": None, "refresh_token": None, "access_token_expires_at": None}
+    )
+    order = recording_order(monkeypatch, store)
+    result = await disconnect(connection_id=CID)
+    assert result.upstream_revoke_outcome == "skipped"
+    assert order == [("delete", CID)]
 
 
 async def test_disconnect_with_failed_revoke_still_purges_locally(harness, monkeypatch):
     """A best-effort upstream revoke that reports failure (not a raise) must not
-    block the local purge — the blob and manifest entries are removed regardless,
+    block the local purge — the record is removed regardless,
     and the failed outcome is surfaced on the result."""
-    cs_mod, records, store, _, events, providers = harness
+    _, records, store, _, _, _ = harness
     records[CID] = make_oauth_record(connection_id=CID)
-    cs_mod.ConfigService.from_app().seed(
-        descriptor=providers["acme"], enabled_sub_services=["mail"], alias="work", connection_id=CID
-    )
 
     async def fake_revoke(*, descriptor, resolved, client, token):
         return oauth_client.RevokeOutcome(outcome="failed", http_status=500)
@@ -70,25 +83,15 @@ async def test_disconnect_with_failed_revoke_still_purges_locally(harness, monke
     assert result.upstream_revoke_outcome == "failed"
     assert result.upstream_revoke_status == 500
     assert CID in store.deleted
-    assert events["removed"] == ["acme_mail_work"]
 
 
-async def test_disconnect_provider_gone_purges_locally(harness, monkeypatch):
-    """With the provider plugin unregistered, get_provider raises KeyError;
-    disconnect skips the upstream revoke and still purges the blob + manifest so a
-    retry is not wedged at 500 forever."""
-    cs_mod, records, store, _, events, providers = harness
+async def test_disconnect_connector_uninstalled_purges_locally(harness, monkeypatch):
+    """With the item that shipped the connector gone, disconnect skips the upstream revoke and
+    still purges the record so a retry is not wedged at 500 forever."""
+    _, records, store, _, _, _ = harness
     records[CID] = make_oauth_record(connection_id=CID)
-    # Seed before the provider disappears — removal keys off the manifest's own
-    # managed back-reference, not a live provider lookup.
-    cs_mod.ConfigService.from_app().seed(
-        descriptor=providers["acme"], enabled_sub_services=["mail"], alias="work", connection_id=CID
-    )
 
-    def _boom(pid):
-        raise KeyError(pid)
-
-    monkeypatch.setattr(cs_mod, "get_provider", _boom)
+    registry.reset_registry()
 
     async def fake_revoke(*, descriptor, resolved, client, token):
         raise AssertionError("must not revoke when the provider is gone")
@@ -98,20 +101,16 @@ async def test_disconnect_provider_gone_purges_locally(harness, monkeypatch):
     assert result.upstream_revoke_outcome == "skipped"
     assert result.upstream_revoke_status is None
     assert CID in store.deleted
-    assert events["removed"] == ["acme_mail_work"]
 
 
 async def test_disconnect_purges_expired_connection(harness, monkeypatch):
     """An EXPIRED connection must stay cleanable: its session has lapsed (a
     serving load reads it as missing), but disconnect loads with include_expired
-    so the blob + manifest entries are still revoked and purged instead of
+    so the grant is still revoked and the record purged instead of
     stranded forever."""
-    cs_mod, records, store, _, events, providers = harness
+    cs_mod, records, store, _, _, _ = harness
     records[CID] = make_oauth_record(connection_id=CID)
     store.expired.add(CID)
-    cs_mod.ConfigService.from_app().seed(
-        descriptor=providers["acme"], enabled_sub_services=["mail"], alias="work", connection_id=CID
-    )
 
     # Sanity: the default serving load no longer surfaces the record.
     with pytest.raises(ConnectionNotFoundError):
@@ -124,15 +123,12 @@ async def test_disconnect_purges_expired_connection(harness, monkeypatch):
     result = await disconnect(connection_id=CID)
     assert result.upstream_revoke_outcome == "success"
     assert CID in store.deleted
-    assert events["removed"] == ["acme_mail_work"]
 
 
 async def test_disconnect_under_lock_blocks_patch_from_stranding(harness, monkeypatch):
-    """Disconnect holds the connection lock across its manifest removal +
-    record delete, so an in-flight patch (whose manifest add is now also under
-    the lock) cannot slip its add in after the record is gone. The patch queued
-    behind the lock reloads a deleted record and raises — stranding nothing."""
-    cs_mod, records, store, _, events, _ = harness
+    """Disconnect holds the connection lock across its revoke and record delete, so a patch
+    queued behind the lock reloads a deleted record and raises — writing nothing back."""
+    cs_mod, records, store, _, _, _ = harness
     records[CID] = make_oauth_record(
         connection_id=CID,
         enabled_sub_services=["mail"],
@@ -150,7 +146,7 @@ async def test_disconnect_under_lock_blocks_patch_from_stranding(harness, monkey
     monkeypatch.setattr(cs_mod, "connection_lock", serializing_lock)
 
     async def fake_revoke(*, descriptor, resolved, client, token):
-        await gate.wait()  # park disconnect INSIDE the lock until released
+        await park_until(gate)  # park disconnect INSIDE the lock until released
         return oauth_client.RevokeOutcome(outcome="success", http_status=200)
 
     monkeypatch.setattr(oauth_client, "revoke", fake_revoke)
@@ -158,17 +154,143 @@ async def test_disconnect_under_lock_blocks_patch_from_stranding(harness, monkey
     disc = asyncio.ensure_future(disconnect(connection_id=CID))
     await asyncio.sleep(0)  # let disconnect acquire the lock and park in revoke
     patch_task = asyncio.ensure_future(
-        patch_sub_services(
-            connection_id=CID, desired=["mail", "cal"], return_url="/x", redirect_uri=REDIRECT, origin=ORIGIN
-        )
+        patch_sub_services(connection_id=CID, desired=["mail", "cal"], return_url="/x", origin=ORIGIN)
     )
     await asyncio.sleep(0)  # patch now blocks on the lock held by disconnect
-    gate.set()  # release disconnect → it removes entries + deletes, frees the lock
+    gate.set()  # release disconnect → it deletes the record, frees the lock
     await disc
 
-    # patch then acquires the lock, reloads the now-deleted record and raises —
-    # never running its manifest add, so nothing is stranded.
     with pytest.raises(ConnectionNotFoundError):
         await patch_task
     assert CID in store.deleted
-    assert events["added"] == []
+    assert CID not in records
+
+
+# -- the claim's purge of its owner's lapsed private holder: the disconnect's removal, before the write ------
+
+
+async def _connect(connector_id: str = "acme") -> ConnectionRecord:
+    """The owner's connect of ``connector_id`` under a ``form`` way: the insert that claims its private slot."""
+    if connector_id == "acme":
+        install_in_place(two_way_descriptor())
+        made = await start_connect(
+            owner=OWNER, connector_id="acme", way="token", fields={"token": "t"}, return_url="/c", origin=ORIGIN
+        )
+    else:
+        made = await start_connect(
+            owner=OWNER, connector_id=connector_id, way=None, fields={"api_key": "k"}, return_url="/c", origin=ORIGIN
+        )
+    assert isinstance(made, ConnectionRecord)
+    return made
+
+
+async def test_a_connect_claiming_a_slot_its_owners_lapsed_record_holds_revokes_its_grant_then_purges_it(
+    harness, monkeypatch
+):
+    _, records, store, _, _, _ = harness
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2), lapsed=True)
+    order = recording_order(monkeypatch, store)
+    record = await _connect()
+    assert order == [("revoke", "refresh-tok"), ("delete", CID2), ("put", record.connection_id)]
+    assert store.slots[("acme", OWNER, "private")] == record.connection_id
+
+
+async def test_a_refused_revoke_on_the_purge_is_one_warning_naming_the_connection_and_its_connector(
+    harness, monkeypatch, caplog
+):
+    _, records, store, _, _, _ = harness
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2), lapsed=True)
+    order = recording_order(monkeypatch, store, outcome="failed")
+    with caplog.at_level(logging.WARNING, logger=PURGE_LOGGER):
+        record = await _connect()
+    assert_one_purge_warning(caplog, CID2, "acme", "failed")
+    assert order == [("revoke", "refresh-tok"), ("delete", CID2), ("put", record.connection_id)]
+
+
+async def test_a_lapsed_form_holder_is_purged_with_no_revoke(harness, monkeypatch):
+    _, records, store, _, _, _ = harness
+    hold_the_private_slot(store, records, make_form_record(connection_id=CID2), lapsed=True)
+    order = recording_order(monkeypatch, store)
+    record = await _connect("widgets")
+    assert order == [("delete", CID2), ("put", record.connection_id)]
+    assert store.slots[("widgets", OWNER, "private")] == record.connection_id
+
+
+async def test_a_lapsed_holder_written_back_live_under_its_lock_keeps_its_slot(harness, monkeypatch):
+    cs_mod, records, store, _, _, _ = harness
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2), lapsed=True)
+
+    @asynccontextmanager
+    async def a_refresh_lands_first(cid):
+        # A refresh write-back held the lock and reset the holder's session before the purge entered.
+        store.expired.discard(cid)
+        yield
+
+    monkeypatch.setattr(cs_mod, "connection_lock", a_refresh_lands_first)
+    order = recording_order(monkeypatch, store)
+    with pytest.raises(ConnectionConflictError, match="you already have a connection for acme"):
+        await _connect()
+    assert [step for step, _ in order] == ["put"]
+    assert CID2 in records
+    assert store.slots[("acme", OWNER, "private")] == CID2
+
+
+async def test_another_owners_lapsed_private_holder_is_never_reached(harness, monkeypatch):
+    _, records, store, _, _, _ = harness
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2, owner="user:bob"), lapsed=True)
+    order = recording_order(monkeypatch, store)
+    record = await _connect()
+    assert order == [("put", record.connection_id)]
+    assert CID2 in records
+
+
+@pytest.mark.parametrize("outcome", ["success", "failed"], ids=["revoked", "refused"])
+async def test_an_unshare_claiming_a_slot_its_owners_lapsed_record_holds_revokes_its_grant_then_purges_it(
+    harness, monkeypatch, caplog, outcome
+):
+    _, records, store, _, _, _ = harness
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2), lapsed=True)
+    shared = make_oauth_record(connection_id=CID, visibility="shared")
+    records[CID] = shared
+    store.slots[("acme", None, "shared")] = CID
+    order = recording_order(monkeypatch, store, outcome=outcome)
+    with caplog.at_level(logging.WARNING, logger=PURGE_LOGGER):
+        await write_sharing(shared.rewritten({"visibility": "private", "shared_with": None}))
+    assert_one_purge_warning(caplog, CID2, "acme", outcome)
+    assert order == [("revoke", "refresh-tok"), ("delete", CID2), ("put", CID)]
+    assert CID2 not in records
+    assert (records[CID].visibility, records[CID].shared_with) == ("private", None)
+    assert store.slots[("acme", OWNER, "private")] == CID
+
+
+async def test_an_unshare_beside_a_live_private_holder_meets_the_409_and_purges_nothing(harness, monkeypatch):
+    _, records, store, _, _, _ = harness
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID2))
+    shared = make_oauth_record(connection_id=CID, visibility="shared")
+    records[CID] = shared
+    store.slots[("acme", None, "shared")] = CID
+    order = recording_order(monkeypatch, store)
+    with pytest.raises(ConnectionConflictError, match="you already have a connection for acme"):
+        await write_sharing(shared.rewritten({"visibility": "private", "shared_with": None}))
+    assert order == [("put", CID)]
+    assert CID2 in records
+    assert records[CID] == shared
+
+
+async def test_a_write_whose_own_record_lapsed_meanwhile_purges_nothing_and_takes_its_slot(harness, monkeypatch):
+    _, records, store, _, _, _ = harness
+    install_in_place(two_way_descriptor())
+    hold_the_private_slot(store, records, make_oauth_record(connection_id=CID))
+    order = recording_order(monkeypatch, store)
+
+    async def revoke_while_the_session_lapses(*, descriptor, resolved, client, token):
+        # The record's own session lapses between its load and its write.
+        store.expired.add(CID)
+        order.append(("revoke", token))
+        return oauth_client.RevokeOutcome(outcome="success", http_status=200)
+
+    monkeypatch.setattr(oauth_client, "revoke", revoke_while_the_session_lapses)
+    await start_reconnect(connection_id=CID, way="token", fields={"token": "t"}, return_url=None, origin=ORIGIN)
+    assert order == [("revoke", "refresh-tok"), ("put", CID)]
+    assert records[CID].way == "token"
+    assert store.slots[("acme", OWNER, "private")] == CID

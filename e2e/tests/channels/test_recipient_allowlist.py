@@ -11,8 +11,13 @@ import asyncio
 from collections.abc import Callable
 
 import pytest
+from tai42_skeleton.utils.tasks import cancel_and_wait
 
-from ._support import ChannelCase, await_true, cancel_and_join, find_add, is_pending, post_inbound, tool_content_text
+from tai42_e2e.asks import ask_over
+from tai42_e2e.pending_asks import find_pending, is_pending
+from tai42_e2e.recorded_sends import wait_one_send
+
+from ._support import STUB_DELIVERY_CASES, ChannelCase, post_inbound, tool_content_text
 
 pytestmark = [
     pytest.mark.backendless,
@@ -31,40 +36,34 @@ pytestmark = [
 ]
 
 
+@STUB_DELIVERY_CASES
 async def test_allowlisted_recipient_is_delivered_to(channel_case: ChannelCase, uniq: Callable[[str], str]) -> None:
     case = channel_case
     stack = case.stack
     question = uniq(f"{case.name}_q")
     answer = uniq(f"{case.name}_a")
 
-    async def ask() -> object:
-        async with stack.mcp(port=stack.port_a) as mcp:
-            result = await mcp.call_tool(
-                "ask", {"question": question, "channel": case.name, "recipient": case.allowlisted_recipient}
-            )
-        return result.data.answer
-
-    ask_task = asyncio.create_task(ask())
-    try:
-        records = await await_true(
-            lambda: case.sends_matching(question),
-            deadline=8.0,
-            message=f"{case.name}: no send to the allowlisted recipient",
+    ask_task = asyncio.create_task(
+        ask_over(
+            stack.mcp(port=stack.port_a),
+            {"question": question, "channel": case.name, "recipient": case.allowlisted_recipient},
         )
-        assert len(records) == 1
-        assert case.outbound_recipient(records[0]) == case.allowlisted_recipient
+    )
+    try:
+        record = await wait_one_send(case, question)
+        assert case.outbound_recipient(record) == case.allowlisted_recipient
 
         # The in-app add frame carries the caller-supplied delivery recipient verbatim
         # (a WHERE, echoed present-value onto the stream for display).
-        add = await find_add(stack, stack.port_a, question)
+        add = await find_pending(stack, stack.port_a, None, question)
         assert add["recipient"] == case.allowlisted_recipient
 
         # An allowlisted non-default recipient's reply routes home too.
-        reply = case.build_reply(records[0], answer, recipient=case.allowlisted_recipient)
+        reply = case.build_reply(record, answer, recipient=case.allowlisted_recipient)
         case.assert_inbound_forwarded(await post_inbound(stack, case.inbound_path, reply))
         resolved = await asyncio.wait_for(ask_task, timeout=15.0)
     finally:
-        await cancel_and_join(ask_task)
+        await cancel_and_wait(ask_task)
 
     assert resolved == answer
     # Exactly one send to the allowlisted recipient, ever (no duplicate delivery).
@@ -89,5 +88,5 @@ async def test_unlisted_recipient_fails_closed(channel_case: ChannelCase, uniq: 
     assert f"is not on {case.allowlist_env}" in tool_content_text(result)
     # Fail closed: nothing was sent, and the pruned question is pending nowhere.
     assert case.sends_matching(question) == []
-    assert not await is_pending(stack, stack.port_a, question)
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_a, None, question)
+    assert not await is_pending(stack, stack.port_b, None, question)

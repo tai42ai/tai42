@@ -16,7 +16,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from tai42_contract.entry_params import validate_entry_params
 from tai42_contract.interactions.models.request import InteractionRequest
 from tai42_contract.interactions.reply_text import ReplyText
-from tai42_contract.preset_stages import PresetOutputStage
 from tai42_contract.reply_to import ReplyTo
 
 #: The MCP ``_meta`` key under which the platform's elicitation bridge hands an elicitation asker
@@ -100,12 +99,32 @@ class AskAnswer(BaseModel):
 
 
 class InteractionState(BaseModel):
-    """Mutable companion to the immutable stream entry, keyed by interaction id."""
+    """Mutable companion to the immutable stream entry, keyed by interaction id.
 
-    status: Literal["pending", "answered"]
+    A ``withdrawn`` ask was closed unanswered by what it waited on; ``withdrawn_cause`` names
+    that end, and is set exactly when the status is ``withdrawn``.
+    """
+
+    status: Literal["pending", "answered", "withdrawn"]
     group_id: str
     request: InteractionRequest
     response: InteractionResponse | None = None
+    withdrawn_cause: str | None = None
+
+    @model_validator(mode="after")
+    def _check_withdrawn_cause(self) -> InteractionState:
+        if (self.status == "withdrawn") != (self.withdrawn_cause is not None):
+            raise ValueError("withdrawn_cause is set exactly when the status is withdrawn")
+        return self
+
+
+def _utc_deadline(value: datetime | None) -> datetime | None:
+    """A park's deadline in UTC; a naive one, which no aware ``now()`` can be compared with, is refused."""
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        raise ValueError("datetime must be timezone-aware (UTC)")
+    return value.astimezone(UTC)
 
 
 class SuspendedInteraction(BaseModel):
@@ -137,10 +156,6 @@ class SuspendedInteraction(BaseModel):
     # The subset of ``interaction_ids`` addressed to the CALLER (``to="caller"``). Empty for
     # a park of only user asks; a driver merges the per-ask subsets when it surfaces a step.
     caller_interaction_ids: list[str] = Field(default_factory=list)
-    # The stages of the preset dispatches this park passed through that the adopting driver applies
-    # when the nested run's result reaches it, innermost first. Excluded from every dump, so it
-    # never rides the marker, a log or a stored record; it exists only on the in-process object.
-    output_stages: list[PresetOutputStage] = Field(default_factory=list[PresetOutputStage], exclude=True)
 
     @model_validator(mode="after")
     def _default_interaction_ids(self) -> SuspendedInteraction:
@@ -153,31 +168,61 @@ class SuspendedInteraction(BaseModel):
     @field_validator("expiry_at")
     @classmethod
     def _ensure_expiry_tz_aware(cls, value: datetime | None) -> datetime | None:
-        # The async park deadline is compared against an aware ``now()`` by the
-        # expiry reaper; a naive value would raise TypeError there. None stays None
-        # (a sync question carries no deadline); a set value is reject-naive +
-        # UTC-normalized, the same strictness as its ``InteractionRequest`` sibling.
-        if value is None:
-            return None
-        if value.tzinfo is None:
-            raise ValueError("datetime must be timezone-aware (UTC)")
-        return value.astimezone(UTC)
+        return _utc_deadline(value)
 
 
 class ResumeBuffered(BaseModel):
-    """A resume that did NOT drive its step to a terminal: sibling asks are still open.
+    """A resume that did NOT drive its run to a terminal: questions the run waits on are still open.
 
-    One step of a held run can park SEVERAL asks in parallel. Answering one of them
-    buffers that answer and leaves the step suspended until the last sibling resolves. A resuming
-    driver returns this in place of a terminal to say exactly that: ``remaining_ids`` are the
-    still-unanswered asks of the same step. It is NOT terminal — the platform's delivery chokepoint
+    A held run can wait on SEVERAL asks at once, its own and those of the runs nested in it.
+    Answering one of them buffers that answer and leaves the run suspended until the last resolves. A
+    resuming driver returns this in place of a terminal to say exactly that: ``remaining_ids`` are the
+    questions the waiting run still has open. It is NOT terminal — the platform's delivery chokepoint
     delivers nothing for it (the run stays parked), and ``visit`` normalises it to the caller/user
-    partition of the remaining ids. Generic: it names interaction ids only, no driver
-    or engine state. Kept by TYPE through the run-tool seam alongside ``SuspendedInteraction`` so a
-    caller recognises a still-suspended step rather than mistaking it for a terminal result.
+    partition of the remaining ids. Kept by TYPE through the run-tool seam alongside
+    ``SuspendedInteraction`` so a caller recognises a still-suspended run rather than mistaking it
+    for a terminal result.
+
+    A run nested in the waiting run asks its own questions, so the driver names those too, and reports
+    the owner and the deadline of the waiting step beside them. Both facts stay in process: the wire
+    marker carries ``remaining_ids`` alone.
+
+    No remaining id means the run still waits, till ``expiry_at``, with nothing to answer now: a run it
+    waits for is driven on, whose end or next questions are on their way. A resume that has no end to
+    deliver is a :class:`ResumeHandedOff`.
+
+    ``resume_owner`` is the resume continuation the waiting step is resumed under; ``None`` means the
+    driver names none, and the continuation the open asks store stands.
+
+    ``expiry_at`` is the latest deadline among ``remaining_ids``, the step's own where there are none,
+    ``None`` when the driver reports none.
     """
 
     remaining_ids: list[str] = Field(default_factory=list)
+    resume_owner: str | None = None
+    expiry_at: datetime | None = None
+
+    @field_validator("expiry_at")
+    @classmethod
+    def _ensure_expiry_tz_aware(cls, value: datetime | None) -> datetime | None:
+        return _utc_deadline(value)
+
+
+class ResumeHandedOff(BaseModel):
+    """A resume that has no end to deliver, and nothing to wait on either.
+
+    Another worker drives the run on and delivers its end, or the caller that waited for the end took it,
+    or the driver gave up on the delivery this resume was made for. The platform's delivery chokepoint
+    delivers nothing for it, and turns away a caller that waits for the outcome. Kept by TYPE as
+    :class:`ResumeBuffered` is, so it is never read as a terminal result.
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+#: What a run hands back in place of its end, kept by TYPE through the run-tool seam: it parked, it still waits on
+#: other questions, or its end is another's to deliver.
+ParkSignal = SuspendedInteraction | ResumeBuffered | ResumeHandedOff
 
 
 class RunFailed(BaseModel):
@@ -192,9 +237,13 @@ class RunFailed(BaseModel):
     fixed failure line, under the same rules as :class:`~tai42_contract.interactions.RunTerminalFailed`'s
     ``reply``: the platform never inspects or changes it, and the target that sets it owns that it
     is safe for the participant. ``None`` means no reply.
+
+    ``run_delivery_id`` names the run that failed, whose id the failure is delivered under; ``None`` is the run
+    whose question was answered, as in :class:`~tai42_contract.interactions.RunEnd`.
     """
 
     model_config = ConfigDict(frozen=True)
 
     outcome: dict[str, Any]
     reply: ReplyText | None = None
+    run_delivery_id: str | None = None

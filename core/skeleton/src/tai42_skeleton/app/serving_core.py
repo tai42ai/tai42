@@ -8,15 +8,14 @@ from typing import TYPE_CHECKING, Any
 
 from fastmcp import FastMCP
 from fastmcp.server.auth import TokenVerifier
+from tai42_contract.doors import DoorDeclaration
 
-from tai42_skeleton.agent.binding import AgentBinding
 from tai42_skeleton.app.http import HttpSurface
 from tai42_skeleton.app.mcp_endpoints import record_sse_pairing
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.route_registry import MOUNT_METHODS, route_registry
 from tai42_skeleton.app.sessions import ReloadRejectionMiddleware, SessionRegistry, SessionTrackingMiddleware
 from tai42_skeleton.app.transport_stream import SessionCallAdmissionMiddleware
-from tai42_skeleton.authz.middleware import AuthzMiddleware
 from tai42_skeleton.backend.registry import BackendHolder
 from tai42_skeleton.backup import BackupRegistry, register_core_sections
 from tai42_skeleton.channels.registry import ChannelRegistry
@@ -24,6 +23,7 @@ from tai42_skeleton.conversations.target_validators import TargetBindValidatorRe
 from tai42_skeleton.extensions import ExtensionRegistry
 from tai42_skeleton.jq_library.referees import JqLibraryRefereeRegistry
 from tai42_skeleton.middleware.rate_limit import RateLimitMiddleware
+from tai42_skeleton.ownership.registry import OwnershipRegistry
 from tai42_skeleton.presets.base_tool_config import PresetInputSchemaSupportRegistry
 from tai42_skeleton.presets.manager import PresetManager
 from tai42_skeleton.presets.seeds import PresetSeedRegistry
@@ -36,7 +36,6 @@ from tai42_skeleton.states.service import (
     StatesConsumerListerRegistry,
     StatesService,
 )
-from tai42_skeleton.storage.prefix_marks import PrefixMarkRegistry
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
 from tai42_skeleton.tools import (
     TemplateRefsRegistry,
@@ -45,6 +44,7 @@ from tai42_skeleton.tools import (
     ToolRefsRegistry,
     ToolRegistry,
     ToolRetryRegistry,
+    ToolRunKindRegistry,
     ToolTierRegistry,
 )
 from tai42_skeleton.tools.binding import ToolBinding
@@ -64,6 +64,16 @@ if TYPE_CHECKING:
     from tai42_skeleton.manifest import Manifest
     from tai42_skeleton.template import ResourceManager
 
+#: The MCP server's door: its transports' routes and every ``tools/call`` over HTTP or stdio.
+MCP_DOOR = DoorDeclaration(
+    name="mcp",
+    identity="caller",
+    thread="one-shot",
+    may_start=("tool-run", "model-call"),
+    studio_page=None,
+    owner=__name__,
+)
+
 
 def record_streamable_http_surface(path: str, *, stateless: bool) -> None:
     """Record the streamable-http transport endpoint as a mounted, credential-gated surface.
@@ -77,7 +87,7 @@ def record_streamable_http_surface(path: str, *, stateless: bool) -> None:
     A STATELESS deployment binds no GET on the endpoint — there is no session to stream
     notifications from — so a GET to it is not a served surface: it is under the control-plane
     prefix this record sets (the SPA-shell fallback excludes it) and no record claims it, so it resolves to nothing
-    and is admin-only (CASE A) / 404, never a public door. Statelessness alone decides the
+    and is admin-only (CASE A) / 404, never a public route. Statelessness alone decides the
     method set; naming the methods the protocol uses only under-claims anything else the
     endpoint answers, which stays the catch-all's.
 
@@ -89,6 +99,7 @@ def record_streamable_http_surface(path: str, *, stateless: bool) -> None:
         path=path,
         methods=methods,
         name="mcp_streamable_http",
+        door=MCP_DOOR.name,
         summary="MCP streamable-http transport endpoint",
         control_plane=True,
     )
@@ -110,6 +121,7 @@ def record_sse_surface(sse_path: str, message_path: str) -> None:
         path=sse_path,
         methods=["GET"],
         name="mcp_sse_stream",
+        door=MCP_DOOR.name,
         summary="MCP SSE transport event stream",
     )
     prefix = message_path.rstrip("/")
@@ -118,12 +130,14 @@ def record_sse_surface(sse_path: str, message_path: str) -> None:
         path=prefix,
         methods=MOUNT_METHODS,
         name="mcp_sse_messages_prefix",
+        door=MCP_DOOR.name,
         summary="MCP SSE transport message endpoint",
     )
     route_registry.record_mounted(
         path=f"{prefix}/{{path:path}}",
         methods=MOUNT_METHODS,
         name="mcp_sse_messages",
+        door=MCP_DOOR.name,
         summary="MCP SSE transport message endpoint",
     )
 
@@ -175,29 +189,15 @@ class ServingCore:
         # A session ``tools/call`` is a run surface too: reject it with the same
         # retriable "reloading" error while a reload body holds the reload gate.
         self._fast_mcp.add_middleware(ReloadRejectionMiddleware(reload_gate))
-        # Tool-edge authorization for projected operations, on the main server AND (in
-        # ``_build_sub_app``) every sub-MCP mount.
-        self._fast_mcp.add_middleware(AuthzMiddleware(app))
-        # Run-time tier fence for this MCP edge: an MCP ``tools/call`` reaches ``Tool.run``
-        # directly, never the ``ToolBinding.run_tool`` seam that fences the in-process
-        # doors, so this edge enforces the same admin fence for a ``fenced``/``secret``
-        # tool. Added before the dispatch scope so a fenced denial never opens a window.
-        from tai42_skeleton.tools.tier import ToolTierFenceMiddleware
+        # The MCP ``tools/call`` adapter: every call goes through the ``run_tool`` seam (the
+        # gate, the door admission, the runs-index row, the authorization, the retry). Added
+        # INNERMOST (after reload) so a rejected call reaches no seam.
+        from tai42_skeleton.tools.mcp_edge import McpToolEdgeMiddleware
 
-        self._fast_mcp.add_middleware(ToolTierFenceMiddleware(app))
-        # The shared dispatch scope for this MCP edge: an MCP ``tools/call`` dispatches to
-        # ``Tool.run`` directly, never the ``ToolBinding.run_tool`` seam, so this edge arms
-        # the whole run lifecycle itself (invoked-tool deposit, run-attribution stamp, turn
-        # budget, and — for a registered preset — the preset stamp + runs-index row/trace
-        # root), entering the SAME ``dispatch_scope`` the in-process seam does. Added
-        # INNERMOST (after authz/reload/tier-fence) so a denied or rejected call arms no scope.
-        from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
-
-        self._fast_mcp.add_middleware(DispatchScopeMiddleware(app))
+        self._fast_mcp.add_middleware(McpToolEdgeMiddleware(app, door=MCP_DOOR.name))
 
         # Per-feature impl collaborators — the bodies behind the facets.
         self._tool_binding = ToolBinding(app)
-        self._agent_binding = AgentBinding(app)
         self._backend_holder = BackendHolder()
         # The scalar sandbox-provider holder, rebuilt per epoch beside the backend
         # holder: a reload re-imports the ``sandbox_module`` and re-runs its
@@ -205,7 +205,7 @@ class ServingCore:
         # not launched at boot; sessions are created on demand by consumers.
         self._sandbox_holder = SandboxHolder()
         self._http_surface = HttpSurface(app)
-        # Every PUBLIC door (any route registered authed=False, wherever it comes from) is
+        # Every PUBLIC route (registered authed=False, wherever it comes from) is
         # exposed by design; its flood limiter is registered on EVERY epoch's surface here,
         # so it is always on and never left to a manifest opt-in an operator could forget.
         # It derives its coverage from the route registry and no-ops for every authed or
@@ -249,8 +249,6 @@ class ServingCore:
         self._mcp_listed_tools: dict[str, list[mcp.types.Tool]] = {}
         self._mcp_preset_conflicts: dict[str, set[str]] = {}
         self._mcp_unusable_tools: dict[str, set[str]] = {}
-        # The titles whose server answered their last listing's request without a credential with a 401.
-        self._mcp_credential_demanded: set[str] = set()
         # Cached resource manager: dropped each start() so a reload rebuilds it against
         # the freshly-imported storage provider rather than pinning the previous pool.
         self._resource_manager_cache: ResourceManager | None = None
@@ -274,9 +272,9 @@ class ServingCore:
         self._webhook_verifier_registry = WebhookVerifierRegistry()
         self._channel_registry = ChannelRegistry()
 
-        # Storage prefix marks ("not backed up", "unlisted"), reset each start() so a
-        # plugin dropped on reload stops marking its prefix.
-        self._prefix_mark_registry = PrefixMarkRegistry()
+        # Owned-kind registrations, reset each start() so a reload re-imports the modules
+        # that register and each registers again.
+        self._ownership_registry = OwnershipRegistry()
 
         # Per-base-tool preset write-validator registry, reset each start() so a
         # reload re-imports the tool modules and re-registers cleanly.
@@ -315,6 +313,9 @@ class ServingCore:
         # The bound tool names that can pause (a ``TOOL_META_PAUSES`` declaration or a
         # ``pauses=True`` extension in a branch's stack), reset each start() likewise.
         self._tool_pause_registry = ToolPauseRegistry()
+
+        # The run kind each bound tool name declares (``TOOL_META_RUN_KIND``), reset each start() likewise.
+        self._tool_run_kind_registry = ToolRunKindRegistry()
 
         # Tool-rename referee registry + declared-preset-seed registry, reset each
         # start() alongside the registries above so a reload re-imports the plugin

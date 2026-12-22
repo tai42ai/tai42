@@ -64,7 +64,7 @@ class TelegramSettings(TaiBaseSettings):
     dedupe_ttl: int = Field(
         default=172_800,
         gt=0,
-        description="Seconds a refused media message is remembered so a repeated delivery of it is not answered twice.",
+        description="Seconds a handled update is remembered so a repeated delivery of it is not handled twice.",
     )
 
     @field_validator("allowed_recipients", mode="before")

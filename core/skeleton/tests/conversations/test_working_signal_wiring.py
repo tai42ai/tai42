@@ -13,34 +13,36 @@ import contextlib
 import time
 
 import pytest
-from tai42_contract.template import TemplatedText
+from tai42_contract.conversations import channel_door
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.app import instance as instance_module
-from tai42_skeleton.conversations import delivery as delivery_module
 from tai42_skeleton.conversations import delivery_channel as delivery_channel_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations import working_signal
 from tai42_skeleton.conversations.caps import TurnCaps
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.settings import ConversationsSettings
-from tai42_skeleton.conversations.turn import accessors as accessors_module
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import schedule as schedule_module
+from tai42_skeleton.tools.binding import UnknownToolError
 
 from .conftest import (
-    SETTLE_TIMEOUT_S,
-    EchoAgent,
+    DeclaresNoRunKind,
+    EchoTool,
     FakeChannel,
     FakeManager,
     _channel_route,
     _settle,
     _store,
     _wire,
+    _wire_tool,
     create_record,
+    echo,
     fixed_settings,
+    serve_tool,
 )
-from .test_manual_mode import ManualAgent
-from .test_manual_mode import _channel_route as _moded_channel_route
+from .delivery_harness import no_grace_timers
 
 
 class _SignalChannel:
@@ -66,9 +68,22 @@ class _SignalChannels:
         return self._channel
 
 
+class _NoTools(DeclaresNoRunKind):
+    """A tool registry holding no tool: a tool target's name resolves to itself."""
+
+    async def get_tool(self, key: str) -> object:
+        raise UnknownToolError(key)
+
+
 class _SignalApp:
+    """The app a tool turn reaches: the signal channel, no registered tool, off the serving loop."""
+
     def __init__(self, channel: _SignalChannel) -> None:
         self.channels = _SignalChannels(channel)
+        self.tools = _NoTools()
+
+    def on_serving_loop(self) -> bool:
+        return False
 
 
 def _answered_channel_record(message_id: str, answer: str) -> ConversationRecord:
@@ -76,10 +91,9 @@ def _answered_channel_record(message_id: str, answer: str) -> ConversationRecord
     return ConversationRecord(
         message_id=message_id,
         route_name="line",
-        door="channel",
+        door="channel:twilio",
         thread_id=f"bridge:line:{message_id}",
         client_address="+15550002222",
-        channel="twilio",
         our_identity="+15550001111",
         provider_message_id="PID-DELIVER",
         origin="client",
@@ -92,15 +106,15 @@ def _answered_channel_record(message_id: str, answer: str) -> ConversationRecord
     )
 
 
-async def test_the_target_seam_starts_the_working_signal_for_the_intake_record(env, monkeypatch):
+async def test_the_target_seam_starts_the_working_signal_for_the_intake_record(conversations_env, monkeypatch):
     # The single target seam every door's turn runs through must start the loop with the intake
     # record — proven against the REAL turn driven by a real accept.
     started: list[ConversationRecord] = []
     monkeypatch.setattr(working_signal, "start_turn", lambda record: started.append(record))
 
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": EchoAgent()})
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), channel)
+    _wire_tool(monkeypatch, echo)
 
     message_id = await turn_module.accept(
         "twilio",
@@ -115,20 +129,20 @@ async def test_the_target_seam_starts_the_working_signal_for_the_intake_record(e
     await _settle()
 
     assert [r.message_id for r in started] == [message_id]
-    assert started[0].channel == "twilio"
+    assert started[0].door == channel_door("twilio")
     assert started[0].provider_message_id == "PID1"
 
 
-class _AgentAwaitingTheIndicator(EchoAgent):
-    """Holds its run until the channel shows the indicator, so the loop asserts while the target runs."""
+class _ToolAwaitingTheIndicator(EchoTool):
+    """Holds its answer until the channel shows the indicator, so the loop asserts while the target runs."""
 
     def __init__(self, channel: _SignalChannel) -> None:
         super().__init__()
         self._channel = channel
 
-    async def run(self, *, user_message: TemplatedText | None = None, thread_id: str | None = None, **kwargs):
-        await self._channel.asserted.wait()
-        return await super().run(user_message=user_message, thread_id=thread_id, **kwargs)
+    async def answer(self, message: str) -> str:
+        await park_until(self._channel.asserted)
+        return await super().answer(message)
 
 
 async def _accept_hi() -> str:
@@ -144,17 +158,17 @@ async def _accept_hi() -> str:
     )
 
 
-async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(env, monkeypatch):
+async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(conversations_env, monkeypatch):
     # One concurrency slot, held by another thread's turn: the accepted turn waits at the gate and
     # nothing is produced for its user, so no indicator shows until the gate admits it.
     monkeypatch.setenv("CONVERSATIONS_MAX_CONCURRENT_TURNS", "1")
     caps = TurnCaps(fixed_settings(ConversationsSettings()))
     monkeypatch.setattr(intake_module, "get_turn_caps", lambda: caps)
     signal_channel = _SignalChannel()
-    monkeypatch.setattr(instance_module, "app", _SignalApp(signal_channel))
-    _wire(monkeypatch, FakeManager(_channel_route()), FakeChannel())
-    agent = _AgentAwaitingTheIndicator(signal_channel)
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), FakeChannel())
+    agent = _ToolAwaitingTheIndicator(signal_channel)
+    serve_tool(monkeypatch, agent)
 
     holding = asyncio.Event()
     release = asyncio.Event()
@@ -163,16 +177,13 @@ async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(env, monkey
         caps.reserve_thread_slot("other-thread")
         async with caps.run_reserved("other-thread"):
             holding.set()
-            await release.wait()
+            await park_until(release)
 
     other = asyncio.create_task(_other_threads_turn())
     try:
-        await holding.wait()
+        await wait_reached(holding, "the other thread's turn")
         message_id = await _accept_hi()
-        for _ in range(1000):
-            if caps._gate._waiters:
-                break
-            await asyncio.sleep(0)
+        await poll_until(lambda: bool(caps._gate._waiters))
         assert len(caps._gate._waiters) == 1  # the turn stands at the gate
 
         assert signal_channel.calls == []
@@ -183,7 +194,7 @@ async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(env, monkey
         await _settle()
 
     # Admitted, its target ran: the indicator showed, and the turn's end cleared it.
-    await asyncio.wait_for(signal_channel.cleared.wait(), SETTLE_TIMEOUT_S)
+    await asyncio.wait_for(signal_channel.cleared.wait(), WAIT_TIMEOUT_S)
     frames = [active for active, _, _ in signal_channel.calls]
     assert frames[0] is True
     assert frames[-1] is False
@@ -193,35 +204,31 @@ async def test_a_queued_turn_shows_no_indicator_until_it_is_admitted(env, monkey
     assert agent.calls == [("hi", "bridge:line:+15550002222")]
 
 
-async def test_a_manual_mode_thread_shows_no_indicator(env, monkeypatch):
+async def test_a_manual_mode_thread_shows_no_indicator(conversations_env, monkeypatch):
     # A thread in manual mode runs no target and produces no reply: no loop runs and no frame is sent.
     signal_channel = _SignalChannel()
-    monkeypatch.setattr(instance_module, "app", _SignalApp(signal_channel))
-    _wire(monkeypatch, FakeManager(_moded_channel_route("manual")), FakeChannel())
-    agent = ManualAgent()
-    monkeypatch.setattr(accessors_module, "_agent_registry", lambda: {"echo": agent})
+    monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
+    _wire(monkeypatch, FakeManager(_channel_route(initial_mode="manual", target_kind="tool")), FakeChannel())
+    tool = EchoTool()
+    serve_tool(monkeypatch, tool)
 
     message_id = await _accept_hi()
     await _settle()
 
-    assert agent.runs == []
+    assert tool.calls == []
     assert not working_signal.has_loop(message_id)
     assert signal_channel.calls == []
 
 
-async def test_deliver_channel_stops_the_records_working_signal_loop(env, monkeypatch):
+@pytest.mark.usefixtures(no_grace_timers.__name__)
+async def test_deliver_channel_stops_the_records_working_signal_loop(conversations_env, monkeypatch):
     # A real loop is refreshing the record's indicator; the REAL _deliver_channel must cancel it
     # before the answer sends, so the loop stops and is evicted from the registry.
-    async def _noop_grace(message_id: str, grace_seconds: float) -> None:
-        return None
-
-    monkeypatch.setattr(delivery_module, "_confirm_after_grace", _noop_grace)
-
     signal_channel = _SignalChannel()
-    monkeypatch.setattr(instance_module, "app", _SignalApp(signal_channel))
+    monkeypatch.setattr(instance_module, "_app", _SignalApp(signal_channel))
 
     send_channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route()), send_channel)
+    _wire(monkeypatch, FakeManager(_channel_route(target_kind="tool")), send_channel)
     store = _store()
     record = _answered_channel_record("m-deliver", "hello")
     await create_record(store, record)
@@ -230,10 +237,7 @@ async def test_deliver_channel_stops_the_records_working_signal_loop(env, monkey
     task = working_signal._SIGNALS[record.message_id].task
     assert task is not None
     # Let the loop assert once and settle onto its (real, long) refresh sleep.
-    for _ in range(200):
-        if signal_channel.calls:
-            break
-        await asyncio.sleep(0)
+    await poll_until(lambda: bool(signal_channel.calls))
     assert [c[0] for c in signal_channel.calls] == [True]
 
     stored = await store.get_record(record.message_id)

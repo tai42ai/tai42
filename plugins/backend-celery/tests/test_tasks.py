@@ -8,7 +8,6 @@ import sys
 from typing import Any
 
 import pytest
-from tai42_contract.access_control import caller_may_read_secrets
 from tai42_contract.template import TemplatedText
 from tai42_kit.backend import SharedLoop
 
@@ -183,22 +182,20 @@ def test_run_async_runs_on_the_task_loop() -> None:
 
 
 async def test_run_tool_pops_tool_name_arg(stub_app) -> None:
-    stub_app.tools.run_tool_result = "result"
-    out = await run_tool(backend_tool_name="my_tool", backend_secret_capability=False, a=1)
+    stub_app.tools.run_result = "result"
+    out = await run_tool("task-1", backend_tool_name="my_tool", a=1)
     assert out == "result"
-    assert stub_app.tools.run_tool_calls == [("my_tool", {"a": 1})]
+    assert stub_app.tools.run_calls == [("my_tool", {"a": 1})]
 
 
 def test_tool_execution_runs_tool_through_app(stub_app) -> None:
-    stub_app.tools.run_tool_result = {"ok": True}
+    stub_app.tools.run_result = {"ok": True}
     try:
-        out = tool_execution.apply(
-            kwargs={"backend_tool_name": "my_tool", "backend_secret_capability": False, "x": 2}
-        ).get()
+        out = tool_execution.apply(kwargs={"backend_tool_name": "my_tool", "x": 2}).get()
     finally:
         tool_execution.close_loop()  # close the task loop opened by apply()
     assert out == {"ok": True}
-    assert stub_app.tools.run_tool_calls == [("my_tool", {"x": 2})]
+    assert stub_app.tools.run_calls == [("my_tool", {"x": 2})]
 
 
 def test_neither_task_carries_an_autoretry_wrapper() -> None:
@@ -214,7 +211,7 @@ def test_a_tool_body_raising_timeout_error_runs_once(monkeypatch: pytest.MonkeyP
     # task never re-fires the body; retries are declared per tool and applied by the platform.
     calls: list[dict[str, Any]] = []
 
-    async def _boom(**kwargs: Any) -> Any:
+    async def _boom(job_id: str, /, **kwargs: Any) -> Any:
         calls.append(kwargs)
         raise TimeoutError("upstream too slow")
 
@@ -239,32 +236,26 @@ def test_callback_task_runs_callback_execution(stub_app) -> None:
     assert out == 6
 
 
-@pytest.mark.parametrize("capability", [True, False])
-def test_callback_task_with_a_transient_error_runs_once_with_the_carried_capability(
-    stub_app, monkeypatch: pytest.MonkeyPatch, capability: bool
-) -> None:
-    # A callback's builtin ``ConnectionError`` is its failure: the task never re-fires it, and the
-    # one attempt runs under the capability the spec carried.
+def test_callback_task_with_a_transient_error_runs_once(stub_app, monkeypatch: pytest.MonkeyPatch) -> None:
+    # A callback's builtin ``ConnectionError`` is its failure: the task never re-fires it.
     from tai42_kit.backend import CallbackSchema
-    from tai42_kit.utils.worker_secret_capability import WORKER_SECRET_CAPABILITY_ARG
 
     from tai42_backend_celery.core.tasks import callback_task
 
     recorded_run_tool = stub_app.tools.run_tool
-    attempts: list[bool] = []
+    attempts: list[str] = []
 
     async def fails_once_then_runs(key: str, arguments: Any, **kwargs: Any) -> Any:
-        attempts.append(caller_may_read_secrets())
+        attempts.append(key)
         if len(attempts) == 1:
             raise ConnectionError("transient broker error")
         return await recorded_run_tool(key, arguments, **kwargs)  # pragma: no cover - never re-run
 
     monkeypatch.setattr(stub_app.tools, "run_tool", fails_once_then_runs)
-    monkeypatch.setattr(stub_app.tools, "run_tool_result", {"ran": True})
+    monkeypatch.setattr(stub_app.tools, "run_result", {"ran": True})
     callback = CallbackSchema(
         expr=TemplatedText(content="."),
         tool="follow_up",
-        carried_kwargs={WORKER_SECRET_CAPABILITY_ARG: capability},
     )
     try:
         outcome = callback_task.apply(args=({"k": 1}, callback))
@@ -272,7 +263,7 @@ def test_callback_task_with_a_transient_error_runs_once_with_the_carried_capabil
         callback_task.close_loop()
     assert outcome.state == "FAILURE", outcome.result
     assert isinstance(outcome.result, ConnectionError)
-    assert attempts == [capability]
+    assert attempts == ["follow_up"]
 
 
 def test_run_async_counts_the_job_in_the_worker_s_job_slots_and_holds_the_fork_gate(

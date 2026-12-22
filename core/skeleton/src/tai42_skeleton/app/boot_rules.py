@@ -208,6 +208,14 @@ def serve_workers() -> int:
     return workers
 
 
+def registers_execution_backend(backend_module: str | None) -> bool:
+    """Whether a manifest whose ``backend_module`` is ``backend_module`` registers an execution backend.
+
+    Its worker is a process of its own that runs the deployment's work beside the server's.
+    """
+    return bool(backend_module)
+
+
 def check_backend_needs_bus(*, backend_module: str | None, bus_configured: bool) -> None:
     """Raise when a resolved config registers a task backend with no bus configured.
 
@@ -218,7 +226,7 @@ def check_backend_needs_bus(*, backend_module: str | None, bus_configured: bool)
     predicate covers both directions — a change that adds a backend without a bus and
     a change that drops the bus while a backend remains.
     """
-    if backend_module and not bus_configured:
+    if registers_execution_backend(backend_module) and not bus_configured:
         raise BackendNeedsBusError(
             f"Refusing a config that registers a task backend ({backend_module!r}) with no worker bus: "
             f"the backend-runtime and server processes must converge on config reloads. Set {_BUS_VAR}."
@@ -233,7 +241,7 @@ def check_backend_needs_hooks_store(*, backend_module: str | None, hooks_store_s
     ``hooks_store_shared`` is whether the effective env configures the hooks Redis. The
     mutation pipeline evaluates both against the POST-change resolved config.
     """
-    if backend_module and not hooks_store_shared:
+    if registers_execution_backend(backend_module) and not hooks_store_shared:
         raise BackendNeedsHooksStoreError(
             f"Refusing a config that registers a task backend ({backend_module!r}) over an in-memory "
             "hooks registry: the backend runtime is a separate process that matches the events it raises "

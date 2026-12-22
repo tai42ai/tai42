@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from pydantic import BaseModel
+from tai42_contract.sandbox import SandboxNetwork
 
 
 class SandboxPolicy(BaseModel):
@@ -22,8 +23,11 @@ class SandboxPolicy(BaseModel):
 class SandboxInfo(BaseModel):
     """Sandbox identity plus the always-present resolved ``policy``.
 
-    ``provider``/``module`` are ``null`` and ``sessions`` is 0 when no provider is
-    registered (``present`` false).
+    ``provider``/``module`` are ``null`` and every count 0 when no provider is registered
+    (``present`` false). ``tiers_enforced`` are the network tiers the provider enforces, in the
+    order of their openness; ``egress_allow_list`` is whether the public reach in force is an
+    allow-list's, ``false`` with no provider; ``prepared_environments`` counts the ready prepared
+    environments and ``sessions`` the session rows.
     """
 
     present: bool
@@ -31,3 +35,6 @@ class SandboxInfo(BaseModel):
     module: str | None = None
     sessions: int
     policy: SandboxPolicy
+    tiers_enforced: list[SandboxNetwork]
+    egress_allow_list: bool
+    prepared_environments: int

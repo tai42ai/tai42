@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from pydantic import BaseModel, ConfigDict, Field, field_serializer, field_validator, model_validator
 
 from tai42_contract.conversation_target import ConversationTargetKind
-from tai42_contract.conversations.routes import ConversationDoor
+from tai42_contract.conversations.routes import ConversationDoor, conversation_door_kind
 from tai42_contract.locale import normalize_optional_locale
 
 
@@ -16,10 +16,10 @@ class PersonAddress(BaseModel):
 
     One channel address (or api caller address) the platform folds into that person's identity.
 
-    A ``channel``-door address carries the registry ``channel`` name plus the
-    ``our_identity`` the medium is texted at; an ``api``-door address carries ``None`` for
-    both — the api caller address is the composed ``caller/end-user`` string, which has no
-    channel identity. ``routes`` is EVERY route name this address has written under on the
+    A channel-door address carries its ``channel:<name>`` door (the channel's name once, in
+    ``door``) plus the ``our_identity`` the medium is texted at; an api-door address carries
+    ``None`` for ``our_identity`` — the api caller address is the composed ``caller/end-user``
+    string, which has no channel identity. ``routes`` is EVERY route name this address has written under on the
     target (ordered, deduped): one address can legally reach one target through several
     routes (N api routes; a channel identity re-routed under a new route name), and the
     aggregated person-thread read enumerates the person's routes straight off these rows, so
@@ -31,7 +31,6 @@ class PersonAddress(BaseModel):
 
     door: ConversationDoor
     routes: list[str] = Field(min_length=1)
-    channel: str | None = None
     our_identity: str | None = None
     address: str = Field(min_length=1)
     linked_at: datetime
@@ -46,14 +45,12 @@ class PersonAddress(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _channel_identity_matches_door(self) -> PersonAddress:
-        if self.door == "channel":
-            if not (self.channel and self.channel.strip()):
-                raise ValueError("a channel-door address requires a non-blank channel")
+    def _our_identity_matches_door_kind(self) -> PersonAddress:
+        if conversation_door_kind(self.door) == "channel":
             if not (self.our_identity and self.our_identity.strip()):
                 raise ValueError("a channel-door address requires a non-blank our_identity")
-        elif self.channel is not None or self.our_identity is not None:
-            raise ValueError("an api-door address carries no channel/our_identity")
+        elif self.our_identity is not None:
+            raise ValueError("an api-door address carries no our_identity")
         return self
 
     @field_validator("linked_at")

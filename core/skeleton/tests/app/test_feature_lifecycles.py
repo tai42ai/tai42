@@ -11,7 +11,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from typing import Any
 
 import pytest
@@ -22,9 +21,11 @@ from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.server import TaiMCP
 from tai42_skeleton.conversations import delivery_sweep as delivery_sweep_module
-from tai42_skeleton.conversations.turn import COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME
+from tai42_skeleton.conversations.turn import DELIVER_TOOL_COMPLETION_NAME
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.marketplace import advisories
+
+from ._stored_config import stub_stored_config
 
 _MARKETPLACE_ROUTER = "tai42_skeleton.routers.marketplace"
 _NOT_SERVED = "advisory poll not started — the marketplace_advisories operation is not served"
@@ -83,24 +84,6 @@ def test_the_served_read_is_scoped_to_the_booting_generation(poll_starts: list[b
 # -- the singleton app, booted and reloaded in place -------------------------------------
 
 
-@pytest.fixture
-def _restore_process_env():
-    """A successful build+swap leaves its applied env live; restore it and the settings caches after."""
-    from tai42_skeleton.app import applied_env
-
-    snapshot = dict(os.environ)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
-    reset_all_settings()
-
-
-def _patch_reload(monkeypatch: pytest.MonkeyPatch, *, manifest: dict[str, Any], env: dict[str, str]) -> None:
-    monkeypatch.setattr(app.config.config_manager, "read_manifest", lambda: manifest)
-    monkeypatch.setattr(app.config.config_manager, "read_env", lambda: env)
-
-
 def _reload_away_from_the_poll(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, *, to_manifest: dict[str, Any]
 ) -> None:
@@ -115,7 +98,7 @@ def _reload_away_from_the_poll(
             boot_task = advisories._poll_task
             assert boot_task is not None
             assert not boot_task.done()
-            _patch_reload(monkeypatch, manifest=to_manifest, env={"ACCESS_CONTROL_ENABLE": "false"})
+            stub_stored_config(monkeypatch, manifest=to_manifest, env={"ACCESS_CONTROL_ENABLE": "false"})
             await reload_gate.run(app.admin.reload_config, reimports=True)
             assert advisories._poll_task is None
             await asyncio.sleep(0)
@@ -129,7 +112,7 @@ def _reload_away_from_the_poll(
         reset_all_settings()
 
 
-@pytest.mark.usefixtures("_restore_process_env")
+@pytest.mark.usefixtures("process_env_restored")
 def test_a_reload_that_stops_serving_the_operation_cancels_the_poll(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -141,7 +124,7 @@ def test_a_reload_that_stops_serving_the_operation_cancels_the_poll(
     assert any(_NOT_SERVED in record.getMessage() for record in caplog.records)
 
 
-@pytest.mark.usefixtures("_restore_process_env")
+@pytest.mark.usefixtures("process_env_restored")
 def test_a_reload_that_finds_the_store_unconfigured_cancels_the_poll(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -163,7 +146,7 @@ def test_a_reload_that_finds_the_store_unconfigured_cancels_the_poll(
         async with app.app_context(Manifest.model_validate({"default_routers": "all"})):
             boot_task = advisories._poll_task
             assert boot_task is not None
-            _patch_reload(monkeypatch, manifest={"default_routers": "all"}, env={"ACCESS_CONTROL_ENABLE": "false"})
+            stub_stored_config(monkeypatch, manifest={"default_routers": "all"}, env={"ACCESS_CONTROL_ENABLE": "false"})
             await reload_gate.run(app.admin.reload_config, reimports=True)
             assert advisories._poll_task is None
             await asyncio.sleep(0)
@@ -178,7 +161,7 @@ def test_a_reload_that_finds_the_store_unconfigured_cancels_the_poll(
     assert any("advisory poll skipped" in record.getMessage() for record in caplog.records)
 
 
-@pytest.mark.usefixtures("_restore_process_env")
+@pytest.mark.usefixtures("process_env_restored")
 def test_a_none_boot_without_the_conversations_router_runs_the_conversations_lifecycle(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -201,8 +184,7 @@ def test_a_none_boot_without_the_conversations_router_runs_the_conversations_lif
     async def run() -> None:
         manifest = {"default_routers": "none", "routers_modules": ["tai42_skeleton.routers.tools"]}
         async with app.app_context(Manifest.model_validate(manifest)):
-            for name in (COMPLETION_TOOL_NAME, DELIVER_TOOL_COMPLETION_NAME):
-                assert (await app.tools.get_tool(name)).name == name
+            assert (await app.tools.get_tool(DELIVER_TOOL_COMPLETION_NAME)).name == DELIVER_TOOL_COMPLETION_NAME
             sweep = delivery_sweep_module._sweep_task
             assert sweep is not None
             assert not sweep.done()

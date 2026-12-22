@@ -25,12 +25,26 @@ from __future__ import annotations
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.app import tai42_app
+from tai42_contract.doors import DoorDeclaration
+from tai42_kit.doors import register_door
 
 from tai42_skeleton.routers.prometheus import render_metrics
+
+#: The metrics family's door.
+METRICS_DOOR = DoorDeclaration(
+    name="metrics",
+    identity="caller",
+    thread="none",
+    may_start=(),
+    studio_page=None,
+    owner=__name__,
+)
+register_door(METRICS_DOOR)
 
 
 @tai42_app.http.custom_route(
     "/metrics",
+    door=METRICS_DOOR.name,
     methods=["GET"],
     summary="Prometheus metrics scrape",
     tags=["metrics"],

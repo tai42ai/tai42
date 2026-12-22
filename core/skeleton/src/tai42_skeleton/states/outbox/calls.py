@@ -18,11 +18,14 @@ class DeferredCallKind(Protocol):
         ...
 
     async def apply(self, payload: dict[str, Any], *, idempotency_key: str) -> None:
-        """Run the captured call; ``idempotency_key`` is stable across every re-run of this call."""
+        """Run the captured call; ``idempotency_key`` is stable across every re-run of this call.
+
+        A call that did not succeed raises, an error its target answered included.
+        """
         ...
 
     async def resumable(self, payload: dict[str, Any]) -> bool:
-        """Whether the call may be re-run after a process exit interrupted it."""
+        """Whether the call may be re-run after it was interrupted."""
         ...
 
 

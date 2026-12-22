@@ -13,25 +13,21 @@ from tai42_contract.presets.errors import (
     PresetNameConflictError,
     PresetNotFoundError,
 )
+from tests._fakes.served_routes import routes_serving_every_operation_of
 
 from tai42_skeleton.app import instance
 from tai42_skeleton.operations import ConflictError, OperationRegistry, operation_metadata_of
 from tai42_skeleton.operations import presets as preset_ops
 from tai42_skeleton.operations.projection import project_operations
 
-# Importing the router registers the routes, which forces ``destructive`` on the
-# DELETE op (the adapter's DELETE rule) so the projection oracle sees it.
-from tai42_skeleton.routers import presets as _presets_router  # noqa: F401
-
-from .conftest import _create, _manifest
+from .conftest import _create, _manifest, preset_stored
 
 # -- destructive projection --------------------------------------------------
 
 
 def test_destructive_preset_ops_project_with_destructive_hint() -> None:
     """The mutating preset ops carry ``destructiveHint`` when projected; the reads
-    and the dry-run validate do not. ``delete_preset`` gets its destructive flag from
-    the adapter's DELETE rule (the router import above forced it)."""
+    and the dry-run validate do not."""
     all_ops = (
         "list_presets",
         "create_preset",
@@ -65,7 +61,7 @@ def test_destructive_preset_ops_project_with_destructive_hint() -> None:
         def __init__(self) -> None:
             self.registered: dict[str, Any] = {}
 
-        def tool(self, *, force, name, tags, annotations):
+        def tool(self, *, force, name, tags, annotations, meta, tool_refs):
             self.registered[name] = annotations
             return lambda fn: fn
 
@@ -74,7 +70,9 @@ def test_destructive_preset_ops_project_with_destructive_hint() -> None:
             self.tools = _Rec()
 
     app = _App()
-    project_operations(app, ApiToolsConfig(expose_destructive=True), registry=reg)
+    project_operations(
+        app, ApiToolsConfig(expose_destructive=True), registry=reg, routes=routes_serving_every_operation_of(reg)
+    )
     for name in destructive:
         annotations = app.tools.registered[name]
         assert annotations is not None
@@ -86,7 +84,7 @@ def test_destructive_preset_ops_project_with_destructive_hint() -> None:
 # -- create: typed store errors + residual register-failure branches ---------
 
 
-def test_create_store_name_conflict_maps_409(pg, monkeypatch) -> None:
+def test_create_store_name_conflict_maps_409(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -101,7 +99,7 @@ def test_create_store_name_conflict_maps_409(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_create_store_exists_maps_409(pg, monkeypatch) -> None:
+def test_create_store_exists_maps_409(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -115,7 +113,7 @@ def test_create_store_exists_maps_409(pg, monkeypatch) -> None:
     asyncio.run(run())
 
 
-def test_create_of_a_store_present_name_keeps_its_overlay_and_409s(pg) -> None:
+def test_create_of_a_store_present_name_keeps_its_overlay_and_409s(versioning_pg) -> None:
     """The create door on a name that is already a live preset in the STORE but not in
     THIS worker's registry — a sibling worker's create or a boot seed applier, neither of
     which fans out here. The locked claim conflicts on the stored row BEFORE the
@@ -139,7 +137,7 @@ def test_create_of_a_store_present_name_keeps_its_overlay_and_409s(pg) -> None:
     asyncio.run(run())
 
 
-def test_create_register_exists_race_rolls_back_and_409(pg, monkeypatch) -> None:
+def test_create_register_exists_race_rolls_back_and_409(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -157,7 +155,7 @@ def test_create_register_exists_race_rolls_back_and_409(pg, monkeypatch) -> None
     asyncio.run(run())
 
 
-def test_create_register_name_conflict_race_rolls_back_and_409(pg, monkeypatch) -> None:
+def test_create_register_name_conflict_race_rolls_back_and_409(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -171,7 +169,7 @@ def test_create_register_name_conflict_race_rolls_back_and_409(pg, monkeypatch) 
     asyncio.run(run())
 
 
-def test_create_rollback_delete_failure_reraises_delete_error(pg, monkeypatch) -> None:
+def test_create_rollback_delete_failure_reraises_delete_error(versioning_pg, monkeypatch) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
@@ -194,16 +192,16 @@ def test_create_rollback_delete_failure_reraises_delete_error(pg, monkeypatch) -
 # -- create response cross-references ----------------------------------------
 
 
-def test_create_returns_uses_and_updates_used_by(pg) -> None:
+def test_create_returns_uses_and_updates_used_by(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # A live preset the composing create can name as a tool.
             await _create("leaf", base_tool="weather", fixed_kwargs={"units": "v"})
             created = await preset_ops.create_preset(
                 name="composer",
-                base_tool="authorable_agent",
+                base_tool="plan_tool",
                 description="d",
-                fixed_kwargs={"tool_names": ["leaf"]},
+                fixed_kwargs={"plan": {"refs": ["leaf"]}},
                 extensions=[],
                 output_schema=None,
             )
@@ -215,7 +213,7 @@ def test_create_returns_uses_and_updates_used_by(pg) -> None:
     asyncio.run(run())
 
 
-def test_plain_create_returns_empty_references(pg) -> None:
+def test_plain_create_returns_empty_references(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             created = await preset_ops.create_preset(
@@ -240,11 +238,11 @@ def test_plain_create_returns_empty_references(pg) -> None:
 # registers a validator for the fixture ``weather`` base tool.
 
 
-def test_create_rejected_by_write_validator_400(pg) -> None:
+def test_create_rejected_by_write_validator_400(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
-            async def validator(body):
+            async def validator(name, body):
                 return ["weather rejects this", "second reason"]
 
             instance.app.presets.register_write_validator("weather", validator)
@@ -258,11 +256,11 @@ def test_create_rejected_by_write_validator_400(pg) -> None:
     asyncio.run(run())
 
 
-def test_create_accepted_when_write_validator_passes(pg) -> None:
+def test_create_accepted_when_write_validator_passes(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
-            async def validator(body):
+            async def validator(name, body):
                 return []
 
             instance.app.presets.register_write_validator("weather", validator)
@@ -272,7 +270,7 @@ def test_create_accepted_when_write_validator_passes(pg) -> None:
     asyncio.run(run())
 
 
-def test_create_untouched_when_no_write_validator(pg) -> None:
+def test_create_untouched_when_no_write_validator(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
             # No validator registered for the base tool — the write path runs ungated.
@@ -282,16 +280,74 @@ def test_create_untouched_when_no_write_validator(pg) -> None:
     asyncio.run(run())
 
 
-def test_create_write_validator_exception_propagates(pg) -> None:
+def test_create_write_validator_exception_propagates(versioning_pg) -> None:
     async def run() -> None:
         async with instance.app.app_context(_manifest()):
 
-            async def validator(body):
+            async def validator(name, body):
                 raise RuntimeError("validator kaput")
 
             instance.app.presets.register_write_validator("weather", validator)
             # A validator exception surfaces loudly — never swallowed, never a pass.
             with pytest.raises(RuntimeError, match="validator kaput"):
                 await _create("w", fixed_kwargs={"units": "v"})
+
+    asyncio.run(run())
+
+
+# -- create: the preset body's combo rule, on every door -------------------
+
+_EMPTY_COMBO = (
+    "invalid preset body: extensions.0: Value error, an extension combo must not be empty; "
+    "a combo names at least one extension"
+)
+
+
+def test_create_refuses_an_empty_combo_before_any_write(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            deleted: list[str] = []
+
+            async def delete_meta(self, name: str) -> None:
+                deleted.append(name)
+
+            monkeypatch.setattr(type(instance.app.tool_meta.store), "delete_meta", delete_meta)
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await _create("p", extensions=[[]])
+            assert caught.value.message == _EMPTY_COMBO
+            assert deleted == []
+            assert not await preset_stored("p")
+
+    asyncio.run(run())
+
+
+def test_create_refuses_a_malformed_combo_element_by_the_body_rule(versioning_pg) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await _create("p", extensions=[[5]])
+            assert caught.value.message == (
+                "invalid preset body: extensions.0: Value error, an extension element is a non-empty "
+                "extension name or a {'name', 'config'} mapping"
+            )
+            assert "input_value=" not in caught.value.message
+
+    asyncio.run(run())
+
+
+def test_create_refuses_a_blank_description_by_the_body_rule_before_any_write(versioning_pg, monkeypatch) -> None:
+    async def run() -> None:
+        async with instance.app.app_context(_manifest()):
+            deleted: list[str] = []
+
+            async def delete_meta(self, name: str) -> None:
+                deleted.append(name)
+
+            monkeypatch.setattr(type(instance.app.tool_meta.store), "delete_meta", delete_meta)
+            with pytest.raises(preset_ops.BadRequestError) as caught:
+                await _create("p", description="  ")
+            assert caught.value.message == "a preset description must not be empty"
+            assert deleted == []
+            assert not await preset_stored("p")
 
     asyncio.run(run())

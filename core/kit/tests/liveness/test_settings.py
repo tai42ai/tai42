@@ -8,7 +8,8 @@ import pytest
 from pydantic import ValidationError
 
 from tai42_kit.liveness import BackendLivenessSettings, backend_liveness_settings
-from tai42_kit.settings import registered_settings
+
+from ..registered_groups import registered_group  # noqa: TID252 shared across the suite's packages
 
 
 def test_defaults() -> None:
@@ -51,7 +52,7 @@ def test_a_negative_grace_is_refused() -> None:
 
 
 def test_registered_with_every_field_excluded_from_reload() -> None:
-    group = next(info for info in registered_settings() if info.name == "BackendLivenessSettings")
+    group = registered_group("BackendLivenessSettings")
 
     assert group.env_prefix == "TAI_BACKEND_LIVENESS_"
     assert {field.name: field.reload_class for field in group.fields} == {

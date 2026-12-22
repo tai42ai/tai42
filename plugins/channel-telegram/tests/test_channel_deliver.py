@@ -409,6 +409,20 @@ async def test_budget_spent_during_send_raises_without_storing(http_recorder, fa
     assert fake_redis.data == {}
 
 
+async def test_held_anchor_is_loud_and_keeps_the_held_record(http_recorder, fake_redis):
+    held = Correlation(
+        callback_url="https://example.test/api/interactions/callback/other",
+        interaction_id="int-0",
+        ttl_deadline=datetime.now(UTC) + timedelta(seconds=600),
+    )
+    fake_redis.data["channel:telegram:corr:777:42"] = held.model_dump_json()
+
+    with pytest.raises(ChannelDeliveryError, match="cannot be routed") as excinfo:
+        await TelegramChannel().deliver(_delivery())
+    assert "already held" in str(excinfo.value)
+    assert _stored_correlation(fake_redis).interaction_id == "int-0"
+
+
 async def test_correlation_store_failure_is_loud(http_recorder, fake_redis, monkeypatch: pytest.MonkeyPatch):
     async def broken_set(key: str, value: str, ex: int | None = None) -> None:
         raise RuntimeError("redis down")

@@ -2,11 +2,9 @@
 
 import asyncio
 import inspect
-import time
 from typing import Any
 
 import pytest
-import tai42_kit.utils.data.jq_util as jq_util
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.template import TemplatedText
 from tai42_kit.settings import reset_all_settings
@@ -21,6 +19,20 @@ from .conftest import FakeTools
 
 def _tool(user_id: int) -> dict:
     return {"user_id": user_id}
+
+
+def _measure_then_sink(received: dict[str, Any]) -> Any:
+    """A tool runner serving ``measure`` (fixed readings) and ``sink`` (records its arguments into ``received``)."""
+
+    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
+        if key == "measure":
+            return {"readings": [3, 1, 2]}
+        if key == "sink":
+            received.update(arguments)
+            return arguments
+        raise AssertionError(f"unexpected tool {key}")
+
+    return run_tool
 
 
 def test_registers_as_transformer_named_chain(capture_registration):
@@ -179,14 +191,7 @@ def test_jq_expression_evaluates_off_loop_and_value_round_trips(bind_fake_app):
     # The jq expression is evaluated through the off-loop helper; a non-trivial transform must
     # compute the same result and reach the second tool intact.
     received: dict[str, Any] = {}
-
-    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
-        if key == "measure":
-            return {"readings": [3, 1, 2]}
-        if key == "sink":
-            received.update(arguments)
-            return arguments
-        raise AssertionError(f"unexpected tool {key}")
+    run_tool = _measure_then_sink(received)
 
     bind_fake_app(FakeTools(run_tool=run_tool))
 
@@ -207,14 +212,7 @@ def test_jq_expression_by_id_renders_then_evaluates(bind_fake_app):
     # A by-id jq_expression is rendered through the bound resource manager to its jq program
     # IMMEDIATELY before it transforms the first tool's output.
     received: dict[str, Any] = {}
-
-    async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
-        if key == "measure":
-            return {"readings": [3, 1, 2]}
-        if key == "sink":
-            received.update(arguments)
-            return arguments
-        raise AssertionError(f"unexpected tool {key}")
+    run_tool = _measure_then_sink(received)
 
     bind_fake_app(FakeTools(run_tool=run_tool), {"chain-jq": "{total: (.readings | add)}"})
 
@@ -244,10 +242,7 @@ def test_pathological_jq_expression_surfaces_timeout_through_chain(bind_fake_app
     monkeypatch.setenv("JQ_TIMEOUT_SECONDS", "0.2")
     reset_all_settings()
     try:
-        # A first evaluation starts the compute pool, so the timed call measures the budget alone.
-        assert asyncio.run(jq_util.run_jq_first(".", 1)) == 1
-        start = time.monotonic()
-        with pytest.raises(JqBudgetExceededError, match="JQ_TIMEOUT_SECONDS"):
+        with pytest.raises(JqBudgetExceededError, match=r"exceeded 0\.2s \(JQ_TIMEOUT_SECONDS\)"):
             asyncio.run(
                 execute_chain(
                     tool_name="source",
@@ -256,7 +251,6 @@ def test_pathological_jq_expression_surfaces_timeout_through_chain(bind_fake_app
                     next_tool_name="sink",
                 )
             )
-        assert time.monotonic() - start < 1.0
     finally:
         reset_all_settings()
 

@@ -27,6 +27,7 @@ class OutboxMetrics:
     retried: Counter
     lock_waits: Counter
     notify_failures: Counter
+    notice_reader_lookup_failures: Counter
     sweep_errors: Counter
     outcome_release_failures: Counter
     outcome_unmade: Counter
@@ -73,7 +74,14 @@ def outbox_metrics() -> OutboxMetrics:
                 notify_failures=Counter(
                     "tai42_state_outbox_notify_failures", "Failed-save notifications that could not be written."
                 ),
-                sweep_errors=Counter("tai42_state_outbox_sweep_errors", "Outbox sweep passes that raised."),
+                notice_reader_lookup_failures=Counter(
+                    "tai42_state_outbox_notice_reader_lookup_failures",
+                    "Failed-save notifications whose run could not be read, "
+                    "whether or not the notice was then written.",
+                ),
+                sweep_errors=Counter(
+                    "tai42_state_outbox_sweep_errors", "Outbox sweep passes and calls rounds that raised."
+                ),
                 outcome_release_failures=Counter(
                     "tai42_state_outbox_outcome_release_failures",
                     "Releases of what a turn holds for its reply's outcome, or deletions of it unmade, "

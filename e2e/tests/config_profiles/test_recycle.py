@@ -22,6 +22,7 @@ self-exited worker actually comes back. ``BACKEND_MANIFEST_KEY`` is a recycle-cl
 from __future__ import annotations
 
 import asyncio
+import functools
 import json
 import os
 import signal
@@ -38,13 +39,19 @@ from tai42_kit.signals import STOP_SIGNALS
 
 from tai42_e2e import wait_for_async
 from tai42_e2e.binaries import tai_bin
-from tai42_e2e.llmstub import LlmStub
+from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.manifests import build_recycle_stack
+from tai42_e2e.probe_records import decoded_records, record_values
 from tai42_e2e.readiness import expected_backend_processes
-from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
+from tai42_e2e.tool_calls import result_map
+from tai42_e2e.tool_runs import submit
 from tai42_e2e.variants import BusWorker
 from tai42_e2e.waiting import wait_for
+from tai42_e2e.worker_lives import worker_generations
+from tai42_e2e_fixtures.build_refusal_names import BUILD_REFUSED_ENV
+
+from ._drain_probe_support import start_drain_probe, wait_drain_probe_done_pids
 
 pytestmark = pytest.mark.needs("kind:backend")
 
@@ -54,13 +61,13 @@ _RECYCLE_VAR = "BACKEND_MANIFEST_KEY"
 
 
 @pytest.fixture
-def own_recycle_stack(fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub) -> TaiStack:
+def own_recycle_stack(fresh_stack: Callable[..., TaiStack]) -> TaiStack:
     """A recycle stack of the test's own, for a test that rolls the fleet.
 
     Each worker a roll restarts runs its deployment-keys join in its new life, and that join may
     roll the fleet again after the test has ended, so a stack a test rolled is never handed on.
     """
-    return fresh_stack(build_recycle_stack, resource_kwargs={"llm_base_url": llm_stub.base_url})
+    return fresh_stack(build_recycle_stack)
 
 
 # The hook-run attempts' shutdown grace of :func:`long_hook_grace_recycle_stack`: longer than the
@@ -70,20 +77,25 @@ _LONG_HOOK_GRACE_SECONDS = "120"
 
 
 @pytest.fixture
-def long_hook_grace_recycle_stack(fresh_stack: Callable[..., TaiStack], llm_stub: LlmStub) -> TaiStack:
+def long_hook_grace_recycle_stack(fresh_stack: Callable[..., TaiStack]) -> TaiStack:
     """A recycle stack of the test's own whose hook-run attempts get a shutdown grace past the roll's step."""
     return fresh_stack(
         build_recycle_stack,
         env_overrides={"HOOKS_RUN_SHUTDOWN_GRACE_SECONDS": _LONG_HOOK_GRACE_SECONDS},
-        resource_kwargs={"llm_base_url": llm_stub.base_url},
     )
 
 
-def _lives(stack: TaiStack, kind: str) -> dict[str, int]:
-    """The live ``{name: generation}`` of a kind on the bus census — the snapshot the
-    recycle convergence proof reads (old lives gone + fresh capacity, both keyed on the
-    stable slot name and its monotonic generation, never a fresh identity string)."""
-    return {worker.name: worker.generation for worker in stack.census() if worker.kind == kind}
+async def _serves_health(api: ApiClient) -> bool:
+    """Whether the replica ``api`` talks to answers ``/health`` with 200."""
+    resp = await api.request_raw("GET", "/health")
+    return resp.status_code == 200
+
+
+async def _old_lives_gone(stack: TaiStack, kind: str, recycled: dict[str, int]) -> bool:
+    """Whether every ``{name: generation}`` life of ``kind`` in ``recycled`` has left the census or been succeeded by
+    a later generation."""
+    live = worker_generations(stack, kind)
+    return all(name not in live or live[name] > gen for name, gen in recycled.items())
 
 
 # The detail of a recycled row whose target was already leaving under another roll's recycle op
@@ -122,8 +134,8 @@ async def test_recycle_apply_rolls_the_fleet_and_self_defers_applier(
     own_recycle_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = own_recycle_stack.api()
-    before_backend = _lives(own_recycle_stack, "backend")
-    before_serve = _lives(own_recycle_stack, "serve")
+    before_backend = worker_generations(own_recycle_stack, "backend")
+    before_serve = worker_generations(own_recycle_stack, "serve")
     assert before_backend, "no backend life before the recycle"
     assert before_serve, "no serve life before the recycle"
 
@@ -164,12 +176,10 @@ async def test_recycle_apply_rolls_the_fleet_and_self_defers_applier(
     # confirmed this before responding; assert it directly against the census.
     recycled_backends = {e["name"]: e["generation_before"] for e in backend_rows}
 
-    async def old_backend_lives_gone() -> bool:
-        live = _lives(own_recycle_stack, "backend")
-        return all(name not in live or live[name] > gen for name, gen in recycled_backends.items())
-
     await wait_for_async(
-        old_backend_lives_gone, deadline=90.0, message="a recycled backend's old life never left the census"
+        functools.partial(_old_lives_gone, own_recycle_stack, "backend", recycled_backends),
+        deadline=90.0,
+        message="a recycled backend's old life never left the census",
     )
 
     # Reality — counted READY capacity: the response `fresh` list carries a NEW READY
@@ -193,11 +203,11 @@ async def test_recycle_apply_rolls_the_fleet_and_self_defers_applier(
     # its stable name at a bumped generation; it serves /health again.
     own_recycle_stack.wait_generation_bump("serve", before_serve, deadline=150.0)
 
-    async def serves_again() -> bool:
-        resp = await api.request_raw("GET", "/health")
-        return resp.status_code == 200
-
-    await wait_for_async(serves_again, deadline=60.0, message="the respawned applier never served /health again")
+    await wait_for_async(
+        functools.partial(_serves_health, api),
+        deadline=60.0,
+        message="the respawned applier never served /health again",
+    )
 
 
 # The bound on the drain hold's backend job, which the test releases once it has seen the job's
@@ -219,11 +229,12 @@ def _app_shutdown_bounds(env: dict[str, str]) -> float:
     """The app's lifespan-shutdown bounds under ``env``, which run after a worker's runtime stop phase.
 
     The hook-run attempts twice their shutdown grace, the credential refreshes' close wait, the
-    states outbox grace, the tool-run supervisors' drain.
+    states outbox grace, the tool-run supervisors' drain, the session holders' stop bound.
     """
     from tai42_skeleton.connectors.runtime.refresh_owner import ACLOSE_TIMEOUT_SECONDS
     from tai42_skeleton.hooks.settings import HooksSettings
     from tai42_skeleton.routers.tool_runs_settings import ToolRunsSettings
+    from tai42_skeleton.sessions.settings import SessionsSettings
     from tai42_skeleton.states.db import StatesSettings
 
     hook_runs = 2 * _env_seconds(
@@ -237,7 +248,10 @@ def _app_shutdown_bounds(env: dict[str, str]) -> float:
     tool_runs = _env_seconds(
         env, "TAI_TOOL_RUNS_SHUTDOWN_DRAIN_SECONDS", ToolRunsSettings.model_fields["shutdown_drain_seconds"].default
     )
-    return hook_runs + ACLOSE_TIMEOUT_SECONDS + states_outbox + tool_runs
+    session_holders = _env_seconds(
+        env, "TAI_SESSIONS_STOP_SECONDS", SessionsSettings.model_fields["stop_seconds"].default
+    )
+    return hook_runs + ACLOSE_TIMEOUT_SECONDS + states_outbox + tool_runs + session_holders
 
 
 def _announced_backend_drain(stack: TaiStack) -> float:
@@ -307,19 +321,16 @@ async def test_recycle_drains_in_flight_backend_job(own_recycle_stack: TaiStack,
     # Start a background run of a sync_task-branched probe: the tool-runs supervisor (a serve
     # worker) dispatches it INTO the backend, which RPUSHes a ``started`` marker (its own backend
     # pid), holds until the test releases it, and RPUSHes ``done``.
-    probe = {"tool_name": "e2e_drain_hold_sync_task", "arguments": {"key": key, "seconds": _DRAIN_HOLD_SECONDS}}
-    await api.post("/api/tool-runs", json=probe, expect=202)
-
-    def _values() -> list[str]:
-        return [json.loads(rec)["value"] for rec in own_recycle_stack.records(key)]
-
-    wait_for(lambda: "started" in _values(), deadline=30.0, message="the backend job never reported it was in-flight")
-    started_pid = json.loads(own_recycle_stack.records(key)[0])["pid"]
+    started_pid = await start_drain_probe(
+        own_recycle_stack, api, "e2e_drain_hold_sync_task", key, seconds=_DRAIN_HOLD_SECONDS
+    )
     assert started_pid not in serve_pids, f"the job ran on a serve worker ({started_pid}), not a backend"
-    assert "done" not in _values(), "the backend job completed before the recycle could fire mid-flight"
+    assert "done" not in record_values(own_recycle_stack, key), (
+        "the backend job completed before the recycle could fire mid-flight"
+    )
 
-    before_backend = _lives(own_recycle_stack, "backend")
-    before_serve = _lives(own_recycle_stack, "serve")
+    before_backend = worker_generations(own_recycle_stack, "backend")
+    before_serve = worker_generations(own_recycle_stack, "serve")
     stamps_before = {worker.name: worker.last_op for worker in own_recycle_stack.census()}
     name = uniq("drainrecycle")
     await _profile_from_stored(own_recycle_stack, {_RECYCLE_VAR: uniq("mkey").upper()}, name)
@@ -330,10 +341,10 @@ async def test_recycle_drains_in_flight_backend_job(own_recycle_stack: TaiStack,
     try:
         try:
             if job_process == "child":
-                await _see_the_stop_wait_on_the_held_child(own_recycle_stack, running_job, _values)
+                await _see_the_stop_wait_on_the_held_child(own_recycle_stack, running_job, key)
             elif job_process == "worker":
                 await _see_the_reload_wait_on_the_held_job(
-                    own_recycle_stack, running_job, stamps_before, applying_from, _values
+                    own_recycle_stack, running_job, stamps_before, applying_from, key
                 )
             else:
                 assert_never(job_process)
@@ -341,7 +352,7 @@ async def test_recycle_drains_in_flight_backend_job(own_recycle_stack: TaiStack,
             own_recycle_stack.infra.redis.release(key)
         if job_process == "worker":
             await _see_the_reload_apply_after_the_job(
-                own_recycle_stack, running_job, stamps_before, before_backend, started_pid, _values
+                own_recycle_stack, running_job, stamps_before, before_backend, started_pid, key
             )
     finally:
         applied = await apply
@@ -358,25 +369,22 @@ async def test_recycle_drains_in_flight_backend_job(own_recycle_stack: TaiStack,
     # NOT LOST: the in-flight job ran to completion, so its ``done`` marker lands — and it was
     # written by the SAME (pre-recycle) pid that started it, proving the ORIGINAL job finished
     # rather than a respawned worker re-running it.
-    wait_for(
-        lambda: "done" in _values(), deadline=90.0, message="the in-flight backend job was LOST (no 'done' marker)"
+    done_pids = wait_drain_probe_done_pids(
+        own_recycle_stack, key, message="the in-flight backend job was LOST (no 'done' marker)"
     )
-    done_pids = {json.loads(rec)["pid"] for rec in own_recycle_stack.records(key) if json.loads(rec)["value"] == "done"}
     assert started_pid in done_pids, f"'done' came from a different pid than started ({started_pid} vs {done_pids})"
 
     # The applier recycles itself after replying: the module's later legs start on its respawned life.
     own_recycle_stack.wait_generation_bump("serve", before_serve, deadline=150.0)
 
-    async def serves_again() -> bool:
-        resp = await own_recycle_stack.api().request_raw("GET", "/health")
-        return resp.status_code == 200
+    await wait_for_async(
+        functools.partial(_serves_health, own_recycle_stack.api()),
+        deadline=60.0,
+        message="the respawned applier never served /health again",
+    )
 
-    await wait_for_async(serves_again, deadline=60.0, message="the respawned applier never served /health again")
 
-
-async def _see_the_stop_wait_on_the_held_child(
-    stack: TaiStack, running_job: str, values: Callable[[], list[str]]
-) -> None:
+async def _see_the_stop_wait_on_the_held_child(stack: TaiStack, running_job: str, key: str) -> None:
     """See the job's backend leaving while its forked child holds the job, announcing its whole stop's drain.
 
     The worker reloaded while its child held the job, so its leaving row shows with the job still
@@ -387,7 +395,7 @@ async def _see_the_stop_wait_on_the_held_child(
     async def leaving() -> tuple[bool, BusWorker] | None:
         # The records are read before the census, so a row read alongside ``done`` shows the
         # state of the life after the job ended.
-        done_seen = "done" in await asyncio.to_thread(values)
+        done_seen = "done" in await asyncio.to_thread(record_values, stack, key)
         census = await asyncio.to_thread(stack.census)
         row = next((w for w in census if w.name == running_job), None)
         if row is not None and (done_seen or row.state == "recycling"):
@@ -407,7 +415,7 @@ async def _see_the_reload_wait_on_the_held_job(
     running_job: str,
     stamps_before: dict[str, dict[str, Any] | None],
     applying_from: float,
-    values: Callable[[], list[str]],
+    key: str,
 ) -> None:
     """See the job's worker hold its reload while the job is held in the worker process.
 
@@ -435,7 +443,7 @@ async def _see_the_reload_wait_on_the_held_job(
     async def job_worker_still_waiting() -> dict[str, BusWorker]:
         # The records are read after the census, so a ``done`` before the row's stamp is seen.
         census = {w.name: w for w in await asyncio.to_thread(stack.census)}
-        done_seen = "done" in await asyncio.to_thread(values)
+        done_seen = "done" in await asyncio.to_thread(record_values, stack, key)
         row = census.get(running_job)
         assert row is not None, "the job's backend life left the census while the job was held"
         assert row.last_op == stamps_before.get(running_job), f"the job's worker applied an op with the job held: {row}"
@@ -474,7 +482,7 @@ async def _see_the_reload_apply_after_the_job(
     stamps_before: dict[str, dict[str, Any] | None],
     before_backend: dict[str, int],
     started_pid: int,
-    values: Callable[[], list[str]],
+    key: str,
 ) -> None:
     """See the released job end before the job's worker stamps its reload or its life leaves.
 
@@ -492,7 +500,7 @@ async def _see_the_reload_apply_after_the_job(
         if not leaving and row is not None and row.last_op == stamps_before.get(running_job):
             return None
         # The records are read after the census, so a ``done`` written before the stamp is seen.
-        done_seen = "done" in await asyncio.to_thread(values)
+        done_seen = "done" in await asyncio.to_thread(record_values, stack, key)
         assert done_seen, f"the job's worker applied its reload or left before the job ended: {row}"
         return True if leaving else row
 
@@ -595,18 +603,18 @@ async def _assert_roll_converged_and_writer_respawns(
 
     recycled = {e["name"]: e["generation_before"] for e in backend_rows}
 
-    async def old_backend_lives_gone() -> bool:
-        live = _lives(stack, "backend")
-        return all(name not in live or live[name] > gen for name, gen in recycled.items())
-
-    await wait_for_async(old_backend_lives_gone, deadline=90.0, message="a recycled backend's old life never left")
+    await wait_for_async(
+        functools.partial(_old_lives_gone, stack, "backend", recycled),
+        deadline=90.0,
+        message="a recycled backend's old life never left",
+    )
     stack.wait_generation_bump("serve", before_serve, deadline=150.0)
 
-    async def serves_again() -> bool:
-        resp = await stack.api().request_raw("GET", "/health")
-        return resp.status_code == 200
-
-    await wait_for_async(serves_again, deadline=60.0, message="the respawned writer never served /health again")
+    await wait_for_async(
+        functools.partial(_serves_health, stack.api()),
+        deadline=60.0,
+        message="the respawned writer never served /health again",
+    )
 
 
 @pytest.mark.timeout(420)
@@ -624,8 +632,8 @@ async def test_an_env_write_of_a_recycle_class_key_rolls_the_fleet_and_self_defe
     """``POST /api/config/env`` of a recycle-class key on a supervised stack rolls the same
     recycle a profile apply rolls and answers its rows under ``recycle``."""
     api = own_recycle_stack.api()
-    before_backend = _lives(own_recycle_stack, "backend")
-    before_serve = _lives(own_recycle_stack, "serve")
+    before_backend = worker_generations(own_recycle_stack, "backend")
+    before_serve = worker_generations(own_recycle_stack, "serve")
 
     written = await api.post("/api/config/env", json={"env": {_RECYCLE_VAR: uniq("mkey").upper()}}, timeout=200.0)
     assert written["fanout"]["mode"] in ("fleet", "local-only"), written
@@ -651,8 +659,8 @@ async def test_tai_config_env_set_of_a_recycle_class_key_prints_the_rows_of_its_
 ) -> None:
     """``tai config env set`` of a recycle-class key over the CLI rolls the same recycle the HTTP
     door rolls and prints its rows under ``recycle``."""
-    before_backend = _lives(own_recycle_stack, "backend")
-    before_serve = _lives(own_recycle_stack, "serve")
+    before_backend = worker_generations(own_recycle_stack, "backend")
+    before_serve = worker_generations(own_recycle_stack, "serve")
     env = {
         "PATH": os.pathsep.join([str(Path(sys.executable).parent), "/usr/local/bin", "/usr/bin", "/bin"]),
         "HOME": str(tmp_path),
@@ -693,8 +701,8 @@ async def test_an_env_write_over_mcp_rolls_the_fleet_and_the_writer_recycles_its
     """The projected ``write_env`` tool (MCP ``tools/call``) of a recycle-class key rolls the same
     recycle the HTTP door rolls, answers the writer's ``self-deferred`` row, and the writer then
     exits gracefully once the call returned: its supervisor respawns it at a bumped generation."""
-    before_backend = _lives(own_recycle_stack, "backend")
-    before_serve = _lives(own_recycle_stack, "serve")
+    before_backend = worker_generations(own_recycle_stack, "backend")
+    before_serve = worker_generations(own_recycle_stack, "serve")
 
     async with own_recycle_stack.mcp(auth=own_recycle_stack.auth_token) as mcp:
         # The write's reload retires this session and the writer then exits: the tool listing
@@ -718,8 +726,8 @@ async def test_a_backup_env_restore_of_a_recycle_class_key_rolls_the_fleet_and_s
     write: the section's report carries the roll under ``recycle`` and an empty verdict, and the
     writer recycles itself after replying."""
     api = own_recycle_stack.api()
-    before_backend = _lives(own_recycle_stack, "backend")
-    before_serve = _lives(own_recycle_stack, "serve")
+    before_backend = worker_generations(own_recycle_stack, "backend")
+    before_serve = worker_generations(own_recycle_stack, "serve")
 
     document = {
         "version": 1,
@@ -819,18 +827,6 @@ def _slot_of(stack: TaiStack, process: str) -> str:
     return rows[0].name
 
 
-def _tool_map(result: Any) -> dict[str, Any]:
-    """The map a tool call returned, from the deserialized ``data`` or the ``{"result": …}`` envelope."""
-    if isinstance(result.data, dict):
-        return result.data
-    content = result.structured_content
-    if isinstance(content, dict) and isinstance(content.get("result"), dict):
-        return content["result"]
-    if isinstance(content, dict):
-        return content
-    raise AssertionError(f"the tool call returned no map: {result!r}")
-
-
 @pytest.mark.timeout(480)
 @pytest.mark.needs(*_SUPERVISED_RECYCLE_NEEDS, "probe-tools", "setting:extension:async_task")
 async def test_an_env_write_run_as_a_backend_job_recycles_the_backend_worker_that_ran_it(
@@ -840,8 +836,8 @@ async def test_an_env_write_run_as_a_backend_job_recycles_the_backend_worker_tha
     through) is written by the backend worker that ran the job, under the job's budget: the job
     answers with the roll handed to that worker, which then recycles the serve worker and the
     queue worker ``b``, and restarts itself last."""
-    before_backend = _lives(own_recycle_stack, "backend")
-    before_serve = _lives(own_recycle_stack, "serve")
+    before_backend = worker_generations(own_recycle_stack, "backend")
+    before_serve = worker_generations(own_recycle_stack, "serve")
     writer = _slot_of(own_recycle_stack, "backend")
     offsets = _log_offsets(own_recycle_stack)
 
@@ -849,7 +845,7 @@ async def test_an_env_write_run_as_a_backend_job_recycles_the_backend_worker_tha
 
     # The carried roll recycles the serve worker; the respawned serve reads the job's recorded result.
     own_recycle_stack.wait_generation_bump("serve", before_serve, deadline=200.0)
-    written = _tool_map(await _backend_job_result(own_recycle_stack, task_id))
+    written = result_map(await _backend_job_result(own_recycle_stack, task_id))
 
     assert written["recycle"] is None, written
     _assert_every_worker_applied(written["fanout"])
@@ -867,13 +863,13 @@ async def test_an_env_write_run_as_a_sync_task_hands_the_roll_to_the_backend_wor
     on the job's result) answers the caller with the roll handed to the backend worker that ran
     the job, which then recycles the serve worker and the queue worker ``b`` and restarts itself
     last."""
-    before_backend = _lives(own_recycle_stack, "backend")
-    before_serve = _lives(own_recycle_stack, "serve")
+    before_backend = worker_generations(own_recycle_stack, "backend")
+    before_serve = worker_generations(own_recycle_stack, "serve")
     writer = _slot_of(own_recycle_stack, "backend")
     offsets = _log_offsets(own_recycle_stack)
 
     async with own_recycle_stack.mcp(auth=own_recycle_stack.auth_token) as mcp:
-        written = _tool_map(
+        written = result_map(
             await mcp.call_tool(
                 "run_tool_sync_task",
                 {"tool_name": "write_env", "arguments": {"env": {_RECYCLE_VAR: uniq("mkey").upper()}}},
@@ -902,8 +898,8 @@ async def test_a_sync_task_whose_job_answers_long_after_its_env_write_gets_its_a
     ``_ANSWER_HOLD_SECONDS`` later still answers its caller: the backend worker it handed the roll
     to starts that roll once the job answered, so no serve worker restarts while the reply it owes
     the caller waits on the job; the roll then runs as it does for a job that answers at once."""
-    before_backend = _lives(own_recycle_stack, "backend")
-    before_serve = _lives(own_recycle_stack, "serve")
+    before_backend = worker_generations(own_recycle_stack, "backend")
+    before_serve = worker_generations(own_recycle_stack, "serve")
     writer = _slot_of(own_recycle_stack, "backend")
     offsets = _log_offsets(own_recycle_stack)
     arguments = {
@@ -913,7 +909,7 @@ async def test_a_sync_task_whose_job_answers_long_after_its_env_write_gets_its_a
     }
 
     async with own_recycle_stack.mcp(auth=own_recycle_stack.auth_token) as mcp:
-        written = _tool_map(
+        written = result_map(
             await asyncio.wait_for(
                 mcp.call_tool(
                     "run_tool_sync_task",
@@ -963,11 +959,11 @@ async def _assert_the_backend_worker_carries_the_roll(
     stack.wait_generation_bump(writer, before[writer], deadline=200.0)
     _assert_the_writer_joined_last(stack, writer, before)
 
-    async def serves_again() -> bool:
-        resp = await stack.api().request_raw("GET", "/health")
-        return resp.status_code == 200
-
-    await wait_for_async(serves_again, deadline=60.0, message="the respawned serve never served /health again")
+    await wait_for_async(
+        functools.partial(_serves_health, stack.api()),
+        deadline=60.0,
+        message="the respawned serve never served /health again",
+    )
     carried = _read_log(stack, "backend")[offsets["backend"] :]
     assert _CARRIED_LINE in carried, f"the backend worker that ran the job never carried the roll: {carried[-2000:]}"
     _assert_no_forbidden_lines(stack, offsets)
@@ -994,7 +990,9 @@ def _assert_the_writer_joined_last(stack: TaiStack, writer: str, before: dict[st
 async def _queue_as_backend_job(stack: TaiStack, tool_name: str, arguments: dict[str, Any]) -> str:
     """Queue ``tool_name`` as a backend job (``run_tool_async_task``) and return its task id."""
     async with stack.mcp(auth=stack.auth_token) as mcp:
-        queued = _tool_map(await mcp.call_tool("run_tool_async_task", {"tool_name": tool_name, "arguments": arguments}))
+        queued = result_map(
+            await mcp.call_tool("run_tool_async_task", {"tool_name": tool_name, "arguments": arguments})
+        )
     return str(queued["task_id"])
 
 
@@ -1017,8 +1015,8 @@ async def test_a_profile_apply_run_as_a_backend_job_recycles_the_fleet_and_the_b
     """``apply_profile`` queued as a backend job: the job proves the profile builds, persists it
     and answers with the roll handed to the backend worker that ran it, which then recycles the
     serve worker and the queue worker ``b`` and restarts itself last."""
-    before_backend = _lives(own_recycle_stack, "backend")
-    before_serve = _lives(own_recycle_stack, "serve")
+    before_backend = worker_generations(own_recycle_stack, "backend")
+    before_serve = worker_generations(own_recycle_stack, "serve")
     writer = _slot_of(own_recycle_stack, "backend")
     offsets = _log_offsets(own_recycle_stack)
     name = uniq("jobprofile")
@@ -1026,7 +1024,7 @@ async def test_a_profile_apply_run_as_a_backend_job_recycles_the_fleet_and_the_b
 
     task_id = await _queue_as_backend_job(own_recycle_stack, "apply_profile", {"name": name})
     own_recycle_stack.wait_generation_bump("serve", before_serve, deadline=200.0)
-    applied = _tool_map(await _backend_job_result(own_recycle_stack, task_id))
+    applied = result_map(await _backend_job_result(own_recycle_stack, task_id))
 
     assert applied["refused"] == [], applied
     assert (applied["recycle"], applied["recycle_stopped"]) == ([], None), applied
@@ -1043,7 +1041,7 @@ _PAST_THE_STEP_SECONDS = 5.0
 
 def _held_by(stack: TaiStack, key: str) -> list[int]:
     """The pids of the processes that started the hold ``key``."""
-    return [json.loads(rec)["pid"] for rec in stack.records(key)]
+    return [record["pid"] for record in decoded_records(stack, key)]
 
 
 async def _leaving_row(stack: TaiStack, slot: str) -> BusWorker | None:
@@ -1054,7 +1052,7 @@ async def _leaving_row(stack: TaiStack, slot: str) -> BusWorker | None:
 
 async def _settings_epoch(stack: TaiStack) -> int:
     async with stack.mcp(auth=stack.auth_token) as mcp:
-        snapshot = _tool_map(await mcp.call_tool("e2e_settings_snapshot", {}))
+        snapshot = result_map(await mcp.call_tool("e2e_settings_snapshot", {}))
     return int(snapshot["settings_epoch"])
 
 
@@ -1111,7 +1109,7 @@ async def test_a_serve_worker_held_in_its_lifespan_shutdown_keeps_announcing_its
     stack = long_hook_grace_recycle_stack
     api = stack.api()
     [serve] = [worker for worker in stack.census() if worker.kind == "serve"]
-    before_backend = _lives(stack, "backend")
+    before_backend = worker_generations(stack, "backend")
     writer = _slot_of(stack, "backend")
     offsets = _log_offsets(stack)
     queue_hold, hook_hold = uniq("queuehold"), uniq("hookhold")
@@ -1132,9 +1130,9 @@ async def test_a_serve_worker_held_in_its_lifespan_shutdown_keeps_announcing_its
                 json={
                     "name": uniq("hook"),
                     "topic": topic,
-                    "tool": "e2e_hold_until_released",
+                    "target_kind": "tool",
+                    "target_name": "e2e_hold_until_released",
                     "tool_kwargs": {"key": hook_hold},
-                    "execution_key": uniq("exec"),
                 },
             )
             fired = await api.request_raw("POST", f"/universal_webhook/{topic}", json={"any": "payload"})
@@ -1175,7 +1173,7 @@ async def test_a_serve_worker_held_in_its_lifespan_shutdown_keeps_announcing_its
     assert not [w for w in stack.census() if w.name == serve.name and w.pid == serve.pid]
     # The hold outlasted the roll's step, and the roll still converges: the drain the leaving row
     # announced extended the roll's wait for it.
-    applied = _tool_map(await _backend_job_result(stack, task_id))
+    applied = result_map(await _backend_job_result(stack, task_id))
     assert applied["refused"] == [], applied
     await _assert_the_backend_worker_carries_the_roll(
         stack, applied, writer, {**before_backend, serve.name: serve.generation}, offsets
@@ -1215,22 +1213,11 @@ async def test_a_backend_worker_stopped_from_outside_mid_job_reads_leaving_and_a
     running_job = _slot_of(stack, "backend")
     offsets = _log_offsets(stack)
 
-    await api.post(
-        "/api/tool-runs",
-        json={
-            "tool_name": "e2e_drain_probe_sync_task",
-            "arguments": {"key": key, "seconds": _OUTSIDE_STOP_PROBE_SECONDS},
-        },
-        expect=202,
+    started_pid = await start_drain_probe(
+        stack, api, "e2e_drain_probe_sync_task", key, seconds=_OUTSIDE_STOP_PROBE_SECONDS
     )
-
-    def _values() -> list[str]:
-        return [json.loads(rec)["value"] for rec in stack.records(key)]
-
-    wait_for(lambda: "started" in _values(), deadline=30.0, message="the backend job never reported it was in-flight")
-    started_pid = json.loads(stack.records(key)[0])["pid"]
-    before_backend = _lives(stack, "backend")
-    before_serve = _lives(stack, "serve")
+    before_backend = worker_generations(stack, "backend")
+    before_serve = worker_generations(stack, "serve")
 
     _stop_from_outside(stack, "backend", sig)
     row = await wait_for_async(
@@ -1238,7 +1225,7 @@ async def test_a_backend_worker_stopped_from_outside_mid_job_reads_leaving_and_a
         deadline=_LEAVING_SEEN_SECONDS,
         message="the backend worker stopped from outside never read recycling on the census",
     )
-    assert "done" not in _values(), f"the job completed before its worker was seen leaving: {row}"
+    assert "done" not in record_values(stack, key), f"the job completed before its worker was seen leaving: {row}"
     assert row.generation == before_backend[running_job], row
     assert row.drain_seconds is not None, f"the leaving backend announced no drain: {row}"
     assert row.drain_seconds == _announced_backend_drain(stack), row
@@ -1257,20 +1244,17 @@ async def test_a_backend_worker_stopped_from_outside_mid_job_reads_leaving_and_a
     for entry in applied["recycle"]:
         assert entry["status"] in ("recycled", "self-deferred"), f"a row did not converge: {entry}"
     stack.wait_generation_bump(running_job, before_backend[running_job], deadline=150.0)
-    wait_for(
-        lambda: "done" in _values(), deadline=90.0, message="the in-flight backend job was LOST (no 'done' marker)"
-    )
-    done_pids = [json.loads(rec)["pid"] for rec in stack.records(key) if json.loads(rec)["value"] == "done"]
+    done_pids = wait_drain_probe_done_pids(stack, key, message="the in-flight backend job was LOST (no 'done' marker)")
     assert done_pids == [started_pid], f"the job did not run to its end once on its own life: {done_pids}"
 
     # The applier recycles itself after replying.
     stack.wait_generation_bump("serve", before_serve, deadline=150.0)
 
-    async def serves_again() -> bool:
-        resp = await stack.api().request_raw("GET", "/health")
-        return resp.status_code == 200
-
-    await wait_for_async(serves_again, deadline=60.0, message="the respawned applier never served /health again")
+    await wait_for_async(
+        functools.partial(_serves_health, stack.api()),
+        deadline=60.0,
+        message="the respawned applier never served /health again",
+    )
     _assert_no_forbidden_lines(
         stack, offsets, expected=(f"did not fully converge — unconfirmed workers: [('{running_job}', 'recycling', ",)
     )
@@ -1288,7 +1272,7 @@ async def test_a_serve_worker_stopped_from_outside_mid_call_reads_leaving_throug
     and no worker logs a forbidden line."""
     stack = own_recycle_stack
     [serve] = [worker for worker in stack.census() if worker.kind == "serve"]
-    before_backend = _lives(stack, "backend")
+    before_backend = worker_generations(stack, "backend")
     writer = _slot_of(stack, "backend")
     offsets = _log_offsets(stack)
     queue_hold, call_hold = uniq("queuehold"), uniq("callhold")
@@ -1327,16 +1311,11 @@ async def test_a_serve_worker_stopped_from_outside_mid_call_reads_leaving_throug
         stack.infra.redis.release(call_hold)
 
     stack.wait_generation_bump("serve", {serve.name: serve.generation}, deadline=200.0)
-    applied = _tool_map(await _backend_job_result(stack, task_id))
+    applied = result_map(await _backend_job_result(stack, task_id))
     assert applied["refused"] == [], applied
     await _assert_the_backend_worker_carries_the_roll(
         stack, applied, writer, {**before_backend, serve.name: serve.generation}, offsets
     )
-
-
-# A hot-class int settings field read at every build: a non-integer passes the save-time validator
-# and fails the build.
-_BUILD_POISON_VAR = "ACCESS_CONTROL_CACHE_SIZE"
 
 
 @pytest.mark.timeout(480)
@@ -1344,18 +1323,18 @@ _BUILD_POISON_VAR = "ACCESS_CONTROL_CACHE_SIZE"
 async def test_a_profile_whose_build_fails_applied_as_a_backend_job_persists_nothing(
     recycle_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    """A profile whose build fails, applied as a backend job: the job fails naming the settings
+    """A profile whose build fails, applied as a backend job: the job fails naming the build's
     error, the stored env, the serving generation and every worker's life are unchanged, and no
     worker logged a forbidden line."""
     api = recycle_stack.api()
     before_env = (await api.get("/api/config/env"))["env"]
     before_epoch = await _settings_epoch(recycle_stack)
-    before_lives = {**_lives(recycle_stack, "backend"), **_lives(recycle_stack, "serve")}
+    before_lives = {**worker_generations(recycle_stack, "backend"), **worker_generations(recycle_stack, "serve")}
     offsets = _log_offsets(recycle_stack)
     name = uniq("jobpoison")
     await api.put(
         f"/api/config/profiles/{name}",
-        json={"env": {**before_env, _BUILD_POISON_VAR: "not-an-integer"}},
+        json={"env": {**before_env, BUILD_REFUSED_ENV: "1"}},
     )
 
     task_id = await _queue_as_backend_job(recycle_stack, "apply_profile", {"name": name})
@@ -1363,50 +1342,34 @@ async def test_a_profile_whose_build_fails_applied_as_a_backend_job_persists_not
 
     text = " ".join(getattr(part, "text", "") for part in result.content)
     assert result.is_error, f"a profile whose build fails was applied from a backend job: {result!r}"
-    assert "AccessControlSettings" in text, f"the job's failure does not name the settings error: {text}"
+    assert BUILD_REFUSED_ENV in text, f"the job's failure does not name the build's error: {text}"
     after_env = (await api.get("/api/config/env"))["env"]
     assert after_env == before_env, f"a failed build persisted the profile: {before_env} -> {after_env}"
-    assert _BUILD_POISON_VAR not in after_env, after_env
+    assert BUILD_REFUSED_ENV not in after_env, after_env
     assert await _settings_epoch(recycle_stack) == before_epoch
-    assert {**_lives(recycle_stack, "backend"), **_lives(recycle_stack, "serve")} == before_lives
+    assert {
+        **worker_generations(recycle_stack, "backend"),
+        **worker_generations(recycle_stack, "serve"),
+    } == before_lives
     _assert_no_forbidden_lines(recycle_stack, offsets)
 
 
 @pytest.mark.timeout(480)
-@pytest.mark.skipif(
-    HarnessSettings().is_real("llm"),
-    reason="scripted llm_stub is the 'llm' mock leg; the real leg runs under TAI_E2E_REAL",
-)
-@pytest.mark.needs(*_SUPERVISED_RECYCLE_NEEDS, "helper:llm", "setting:agent:tools_agent", "kind:tool_runs")
-async def test_an_env_write_by_an_agent_rolls_the_fleet_and_the_writer_recycles_itself_after_the_run(
-    own_recycle_stack: TaiStack, llm_stub: LlmStub, uniq: Callable[[str], str]
+@pytest.mark.needs(*_SUPERVISED_RECYCLE_NEEDS, "probe-tools", "kind:tool_runs")
+async def test_an_env_write_by_a_background_run_rolls_the_fleet_and_the_writer_recycles_itself_after_the_run(
+    own_recycle_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
-    """An agent run whose tool call is ``write_env`` of a recycle-class key rolls the backend, the
-    tool result the model reads carries the serve writer ``self-deferred`` and nobody awaiting a
-    respawn, the run ends ``succeeded`` with the model's final answer, and the serve worker then
-    exits and its supervisor respawns it."""
-    before_backend = _lives(own_recycle_stack, "backend")
-    before_serve = _lives(own_recycle_stack, "serve")
+    """A background run of the probe dispatch ``run_tool`` that calls ``write_env`` of a recycle-class key
+    rolls the backend, its result carries the serve writer ``self-deferred`` and nobody awaiting a respawn,
+    the run ends ``succeeded``, and the serve worker then exits and its supervisor respawns it."""
+    before_backend = worker_generations(own_recycle_stack, "backend")
+    before_serve = worker_generations(own_recycle_stack, "serve")
     offsets = _log_offsets(own_recycle_stack)
-    final = f"written {uniq('run')}"
-    llm_stub.reset()
-    llm_stub.script(
-        [
-            {"tool_call": {"name": "write_env", "arguments": {"env": {_RECYCLE_VAR: uniq("mkey").upper()}}}},
-            {"content": final},
-        ]
-    )
 
     api = own_recycle_stack.api()
-    submitted = await api.post(
-        "/api/tool-runs",
-        json={
-            "tool_name": "tools_agent",
-            "arguments": {"user_message": {"content": "write the setting"}, "tool_names": ["write_env"]},
-        },
-        expect=202,
+    run_id = await submit(
+        api, "run_tool", {"tool_name": "write_env", "arguments": {"env": {_RECYCLE_VAR: uniq("mkey").upper()}}}
     )
-    run_id = submitted["run_id"]
 
     # The serve worker exits once the run it drains has ended, and comes back at its next life.
     own_recycle_stack.wait_generation_bump("serve", before_serve, deadline=200.0)
@@ -1415,15 +1378,9 @@ async def test_an_env_write_by_an_agent_rolls_the_fleet_and_the_writer_recycles_
         view = await own_recycle_stack.api().get(f"/api/tool-runs/{run_id}")
         return view if view["status"] not in ("pending", "running") else None
 
-    view = await wait_for_async(_terminal, deadline=60.0, message=f"agent run {run_id} never ended")
-    assert view["status"] == "succeeded", f"the agent run did not complete: {view}"
-    assert final in json.dumps(view["result"]), f"the run did not return the model's final answer: {view}"
-
-    requests = llm_stub.requests
-    assert len(requests) == 2, f"expected 2 LLM round-trips, saw {len(requests)}"
-    tool_messages = [m for m in requests[1]["messages"] if m.get("role") == "tool"]
-    assert len(tool_messages) == 1, f"the second completion carried no single tool result: {requests[1]['messages']}"
-    written = json.loads(tool_messages[0]["content"])
+    view = await wait_for_async(_terminal, deadline=60.0, message=f"background run {run_id} never ended")
+    assert view["status"] == "succeeded", f"the background run did not complete: {view}"
+    written = view["result"]
     assert written["awaiting_respawn"] == [], written
     await _assert_roll_converged_and_writer_respawns(
         own_recycle_stack, written["recycle"], before_backend, before_serve

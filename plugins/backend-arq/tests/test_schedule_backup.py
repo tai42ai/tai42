@@ -10,10 +10,12 @@ from unittest.mock import patch
 import orjson
 import pytest
 from arq.jobs import JobStatus
+from tai42_kit.utils.schedule_export import platform_schedule_export
+from tai42_kit.utils.schedule_subject import SCHEDULE_DOOR_ARG, SCHEDULE_TARGET_KIND_ARG, platform_schedule_write
 
 from tai42_backend_arq import pool, scheduler
 
-from .conftest import backend_tools, handle_of, lease_of
+from .conftest import SCHEDULE_OWNERSHIP, SCHEDULE_OWNERSHIP_JSON, backend_tools, handle_of, lease_of
 
 
 class _FakeJob:
@@ -39,7 +41,7 @@ class _PendingAbortJob(_FakeJob):
         raise TimeoutError
 
 
-def _seed_schedule(redis: Any, *, name: str, schedule: dict[str, Any], kwargs: dict[str, Any], enabled: bool) -> None:
+def _seed_schedule(redis: Any, *, name: str, schedule: dict[str, Any], kwargs: dict[str, Any], paused: bool) -> None:
     """Write a schedule hash the way a live create would leave it at rest."""
     key = f"arq:schedule:{name}"
     redis._store[key] = {
@@ -48,7 +50,8 @@ def _seed_schedule(redis: Any, *, name: str, schedule: dict[str, Any], kwargs: d
         b"kwargs": orjson.dumps(kwargs),
         b"schedule": orjson.dumps(schedule),
         b"cron_or_interval": b"ignored",
-        b"enabled": b"true" if enabled else b"false",
+        b"paused": b"true" if paused else b"false",
+        b"ownership": SCHEDULE_OWNERSHIP_JSON.encode(),
         b"job_id": b"seed-job",
         b"last_scheduled_ts": b"12345.0",
         b"aborted": b"",
@@ -77,8 +80,8 @@ CRONTAB_CADENCE = {
     "month_of_year": "*",
     "day_of_week": "1",
 }
-INTERVAL_KWARGS = {_TOOL_ARG: "send_report", "payload": "x"}
-CRONTAB_KWARGS = {_TOOL_ARG: "nightly_sync"}
+INTERVAL_KWARGS = {_TOOL_ARG: "send_report", SCHEDULE_TARGET_KIND_ARG: "tool", "payload": "x"}
+CRONTAB_KWARGS = {_TOOL_ARG: "nightly_sync", SCHEDULE_TARGET_KIND_ARG: "tool"}
 
 
 @pytest.fixture(autouse=True)
@@ -95,13 +98,29 @@ def _custom_tool_name_arg(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
 def _record(name: str, tool: str = "send_report", **overrides: Any) -> dict[str, Any]:
     return {
         "name": name,
-        "tool": tool,
+        "target_kind": "tool",
+        "target_name": tool,
         "args": [],
         "kwargs": {"payload": "x"},
         "cadence": INTERVAL_CADENCE,
-        "enabled": True,
+        "paused": False,
+        "ownership": SCHEDULE_OWNERSHIP.model_dump(mode="json"),
         **overrides,
     }
+
+
+@pytest.fixture(autouse=True)
+def platform_write() -> Iterator[None]:
+    """Each import dispatched inside the platform's own schedule write, as the backup restore enters it."""
+    with platform_schedule_write():
+        yield
+
+
+@pytest.fixture(autouse=True)
+def platform_export() -> Iterator[None]:
+    """Each export dispatched inside the platform's own export, as the backup export enters it."""
+    with platform_schedule_export():
+        yield
 
 
 async def _export(redis: Any) -> list[dict[str, Any]]:
@@ -124,18 +143,19 @@ def _read_hash(redis: Any, name: str) -> dict[bytes, bytes]:
 
 async def test_interval_schedule_round_trips(fake_redis) -> None:
     src = fake_redis
-    _seed_schedule(src, name="interval_one", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, enabled=True)
+    _seed_schedule(src, name="interval_one", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, paused=False)
 
     exported = await _export(src)
     assert len(exported) == 1
     record = exported[0]
     assert record["name"] == "interval_one"
-    assert record["tool"] == "send_report"
+    assert record["target_name"] == "send_report"
     assert record["cadence"] == INTERVAL_CADENCE
     assert record["kwargs"] == {"payload": "x"}
-    assert record["enabled"] is True
+    assert record["paused"] is False
     # Runtime-only fields must not leak into the portable record.
-    assert set(record) == {"name", "tool", "args", "kwargs", "cadence", "enabled"}
+    assert set(record) == {"name", "target_kind", "target_name", "args", "kwargs", "cadence", "paused", "ownership"}
+    assert record["ownership"] == SCHEDULE_OWNERSHIP.model_dump(mode="json")
 
     dst = type(src)()
     result = await _import(dst, exported)
@@ -143,8 +163,8 @@ async def test_interval_schedule_round_trips(fake_redis) -> None:
 
     stored = _read_hash(dst, "interval_one")
     assert orjson.loads(stored[b"schedule"]) == INTERVAL_CADENCE
-    assert orjson.loads(stored[b"kwargs"]) == INTERVAL_KWARGS
-    assert stored[b"enabled"] == b"true"
+    assert orjson.loads(stored[b"kwargs"]) == {**INTERVAL_KWARGS, SCHEDULE_DOOR_ARG: "interval_one"}
+    assert stored[b"paused"] == b"false"
     assert stored[b"target"] == b"tool_execution"
     assert stored[b"cron_or_interval"] == b"60"
     # Next run is recomputed, not the stale exported timestamp.
@@ -156,22 +176,22 @@ async def test_interval_schedule_round_trips(fake_redis) -> None:
 
 async def test_crontab_schedule_round_trips(fake_redis) -> None:
     src = fake_redis
-    _seed_schedule(src, name="cron_one", schedule=CRONTAB_CADENCE, kwargs=CRONTAB_KWARGS, enabled=False)
+    _seed_schedule(src, name="cron_one", schedule=CRONTAB_CADENCE, kwargs=CRONTAB_KWARGS, paused=True)
 
     exported = await _export(src)
     record = exported[0]
     assert record["cadence"] == CRONTAB_CADENCE
-    assert record["tool"] == "nightly_sync"
+    assert record["target_name"] == "nightly_sync"
     assert record["kwargs"] == {}
-    assert record["enabled"] is False
+    assert record["paused"] is True
 
     dst = type(src)()
     result = await _import(dst, exported)
     assert result == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
 
     stored = _read_hash(dst, "cron_one")
-    assert orjson.loads(stored[b"kwargs"]) == CRONTAB_KWARGS
-    assert stored[b"enabled"] == b"false"
+    assert orjson.loads(stored[b"kwargs"]) == {**CRONTAB_KWARGS, SCHEDULE_DOOR_ARG: "cron_one"}
+    assert stored[b"paused"] == b"true"
     assert stored[b"cron_or_interval"] == b"0 9 * * 1"
 
     re_exported = await _export(dst)
@@ -184,7 +204,7 @@ async def test_export_missing_schedule_field_raises(fake_redis) -> None:
     from tai42_backend_arq.records import ScheduleStoreFormatError
 
     src = fake_redis
-    _seed_schedule(src, name="broken", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, enabled=True)
+    _seed_schedule(src, name="broken", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, paused=False)
     del src._store["arq:schedule:broken"][b"schedule"]
 
     with pytest.raises(ScheduleStoreFormatError, match="schedule 'broken' is stored in a format"):
@@ -193,7 +213,7 @@ async def test_export_missing_schedule_field_raises(fake_redis) -> None:
 
 async def test_export_a_hash_without_the_tool_key_raises(fake_redis) -> None:
     src = fake_redis
-    _seed_schedule(src, name="orphan", schedule=INTERVAL_CADENCE, kwargs={"payload": "x"}, enabled=True)
+    _seed_schedule(src, name="orphan", schedule=INTERVAL_CADENCE, kwargs={"payload": "x"}, paused=False)
     with pytest.raises(ValueError, match="schedule 'orphan' carries no 'custom_target'"):
         await _export(src)
 
@@ -204,7 +224,7 @@ async def test_export_and_list_skip_schedule_deleted_mid_scan(fake_redis, bind_p
     export must not fail on it and the listing must not emit a phantom row."""
     src = fake_redis
     bind_pool(src)
-    _seed_schedule(src, name="alive", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, enabled=True)
+    _seed_schedule(src, name="alive", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, paused=False)
     src._store["arq:schedule:vanished"] = {}
 
     exported = await _export(src)
@@ -221,7 +241,7 @@ async def test_export_an_old_format_hash_raises_the_store_format_error(fake_redi
 
     src = fake_redis
     old = {"__type__": "interval", "every": 60.0, "relative": False}
-    _seed_schedule(src, name="corrupt", schedule=old, kwargs=INTERVAL_KWARGS, enabled=True)
+    _seed_schedule(src, name="corrupt", schedule=old, kwargs=INTERVAL_KWARGS, paused=False)
 
     with pytest.raises(ScheduleStoreFormatError, match="re-create the schedules"):
         await _export(src)
@@ -234,12 +254,17 @@ async def test_import_upsert_overwrites_existing_name(fake_redis) -> None:
     first = await _import(dst, [record])
     assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
 
-    changed = dict(record, tool="changed")
+    changed = dict(record, target_name="changed")
     second = await _import(dst, [changed], mode="overwrite")
     assert second == {"created": 0, "updated": 1, "skipped": 0, "skipped_existing": [], "errors": []}
 
     stored = _read_hash(dst, "dup")
-    assert orjson.loads(stored[b"kwargs"]) == {"payload": "x", _TOOL_ARG: "changed"}
+    assert orjson.loads(stored[b"kwargs"]) == {
+        "payload": "x",
+        SCHEDULE_DOOR_ARG: "dup",
+        SCHEDULE_TARGET_KIND_ARG: "tool",
+        _TOOL_ARG: "changed",
+    }
 
 
 async def test_import_skip_leaves_existing_untouched(fake_redis) -> None:
@@ -254,13 +279,13 @@ async def test_import_skip_leaves_existing_untouched(fake_redis) -> None:
     assert first == {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
     original_job_id = _read_hash(dst, "dup")[b"job_id"]
 
-    changed = dict(record, tool="changed")
+    changed = dict(record, target_name="changed")
     second = await _import(dst, [changed], mode="skip")
     assert second == {"created": 0, "updated": 0, "skipped": 0, "skipped_existing": [0], "errors": []}
 
     # The original schedule is untouched — the changed re-import never applied.
     stored = _read_hash(dst, "dup")
-    assert orjson.loads(stored[b"kwargs"]) == INTERVAL_KWARGS
+    assert orjson.loads(stored[b"kwargs"]) == {**INTERVAL_KWARGS, SCHEDULE_DOOR_ARG: "dup"}
     assert stored[b"job_id"] == original_job_id
 
 
@@ -286,7 +311,7 @@ async def test_failed_abort_of_replaced_job_surfaces_not_swallowed(fake_redis) -
     replacement must not be enqueued, and the old job id must stay untouched --
     otherwise the old job would run on alongside a duplicate replacement."""
     dst = fake_redis
-    _seed_schedule(dst, name="dup", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, enabled=True)
+    _seed_schedule(dst, name="dup", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, paused=False)
     old_job_id = dst._store["arq:schedule:dup"][b"job_id"]
 
     record = _record("dup")
@@ -308,7 +333,7 @@ async def test_pending_abort_confirmation_does_not_block_import(fake_redis) -> N
     at pick-up) is the expected asynchronous outcome: the import proceeds and
     the schedule is overwritten."""
     dst = fake_redis
-    _seed_schedule(dst, name="dup", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, enabled=True)
+    _seed_schedule(dst, name="dup", schedule=INTERVAL_CADENCE, kwargs=INTERVAL_KWARGS, paused=False)
 
     record = _record("dup")
 
@@ -326,5 +351,5 @@ async def test_import_refuses_a_relative_interval_per_row(fake_redis) -> None:
     assert result["created"] == 1
     (error,) = result["errors"]
     assert error["name"] == "rel"
-    assert "does not support relative interval schedules" in error["error"]
+    assert "cannot fire this cadence: relative interval schedules" in error["error"]
     assert "arq:schedule:rel" not in dst._store

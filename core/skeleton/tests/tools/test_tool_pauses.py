@@ -8,14 +8,11 @@ The refusal holds at the three park-recognition seams every tool dispatch reache
 from __future__ import annotations
 
 import asyncio
-from types import SimpleNamespace
-from typing import Any, cast
+from typing import Any
 
 import pytest
 from fastmcp.exceptions import ToolError
-from fastmcp.server.middleware import MiddlewareContext
 from fastmcp.tools.base import ToolResult
-from tai42_contract.app import tai42_app
 from tai42_contract.interactions import (
     ResumeBuffered,
     SuspendedInteraction,
@@ -23,15 +20,19 @@ from tai42_contract.interactions import (
     set_resume_continuation_tool,
 )
 from tai42_contract.tools import ClientToolError, UndeclaredPauseError
-from tai42_kit.interactions.park_marker import read_suspended_interaction_marker, suspended_interaction_marker
+from tai42_kit.interactions.park_marker import read_suspended_interaction_marker
 from tests.app._fixtures.pause_counter import BODY_RUNS
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
-from tai42_skeleton.tools.dispatch_scope import DispatchScopeMiddleware
 
-tai42_app.bind(app)
+from .._fakes.mcp_call import edge_call
+from .._fakes.mcp_surface import clean_server
+
+pytestmark = pytest.mark.usefixtures(
+    "process_app_bound", clean_server.__name__, "preset_use_admitted", "door_context", "as_the_platform"
+)
+
 
 _TOOLS = "tests.app._fixtures.pause_tools"
 _EXTENSIONS = "tests.app._fixtures.pause_extensions"
@@ -42,16 +43,8 @@ _REFUSAL = (
 
 
 @pytest.fixture(autouse=True)
-def _clean_server():
-    async def _clear() -> None:
-        provider = app._fast_mcp.local_provider
-        for tool in list(await provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
+def _run_log_cleared() -> None:
     BODY_RUNS.clear()
-    yield
-    asyncio.run(_clear())
 
 
 def _manifest(extensions: dict[str, list[list[str]]] | None = None) -> Manifest:
@@ -61,28 +54,6 @@ def _manifest(extensions: dict[str, list[list[str]]] | None = None) -> Manifest:
             "tools": [{"title": "pauses", "module": _TOOLS, "extensions": extensions or {}}],
         }
     )
-
-
-class _SpyRuns:
-    def __init__(self) -> None:
-        self.outcomes: list[str] = []
-
-    async def insert_start(self, run_id, preset_name, preset_version, **_kwargs: Any) -> None:
-        return None
-
-    async def update_outcome(self, run_id, outcome, ended_at, **_kwargs: Any) -> None:
-        self.outcomes.append(outcome)
-
-
-@pytest.fixture
-def runs(monkeypatch: pytest.MonkeyPatch) -> _SpyRuns:
-    import tai42_skeleton.runs.chokepoint as chokepoint
-
-    spy = _SpyRuns()
-    monkeypatch.setattr(chokepoint, "component_store_configured", lambda _c: True)
-    monkeypatch.setattr(chokepoint, "get_run_index_store", lambda: spy)
-    monkeypatch.setattr(chokepoint, "_safe_trace_id", lambda: None)
-    return spy
 
 
 # --- seam 1: run_tool ------------------------------------------------------------------------
@@ -116,27 +87,12 @@ def test_run_tool_returns_a_declared_park(tool, kind):
 # --- seam 2: the MCP tools/call edge --------------------------------------------------------
 
 
-def _marker_result(interaction_id: str) -> ToolResult:
-    return ToolResult(
-        structured_content=suspended_interaction_marker(
-            interaction_id, None, None, interaction_ids=[interaction_id], caller_interaction_ids=[]
-        )
-    )
-
-
 def test_the_mcp_edge_refuses_an_undeclared_park_as_a_tool_error(runs):
     async def run() -> None:
         async with app.app_context(_manifest()):
             await app.preset_manager.register("mcp_undeclared", "undeclared_park", {}, [], "d")
-            context = SimpleNamespace(
-                message=SimpleNamespace(name="mcp_undeclared", arguments={"q": "x"}), fastmcp_context=None
-            )
-
-            async def call_next(_ctx: object) -> ToolResult:
-                return _marker_result("undeclared")
-
             with pytest.raises(ToolError) as caught:
-                await DispatchScopeMiddleware(app).on_call_tool(cast(MiddlewareContext[Any], context), call_next)
+                await edge_call("mcp_undeclared", {"q": "x"})
             assert str(caught.value) == _REFUSAL.format("mcp_undeclared")
             assert isinstance(caught.value.__cause__, UndeclaredPauseError)
 
@@ -148,14 +104,7 @@ def test_the_mcp_edge_records_a_declared_park(runs):
     async def run() -> ToolResult:
         async with app.app_context(_manifest()):
             await app.preset_manager.register("mcp_declared", "declared_park", {}, [], "d")
-            context = SimpleNamespace(
-                message=SimpleNamespace(name="mcp_declared", arguments={"q": "x"}), fastmcp_context=None
-            )
-
-            async def call_next(_ctx: object) -> ToolResult:
-                return _marker_result("declared")
-
-            return await DispatchScopeMiddleware(app).on_call_tool(cast(MiddlewareContext[Any], context), call_next)
+            return await edge_call("mcp_declared", {"q": "x"})
 
     result = asyncio.run(run())
     assert read_suspended_interaction_marker(result.structured_content) is not None

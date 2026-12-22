@@ -22,6 +22,7 @@ from tai42_skeleton.tools.extras import ToolExtrasRegistry
 from tai42_skeleton.tools.pause_registry import ToolPauseRegistry
 from tai42_skeleton.tools.registry import ToolRegistry
 from tai42_skeleton.tools.retry import ToolRetryRegistry
+from tai42_skeleton.tools.run_kind_registry import ToolRunKindRegistry
 from tai42_skeleton.tools.template_refs import TemplateRefsRegistry
 from tai42_skeleton.tools.tier import ToolTierRegistry
 from tai42_skeleton.tools.tool_refs import ToolRefsRegistry
@@ -33,6 +34,7 @@ __all__ = [
     "ToolRefsRegistry",
     "ToolRegistry",
     "ToolRetryRegistry",
+    "ToolRunKindRegistry",
     "ToolTierRegistry",
     "lc_tool_to_func",
     "mcp_tool_call_wrapper",

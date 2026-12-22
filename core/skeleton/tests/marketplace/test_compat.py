@@ -95,7 +95,7 @@ def test_declared_and_excluded_is_incompatible_naming_both_versions(monkeypatch)
     assert "<0.3" in verdict.reason  # its declared range...
     assert ">=0.2" in verdict.reason  # ...both halves
     assert "0.3.0 is running" in verdict.reason  # the running contract
-    assert "tai plugins update" in verdict.reason  # the remedy
+    assert "tai marketplace update" in verdict.reason  # the remedy
 
 
 def test_no_declared_range_is_unknown(monkeypatch) -> None:
@@ -156,7 +156,7 @@ def test_a_declared_range_the_running_contract_is_outside_is_incompatible_in_the
     assert declared_compat("acme-plugin", ">=0.2,<0.3") == CompatVerdict(
         "incompatible",
         "acme-plugin requires tai42-contract <0.3,>=0.2, but 0.3.0 is running — update the plugin to a release "
-        "supporting 0.3.0 (tai plugins update) or move the core onto a contract the plugin supports",
+        "supporting 0.3.0 (tai marketplace update) or move the core onto a contract the plugin supports",
     )
 
 

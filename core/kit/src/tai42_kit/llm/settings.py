@@ -5,16 +5,14 @@ consumed as one ``model_dump -> **kwargs -> get_llm/get_embedding`` bundle; thos
 builders unwrap any ``SecretStr`` kwarg at their seam, so the plaintext is
 revealed from the unwrap onward (the JSON cache key and provider construction) —
 masked everywhere upstream of that seam. The LangGraph ``checkpoint_conn_string``
-/ ``store_conn_string`` stay opaque connection URLs (addresses, not discrete
-secrets); they default to ``None`` and are resolved per provider at the
-checkpoint/store call sites, falling back to the shared connection settings when
-left unset. A set conn string takes its identity from the string alone and its
-connection behaviour (retry, timeouts) from its own namespace:
-:class:`LlmStoreConnectionOptions` / :class:`LlmCheckpointConnectionOptions`.
+stays an opaque connection URL (an address, not a discrete secret); it defaults to
+``None`` and is resolved per provider at the checkpoint call site, falling back to
+the shared connection settings when left unset. A set conn string takes its identity
+from the string alone and its connection behaviour (retry, timeouts) from its own
+namespace: :class:`LlmCheckpointConnectionOptions`.
 """
 
 from collections.abc import Sequence
-from pathlib import Path
 from typing import Any, ClassVar, Literal, Self
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -22,7 +20,7 @@ from pydantic_settings import SettingsConfigDict
 from tai42_contract.template import TemplatedText
 
 from tai42_kit.clients.settings import PostgresConnectionOptions, RedisConnectionOptions
-from tai42_kit.settings import ReloadClass, TaiBaseSettings, settings_cache
+from tai42_kit.settings import TaiBaseSettings, settings_cache
 
 ContextOverflowMethod = Literal["trimming", "summarization", "context_editing"]
 
@@ -30,30 +28,40 @@ ContextOverflowMethod = Literal["trimming", "summarization", "context_editing"]
 class TrimmingMiddlewareSettings(TaiBaseSettings):
     """Behavior of the trimming context-overflow strategy.
 
-    ``max_tokens`` bounds the outgoing request. The per-run system prompt is
-    graph configuration (never message state): with ``include_system=True`` its
-    tokens count against ``max_tokens`` — the history is trimmed to the budget
-    minus the prompt — while ``include_system=False`` scopes the budget to the
-    history alone.
+    ``max_tokens`` bounds the history sent to the model. The caller's per-run
+    system prompt is graph configuration (never message state): with
+    ``include_system=True`` its tokens count against ``max_tokens`` — the history
+    is trimmed to the budget minus the prompt — while ``include_system=False``
+    scopes the budget to the history alone. The list of tools on demand and the
+    loaded tool definitions are never counted.
     """
 
     model_config = SettingsConfigDict(env_prefix="TRIMMING_MIDDLEWARE_")
 
     strategy: Literal["first", "last"] = Field(
         default="last",
-        description="Which messages trimming keeps: the most recent (last) or the earliest (first).",
+        description=(
+            "Which messages trimming keeps: the most recent (last), or the earliest (first) and the current turn, "
+            "which is the newest human message and all after it."
+        ),
     )
     max_tokens: int = Field(
         default=5000,
-        description="Token budget of the history sent to the model; older messages beyond it are dropped.",
+        description="Token budget of the history sent to the model; the strategy says which messages beyond it go.",
     )
     include_system: bool = Field(
         default=True,
-        description="Whether the system prompt counts against the token budget; false budgets the history alone.",
+        description=(
+            "Whether the caller's system prompt counts against the token budget; false budgets the history alone. "
+            "The list of tools on demand and the loaded tool definitions never count."
+        ),
     )
     allow_partial: bool = Field(
         default=False,
-        description="Whether a message may be cut part-way to fit the budget; false keeps or drops whole messages.",
+        description=(
+            "Whether a message may be cut part-way to fit the budget; false keeps or drops whole messages. "
+            "A message is never cut to none of its text."
+        ),
     )
     end_on: str | Sequence[str] | None = Field(
         default=None,
@@ -64,9 +72,16 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
     start_on: str | Sequence[str] | None = Field(
         default=None,
         description=(
-            'Message type or types the kept history must start on, for example "human"; empty sets no constraint.'
+            'Message type or types the kept history must start on, for example "human"; empty sets no constraint. '
+            "Only with the strategy last."
         ),
     )
+
+    @model_validator(mode="after")
+    def _start_on_needs_the_last_strategy(self) -> Self:
+        if self.start_on and self.strategy == "first":
+            raise ValueError("TRIMMING_MIDDLEWARE_START_ON needs TRIMMING_MIDDLEWARE_STRATEGY=last")
+        return self
 
 
 class ContextOverflowSettings(TaiBaseSettings):
@@ -293,8 +308,30 @@ class LLMSettings(TaiBaseSettings):
     )
 
 
+class LLMLoopSettings(TaiBaseSettings):
+    """The model loop's structured-output re-prompts and its default system-prompt cache mark."""
+
+    model_config = SettingsConfigDict(env_prefix="LLM_LOOP_")
+
+    structured_output_retries: int = Field(
+        default=3,
+        ge=0,
+        description=(
+            "How many times the model is re-prompted after an answer that does not match the response format; "
+            "past it the run fails."
+        ),
+    )
+    system_prompt_cache_default: bool = Field(
+        default=True,
+        description=(
+            "Whether a system prompt the caller gives no cache mark gets the provider's default cache mark; "
+            "a provider that takes no mark gets none."
+        ),
+    )
+
+
 class LLMProviderSettings(TaiBaseSettings):
-    """Selects the LLM, embedding, checkpoint, and store provider implementations and their connection strings."""
+    """Selects the LLM, embedding, classifier, and checkpoint provider implementations and the checkpoint connection."""
 
     # ``null`` sets an optional value to ``None`` (an empty value means "unset" and keeps the default),
     # so a deployment can turn the inline checkpoint compression off or leave the shared values to the store.
@@ -323,7 +360,7 @@ class LLMProviderSettings(TaiBaseSettings):
         gt=0,
         description=(
             "Minutes a checkpoint thread that may still continue (a parked run, an open conversation) is kept "
-            "after its last write."
+            "after its last write; longer where its run waits for longer."
         ),
     )
     checkpoint_retention_finished_minutes: int = Field(
@@ -351,13 +388,6 @@ class LLMProviderSettings(TaiBaseSettings):
         description="Where large values are stored once, a sub-value whose encoding is larger than this many "
         "bytes is stored once per thread and referenced.",
     )
-    store: str = Field(
-        default="redis", description="Store that keeps agent long-term memory: memory, sqlite, postgres or redis."
-    )
-    store_conn_string: str | None = Field(
-        default=None,
-        description="Connection string of the memory store; empty uses the store's default connection settings.",
-    )
 
     @model_validator(mode="after")
     def _finished_within_waiting(self) -> Self:
@@ -372,55 +402,16 @@ class LLMProviderSettings(TaiBaseSettings):
         return self
 
 
-class LlmStoreConnectionOptions(RedisConnectionOptions, PostgresConnectionOptions):
-    """Connection behaviour of the store opened on ``LLM_PROVIDER_STORE_CONN_STRING``.
-
-    Read only when that conn string is set: the string is the store's whole identity,
-    and these options are its retry and timeouts (the Redis ones for a Redis string,
-    ``pg_retry_attempts`` for a Postgres one). With the conn string unset the store
-    uses the base connection namespace, these options included.
-    """
-
-    model_config = SettingsConfigDict(env_prefix="LLM_PROVIDER_STORE_")
-
-
 class LlmCheckpointConnectionOptions(RedisConnectionOptions, PostgresConnectionOptions):
     """Connection behaviour of the checkpointer opened on ``LLM_PROVIDER_CHECKPOINT_CONN_STRING``.
 
-    Read only when that conn string is set, as :class:`LlmStoreConnectionOptions` is for
-    the store.
+    Read only when that conn string is set: the string is the checkpointer's whole identity,
+    and these options are its retry and timeouts (the Redis ones for a Redis string,
+    ``pg_retry_attempts`` for a Postgres one). With the conn string unset the checkpointer
+    uses the base connection namespace, these options included.
     """
 
     model_config = SettingsConfigDict(env_prefix="LLM_PROVIDER_CHECKPOINT_")
-
-
-class ModelReplaySettings(TaiBaseSettings):
-    """Recording and replaying of model calls for tests, read from the ``MODEL_REPLAY_`` env namespace."""
-
-    model_config = SettingsConfigDict(env_prefix="MODEL_REPLAY_")
-
-    # Built models are cached with the mode they were built under, so the mode is the process's for its life.
-    reload_class: ClassVar[ReloadClass] = "excluded"
-
-    mode: Literal["off", "record", "replay"] = Field(
-        default="off",
-        description=(
-            "``off`` calls the models. ``record`` answers a recorded call from its file, and makes and records "
-            "any other. ``replay`` answers a recorded call and refuses any other; it makes no live call."
-        ),
-    )
-    dir: Path | None = Field(
-        default=None,
-        description=(
-            "The recordings directory; required unless the mode is ``off``. It holds prompts and answers verbatim."
-        ),
-    )
-
-    @model_validator(mode="after")
-    def _require_dir(self) -> Self:
-        if self.mode != "off" and self.dir is None:
-            raise ValueError(f"MODEL_REPLAY_MODE={self.mode} needs MODEL_REPLAY_DIR, the recordings directory")
-        return self
 
 
 @settings_cache
@@ -454,12 +445,6 @@ def llm_provider_settings() -> LLMProviderSettings:
 
 
 @settings_cache
-def llm_store_connection_options() -> LlmStoreConnectionOptions:
-    """Return the process-wide :class:`LlmStoreConnectionOptions`, cached after first load."""
-    return LlmStoreConnectionOptions()
-
-
-@settings_cache
 def llm_checkpoint_connection_options() -> LlmCheckpointConnectionOptions:
     """Return the process-wide :class:`LlmCheckpointConnectionOptions`, cached after first load."""
     return LlmCheckpointConnectionOptions()
@@ -472,6 +457,12 @@ def llm_settings() -> LLMSettings:
 
 
 @settings_cache
+def llm_loop_settings() -> LLMLoopSettings:
+    """Return the process-wide :class:`LLMLoopSettings`, cached after first load."""
+    return LLMLoopSettings()
+
+
+@settings_cache
 def embedding_settings() -> EmbeddingSettings:
     """Return the process-wide :class:`EmbeddingSettings`, cached after first load."""
     return EmbeddingSettings()
@@ -481,9 +472,3 @@ def embedding_settings() -> EmbeddingSettings:
 def classifier_settings() -> ClassifierSettings:
     """Return the process-wide :class:`ClassifierSettings`, cached after first load."""
     return ClassifierSettings()
-
-
-@settings_cache
-def model_replay_settings() -> ModelReplaySettings:
-    """Return the process-wide :class:`ModelReplaySettings`, cached after first load."""
-    return ModelReplaySettings()

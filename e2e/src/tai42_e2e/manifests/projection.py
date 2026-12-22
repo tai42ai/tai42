@@ -21,8 +21,8 @@ if TYPE_CHECKING:
 def _projection_manifest(variants: Variants, api_tools: dict) -> dict:
     """The shared manifest the projection-chain profiles vary only ``api_tools`` on.
 
-    Mounts ``_CORE_ROUTERS`` plus the ``api_keys`` router so the ``/api/auth/*``
-    operations register — the tier-2 (default-excluded) family the projection-chain spec
+    Mounts ``_CORE_ROUTERS`` plus the ``api_keys`` router, which serves the ``/api/auth/*``
+    operations' routes — the tier-2 (default-excluded) family the projection-chain spec
     proves absent-by-default and includable. Single worker, no backend: the projection
     surface is a per-process property that needs no fleet."""
     return {

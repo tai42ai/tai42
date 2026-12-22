@@ -22,9 +22,10 @@ import pytest
 
 from tai42_e2e.channel_stubs import FakeSlack, FakeTelegram, FakeTwilio
 from tai42_e2e.manifests import build_channel_stack
+from tai42_e2e.pending_asks import is_pending
 from tai42_e2e.stack import TaiStack
 
-from ._support import CASE_CLASSES, ChannelCase, is_pending, tool_content_text
+from ._support import CASE_CLASSES, ChannelCase, tool_content_text
 
 pytestmark = pytest.mark.backendless
 
@@ -78,8 +79,8 @@ async def test_missing_default_recipient_is_a_delivery_error(
     assert ask_result.is_error
     assert default_env in tool_content_text(ask_result)
     assert case.sends_matching(question) == []
-    assert not await is_pending(stack, stack.port_a, question)
-    assert not await is_pending(stack, stack.port_b, question)
+    assert not await is_pending(stack, stack.port_a, None, question)
+    assert not await is_pending(stack, stack.port_b, None, question)
 
     # notify_user hits the same resolution -> same delivery error, same zero-send,
     # nothing stored (notify has nothing to prune).

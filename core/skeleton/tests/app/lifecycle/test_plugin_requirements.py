@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 import importlib
-import os
 import sys
 from collections.abc import Iterator
 from dataclasses import replace
@@ -163,45 +162,32 @@ def _feature_on(monkeypatch: pytest.MonkeyPatch) -> None:
     reset_all_settings()
 
 
-@pytest.fixture(autouse=True)
-def _restore_process_env() -> Iterator[None]:
-    """A successful build+swap leaves its applied env live in ``os.environ``; restore it."""
-    from tai42_skeleton.app import applied_env
+pytestmark = pytest.mark.usefixtures("process_env_restored")
 
-    snapshot = dict(os.environ)
+
+def _probe_installed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spec_text: str) -> Iterator[None]:
+    """The neutral plugin laid out with ``spec_text`` on an isolated ``sys.path``; its modules dropped after."""
+    monkeypatch.setattr(sys, "path", [*sys.path])
+    site = tmp_path / "site"
+    probe.lay_out(site, spec_text=spec_text)
+    sys.path.insert(0, str(site))
+    importlib.invalidate_caches()
     yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
-    reset_all_settings()
+    for name in [name for name in sys.modules if name.partition(".")[0] == probe.TOP_LEVEL]:
+        del sys.modules[name]
+    importlib.invalidate_caches()
 
 
 @pytest.fixture
 def requiring_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The neutral plugin, requiring ``versioning``, installed on an isolated ``sys.path``."""
-    monkeypatch.setattr(sys, "path", [*sys.path])
-    site = tmp_path / "site"
-    probe.lay_out(site, spec_text=_probe_spec_yaml(["versioning"]))
-    sys.path.insert(0, str(site))
-    importlib.invalidate_caches()
-    yield
-    for name in [name for name in sys.modules if name.partition(".")[0] == probe.TOP_LEVEL]:
-        del sys.modules[name]
-    importlib.invalidate_caches()
+    yield from _probe_installed(tmp_path, monkeypatch, _probe_spec_yaml(["versioning"]))
 
 
 @pytest.fixture
 def requiring_studio_probe(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
     """The neutral plugin as a Studio plugin only, requiring ``versioning``, on an isolated ``sys.path``."""
-    monkeypatch.setattr(sys, "path", [*sys.path])
-    site = tmp_path / "site"
-    probe.lay_out(site, spec_text=_studio_probe_spec_yaml(["versioning"]))
-    sys.path.insert(0, str(site))
-    importlib.invalidate_caches()
-    yield
-    for name in [name for name in sys.modules if name.partition(".")[0] == probe.TOP_LEVEL]:
-        del sys.modules[name]
-    importlib.invalidate_caches()
+    yield from _probe_installed(tmp_path, monkeypatch, _studio_probe_spec_yaml(["versioning"]))
 
 
 @pytest.fixture

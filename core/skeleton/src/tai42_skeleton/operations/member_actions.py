@@ -39,7 +39,8 @@ from tai42_contract.accounts.errors import (
     MemberActionNotFoundError,
 )
 from tai42_contract.app import tai42_app
-from tai42_contract.errors import OperationError
+from tai42_contract.errors import CompletionOwedError, OperationError
+from tai42_kit.model_refusals import validation_error_fields
 
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -50,7 +51,7 @@ from tai42_skeleton.operations import (
     operation,
 )
 from tai42_skeleton.operations._authority import require_admin, resolve_caller
-from tai42_skeleton.operations.adapter import validation_error_fields
+from tai42_skeleton.operations.accounts_providers import active_accounts_providers
 
 _HANDLE_PROVIDER_KEY = "p"
 _HANDLE_TARGET_KEY = "t"
@@ -110,23 +111,9 @@ def _decode_action_key(token: str) -> tuple[str, str]:
     return provider, action_id
 
 
-def _active_accounts_provider_items() -> list[tuple[str, AccountsProvider]]:
-    """The CURRENT epoch's live accounts providers as name-sorted ``(name, provider)`` pairs.
-
-    The registry name is the platform routing key the opaque tokens embed, so the Members
-    surface enumerates providers WITH their names. Reads the app's recorded providers, which a
-    request resolves on the live generation — the same source ``list_members`` and ``login``
-    read.
-    """
-    from tai42_skeleton.app.instance import app
-
-    recorded = app.recorded_auth_providers()
-    return [(name, provider) for name, provider in sorted(recorded.items()) if isinstance(provider, AccountsProvider)]
-
-
 def _resolve_active_accounts_provider(name: str) -> AccountsProvider:
     """The live accounts provider registered under ``name``, or raise :class:`NotFoundError`."""
-    for provider_name, provider in _active_accounts_provider_items():
+    for provider_name, provider in active_accounts_providers():
         if provider_name == name:
             return provider
     raise NotFoundError(f"no active accounts provider {name!r}")
@@ -151,7 +138,7 @@ async def list_member_actions() -> MemberActionCatalog:
     require_admin(caller)
     resource_manager = tai42_app.storage.resource_manager
     descriptors: list[MemberActionDescriptor] = []
-    for name, provider in _active_accounts_provider_items():
+    for name, provider in active_accounts_providers():
         provider_name = provider.display_name()
         for action in provider.member_actions():
             label = await resource_manager.render_templated_text(action.label)
@@ -173,7 +160,14 @@ async def list_member_actions() -> MemberActionCatalog:
     summary="Invoke a member action",
     tags=["access-control"],
     authority_changing=True,
-    errors=[ForbiddenError, BadRequestError, NotFoundError, ValidationRejectedError, ConflictError],
+    errors=[
+        ForbiddenError,
+        BadRequestError,
+        NotFoundError,
+        ValidationRejectedError,
+        ConflictError,
+        CompletionOwedError,
+    ],
     request_model=InvokeMemberActionRequest,
     response_model=InvokeMemberActionResult,
 )
@@ -189,7 +183,11 @@ async def invoke_member_action(
     different providers is a loud :class:`BadRequestError`. The per-action ``input`` is
     validated by ``input_model.model_validate`` (ordinary pydantic — a declared-field type
     error is a 422, an unknown key is ignored). The provider's typed failure propagates and
-    the platform reads no field of the opaque result.
+    the platform reads no field of the opaque result. An action whose change to a principal landed
+    with its completion owed — its enforcement refresh, its policy's version-history write, its
+    owned keys' revocation, its end's step or a reader's notification — answers 503 after the
+    provider's own steps, the error naming what landed and what is owed; what stands then, and
+    what finishes it, each kind of :class:`~tai42_contract.errors.CompletionOwedError` states.
     """
     caller = await resolve_caller()
     require_admin(caller)
@@ -204,7 +202,7 @@ async def invoke_member_action(
     try:
         payload = action.input_model.model_validate(input)
     except ValidationError as exc:
-        raise ValidationRejectedError("invalid action input", extra={"error": validation_error_fields(exc)}) from exc
+        raise ValidationRejectedError("invalid action input", extra={"fields": validation_error_fields(exc)}) from exc
     try:
         result = await provider.invoke_member_action(action_id, target=target, payload=payload)
     except MemberActionError as exc:

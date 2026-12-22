@@ -44,7 +44,7 @@ class _StoreConnection(_StoreBase):
 
     @asynccontextmanager
     async def begin(self) -> AsyncIterator[AsyncConnection[Any]]:
-        """A pooled connection with an open transaction — the atomic boundary for multi-write callers.
+        """A pooled connection with an open transaction — the atomic boundary for multi-statement callers.
 
         A caller threads it into the write methods' ``conn`` so several writes commit or
         roll back as one.

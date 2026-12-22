@@ -8,9 +8,10 @@ reload then retires the generation that served it. The retired generation's serv
 surface (the object every request's ``scope["app"]`` points at) must be collected once
 its bounded holds expire; the failure message names every referrer chain still holding it.
 
-The one hold a generation may keep past that deadline is the MCP SDK's: on an asyncio loop
-the cancelled idle timers of a session it served (:class:`_SdkIdleTimerLoop`). They are the
-only excused referrers, and once the loop drops them the generation must be collected.
+The one hold a generation may keep is the MCP SDK's: on an asyncio loop the cancelled idle
+timers of a session it served (:class:`_SdkIdleTimerLoop`). They are the only excused
+referrers; once they alone hold it, the test makes the loop drop them, and the generation
+must then be collected.
 """
 
 from __future__ import annotations
@@ -18,12 +19,11 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import gc
-import os
 import sys
 import threading
 import types
 import weakref
-from collections.abc import Callable, Coroutine, Iterator
+from collections.abc import Callable, Coroutine
 from typing import Any
 
 import httpx
@@ -32,22 +32,26 @@ import uvloop
 from mcp.server import streamable_http_manager
 from mcp.server.streamable_http import StreamableHTTPServerTransport
 from sse_starlette import EventSourceResponse
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, condition_holds_within_bound, poll_until_blocking
 
-from tai42_skeleton.app import applied_env
 from tai42_skeleton.app import epoch as epoch_mod
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.reload_gate import reload_gate
 
+from .._env_gated_tiers import require_real_redis
 from ._fixtures.pooled_store_names import POOLED_STORE_PATH, POOLED_STORE_URL_ENV
-from ._served_app import ADMIN_KEY, ResponseLog, bearer, install_access_control, manifest, served
+from ._served_app import (
+    ADMIN_KEY,
+    IGNORE_UNCLOSED_SSE_READER,
+    ResponseLog,
+    bearer,
+    manifest,
+    served,
+    served_process,
+)
 from ._served_app import streamable_session_tools as open_streamable_session
 
-pytestmark = [
-    # The SDK answers a streamable-HTTP POST with an SSE response whose reader stream the
-    # response iterates to its end and never closes; anyio reports that reader as unclosed
-    # when it is freed. A third-party resource report, matched narrowly.
-    pytest.mark.filterwarnings("ignore:Unclosed <MemoryObjectReceiveStream:ResourceWarning"),
-]
+pytestmark = [pytest.mark.usefixtures(served_process.__name__), IGNORE_UNCLOSED_SSE_READER]
 
 _POOLED_STORE_ROUTER = "tests.app._fixtures.pooled_store_route"
 
@@ -58,9 +62,6 @@ _CACHE_TTL_SECONDS = 1
 # task sleeps this long; when the response ends the sleep is cancelled, but an asyncio loop
 # keeps a cancelled timer, and the request context it captured, until the timer's due time.
 _SSE_PING_INTERVAL_SECONDS = 1
-# How long a retired generation with only bounded holds may take to be collected: above
-# the cache TTL and the ping interval, with room for a loaded host.
-_RELEASE_DEADLINE_SECONDS = 15.0
 # How long a reload waits for the generation's in-flight requests.
 _DRAIN_DEADLINE_SECONDS = 5.0
 
@@ -112,33 +113,18 @@ class _SdkIdleTimerLoop(asyncio.SelectorEventLoop):
 
 _LOOPS = pytest.mark.parametrize(
     "loop_factory",
-    [_SdkIdleTimerLoop, uvloop.new_event_loop],
-    ids=["asyncio", "uvloop"],
+    [
+        pytest.param(_SdkIdleTimerLoop, id="asyncio"),
+        pytest.param(uvloop.new_event_loop, id="uvloop"),
+    ],
 )
 
 
 @pytest.fixture(autouse=True)
-def _served_process(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Access control over in-memory stores, a short cache TTL and short stream pings.
-
-    The env and the route records a boot leaves are restored.
-    """
-    from tai42_kit.settings import reset_all_settings
-
-    from tai42_skeleton.app.route_registry import route_registry
-
-    install_access_control(monkeypatch)
-    snapshot = dict(os.environ)
+def _short_timers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A short access-control cache TTL and short stream pings in the served process."""
     monkeypatch.setenv("ACCESS_CONTROL_CACHE_TTL_SECONDS", str(_CACHE_TTL_SECONDS))
     monkeypatch.setattr(EventSourceResponse, "DEFAULT_PING_INTERVAL", _SSE_PING_INTERVAL_SECONDS)
-    monkeypatch.setattr(route_registry, "_routes", dict(route_registry._routes))
-    monkeypatch.setattr(route_registry, "_control_plane_mount", route_registry._control_plane_mount)
-    monkeypatch.setattr(app.config.config_manager, "read_env", dict)
-    yield
-    os.environ.clear()
-    os.environ.update(snapshot)
-    applied_env._loaded_env_keys = set()
-    reset_all_settings()
 
 
 def _serve_on_a_fresh_thread(
@@ -155,7 +141,7 @@ def _serve_on_a_fresh_thread(
 
     worker = threading.Thread(target=_run, name="served-worker")
     worker.start()
-    worker.join()
+    poll_until_blocking(lambda: not worker.is_alive())
     if raised:
         raise raised[0]
 
@@ -229,36 +215,39 @@ def _chains_to(surface: weakref.ref[object]) -> str:
     return "collected" if alive is None else "\n".join(_referrer_chains(alive))
 
 
-async def _collected_by_the_deadline(surface: weakref.ref[object]) -> bool:
-    deadline = asyncio.get_running_loop().time() + _RELEASE_DEADLINE_SECONDS
-    while True:
-        gc.collect()
-        if surface() is None:
-            return True
-        if asyncio.get_running_loop().time() >= deadline:
-            return False
-        await asyncio.sleep(0.1)
+def _collected(surface: weakref.ref[object]) -> bool:
+    gc.collect()
+    return surface() is None
+
+
+def _collected_or_held_by_excused_holds_alone(surface: weakref.ref[object]) -> bool:
+    """Whether ``surface`` is collected or, on an SDK idle-timer loop, held by no referrer chain but excused ones."""
+    if _collected(surface):
+        return True
+    alive = surface()
+    return (
+        alive is not None and isinstance(asyncio.get_running_loop(), _SdkIdleTimerLoop) and not _referrer_chains(alive)
+    )
 
 
 def _make_the_loop_purge_its_cancelled_timers() -> None:
     loop = asyncio.get_running_loop()
     for _ in range(_CANCELLED_TIMERS_THAT_MAKE_THE_LOOP_PURGE):
-        loop.call_later(_RELEASE_DEADLINE_SECONDS, int).cancel()
+        loop.call_later(WAIT_TIMEOUT_S, int).cancel()
 
 
 async def _assert_collected(surface: weakref.ref[object], held_by: str) -> None:
     """Wait for the retired generation's serving surface to be collected; fail naming what still holds it.
 
-    A surface past the deadline with no referrer chain but excused ones must be collected
-    once the loop has dropped its cancelled timers, so a holder the walk cannot see fails too.
+    The surface must come to be collected, or held by excused holds alone; then the loop is made to drop
+    its cancelled timers and the surface must be collected, so a holder the walk cannot see fails too.
     """
-    if await _collected_by_the_deadline(surface):
+    if not await condition_holds_within_bound(lambda: _collected_or_held_by_excused_holds_alone(surface)):
+        raise AssertionError(f"the retired generation that {held_by} is still reachable:\n{_chains_to(surface)}")
+    if surface() is None:
         return
-    chains = _chains_to(surface)
-    if chains or not isinstance(asyncio.get_running_loop(), _SdkIdleTimerLoop):
-        raise AssertionError(f"the retired generation that {held_by} is still reachable:\n{chains}")
     _make_the_loop_purge_its_cancelled_timers()
-    if not await _collected_by_the_deadline(surface):
+    if not await condition_holds_within_bound(lambda: _collected(surface)):
         raise AssertionError(
             f"the retired generation that {held_by} is still reachable with its loop's cancelled timers "
             f"gone, by no referrer chain the walk can see:\n{_chains_to(surface)}"
@@ -295,18 +284,15 @@ def test_the_first_streaming_response_keeps_no_retired_generation_reachable(
 def test_a_pooled_redis_connection_a_request_opened_keeps_no_retired_generation_reachable(
     loop_factory: Callable[[], asyncio.AbstractEventLoop], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    url = os.environ.get("TAI42_SKELETON_REAL_REDIS_URL")
-    if not url:
-        pytest.skip("real-Redis pooled-connection test is opt-in: set TAI42_SKELETON_REAL_REDIS_URL")
-    monkeypatch.setenv(POOLED_STORE_URL_ENV, url)
+    monkeypatch.setenv(POOLED_STORE_URL_ENV, require_real_redis("a pooled connection a request opened"))
     served_manifest = {**manifest("none"), "routers_modules": [_POOLED_STORE_ROUTER]}
     monkeypatch.setattr(app.config.config_manager, "read_manifest", lambda: served_manifest)
 
     async def scenario() -> None:
         async with served(monkeypatch, served_manifest) as server, httpx.AsyncClient() as client:
             surface = _boot_surface()
-            request = asyncio.create_task(client.get(f"{server.base_url}{POOLED_STORE_PATH}", timeout=30))
-            async with asyncio.timeout(10):
+            request = asyncio.create_task(client.get(f"{server.base_url}{POOLED_STORE_PATH}", timeout=WAIT_TIMEOUT_S))
+            async with asyncio.timeout(WAIT_TIMEOUT_S):
                 while epoch_mod.current_epoch().in_flight == 0:
                     await asyncio.sleep(0.01)
             await _reload()

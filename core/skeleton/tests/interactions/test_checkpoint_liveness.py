@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
+from tai42_kit.clients.testing import client_ctx_yielding
 from tai42_kit.llm.checkpoint import live_thread_filters
 
 from tai42_skeleton.interactions import checkpoint_liveness
@@ -33,12 +33,7 @@ def _install(monkeypatch: pytest.MonkeyPatch, *, reverse: set[str], subject: set
         lambda: SimpleNamespace(redis=SimpleNamespace(redis_url="redis://x" if configured else None), key_prefix="ix:"),
     )
     monkeypatch.setattr(checkpoint_liveness, "InteractionStore", lambda prefix: _FakeParkStore(reverse, subject))
-
-    @asynccontextmanager
-    async def _ctx(cls: object, settings: object):
-        yield object()
-
-    monkeypatch.setattr(checkpoint_liveness, "client_ctx", _ctx)
+    monkeypatch.setattr(checkpoint_liveness, "client_ctx", client_ctx_yielding(object()))
 
 
 def test_registered_under_interactions():

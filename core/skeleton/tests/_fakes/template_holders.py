@@ -1,8 +1,9 @@
 """Template-delete referees for the delete doors' tests: a hook and a preset naming ``jq/gate``.
 
 :func:`app_held_templates` is the held check a test's own ``ResourceManager`` reads: the app's
-referee registry, resolved at call time as the app's own manager resolves it. :func:`app_write_refused_by`
-is its write check: the platform's stored-text write referee the app's own manager reads.
+referee registry, resolved at call time as the app's own manager resolves it. :func:`app_held_through_store`
+is the delete check through the store and :func:`app_write_referee` the write check: the platform's own, as
+the app's own manager reads them.
 """
 
 from __future__ import annotations
@@ -14,10 +15,14 @@ from tai42_contract.errors import UnavailableError
 from tai42_contract.tools import ReferenceHolder
 
 from tai42_skeleton.app import instance
-from tai42_skeleton.app.template_write_referee import stored_text_write_refusals
+from tai42_skeleton.app.jq_library_holds import library_holders_of
+from tai42_skeleton.app.template_write_referee import stored_text_write_referee
 from tai42_skeleton.operations import OperationFailedError
 from tai42_skeleton.template.delete_referees import TemplateDeleteRefereeRegistry
+from tai42_skeleton.template.store_writes import WriteJudgment
 from tai42_skeleton.tools import holder_kinds
+
+from .owned_records import FixtureRecord, registered_records
 
 HELD_ID = "jq/gate"
 
@@ -33,7 +38,7 @@ PRESET_HOLDER = holder_kinds.PRESET.holder(
 )
 
 HELD_TEMPLATE_REFUSAL = (
-    "stored template 'jq/gate' cannot be deleted — held by:\n"
+    "file jq/gate cannot be deleted — held by:\n"
     "- hook 'h' names 'jq/gate' at condition\n"
     "- preset 'p' names 'jq/gate' at system_prompt\n"
     "remove those references first"
@@ -55,9 +60,14 @@ def app_held_templates() -> Awaitable[dict[str, list[ReferenceHolder]]]:
     return instance.app._template_delete_referee_registry.held_templates()
 
 
-def app_write_refused_by(template_id: str, content: str | bytes) -> Awaitable[list[ReferenceHolder]]:
-    """Every holder that refuses ``content`` at ``template_id``, as the app's own manager reads it."""
-    return stored_text_write_refusals(template_id, content)
+def app_held_through_store(ids: frozenset[str]) -> Awaitable[dict[str, list[ReferenceHolder]]]:
+    """The holders of each of ``ids`` through the store, keyed by id, as the app's own manager reads it."""
+    return library_holders_of(ids)
+
+
+def app_write_referee(template_id: str, content: str | bytes) -> Awaitable[WriteJudgment]:
+    """The judgment of ``content`` at ``template_id``, its records read, as the app's own manager reads it."""
+    return stored_text_write_referee(template_id, content)
 
 
 async def hook_referee() -> dict[str, list[ReferenceHolder]]:
@@ -80,15 +90,23 @@ async def store_unavailable_referee() -> dict[str, list[ReferenceHolder]]:
     raise STORE_UNAVAILABLE_FAULT
 
 
+def held_records_shared_with_everyone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Store the hook ``h`` and the preset ``p`` the holders are, enabled and shared with everyone."""
+    shared = FixtureRecord(owner="maker", visibility="shared", shared_with="*")
+    registered_records(monkeypatch, {"hooks": {"h": shared}, "presets": {"p": shared}})
+
+
 def fresh_referees(monkeypatch: pytest.MonkeyPatch) -> TemplateDeleteRefereeRegistry:
-    """Install an empty template-delete referee registry on the app for one test."""
+    """Install an empty template-delete referee registry on the app for one test, opened as a start opens it."""
     registry = TemplateDeleteRefereeRegistry()
+    registry.open()
     monkeypatch.setattr(instance.app._serving_core, "_template_delete_referee_registry", registry)
     return registry
 
 
 def hold_jq_gate(monkeypatch: pytest.MonkeyPatch) -> TemplateDeleteRefereeRegistry:
-    """A registry whose hook ``h`` and preset ``p`` name ``jq/gate``."""
+    """A registry whose hook ``h`` and preset ``p`` name ``jq/gate``, both records the caller reads."""
+    held_records_shared_with_everyone(monkeypatch)
     registry = fresh_referees(monkeypatch)
     registry.register(hook_referee)
     registry.register(preset_referee)

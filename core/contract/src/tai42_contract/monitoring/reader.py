@@ -14,14 +14,12 @@ from datetime import datetime
 from typing import Protocol, runtime_checkable
 
 from tai42_contract.monitoring.models import (
-    ListCapability,
     MetricsCapability,
     MetricsQuery,
     MetricsResult,
     MonitoringFilter,
     MonitoringObservation,
     MonitoringTrace,
-    MonitoringTraceSummary,
     OrderBy,
     SpanKind,
     SpanWindowItem,
@@ -39,22 +37,6 @@ class MonitoringReader(Protocol):
         backend cannot serve from one it served empty, WITHOUT issuing a query that
         swallows the difference. ``query_metrics`` raises
         ``MonitoringReadNotServedError`` for anything outside this set.
-        """
-        ...
-
-    def list_capability(self) -> ListCapability:
-        """Declare which sorts ``list_traces`` serves and which filters each sort cannot combine with.
-
-        A pure capability declaration (no I/O), so a caller offers only the sorts and
-        filter combinations the backend serves. ``list_traces`` raises
-        ``MonitoringReadNotServedError`` for anything outside it.
-        """
-        ...
-
-    def max_page_size(self) -> int:
-        """Declare the largest ``limit`` one ``list_traces`` call accepts.
-
-        A pure declaration (no I/O). A ``limit`` above it raises ``ValueError``.
         """
         ...
 
@@ -115,51 +97,5 @@ class MonitoringReader(Protocol):
 
         An absent observation raises ``ObservationNotFoundError``; an absent trace raises
         ``TraceNotFoundError``; any other backend failure propagates.
-        """
-        ...
-
-    async def list_traces(
-        self,
-        *,
-        from_timestamp: datetime | None = None,
-        to_timestamp: datetime | None = None,
-        limit: int | None = None,
-        page: int | None = None,
-        filter_: MonitoringFilter | None = None,
-        order_by: OrderBy | None = None,
-    ) -> list[MonitoringTraceSummary]:
-        """List run SUMMARIES matching the filters: one row per trace.
-
-        Built from the backend's list surface plus its batched aggregates — never a per-trace body.
-        ``get_trace`` is the only body door. A malformed backend row fails the page loudly (never kept
-        as a partial row nor silently skipped).
-
-        ``from_timestamp`` / ``to_timestamp`` bound the trace timestamp to the
-        half-open window ``[from, to)``; either may be omitted for an open end.
-        ``filter`` applies the neutral ``MonitoringFilter`` clauses (tags live
-        here, not as a discrete param). ``order_by`` sorts the result; omitted ⇒
-        newest-first (``timestamp`` desc). The sortable fields and the filters
-        each sort cannot combine with are declared by ``list_capability``; a sort
-        or combination outside it, or another unserved filter clause, raises
-        ``MonitoringReadNotServedError``. A read the backend serves only within a
-        bound raises ``MonitoringReadTooBroadError`` past it. A ``limit`` above
-        ``max_page_size()`` raises ``ValueError``.
-        """
-        ...
-
-    async def export_traces(
-        self,
-        *,
-        from_timestamp: datetime | None = None,
-        to_timestamp: datetime | None = None,
-        max_rows: int,
-        filter_: MonitoringFilter | None = None,
-        order_by: OrderBy | None = None,
-    ) -> list[MonitoringTraceSummary]:
-        """The run summaries ``list_traces`` would page through, in its order, in one read.
-
-        Returns at most ``max_rows + 1`` rows; more than ``max_rows`` means more runs match. Same window,
-        filter, sort and errors as ``list_traces``; a bound the backend cannot read past raises
-        ``MonitoringReadTooBroadError``.
         """
         ...

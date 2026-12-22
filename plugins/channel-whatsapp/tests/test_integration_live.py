@@ -1,14 +1,14 @@
 """Live integration tests against the real WhatsApp API (outbound only).
 
 Run with ``pytest -m integration``. Reads the operator's
-``CHANNEL_WHATSAPP_*`` credentials from the environment and skips cleanly
-when any is unset. Only the outbound Graph calls are live; the correlation store is the
-in-memory fake, except in the endpoint leg, which writes to the host's store
+``CHANNEL_WHATSAPP_*`` credentials from the environment; a selected test fails, naming each
+variable it needs that is unset. Only the outbound Graph calls are live; the correlation store is
+the in-memory fake, except in the endpoint leg, which writes to the host's store
 (``CHANNEL_WHATSAPP_REDIS_URL``) so the host's data endpoint can serve the Flow it sends.
-The flow legs (``CHANNEL_WHATSAPP_WABA_ID`` set) create and publish
-Flows on that WABA. The lifecycle probes clean up every Flow they create, however the probe
-ends: a draft is deleted, and a published one is deprecated (Meta never deletes a published
-Flow, so a deprecated probe Flow stays listed on the WABA).
+The flow legs create and publish Flows on the WABA ``CHANNEL_WHATSAPP_WABA_ID`` names. The
+lifecycle probes clean up every Flow they create, however the probe ends: a draft is deleted, and a
+published one is deprecated (Meta never deletes a published Flow, so a deprecated probe Flow stays
+listed on the WABA).
 """
 
 from __future__ import annotations
@@ -54,14 +54,14 @@ _ENV_KEYS = (
 )
 
 
-def _missing_creds() -> bool:
-    return not all(os.environ.get(key) for key in _ENV_KEYS)
+pytestmark = pytest.mark.integration
 
 
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.skipif(_missing_creds(), reason="CHANNEL_WHATSAPP_* not set"),
-]
+def _require_env(*keys: str, why: str) -> None:
+    """Fail the calling test unless every variable of ``keys`` is set; the failure names each unset one and ``why``."""
+    unset = [key for key in keys if not os.environ.get(key)]
+    if unset:
+        pytest.fail(f"{', '.join(unset)} not set: {why}; deselect it with -m 'not integration'", pytrace=False)
 
 
 class _LiveHttpx:
@@ -82,6 +82,7 @@ class _LiveHttpx:
 
 @pytest.fixture(autouse=True)
 def live_clients(stub_app):
+    _require_env(*_ENV_KEYS, why="this integration test sends through the WhatsApp account they name")
     # The operator's real env must win over any cached test settings, and the
     # send path must reach the real API (the correlation store stays in-memory).
     reset_all_settings()
@@ -89,6 +90,21 @@ def live_clients(stub_app):
     stub_app.clients.by_class[RedisClient] = FakeRedis()
     yield
     reset_all_settings()
+
+
+@pytest.fixture
+def _waba() -> None:
+    _require_env("CHANNEL_WHATSAPP_WABA_ID", why="this integration test creates its Flows on that WABA")
+
+
+@pytest.fixture
+def _flow_endpoint() -> None:
+    _require_env(
+        "CHANNEL_WHATSAPP_WABA_ID",
+        "CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY",
+        "CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI",
+        why="this integration test creates a Flow the host's data endpoint serves",
+    )
 
 
 async def test_send_message_returns_a_wamid_and_the_recipient_wa_id():
@@ -119,9 +135,7 @@ async def test_full_deliver_reaches_the_configured_human(monkeypatch: pytest.Mon
     )
 
 
-@pytest.mark.skipif(
-    not os.environ.get("CHANNEL_WHATSAPP_WABA_ID"), reason="CHANNEL_WHATSAPP_WABA_ID not set (form leg needs a WABA)"
-)
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_stepped_prefilled_form_creates_publishes_and_sends(monkeypatch: pytest.MonkeyPatch):
     # The vendor authority for the publishable Flow JSON shape: a two-page prefilled form
     # carrying a TextInput, a Dropdown with per-send options, AND an OptIn boolean,
@@ -167,11 +181,6 @@ async def test_stepped_prefilled_form_creates_publishes_and_sends(monkeypatch: p
             question="tai42-channel-whatsapp live smoke: stepped prefilled form — reply is not expected.",
         )
     )
-
-
-_needs_waba = pytest.mark.skipif(
-    not os.environ.get("CHANNEL_WHATSAPP_WABA_ID"), reason="CHANNEL_WHATSAPP_WABA_ID not set (flow legs need a WABA)"
-)
 
 
 def _probe_flow_json() -> dict[str, Any]:
@@ -240,7 +249,7 @@ async def _probe_flows() -> AsyncIterator[_ProbeFlows]:
         await flows.clean_up()
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_flow_list_page_shape_and_after_cursor_paging():
     # Meta's documented list shape: ``data[]`` of ``{id, name, status}`` and ``paging.cursors.after``;
     # ``next`` is present only while another page follows, and that page is reached by ``after``.
@@ -262,7 +271,7 @@ async def test_flow_list_page_shape_and_after_cursor_paging():
     assert {flow.flow_id for flow in flows} >= {item["id"] for item in first["data"]}
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_create_under_a_published_flow_name_is_refused_as_not_unique():
     # A create under a name a PUBLISHED Flow holds answers HTTP 400, code 100, titled
     # "Flow name is not unique" (an ``error_subcode`` rides along; nothing here depends on it).
@@ -292,7 +301,7 @@ async def _recreate_outcome(flows: _ProbeFlows, name: str) -> str:
     return f"reserved: {refusal}"
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_create_under_a_deprecated_flow_name_outcome(record_property):
     # Whether a DEPRECATED Flow still reserves its name is not in Meta's docs. This probe
     # publishes and deprecates a Flow, re-creates under its name, and records which way
@@ -305,7 +314,7 @@ async def test_create_under_a_deprecated_flow_name_outcome(record_property):
         record_property("deprecated_name_outcome", await _recreate_outcome(flows, name))
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_create_under_a_deleted_draft_name_outcome(record_property):
     # The resolve deletes a DRAFT found under a Flow's name and then creates under that name,
     # which holds only if deleting the draft frees its name. This probe creates a draft,
@@ -338,17 +347,8 @@ _SHAPED_LIVE_SCHEMA: dict[str, Any] = {
     "required": ["code", "on", "email"],
 }
 
-_needs_flow_endpoint = pytest.mark.skipif(
-    not (
-        os.environ.get("CHANNEL_WHATSAPP_WABA_ID")
-        and os.environ.get("CHANNEL_WHATSAPP_FLOW_PRIVATE_KEY")
-        and os.environ.get("CHANNEL_WHATSAPP_FLOW_ENDPOINT_URI")
-    ),
-    reason="CHANNEL_WHATSAPP_WABA_ID / _FLOW_PRIVATE_KEY / _FLOW_ENDPOINT_URI not set (the endpoint leg needs each)",
-)
 
-
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_native_shapes_publish_without_validation_errors():
     # The vendor authority for the native shape attributes: a static Flow carrying a TextInput
     # ``pattern`` with its helper text, an integer's whole-number pattern, a time's regex pattern, a
@@ -367,7 +367,7 @@ async def test_native_shapes_publish_without_validation_errors():
         assert created.validation_errors == []
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_a_boolean_review_readback_publishes_without_validation_errors():
     # The vendor authority for the review readback of a boolean: an ``If`` on the boolean's ``__val``
     # carrier at the screen's top level, each branch one literal ``TextBody`` with the caller's word,
@@ -390,7 +390,7 @@ async def test_a_boolean_review_readback_publishes_without_validation_errors():
         assert created.validation_errors == []
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_a_merged_range_publishes_without_validation_errors():
     # The vendor authority for a merged range pair's error text: a static Flow whose one range-mode
     # CalendarPicker binds its ``error-message`` to one screen-data object ``{start-date, end-date}``,
@@ -407,7 +407,7 @@ async def test_a_merged_range_publishes_without_validation_errors():
         assert created.validation_errors == []
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_a_bounded_date_publishes_without_validation_errors():
     # The vendor authority for a date bound drawn from screen data: a single-mode CalendarPicker and a
     # merged range-mode one each binding ``min-date``, ``max-date``, ``unavailable-dates`` and
@@ -438,7 +438,7 @@ async def test_a_bounded_date_publishes_without_validation_errors():
         assert created.validation_errors == []
 
 
-@_needs_flow_endpoint
+@pytest.mark.usefixtures(_flow_endpoint.__name__)
 async def test_a_multi_value_visible_when_publishes_without_validation_errors():
     # The vendor authority for a field shown for several values of its controller: one Dropdown and
     # one CalendarPicker drawn per case, each case under its own ``If`` on one value, and a field
@@ -482,17 +482,12 @@ async def test_a_multi_value_visible_when_publishes_without_validation_errors():
             assert created.validation_errors == []
 
 
-_needs_host_store = pytest.mark.skipif(
-    not os.environ.get("CHANNEL_WHATSAPP_REDIS_URL"),
-    reason=(
-        "CHANNEL_WHATSAPP_REDIS_URL not set: the endpoint leg must write the form's sidecar to the store the "
-        "host's data endpoint reads, through the same setting the host uses"
-    ),
-)
-
-
 @pytest.fixture
 async def host_store(stub_app, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
+    _require_env(
+        "CHANNEL_WHATSAPP_REDIS_URL",
+        why="this integration test writes the form's sidecar to the store the host's data endpoint reads",
+    )
     # The correlation store this process writes is the host's real one: the kit's pooled Redis client
     # opened from ``CHANNEL_WHATSAPP_REDIS_URL`` (and its sibling connection settings), exactly as the
     # host opens it. Every other client stays the test's stub.
@@ -508,8 +503,7 @@ async def host_store(stub_app, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator
     await release_loop_bound_resources()
 
 
-@_needs_flow_endpoint
-@_needs_host_store
+@pytest.mark.usefixtures(_flow_endpoint.__name__)
 async def test_shape_checked_form_publishes_endpoint_driven_and_sends(host_store, record_property):
     # The whole shape-checked form delivered through the real Graph API, published endpoint-driven
     # against the configured data endpoint (served by this plugin on the host), with the form's
@@ -612,7 +606,7 @@ async def _create_outcome(flows: _ProbeFlows, flow_json: dict[str, Any]) -> str:
     return f"accepted: draft {created.flow_id}"
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_display_blocks_bound_to_screen_data_publish_without_validation_errors():
     # The vendor authority for display blocks bound to screen data: a static two-page Flow whose entry
     # screen draws a static picture as bare base64, a ``TextHeading``, a ``TextBody`` and an ``Image``
@@ -633,7 +627,7 @@ async def test_display_blocks_bound_to_screen_data_publish_without_validation_er
         assert created.validation_errors == []
 
 
-@_needs_flow_endpoint
+@pytest.mark.usefixtures(_flow_endpoint.__name__)
 async def test_endpoint_driven_display_slots_publish_without_validation_errors():
     # The same display blocks on an endpoint-driven Flow (an email field only the data endpoint
     # checks), whose ``data_exchange`` payloads forward every later page's slot as ``${data.<slot>}``,
@@ -691,7 +685,7 @@ async def _deliver_slotted_form(
     )
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_a_slotted_picture_form_sends_with_its_picture_in_the_send_data(
     monkeypatch: pytest.MonkeyPatch, record_property
 ):
@@ -708,7 +702,7 @@ async def test_a_slotted_picture_form_sends_with_its_picture_in_the_send_data(
     )
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_a_slotted_picture_at_the_size_cap_sends(monkeypatch: pytest.MonkeyPatch):
     # Meta accepts a send whose data carries one slotted picture just under the plugin's picture size cap.
     picture = _png(310, seed=1)
@@ -719,7 +713,7 @@ async def test_a_slotted_picture_at_the_size_cap_sends(monkeypatch: pytest.Monke
     assert outcome.message_ids[0].startswith("wamid.")
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_an_over_length_slotted_heading_send_outcome(monkeypatch: pytest.MonkeyPatch, record_property):
     # A slotted heading's start text rides the send's data, where Meta's create-time length check
     # never sees it. This probe sends one longer than a ``TextHeading`` draws and records Meta's
@@ -736,7 +730,7 @@ async def test_an_over_length_slotted_heading_send_outcome(monkeypatch: pytest.M
         record_property("long_heading_observe", f"page 1 heading of {len(heading)} characters: whole, cut or blank")
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_pictured_data_over_the_documented_payload_figure_send_outcome(
     monkeypatch: pytest.MonkeyPatch, record_property
 ):
@@ -770,7 +764,7 @@ async def test_pictured_data_over_the_documented_payload_figure_send_outcome(
         record_property("over_payload_send_outcome", f"accepted: {sent.wamid}")
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_a_picture_over_the_recommended_size_create_outcome(record_property):
     # Meta recommends pictures "up to 300kb" without saying what it does above. This probe creates a
     # draft drawing a larger static picture and records whether Meta accepts it, lists validation
@@ -782,7 +776,7 @@ async def test_a_picture_over_the_recommended_size_create_outcome(record_propert
         record_property("over_size_picture_create_outcome", await _create_outcome(flows, flow_json))
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_a_picture_in_another_format_create_outcome(record_property):
     # Meta draws JPEG and PNG. This probe creates a draft drawing a GIF and records whether Meta
     # accepts it, lists validation errors, or refuses the create.
@@ -791,7 +785,7 @@ async def test_a_picture_in_another_format_create_outcome(record_property):
         record_property("other_format_picture_create_outcome", await _create_outcome(flows, flow_json))
 
 
-@_needs_waba
+@pytest.mark.usefixtures(_waba.__name__)
 async def test_a_fourth_picture_on_a_screen_create_outcome(record_property):
     # Meta documents at most three images per screen without saying how a fourth is answered. This
     # probe creates a draft drawing four and records whether Meta accepts it, lists validation

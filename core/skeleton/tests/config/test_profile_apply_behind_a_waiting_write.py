@@ -12,14 +12,13 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import time
 from typing import Any
 
 import pytest
 from tai42_kit.fork_gate import fork_gate
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
-from .fake_pipeline import _reset_settings_after  # noqa: F401  — autouse fixture, active on import
-from .test_config_write_lock import _reached, _settle, _World
+from ._write_lock_world import WriteLockWorld
 
 _JOB_SPAN_WAIT = 60.0
 
@@ -29,15 +28,14 @@ async def test_a_jobs_profile_apply_does_not_wait_on_a_job_queued_behind_its_wri
 ) -> None:
     """The profile apply's rebuild starts at once, with no quiesce error, while the other job's
     write waits for the apply's write exclusion; the write then runs after the apply."""
-    world = _World(monkeypatch)
+    world = WriteLockWorld(monkeypatch)
     holds_the_exclusion, write_queued = asyncio.Event(), asyncio.Event()
     build_entered = asyncio.Event()
-    timings: dict[str, float] = {}
 
     async def inside_the_exclusion() -> None:
         world.during = None
         holds_the_exclusion.set()
-        await write_queued.wait()
+        await park_until(write_queued)
 
     world.during = inside_the_exclusion
 
@@ -45,23 +43,25 @@ async def test_a_jobs_profile_apply_does_not_wait_on_a_job_queued_behind_its_wri
         async with fork_gate.job_span_async(timeout=_JOB_SPAN_WAIT):
             return await world.apply_profile(world.service(), {"M_PICK": "m_b"}, world.build(entered=build_entered))
 
+    write_span_open = asyncio.Event()
+
     async def write_job() -> Any:
         async with fork_gate.job_span_async(timeout=_JOB_SPAN_WAIT):
+            write_span_open.set()
             return await world.service().apply_env_change({"OTHER": "v"})
 
     with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
         profile = asyncio.create_task(profile_job())
-        await _reached(holds_the_exclusion, "the profile apply's write exclusion")
+        await wait_reached(holds_the_exclusion, "the profile apply's write exclusion")
         write = asyncio.create_task(write_job())
-        await _settle()
-        queued_at = time.monotonic()
+        await wait_reached(write_span_open, "the write's job span")
+        # The write's span parks as the write waits on the exclusion: the profile's is the one span left open.
+        await poll_until(lambda: fork_gate.live_spans == 1)
         write_queued.set()
 
-        await asyncio.wait_for(build_entered.wait(), 90.0)
-        timings["build"] = time.monotonic() - queued_at
-        await asyncio.wait_for(asyncio.gather(profile, write), 90.0)
+        await asyncio.wait_for(build_entered.wait(), WAIT_TIMEOUT_S)
+        await asyncio.wait_for(asyncio.gather(profile, write), WAIT_TIMEOUT_S)
 
     assert world.log == ["replace_env", "write_env"]
-    assert timings["build"] < 3.0
     assert not caplog.records
     assert not fork_gate.blocked

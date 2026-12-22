@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from collections import Counter
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
 
@@ -21,6 +22,7 @@ from tai42_e2e import diagnostics
 from tai42_e2e.booting import allocate_and_build, target_stack
 from tai42_e2e.harness import InfraUnavailableError, connect_infra
 from tai42_e2e.manifests import build_core_stack
+from tai42_e2e.selection import MARKERS, SelectionError, check_declarations, left_out_reason
 from tai42_e2e.settings import HarnessSettings
 from tai42_e2e.stack import TaiStack
 from tai42_e2e.target import Target, TargetError, check_needs, fetch_kinds, load_target
@@ -54,7 +56,7 @@ def assert_real_selection_ready(settings: HarnessSettings, environ: Mapping[str,
     selected seam is inbound, require ``E2E_PUBLIC_BASE_URL``. Any gap raises
     :class:`RealSelectionError` naming the exact missing env vars and services.
 
-    Distinct from ``gated_collect_ignore`` (which only SKIPs opt-in suites): this
+    Distinct from ``gated_collect_ignore`` (which leaves opt-in suites out at collection): this
     is the additive loud-fail the switch introduces — a real leg never boots half
     configured."""
     problems: list[str] = []
@@ -80,6 +82,9 @@ def assert_real_selection_ready(settings: HarnessSettings, environ: Mapping[str,
 # The e2e target this pytest process drives, resolved once in ``pytest_configure``.
 _target: Target | None = None
 
+# Per reason, how many tests the run left out.
+_left_out_key = pytest.StashKey[Counter[str]]()
+
 
 def pytest_configure(config: pytest.Config) -> None:
     """Enforce the REAL/MOCK switch at session start (published to every repo that
@@ -87,13 +92,15 @@ def pytest_configure(config: pytest.Config) -> None:
     suite is byte-for-byte today's behavior; a real selection missing creds or the
     public base URL aborts here, before any stack boots, naming the gap.
 
-    Registers the ``needs`` marker and resolves the e2e target (``TAI_E2E_TARGET``):
-    a named target is loaded and asked for its kinds once, here."""
+    Registers the ``needs`` marker and the run's selection markers, and resolves the e2e
+    target (``TAI_E2E_TARGET``): a named target is loaded and asked for its kinds once, here."""
     config.addinivalue_line(
         "markers",
         "needs(*facts): what the test needs from the stack it drives (see tai42_e2e.target); "
-        "against an e2e target a test whose needs the target does not meet is skipped",
+        "against an e2e target a test whose needs the target does not meet is left out of the run",
     )
+    for line in MARKERS:
+        config.addinivalue_line("markers", line)
     settings = HarnessSettings()
     assert_real_selection_ready(settings, os.environ)
     target: Target | None = None
@@ -115,21 +122,53 @@ def declared_needs(item: pytest.Item) -> list[str] | None:
     return [str(need) for marker in markers for need in marker.args]
 
 
-def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
-    """Check every declared need against the vocabulary, and against an e2e target
-    skip each test the target cannot serve, with the unmet need as the reason."""
-    del config
-    target = _target
+@pytest.hookimpl(wrapper=True)
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> Iterator[None]:
+    """Check every collected test's declared needs and selection declarations against
+    their vocabularies; then, once every other selection of the run (``-m``, ``-k``,
+    sharding) has run, leave out of the run (deselect) each remaining test the run's
+    settings do not select or the e2e target cannot serve, counting its reason for the
+    terminal summary."""
     for item in items:
-        needs = declared_needs(item)
         try:
-            check_needs(needs or [])
-        except TargetError as exc:
+            check_needs(declared_needs(item) or [])
+            check_declarations(item)
+        except (TargetError, SelectionError) as exc:
             raise pytest.UsageError(f"{item.nodeid}: {exc}") from exc
-        if target is not None:
-            reason = target.unmet(needs)
-            if reason is not None:
-                item.add_marker(pytest.mark.skip(reason=reason))
+    result = yield
+    settings = HarnessSettings()
+    target = _target
+    kept: list[pytest.Item] = []
+    left_out: list[pytest.Item] = []
+    reasons: Counter[str] = Counter()
+    for item in items:
+        try:
+            reason = left_out_reason(item, settings)
+        except SelectionError as exc:
+            raise pytest.UsageError(f"{item.nodeid}: {exc}") from exc
+        if reason is None and target is not None:
+            reason = target.unmet(declared_needs(item))
+        if reason is None:
+            kept.append(item)
+        else:
+            left_out.append(item)
+            reasons[reason] += 1
+    config.stash[_left_out_key] = reasons
+    if left_out:
+        config.hook.pytest_deselected(items=left_out)
+        items[:] = kept
+    return result
+
+
+def pytest_terminal_summary(terminalreporter: pytest.TerminalReporter, config: pytest.Config) -> None:
+    """State once, per reason, how many tests the run left out."""
+    reasons = config.stash.get(_left_out_key, None)
+    if not reasons:
+        return
+    against = "" if _target is None else f" against the e2e target {_target.url}"
+    terminalreporter.section(f"left out of the run{against}")
+    for reason, count in sorted(reasons.items()):
+        terminalreporter.line(f"{count} {'test' if count == 1 else 'tests'}: {reason}")
 
 
 def pytest_report_header() -> list[str]:

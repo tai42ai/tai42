@@ -3,7 +3,7 @@
 ``MediaItem`` is one media element shown with a message (image/document/video/audio/link);
 ``check_media_list`` bounds a list of them; ``validate_action_url`` validates a tappable
 link-action URL; ``served_media_id`` extracts a served-media reference's stored id.
-``MediaOrigin`` and ``IngestedMedia`` are the origin/result shapes of the served-media
+``MediaOrigin``, ``PrincipalMediaOrigin`` and ``IngestedMedia`` are the origin/result shapes of the served-media
 ingestion seam; ``StoredMedia`` is the result of its read.
 """
 
@@ -16,7 +16,7 @@ from enum import StrEnum
 from typing import Final
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from tai42_contract.urls import is_loopback_host
 
@@ -325,6 +325,17 @@ class MediaOrigin(BaseModel):
     channel_id: str
     participant_identity: str
     message_id: str | None = None
+
+
+class PrincipalMediaOrigin(BaseModel):
+    """The principal that uploaded a media, and the record its bind gives the media to.
+
+    ``principal`` is the ownership key :meth:`~tai42_contract.app.facets.media.AppMedia.bind_media`
+    checks for an upload a principal owns; ``record_id`` is the id of the record the upload is bound to.
+    """
+
+    principal: str = Field(min_length=1)
+    record_id: str = Field(min_length=1)
 
 
 class IngestedMedia(BaseModel):

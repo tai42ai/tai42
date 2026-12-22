@@ -114,7 +114,7 @@ first: the same process id and the same arguments, and one
 - Every job's coroutine runs on the host's event loop, the one loop the
   process's OS thread runs, beside the process's own work on it (the worker
   bus subscription). The kit resources bound to that loop (pooled clients,
-  checkpoint savers, stores) are the host's, released at its stop.
+  checkpoint savers) are the host's, released at its stop.
 
 ## Fleet ops and the worker bus
 
@@ -231,8 +231,9 @@ works anywhere.
 (`tai42_contract.backend.scheduling`: an interval with `kind: "interval"`,
 `every` seconds and `relative`, which this backend honours, or a five-field
 crontab with `kind: "crontab"`). The backend maps the cadence to RedBeat's own
-stored shape, so RedBeat's entries are unchanged. Beat must run with the RedBeat
-scheduler, which `launch("beat")` configures automatically.
+stored shape, so RedBeat's entries are unchanged. A schedule name starting with
+`:` is refused: RedBeat keeps its own keys under such names. Beat must run with
+the RedBeat scheduler, which `launch("beat")` configures automatically.
 
 Worker fork safety: every child the worker process forks (the pool children and
 the `-B` beat child among them) evicts the monitoring vendor client through the
@@ -245,7 +246,7 @@ Worker shutdown: the process that ran the jobs shuts their work down once,
 whenever Celery runs its warm stop: on `prefork` in each child as it exits, and
 on `solo`, `threads`, `gevent` and `eventlet` in the worker process once the
 pool has stopped (`shut_down_jobs`). The step closes the jobs' own task loops
-with the kit resources bound to them (pooled clients, checkpoint savers, stores)
+with the kit resources bound to them (pooled clients, checkpoint savers)
 and lets the host's loop go (a later job on a green pool is refused; the loop
 and its resources are the host's, released at its stop), then flushes buffered
 spans. A stop Celery takes as a cold stop, or a child
@@ -283,23 +284,34 @@ stopped`, `cannot be canceled (status: …)`, `cannot be stopped (status: …)`,
 confirmed (status: …)`), `backend_active_tasks`,
 `backend_reserved_tasks`, `backend_scheduled_tasks`, `backend_registered_tasks`,
 `backend_worker_stats`, `backend_worker_queues`. The fleet-view tools return
-Celery's inspect shape — a mapping of worker name to that worker's entries — and
+Celery's inspect shape — a mapping of worker name to that worker's entries —
+except `backend_scheduled_tasks`, each task deferred by an `eta` or `countdown`,
+keyed by task id, each carrying its due time as `next_run_at_ts` and
+`next_run_at_iso` (a schedule's next run is `backend_list_schedules`'s); and
 `backend_ping_worker`, `backend_active_tasks`, `backend_registered_tasks`,
 `backend_worker_stats` and `backend_worker_queues` take a `worker_name` that
 narrows the call to one worker. `backend_list_failed_tasks` raises
 `UnsupportedBackendTool` — Celery keeps no queryable failed-task index.
 
+Entries the beat keeps for itself, Celery's `celery.backend_cleanup` and those of a
+`beat_schedule` setting, fire as Celery fires them; the schedule tools neither list
+nor change them, and refuse a new schedule of such a name.
+
 Schedule tools (RedBeat): `backend_list_schedules` (the contract's
-`ScheduleListRow`: `name` / `tool` / `cadence` / `enabled` / `next_run_at_ts` /
-`next_run_at_iso` / `error`, never the stored arguments), `backend_get_schedule`
+`ScheduleListRow`: `name` / `tool` / `cadence` / `paused` / `next_run_at_ts` /
+`next_run_at_iso` / `error`, the schedule's ownership fields `enabled` / `owner` /
+`visibility` / `shared_with` / `runs_as` / `runs_as_fingerprint` / `transferred_by` /
+`transferred_at`, never the stored arguments), `backend_get_schedule`
 (the contract's `ScheduleDetail`: the row plus `args` and `kwargs`),
-`backend_schedule_exists`, `backend_enable_schedule`,
-`backend_disable_schedule`, `backend_run_schedule_now`,
+`backend_schedule_exists`, `backend_pause_schedule`,
+`backend_resume_schedule`, `backend_run_schedule_now`,
 `backend_update_schedule`, `backend_delete_schedule`, plus the backup round
 trip `backend_export_schedules` / `backend_import_schedules` (the contract's
 `ScheduleRecord` rows, the fired `tool` split out of the stored kwargs; a
 `ScheduleImportReport` with skip/overwrite import mode keyed by name; per-row
-errors surfaced as `{"index", "name", "error"}`, never swallowed). A status
+errors surfaced as `{"index", "name", "error"}`, never swallowed; the export is
+entered by the platform's own export and the import by its backup restore, which
+decides each row first; a direct call to either is refused). A status
 reply is `{"status", "name"}` (`not_found` when no schedule has the name); an
 update given no change replies `skipped` with `No changes provided; nothing
 updated.`
@@ -327,7 +339,7 @@ Settings are read from the `CELERY_` environment group (see `CelerySettings`):
 | `CELERY_BROKER_RETRY_ON_TIMEOUT` | `false` | A Redis broker: with `…_RETRY_ATTEMPTS` at `0`, retries a timed-out command once at once |
 | `CELERY_BROKER_SOCKET_TIMEOUT` | — | A Redis broker: seconds a command may wait on its socket; kombu's default when unset |
 | `CELERY_BROKER_SOCKET_CONNECT_TIMEOUT` | — | A Redis broker: seconds a connect may take; kombu's default when unset |
-| `CELERY_BEAT_MAX_LOOP_INTERVAL` | `60` | Maximum seconds between beat scheduler ticks |
+| `CELERY_BEAT_MAX_LOOP_INTERVAL` | `60` | Maximum seconds between beat scheduler ticks. A schedule made for, or moved to, a time nearer than the beat's current sleep can run up to this much late |
 | `CELERY_QUEUE_NAME` | `celery` | The Celery queue the host sends to, beat fires on, and a worker started without `--queue` consumes; a `--queue <label>` worker consumes `<CELERY_QUEUE_NAME>.<label>`. Every process of one stack sets the same value. Stacks sharing one broker set distinct values, and no stack's value is another stack's value followed by `.<label>`. |
 | `CELERY_TOOL_NAME_ARG` | `backend_tool_name` | Kwarg name the dispatch injects the target tool into |
 | `CELERY_TASK_TIMEOUT` | `300` | The dispatch job budget in seconds: the longest a task may run on the worker (`task_time_limit`), and how long a `sync_task` branch waits for the result. The run is cut shortly before it, to handle its own failure. |

@@ -15,10 +15,11 @@ the base it read before either wrote, so an update is lost on every round.
 
 from __future__ import annotations
 
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager
 from multiprocessing.connection import Connection
+
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
 
 from tai42_skeleton.config.file_manager import FileConfigManager
 
@@ -52,15 +53,18 @@ class LockTraffic:
     def wait_until_the_other_contends(self) -> None:
         """Return once the other writer waits on the lock (arrived, not completed) or has finished."""
         other = 1 - self._me
-        while True:
+
+        def contends() -> bool:
             with self._counts.get_lock():
                 arrivals, completions, finished = self._counts[3 * other : 3 * other + 3]
-            if arrivals > completions or finished:
-                return
-            time.sleep(0.001)
+            return arrivals > completions or bool(finished)
+
+        poll_until_blocking(contends)
 
 
-class _ContendedEnvManager(FileConfigManager):
+class _ContendedManager(FileConfigManager):
+    """A manager whose lock reports each arrival at it and each completion under it to ``traffic``."""
+
     def __init__(self, config_dir: str, traffic: LockTraffic) -> None:
         super().__init__(config_dir)
         self._traffic = traffic
@@ -72,48 +76,43 @@ class _ContendedEnvManager(FileConfigManager):
             yield
         self._traffic.completed()
 
-    def read_env(self) -> dict[str, str]:
-        result = super().read_env()
-        self._traffic.wait_until_the_other_contends()
-        return result
 
+class _UnlockedRendezvousManager(FileConfigManager):
+    """A manager with its lock neutered, holding the ``rendezvous`` its writes meet at."""
 
-class _UnlockedRendezvousEnvManager(FileConfigManager):
     def __init__(self, config_dir: str, rendezvous) -> None:
         super().__init__(config_dir)
         self._rendezvous = rendezvous
-
-    def read_env(self) -> dict[str, str]:
-        result = super().read_env()
-        self._rendezvous.wait()
-        return result
 
     @contextmanager
     def _file_lock(self, path: str) -> Iterator[None]:
         yield
 
 
+class _ContendedEnvManager(_ContendedManager):
+    def read_env(self) -> dict[str, str]:
+        result = super().read_env()
+        self._traffic.wait_until_the_other_contends()
+        return result
+
+
+class _UnlockedRendezvousEnvManager(_UnlockedRendezvousManager):
+    def read_env(self) -> dict[str, str]:
+        result = super().read_env()
+        self._rendezvous.wait(WAIT_TIMEOUT_S)
+        return result
+
+
 def env_writer(config_dir: str, prefix: str, count: int, use_lock: bool, barrier, traffic: LockTraffic, ready) -> None:
     mgr = _ContendedEnvManager(config_dir, traffic) if use_lock else _UnlockedRendezvousEnvManager(config_dir, barrier)
     report_ready(ready)
-    barrier.wait()
+    barrier.wait(WAIT_TIMEOUT_S)
     for i in range(count):
         mgr.write_env({f"{prefix}{i}": str(i)})
     traffic.finished()
 
 
-class _ContendedPreservedManager(FileConfigManager):
-    def __init__(self, config_dir: str, traffic: LockTraffic) -> None:
-        super().__init__(config_dir)
-        self._traffic = traffic
-
-    @contextmanager
-    def _file_lock(self, path: str) -> Iterator[None]:
-        self._traffic.arrived()
-        with super()._file_lock(path):
-            yield
-        self._traffic.completed()
-
+class _ContendedPreservedManager(_ContendedManager):
     def _load_yaml_preserved(self, path: str):
         result = super()._load_yaml_preserved(path)
         if path == self.manifest_path:
@@ -121,20 +120,12 @@ class _ContendedPreservedManager(FileConfigManager):
         return result
 
 
-class _UnlockedRendezvousPreservedManager(FileConfigManager):
-    def __init__(self, config_dir: str, rendezvous) -> None:
-        super().__init__(config_dir)
-        self._rendezvous = rendezvous
-
+class _UnlockedRendezvousPreservedManager(_UnlockedRendezvousManager):
     def _load_yaml_preserved(self, path: str):
         result = super()._load_yaml_preserved(path)
         if path == self.manifest_path:
-            self._rendezvous.wait()
+            self._rendezvous.wait(WAIT_TIMEOUT_S)
         return result
-
-    @contextmanager
-    def _file_lock(self, path: str) -> Iterator[None]:
-        yield
 
 
 def mutate_writer(config_dir: str, key: str, use_lock: bool, barrier, traffic: LockTraffic, ready) -> None:
@@ -144,7 +135,7 @@ def mutate_writer(config_dir: str, key: str, use_lock: bool, barrier, traffic: L
         else _UnlockedRendezvousPreservedManager(config_dir, barrier)
     )
     report_ready(ready)
-    barrier.wait()
+    barrier.wait(WAIT_TIMEOUT_S)
     mgr.mutate_manifest(lambda doc: doc.__setitem__(key, key))
     traffic.finished()
 
@@ -155,18 +146,14 @@ def single_env_write(config_dir: str, key: str, value: str, ready) -> None:
     mgr.write_env({key: value})
 
 
-# The bound a child waits on a parent's event: the parent sets it well inside its own bounds.
-_EVENT_BOUND_S = 60.0
-
-
 def hold_write_span(config_dir: str, entered, release, ready) -> None:
     """Enter ``exclusive_write``, signal ``entered``, and hold the span until ``release`` is set."""
     mgr = FileConfigManager(config_dir_path=config_dir)
     report_ready(ready)
     with mgr.exclusive_write():
         entered.set()
-        if not release.wait(_EVENT_BOUND_S):
-            raise TimeoutError(f"the parent did not release the span within {_EVENT_BOUND_S} s")
+        if not release.wait(WAIT_TIMEOUT_S):
+            raise TimeoutError(f"the parent did not release the span within {WAIT_TIMEOUT_S} s")
 
 
 def take_write_span(config_dir: str, acquired, ready) -> None:

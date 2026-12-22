@@ -58,8 +58,8 @@ return 0
 """
 
 
-# Circuit-breaker cooldown after a refresh exhausts its retry budget (flips a
-# connection to REFRESH_FAILING). While the breaker key lives, resolution
+# Circuit-breaker cooldown after a refresh exhausts its retry budget (leaves a
+# connection ``expired``). While the breaker key lives, resolution
 # fast-fails instead of re-burning the full 1+2+4+8s retry budget under the lock
 # on every tool call (and stampeding lock-timeout waiters behind it). The key
 # self-expires after the cooldown so a recovered provider is retried in bounded

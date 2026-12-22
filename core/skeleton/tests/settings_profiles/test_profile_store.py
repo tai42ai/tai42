@@ -8,8 +8,6 @@ so the view logic is exercised in isolation.
 
 from __future__ import annotations
 
-from typing import Any
-
 import pytest
 from tai42_contract.settings_profiles import SettingsProfileBody
 from tai42_contract.settings_profiles.errors import (
@@ -17,101 +15,10 @@ from tai42_contract.settings_profiles.errors import (
     SettingsProfileNotFoundError,
     SettingsProfileVersionNotFoundError,
 )
-from tai42_contract.versioning import VersionedStore
-from tai42_contract.versioning.errors import (
-    DocumentExistsError,
-    DocumentNotFoundError,
-    DocumentVersionNotFoundError,
-)
-from tai42_contract.versioning.models import DocumentRecord, DocumentVersion
 
 from tai42_skeleton.settings_profiles.store import SettingsProfileStoreView
 
-
-class _MemStore(VersionedStore):
-    """Faithful in-memory ``VersionedStore`` for view tests (one active row per key)."""
-
-    def __init__(self) -> None:
-        self.docs: dict[tuple[str, str], dict[str, Any]] = {}
-
-    async def create(self, kind, name, body, tags=None, *, tx=None) -> DocumentRecord:
-        key = (kind, name)
-        if key in self.docs:
-            raise DocumentExistsError(kind, name)
-        self.docs[key] = {"active": 1, "versions": {1: (dict(body), list(tags or []))}}
-        return DocumentRecord(kind=kind, name=name, active_version=1, is_active=True, created_at="t")
-
-    async def save_version(self, kind, name, body, tags=None, *, tx=None) -> DocumentVersion:
-        doc = self.docs.get((kind, name))
-        if doc is None:
-            raise DocumentNotFoundError(kind, name)
-        new_version = max(doc["versions"]) + 1
-        doc["versions"][new_version] = (dict(body), list(tags or []))
-        doc["active"] = new_version
-        return DocumentVersion(version=new_version, body=body, tags=list(tags or []), created_at="t", is_current=True)
-
-    async def list(self, kind) -> list[DocumentRecord]:
-        return [
-            DocumentRecord(kind=k, name=n, active_version=d["active"], is_active=True, created_at="t")
-            for (k, n), d in self.docs.items()
-            if k == kind
-        ]
-
-    async def get(self, kind, name) -> DocumentRecord:
-        doc = self._require(kind, name)
-        return DocumentRecord(kind=kind, name=name, active_version=doc["active"], is_active=True, created_at="t")
-
-    async def get_active_body(self, kind, name, *, tx=None, for_update=False) -> dict[str, Any]:
-        doc = self._require(kind, name)
-        return dict(doc["versions"][doc["active"]][0])
-
-    async def list_versions(self, kind, name) -> list[DocumentVersion]:
-        doc = self._require(kind, name)
-        return [
-            DocumentVersion(version=v, body=body, tags=tags, created_at="t", is_current=v == doc["active"])
-            for v, (body, tags) in sorted(doc["versions"].items())
-        ]
-
-    async def get_version(self, kind, name, version, *, tx=None) -> DocumentVersion:
-        doc = self.docs.get((kind, name))
-        if doc is None or version not in doc["versions"]:
-            raise DocumentVersionNotFoundError(kind, name, version)
-        body, tags = doc["versions"][version]
-        return DocumentVersion(
-            version=version, body=body, tags=tags, created_at="t", is_current=version == doc["active"]
-        )
-
-    async def rollback(self, kind, name, version, *, tx=None) -> DocumentRecord:
-        doc = self.docs.get((kind, name))
-        if doc is None or version not in doc["versions"]:
-            raise DocumentVersionNotFoundError(kind, name, version)
-        doc["active"] = version
-        return DocumentRecord(kind=kind, name=name, active_version=version, is_active=True, created_at="t")
-
-    async def soft_delete(self, kind, name) -> None:
-        self._require(kind, name)
-        del self.docs[(kind, name)]
-
-    async def delete(self, kind, name, *, tx=None) -> None:
-        self._require(kind, name)
-        del self.docs[(kind, name)]
-
-    async def rename(self, kind, name, new_name) -> DocumentRecord:
-        if (kind, new_name) in self.docs:
-            raise DocumentExistsError(kind, new_name)
-        doc = self._require(kind, name)
-        self.docs[(kind, new_name)] = doc
-        del self.docs[(kind, name)]
-        return DocumentRecord(kind=kind, name=new_name, active_version=doc["active"], is_active=True, created_at="t")
-
-    def transaction(self):  # pragma: no cover - unused by the profile view
-        raise NotImplementedError
-
-    def _require(self, kind, name) -> dict[str, Any]:
-        doc = self.docs.get((kind, name))
-        if doc is None:
-            raise DocumentNotFoundError(kind, name)
-        return doc
+from .._fakes.memory_versioned_store import MemoryVersionedStore
 
 
 def _body(*, description: str = "d", env=None, secret_keys=None) -> SettingsProfileBody:
@@ -121,12 +28,12 @@ def _body(*, description: str = "d", env=None, secret_keys=None) -> SettingsProf
 
 
 @pytest.fixture
-def store() -> _MemStore:
-    return _MemStore()
+def store() -> MemoryVersionedStore:
+    return MemoryVersionedStore()
 
 
 @pytest.fixture
-def view(store: _MemStore) -> SettingsProfileStoreView:
+def view(store: MemoryVersionedStore) -> SettingsProfileStoreView:
     return SettingsProfileStoreView(store)
 
 

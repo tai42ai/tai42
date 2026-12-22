@@ -16,70 +16,12 @@ import httpx
 import pytest
 from starlette.requests import Request
 from tai42_contract.app import tai42_app
-from tai42_contract.channels import InboundAnswerOutcome, InboundAnswerResult
 from tai42_kit.clients.impl.http import HttpxClient
 from tai42_kit.clients.impl.redis import RedisClient
+from tai42_kit.clients.testing import ClientsByClass
+from tai42_kit.conversations.testing import StubChannels, StubConversations, run_inbound_delivery_script
+from tai42_kit.plugins.testing import RecordingLifecycle
 from tai42_kit.settings import reset_all_settings
-
-
-class _ClientCtx:
-    def __init__(self, client: Any) -> None:
-        self._client = client
-
-    async def __aenter__(self) -> Any:
-        return self._client
-
-    async def __aexit__(self, *exc: object) -> bool:
-        return False
-
-
-class _StubClients:
-    """Dispatches ``client_ctx`` by client class to test-set fakes."""
-
-    def __init__(self) -> None:
-        self.by_class: dict[type, Any] = {}
-
-    def client_ctx(self, client_cls: type, settings: Any = None, *, fresh: bool = False, **kwargs: Any) -> _ClientCtx:
-        client = self.by_class.get(client_cls)
-        if client is None:
-            raise RuntimeError(f"test must set a stub client for {client_cls.__name__}")
-        return _ClientCtx(client)
-
-
-class _StubChannels:
-    """Records channel registrations and stands in for the shared inbound-answer
-    ladder (``handle_inbound_answer``) the real skeleton exposes on ``app.channels`` —
-    the plugin's test venv cannot import the skeleton, so the ladder is faked at this
-    contract seam. A test sets the outcome (or an error) and reads back the call."""
-
-    def __init__(self) -> None:
-        self.registered: dict[str, Any] = {}
-        self.inbound_calls: list[SimpleNamespace] = []
-        self.inbound_outcome: InboundAnswerOutcome = InboundAnswerOutcome.NO_CORRELATION
-        self.inbound_error: BaseException | None = None
-
-    def register(self, name: str, channel: Any) -> None:
-        if name in self.registered:
-            raise ValueError(f"channel {name!r} is already registered")
-        self.registered[name] = channel
-
-    def get(self, name: str) -> Any:
-        return self.registered[name]
-
-    def names(self) -> list[str]:
-        return sorted(self.registered)
-
-    async def handle_inbound_answer(
-        self, *, channel_id: str, correlation_key: str, answer: Any, store: Any, bridge: Any
-    ) -> InboundAnswerResult:
-        self.inbound_calls.append(
-            SimpleNamespace(
-                channel_id=channel_id, correlation_key=correlation_key, answer=answer, store=store, bridge=bridge
-            )
-        )
-        if self.inbound_error is not None:
-            raise self.inbound_error
-        return InboundAnswerResult(outcome=self.inbound_outcome)
 
 
 class _StubHttp:
@@ -105,6 +47,7 @@ class _StubHttp:
         name: str | None = None,
         include_in_schema: bool = True,
         *,
+        door: str,
         summary: str,
         tags: list[str],
         response_model: Any,
@@ -120,91 +63,16 @@ class _StubHttp:
     ):
         def decorator(handler):
             self.routes.append(
-                SimpleNamespace(path=path, methods=methods, summary=summary, tags=tags, authed=authed, handler=handler)
+                SimpleNamespace(
+                    path=path, door=door, methods=methods, summary=summary, tags=tags, authed=authed, handler=handler
+                )
             )
             return handler
 
         return decorator
 
 
-class _StubLifecycle:
-    def __init__(self) -> None:
-        self.startup_hooks: list[Any] = []
-
-    def on_startup(self, func):
-        self.startup_hooks.append(func)
-        return func
-
-    def on_shutdown(self, func):
-        return func
-
-    def on_reload(self, func):
-        return func
-
-
-class _StubConversations:
-    """Records bridge-facet calls; ``accept`` returns a message_id or raises a
-    test-set error, ``record_delivery_status`` just records."""
-
-    def __init__(self) -> None:
-        self.accept_calls: list[SimpleNamespace] = []
-        self.accept_result = "msg-0001"
-        self.accept_error: BaseException | None = None
-        self.status_calls: list[SimpleNamespace] = []
-        self.rejected_calls: list[SimpleNamespace] = []
-
-    async def accept(
-        self,
-        channel: str,
-        our_identity: str,
-        client_address: str,
-        cap_key: str,
-        text: str,
-        provider_message_id: str,
-        medium_message_id: str | None,
-        reply_to_medium_message_id: str | None,
-        params: dict[str, str] | None = None,
-        attachments: Any = None,
-        locale: str | None = None,
-    ) -> str:
-        self.accept_calls.append(
-            SimpleNamespace(
-                channel=channel,
-                our_identity=our_identity,
-                client_address=client_address,
-                cap_key=cap_key,
-                text=text,
-                provider_message_id=provider_message_id,
-                medium_message_id=medium_message_id,
-                reply_to_medium_message_id=reply_to_medium_message_id,
-                params=params,
-                attachments=attachments,
-                locale=locale,
-            )
-        )
-        if self.accept_error is not None:
-            raise self.accept_error
-        return self.accept_result
-
-    async def record_delivery_status(
-        self, channel: str, provider_message_id: str, status: Any, *, errors: Any = None
-    ) -> None:
-        self.status_calls.append(
-            SimpleNamespace(channel=channel, provider_message_id=provider_message_id, status=status, errors=errors)
-        )
-
-    async def notify_inbound_rejected(
-        self, *, channel_id: str, recipient: str, sender_identity: str, kind: str, reason: Any
-    ) -> None:
-        self.rejected_calls.append(
-            SimpleNamespace(
-                channel_id=channel_id,
-                recipient=recipient,
-                sender_identity=sender_identity,
-                kind=kind,
-                reason=reason,
-            )
-        )
+_ACCEPT_OPTIONS = ("params", "attachments", "locale")
 
 
 class _StubMedia:
@@ -245,11 +113,11 @@ class _StubMedia:
 
 class _StubApp:
     def __init__(self) -> None:
-        self.channels = _StubChannels()
+        self.channels = StubChannels()
         self.http = _StubHttp()
-        self.lifecycle = _StubLifecycle()
-        self.clients = _StubClients()
-        self.conversations = _StubConversations()
+        self.lifecycle = RecordingLifecycle()
+        self.clients = ClientsByClass()
+        self.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
         self.media = _StubMedia()
 
 
@@ -261,7 +129,8 @@ class FakeRedis:
     """In-memory stand-in for the async Redis commands the correlation store uses.
 
     ``set`` honours ``nx`` (the store reserves NX for one-pending-per-anchor): a
-    reserve on a held key returns ``None`` (redis-py's miss signal), else ``True``."""
+    reserve on a held key returns ``None`` (redis-py's miss signal), else ``True``; ``eval``
+    runs the kit's inbound-delivery scripts."""
 
     def __init__(self) -> None:
         self.data: dict[str, str] = {}
@@ -285,6 +154,11 @@ class FakeRedis:
         self.data.pop(key, None)
         self.ttls.pop(key, None)
 
+    async def eval(self, script: str, numkeys: int, *keys_and_args: Any) -> int:
+        """Run the kit's inbound-delivery scripts in Python; refuse any other script."""
+        (key,), args = keys_and_args[:numkeys], keys_and_args[numkeys:]
+        return run_inbound_delivery_script(script, self.data, self.ttls, key, args)
+
 
 @pytest.fixture
 def stub_app() -> _StubApp:
@@ -293,41 +167,30 @@ def stub_app() -> _StubApp:
 
 @pytest.fixture(autouse=True)
 def _reset_conversations() -> Any:
-    """Clear recorded bridge-facet and inbound-ladder calls so the singleton stub
-    never leaks state across tests."""
-    conv = _stub_app.conversations
-    conv.accept_calls.clear()
-    conv.status_calls.clear()
-    conv.rejected_calls.clear()
-    conv.accept_result = "msg-0001"
-    conv.accept_error = None
+    """Give each test a fresh bridge-facet stub and clear the inbound-ladder and media calls,
+    so no recorded state leaks across tests."""
+    _stub_app.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
     channels = _stub_app.channels
-    channels.inbound_calls.clear()
-    channels.inbound_outcome = InboundAnswerOutcome.NO_CORRELATION
-    channels.inbound_error = None
+    channels.reset()
     media = _stub_app.media
     media.ingest_calls.clear()
     media.ingest_result = None
     media.ingest_error = None
     yield
-    conv.accept_calls.clear()
-    conv.status_calls.clear()
-    conv.rejected_calls.clear()
-    conv.accept_error = None
-    channels.inbound_calls.clear()
-    channels.inbound_error = None
+    _stub_app.conversations = StubConversations(accept_options=_ACCEPT_OPTIONS)
+    channels.reset()
     media.ingest_calls.clear()
     media.ingest_result = None
     media.ingest_error = None
 
 
 @pytest.fixture
-def conversations() -> _StubConversations:
+def conversations() -> StubConversations:
     return _stub_app.conversations
 
 
 @pytest.fixture
-def channels() -> _StubChannels:
+def channels() -> StubChannels:
     return _stub_app.channels
 
 

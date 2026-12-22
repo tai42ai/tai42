@@ -17,45 +17,28 @@ the application does not declare public.
 from __future__ import annotations
 
 from collections.abc import Mapping
-from contextlib import asynccontextmanager
 
 from starlette.applications import Starlette
 from starlette.routing import Route
 from starlette.testclient import TestClient
 
-from tai42_skeleton.access_control import policy as policy_module
-from tai42_skeleton.access_control import store as store_module
 from tai42_skeleton.access_control.adapter import AuthAdapter
 from tai42_skeleton.access_control.settings import AccessControlSettings
 
-from ..access_control.conftest import FakeAccessControlPg, make_pg_ctx
+from .._fakes.access_control_gate import set_access_control
+from ..access_control.conftest import FakeAccessControlPg, FakeRedis, install_access_control_stores
 
 AUTHED = "authed"
 PUBLIC = "public"
 
 
-class _VersionRedis:
-    """A stand-in for the verifier's plain-Redis policy-version read: ``get`` on
-    the version key answers ``None`` (version 0). Routes/patterns now come from the
-    PG store, so this fake only serves the version counter."""
-
-    async def get(self, key: str) -> str | None:
-        return None
-
-
-def wire_store_from_route_strings(monkeypatch, route_strings: Mapping[str, str]) -> None:
-    """Seed the PG store the verifier now reads routes from.
-
-    ``route_strings`` is a ``{url: scope_id}`` map; each key is the store row's
-    ``url``. For boundary tests, call this so the route resolution hits the fake
-    store, not a real Postgres."""
-    # The policy store resolves its Postgres through the registry; a fake transport
-    # models a configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
+def _serve_access_control_from_routes(monkeypatch, route_strings: Mapping[str, str]) -> None:
+    """Serve the access-control stores from a Postgres holding one route row per ``{url: scope_id}`` entry of
+    ``route_strings`` and an empty Redis (policy version 0, no live context)."""
     pg = FakeAccessControlPg()
-    for key, scope_id in route_strings.items():
-        pg.add_route(key, scope_id)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    for url, scope_id in route_strings.items():
+        pg.add_route(url, scope_id)
+    install_access_control_stores(monkeypatch, pg, FakeRedis())
 
 
 def boundary_client(
@@ -68,8 +51,9 @@ def boundary_client(
     ``stances`` maps each route's path pattern (a regex, matched by the verifier)
     to :data:`AUTHED` or :data:`PUBLIC`. Each pattern gets its own canonical template
     key, so the PG store resolves an AUTHED pattern to a protected scope and a
-    PUBLIC pattern to the settings' public resource id.
+    PUBLIC pattern to the settings' public resource id. Turns access control on.
     """
+    set_access_control(monkeypatch, enable=True)
     # ``path_patterns`` maps a route regex -> its template KEY, a canonical path the route
     # table can hold; one key per pattern keeps the map one-to-one.
     templates = {pattern: f"/stance-{index}" for index, pattern in enumerate(stances)}
@@ -77,20 +61,13 @@ def boundary_client(
 
     # The verifier resolves each matched pattern's template to its stored resource id
     # through the PG store; seed one route row per pattern.
-    pg = FakeAccessControlPg()
-    for pattern, stance in stances.items():
-        scope_id = ac_settings.public_resource_id if stance == PUBLIC else f"{pattern}-protected"
-        pg.add_route(templates[pattern], scope_id)
-
-    @asynccontextmanager
-    async def version_ctx(client_cls, settings=None, *, fresh=False, **kwargs):
-        yield _VersionRedis()
-
-    # The policy store resolves its Postgres through the registry; a fake transport
-    # models a configured deployment, so the default database must be on.
-    monkeypatch.setenv("TAI_DATABASE_DEFAULT_PG_PASSWORD", "test")
-    monkeypatch.setattr(policy_module, "client_ctx", version_ctx)
-    monkeypatch.setattr(store_module, "client_ctx", make_pg_ctx(pg))
+    _serve_access_control_from_routes(
+        monkeypatch,
+        {
+            templates[pattern]: ac_settings.public_resource_id if stance == PUBLIC else f"{pattern}-protected"
+            for pattern, stance in stances.items()
+        },
+    )
 
     app = Starlette(routes=routes, middleware=AuthAdapter(ac_settings).get_middleware())
     return TestClient(app)

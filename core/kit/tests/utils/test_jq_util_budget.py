@@ -1,65 +1,72 @@
-"""The jq budget kills a runaway evaluation in its worker process while the caller's loop keeps serving."""
+"""A runaway jq evaluation runs in its worker process while the caller's loop keeps serving, and its budget kills it."""
 
 import asyncio
-import time
+from collections.abc import Awaitable, Callable
 
 import pytest
 
-pytest.importorskip("jq")
-
+from tai42_kit.process_testing import loop_serves_while_a_descendant_computes
 from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 from tai42_kit.utils.data.jq_errors import JqBudgetExceededError
 from tai42_kit.utils.data.jq_util import run_jq_bounded, run_jq_first
 
-_TICK = 0.01
 _NEVER_ENDS = "last(range(1e18))"
 
+# The budget also counts a cold worker's import of the job, so only a program that never ends runs under it.
+_BUDGET_S = 0.2
+_KILLED_AT_THE_BUDGET = rf"exceeded {_BUDGET_S}s \(JQ_TIMEOUT_SECONDS\)"
 
-async def _tick_ratio(job) -> float:
-    """Await ``job`` (expected to exceed its jq budget) while a heartbeat ticks; return the delivered tick ratio."""
-    ticks = 0
-    stop = asyncio.Event()
 
-    async def heartbeat() -> None:
-        nonlocal ticks
-        while not stop.is_set():
-            await asyncio.sleep(_TICK)
-            ticks += 1
+def _first(expression: str) -> Awaitable[object]:
+    return run_jq_first(expression, None)
 
-    beat = asyncio.create_task(heartbeat())
-    started = time.monotonic()
-    try:
-        with pytest.raises(JqBudgetExceededError, match="JQ_TIMEOUT_SECONDS"):
-            await job
-    finally:
-        elapsed = time.monotonic() - started
-        stop.set()
-        await beat
-    assert elapsed < 1.0, f"the budget answered after {elapsed:.2f}s"
-    return ticks / (elapsed / _TICK)
+
+def _bounded(expression: str) -> Awaitable[object]:
+    return run_jq_bounded(expression, None, limit=1)
 
 
 @pytest.fixture
-def short_budget(monkeypatch: pytest.MonkeyPatch):
-    monkeypatch.setenv("JQ_TIMEOUT_SECONDS", "0.2")
+def jq_budget(monkeypatch: pytest.MonkeyPatch):
+    """Set the jq budget to the seconds given, for the test's life."""
+
+    def set_budget(seconds: float) -> None:
+        monkeypatch.setenv("JQ_TIMEOUT_SECONDS", str(seconds))
+        reset_all_settings()
+
+    yield set_budget
     reset_all_settings()
-    yield
-    reset_all_settings()
 
 
-async def test_a_runaway_first_evaluation_times_out_while_the_loop_ticks(short_budget) -> None:
-    assert await run_jq_first(".a", {"a": 1}) == 1
+@pytest.mark.parametrize("evaluate", [_first, _bounded], ids=["first", "bounded"])
+async def test_a_runaway_evaluation_leaves_the_loop_serving(
+    jq_budget: Callable[[float], None], evaluate: Callable[[str], Awaitable[object]]
+) -> None:
+    # A budget the evaluation never reaches in the test's life: the test ends it.
+    jq_budget(1.5 * WAIT_TIMEOUT_S)
+    assert await evaluate("1") == (1 if evaluate is _first else [1])
+    job = asyncio.ensure_future(evaluate(_NEVER_ENDS))
+    try:
+        assert await loop_serves_while_a_descendant_computes(job)
+    finally:
+        job.cancel()
+        await poll_until(job.done)
 
-    ratio = await _tick_ratio(run_jq_first(_NEVER_ENDS, None))
 
-    assert ratio >= 0.8
+async def test_a_runaway_first_evaluation_is_killed_at_its_budget(jq_budget: Callable[[float], None]) -> None:
+    jq_budget(_BUDGET_S)
+    with pytest.raises(JqBudgetExceededError, match=_KILLED_AT_THE_BUDGET):
+        await run_jq_first(_NEVER_ENDS, None)
+
+    # A budget no evaluation reaches in the test's life: the worker that replaced the killed one serves.
+    jq_budget(WAIT_TIMEOUT_S)
     assert await run_jq_first(".a", {"a": 2}) == 2
 
 
-async def test_a_runaway_bounded_evaluation_times_out_while_the_loop_ticks(short_budget) -> None:
-    assert await run_jq_bounded(".[]", [1], limit=1) == [1]
+async def test_a_runaway_bounded_evaluation_is_killed_at_its_budget(jq_budget: Callable[[float], None]) -> None:
+    jq_budget(_BUDGET_S)
+    with pytest.raises(JqBudgetExceededError, match=_KILLED_AT_THE_BUDGET):
+        await run_jq_bounded(_NEVER_ENDS, None, limit=1)
 
-    ratio = await _tick_ratio(run_jq_bounded(_NEVER_ENDS, None, limit=1))
-
-    assert ratio >= 0.8
+    jq_budget(WAIT_TIMEOUT_S)
     assert await run_jq_bounded(".[]", [3, 4], limit=2) == [3, 4]

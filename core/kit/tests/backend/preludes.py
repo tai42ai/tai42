@@ -14,25 +14,24 @@ import textwrap
 
 import pytest
 
-RESHAPING_PRELUDES = ["gevent.monkey:patch_all", "eventlet:monkey_patch"]
+from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
-# Bound on one reshaped process: its prelude's import and one door take well under a second.
-PROCESS_BOUND_SECONDS = 30
+RESHAPING_PRELUDES = ["gevent.monkey:patch_all", "eventlet:monkey_patch"]
 
 
 def run_reshaped(script: str, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     """Run ``script`` with ``args`` as ``sys.argv[1:]`` in a fresh process, ``env`` added to this one's environment.
 
-    Fails the test when the process does not finish within :data:`PROCESS_BOUND_SECONDS`.
+    Fails the test when the process does not finish within :data:`WAIT_TIMEOUT_S`.
     """
     try:
         return subprocess.run(
             [sys.executable, "-c", textwrap.dedent(script), *args],
             capture_output=True,
             text=True,
-            timeout=PROCESS_BOUND_SECONDS,
+            timeout=WAIT_TIMEOUT_S,
             check=False,
             env={**os.environ, **(env or {})},
         )
     except subprocess.TimeoutExpired as exc:
-        pytest.fail(f"{args} did not finish within {PROCESS_BOUND_SECONDS} s:\n{exc.stderr}")
+        pytest.fail(f"{args} did not finish within {WAIT_TIMEOUT_S} s:\n{exc.stderr}")

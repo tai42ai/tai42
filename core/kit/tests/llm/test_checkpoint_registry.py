@@ -1,12 +1,10 @@
-"""CheckpointRegistry: per-key resource caching, close_all error collection,
-singleton-per-loop, usable-across-loops, and the saver views kept per waiting.
+"""CheckpointRegistry: per-key resource caching, singleton-per-loop, usable-across-loops,
+and the saver views kept per waiting.
 """
 
 import asyncio
 
 import pytest
-
-pytest.importorskip("langgraph")
 
 from tai42_kit.llm.checkpoint.checkpoint_registry import CheckpointRegistry
 
@@ -32,44 +30,6 @@ async def test_registry_caches_resource_per_key(monkeypatch):
     assert c == "res-c2"
     # c1 built once (cached on second call); c2 separate.
     assert creates == [("memory", "c1"), ("memory", "c2")]
-
-
-async def test_registry_close_all_collects_errors():
-    reg = CheckpointRegistry()
-
-    async def _ok():
-        pass
-
-    async def _boom():
-        raise RuntimeError("close failed")
-
-    reg._resources = {"k1": (object(), _ok), "k2": (object(), _boom)}
-    reg._locks = {"k1": asyncio.Lock(), "k2": asyncio.Lock()}
-    with pytest.raises(ExceptionGroup) as ei:
-        await reg.close_all()
-    assert len(ei.value.exceptions) == 1
-    # The registry is cleared even though one close failed.
-    assert reg._resources == {}
-    assert reg._locks == {}
-
-
-async def test_registry_close_all_clean():
-    reg = CheckpointRegistry()
-
-    async def _ok():
-        pass
-
-    reg._resources = {"k1": (object(), _ok)}
-    await reg.close_all()
-    assert reg._resources == {}
-
-
-async def test_registry_close_all_skips_falsy_closer():
-    reg = CheckpointRegistry()
-    # A resource registered without a closer is skipped, not called.
-    reg._resources = {"k1": (object(), None)}
-    await reg.close_all()
-    assert reg._resources == {}
 
 
 async def test_get_after_close_closes_new_resource_and_raises(monkeypatch):

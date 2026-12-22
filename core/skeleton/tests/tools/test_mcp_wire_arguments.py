@@ -17,7 +17,7 @@ import asyncio
 import inspect
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Any, cast
 from unittest.mock import patch
 
 import mcp.types
@@ -29,12 +29,12 @@ from pydantic import ValidationError
 from pydantic_settings import SettingsConfigDict
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import CallbackSchema
+from tai42_contract.backend.schedule_store import ScheduleStore
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.monitoring import MonitoringLevel, SpanKind
 from tai42_contract.tools import ClientToolError
 from tai42_kit.backend import ASYNC_TASK_EXTENSION, BackendDispatchSettings, register_task_branches
-from tai42_kit.registry import StagedSlot
-from tai42_kit.utils import worker_secret_capability
+from tai42_kit.backend.testing import RecordingFireInteractions
 from tai42_kit.utils.unset import UNSET
 
 from tai42_skeleton.app.instance import app
@@ -42,10 +42,15 @@ from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
 from tai42_skeleton.monitoring import init_monitoring, reset_monitoring
 from tai42_skeleton.tools.adapters.mcp_tool_to_func import mcp_tool_to_func
-from tai42_skeleton.tools.binding.surface import remove_surface_tool
 
+from .._fakes.mcp_surface import clean_server
 from .._fakes.recording_monitoring import RecordingMonitoring
 from .._fakes.remote_mcp_tool import WireClient, remote_tool, served, server_config, tool_result, wire
+
+pytestmark = [
+    pytest.mark.usefixtures("preset_use_admitted", "door_context", "as_the_platform"),
+    pytest.mark.usefixtures(clean_server.__name__),
+]
 
 
 def _call(tool: mcp.types.Tool, client: WireClient, **kwargs: Any) -> Any:
@@ -111,17 +116,6 @@ _REFUSED = [
 ]
 
 
-@pytest.fixture(autouse=True)
-def _clean_server() -> Iterator[None]:
-    async def _clear() -> None:
-        for tool in list(await app._fast_mcp.local_provider.list_tools()):
-            remove_surface_tool(app._fast_mcp, tool.name)
-
-    asyncio.run(_clear())
-    yield
-    asyncio.run(_clear())
-
-
 async def _through_run_tool(input_schema: dict[str, Any], client: WireClient, arguments: dict[str, Any]) -> Any:
     async with served(input_schema, client) as name:
         return await app.tools.run_tool(name, arguments)
@@ -160,7 +154,7 @@ def test_a_key_the_root_does_not_admit_is_refused_before_sending(
     door: Any, input_schema: dict[str, Any], arguments: dict[str, Any]
 ) -> None:
     client = WireClient(tool_result())
-    with pytest.raises((ValidationError, ToolError)):
+    with pytest.raises((ToolError, ArgumentsRefused)):
         asyncio.run(door(input_schema, client, arguments))
     assert client.sent == []
 
@@ -211,7 +205,7 @@ def test_an_explicit_null_for_an_optional_nullable_argument_reaches_the_wire(doo
 @pytest.mark.parametrize("door", _DOORS)
 def test_a_null_for_an_optional_argument_that_admits_no_null_is_refused_before_sending(door: Any) -> None:
     client = WireClient(tool_result())
-    with pytest.raises((ValidationError, ToolError)):
+    with pytest.raises((ToolError, ArgumentsRefused)):
         asyncio.run(door(_OPTIONALS, client, {"tags": None}))
     assert client.sent == []
 
@@ -436,8 +430,8 @@ class _RecordingDoor:
         raise AssertionError("the async branch never waits on its job")
 
 
-class _ScheduleWriter:
-    relative_intervals = False
+class _UnusedScheduleStore:
+    """The schedule store a task branch never reaches."""
 
     async def write(self, record: Any) -> None:
         raise AssertionError("no schedule is written")
@@ -457,16 +451,13 @@ class _Extensions:
 class _BranchApp:
     def __init__(self) -> None:
         self.extensions = _Extensions()
+        self.interactions = RecordingFireInteractions()
 
 
-def test_the_async_task_branch_queues_a_job_without_an_omitted_optional_argument(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(worker_secret_capability, "_GATE_STATE", StagedSlot())
-    worker_secret_capability.set_access_control_gate_state(True)
+def test_the_async_task_branch_queues_a_job_without_an_omitted_optional_argument() -> None:
     branch_app, door = _BranchApp(), _RecordingDoor()
     with tai42_app.bound(branch_app):
-        register_task_branches(door, _ScheduleWriter(), _BranchSettings, "acme")
+        register_task_branches(door, cast(ScheduleStore, _UnusedScheduleStore()), _BranchSettings, "acme")
         submit = branch_app.extensions.factories[ASYNC_TASK_EXTENSION](_bound(_OMITTABLE_ARGUMENTS), "probe", "probe")
         asyncio.run(submit(q="a"))
 
@@ -498,14 +489,17 @@ async def _through_a_client_tool(input_schema: dict[str, Any], client: WireClien
 
 
 async def _through_a_preset(input_schema: dict[str, Any], client: WireClient, arguments: dict[str, Any]) -> Any:
-    # A preset forwards every argument its caller omits with the advertised default filled in.
+    # A preset forwards the arguments its caller gave.
     async with served(input_schema, client) as name:
         await app.preset_manager.register("probe_preset", name, {}, [], "d")
         return await app.tools.run_tool("probe_preset", arguments)
 
 
-_CALLER_DOORS = [*_DOORS, pytest.param(_through_a_client_tool, id="client-tool")]
-_EVERY_DOOR = [*_CALLER_DOORS, pytest.param(_through_a_preset, id="preset")]
+_EVERY_DOOR = [
+    *_DOORS,
+    pytest.param(_through_a_client_tool, id="client-tool"),
+    pytest.param(_through_a_preset, id="preset"),
+]
 
 
 @pytest.mark.usefixtures("preset_manager_restored")
@@ -522,7 +516,7 @@ def test_a_value_other_than_the_authored_default_is_validated_and_sent(door: Any
     client = WireClient(tool_result())
     asyncio.run(door(_MISFIT_DEFAULTS, client, {"q": "a", "cursor": "c", "limit": 2}))
     assert client.sent == [{"q": "a", "cursor": "c", "limit": 2}]
-    with pytest.raises((ValidationError, ToolError, ArgumentsRefused, ClientToolError)):
+    with pytest.raises((ToolError, ArgumentsRefused, ClientToolError)):
         asyncio.run(door(_MISFIT_DEFAULTS, client, {"q": "a", "limit": "x"}))
     assert len(client.sent) == 1
 
@@ -531,7 +525,7 @@ def test_a_value_other_than_the_authored_default_is_validated_and_sent(door: Any
 @pytest.mark.parametrize("door", _EVERY_DOOR)
 def test_a_null_for_an_argument_whose_authored_null_default_misfits_its_type_is_refused(door: Any) -> None:
     client = WireClient(tool_result())
-    with pytest.raises((ValidationError, ToolError, ArgumentsRefused, ClientToolError)):
+    with pytest.raises((ToolError, ArgumentsRefused, ClientToolError)):
         asyncio.run(door(_MISFIT_DEFAULTS, client, {"q": "a", "cursor": None}))
     assert client.sent == []
 
@@ -577,7 +571,8 @@ def test_the_bound_tool_signature_leaves_an_authored_default_to_the_remote_tool(
     assert parameters["note"].default is UNSET
 
 
-@pytest.mark.parametrize("door", _CALLER_DOORS)
+@pytest.mark.usefixtures("preset_manager_restored")
+@pytest.mark.parametrize("door", _EVERY_DOOR)
 def test_an_omitted_argument_with_an_authored_default_stays_off_the_wire(door: Any) -> None:
     client = WireClient(tool_result())
     asyncio.run(door(_FITTING_DEFAULTS, client, {"q": "a"}))
@@ -596,16 +591,9 @@ def test_an_argument_given_equal_to_its_authored_default_is_sent(door: Any) -> N
 @pytest.mark.parametrize("door", _EVERY_DOOR)
 def test_a_value_its_constraint_refuses_is_refused_for_an_argument_with_an_authored_default(door: Any) -> None:
     client = WireClient(tool_result())
-    with pytest.raises((ValidationError, ToolError, ArgumentsRefused, ClientToolError)):
+    with pytest.raises((ToolError, ArgumentsRefused, ClientToolError)):
         asyncio.run(door(_FITTING_DEFAULTS, client, {"q": "a", "size": 0}))
     assert client.sent == []
-
-
-@pytest.mark.usefixtures("preset_manager_restored")
-def test_a_preset_sends_the_authored_default_of_an_argument_its_caller_omits() -> None:
-    client = WireClient(tool_result())
-    asyncio.run(_through_a_preset(_FITTING_DEFAULTS, client, {"q": "a"}))
-    assert client.sent == [{"q": "a", "size": 3, "note": None}]
 
 
 # Authored defaults whose values validate into models: an object, an array of objects, and a
@@ -629,18 +617,12 @@ _OBJECT_DEFAULTS = {
 _AT_THE_OBJECT_DEFAULTS = {"ob": {"x": 1}, "items": [{"x": 1}], "ref": {"k": "a"}}
 
 
-@pytest.mark.parametrize("door", _CALLER_DOORS)
+@pytest.mark.usefixtures("preset_manager_restored")
+@pytest.mark.parametrize("door", _EVERY_DOOR)
 def test_an_omitted_argument_whose_authored_default_is_an_object_stays_off_the_wire(door: Any) -> None:
     client = WireClient(tool_result())
     asyncio.run(door(_OBJECT_DEFAULTS, client, {"q": "a"}))
     assert client.sent == [{"q": "a"}]
-
-
-@pytest.mark.usefixtures("preset_manager_restored")
-def test_a_preset_sends_the_object_default_of_an_argument_its_caller_omits() -> None:
-    client = WireClient(tool_result())
-    asyncio.run(_through_a_preset(_OBJECT_DEFAULTS, client, {"q": "a"}))
-    assert client.sent == [{"q": "a", **_AT_THE_OBJECT_DEFAULTS}]
 
 
 @pytest.mark.usefixtures("preset_manager_restored")
@@ -687,7 +669,7 @@ def test_the_bound_tool_advertises_an_object_default_as_authored() -> None:
 def _bound_async_branch(door: _RecordingDoor) -> Callable[..., Any]:
     branch_app = _BranchApp()
     with tai42_app.bound(branch_app):
-        register_task_branches(door, _ScheduleWriter(), _BranchSettings, "acme")
+        register_task_branches(door, cast(ScheduleStore, _UnusedScheduleStore()), _BranchSettings, "acme")
     return branch_app.extensions.factories[ASYNC_TASK_EXTENSION](_bound(_OMITTABLE_ARGUMENTS), "probe", "probe")
 
 
@@ -708,17 +690,15 @@ async def _branch_through_a_client_tool(name: str, arguments: dict[str, Any]) ->
     ],
 )
 def test_a_task_branch_refuses_an_argument_its_tool_refuses_before_queueing(
-    monkeypatch: pytest.MonkeyPatch, call: Callable[[str, dict[str, Any]], Any]
+    call: Callable[[str, dict[str, Any]], Any],
 ) -> None:
-    monkeypatch.setattr(worker_secret_capability, "_GATE_STATE", StagedSlot())
-    worker_secret_capability.set_access_control_gate_state(True)
     door = _RecordingDoor()
     branch = _bound_async_branch(door)
 
     async def run() -> None:
         async with app.app_context(Manifest.model_validate({})):
             app.tools.tool(force=True)(branch)
-            with pytest.raises((ValidationError, ClientToolError)):
+            with pytest.raises((ArgumentsRefused, ClientToolError)):
                 await call(branch.__name__, {"q": "a", "tags": 5})
             assert door.jobs == []
             assert await call(branch.__name__, {"q": "a"}) == {"task_id": "task-0", "status": "submitted"}

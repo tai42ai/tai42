@@ -15,6 +15,21 @@ from tai42_skeleton.operations._authority import Caller, owner_of
 # time so a package-alias ``setattr`` on this generation takes effect.
 
 
+#: The edit fields that set what a key may do.
+_GRANT_FIELDS = frozenset({"scopes", "condition", "policy_data"})
+
+
+def refuse_owned_key_grant_change(caller: Caller) -> None:
+    """Refuse a non-admin owned key any change to an API key's grants.
+
+    No jq condition can be proven narrower than another, so a key that could rewrite its
+    own or a sibling's grants could lift the narrowing its owner gave it. Raises
+    ``ForbiddenError``.
+    """
+    if not caller.is_admin and caller.owner_claim is not None:
+        raise ForbiddenError("an owned API key may not change the grants of an API key")
+
+
 def _check_scope_subset(caller: Caller, scopes: list[str]) -> None:
     """A non-admin caller may only grant scopes ⊆ its OWN current scopes (a ``"*"`` caller may grant anything).
 
@@ -33,10 +48,12 @@ async def _authorize_key_edit(caller: Caller, user_id: str, updates: dict[str, A
     Reads the stored body ONCE, and only when a check needs it (a non-admin ownership
     gate, or a ``policy_data`` edit whose owner claim must not change). Raises
     ``NotFoundError`` when the key is absent, ``ForbiddenError`` when the caller does not
-    own it or the edit would change the immutable owner claim, and ``BadRequestError``
-    when a non-admin's replacement scopes exceed its own. A no-op for an admin edit that
-    does not touch ``policy_data``.
+    own it, is an owned key changing grants, or the edit would change the immutable owner
+    claim, and ``BadRequestError`` when a non-admin's replacement scopes exceed its own. A
+    no-op for an admin edit that does not touch ``policy_data``.
     """
+    if _GRANT_FIELDS & updates.keys():
+        refuse_owned_key_grant_change(caller)
     if not ((not caller.is_admin) or ("policy_data" in updates)):
         return
     stored_body = await management.get_policy_body(user_id)
@@ -44,7 +61,7 @@ async def _authorize_key_edit(caller: Caller, user_id: str, updates: dict[str, A
         raise NotFoundError(f"user not found: {user_id!r}")
     stored_owner = owner_of(stored_body.get("policy_data"))
     if not caller.is_admin:
-        if stored_owner != caller.caller_id:
+        if stored_owner != caller.principal:
             raise ForbiddenError("you may only edit API keys you own")
         if "scopes" in updates:
             _check_scope_subset(caller, updates["scopes"])

@@ -29,8 +29,7 @@ def _route(**overrides: object) -> SimpleNamespace:
         "target_kind": "agent",
         "target_name": "assistant",
         "route_name": "tg-assistant",
-        "door": "channel",
-        "channel": "telegram",
+        "door": "channel:telegram",
         "our_identity": "123456",
     }
     fields.update(overrides)
@@ -106,8 +105,7 @@ async def test_mints_for_the_resolved_conversation(wired) -> None:
             target_kind="agent",
             target_name="assistant",
             route_name="tg-assistant",
-            door="channel",
-            channel="telegram",
+            door="channel:telegram",
             our_identity="123456",
             address="chat-42",
         )
