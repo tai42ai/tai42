@@ -63,6 +63,7 @@ from ._neutral_driver import neutral_driver, park_seams
 
 KEY = "tai42:chained-park:k"
 MAP_FAILED = "preset 'p' output map failed"
+MAP_TOO_DEEP = f"preset 'p' output map made a result that cannot be JSON-encoded at ${'[0]' * 251}"
 ADDRESS = DeliveryAddress(tool="deliver_tool", context=None)
 
 
@@ -71,6 +72,11 @@ pytestmark = pytest.mark.usefixtures("park_drivers_isolated")
 
 def _failing(preset: str = "p") -> PresetOutputStage:
     return PresetOutputStage(preset=preset, output_map='error("no")')
+
+
+def _nesting(levels: int) -> PresetOutputStage:
+    """A stage whose output map makes ``levels`` lists, one in the next."""
+    return _mapping(f"reduce range({levels}) as $i (1; [.])")
 
 
 def _mapping(output_map: str, preset: str = "p") -> PresetOutputStage:
@@ -187,6 +193,15 @@ async def test_an_answer_stage_refusal_with_no_driver_holding_the_park_delivers_
     assert fire["status"] == PARK_COMPLETION_FAILED
     assert fire["result"] == preset_output_failed_outcome("p", MAP_FAILED)
     assert "reply" not in fire
+
+
+async def test_an_answer_stage_that_makes_a_value_no_door_can_write_is_a_refusal(wired, monkeypatch) -> None:
+    tools = _wire_tools(monkeypatch, {"resume_tool": lambda a: "never"})
+    await _drive(wired, PresetParkStages(answer=[_nesting(252)]))
+    assert tools.arguments_of("resume_tool") == []
+    fire = _delivered(tools)
+    assert fire["status"] == PARK_COMPLETION_FAILED
+    assert fire["result"] == preset_output_failed_outcome("p", MAP_TOO_DEEP)
 
 
 async def test_an_answer_stage_refusal_hands_the_driver_the_typed_failure(wired, monkeypatch) -> None:
@@ -340,6 +355,19 @@ async def test_a_terminal_stage_refusal_is_delivered_failed_without_a_receiver(w
     assert not await wired.fake.hgetall(wired.store.continuation_due_key("iid-1"))
 
 
+async def test_a_terminal_stage_that_makes_a_value_no_door_can_write_is_failed(wired, monkeypatch, applied) -> None:
+    tools = _wire_tools(monkeypatch, {"resume_tool": lambda a: "done"})
+    stages = PresetParkStages(terminal=[_nesting(252)])
+    with pytest.raises(RunTerminalFailed) as raised:
+        await _drive(wired, stages, receives_outcome=True)
+    assert raised.value.outcome == preset_output_failed_outcome("p", MAP_TOO_DEEP)
+    await _drive(wired, stages)
+    fire = _delivered(tools)
+    assert fire["status"] == PARK_COMPLETION_FAILED
+    assert fire["result"] == preset_output_failed_outcome("p", MAP_TOO_DEEP)
+    assert applied == []
+
+
 async def test_a_re_park_passes_the_terminal_stage_untouched(wired, monkeypatch) -> None:
     parked = SuspendedInteraction(interaction_id="iid-next")
     _wire_tools(monkeypatch, {"resume_tool": lambda a: parked})
@@ -364,6 +392,21 @@ async def test_settle_passes_a_run_failed_through_and_turns_a_refusal_into_one()
         assert await settle_chained_terminal(KEY, failed) is failed
         refused = await settle_chained_terminal(KEY, "done")
     assert refused == RunFailed(outcome=preset_output_failed_outcome("p", MAP_FAILED))
+
+
+async def test_settle_turns_a_mapped_value_no_door_can_write_into_a_run_failed() -> None:
+    with drive_output_stages(PresetParkStages(chained={KEY: [_nesting(252)]})):
+        refused = await settle_chained_terminal(KEY, "done")
+    assert refused == RunFailed(outcome=preset_output_failed_outcome("p", MAP_TOO_DEEP))
+
+
+async def test_settle_passes_a_failure_of_any_depth_through() -> None:
+    outcome: dict[str, Any] = {}
+    for _ in range(300):
+        outcome = {"d": outcome}
+    failed = RunFailed(outcome=outcome)
+    with drive_output_stages(PresetParkStages(chained={KEY: [_mapping(".")]})):
+        assert await settle_chained_terminal(KEY, failed) is failed
 
 
 async def test_the_interactions_facet_settles_through_the_drive_stages() -> None:

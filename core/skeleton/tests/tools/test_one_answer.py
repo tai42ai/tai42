@@ -112,8 +112,8 @@ async def _edge(name: str, case: str) -> Any:
         ("text_bytes_in_a_key", {"aGk=": 1}),
         ("text_bytes_in_a_model", {"raw": "hi"}),
         ("bytes_in_a_base64_model", {"raw": "-_8="}),
-        ("deep_254", nested(254)),
-        ("deep_254_across_a_model", _around({"img": nested(53)})),
+        ("deep_251", nested(251)),
+        ("deep_251_across_a_model", _around({"img": nested(50)})),
         ("text_bytes_in_a_set", ["aGk="]),
         ("bytes_in_a_set", ["/w=="]),
         ("image_in_a_model", {"img": _BLOCK_JSON}),
@@ -185,12 +185,13 @@ def test_a_returned_media_is_its_content_block_to_a_model_and_a_client(way: str)
         ("list_holding_itself", "$[0]"),
         ("mapping_holding_itself", "$.self"),
         ("cycle_below", "$.a.b"),
-        ("deep_255", "$" + ".k" * 254),
+        ("deep_252", "$" + ".k" * 251),
         ("cycle_in_a_model", "$.m"),
         ("deep_in_a_model", "$.m"),
         ("deep_across_a_model", "$" + ".k" * 200),
+        ("deep_252_across_a_model", "$" + ".k" * 200 + ".img" + ".k" * 50),
         ("secret_cycle", "$.s[0]"),
-        ("secret_deep", "$.s" + ".k" * 253),
+        ("secret_deep", "$.s" + ".k" * 250),
         ("bytes_in_a_model_in_a_secret", "$.s"),
     ],
 )
@@ -297,35 +298,28 @@ def test_a_secrets_content_is_its_json_revealed_to_a_client_and_masked_to_a_mode
 
 
 @pytest.mark.parametrize("way", ["deep_list_probe", "deep_list_preset"])
-def test_a_list_as_deep_as_the_bound_is_answered_in_process_and_fails_the_wires_wrap_as_its_conversion(
-    way: str,
-) -> None:
+def test_a_list_as_deep_as_the_bound_is_answered_at_every_door(way: str) -> None:
     async def body() -> None:
         await app.preset_manager.register("deep_list_preset", "deep_list_probe", {}, [], "d")
-        assert await app.tools.run_tool(way, {"levels": 254}) == nested_lists(254)
-        assert await (await client_tool_handle(way)).invoke({"levels": 254}) == nested_lists(254)
+        assert await app.tools.run_tool(way, {"levels": 251}) == nested_lists(251)
+        assert await (await client_tool_handle(way)).invoke({"levels": 251}) == nested_lists(251)
         async with Client(app._fast_mcp) as client:
-            refused = await client.call_tool(way, {"levels": 254}, raise_on_error=False)
-            answered = await client.call_tool(way, {"levels": 253}, raise_on_error=False)
-        [told] = refused.content
-        assert isinstance(told, TextContent)
-        failure = f"Error calling tool {way!r}: Maximum serialization depth exceeded"
-        assert (refused.is_error, told.text) == (True, failure)
-        assert (answered.is_error, answered.structured_content) == (False, {"result": nested_lists(253)})
+            wired = await client.call_tool(way, {"levels": 251}, raise_on_error=False)
+        assert (wired.is_error, wired.structured_content) == (False, {"result": nested_lists(251)})
 
     _served(body)
 
 
 @pytest.mark.parametrize("way", ["deep_mapping_probe", _TOOL])
 def test_a_mapping_as_deep_as_the_bound_is_answered_at_every_door(way: str) -> None:
-    arguments = {"levels": 254} if way == "deep_mapping_probe" else {"case": "deep_254"}
+    arguments = {"levels": 251} if way == "deep_mapping_probe" else {"case": "deep_251"}
 
     async def body() -> None:
-        assert await app.tools.run_tool(way, arguments) == nested(254)
-        assert await (await client_tool_handle(way)).invoke(arguments) == nested(254)
+        assert await app.tools.run_tool(way, arguments) == nested(251)
+        assert await (await client_tool_handle(way)).invoke(arguments) == nested(251)
         async with Client(app._fast_mcp) as client:
             wired = await client.call_tool(way, arguments, raise_on_error=False)
-        assert (wired.is_error, wired.structured_content) == (False, nested(254))
+        assert (wired.is_error, wired.structured_content) == (False, nested(251))
 
     _served(body)
 

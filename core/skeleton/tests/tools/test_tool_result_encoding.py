@@ -1,11 +1,12 @@
 """A tool result JSON cannot encode is refused with a named error at the shared seam.
 
-``find_lone_surrogate`` is the one pure detector every door shares: it walks a reduced
-JSON-native value and returns the dotted JSON path of the first ``str`` leaf holding a
-lone UTF-16 surrogate — the value ``to_jsonable_python`` passes through but the wire encode
-``str.encode("utf-8")`` refuses. The ``run_tool`` seam calls it after the result is reduced
-and raises a named :class:`ToolResultEncodingError` (tool + path), so every door that flows
-through the seam refuses loudly instead of reaching its encode.
+``find_unencodable_place`` is the one pure detector every door shares: it walks a reduced
+JSON-native value and returns the dotted JSON path of the first place a door cannot write: a
+``str`` holding a lone UTF-16 surrogate — the value ``to_jsonable_python`` passes through but the
+wire encode ``str.encode("utf-8")`` refuses — or a container past the deepest answer. The
+``run_tool`` seam calls it after the result is reduced and raises a named
+:class:`ToolResultEncodingError` (tool + path), so every door that flows through the seam refuses
+loudly instead of reaching its encode.
 """
 
 import asyncio
@@ -33,8 +34,8 @@ from tai42_skeleton.tools import run_value
 from tai42_skeleton.tools.run_value import (
     ToolResultEncodingError,
     UnencodableLeafError,
-    _walk_lone_surrogate,
-    find_lone_surrogate,
+    _walk_unencodable_place,
+    find_unencodable_place,
     serialize_tool_result,
 )
 
@@ -121,50 +122,61 @@ class _Spelling(Enum):
     NO_TEXT = b"\xff"
 
 
-# -- find_lone_surrogate (the pure detector) --------------------------------
+# -- find_unencodable_place (the pure detector) --------------------------------
 
 
 def test_detector_finds_surrogate_in_scalar() -> None:
-    assert find_lone_surrogate(_LONE_SURROGATE) == "$"
+    assert find_unencodable_place(_LONE_SURROGATE) == "$"
 
 
 def test_detector_none_for_clean_value_including_a_real_emoji() -> None:
     # A real multi-byte emoji is a single non-surrogate code point — encodable, not flagged.
-    assert find_lone_surrogate({"a": 1, "b": ["ok", "😀", {"c": "plain"}]}) is None
+    assert find_unencodable_place({"a": 1, "b": ["ok", "😀", {"c": "plain"}]}) is None
 
 
 def test_detector_names_the_path_through_dict_and_list() -> None:
     value = {"items": [{"name": "ok"}, {"name": _LONE_SURROGATE}]}
-    assert find_lone_surrogate(value) == "$.items[1].name"
+    assert find_unencodable_place(value) == "$.items[1].name"
 
 
 def test_detector_short_circuits_on_the_first_hit() -> None:
     # Two offending leaves: the walk returns the FIRST in document order, never the second.
     value = {"a": _LONE_SURROGATE, "b": _LONE_SURROGATE}
-    assert find_lone_surrogate(value) == "$.a"
+    assert find_unencodable_place(value) == "$.a"
 
 
 def test_detector_descends_into_a_secret_and_names_the_field_not_the_value() -> None:
     # A door that reveals the secret later would encode the surrogate; the detector reveals
     # it here and names the FIELD path — never the value.
     value = {"token": SecretValue(_LONE_SURROGATE)}
-    assert find_lone_surrogate(value) == "$.token"
+    assert find_unencodable_place(value) == "$.token"
 
 
 def test_detector_flags_a_surrogate_dict_key_named_ascii_safely() -> None:
     # A KEY holding a surrogate is un-encodable exactly as a value is; it is named via
     # ``ascii()`` so the path itself carries no surrogate and stays encodable.
-    path = find_lone_surrogate({_LONE_SURROGATE: "ok"})
+    path = find_unencodable_place({_LONE_SURROGATE: "ok"})
     assert path == f"$.{_LONE_SURROGATE!a}"
     assert path is not None
     path.encode("utf-8")  # the path is ASCII-safe — no surrogate leaks into it
 
 
 def test_detector_flags_a_surrogate_dict_key_nested_in_a_list() -> None:
-    path = find_lone_surrogate({"items": ["ok", {_LONE_SURROGATE: "v"}]})
+    path = find_unencodable_place({"items": ["ok", {_LONE_SURROGATE: "v"}]})
     assert path == f"$.items[1].{_LONE_SURROGATE!a}"
     assert path is not None
     path.encode("utf-8")
+
+
+def test_detector_names_the_first_container_past_the_deepest_answer() -> None:
+    assert find_unencodable_place(_nested(251, "ok")) is None
+    assert find_unencodable_place(_nested(252, "ok")) == "$" + "[0]" * 251
+
+
+def test_detector_names_a_place_in_a_value_that_holds_itself() -> None:
+    itself: dict[str, object] = {}
+    itself["k"] = itself
+    assert find_unencodable_place(itself) == "$" + ".k" * 251
 
 
 def test_reducer_signals_an_unencodable_model_leaf_with_its_path() -> None:
@@ -240,10 +252,10 @@ def test_bytes_in_an_inner_deque_or_generator_are_base64(holding: Callable[[list
 
 
 @pytest.mark.parametrize("innermost", [[], [1]], ids=["empty", "holding-a-value"])
-def test_the_255th_container_is_refused_whatever_it_holds(innermost: list[int]) -> None:
+def test_the_252nd_container_is_refused_whatever_it_holds(innermost: list[int]) -> None:
     with pytest.raises(UnencodableLeafError) as refused:
-        serialize_tool_result(_nested(254, innermost))
-    assert refused.value.path == "$" + "[0]" * 254
+        serialize_tool_result(_nested(251, innermost))
+    assert refused.value.path == "$" + "[0]" * 251
 
 
 # An encoder given a value it does not survive ends the interpreter, which no test of this process would report.
@@ -280,9 +292,9 @@ except ToolResultEncodingError as refusal:
 """
 
 _CHECKING_THE_MEMBER = """
-from tai42_skeleton.tools.run_value import find_lone_surrogate
+from tai42_skeleton.tools.run_value import find_unencodable_place
 
-print(find_lone_surrogate([Unreadable.P]))
+print(find_unencodable_place([Unreadable.P]))
 """
 
 _UNREADABLE_BODIES = pytest.mark.parametrize(
@@ -297,7 +309,7 @@ def test_a_member_whose_value_cannot_be_read_is_refused_at_its_place(body: str) 
 
 
 @_UNREADABLE_BODIES
-def test_the_surrogate_check_survives_a_member_whose_value_cannot_be_read(body: str) -> None:
+def test_the_check_of_an_answer_survives_a_member_whose_value_cannot_be_read(body: str) -> None:
     done = _run_alone(_UNREADABLE_MEMBER.format(body=body), _CHECKING_THE_MEMBER)
     assert (done.returncode, done.stdout.strip()) == (0, "None"), done.stderr
 
@@ -525,6 +537,11 @@ _PARITY_CASES: dict[str, object] = {
     "non-str key, clean": {1: "a", (2, 3): "b"},
     "integer beyond 64 bits": {"n": 2**70, "s": _LONE_SURROGATE},
     "integer beyond 64 bits, clean": {"n": 2**70},
+    "depth 251, clean": _nested(251, "ok"),
+    "depth 252, clean": _nested(252, "ok"),
+    "depth 252, the innermost empty": _nested(251, []),
+    "depth 251 round a secret, clean": _nested(250, SecretValue(["ok"])),
+    "depth 252 round a secret, clean": _nested(250, SecretValue([["ok"]])),
     "depth 300": _nested(300, _LONE_SURROGATE),
     "depth 300, clean": _nested(300, "ok"),
     "dataclass leaf holding a surrogate": {"d": _Leaf(_LONE_SURROGATE)},
@@ -538,16 +555,16 @@ _PARITY_CASES: dict[str, object] = {
 @pytest.mark.parametrize("case", sorted(_PARITY_CASES))
 def test_the_encoder_fast_path_answers_exactly_as_the_walk(case: str) -> None:
     value = _PARITY_CASES[case]
-    assert find_lone_surrogate(value) == _walk_lone_surrogate(value, "$")
+    assert find_unencodable_place(value) == _walk_unencodable_place(value, "$", 0)
 
 
 def test_a_clean_result_is_decided_without_the_walk(monkeypatch: pytest.MonkeyPatch) -> None:
     walked: list[object] = []
-    monkeypatch.setattr(run_value, "_walk_lone_surrogate", lambda value, path: walked.append(value))
+    monkeypatch.setattr(run_value, "_walk_unencodable_place", lambda value, path, depth: walked.append(value))
 
-    assert find_lone_surrogate({"rows": [{"id": 1, "token": SecretValue("plain")}], "t": ("a", "b")}) is None
+    assert find_unencodable_place({"rows": [{"id": 1, "token": SecretValue("plain")}], "t": ("a", "b")}) is None
     assert walked == []
 
 
 def test_a_failed_encode_runs_the_walk_for_the_path() -> None:
-    assert find_lone_surrogate({"outer": {"in": [0, _LONE_SURROGATE]}}) == "$.outer.in[1]"
+    assert find_unencodable_place({"outer": {"in": [0, _LONE_SURROGATE]}}) == "$.outer.in[1]"

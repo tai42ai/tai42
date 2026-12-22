@@ -294,8 +294,9 @@ class McpToolEdgeMiddleware(Middleware):
                 outcome = exc.outcome
                 # This is the STRUCTURED MCP edge, so the opaque outcome is delivered WHOLE as
                 # structured data — never a key read out of it, never the capped text render. An
-                # outcome a JSON encoder cannot render is refused LOUDLY through the edge's OWN
-                # named path before it could reach the wire serialize as an unnamed transport error.
+                # outcome holding a lone surrogate or nested past the deepest answer is refused
+                # LOUDLY through the edge's OWN named path before it could reach the wire serialize,
+                # which would answer an unnamed transport error or nothing at all.
                 refusal = unencodable_outcome(name, outcome)
                 if refusal is not None:
                     raise ToolError(str(refusal)) from exc

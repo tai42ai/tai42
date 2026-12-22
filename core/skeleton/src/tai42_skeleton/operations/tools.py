@@ -33,9 +33,9 @@ one asked for (a dispatch failure inside the running tool's own body), a
 whose opaque outcome this admin-fenced door delivers WHOLE to its caller as DATA under the
 ``outcome`` field of the 500 — never reading a key inside it — while RECORDING a capped
 detail via :func:`~tai42_skeleton.interactions.terminal_failure.failed_outcome_detail`; an
-outcome a JSON encoder cannot render instead becomes a 502 naming the tool and the offending
-JSON path, the same named refusal as an un-encodable result), and any other raise during
-execution — emit ``logger.exception`` (ERROR,
+outcome holding a lone surrogate or nested past the deepest answer instead becomes a 502 naming
+the tool and the offending JSON path, the same named refusal as an un-encodable result), and any
+other raise during execution — emit ``logger.exception`` (ERROR,
 with the caught exception's traceback); the last falls back to the exception's CLASS name
 when the message is empty, so the envelope always names something. The 404 for a tool that
 resolved at lookup and then did not resolve at dispatch emits a ``logger.warning``, so an
@@ -340,10 +340,11 @@ def _dispatch_failure(tool_name: str, exc: Exception) -> OperationError:
     caught traceback. Every branch returns the error the door raises ``from exc``.
     """
     if isinstance(exc, ToolResultEncodingError):
-        # The tool ran but produced output no JSON encoder can render (a lone UTF-16
-        # surrogate). That is the tool's OUTPUT at fault, not the caller's request (never a
-        # 4xx) and not an unexpected server bug (never the 500 the wire encode would otherwise
-        # trigger): a 502 naming the tool and the offending JSON path.
+        # The tool ran but produced output a door cannot write as JSON (a lone UTF-16 surrogate,
+        # an object with no JSON form, a nesting past the deepest answer). That is the tool's
+        # OUTPUT at fault, not the caller's request (never a 4xx) and not an unexpected server bug
+        # (never the 500 the wire encode would otherwise trigger): a 502 naming the tool and the
+        # offending JSON path.
         logger.warning("run-tool: %r produced a result that cannot be JSON-encoded at %s", tool_name, exc.json_path)
         return _unencodable_output(exc)
     if isinstance(exc, UnknownToolError):
@@ -388,12 +389,13 @@ def _terminal_failure(tool_name: str, exc: RunTerminalFailed) -> OperationError:
     """
     detail = failed_outcome_detail(exc.outcome)
     logger.exception("run-tool %r failed on a terminal: %s", tool_name, detail)
-    # The contract guarantees the outcome is a plain JSON-serializable mapping; the one
-    # residual an encoder still rejects is a lone UTF-16 surrogate (json.dumps passes it, the
-    # utf-8 wire encode does not). A driver that broke the contract this way is a bad tool
-    # output: refuse it LOUDLY through the SAME named path as an un-encodable result — a 502
-    # naming the tool and the offending JSON path — never stringified past the encoder into
-    # the delivered body (which would re-introduce the transport 500 the guard exists to stop).
+    # The contract guarantees the outcome is a plain JSON-serializable mapping; two things a door
+    # still cannot write are a lone UTF-16 surrogate (json.dumps passes it, the utf-8 wire encode
+    # does not) and a nesting past the deepest answer, an outcome that holds itself included. Such
+    # an outcome is a bad tool output: refuse it LOUDLY through the SAME named path as an
+    # un-encodable result — a 502 naming the tool and the offending JSON path — never stringified
+    # past the encoder into the delivered body (which would re-introduce the transport 500 the
+    # guard exists to stop).
     refusal = api_context.unencodable_outcome(tool_name, exc.outcome)
     if refusal is not None:
         return _unencodable_output(refusal)
@@ -401,7 +403,7 @@ def _terminal_failure(tool_name: str, exc: RunTerminalFailed) -> OperationError:
 
 
 def _unencodable_output(exc: ToolResultEncodingError) -> UpstreamError:
-    """The 502 for tool output no JSON encoder can render, naming the tool and the offending JSON path."""
+    """The 502 for tool output a door cannot write as JSON, naming the tool and the offending JSON path."""
     return UpstreamError(error_text(exc), extra={"tool": exc.tool_name, "path": exc.json_path})
 
 

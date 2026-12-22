@@ -51,7 +51,7 @@ from tai42_kit.clients.impl.redis import RedisClient
 from tai42_kit.interactions.park_drivers import ParkGiveUpFailure
 from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.interactions.park_wait import give_up
-from tai42_kit.presets import PresetOutputError, run_output_stages
+from tai42_kit.presets import PresetOutputError
 from tai42_kit.utils.uncancellable_wait import finish_after_failure
 
 from tai42_skeleton.authz.execution import IdentityBindError
@@ -85,6 +85,7 @@ from tai42_skeleton.interactions.run_completion import (
 from tai42_skeleton.interactions.run_end import TakenEnd, answering_run, take_run_end
 from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
+from tai42_skeleton.tools.output_stages import apply_output_stages
 from tai42_skeleton.tools.run_value import tool_run_value
 from tai42_skeleton.tools.stage_frames import current_drive_output_stages, drive_output_stages
 
@@ -244,7 +245,7 @@ async def _run_continuation(
     if stages is not None and stages.answer and not _is_expiry_or_failure(answer):
         refusal: PresetOutputError | None = None
         try:
-            ask_result = await run_output_stages(stages.answer, ask_result)
+            ask_result = await apply_output_stages(stages.answer, ask_result)
         except PresetOutputError as exc:
             refusal = exc
         if refusal is not None:

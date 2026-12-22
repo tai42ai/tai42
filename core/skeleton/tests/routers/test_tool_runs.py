@@ -283,6 +283,36 @@ async def test_a_failed_terminal_whose_outcome_holds_an_object_json_has_no_form_
     assert "outcome" not in data
 
 
+class _Unprintable:
+    """An object that has no text."""
+
+    def __repr__(self) -> str:
+        raise ValueError("no text")
+
+
+_NUMBER_OF_TOO_MANY_DIGITS = 10**5000
+
+
+@pytest.mark.parametrize(
+    ("held", "reason"),
+    [
+        pytest.param(_Unprintable(), "Object of type _Unprintable is not JSON serializable", id="an-object"),
+        pytest.param(_NUMBER_OF_TOO_MANY_DIGITS, "Exceeds the limit", id="a-number"),
+        pytest.param({_NUMBER_OF_TOO_MANY_DIGITS: "\ud800"}, "Exceeds the limit", id="a-key-above-a-lone-surrogate"),
+    ],
+)
+async def test_a_failed_terminal_whose_outcome_has_no_text_records_why_and_no_outcome(wired, caplog, held, reason):
+    tools = wired.install_tools()
+    tools.exc = RunTerminalFailed({"detail": held})
+    run_id = response_data(await router.submit_run(_post(b'{"tool_name": "alpha", "arguments": {}}')))["run_id"]
+    await _drain()
+    data = response_data(await router.get_run(path_params_request(run_id=run_id)))
+    assert data["status"] == "failed"
+    assert data["error"].startswith(reason)
+    assert "outcome" not in data
+    assert "tool run failed: <dict whose repr raised ValueError>" in caplog.text
+
+
 async def test_unknown_tool_is_rejected_404_before_a_record_is_created(wired):
     # An unknown name is resolved against the registry up front and rejected with
     # a loud 404 — no ``running`` record is created and no supervisor is spawned,

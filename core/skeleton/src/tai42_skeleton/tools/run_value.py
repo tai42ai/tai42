@@ -27,11 +27,11 @@ _SURROGATE_CEILING = 0xE000
 
 
 class ToolResultEncodingError(Exception):
-    """A tool's result holds a place no JSON encoder can render.
+    """A tool's result, or the outcome it failed with, holds a place a door cannot write as JSON.
 
     That place is a lone UTF-16 surrogate, an object no encoder writes, a model's or dataclass's
     member its own JSON cannot write (bytes that are no text among them), a container that holds
-    itself, or a container nested past the encoder's depth bound. Carries the ``tool_name`` that
+    itself, or a container nested past the deepest answer. Carries the ``tool_name`` that
     produced it and the ``json_path`` of that place, so each door refuses loudly — naming the tool
     and the location — without ever putting the un-encodable value into the error (which would
     itself fail to encode). A standalone exception rather than an ``OperationError``: this module
@@ -50,8 +50,8 @@ class UnencodableLeafError(Exception):
 
     Raised inside the walk when a leaf (a pydantic model / dataclass holding a lone surrogate in a
     dict key it owns, or another member JSON cannot encode) fails to reduce — WITHOUT
-    deep-reducing its internals — and at a container that holds itself or lies past the depth
-    bound. Never leaves ``run_value`` as itself: each reduction point catches it and re-raises it
+    deep-reducing its internals — and at a container that holds itself or lies past the deepest
+    answer. Never leaves ``run_value`` as itself: each reduction point catches it and re-raises it
     as the tool's :class:`ToolResultEncodingError` carrying the same path, so a bad leaf becomes
     the named refusal, never a 500.
     """
@@ -87,31 +87,34 @@ def _child_path(path: str, key: Any) -> str:
     return f"{path}.{key}"
 
 
-def find_lone_surrogate(value: Any, path: str = "$") -> str | None:
-    """The JSON path of the first ``str`` KEY or leaf holding a lone UTF-16 surrogate, else ``None``.
+def find_unencodable_place(value: Any, path: str = "$") -> str | None:
+    """The JSON path of the first place of ``value`` a door cannot write, else ``None``.
+
+    Such a place is a ``str`` KEY or leaf holding a lone UTF-16 surrogate, or a container nested past the
+    deepest answer, which one of a value that holds itself always is.
 
     Decided by one compiled encode first: ``pydantic_core``'s ``to_json`` visits every key, value and
-    item the walk below visits (``SecretValue`` revealed through ``fallback``) and refuses any string
-    holding a surrogate, so an encode that succeeds proves the walk would answer ``None``. Any refusal
-    (a surrogate, a value that holds itself, nesting past its bound, an unknown type) runs the walk,
-    whose answer is the result.
+    item the walk below visits (``SecretValue`` revealed through ``fallback``), ``value`` as deep as the
+    deepest door puts it, and refuses any string holding a surrogate and any container past its bound, so
+    an encode that succeeds proves the walk would answer ``None``. Any refusal (one of these, or an
+    unknown type) runs the walk, whose answer is the result.
     """
     try:
-        to_json(value, fallback=_reveal_for_encode_check)
+        to_json([[[value]]], fallback=_reveal_for_encode_check)
     except PydanticSerializationError:
-        return _walk_lone_surrogate(value, path)
+        return _walk_unencodable_place(value, path, 0)
     return None
 
 
 def _reveal_for_encode_check(obj: Any) -> Any:
-    """The ``to_json`` ``fallback`` of :func:`find_lone_surrogate`: reveals a ``SecretValue``, refuses anything else."""
+    """:func:`find_unencodable_place`'s ``to_json`` ``fallback``: reveals a ``SecretValue``, refuses anything else."""
     if isinstance(obj, SecretValue):
         return obj.reveal()
-    raise TypeError(f"{type(obj).__name__} is not encoded by the surrogate check")
+    raise TypeError(f"{type(obj).__name__} is not encoded by this check")
 
 
-def _walk_lone_surrogate(value: Any, path: str) -> str | None:
-    """The JSON path of the first ``str`` KEY or leaf holding a lone UTF-16 surrogate, else ``None``.
+def _walk_unencodable_place(value: Any, path: str, depth: int) -> str | None:
+    """The JSON path of the first place of ``value`` a door cannot write, else ``None``; ``depth`` containers hold it.
 
     A single bounded DFS over a reduced JSON-native ``value`` in the same order the
     ``json.dumps`` that follows would visit it — a dict recurses each entry KEY then value
@@ -123,30 +126,31 @@ def _walk_lone_surrogate(value: Any, path: str) -> str | None:
     flagged too; it is named ASCII-safely via the ``!a`` conversion (which escapes the
     surrogate to an ASCII form) so the returned path never carries the offending code point
     into the error's OWN encoding. Every other path segment is an ancestor key or index, so the path
-    names the offending FIELD, never the value, and is itself safely encodable. Any other
-    leaf is JSON-native and cannot hold a surrogate, so it returns ``None``.
+    names the offending FIELD, never the value, and is itself safely encodable. A container that
+    holds anything past the deepest answer is flagged at its own path, so the walk ends on a value
+    that holds itself. Any other leaf is JSON-native and cannot hold a surrogate, so it returns ``None``.
     """
     if isinstance(value, SecretValue):
-        return _walk_lone_surrogate(value.reveal(), path)
+        return _walk_unencodable_place(value.reveal(), path, depth)
     if isinstance(value, str):
         return path if _holds_lone_surrogate(value) else None
+    if not isinstance(value, (dict, list, tuple)):
+        return None
+    if value and depth == _DEEPEST_ANSWER:
+        return path
     if isinstance(value, dict):
-        for key, item in value.items():
-            # A str KEY holding a surrogate is itself un-encodable; it is named ASCII-safely
-            # (``_child_path``) so the path never carries the offending code point. A non-str
-            # key is coerced to a clean string by the JSON encoder and can hold no surrogate.
-            if isinstance(key, str) and _holds_lone_surrogate(key):
-                return _child_path(path, key)
-            hit = _walk_lone_surrogate(item, _child_path(path, key))
-            if hit is not None:
-                return hit
-        return None
-    if isinstance(value, (list, tuple)):
-        for index, item in enumerate(value):
-            hit = _walk_lone_surrogate(item, f"{path}[{index}]")
-            if hit is not None:
-                return hit
-        return None
+        entries = ((_child_path(path, key), key, item) for key, item in value.items())
+    else:
+        entries = ((f"{path}[{index}]", None, item) for index, item in enumerate(value))
+    for place, key, item in entries:
+        # A str KEY holding a surrogate is itself un-encodable; it is named ASCII-safely
+        # (``_child_path``) so the path never carries the offending code point. A non-str
+        # key is coerced to a clean string by the JSON encoder and can hold no surrogate.
+        if isinstance(key, str) and _holds_lone_surrogate(key):
+            return place
+        hit = _walk_unencodable_place(item, place, depth + 1)
+        if hit is not None:
+            return hit
     return None
 
 
@@ -216,8 +220,9 @@ def _base64(raw: bytes | bytearray) -> str:
     return base64.b64encode(raw).decode("ascii")
 
 
-# The walk's depth bound, the encoder's own for a container that holds anything: the 255th container is refused.
-_MAX_DEPTH = 255
+# The deepest value a tool answers or fails with, in containers: the encoder writes 254 inside one another, and a door
+# puts the value inside at most three of its own.
+_DEEPEST_ANSWER = 251
 
 # The types whose value is its own JSON.
 _JSON_SCALARS = frozenset({str, int, float, bool, type(None)})
@@ -246,8 +251,8 @@ def _jsonable_keeping_secrets(value: Any, path: str, *, by_alias: bool) -> Any:
     the encoder in its own JSON — that the encoder cannot render (a lone surrogate in a dict key it owns, bytes that
     are no text, another unserializable member) raises :class:`UnencodableLeafError` carrying that leaf's path from
     ``path`` (WITHOUT deep-reducing the leaf), so the reduction point names it as the tool's un-encodable output
-    rather than the walk failing anonymously into a 500. A container that holds itself, and one past the depth
-    bound, raise it too, at their path. A model's fields are named by its aliases where ``by_alias``.
+    rather than the walk failing anonymously into a 500. A container that holds itself, and one past the deepest
+    answer, raise it too, at their path. A model's fields are named by its aliases where ``by_alias``.
     """
     try:
         return _walk(value, by_alias, set())
@@ -288,7 +293,7 @@ def _walk(value: Any, by_alias: bool, on_path: set[int]) -> Any:
     if isinstance(value, Enum):
         return _leaf(value, by_alias, len(on_path))
     if isinstance(value, (dict, list, tuple, set, frozenset, deque, GeneratorType)):
-        if id(value) in on_path or len(on_path) + 1 >= _MAX_DEPTH:
+        if id(value) in on_path or len(on_path) >= _DEEPEST_ANSWER:
             raise UnencodableLeafError
         on_path.add(id(value))
         try:
@@ -331,7 +336,7 @@ def serialize_tool_result(result: Any, path: str = "$") -> Any:
     A ``SecretValue`` is deliberately not JSON-serializable, so a result carrying one keeps the wrapper
     through the seam (revealed at the sync door, masked by the recorder). A lone surrogate (key or value) is
     likewise kept walkable rather than raising here, so the seam's detector names it; every other
-    unserializable type, a cycle and a value nested past the encoder's depth bound still raise loudly.
+    unserializable type, a cycle and a value nested past the deepest answer still raise loudly.
     ``path`` is ``result``'s place in the whole return, the root of a path the walk names.
     """
     if isinstance(result, ParkSignal):
@@ -362,7 +367,7 @@ def naming_unencodable_leaf(tool_name: str) -> Iterator[None]:
 
 
 def refuse_unencodable(tool_name: str, value: Any) -> None:
-    """Refuse a reduced run value no JSON encoder can render: a lone UTF-16 surrogate it kept walkable.
+    """Refuse a reduced run value a door cannot write: a lone UTF-16 surrogate it kept walkable, or too deep a nesting.
 
     Raises the :class:`ToolResultEncodingError` naming ``tool_name`` and the path. A park signal is a
     marker object, never a wire result, and is not checked.
@@ -372,7 +377,7 @@ def refuse_unencodable(tool_name: str, value: Any) -> None:
     path = "$"
     if isinstance(value, RunEnd):
         value, path = value.result, _child_path(path, "result")
-    offending_path = find_lone_surrogate(value, path)
+    offending_path = find_unencodable_place(value, path)
     if offending_path is not None:
         raise ToolResultEncodingError(tool_name, offending_path)
 
@@ -381,8 +386,9 @@ def tool_run_value(tool_name: str, result: Any) -> Any:
     """The value ``run_tool`` returns for ``tool_name`` when its callable body's return is ``result``.
 
     ``result`` reduced by :func:`serialize_tool_result`, refused with the
-    :class:`ToolResultEncodingError` naming ``tool_name`` and the path when no JSON encoder can
-    render it: a leaf the reduction cannot render, or a lone surrogate (:func:`refuse_unencodable`).
+    :class:`ToolResultEncodingError` naming ``tool_name`` and the path when a door cannot write it: a leaf
+    the reduction cannot render, a lone surrogate, or a container past the deepest answer
+    (:func:`refuse_unencodable`).
     """
     with naming_unencodable_leaf(tool_name):
         value = serialize_tool_result(result)

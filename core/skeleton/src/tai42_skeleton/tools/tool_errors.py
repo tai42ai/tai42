@@ -13,9 +13,10 @@ from tai42_contract.errors import OperationError
 from tai42_contract.interactions import CallerAskNoLanding
 from tai42_contract.presets import PresetOutputStage
 from tai42_contract.tools import UndeclaredPauseError
-from tai42_kit.presets import PresetOutputError, run_output_stage
+from tai42_kit.presets import PresetOutputError
 
 from tai42_skeleton.runs.recorded_values import error_text
+from tai42_skeleton.tools.output_stages import apply_output_stages
 from tai42_skeleton.tools.run_value import ToolResultEncodingError
 
 __all__ = [
@@ -54,7 +55,7 @@ def refusals_as_tool_errors() -> Iterator[None]:
 async def staged_value(stage: PresetOutputStage, value: Any) -> Any:
     """``value`` with a preset's output ``stage`` applied; its refusal is a tool error of its words, nothing chained."""
     try:
-        return await run_output_stage(stage, value)
+        return await apply_output_stages([stage], value)
     except PresetOutputError as exc:
         words = str(exc)
     raise ToolError(words)
