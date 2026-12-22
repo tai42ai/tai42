@@ -6566,6 +6566,7 @@ name = "tai42-toolbox"
 version = "7.0.14"
 source = { editable = "plugins/toolbox" }
 dependencies = [
+    { name = "fastmcp" },
     { name = "makefun" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
@@ -6613,6 +6614,7 @@ docs = [
 
 [package.metadata]
 requires-dist = [
+    { name = "fastmcp", specifier = ">=3.4.7,<4" },
     { name = "makefun", specifier = ">=1.15" },
     { name = "prometheus-client", marker = "extra == 'prometheus'", specifier = ">=0.24" },
     { name = "pydantic", specifier = ">=2.12" },

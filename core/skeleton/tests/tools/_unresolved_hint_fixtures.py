@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import functools
 from typing import TYPE_CHECKING
 
 from fastmcp.dependencies import Depends
@@ -21,14 +22,7 @@ def injected(number: int, factor: SupportsInt = Depends(_two)) -> dict[str, int]
     return {"number": number * int(factor)}
 
 
-class _Doubled:
-    """An object that is called as a function is."""
-
-    __name__ = "called_object"
-
-    def __call__(self, number: int) -> dict[str, int]:
-        """Return twice ``number``."""
-        return {"number": number * 2}
-
-
-tai42_app.tools.tool(_Doubled())
+@tai42_app.tools.tool
+def injected_missing(number: int, factor: functools.nothing_here = Depends(_two)) -> dict[str, int]:  # noqa: B008  # pyright: ignore[reportAttributeAccessIssue]
+    """Return ``number`` times a factor whose hint names nothing its module holds."""
+    return {"number": number * factor}

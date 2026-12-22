@@ -20,6 +20,7 @@ _POSTPONED = "tests.tools._postponed_hint_fixtures"
 _WITH_NONE = "tests.tools._none_hint_fixtures"
 _RESTATED = "tests.tools._restated_return_fixtures"
 _UNRESOLVED = "tests.tools._unresolved_hint_fixtures"
+_OBJECTS = "tests.tools._object_tool_fixtures"
 _ROW_PROPERTIES = {"count": {"type": "integer"}}
 
 
@@ -114,9 +115,39 @@ def test_a_tool_that_takes_any_argument_answers_the_return_its_signature_states(
     assert answered == {"count": 2}
 
 
-@pytest.mark.parametrize("tool", ["injected", "called_object"])
+@pytest.mark.parametrize("tool", ["injected", "injected_missing"])
 def test_a_tool_with_a_hint_that_does_not_resolve_is_extended_as_it_is_served(tool: str) -> None:
     served, branch, answered = _served(_UNRESOLVED, tool, {"number": 3}, ("presents",), _by_a_client)
 
     assert branch.parameters == served.parameters
     assert answered == {"number": 6}
+
+
+@pytest.mark.parametrize("extension", ["presents", "sigwrap"])
+@pytest.mark.parametrize(
+    ("tool", "arguments", "answer"),
+    [
+        ("called_object", {"number": 3}, {"number": 6}),
+        ("annotated_object", {"number": 3, "limit": None}, {"number": 6, "limit": None}),
+    ],
+)
+def test_an_object_is_extended_as_it_is_served(
+    tool: str, arguments: dict[str, Any], answer: Any, extension: str
+) -> None:
+    served, branch, answered = _served(_OBJECTS, tool, arguments, (extension,), _by_a_client)
+
+    assert branch.parameters == served.parameters
+    assert answered == answer
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments", "answer"),
+    [
+        ("open_object", {"number": 3, "more": 1}, {"number": 6, "more": 1}),
+        ("partial_function", {"number": 3}, {"number": 9}),
+    ],
+)
+def test_a_tool_that_is_no_function_answers(tool: str, arguments: dict[str, Any], answer: Any) -> None:
+    _, _, answered = _served(_OBJECTS, tool, arguments, (), _by_a_client)
+
+    assert answered == answer

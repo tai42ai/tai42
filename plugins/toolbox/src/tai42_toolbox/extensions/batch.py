@@ -10,6 +10,7 @@ import inspect
 import sys
 from typing import Any, Literal
 
+from fastmcp.server.dependencies import without_injected_parameters
 from makefun import create_function
 from pydantic import ConfigDict, Field, create_model
 from tai42_contract.app import tai42_app
@@ -23,8 +24,10 @@ from tai42_toolbox._internal.extensions.batch_executor import execute_batch
 @tai42_app.extensions.extension(kind=ExtensionKind.TRANSFORMER, name="batch", pauses=True)
 def batch(func, orig_name, orig_desc):
     """Branch ``func`` into a batched ``<orig_name>_batch`` variant."""
-    type_hints = resolved_type_hints(func)
-    sig = inspect.signature(func)
+    # A caller gives no argument the server injects, so an item has no field for it.
+    presented = without_injected_parameters(func)
+    type_hints = resolved_type_hints(presented)
+    sig = inspect.signature(presented)
 
     # Per-tool pydantic input model so each batch item validates against the tool's own schema.
     # The item is as open as the tool: with ``**extra`` every undeclared key is kept, typed as

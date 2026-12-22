@@ -1,5 +1,6 @@
 """Derives a callable's presented input/output JSON schema and its concrete-annotation signature."""
 
+import functools
 import inspect
 import keyword
 from collections.abc import Callable, Mapping
@@ -151,6 +152,16 @@ def _declares_own_output_schema(func: Callable[..., Any]) -> bool:
     return schema is not None and not schema.get("x-fastmcp-wrap-result")
 
 
+def _called_function(func: Callable[..., Any]) -> Callable[..., Any]:
+    """What a call of ``func`` runs, as FastMCP takes it: the ``__call__`` of an object, else ``func`` itself.
+
+    The type hints of an object are its class's attributes, not the parameters its signature presents.
+    """
+    if inspect.isroutine(func) or isinstance(func, functools.partial):
+        return func
+    return func.__call__
+
+
 def _resolved_signature(func: Callable[..., Any]) -> inspect.Signature:
     """``func``'s signature with every annotation resolved to a CONCRETE type.
 
@@ -166,7 +177,9 @@ def _resolved_signature(func: Callable[..., Any]) -> inspect.Signature:
     tool's. An unannotated parameter keeps its empty annotation. An unresolvable hint raises
     loudly.
     """
-    hints = resolved_type_hints(func)
+    func = _called_function(func)
+    # A partial presents its function's parameters and holds no hints of its own.
+    hints = resolved_type_hints(func.func if isinstance(func, functools.partial) else func)
     signature = inspect.signature(func)
     parameters = [
         param.replace(annotation=hints.get(param.name, param.annotation)) for param in signature.parameters.values()

@@ -8,6 +8,8 @@ from datetime import UTC, datetime
 from typing import Any
 
 import pytest
+from fastmcp import Context
+from fastmcp.dependencies import Depends
 from pydantic import ValidationError
 from tai42_contract.extensions import ExtensionKind
 from tai42_contract.interactions import CallerAskNoLanding, SuspendedInteraction, caller_ask_no_landing_outcome
@@ -116,6 +118,20 @@ def test_a_closed_tools_items_refuse_an_undeclared_key():
     with pytest.raises(ValidationError) as excinfo:
         item.model_validate({"n": 1, "k": 1})
     assert [(error["type"], error["loc"]) for error in excinfo.value.errors()] == [("extra_forbidden", ("k",))]
+
+
+def _two() -> int:
+    return 2
+
+
+def _injected_tool(n: int, ctx: Context, factor: int = Depends(_two), label: str = "") -> int:
+    return n * factor
+
+
+def test_an_item_has_no_field_for_what_the_server_injects():
+    item_model = _item_model(batch(_injected_tool, "injected_tool", "desc"))
+
+    assert {name: field.annotation for name, field in item_model.model_fields.items()} == {"n": int, "label": str}
 
 
 def _bind_counting_app(bind_fake_app) -> None:

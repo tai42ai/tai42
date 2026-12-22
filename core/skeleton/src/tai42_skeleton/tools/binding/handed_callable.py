@@ -23,6 +23,12 @@ async def _read(returned: Any) -> Any:
     return _listed(await FunctionTool._materialize_generator(returned))
 
 
+def _annotations(signature: inspect.Signature) -> dict[str, Any]:
+    declared = {name: param.annotation for name, param in signature.parameters.items()}
+    declared["return"] = signature.return_annotation
+    return {name: hint for name, hint in declared.items() if hint is not inspect.Signature.empty}
+
+
 def handed_callable(func: Callable[..., Any]) -> Callable[..., Any]:
     """``func`` as an extension is handed it: its hints resolved to types, an iterator it returns read into a list.
 
@@ -44,9 +50,11 @@ def handed_callable(func: Callable[..., Any]) -> Callable[..., Any]:
     handed = read_async if inspect.iscoroutinefunction(func) or inspect.isasyncgenfunction(func) else read
     try:
         # A branch built with makefun lives in makefun's namespace, where a hint left as a string names nothing.
-        handed.__signature__ = _resolved_signature(func)  # pyright: ignore[reportAttributeAccessIssue]
+        signature = _resolved_signature(func)
     except Exception:
-        # The tool is served without this: no schema of its own reads the hint of an injected parameter, or of a
-        # callable object, and any other hint that does not resolve is refused as the tool itself is registered.
+        # The tool is served or refused as without an extension: its own registration reads every hint its schemas need.
         logger.debug("the hints of %r do not resolve and are handed as written", func, exc_info=True)
+        return handed
+    handed.__signature__ = signature  # pyright: ignore[reportAttributeAccessIssue]
+    handed.__annotations__ = _annotations(signature)
     return handed

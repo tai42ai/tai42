@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import functools
 from typing import Any
 
 import pytest
+from tai42_kit.utils.lc import resolved_type_hints
 from tests.tools._handed_returns import COROUTINE_FUNCTIONS, FAILURES, OBJECTS, RETURNS
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.tools.binding.handed_callable import handed_callable
 
 from .._fakes.mcp_surface import clean_server
 
@@ -91,3 +94,13 @@ def test_any_other_return_is_handed_as_it_is(tool: str, is_coroutine: bool, name
     assert COROUTINE_FUNCTIONS[tool] is is_coroutine
     assert len(RETURNS) == 1
     assert RETURNS[0] is OBJECTS[name]
+
+
+def _times(number: int, factor: int) -> dict[str, int]:
+    return {"number": number * factor}
+
+
+def test_a_partial_is_handed_with_the_types_of_its_parameters() -> None:
+    handed = handed_callable(functools.partial(_times, factor=2))
+
+    assert resolved_type_hints(handed) == {"number": int, "factor": int, "return": dict[str, int]}

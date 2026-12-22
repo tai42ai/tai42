@@ -21,7 +21,7 @@ from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.extension_schema import _enforce_extension_schema
 from tai42_skeleton.tools.binding.handed_callable import handed_callable
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
-from tai42_skeleton.tools.binding.schema import _declares_own_output_schema, _derive_output_schema
+from tai42_skeleton.tools.binding.schema import _called_function, _declares_own_output_schema, _derive_output_schema
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
 from tai42_skeleton.tools.binding.state import _ToolBindingBase
 from tai42_skeleton.tools.binding.surface import add_surface_tool
@@ -218,7 +218,7 @@ class _BranchBindingMixin(_ToolBindingBase):
             resolve_branch_base = partial(self._branch_base_callable, func)
             base_output_schema = func.output_schema
         else:
-            branch_base = self._branch_base_callable(func) if is_obj else func
+            branch_base = self._branch_base_callable(func) if is_obj else _called_function(func)
             resolve_branch_base = partial(_identity, branch_base)
             base_output_schema = _derive_output_schema(branch_base)
         # A prebuilt Tool object's behaviour hints, which its branches serve: a branch wraps the
