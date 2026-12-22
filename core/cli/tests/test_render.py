@@ -24,8 +24,8 @@ def test_strip_control_removes_escape_and_control_chars() -> None:
     assert cleaned == "a[31mred[0mb"
 
 
-def test_strip_control_keeps_the_named_characters() -> None:
-    assert render.strip_control("a\n\tb\r\x1b\u200bc", keep="\n\t") == "a\n\tbc"
+def test_strip_control_keeping_lines_keeps_line_breaks_and_tabs_alone() -> None:
+    assert render.strip_control_keeping_lines("a\n\tb\r\x1b\u200bc") == "a\n\tbc"
 
 
 def test_render_json_is_parseable_and_escapes_controls() -> None:

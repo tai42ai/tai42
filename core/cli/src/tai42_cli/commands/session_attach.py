@@ -37,7 +37,7 @@ from tai42_cli.commands._session_reconnect import (
     resolve_reconnect_attempts,
     resolve_reconnect_interval,
 )
-from tai42_cli.render import strip_control
+from tai42_cli.render import strip_control_keeping_lines
 
 #: The events after which a session runs no turn.
 _NO_TURN_AFTER: Final = frozenset({"session.expired", "session.closed"})
@@ -296,7 +296,7 @@ class _Attach:
     def _say(self, text: str) -> None:
         """A line of the attach's own, on stderr."""
         self._end_open_line()
-        typer.echo(strip_control(text, keep="\n\t"), err=True)
+        typer.echo(strip_control_keeping_lines(text), err=True)
 
     def _end_open_line(self) -> None:
         typer.echo(self._lines.end_open_line(), nl=False)

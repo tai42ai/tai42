@@ -23,7 +23,7 @@ from tai42_cli.commands._common import (
     upload_media,
 )
 from tai42_cli.context import AppContext
-from tai42_cli.render import print_json, print_records
+from tai42_cli.render import print_json, print_records, strip_control
 
 app = typer.Typer(name="session", help="Open, attach to and drive sessions of agents.", no_args_is_help=True)
 app.add_typer(session_files.app, name="files")
@@ -47,7 +47,7 @@ def _emit_new_session(ctx_obj: AppContext, record: Mapping[str, Any]) -> None:
     if ctx_obj.json_output:
         print_json(record)
     else:
-        typer.echo(record["id"])
+        typer.echo(strip_control(record["id"]))
 
 
 @app.command("open")

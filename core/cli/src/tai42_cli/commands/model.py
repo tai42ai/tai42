@@ -30,7 +30,7 @@ from tai42_cli.commands._common import (
     upload_media,
 )
 from tai42_cli.commands._session_event_lines import SESSION_MESSAGE_ENDS, SessionEventLines, event_line_start
-from tai42_cli.render import print_json, strip_control
+from tai42_cli.render import print_json, render_json, strip_control, strip_control_keeping_lines
 
 app = typer.Typer(name="model", help="Call a model.", no_args_is_help=True)
 
@@ -95,11 +95,11 @@ def _print_result(result: dict[str, Any], *, json_output: bool) -> None:
     if json_output:
         print_json(result)
     elif "pause" in result:
-        print_json(result["pause"])
+        typer.echo(strip_control_keeping_lines(render_json(result["pause"])))
     elif isinstance(result["answer"], str):
-        typer.echo(strip_control(result["answer"], keep="\n\t"))
+        typer.echo(strip_control_keeping_lines(result["answer"]))
     else:
-        print_json(result["answer"])
+        typer.echo(strip_control_keeping_lines(render_json(result["answer"])))
 
 
 @app.command("call")

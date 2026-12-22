@@ -315,6 +315,40 @@ def test_install_dry_run_shows_delivery_and_required_env(monkeypatch) -> None:
     assert "secret" in out
 
 
+def test_install_dry_run_strips_control_characters_from_every_line(monkeypatch) -> None:
+    dirty = "x\x07\x9b"
+    route = {"full_path": dirty, "methods": [dirty], "public": True}
+    preview = {
+        "delivery": dirty,
+        "required_env": [{"name": dirty, "secret": True}],
+        "missing_env": [dirty],
+        "items": [{"item": dirty, "base": dirty, "routes": [route]}],
+        "collisions": [{**route, "conflict_owner": dirty, "conflict_path": dirty}],
+        "new_public_routes": [route],
+        "requires_public_acceptance": True,
+    }
+    result = run_cli(
+        monkeypatch, lambda r: data_response(preview), ["marketplace", "install", "acme/iota", "--dry-run"]
+    )
+    assert result.stdout.splitlines() == [
+        "delivery: x",
+        "required env:",
+        "  x [secret]",
+        "missing env (supply with --env): x",
+        "item x (base x):",
+        "  x x [public]",
+        "collision: x x clashes with x x — remap the item base",
+        "public routes answer WITHOUT authentication; pass --accept-public-routes to install:",
+        "  x x",
+    ]
+
+
+def test_install_strips_control_characters_from_the_missing_env_it_names(monkeypatch) -> None:
+    handler, _ = _route_capture({"missing_env": ["IOTA\x07_TOKEN\x9b"]}, {})
+    result = run_cli(monkeypatch, handler, ["marketplace", "install", "acme/iota"])
+    assert (result.exit_code, result.stderr) == (1, "missing required env (supply with --env): IOTA_TOKEN\n")
+
+
 def test_update_env_and_secret_land_in_body(monkeypatch) -> None:
     handler, calls = _route_capture({"missing_env": []}, {"ref": "acme/iota"})
     result = run_cli(

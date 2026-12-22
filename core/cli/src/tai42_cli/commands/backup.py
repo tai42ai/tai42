@@ -24,7 +24,7 @@ from tai42_cli.commands._common import (
     parse_json_value,
     read_text_file,
 )
-from tai42_cli.render import strip_control
+from tai42_cli.render import strip_control_keeping_lines
 
 app = typer.Typer(
     name="backup",
@@ -65,8 +65,7 @@ def export_backup(
     typer.echo(document)
     errors: dict[str, str] = json.loads(document)["errors"]
     for name, message in errors.items():
-        # Server text reaches the terminal stripped of control characters, its line breaks and tabs kept.
-        echo_stderr(strip_control(f"backup section {name!r} failed to export: {message}", keep="\n\t"))
+        echo_stderr(strip_control_keeping_lines(f"backup section {name!r} failed to export: {message}"))
     if errors:
         raise typer.Exit(code=1)
 
