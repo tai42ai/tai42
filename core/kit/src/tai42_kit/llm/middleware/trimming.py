@@ -41,6 +41,13 @@ def _with_calls_answered(messages: Sequence[BaseMessage]) -> Sequence[BaseMessag
     return messages[:kept]
 
 
+def _without_leading_results(messages: Sequence[BaseMessage]) -> list[BaseMessage]:
+    """``messages`` without the tool results at their start; a provider refuses a result whose call is gone."""
+    others = (n for n, m in enumerate(messages) if not isinstance(m, SystemMessage | ToolMessage))
+    start = next(others, len(messages))
+    return [*(m for m in messages[:start] if not isinstance(m, ToolMessage)), *messages[start:]]
+
+
 class TrimmingBudgetTooSmallError(Exception):
     """The token budget cannot fit the per-run system prompt plus the newest human message and what follows it.
 
@@ -64,6 +71,8 @@ class TrimmingMiddleware(AgentMiddleware):
     rather than silently answering without the current turn. So the strategy ``first``
     keeps the current turn (that message and all after it) whole, its last message cut
     to fit where ``allow_partial`` is set, and the earliest messages in the rest of the budget.
+    A cut that would leave none of a message's text is not made: the message is kept whole or not
+    at all. An earlier tool call and its result are kept together or not at all.
     """
 
     def __init__(
@@ -109,7 +118,7 @@ class TrimmingMiddleware(AgentMiddleware):
         elif self.trim_kwargs["strategy"] == "first":
             trimmed = self._keep_earliest(messages, turn, history_budget)
         else:
-            trimmed = self._trim(messages, max_tokens=history_budget)
+            trimmed = self._keep_latest(messages, history_budget)
 
         if turn and not any(m.id == turn[0].id for m in trimmed):
             required = system_tokens + self.token_counter(turn)
@@ -126,10 +135,11 @@ class TrimmingMiddleware(AgentMiddleware):
             return None
 
         logger.warning(
-            "Trimming dropped %d message(s) to fit the %d-token budget (%s)",
-            len(messages) - len(trimmed),
+            "Trimming shortened the history to fit the %d-token budget (%s): %d of %d message(s) are left",
             budget,
             _MAX_TOKENS_ENV,
+            len(trimmed),
+            len(messages),
         )
 
         return {
@@ -140,8 +150,22 @@ class TrimmingMiddleware(AgentMiddleware):
         }
 
     def _trim(self, messages: Sequence[BaseMessage], **options: Any) -> list[BaseMessage]:
-        """``trim_messages`` over ``messages`` with the configured options, ``options`` over them."""
-        return trim_messages(messages, token_counter=self.token_counter, **{**self.trim_kwargs, **options})
+        """``trim_messages`` over ``messages`` with the configured options, ``options`` over them.
+
+        Where its cut leaves none of a message's text, the messages are trimmed whole instead.
+        """
+        options = {**self.trim_kwargs, **options}
+        kept = trim_messages(messages, token_counter=self.token_counter, **options)
+        if options["allow_partial"]:
+            with_text = {m.id for m in messages if m.text.strip()}
+            if any(m.id in with_text and not m.text.strip() for m in kept):
+                return trim_messages(messages, token_counter=self.token_counter, **{**options, "allow_partial": False})
+        return kept
+
+    def _keep_latest(self, messages: Sequence[BaseMessage], budget: int) -> list[BaseMessage]:
+        """The latest of ``messages`` that fit ``budget``, from no tool result whose call was dropped."""
+        kept = self._trim(messages, max_tokens=budget)
+        return kept if len(kept) == len(messages) else _without_leading_results(kept)
 
     def _keep_earliest(
         self, messages: Sequence[BaseMessage], turn: Sequence[BaseMessage], budget: int

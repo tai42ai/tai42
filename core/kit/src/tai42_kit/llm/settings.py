@@ -58,7 +58,10 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
     )
     allow_partial: bool = Field(
         default=False,
-        description="Whether a message may be cut part-way to fit the budget; false keeps or drops whole messages.",
+        description=(
+            "Whether a message may be cut part-way to fit the budget; false keeps or drops whole messages. "
+            "A message is never cut to none of its text."
+        ),
     )
     end_on: str | Sequence[str] | None = Field(
         default=None,

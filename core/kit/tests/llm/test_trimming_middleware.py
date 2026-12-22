@@ -86,7 +86,7 @@ def test_partial_trim_keeps_newest_human_and_warns(caplog):
     # The partial trim is announced, naming the count and the budget.
     assert len(caplog.records) == 1
     warning = caplog.records[0].getMessage()
-    assert "dropped 2 message" in warning
+    assert "1 of 3 message" in warning
     assert "30-token budget" in warning
     assert "TRIMMING_MIDDLEWARE_MAX_TOKENS" in warning
 
@@ -285,6 +285,89 @@ def test_a_turn_over_the_budget_raises_with_the_tokens_the_whole_turn_needs(stra
         match=rf"cannot fit the newest human message and the messages after it \({needed} tokens needed\)",
     ):
         middleware.before_model({"messages": [HumanMessage("a", id="1"), *turn]}, _RUNTIME)
+
+
+_LONG_LINE = "w" * 900
+_IMAGE = {"type": "image", "url": "https://example.com/a.png"}
+
+
+@pytest.mark.parametrize(
+    ("strategy", "content"),
+    [
+        ("first", f"\n{_LONG_LINE}"),
+        ("last", f"{_LONG_LINE}\n"),
+        ("first", [{"type": "text", "text": " "}, {"type": "text", "text": _LONG_LINE}]),
+        ("last", [{"type": "text", "text": _LONG_LINE}, {"type": "text", "text": ""}]),
+        ("first", [_IMAGE, {"type": "text", "text": _LONG_LINE}]),
+        ("last", [{"type": "text", "text": _LONG_LINE}, _IMAGE]),
+    ],
+    ids=["blank first line", "blank last line", "blank first block", "empty last block", "image first", "image last"],
+)
+def test_a_cut_that_would_leave_none_of_the_persons_text_raises(strategy: str, content: Any):
+    middleware = TrimmingMiddleware(strategy=strategy, max_tokens=150, allow_partial=True)
+
+    with pytest.raises(TrimmingBudgetTooSmallError, match="the newest human message"):
+        middleware.before_model({"messages": [HumanMessage(content, id="now")]}, _RUNTIME)
+
+
+def test_a_cut_that_would_leave_none_of_a_tool_results_text_raises():
+    turn: list[AnyMessage] = [HumanMessage("now", id="now"), *_tool_turn("found", f"\n{_LONG_LINE}")]
+    middleware = TrimmingMiddleware(strategy="first", max_tokens=150, allow_partial=True)
+
+    with pytest.raises(TrimmingBudgetTooSmallError, match="and the messages after it"):
+        middleware.before_model({"messages": turn}, _RUNTIME)
+
+
+@pytest.mark.parametrize(
+    ("strategy", "earlier", "options", "kept"),
+    [
+        ("first", [HumanMessage("a", id="1"), AIMessage(f"\n{_LONG_LINE}", id="2")], {}, ["1", "now"]),
+        ("last", [HumanMessage(f"{_LONG_LINE}\n", id="1"), AIMessage("b", id="2")], {}, ["2", "now"]),
+        ("last", [HumanMessage(f"{_LONG_LINE}\n", id="1"), AIMessage("b", id="2")], {"start_on": "human"}, ["now"]),
+    ],
+    ids=["the first strategy", "the last strategy", "a start constraint"],
+)
+def test_an_earlier_message_a_cut_would_empty_is_dropped(
+    strategy: str, earlier: list[AnyMessage], options: dict[str, Any], kept: list[str]
+):
+    middleware = TrimmingMiddleware(strategy=strategy, max_tokens=100, allow_partial=True, **options)
+
+    update = middleware.before_model({"messages": [*earlier, HumanMessage("c", id="now")]}, _RUNTIME)
+
+    assert update is not None
+    assert [m.id for m in update["messages"][1:]] == kept
+
+
+def test_the_last_strategy_cuts_the_persons_message_where_it_may():
+    long = "\n".join(["word"] * 200)
+    middleware = TrimmingMiddleware(strategy="last", max_tokens=100, allow_partial=True)
+
+    update = middleware.before_model({"messages": [HumanMessage(long, id="now")]}, _RUNTIME)
+
+    assert update is not None
+    [kept] = update["messages"][1:]
+    assert kept.text.strip()
+    assert long.endswith(kept.text)
+
+
+@pytest.mark.parametrize("dropped", [1, 2, 3, 4])
+def test_the_last_strategy_keeps_no_tool_result_without_its_call(dropped: int):
+    calls = [{"name": "look", "args": {}, "id": name} for name in ("r1", "r2")]
+    msgs: list[AnyMessage] = [
+        HumanMessage("a", id="1"),
+        AIMessage("", id="calls", tool_calls=calls),
+        ToolMessage("r", id="r1", tool_call_id="r1"),
+        ToolMessage("r", id="r2", tool_call_id="r2"),
+        AIMessage("b", id="2"),
+        HumanMessage("c", id="now"),
+    ]
+    middleware = TrimmingMiddleware(max_tokens=tr.count_tokens_approximately(msgs[dropped:]))
+
+    update = middleware.before_model({"messages": msgs}, _RUNTIME)
+
+    assert update is not None
+    whole = ["calls", "r1", "r2"] if dropped == 1 else []
+    assert [m.id for m in update["messages"][1:]] == [*whole, "2", "now"]
 
 
 def test_a_start_constraint_with_the_first_strategy_is_refused():
