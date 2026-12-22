@@ -21,12 +21,13 @@ from fastmcp.utilities.types import get_cached_typeadapter
 from mcp.types import CallToolResult
 from pydantic import ValidationError
 from tai42_contract.interactions import ParkSignal, RunEnd
+from tai42_contract.presets import PresetOutputStage
 
 from tai42_skeleton.tools.binding.argument_refusal import arguments_refused
 from tai42_skeleton.tools.binding.arguments import _validation_wrapper
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.context_bridge import bridge_context
-from tai42_skeleton.tools.run_value import tool_run_value
+from tai42_skeleton.tools.run_value import content_form, tool_run_value
 from tai42_skeleton.tools.stage_frames import stage_frame
 from tai42_skeleton.tools.tool_errors import staged_value
 
@@ -127,6 +128,16 @@ def _passes_the_stages(returned: Any) -> bool:
     return is_failed_result(returned) or isinstance(returned, ParkSignal | RunEnd)
 
 
+def _stages(tool: Tool) -> list[PresetOutputStage]:
+    """The stage of each preset ``tool`` is made of that has one, the outermost first."""
+    stages: list[PresetOutputStage] = []
+    while isinstance(tool, PresetTool):
+        if tool.stage is not None:
+            stages.append(tool.stage)
+        tool = tool.parent_tool
+    return stages
+
+
 async def _run_preset_stages(tool: Tool, returned: Any, value: Any) -> Any:
     """``value``, the reduced return of ``tool``'s body, with the stage of each preset ``tool`` is made of applied.
 
@@ -135,25 +146,14 @@ async def _run_preset_stages(tool: Tool, returned: Any, value: Any) -> Any:
     """
     if _passes_the_stages(returned):
         return value
-    stages = []
-    while isinstance(tool, PresetTool):
-        if tool.stage is not None:
-            stages.append(tool.stage)
-        tool = tool.parent_tool
-    for stage in reversed(stages):
+    for stage in reversed(_stages(tool)):
         value = await staged_value(stage, value)
     return value
 
 
 def output_mapped(tool: Tool, returned: Any) -> bool:
     """Whether an output map of a preset in ``tool``'s chain made the answer a value of its own, not ``returned``'s."""
-    if _passes_the_stages(returned):
-        return False
-    while isinstance(tool, PresetTool):
-        if tool.stage is not None and tool.stage.output_map is not None:
-            return True
-        tool = tool.parent_tool
-    return False
+    return not _passes_the_stages(returned) and any(stage.output_map is not None for stage in _stages(tool))
 
 
 async def in_process_answer(name: str, tool: Tool, returned: Any) -> Any:
@@ -164,11 +164,16 @@ async def in_process_answer(name: str, tool: Tool, returned: Any) -> Any:
 async def preset_return(tool: PresetTool, returned: Any) -> Any:
     """What the preset ``tool`` returns to an extension that wraps it, its body having returned ``returned``.
 
-    The body's return, as a wrapped base hands its own, once the preset's stages passed it; the mapped value where an
-    output map made one.
+    A return no stage reads is handed on as it is, as a wrapped base hands its own. One the stages read is handed on as
+    the value they passed, since the reduction may have used up what it holds: the mapped value where an output map made
+    one, else the return's JSON, each content block it returned kept as the block and a ``ToolResult`` as itself.
     """
+    if _passes_the_stages(returned) or not _stages(tool):
+        return returned
     value = await in_process_answer(tool.name, tool, returned)
-    return value if output_mapped(tool, returned) else returned
+    if output_mapped(tool, returned):
+        return value
+    return returned if isinstance(returned, ToolResult) else content_form(returned, value)
 
 
 __all__ = [

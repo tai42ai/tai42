@@ -224,11 +224,6 @@ _MAX_DEPTH = 255
 _JSON_SCALARS = frozenset({str, int, float, bool, type(None)})
 
 
-# What orjson encodes by itself under these, the encoder writes as the walk would: no bytes, no secret, no media object,
-# no model, no lone surrogate, and past the depth bound no container but an empty list or tuple.
-_PLAIN_JSON = orjson.OPT_PASSTHROUGH_SUBCLASS | orjson.OPT_PASSTHROUGH_DATACLASS | orjson.OPT_PASSTHROUGH_DATETIME
-
-
 def _json_key(key: Any, *, by_alias: bool) -> str:
     """A mapping's ``key`` as the JSON object's; a text is kept as it is, a lone surrogate in it included."""
     if type(key) is str:
@@ -244,25 +239,17 @@ def _json_key(key: Any, *, by_alias: bool) -> str:
 def _jsonable_keeping_secrets(value: Any, path: str, *, by_alias: bool) -> Any:
     """JSON-normalize ``value``, a ``SecretValue`` kept wrapped round its content's JSON, a refused leaf named by path.
 
-    A value one C encode proves plain JSON goes to the encoder whole; any other is walked. The shared in-process
-    seam keeps the wrapper so each door decides: the sync run-tool door reveals it, the tool-run recorder masks
-    it. The walk descends a dict, a list, a tuple, a set, a deque and a generator, and writes bytes itself, since
-    the encoder writes them as text. A lone surrogate in a key or a value of what it descends is PRESERVED rather
-    than dropped or escaped — so the shared detector at the seam names it and each door refuses loudly. Any other
-    leaf — an enum member, a pydantic model or a dataclass among them, written whole by the encoder in its own
-    JSON — that the encoder cannot render (a lone surrogate in a dict key it owns, bytes that are no text, another
-    unserializable member) raises :class:`UnencodableLeafError` carrying that leaf's path from ``path`` (WITHOUT
-    deep-reducing the leaf), so the reduction point names it as the tool's un-encodable output rather than the walk
-    failing anonymously into a 500. A container that holds itself, and one past the depth bound, raise it too, at
-    their path; an empty list or tuple there is answered where the value is proven plain. A model's fields are
-    named by its aliases where ``by_alias``.
+    The shared in-process seam keeps the wrapper so each door decides: the sync run-tool door reveals it, the
+    tool-run recorder masks it. The walk descends a dict, a list, a tuple, a set, a deque and a generator, and
+    writes bytes itself, since the encoder writes them as text. A lone surrogate in a key or a value of what it
+    descends is PRESERVED rather than dropped or escaped — so the shared detector at the seam names it and each door
+    refuses loudly. Any other leaf — an enum member, a pydantic model or a dataclass among them, written whole by
+    the encoder in its own JSON — that the encoder cannot render (a lone surrogate in a dict key it owns, bytes that
+    are no text, another unserializable member) raises :class:`UnencodableLeafError` carrying that leaf's path from
+    ``path`` (WITHOUT deep-reducing the leaf), so the reduction point names it as the tool's un-encodable output
+    rather than the walk failing anonymously into a 500. A container that holds itself, and one past the depth
+    bound, raise it too, at their path. A model's fields are named by its aliases where ``by_alias``.
     """
-    try:
-        orjson.dumps(value, option=_PLAIN_JSON)
-        return _jsonable(value, by_alias=by_alias)
-    except (TypeError, ValueError):
-        # Not proven plain: the walk's answer, or its refusal with the place, is the result.
-        pass
     try:
         return _walk(value, by_alias, set())
     except UnencodableLeafError as refusal:

@@ -5,8 +5,8 @@ registered name, the description and the argument schema the MCP edge advertises
 ``invoke`` dispatches the tool through the one ``run_tool`` seam (the gate, the dispatch scope,
 the execution-identity gate, the retry, the undeclared-park refusal) in the handle's own form:
 the registration it runs, what the handle hands of the result
-(:mod:`~tai42_skeleton.tools.binding.client_result`), and the seam's refusal of the call or of its
-answer and the tool's own failure as a model-visible
+(:mod:`~tai42_skeleton.tools.binding.client_result`), and the seam's refusal of the call and the
+tool's own failure, its body's or one met making its answer, as a model-visible
 :class:`~tai42_contract.tools.ClientToolError`; every other error, the ask park seam's caller-ask
 refusal among them, propagates raw. The adaptation to any one engine's tool type lives with that
 engine.
@@ -19,7 +19,6 @@ from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from fastmcp.exceptions import ToolError
 from fastmcp.tools.base import Tool
 from fastmcp.tools.function_tool import FunctionTool
 from tai42_contract.connectors.errors import ConnectionRefusedByResolverError
@@ -39,15 +38,13 @@ from tai42_skeleton.tools.binding.door_call import BodyFailureNote
 from tai42_skeleton.tools.binding.errors import UnknownToolError
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
 from tai42_skeleton.tools.dispatch_scope import DispatchScope
-from tai42_skeleton.tools.run_value import ToolResultEncodingError
-from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError, body_failure_words, refusal_words
+from tai42_skeleton.tools.tool_errors import body_failure_words, refusal_words
 
 logger = logging.getLogger(__name__)
 
 # The seam's refusals of a call, before the tool's body runs: the tier fence, the caller's reach
 # (a no-caller dispatch, a preset out of reach or disabled), the identity's authorization, the call's
-# connection, the tool no longer registered under its name, and the arguments its signature does not take;
-# and after it ran: an answer no JSON encoder renders, and one a preset's output stage refuses.
+# connection, and the tool no longer registered under its name.
 _SEAM_REFUSALS = (
     ForbiddenError,
     PermissionDeniedError,
@@ -55,9 +52,6 @@ _SEAM_REFUSALS = (
     RecordDisabledError,
     ConnectionRefusedByResolverError,
     UnknownToolError,
-    ToolArgumentsRefusedError,
-    ToolResultEncodingError,
-    ToolError,
 )
 
 
@@ -76,13 +70,14 @@ class BoundClientTool:
 
 
 def _body_failure_error(tool_name: str, exc: Exception) -> ClientToolError:
-    """The model-visible :class:`ClientToolError` for the tool body's OWN failure ``exc``.
+    """The model-visible :class:`ClientToolError` for the tool's OWN failure ``exc``, its body's or its answer's.
 
     A driver's FAILED terminal RAISES :class:`RunTerminalFailed` carrying the outcome WHOLE: an
     agent loop reads a tool failure as TEXT, so the whole opaque outcome is rendered as JSON text
     (the contract helper, reading no key inside it, naming no engine). A platform refusal the body
-    met answers the refusal's words; a tool error it raised answers its own words. Neither is logged
-    as a failure. Any other body failure becomes the generic named tool error.
+    met, and a refusal of the tool's own arguments or answer, answers the refusal's words; a tool
+    error it raised answers its own words. None is logged as a failure. Any other failure of the
+    tool becomes the generic named tool error.
     """
     if isinstance(exc, RunTerminalFailed):
         return ClientToolError(tool_name, failed_outcome_text(exc.outcome))
@@ -94,9 +89,10 @@ def _body_failure_error(tool_name: str, exc: Exception) -> ClientToolError:
 class _ClientToolCall:
     """One client-tool handle's call in the handle's own form, as the ``run_tool`` seam dispatches it.
 
-    Remembers the tool body's own last failure, so the handle maps that failure — and nothing of the seam
-    around it (the gate, the identity gate, the park refusal) — to a model-visible tool error once the
-    seam's retry has spent its attempts; and what the handle hands of the run that settled, :attr:`handed`.
+    Remembers the tool's own last failure, its body's or one met making its answer, so the handle maps
+    that failure — and nothing of the seam around it (the gate, the identity gate, the park refusal) — to a
+    model-visible tool error once the seam's retry has spent its attempts; and what the handle hands of the
+    run that settled, :attr:`handed`.
     An undeclared park and the ask park seam's caller-ask refusal
     (:class:`~tai42_contract.interactions.CallerAskNoLanding`) met in the body are no failure of its own:
     both propagate raw.
@@ -125,6 +121,10 @@ class _ClientToolCall:
     async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
         """Run ``tool``'s in-process body once on ``arguments``."""
         return await self.body_failure.run_body(self._tool_obj.name, tool, self._binding._app.fastmcp, arguments)
+
+    async def answer(self, tool: Tool, returned: Any) -> Any:
+        """The run's value of ``returned``, noting a failure to make it as the tool's own."""
+        return await self.body_failure.make_answer(self._tool_obj.name, tool, returned)
 
     async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
         """Make what the handle hands of the run, a park signal excepted, and record the run."""
@@ -168,12 +168,12 @@ class _ClientToolsMixin(_DispatchMixin, _BranchBindingMixin):
 
         The seam gates, scopes, authorizes and retries it and refuses an undeclared park; the
         handle's own form (:class:`_ClientToolCall`) says which registration runs and makes what it
-        hands of the result. The body's own failure and the seam's refusal of the call or of its
-        answer (:data:`_SEAM_REFUSALS`, in the seam's own words, chained from its error) reach the
-        model as a :class:`ClientToolError`; every other error of the seam propagates raw, the ask
-        park seam's caller-ask refusal among them. A park signal is returned as it is. The model never
-        sees a secret value: the engine feeds a result to the model, its checkpoint and its trace, so a
-        wrapped secret is masked before it leaves here.
+        hands of the result. The tool's own failure, its body's or one met making its answer, and the
+        seam's refusal of the call (:data:`_SEAM_REFUSALS`, in the seam's own words, chained from its
+        error) reach the model as a :class:`ClientToolError`; every other error of the seam propagates
+        raw, the ask park seam's caller-ask refusal among them. A park signal is returned as it is. The
+        model never sees a secret value: the engine feeds a result to the model, its checkpoint and its
+        trace, so a wrapped secret is masked before it leaves here.
         """
         name = tool_obj.name
         if not isinstance(tool_obj, FunctionTool | PresetTool):

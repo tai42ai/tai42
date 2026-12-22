@@ -23,7 +23,7 @@ from pydantic_core import to_jsonable_python
 from tai42_contract.interactions import RunEnd
 from tai42_contract.secrets import SECRET_PLACEHOLDER
 from tai42_contract.tools import ClientToolError
-from tests.tools._answer_cases import BLOCK, FAILED, RATE_LIMITED, RUNS, TIMED_OUT, nested, nested_lists
+from tests.tools._answer_cases import BLOCK, FAILED, NO_FILE, RATE_LIMITED, RUNS, TIMED_OUT, nested, nested_lists
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
@@ -122,6 +122,7 @@ async def _edge(name: str, case: str) -> Any:
         ("image_in_an_inner_list", [[_BLOCK_JSON]]),
         ("block_in_a_mapping", {"clip": _BLOCK_JSON, "n": 1}),
         ("generator", [1, 2]),
+        ("generators_inside", {"a": ["aGk=", 2], "b": [[1, 2]]}),
         ("async_generator", [1, 2]),
     ],
 )
@@ -415,6 +416,35 @@ def test_a_bodys_failure_is_framed_alike_for_a_model_and_a_client(way: str, case
     _served(body)
 
 
+@pytest.mark.parametrize("way", _WAYS)
+@pytest.mark.parametrize(
+    ("case", "error", "text"),
+    [
+        ("generator_raising_a_value_error", ValueError, "own"),
+        ("generator_raising_a_key_error", KeyError, "'own'"),
+        ("image_with_no_file", FileNotFoundError, f"[Errno 2] No such file or directory: '{NO_FILE}'"),
+    ],
+)
+def test_a_failure_met_making_the_answer_is_the_tools_own_at_every_door(
+    way: str, case: str, error: type[Exception], text: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    async def body() -> None:
+        with pytest.raises(error) as raised:
+            await _run_tool(way, case)
+        assert str(raised.value) == text
+        caplog.clear()
+        with pytest.raises(ClientToolError) as handed:
+            await _handle(way, case)
+        wired = await _edge(way, case)
+        framed = f"Error calling tool {way!r}: {text}"
+        assert (str(handed.value), wired.is_error, wired.content[0].text) == (framed, True, framed)
+        logged = [(record.levelno, record.exc_info[0]) for record in caplog.records if record.exc_info]
+        assert logged == [(logging.WARNING, error), (logging.ERROR, error)]
+
+    _served(body)
+    assert [case] * 3 == RUNS
+
+
 def test_a_refusal_naming_the_tool_its_body_met_is_told_alike_for_a_model_and_a_client() -> None:
     refusal = f"tool {_SELF_CALLING!r} produced a result that cannot be JSON-encoded at $.k"
 
@@ -474,6 +504,18 @@ def test_an_output_map_leaves_a_failed_call_and_a_run_end_as_they_are(way: str) 
         assert (await _edge(way, "run_end")).structured_content == {"k": "v"}
 
     _served(body, output_map="{mapped: .}")
+
+
+@pytest.mark.parametrize("way", [_PRESET, f"{_PRESET}_exta"])
+def test_a_schema_checked_answer_holds_what_its_generators_yield_at_every_door(way: str) -> None:
+    value = {"a": ["aGk=", 2], "b": [[1, 2]]}
+
+    async def body() -> None:
+        assert await _run_tool(way, "generators_inside") == value
+        assert await _handle(way, "generators_inside") == value
+        assert (await _edge(way, "generators_inside")).structured_content == value
+
+    _served(body, output_schema={"type": "object"})
 
 
 @pytest.mark.parametrize("way", [_PRESET, f"{_PRESET}_exta"])

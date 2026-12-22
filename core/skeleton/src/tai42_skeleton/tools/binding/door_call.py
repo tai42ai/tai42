@@ -1,18 +1,20 @@
 """A door's own form of the tool call the ``run_tool`` seam dispatches for it.
 
 The seam gates, admits, scopes, authorizes and retries every dispatch, whichever door makes it, and
-makes the run's value of the body's return once the attempts are over. What differs by door is a
-:class:`DoorCall`: the tool its call runs, how the body is invoked once, and what the door makes of
-the run for its caller — the in-process call's here (:class:`InProcessCall`), the MCP ``tools/call``
-edge's and the client-tool handle's with those doors.
+has the run's value made of the body's return once the attempts are over. What differs by door is a
+:class:`DoorCall`: the tool its call runs, how the body is invoked once and the run's value made of
+its return, and what the door makes of the run for its caller — the in-process call's here
+(:class:`InProcessCall`), the MCP ``tools/call`` edge's and the client-tool handle's with those doors.
 """
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any, Protocol
 
 from tai42_skeleton.tools.binding.errors import UnknownToolError
-from tai42_skeleton.tools.binding.in_process_run import in_process_body
+from tai42_skeleton.tools.binding.in_process_run import in_process_answer, in_process_body
 from tai42_skeleton.tools.tool_errors import is_body_failure
 
 if TYPE_CHECKING:
@@ -34,6 +36,10 @@ class DoorCall(Protocol):
 
         ``arguments`` are the call's arguments as the seam dispatches them, any binding injection applied.
         """
+        ...
+
+    async def answer(self, tool: Tool, returned: Any) -> Any:
+        """The run's value of ``returned``, the return of ``tool``'s body; making it can run the tool's own code."""
         ...
 
     async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
@@ -62,13 +68,20 @@ class InProcessCall:
         """Run ``tool``'s in-process body once."""
         return await in_process_body(self._name, tool, self._fastmcp)(arguments)
 
+    async def answer(self, tool: Tool, returned: Any) -> Any:
+        """``returned`` reduced, then staged."""
+        return await in_process_answer(self._name, tool, returned)
+
     async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
         """Record ``value``."""
         scope.observe(value)
 
 
 class BodyFailureNote:
-    """The tool body's own last failure in a door's call, so the door tells it from the seam's errors around it."""
+    """The tool's own last failure in a door's call, so the door tells it from the seam's errors around it.
+
+    It is one its body raised, or one met making its answer.
+    """
 
     def __init__(self) -> None:
         """Start with no failure noted."""
@@ -76,15 +89,26 @@ class BodyFailureNote:
 
     async def run_body(self, name: str, tool: Tool, fastmcp: FastMCP, arguments: dict[str, Any]) -> Any:
         """Run ``tool``'s in-process body once on ``arguments``, noting the body's own failure before it propagates."""
-        try:
+        with self._noting():
             return await in_process_body(name, tool, fastmcp)(arguments)
+
+    async def make_answer(self, name: str, tool: Tool, returned: Any) -> Any:
+        """Make the run's value of ``returned``, noting what making it raised before it propagates."""
+        with self._noting():
+            return await in_process_answer(name, tool, returned)
+
+    @contextmanager
+    def _noting(self) -> Iterator[None]:
+        """Note the tool's own failure raised inside the block."""
+        try:
+            yield
         except Exception as exc:
             if is_body_failure(exc):
                 self._failure = exc
             raise
 
     def is_noted(self, exc: BaseException) -> bool:
-        """Whether ``exc`` is the body's own last failure this note holds."""
+        """Whether ``exc`` is the tool's own last failure this note holds."""
         return exc is self._failure
 
 

@@ -161,7 +161,7 @@ class _McpToolCall:
         self.result: ToolResult | None = None
 
     async def dispatch(self, arguments: dict[str, Any]) -> None:
-        """Run the call through the ``run_tool`` seam; the body's own failure is the tool error a client reads of it.
+        """Run the call through the ``run_tool`` seam; the tool's own failure is the tool error a client reads of it.
 
         A run that failed on a terminal is not: the edge delivers its outcome whole.
         """
@@ -188,6 +188,10 @@ class _McpToolCall:
     async def invoke(self, tool: Tool, arguments: dict[str, Any]) -> Any:
         """Run ``tool``'s in-process body once, under the live request's context."""
         return await self.body_failure.run_body(self._name, tool, self._binding._app.fastmcp, arguments)
+
+    async def answer(self, tool: Tool, returned: Any) -> Any:
+        """The run's value of ``returned``, noting a failure to make it as the tool's own."""
+        return await self.body_failure.make_answer(self._name, tool, returned)
 
     async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
         """Make the client's result, refuse one that reads as a park no body signalled, and record the run.

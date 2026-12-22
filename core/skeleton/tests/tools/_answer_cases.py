@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator, Callable
+from collections.abc import AsyncIterator, Callable, Iterator
 from dataclasses import dataclass
 from enum import Enum
 from typing import Any, NamedTuple
@@ -23,6 +23,7 @@ BLOCK: ImageContent = IMAGE.to_image_content()
 FAILED = CallToolResult(content=[TextContent(type="text", text="upstream down")], isError=True)
 RATE_LIMITED = "429 of the upstream"
 TIMED_OUT = "the upstream did not answer"
+NO_FILE = "no-such-directory/picture.png"
 
 
 class Opaque:
@@ -80,6 +81,14 @@ class Spelled(bytes, Enum):
 async def _counting() -> AsyncIterator[int]:
     yield 1
     yield 2
+
+
+def _yielding(*items: Any) -> Iterator[Any]:
+    """A generator of ``items``, raising the one that is an error."""
+    for item in items:
+        if isinstance(item, Exception):
+            raise item
+        yield item
 
 
 def _holding_itself(container: Any) -> Any:
@@ -161,6 +170,10 @@ CASES: dict[str, Callable[[], Any]] = {
     "surrogate": lambda: {"k": "a\ud83d"},
     "generator": lambda: (number for number in (1, 2)),
     "async_generator": _counting,
+    "generators_inside": lambda: {"a": _yielding(b"hi", 2), "b": [_yielding(1, 2)]},
+    "generator_raising_a_value_error": lambda: {"a": _yielding(1, ValueError("own"))},
+    "generator_raising_a_key_error": lambda: {"a": _yielding(1, KeyError("own"))},
+    "image_with_no_file": lambda: {"img": Image(path=NO_FILE)},
     "image_generator": lambda: (item for item in (IMAGE, "t")),
     "failed": lambda: FAILED,
     "run_end": lambda: RunEnd(run_delivery_id="rd-1", result={"k": "v"}),

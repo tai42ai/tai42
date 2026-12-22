@@ -9,6 +9,8 @@ through the seam refuses loudly instead of reaching its encode.
 """
 
 import asyncio
+import subprocess
+import sys
 from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -236,11 +238,40 @@ def test_bytes_in_an_inner_deque_or_generator_are_base64(holding: Callable[[list
     assert serialize_tool_result({"a": holding([b"hi", b"\xff"])}) == {"a": ["aGk=", "/w=="]}
 
 
-def test_an_empty_list_is_answered_one_level_past_a_list_that_holds_a_value() -> None:
-    assert serialize_tool_result(_nested(254, [])) == _nested(254, [])
+@pytest.mark.parametrize("innermost", [[], [1]], ids=["empty", "holding-a-value"])
+def test_the_255th_container_is_refused_whatever_it_holds(innermost: list[int]) -> None:
     with pytest.raises(UnencodableLeafError) as refused:
-        serialize_tool_result(_nested(254, [1]))
+        serialize_tool_result(_nested(254, innermost))
     assert refused.value.path == "$" + "[0]" * 254
+
+
+# Encoding a member whose value cannot be read can end the interpreter, which no test of this process would report.
+_UNREADABLE_MEMBER = """
+from enum import Enum
+from tai42_skeleton.tools.run_value import ToolResultEncodingError, tool_run_value
+
+
+class Unreadable(Enum):
+    P = 1
+
+    @property
+    def value(self):
+        {body}
+
+
+try:
+    tool_run_value("probe", [Unreadable.P])
+except ToolResultEncodingError as refusal:
+    print(refusal.json_path)
+"""
+
+
+@pytest.mark.parametrize("body", ['raise ValueError("own")', "return self"], ids=["raising", "itself"])
+def test_a_member_whose_value_cannot_be_read_is_refused_at_its_place(body: str) -> None:
+    done = subprocess.run(
+        [sys.executable, "-c", _UNREADABLE_MEMBER.format(body=body)], capture_output=True, text=True, check=False
+    )
+    assert (done.returncode, done.stdout.strip()) == (0, "$[0]"), done.stderr
 
 
 # -- what the reduction runs ------------------------------------------------
@@ -248,18 +279,6 @@ def test_an_empty_list_is_answered_one_level_past_a_list_that_holds_a_value() ->
 
 def _refuse_a_call(*_: object, **__: object) -> None:
     raise AssertionError("this is not needed for the answer")
-
-
-def test_a_plain_answer_is_reduced_without_the_walk(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(run_value, "_walk", _refuse_a_call)
-    row = {"id": 1, "tags": ["a", "b"], "nested": {"x": 0.5, "on": True, "none": None}}
-    returned = {"rows": [row], "pair": (1, 2)}
-
-    value = serialize_tool_result(returned)
-
-    assert value == {"rows": [row], "pair": [1, 2]}
-    assert value["rows"][0] is not row
-    assert value["rows"][0]["nested"] is not row["nested"]
 
 
 def test_a_walked_answer_builds_no_path(monkeypatch: pytest.MonkeyPatch) -> None:
