@@ -11,10 +11,12 @@ through the seam refuses loudly instead of reaching its encode.
 import asyncio
 from collections.abc import Callable
 from dataclasses import dataclass
+from datetime import UTC, datetime
 
+import orjson
 import pytest
 from pydantic import BaseModel
-from tai42_contract.interactions import ResumeBuffered, SuspendedInteraction
+from tai42_contract.interactions import ResumeBuffered, RunEnd, SuspendedInteraction
 from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import TOOL_META_PAUSES
 
@@ -98,6 +100,58 @@ def test_reducer_signals_an_unencodable_model_leaf_with_its_path() -> None:
     with pytest.raises(UnencodableLeafError) as nested:
         serialize_tool_result({"payload": _SurrogateKeyModel(data={_LONE_SURROGATE: "v"})})
     assert nested.value.path == "$.payload"
+    assert str(nested.value) == "result leaf at $.payload cannot be JSON-encoded"
+
+
+def test_a_refused_key_is_named_by_itself_after_a_good_sibling() -> None:
+    bad = object()
+    with pytest.raises(UnencodableLeafError) as refused:
+        serialize_tool_result({"o": {"fine": 1, bad: 2}})
+    assert refused.value.path == f"$.o.{bad}"
+
+
+@pytest.mark.parametrize(
+    ("value", "path"),
+    [
+        ([1, SecretValue({"a": [0, object()]})], "$[1].a[1]"),
+        (RunEnd(run_delivery_id="rd-1", result={"a": [object()]}), "$.result.a[0]"),
+        ({"a": [b"x", orjson.Fragment(b"1")]}, "$.a[1]"),
+        ([1, orjson.Fragment(b"1")], "$[1]"),
+    ],
+    ids=["inside-a-secret", "below-a-run-end", "raw-json-beside-bytes", "raw-json-alone"],
+)
+def test_an_unknown_leaf_is_refused_at_its_place(value: object, path: str) -> None:
+    with pytest.raises(UnencodableLeafError) as refused:
+        serialize_tool_result(value)
+    assert refused.value.path == path
+
+
+# -- what the reduction runs ------------------------------------------------
+
+
+def _refuse_a_call(*_: object, **__: object) -> None:
+    raise AssertionError("this is not needed for the answer")
+
+
+def test_a_plain_answer_is_reduced_without_the_walk(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_value, "_walk", _refuse_a_call)
+    row = {"id": 1, "tags": ["a", "b"], "nested": {"x": 0.5, "on": True, "none": None}}
+    returned = {"rows": [row], "pair": (1, 2)}
+
+    value = serialize_tool_result(returned)
+
+    assert value == {"rows": [row], "pair": [1, 2]}
+    assert value["rows"][0] is not row
+    assert value["rows"][0]["nested"] is not row["nested"]
+
+
+def test_a_walked_answer_builds_no_path(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(run_value, "_child_path", _refuse_a_call)
+    returned = {"rows": [{"at": datetime(2026, 1, 2, tzinfo=UTC), "raw": b"\xfb\xff", "n": [1, {"k": "v"}]}]}
+
+    assert serialize_tool_result(returned) == {
+        "rows": [{"at": "2026-01-02T00:00:00Z", "raw": "+/8=", "n": [1, {"k": "v"}]}]
+    }
 
 
 # -- the run_tool seam ------------------------------------------------------

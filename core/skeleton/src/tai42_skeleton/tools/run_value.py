@@ -54,10 +54,18 @@ class UnencodableLeafError(Exception):
     the named refusal, never a 500.
     """
 
-    def __init__(self, path: str) -> None:
-        """Record the JSON ``path`` of the leaf that could not be reduced."""
-        super().__init__(f"result leaf at {path} cannot be JSON-encoded")
+    def __init__(self, path: str = "") -> None:
+        """Record the JSON ``path`` of the leaf that could not be reduced, from where the error is raised."""
+        super().__init__(path)
         self.path = path
+
+    def __str__(self) -> str:
+        """The refusal, naming the path as it stands."""
+        return f"result leaf at {self.path} cannot be JSON-encoded"
+
+    def lies_under(self, parent: str) -> None:
+        """Put ``parent``, the path of the container the path starts in, in front of it."""
+        self.path = f"{parent}{self.path}"
 
 
 def _holds_lone_surrogate(text: str) -> bool:
@@ -213,7 +221,12 @@ _MAX_DEPTH = 255
 _JSON_SCALARS = frozenset({str, int, float, bool, type(None)})
 
 
-def _json_key(key: Any, path: str, *, by_alias: bool) -> str:
+# What orjson encodes by itself under these is what the walk hands on unchanged or to the encoder: no bytes, no secret,
+# no media object, no model, no lone surrogate, no container past the depth bound.
+_PLAIN_JSON = orjson.OPT_PASSTHROUGH_SUBCLASS | orjson.OPT_PASSTHROUGH_DATACLASS | orjson.OPT_PASSTHROUGH_DATETIME
+
+
+def _json_key(key: Any, *, by_alias: bool) -> str:
     """A mapping's ``key`` as the JSON object's; a text is kept as it is, a lone surrogate in it included."""
     if type(key) is str:
         return key
@@ -222,52 +235,72 @@ def _json_key(key: Any, path: str, *, by_alias: bool) -> str:
     try:
         return next(iter(_jsonable({key: None}, by_alias=by_alias)))
     except (PydanticSerializationError, UnicodeError) as exc:
-        raise UnencodableLeafError(_child_path(path, key)) from exc
+        raise UnencodableLeafError(_child_path("", key)) from exc
 
 
 def _jsonable_keeping_secrets(value: Any, path: str, *, by_alias: bool) -> Any:
-    """JSON-normalize ``value``, a ``SecretValue`` kept wrapped round its content's JSON, tracking each leaf's path.
+    """JSON-normalize ``value``, a ``SecretValue`` kept wrapped round its content's JSON, a refused leaf named by path.
 
-    The shared in-process seam keeps the wrapper so each door decides: the sync run-tool door
-    reveals it, the tool-run recorder masks it. The walk descends a dict, a list, a tuple and a set,
-    building the JSON ``path`` as it goes, and writes bytes itself, since the encoder writes them as
-    text. A lone surrogate in a key or a value of what it descends is PRESERVED rather than dropped or
-    escaped — so the shared detector at the seam names it and each door refuses loudly. Any other leaf
-    — a pydantic model or dataclass, written whole by the encoder in its own JSON — that the encoder
-    cannot render (a lone surrogate in a dict key it owns, bytes that are no text, another
-    unserializable member) raises :class:`UnencodableLeafError` carrying that leaf's path (WITHOUT
-    deep-reducing the leaf), so the reduction point names it as the tool's un-encodable output rather
-    than the walk failing anonymously into a 500. A container that holds itself, and one at the
-    encoder's own depth bound, raise it too, at their path. A model's fields are named by its aliases
-    where ``by_alias``.
+    A value one C encode proves plain JSON goes to the encoder whole; any other is walked. The shared in-process
+    seam keeps the wrapper so each door decides: the sync run-tool door reveals it, the tool-run recorder masks
+    it. The walk descends a dict, a list, a tuple and a set, and writes bytes itself, since the encoder writes
+    them as text. A lone surrogate in a key or a value of what it descends is PRESERVED rather than dropped or
+    escaped — so the shared detector at the seam names it and each door refuses loudly. Any other leaf — a
+    pydantic model or dataclass, written whole by the encoder in its own JSON — that the encoder cannot render
+    (a lone surrogate in a dict key it owns, bytes that are no text, another unserializable member) raises
+    :class:`UnencodableLeafError` carrying that leaf's path from ``path`` (WITHOUT deep-reducing the leaf), so
+    the reduction point names it as the tool's un-encodable output rather than the walk failing anonymously into
+    a 500. A container that holds itself, and one at the encoder's own depth bound, raise it too, at their path.
+    A model's fields are named by its aliases where ``by_alias``.
     """
-    return _walk(value, path, by_alias, set())
+    try:
+        orjson.dumps(value, option=_PLAIN_JSON)
+        return _jsonable(value, by_alias=by_alias)
+    except (TypeError, ValueError):
+        # Not proven plain: the walk's answer, or its refusal with the place, is the result.
+        pass
+    try:
+        return _walk(value, by_alias, set())
+    except UnencodableLeafError as refusal:
+        refusal.lies_under(path)
+        raise
 
 
-def _walk_container(value: Any, path: str, by_alias: bool, on_path: set[int]) -> Any:
+def _walk_container(value: Any, by_alias: bool, on_path: set[int]) -> Any:
     """``value``, a dict, list, tuple or set, with each of its items walked."""
     if isinstance(value, dict):
         walked = {}
         for key, item in value.items():
-            name = _json_key(key, path, by_alias=by_alias)
-            walked[name] = _walk(item, _child_path(path, name), by_alias, on_path)
+            name = _json_key(key, by_alias=by_alias)
+            try:
+                walked[name] = _walk(item, by_alias, on_path)
+            except UnencodableLeafError as refusal:
+                refusal.lies_under(_child_path("", name))
+                raise
         return walked
-    return [_walk(item, f"{path}[{index}]", by_alias, on_path) for index, item in enumerate(value)]
+    items = []
+    for index, item in enumerate(value):
+        try:
+            items.append(_walk(item, by_alias, on_path))
+        except UnencodableLeafError as refusal:
+            refusal.lies_under(f"[{index}]")
+            raise
+    return items
 
 
-def _walk(value: Any, path: str, by_alias: bool, on_path: set[int]) -> Any:
-    """:func:`_jsonable_keeping_secrets` below ``path``, whose enclosing containers' ids are ``on_path``."""
+def _walk(value: Any, by_alias: bool, on_path: set[int]) -> Any:
+    """``value`` walked as :func:`_jsonable_keeping_secrets` says; ``on_path`` holds its enclosing containers' ids."""
     if type(value) in _JSON_SCALARS:
         return value
     if isinstance(value, SecretValue):
         # The wrapper says who may read the content, not what its JSON is; it is no level of the value.
-        return SecretValue(_walk(value.reveal(), path, by_alias, on_path))
+        return SecretValue(_walk(value.reveal(), by_alias, on_path))
     if isinstance(value, (dict, list, tuple, set, frozenset)):
         if id(value) in on_path or len(on_path) + 1 >= _MAX_DEPTH:
-            raise UnencodableLeafError(path)
+            raise UnencodableLeafError
         on_path.add(id(value))
         try:
-            return _walk_container(value, path, by_alias, on_path)
+            return _walk_container(value, by_alias, on_path)
         finally:
             on_path.discard(id(value))
     if isinstance(value, (bytes, bytearray)):
@@ -279,7 +312,7 @@ def _walk(value: Any, path: str, by_alias: bool, on_path: set[int]) -> Any:
     try:
         reduced = _jsonable(value, by_alias=by_alias)
     except (PydanticSerializationError, ValueError) as exc:
-        raise UnencodableLeafError(path) from exc
+        raise UnencodableLeafError from exc
     for _ in range(depth):
         reduced = reduced[0]
     return reduced
