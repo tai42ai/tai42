@@ -29634,7 +29634,7 @@
         "x-destructive": true
       },
       "put": {
-        "description": "A PATCH-style partial edit: only the fields present in ``updates`` are overwritten.\n\nA field absent is preserved at its stored value, so saving a description or scope change never silently\ndrops an authorization ``condition`` or ``policy_data`` gate. ``updates`` is the sparse set of present\nfields (a single dict rather than flattened params, so \"field absent\" stays distinct from \"field is\n``null``\" — the partial-edit semantics a flat signature cannot express).",
+        "description": "A PATCH-style partial edit: only the fields present in ``updates`` are overwritten.\n\nA field absent is preserved at its stored value, so saving a description or scope change never silently\ndrops an authorization ``condition`` or ``policy_data`` gate. ``updates`` is the sparse set of present\nfields (a single dict rather than flattened params, so \"field absent\" stays distinct from \"field is\n``null``\" — the partial-edit semantics a flat signature cannot express).\n\nEvery refusal comes before the first write, but one. The policy is saved first, then its history, and\nthe description last, on the key's identity record: a record lost in between is a 409 that says the\nrest is saved. After a server error, the same edit sent again completes it.",
         "operationId": "put_api_auth_api_keys_user_id",
         "parameters": [
           {

@@ -9,9 +9,9 @@ transaction through the policy half's cursor-level writers.
 The mixin's reads and unguarded writes reach Postgres through the host store's
 :meth:`PrincipalsStoreMixin._pool`; every taker of the principal guard's key, shared or
 exclusive — the ``disabled`` writer, a principal's create with its first policy, the guarded
-mutations — through its :meth:`PrincipalsStoreMixin._guard_pool`, a pool of the guard's own role,
-which the host store's key policy edit leases too. The store resolves both through its own
-module (``client_ctx``, ``dedicated_pool``) at call time. Policy rows are read and written through
+mutations — through its :meth:`PrincipalsStoreMixin._guard_pool`, a pool of the guard's own role.
+The store resolves both through its own module (``client_ctx``, ``dedicated_pool``) at call time.
+Policy rows are read and written through
 :mod:`tai42_skeleton.access_control.policy_rows`, which the store uses too, so this module
 never imports the store it is mixed into.
 """
@@ -395,9 +395,9 @@ class PrincipalsStoreMixin(ABC):
 
     @abstractmethod
     async def _guard_pool(self) -> AsyncConnectionPool[AsyncConnection[TupleRow]]:
-        """The pool every taker of the principal guard's key leases, shared or exclusive, and every key policy edit.
+        """The pool every taker of the principal guard's key leases, shared or exclusive.
 
-        The work a holder runs meanwhile leases the skeleton pool, never this one.
+        A body's store work leases the skeleton pool, never this one.
         """
 
     async def create_first_principal(self, user_id: str, kind: str, display_name: str) -> dict[str, Any] | None:

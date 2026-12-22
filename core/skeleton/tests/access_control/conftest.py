@@ -343,6 +343,8 @@ _PRINCIPAL_SELECT = (
     "SELECT user_id, kind, display_name, created_by, disabled, created_at FROM access_control_principals"
 )
 
+# The statement a guarded mutation of a principal takes the principal guard's lock with.
+GUARD_LOCK_SQL = "SELECT pg_advisory_xact_lock(%s)"
 # The statements an owner's write issues, in the store's own words: a share of the principal
 # guard's lock, the named records' lock, and the read of the owners' standing.
 SHARE_LOCK_SQL = "SELECT pg_advisory_xact_lock_shared(%s)"
@@ -383,9 +385,11 @@ class _PgTxn:
             copy.deepcopy(self._pg.routes),
             copy.deepcopy(self._pg.principals),
         )
+        self._pg.open_transactions += 1
         return self
 
     async def __aexit__(self, exc_type, exc, tb) -> bool:
+        self._pg.open_transactions -= 1
         if exc_type is not None and self._snapshot is not None:
             self._pg.policies, self._pg.routes, self._pg.principals = self._snapshot
         return False
@@ -678,6 +682,7 @@ class FakeAccessControlPg:
         self.routes: list[dict] = []
         self.principals: list[dict] = []
         self.executed: list[str] = []
+        self.open_transactions = 0
         self.fault: tuple[str, Exception] | None = None
         self._policy_seq = 0
         self._route_seq = 0

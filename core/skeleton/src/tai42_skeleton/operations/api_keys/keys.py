@@ -144,6 +144,10 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
     drops an authorization ``condition`` or ``policy_data`` gate. ``updates`` is the sparse set of present
     fields (a single dict rather than flattened params, so "field absent" stays distinct from "field is
     ``null``" — the partial-edit semantics a flat signature cannot express).
+
+    Every refusal comes before the first write, but one. The policy is saved first, then its history, and
+    the description last, on the key's identity record: a record lost in between is a 409 that says the
+    rest is saved. After a server error, the same edit sent again completes it.
     """
     # OFF: access control disabled → refuse the edit with a named, machine-readable
     # reason rather than operate the AC store under the synthetic admin.
@@ -154,20 +158,30 @@ async def edit_api_key(user_id: str, updates: dict[str, Any]) -> dict[str, Any]:
     # check needs it).
     await ownership._authorize_key_edit(caller, user_id, updates)
 
-    updated = await _edit_key_policy(user_id, **updates)
+    policy_updates = {field: value for field, value in updates.items() if field != "description"}
+    if "description" in updates:
+        try:
+            await api_key_lifecycle.refuse_undescribable(user_id)
+        except ValueError as exc:
+            raise BadRequestError(str(exc)) from exc
+    updated = await _edit_key_policy(user_id, **policy_updates)
     # Store-first: the edit has landed in the enforced store (which invalidated the policy
     # cache) and returned the exact committed body; record it as a new PG version (see
     # ``_record_policy_version``).
     await _pkg._record_policy_version(user_id, updated)
+    if "description" in updates and not await api_key_lifecycle.write_key_description(user_id, updates["description"]):
+        raise ConflictError(
+            f"user id {user_id!r} lost its identity record while the edit ran: the description is not saved, "
+            "the rest of the edit is; send the edit again to see what the key takes now"
+        )
     return {"user_id": user_id, "updated": True}
 
 
 async def _edit_key_policy(user_id: str, **updates: Any) -> dict[str, Any]:
     """Write a partial key edit to the enforced store; return the committed body.
 
-    An unknown scope and a description for an id with no identity record are a 400, an edit that
-    would leave no enabled admin principal or make the deployment's own principal an admin a 409,
-    and an unprovisioned ``user_id`` a 404.
+    An unknown scope is a 400, an edit that would leave no enabled admin principal or make the
+    deployment's own principal an admin a 409, and an unprovisioned ``user_id`` a 404.
     """
     try:
         updated = await api_key_lifecycle.edit_user_payload(user_id=user_id, **updates)

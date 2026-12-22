@@ -3,14 +3,12 @@
 Every policy op lands in the Postgres store (the ``pg`` fake); the api-key IDENTITY
 record is owned by a stub :class:`ApiKeyIdentityProvider`; and the live context + version
 counter live on the ``FakeRedis``. These tests cover the fail-closed mint/revoke order,
-the owner-required mint (every key belongs to a principal), the ``_UNSET`` PUT-edit split
-across store and provider, the orphan re-mint, and the version bump each lifecycle writer
+the owner-required mint (every key belongs to a principal), the ``_UNSET`` partial policy
+edit, a key description's check and write, the orphan re-mint, and the version bump each lifecycle writer
 makes — not the store SQL (that is ``test_store.py``).
 """
 
 from __future__ import annotations
-
-from typing import Any
 
 import pytest
 from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
@@ -320,47 +318,7 @@ async def test_remint_after_revoke_starts_with_fresh_context(
     assert _ctx_key("u1") not in redis._hashes
 
 
-# -- edit (PUT split across provider + store) ----------------------------------
-
-
-async def test_edit_splits_description_to_provider_and_policy_to_store(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
-) -> None:
-    await management.add_url_to_scope("scope-b", "/b")
-    await api_key_lifecycle.add_user_api_key("u1", "old-desc", ["*"], owner_user_id=OWNER)
-    updated = await api_key_lifecycle.edit_user_payload("u1", description="new-desc", scopes=["scope-b"])
-    assert updated is not None
-    assert updated["scopes"] == ["scope-b"]  # policy → store
-    assert provider.identities["u1"] == "new-desc"  # description → provider
-    assert provider.description_calls == [("u1", "new-desc")]
-
-
-async def test_edit_description_only_leaves_policy_untouched(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
-) -> None:
-    _raw, _body, fingerprint = await api_key_lifecycle.add_user_api_key(
-        "u1", "old", ["*"], policy_data={"k": 1}, condition=TemplatedText(content=".c"), owner_user_id=OWNER
-    )
-    updated = await api_key_lifecycle.edit_user_payload("u1", description="new")
-    assert updated is not None
-    # A description-only edit preserves every stored policy field (returns them),
-    # including the per-mint fingerprint and the owner claim the mint stamped into policy_data.
-    assert updated == {
-        "scopes": ["*"],
-        "policy_data": {"k": 1, KEY_FINGERPRINT_CLAIM: fingerprint, OWNER_USER_ID_CLAIM: OWNER},
-        "condition": {"content": ".c"},
-    }
-    assert provider.identities["u1"] == "new"
-
-
-async def test_edit_scopes_only_never_touches_provider(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
-) -> None:
-    await management.add_url_to_scope("scope-b", "/b")
-    await api_key_lifecycle.add_user_api_key("u1", "desc", ["*"], owner_user_id=OWNER)
-    await api_key_lifecycle.edit_user_payload("u1", scopes=["scope-b"])
-    # description left _UNSET → the provider is never called.
-    assert provider.description_calls == []
+# -- edit: the policy ----------------------------------------------------------
 
 
 async def test_edit_explicit_null_clears_policy_fields(
@@ -377,13 +335,6 @@ async def test_edit_explicit_null_clears_policy_fields(
     assert updated["condition"] is None
 
 
-async def test_edit_unknown_user_returns_none_without_provider_call(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
-) -> None:
-    assert await api_key_lifecycle.edit_user_payload("missing", description="x") is None
-    assert provider.description_calls == []
-
-
 async def test_edit_rejects_unknown_scope(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
 ) -> None:
@@ -392,49 +343,48 @@ async def test_edit_rejects_unknown_scope(
         await api_key_lifecycle.edit_user_payload("u1", scopes=["ghost"])
 
 
-async def test_edit_refused_by_the_policy_leaves_the_description(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
-) -> None:
-    await api_key_lifecycle.add_user_api_key("u1", "old", ["*"], owner_user_id=OWNER)
-    with pytest.raises(ValueError, match="does not exist"):
-        await api_key_lifecycle.edit_user_payload("u1", description="new", scopes=["ghost"])
-    assert provider.identities["u1"] == "old"
+# -- edit: the description -----------------------------------------------------
 
 
-async def test_edit_whose_description_write_fails_leaves_the_policy(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, bumps: list[int], monkeypatch: pytest.MonkeyPatch
+async def test_a_key_description_is_written_to_the_identity_record_alone(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, bumps: list[int]
 ) -> None:
     _raw, body, _fingerprint = await api_key_lifecycle.add_user_api_key("u1", "old", ["*"], owner_user_id=OWNER)
     bumps.clear()
-
-    async def _down(_user_id: str, _description: str) -> bool:
-        raise ConnectionError("identity store down")
-
-    monkeypatch.setattr(provider, "update_description", _down)
-    with pytest.raises(ConnectionError, match="identity store down"):
-        await api_key_lifecycle.edit_user_payload("u1", description="new", policy_data={"tier": "x"})
+    assert await api_key_lifecycle.write_key_description("u1", "new") is True
+    assert provider.identities == {"u1": "new"}
     assert pg.policy_body("u1") == body
     assert bumps == []
 
 
-@pytest.mark.parametrize("is_principal", [True, False])
-async def test_edit_describing_an_id_no_key_was_minted_on_is_refused_as_no_api_key(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, bumps: list[int], is_principal: bool
+async def test_a_key_description_with_no_identity_record_is_not_written(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
 ) -> None:
-    # Another admin stands, so the last-admin guard admits the policy half.
-    pg.add_policy(OWNER, scopes=["*"])
+    assert await api_key_lifecycle.write_key_description("u1", "new") is False
+    assert provider.identities == {}
+
+
+async def test_a_live_key_and_an_unknown_id_are_not_refused_a_description(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
+) -> None:
+    await api_key_lifecycle.add_user_api_key("u1", "old", ["*"], owner_user_id=OWNER)
+    await api_key_lifecycle.refuse_undescribable("u1")
+    await api_key_lifecycle.refuse_undescribable("missing")
+
+
+@pytest.mark.parametrize("is_principal", [True, False])
+async def test_an_id_no_key_was_minted_on_is_refused_a_description_as_no_api_key(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, is_principal: bool
+) -> None:
     if is_principal:
         pg.add_principal("p1")
     pg.add_policy("p1", scopes=["*"])
-    before = pg.policy_body("p1")
     with pytest.raises(ValueError, match="not an api key") as refused:
-        await api_key_lifecycle.edit_user_payload("p1", description="x", policy_data={"tier": "x"})
+        await api_key_lifecycle.refuse_undescribable("p1")
     assert str(refused.value) == (
         "user id 'p1' is not an api key: no key was minted on it, so it has no key description to edit; "
         "a principal's display name is changed through the principals door"
     )
-    assert pg.policy_body("p1") == before
-    assert bumps == []
 
 
 # -- orphaned policy rows (partial-restore state) ------------------------------
@@ -463,19 +413,15 @@ async def test_mint_on_an_orphaned_id_raises_naming_the_orphan_case(
     assert provider.provision_calls == []
 
 
-@pytest.mark.parametrize("fields", [{}, {"policy_data": {"tier": "x"}, "scopes": ["*"]}])
-async def test_edit_describing_an_orphan_is_refused_whole_in_the_mint_s_words(
-    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, bumps: list[int], fields: dict[str, Any]
+async def test_an_orphan_is_refused_a_description_in_the_mint_s_words(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider
 ) -> None:
     pg.add_policy("orphan", scopes=[], policy_data={KEY_FINGERPRINT_CLAIM: "fp"})
-    before = pg.policy_body("orphan")
     with pytest.raises(ValueError, match="orphaned policy row") as minted:
         await api_key_lifecycle.add_user_api_key("orphan", "d", ["*"], owner_user_id=OWNER)
-    with pytest.raises(ValueError, match="orphaned policy row") as edited:
-        await api_key_lifecycle.edit_user_payload("orphan", description="x", **fields)
-    assert str(edited.value) == str(minted.value)
-    assert pg.policy_body("orphan") == before
-    assert bumps == []
+    with pytest.raises(ValueError, match="orphaned policy row") as refused:
+        await api_key_lifecycle.refuse_undescribable("orphan")
+    assert str(refused.value) == str(minted.value)
 
 
 async def test_edit_of_an_orphan_s_policy_alone_lands(

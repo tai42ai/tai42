@@ -25,7 +25,6 @@ step is ordered so a plain retry finishes the job.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from enum import Enum
 from typing import TYPE_CHECKING, Any
@@ -82,16 +81,6 @@ def _orphaned_key_refusal(user_id: str) -> ValueError:
     return ValueError(
         f"user id {user_id!r} has an orphaned policy row (its identity record is gone); "
         "re-import the access_control backup to re-mint it, or revoke it first"
-    )
-
-
-def _undescribable_refusal(user_id: str, body: dict[str, Any]) -> ValueError:
-    """The refusal of a description for ``user_id``, whose policy ``body`` stands with no identity record."""
-    if is_minted_policy(body):
-        return _orphaned_key_refusal(user_id)
-    return ValueError(
-        f"user id {user_id!r} is not an api key: no key was minted on it, so it has no key description to edit; "
-        "a principal's display name is changed through the principals door"
     )
 
 
@@ -236,51 +225,35 @@ async def add_user_api_key(
 
 
 async def _edit_principal_policy(
-    user_id: str,
-    updates: dict[str, Any],
-    condition: TemplatedText | _Unset | None,
-    before_commit: Callable[[dict[str, Any]], Awaitable[None]],
+    user_id: str, updates: dict[str, Any], condition: TemplatedText | _Unset | None
 ) -> dict[str, Any] | None:
     """Edit principal ``user_id``'s own policy row with ``updates`` under the last-admin guard; answer its body.
 
-    ``before_commit`` runs on the body written, inside the transaction: what it raises rolls the
-    edit back. A supplied ``condition``'s stored files are held from inside the guard through the commit and
+    A supplied ``condition``'s stored files are held from inside the guard through the commit and
     its invalidation; ``None`` when the principal has no policy row, nothing invalidated.
     """
 
     async def write(guard: PrincipalGuard, holds: AsyncExitStack) -> dict[str, Any] | None:
         if isinstance(condition, TemplatedText):
             await holds.enter_async_context(hold_principal_condition_files(user_id, condition))
-        body = await guard.update_policy_fields(user_id, updates)
-        if body is not None:
-            await before_commit(body)
-        return body
+        return await guard.update_policy_fields(user_id, updates)
 
     return await write_principal_policy_held(access_control_store().principal_guard_txn(), write)
 
 
 async def edit_user_payload(
     user_id: str,
-    description: str | _Unset = _UNSET,
     scopes: list[str] | _Unset = _UNSET,
     policy_data: dict[str, Any] | _Unset | None = _UNSET,
     condition: TemplatedText | _Unset | None = _UNSET,
 ) -> dict[str, Any] | None:
-    """Partially update an existing key's description and policy in place (never rotates the key).
+    """Partially update an existing key's policy in place (never rotates the key).
 
     Only the arguments the caller actually supplies are written; an argument left at its ``_UNSET``
     default preserves the stored value, so editing one field never clears another. A field supplied
     as ``None``/``{}``/``""`` is written verbatim (an explicit clear).
 
-    The edit SPLITS by field across the backends: ``description`` — whose single home
-    is the identity record — goes to the provider's ``update_description``; the policy
-    fields go to the PG store. The ``_UNSET`` partial-edit semantics are resolved at
-    this boundary, so neither the store nor the provider ever sees ``_UNSET``.
-
-    The edit lands whole or not at all: the description is written last inside the policy
-    write's transaction, once every policy refusal has passed, so a refused or failed
-    description rolls the policy back. The two stores share no commit: where the policy's own
-    commit fails after it, the description alone has landed and the error propagates.
+    The ``_UNSET`` partial-edit semantics are resolved at this boundary, so the store never sees ``_UNSET``.
 
     Returns the committed policy body on success, or ``None`` if ``user_id`` is not
     provisioned (a falsy sentinel the route's 404 guard tests). Raises ``ValueError``
@@ -289,15 +262,13 @@ async def edit_user_payload(
     lack or a stored file not shared with everyone (checked before any write, the files it names
     then held through the write's commit and its invalidation; a stored condition the edit does not supply is not
     read), if any supplied scope
-    does not exist, if the edit leaves the policy with neither a scope nor a condition
-    (the message names the repair for a key or for a principal), or if a description is supplied
-    for an id with no identity record: an orphaned key, or an id no key was minted on. A
+    does not exist, or if the edit leaves the policy with neither a scope nor a condition
+    (the message names the repair for a key or for a principal). A
     principal's own row is written under the last-admin guard: an edit that demotes the
     last enabled admin principal raises
     :class:`~tai42_contract.accounts.errors.LastAdminError` with nothing written, ahead of
     the empty-policy refusal.
     """
-    provider = _identity_provider()
     store = access_control_store()
 
     # Resolve _UNSET to the fields actually supplied; the store sees only those.
@@ -309,18 +280,34 @@ async def edit_user_payload(
     if not isinstance(condition, _Unset):
         updates["condition"] = condition.model_dump() if condition is not None else None
 
-    async def write_description(body: dict[str, Any]) -> None:
-        if not isinstance(description, _Unset) and not await provider.update_description(user_id, description):
-            raise _undescribable_refusal(user_id, body)
-
     if await store.get_principal(user_id) is not None:
-        return await _edit_principal_policy(user_id, updates, condition, write_description)
+        return await _edit_principal_policy(user_id, updates, condition)
     if isinstance(condition, TemplatedText):
         await assert_templates_usable(condition_template_refs(condition), ValueError)
-    policy = await store.update_policy_fields(user_id, updates, before_commit=write_description)
+    policy = await store.update_policy_fields(user_id, updates)
     if policy is not None:
         await policy_version.record_policy_change()
     return policy
+
+
+async def refuse_undescribable(user_id: str) -> None:
+    """Raise ``ValueError`` when ``user_id`` has a policy row but no identity record to hold a description.
+
+    An orphaned key's refusal names its repairs; an id no key was minted on is no api key.
+    """
+    state = await api_key_state(user_id)
+    if state == "orphaned":
+        raise _orphaned_key_refusal(user_id)
+    if state == "account":
+        raise ValueError(
+            f"user id {user_id!r} is not an api key: no key was minted on it, so it has no key description to edit; "
+            "a principal's display name is changed through the principals door"
+        )
+
+
+async def write_key_description(user_id: str, description: str) -> bool:
+    """Write a key's ``description`` to its identity record; ``False``, nothing written, when it has none."""
+    return await _identity_provider().update_description(user_id, description)
 
 
 async def remint_orphaned_api_key(user_id: str, description: str) -> str:
