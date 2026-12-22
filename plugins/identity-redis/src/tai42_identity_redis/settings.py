@@ -65,7 +65,7 @@ class RedisIdentitySettings(TaiBaseSettings):
         default="ac:",
         description=(
             "Prefix of every Redis key the identity provider writes, so deployments sharing one Redis stay apart. "
-            "A changed prefix names another, empty key store."
+            "A changed prefix names another key store."
         ),
     )
 

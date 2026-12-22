@@ -44,9 +44,11 @@ storage, every key of it under `TAI_IDENTITY_KEY_PREFIX` (default `ac:`):
 
 Key material is never stored — only the SHA-256 hash of the raw key.
 
-Deployments that share one Redis each need their own prefix. A changed prefix is another,
-empty key store: the keys made under the old one stop validating, and their policies read as
-orphaned until each key is re-minted or the old prefix is set back.
+Deployments that share one Redis each need their own prefix. A changed prefix names another
+key store: the keys made under the old one stop validating, and their policies read as
+orphaned until each key is re-minted, which gives it a new value to hand to its holder.
+Setting the old prefix back brings the old values back, those of keys revoked in between
+among them: revoke these again.
 
 ## Surface
 
