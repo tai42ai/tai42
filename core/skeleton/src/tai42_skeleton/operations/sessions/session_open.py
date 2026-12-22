@@ -7,7 +7,7 @@ lock, counts the open sessions and writes the record, the opener's disk class on
 command in one transaction, and tries the hold. A record's fire key opens one the same way, its entry of
 the session map written in that transaction. A fork's record is opened through the same door.
 
-The open's, the fork's and the version move's door to the per-person rules a stored version meets.
+A version move meets the environment's refusal here too.
 """
 
 from __future__ import annotations

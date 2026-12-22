@@ -130,4 +130,4 @@ async def checked_template(body: AgentTemplateBody) -> AgentTemplateBody:
     return await pinned_template(body)
 
 
-__all__ = ["checked_template"]
+__all__ = ["checked_template", "refuse_environment_beyond_acting_reach"]
