@@ -73,7 +73,7 @@ async def transfer_team_thing(caller: str, kind: str, name: str, to: str | None)
     Refused as the transfer's reach and receiver refuse it; a receiver that has ended, and a caller
     removed or disabled since its bind, are refused under the share, nothing written. Raises
     :class:`~tai42_skeleton.ownership.owed_completion.FormerOwnerNotToldError` where the
-    record landed and its former owner's notification could not be written.
+    record landed and its former owner's notification could not be written, or not recorded as told.
     """
     holder = new_holder_token()
     async with records_locked_under_share(kind, (name,)) as share:
@@ -105,10 +105,10 @@ async def transfer_team_thing(caller: str, kind: str, name: str, to: str | None)
         )
     try:
         await tell_former_owner(row, registration.kind.noun.one)
+        # Where the completer took the lapsed hold first, this write marks nothing; its tell carries the same id.
+        await mark_transfer_told(row.id, holder)
     except Exception as exc:
         raise FormerOwnerNotToldError(registration.kind, name, receiver, exc) from exc
-    # Where the completer took the lapsed hold first, this write marks nothing; its tell carries the same id.
-    await mark_transfer_told(row.id, holder)
     return TransferredThing(
         name=name,
         kind=kind,

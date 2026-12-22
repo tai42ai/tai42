@@ -475,7 +475,7 @@ class FakeAdminServices:
     ``fail_apply_role`` fails role application with a store fault. The principals in
     ``holding`` hold things nobody can receive: their disable and removal raise
     ``PrincipalEndRefusedError`` with nothing written. The principals in ``owing`` land their
-    disable, enable or removal and raise ``CompletionOwedError`` for what the platform still owes of it.
+    create, role, disable, enable or removal and raise ``CompletionOwedError`` for what the platform still owes of it.
 
     ``guard`` is the principal guard: a disable's or enable's flip and its ``credential_write`` run
     holding it; ``observe_under_guard``, where set, is called after
@@ -533,6 +533,7 @@ class FakeAdminServices:
         if self.fail_apply_role:
             raise RuntimeError("apply_role boom")
         self.roles[user_id] = role
+        self._raise_if_owing(user_id, f"created with the role {role}")
 
     async def apply_role(self, user_id: str, role: str) -> None:
         self.calls.append(("apply_role", user_id, role))
@@ -543,6 +544,7 @@ class FakeAdminServices:
         if role != "admin":
             self._refuse_if_last_admin(user_id)
         self.roles[user_id] = role
+        self._raise_if_owing(user_id, f"given the role {role}")
 
     async def remove_policy(self, user_id: str) -> None:
         self.calls.append(("remove_policy", user_id))

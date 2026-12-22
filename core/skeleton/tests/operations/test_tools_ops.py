@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 from fastmcp.exceptions import ToolError
 from tai42_contract.app import tai42_app
-from tai42_contract.errors import OperationError
+from tai42_contract.errors import CompletionOwedError, OperationError
 from tai42_contract.interactions import RunResultAnswer
 from tai42_contract.manifest import ApiToolsConfig
 from tai42_contract.secrets import SecretValue
@@ -376,6 +376,19 @@ async def test_run_tool_answers_a_projected_leaving_refusal_as_the_leaving_503(
     assert caught.value is refusal
     assert caught.value.status == 503
     assert caught.value.extra == {"leaving": "the writer's own restart"}
+    assert_nothing_logged(caplog, tools_ops.logger.name)
+
+
+async def test_run_tool_answers_a_projected_owed_completion_as_the_marked_503(
+    monkeypatch: pytest.MonkeyPatch, caplog
+) -> None:
+    owed = CompletionOwedError("preset p is usr-2's now", "its former owner is not yet told", OSError("store down"))
+    _install(monkeypatch, tools=_Tools({"transfer_team_thing"}, run_exc=_projected_refusal(owed)))
+    with caplog.at_level(logging.DEBUG, logger=tools_ops.logger.name), pytest.raises(CompletionOwedError) as caught:
+        await tools_ops.run_tool("transfer_team_thing", {})
+    assert caught.value is owed
+    assert caught.value.status == 503
+    assert caught.value.extra == {"completion_owed": True}
     assert_nothing_logged(caplog, tools_ops.logger.name)
 
 

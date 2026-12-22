@@ -1,8 +1,8 @@
 """Principal lifecycle: a principal's create, the deployment's own seed, disable and re-enable, and removal.
 
-Each change runs under the advisory-locked principal guard. A disable's or a removal's step owed
-after its commit that fails raises its completion-owed error. The accounts providers reach these
-through :class:`SkeletonAccountsAdminServices`.
+Each change runs under the advisory-locked principal guard. A step owed after the commit of a
+create, a role given, a disable or a removal that fails raises its completion-owed error. The
+accounts providers reach these through :class:`SkeletonAccountsAdminServices`.
 """
 
 from __future__ import annotations
@@ -215,7 +215,7 @@ class SkeletonAccountsAdminServices:
 
         See :func:`~tai42_skeleton.access_control.roles.apply_role`.
         """
-        await roles.apply_role(user_id, role)
+        await roles.apply_role(user_id, role, change=f"given the role {role}")
 
     async def remove_policy(self, user_id: str) -> None:
         """Delete a principal's policy AND principal row and revoke every key it owned; see :func:`delete_principal`."""

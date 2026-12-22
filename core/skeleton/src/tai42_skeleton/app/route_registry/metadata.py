@@ -122,7 +122,7 @@ class RouteMetadata:
     query_model: type[BaseModel] | None = None
     destructive: bool = False
     # Whether the route answers the ``503`` of a change that landed whose completion is owed
-    # (``CompletionOwedError``'s own body), published as served, not retriable.
+    # (``CompletionOwedError``'s own body), published as landed, not retriable.
     answers_completion_owed: bool = False
     # A surface served by a MOUNTED ASGI app (an MCP transport, the sub-MCP mount),
     # recorded by :meth:`RouteRegistry.record_mounted` so the registry describes the

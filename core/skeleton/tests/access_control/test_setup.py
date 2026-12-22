@@ -28,10 +28,12 @@ from tai42_contract.accounts.models import (
     PasswordCredential,
     SessionRevocation,
 )
+from tai42_contract.errors import CompletionOwedError
 from tai42_kit.access_control import registry
 from tai42_kit.clients.testing import client_ctx_yielding
 
-from tai42_skeleton.access_control import management, principal_lifecycle, role_surface
+import tai42_skeleton.versioning as versioning_module
+from tai42_skeleton.access_control import management, policy_version, principal_lifecycle, role_surface
 from tai42_skeleton.access_control import roles as roles_module
 from tai42_skeleton.access_control import setup_gate as setup_gate_mod
 from tai42_skeleton.access_control.settings import access_control_settings, setup_settings
@@ -40,6 +42,7 @@ from tai42_skeleton.operations import BadRequestError, ConflictError, ForbiddenE
 from tai42_skeleton.operations import setup as setup_ops
 from tai42_skeleton.operations.setup import setup_deployment
 
+from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.no_identity_provider import NoIdentityProvider
 from .conftest import SETUP_TOKEN, FakeAccessControlPg, FakeRedis, SpyApiKeyProvider, install_access_control_redis
 
@@ -450,6 +453,32 @@ async def test_setup_compensates_a_failure_past_the_owner_create(
     with pytest.raises(RuntimeError, match="role apply failed"):
         await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner")
     # The owner principal is torn down, so setup stays retriable.
+    assert pg.principal("owner") is None
+    assert pg.policy("owner") is None
+
+
+async def test_setup_whose_bump_fails_after_the_role_is_written_tears_the_owner_down_and_claims_nothing_landed(
+    pg: FakeAccessControlPg,
+    provider: SpyApiKeyProvider,
+    setup_redis: FakeRedis,
+    operator_token: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = MemoryVersionedStore()
+    monkeypatch.setattr(versioning_module, "versioned_store", lambda: store)
+    await role_surface.seed_default_roles()
+    held_at_the_bump: list[bool] = []
+
+    async def down() -> None:
+        held_at_the_bump.append(pg.policy("owner") is not None)
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(policy_version, "bump_policy_version", down)
+    with pytest.raises(ConnectionError, match=r"^redis down$") as raised:
+        await setup_deployment(setup_token=SETUP_TOKEN, owner_user_id="owner", owner_display_name="Owner")
+
+    assert not isinstance(raised.value, CompletionOwedError)
+    assert held_at_the_bump[0] is True
     assert pg.principal("owner") is None
     assert pg.policy("owner") is None
 

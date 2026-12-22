@@ -376,10 +376,11 @@ async def create_under_role[P: (dict[str, Any], dict[str, Any] | None)](
 
     The role is read and refused as :func:`apply_role` refuses it before any write; a raise inside
     the transaction rolls both back. ``create`` answers ``None`` when there is nothing to create:
-    then nothing is written and ``None`` is returned. A raise after the commit — the hold's
-    release, the version bump, the version-history write — propagates with both landed. Returns
-    the created row.
+    then nothing is written and ``None`` is returned. A failed version bump or history write after
+    the commit raises its completion-owed error, both landed; the hold's release propagates as it
+    is. Returns the created row.
     """
+    change = f"created with the role {role}"
     first_read = await _active_role_body(role)
     _assignable_role(role, first_read)
 
@@ -389,9 +390,16 @@ async def create_under_role[P: (dict[str, Any], dict[str, Any] | None)](
             return None
         return principal, await _assign_role(guard, holds, user_id, role, first_read)
 
-    written = await management.write_principal_policy_held(access_control_store().principal_guard_txn(), write)
+    written = await management.write_principal_policy_held(
+        access_control_store().principal_guard_txn(),
+        write,
+        unrefreshed=lambda exc: EnforcementNotRefreshedError(user_id, change, exc),
+    )
     if written is None:
         return cast(P, None)
     principal, committed = written
-    await ac_policy_store().write(user_id, committed)
+    try:
+        await ac_policy_store().write(user_id, committed)
+    except Exception as exc:
+        raise PolicyHistoryNotWrittenError(user_id, change, exc) from exc
     return principal

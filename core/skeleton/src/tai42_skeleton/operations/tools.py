@@ -44,7 +44,7 @@ for a name that never resolved at all (a caller's own typo, which the response a
 for arguments the tool asked for refuses before it runs (the caller's input too),
 the typed-``OperationError`` passthrough (the tool's own answer, delivered to the caller
 intact — a projected operation's ``ToolError`` raised from one answers that typed error, so a
-refusal such as the leaving ``503`` keeps its status and body), and a RESOLVE that fails for
+leaving ``503`` or a landed change's owed completion keeps its status and body), and a RESOLVE that fails for
 anything OTHER than an unknown tool — that raise leaves the door untouched, neither enveloped
 nor logged, so a registry that cannot answer surfaces as itself.
 """
@@ -59,7 +59,7 @@ from pydantic import BaseModel, Field
 from tai42_contract.app import tai42_app
 from tai42_contract.backend import SCHEDULE_BRANCH_SUFFIX
 from tai42_contract.doors import DoorDeclaration
-from tai42_contract.errors import OperationError, UnavailableError
+from tai42_contract.errors import CompletionOwedError, OperationError, UnavailableError
 from tai42_contract.interactions import RunAnswer, RunResultAnswer, RunTerminalFailed
 from tai42_contract.secrets import unwrap_secrets
 from tai42_contract.states import StateSubject
@@ -259,6 +259,7 @@ def _run_tool_return(outcome: VisitOutcome) -> RunAnswer:
         UpstreamError,
         UnavailableError,
         WorkerLeavingError,
+        CompletionOwedError,
         NotSupportedError,
         OperationFailedError,
         *USE_ERRORS,

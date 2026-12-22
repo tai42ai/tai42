@@ -47,7 +47,10 @@ class AccountsAdminServices(Protocol):
         A ``human`` principal authenticates through an accounts provider; a
         ``service`` principal holds keys only. ``created_by`` is the principal
         id that created this one, or ``None`` for the setup door. Raises loudly
-        if the principal already exists or the role is unknown.
+        if the principal already exists or the role is unknown. Raises
+        :class:`~tai42_contract.errors.CompletionOwedError` after the principal and its role landed
+        where what the platform still owes of it failed — its enforcement refresh or its policy's
+        version-history write.
         """
         ...
 
@@ -56,7 +59,10 @@ class AccountsAdminServices(Protocol):
 
         Guarded: raises :class:`~tai42_contract.accounts.errors.LastAdminError` (nothing
         written) when the principal is the last enabled admin and ``role`` is not an
-        allow-all role. Raises ``KeyError`` on an unknown role.
+        allow-all role. Raises ``KeyError`` on an unknown role. Raises
+        :class:`~tai42_contract.errors.CompletionOwedError` after the role landed where what the
+        platform still owes of it failed — its enforcement refresh or its policy's version-history
+        write.
         """
         ...
 

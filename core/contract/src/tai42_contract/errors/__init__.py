@@ -237,9 +237,10 @@ class CompletionOwedError(UnavailableError):
     """An act that landed whose completion is still owed.
 
     The message names what landed and what is owed; the error is chained from the failure. Each
-    kind states what stands then and what finishes it. Its answer carries ``completion_owed``, the
-    signal that tells a served request from a refused one. A caller with steps of its own after the
-    act runs them on it and raises it again.
+    kind states what stands then and what finishes it. Its answer carries ``completion_owed``:
+    a change the request made landed. A caller with steps of its own after the act runs them on it
+    and raises it again; one that leaves a part of its request undone raises one from it that names
+    that part.
     """
 
     def __init__(self, landed: str, owed: str, cause: BaseException) -> None:

@@ -4473,7 +4473,7 @@
         "properties": {
           "completion_owed": {
             "const": true,
-            "description": "The request's change landed; a step it owes after the change is not done.",
+            "description": "A change the request made landed; the error names it and what is not done.",
             "type": "boolean"
           },
           "error": {
@@ -30443,7 +30443,7 @@
                 }
               }
             },
-            "description": "The request's change landed, and a step it owes after the change failed; the error names what landed and what is owed."
+            "description": "Marked \"completion_owed\", the answer is no refusal: a change the request made landed, and the error names it and what is not done."
           }
         },
         "security": [
@@ -30567,7 +30567,7 @@
         ]
       },
       "post": {
-        "description": "Create a ``human`` or ``service`` principal and apply its role (admin only).\n\nThe door mints a ``user_id`` when absent. A duplicate id, the deployment's own id, and an id in the\nplatform's reserved ``system:`` namespace are a 409; an unknown role is a 400. ``created_by`` records\nthe admin who created it.",
+        "description": "Create a ``human`` or ``service`` principal and apply its role (admin only).\n\nThe door mints a ``user_id`` when absent. A duplicate id, the deployment's own id, and an id in the\nplatform's reserved ``system:`` namespace are a 409; an unknown role is a 400. ``created_by`` records\nthe admin who created it. A create that landed whose completion is owed answers 503 with the principal\nstanding.",
         "operationId": "post_api_auth_principals",
         "requestBody": {
           "content": {
@@ -30647,6 +30647,16 @@
               }
             },
             "description": "Request failed validation."
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CompletionOwedError"
+                }
+              }
+            },
+            "description": "Marked \"completion_owed\", the answer is no refusal: a change the request made landed, and the error names it and what is not done."
           }
         },
         "security": [
@@ -30741,7 +30751,7 @@
                 }
               }
             },
-            "description": "The request's change landed, and a step it owes after the change failed; the error names what landed and what is owed."
+            "description": "Marked \"completion_owed\", the answer is no refusal: a change the request made landed, and the error names it and what is not done."
           }
         },
         "security": [
@@ -30865,7 +30875,7 @@
                 }
               }
             },
-            "description": "The request's change landed, and a step it owes after the change failed; the error names what landed and what is owed."
+            "description": "Marked \"completion_owed\", the answer is no refusal: a change the request made landed, and the error names it and what is not done."
           }
         },
         "security": [
@@ -44743,7 +44753,7 @@
                 }
               }
             },
-            "description": "The request's change landed, and a step it owes after the change failed; the error names what landed and what is owed."
+            "description": "Marked \"completion_owed\", the answer is no refusal: a change the request made landed, and the error names it and what is not done."
           }
         },
         "security": [
@@ -46775,12 +46785,15 @@
                     },
                     {
                       "$ref": "#/components/schemas/LeavingError"
+                    },
+                    {
+                      "$ref": "#/components/schemas/CompletionOwedError"
                     }
                   ]
                 }
               }
             },
-            "description": "The server cannot serve this request right now, or the server is applying a config reload, or this worker is leaving and begins no change; retry shortly.",
+            "description": "The server cannot serve this request right now, or the server is applying a config reload, or this worker is leaving and begins no change; retry shortly. Marked \"completion_owed\", the answer is no refusal: a change the request made landed, and the error names it and what is not done.",
             "headers": {
               "Retry-After": {
                 "description": "Seconds to wait before retrying; carried by the reloading answer.",

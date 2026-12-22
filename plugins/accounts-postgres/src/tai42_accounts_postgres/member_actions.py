@@ -19,6 +19,7 @@ surfaced on the action's result model, the only place it is ever shown.
 
 from __future__ import annotations
 
+import logging
 from functools import partial
 from typing import TYPE_CHECKING, cast
 
@@ -40,6 +41,8 @@ from tai42_accounts_postgres.stores import EmailTakenError
 
 if TYPE_CHECKING:
     from tai42_contract.accounts import AccountsAdminServices, AccountsProviderSettings
+
+logger = logging.getLogger(__name__)
 
 # This provider's own member-action ids. The platform maps each to an opaque catalog key
 # and never parses it; they are this plugin's private vocabulary.
@@ -162,13 +165,24 @@ async def _invite_user(settings: AccountsProviderSettings, payload: InviteUserIn
     """Create a human principal with a NULL-password login and a one-time invite.
 
     Create the principal (its row and role) through the injected admin services, create its
-    password-less login row, then mint the invite. A failure after the principal exists
-    compensates — any invite and the login row are dropped and the principal removed — so an
-    invite stays re-runnable and never leaves a policy-less or login-less account.
+    password-less login row, then mint the invite. A failure after the principal exists, a create
+    that owes its completion among them, compensates — any invite and the login row are dropped and
+    the principal removed — so an invite stays re-runnable and never leaves a policy-less or
+    login-less account.
     """
     email = service.normalize_email(payload.email)
     admin = settings.admin
     user_id = service.new_user_id()
+
+    async def _cleanup() -> None:
+        await service.invites_store().delete_for_user(user_id)
+        await service.users_store().delete(user_id)
+        # remove_policy deletes the principal row and its policy (and revokes owned keys).
+        try:
+            await admin.remove_policy(user_id)
+        except CompletionOwedError as exc:
+            # The principal is gone, so the undo holds without what the platform still owes of it.
+            logger.warning("accounts-postgres: the invite of %s was undone; %s", user_id, exc)
 
     try:
         await admin.create_principal(
@@ -181,12 +195,9 @@ async def _invite_user(settings: AccountsProviderSettings, payload: InviteUserIn
     except KeyError as exc:
         # Unknown role name; create_principal wrote nothing.
         raise MemberActionBadRequestError(f"unknown role: {payload.role!r}") from exc
-
-    async def _cleanup() -> None:
-        await service.invites_store().delete_for_user(user_id)
-        await service.users_store().delete(user_id)
-        # remove_policy deletes the principal row and its policy (and revokes owned keys).
-        await admin.remove_policy(user_id)
+    except CompletionOwedError as exc:
+        await _cleanup()
+        raise RuntimeError(f"the invite was undone: {exc}") from exc
 
     try:
         await service.users_store().create_login(user_id, email, password_hash=None)
@@ -233,7 +244,9 @@ async def _update_member(
     principal's change: a disable deletes the member's sessions and marks its row, an enable
     clears the row's mark. A disable's refusal by the guard (the last enabled admin, an end that
     holds things nobody can receive) is a conflict with the guard's text, nothing written; a
-    change that landed owing its completion raises it after the credential steps ran.
+    change that landed owing its completion raises it after the credential steps ran. A role change
+    that landed owing its completion ends the request there, the disabled state not written, and the
+    error says so.
     """
     if target is None:
         raise MemberActionBadRequestError("changing a member requires a target member")
@@ -244,13 +257,7 @@ async def _update_member(
     admin = settings.admin
 
     if payload.role is not None and payload.role != await _current_role(admin, target):
-        try:
-            await admin.apply_role(target, payload.role)
-        except LastAdminError as exc:
-            raise MemberActionConflictError(str(exc)) from exc
-        except KeyError as exc:
-            # Unknown role name; ``apply_role`` wrote nothing.
-            raise MemberActionBadRequestError(f"unknown role: {payload.role!r}") from exc
+        await _change_role(admin, target, payload.role, disabled_too=payload.disabled is not None)
 
     if payload.disabled is not None:
         if payload.disabled:
@@ -262,6 +269,25 @@ async def _update_member(
             await admin.set_user_disabled(target, False, credential_write=partial(store.set_disabled, target, False))
 
     return NoResult()
+
+
+async def _change_role(admin: AccountsAdminServices, user_id: str, role: str, *, disabled_too: bool) -> None:
+    """Give ``user_id`` role ``role``, the platform's refusals raised as member-action errors.
+
+    A change that landed owing its completion raises it; where the request names ``disabled`` too,
+    raised from it is one that says the disabled state was left as it was.
+    """
+    try:
+        await admin.apply_role(user_id, role)
+    except LastAdminError as exc:
+        raise MemberActionConflictError(str(exc)) from exc
+    except KeyError as exc:
+        # Unknown role name; ``apply_role`` wrote nothing.
+        raise MemberActionBadRequestError(f"unknown role: {role!r}") from exc
+    except CompletionOwedError as exc:
+        if not disabled_too:
+            raise
+        raise CompletionOwedError("the member's role was changed", "its disabled state is left as it was", exc) from exc
 
 
 async def _credential_disabled(user_id: str) -> None:

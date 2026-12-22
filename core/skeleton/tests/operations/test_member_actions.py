@@ -21,6 +21,7 @@ from typing import Any, Literal, cast
 import pytest
 from pydantic import BaseModel
 from starlette.requests import Request
+from starlette.responses import Response
 from tai42_contract.access_control.identity import AuthIdentity
 from tai42_contract.accounts import (
     AccountsProvider,
@@ -41,13 +42,15 @@ from tai42_contract.errors import CompletionOwedError, OperationError
 from tai42_contract.template import TemplatedText
 from tests._route_door import TEST_ROUTES_DOOR
 
-from tai42_skeleton.access_control import principal_lifecycle
+import tai42_skeleton.versioning as versioning_module
+from tai42_skeleton.access_control import policy_version, principal_lifecycle
 from tai42_skeleton.access_control.owed_completions import (
     EnforcementNotRefreshedError,
     OwnedKeysNotRevokedError,
     PolicyHistoryNotWrittenError,
 )
 from tai42_skeleton.access_control.principal_lifecycle import SkeletonAccountsAdminServices
+from tai42_skeleton.access_control.role_surface import seed_default_roles
 from tai42_skeleton.app.route_registry import _SpecApp
 from tai42_skeleton.operations import (
     BadRequestError,
@@ -68,8 +71,10 @@ from tai42_skeleton.operations.member_actions import (
 )
 from tai42_skeleton.ownership.owed_completion import PrincipalEndNotCompleteError, PrincipalEndNotToldError
 
+from .._fakes.memory_versioned_store import MemoryVersionedStore
 from .._fakes.resolved_caller import resolve_caller_as_admin, resolve_caller_as_editor
 from .._process_app import record_active_auth_provider
+from ..access_control.conftest import FakeAccessControlPg, install_access_control_pg
 
 pytestmark = pytest.mark.usefixtures("active_auth_providers")
 
@@ -641,14 +646,8 @@ def _invoke_request(body: dict[str, Any]) -> Request:
     return Request(scope, receive)
 
 
-async def test_the_invoke_route_answers_the_503_body_for_an_end_that_landed_untold(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    resolve_caller_as_admin(monkeypatch, member_actions_ops)
-    _end_landed_untold(monkeypatch)
-    provider = _EndingProvider()
-    record_active_auth_provider("neutral", provider)
-    handler = register_operation_route(
+def _invoke_route() -> Callable[[Request], Awaitable[Response]]:
+    return register_operation_route(
         _SpecApp(),
         operation_metadata_of(member_actions_ops.invoke_member_action),
         path="/api/auth/member-actions/invoke",
@@ -657,15 +656,63 @@ async def test_the_invoke_route_answers_the_503_body_for_an_end_that_landed_unto
         door=TEST_ROUTES_DOOR.name,
     )
 
-    response = await handler(
+
+async def _poke_member(target: str) -> Response:
+    return await _invoke_route()(
         _invoke_request(
             {
                 "action_key": _encode_action_key("neutral", "poke"),
-                "target_handle": _encode_handle("neutral", "usr-2"),
+                "target_handle": _encode_handle("neutral", target),
                 "input": {"reason": "x"},
             }
         )
     )
+
+
+class _RoleGivingProvider(_NeutralActionsProvider):
+    """A provider whose member action gives its target the ``viewer`` role through the platform's seam."""
+
+    async def invoke_member_action(self, action_id: str, *, target: str | None, payload: BaseModel) -> BaseModel:
+        assert target is not None
+        await SkeletonAccountsAdminServices().apply_role(target, "viewer")
+        return _PokeResult(link=target)
+
+
+async def test_the_invoke_route_answers_the_marked_503_for_a_role_that_landed_unrefreshed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
+    store = MemoryVersionedStore()
+    monkeypatch.setattr(versioning_module, "versioned_store", lambda: store)
+    pg = install_access_control_pg(monkeypatch, FakeAccessControlPg())
+    await seed_default_roles()
+    pg.add_policy("usr-2", scopes=["read"])
+
+    async def down() -> None:
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(policy_version, "bump_policy_version", down)
+    record_active_auth_provider("neutral", _RoleGivingProvider(_empty()))
+
+    response = await _poke_member("usr-2")
+
+    assert response.status_code == 503
+    assert json.loads(bytes(response.body)) == {
+        "error": "principal usr-2 was given the role viewer; its enforcement is not yet refreshed: redis down",
+        "completion_owed": True,
+    }
+    assert pg.policy_body("usr-2")["policy_data"]["role"] == "viewer"
+
+
+async def test_the_invoke_route_answers_the_503_body_for_an_end_that_landed_untold(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    resolve_caller_as_admin(monkeypatch, member_actions_ops)
+    _end_landed_untold(monkeypatch)
+    provider = _EndingProvider()
+    record_active_auth_provider("neutral", provider)
+
+    response = await _poke_member("usr-2")
 
     assert response.status_code == 503
     assert json.loads(bytes(response.body)) == {

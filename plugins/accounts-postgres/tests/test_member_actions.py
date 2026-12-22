@@ -156,6 +156,56 @@ async def test_invite_user_invite_mint_failure_compensates(wire, monkeypatch):
     assert wire.users.rows == {}
 
 
+async def test_invite_user_whose_create_owes_its_completion_is_undone_and_is_no_owed_answer(wire, monkeypatch, caplog):
+    monkeypatch.setattr(service, "new_user_id", lambda: "usr-new")
+    wire.admin.owing.add("usr-new")
+    with pytest.raises(RuntimeError) as raised:
+        await _provider(wire).invoke_member_action(
+            INVITE_USER, target=None, payload=InviteUserInput(email="new@x.y", role="viewer")
+        )
+    assert not isinstance(raised.value, CompletionOwedError)
+    assert str(raised.value) == (
+        "the invite was undone: principal usr-new was created with the role viewer; "
+        "its end is not yet complete: vendor down"
+    )
+    assert "usr-new" not in wire.admin.roles
+    assert wire.users.rows == {}
+    assert wire.invites.rows == {}
+    (warned,) = [record.getMessage() for record in caplog.records if record.levelname == "WARNING"]
+    assert "principal usr-new was removed; its end is not yet complete: vendor down" in warned
+
+
+async def test_invite_user_email_taken_with_an_owed_undo_is_still_the_conflict(wire, monkeypatch):
+    _add_user(wire, "usr-1", email="dup@x.y")
+    create_login = wire.users.create_login
+
+    async def taken_while_the_store_goes_down(user_id, *args, **kwargs):
+        wire.admin.owing.add(user_id)
+        return await create_login(user_id, *args, **kwargs)
+
+    monkeypatch.setattr(wire.users, "create_login", taken_while_the_store_goes_down)
+    with pytest.raises(MemberActionConflictError, match=r"^email already registered$"):
+        await _provider(wire).invoke_member_action(
+            INVITE_USER, target=None, payload=InviteUserInput(email="dup@x.y", role="viewer")
+        )
+    assert set(wire.users.rows) == {"usr-1"}
+    assert set(wire.admin.roles) == {"usr-1"}
+
+
+async def test_invite_user_mint_failure_with_an_owed_undo_is_still_the_mint_s_error(wire, monkeypatch):
+    async def boom(*args, **kwargs):
+        wire.admin.owing.update(wire.admin.roles)
+        raise RuntimeError("invite boom")
+
+    monkeypatch.setattr(wire.invites, "create", boom)
+    with pytest.raises(RuntimeError, match=r"^invite boom$"):
+        await _provider(wire).invoke_member_action(
+            INVITE_USER, target=None, payload=InviteUserInput(email="new@x.y", role="viewer")
+        )
+    assert wire.users.rows == {}
+    assert wire.admin.roles == {}
+
+
 # -- update_member --------------------------------------------------------------
 
 
@@ -296,6 +346,36 @@ async def test_update_member_combined_role_and_disable_applies_both(wire):
     assert wire.admin.roles["usr-2"] == "user"
     assert ("set_user_disabled", "usr-2", "True") in wire.admin.calls
     assert wire.users.rows["usr-2"]["disabled"] is True
+
+
+async def test_update_member_role_owing_its_completion_raises_the_platform_s_error(wire):
+    _add_user(wire, "usr-2", role="viewer")
+    wire.admin.owing.add("usr-2")
+    with pytest.raises(CompletionOwedError) as raised:
+        await _provider(wire).invoke_member_action(
+            UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(role="editor")
+        )
+    assert str(raised.value) == ("principal usr-2 was given the role editor; its end is not yet complete: vendor down")
+    assert wire.admin.roles["usr-2"] == "editor"
+
+
+async def test_update_member_role_owing_its_completion_leaves_the_disabled_state_and_says_so(wire):
+    _add_user(wire, "usr-2", role="viewer")
+    wire.admin.owing.add("usr-2")
+    wire.sessions.rows["th"] = {"user_id": "usr-2", "last_seen_at": future(0), "absolute_expires_at": future()}
+    with pytest.raises(CompletionOwedError) as raised:
+        await _provider(wire).invoke_member_action(
+            UPDATE_MEMBER, target="usr-2", payload=UpdateMemberInput(role="editor", disabled=True)
+        )
+    assert str(raised.value) == (
+        "the member's role was changed; its disabled state is left as it was: "
+        "principal usr-2 was given the role editor; its end is not yet complete: vendor down"
+    )
+    assert isinstance(raised.value.__cause__, CompletionOwedError)
+    assert wire.admin.roles["usr-2"] == "editor"
+    assert not any(call[0] == "set_user_disabled" for call in wire.admin.calls)
+    assert "th" in wire.sessions.rows
+    assert wire.users.rows["usr-2"]["disabled"] is False
 
 
 async def test_update_member_disable_owing_its_completion_kills_credentials_then_raises_it(wire):

@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 from tai42_contract.access_control.models import AccessPolicy
 from tai42_contract.accounts import AccountsAdminServices
+from tai42_contract.errors import CompletionOwedError
 from tai42_contract.template import TemplatedText
 from tai42_kit.access_control import registry
 from tai42_kit.clients.testing import client_ctx_yielding
@@ -563,6 +564,33 @@ async def test_services_apply_role_bumps_version(mem, pg: FakeAccessControlPg, r
     await services.apply_role("bob", "viewer")
     assert pg.policy_body("bob")["condition"] == TemplatedText(content=viewer_jq()).model_dump()
     assert redis.policy_version() >= 1
+
+
+@pytest.mark.parametrize(
+    ("fail", "owed"),
+    [
+        ("bump", "its enforcement is not yet refreshed"),
+        ("history", "its policy's version history is not yet written"),
+    ],
+)
+async def test_services_apply_role_whose_completion_is_owed_raises_it_with_the_role_standing(
+    mem, pg: FakeAccessControlPg, redis, monkeypatch, fail: str, owed: str
+):
+    await seed_default_roles()
+    pg.add_policy("bob", scopes=["read"])
+
+    async def down(*_args: object) -> None:
+        raise ConnectionError("store down")
+
+    if fail == "bump":
+        monkeypatch.setattr(policy_version, "bump_policy_version", down)
+    else:
+        monkeypatch.setattr("tai42_skeleton.access_control.roles.ac_policy_store", lambda: SimpleNamespace(write=down))
+    with pytest.raises(CompletionOwedError) as raised:
+        await SkeletonAccountsAdminServices().apply_role("bob", "viewer")
+
+    assert str(raised.value) == f"principal bob was given the role viewer; {owed}: store down"
+    assert pg.policy_body("bob")["policy_data"]["role"] == "viewer"
 
 
 async def test_services_set_user_disabled_flips_marker(mem, pg: FakeAccessControlPg, redis):
@@ -1270,7 +1298,7 @@ async def test_a_create_whose_hold_s_release_raises_after_its_commit_raises_with
     assert redis.policy_version() == before + 1
 
 
-async def test_a_create_whose_bump_raises_after_its_commit_raises_with_both_rows_landed_and_the_file_released(
+async def test_a_create_whose_bump_raises_raises_its_owed_completion_with_both_rows_landed_and_the_file_released(
     mem: MemoryVersionedStore, pg: FakeAccessControlPg, redis: FakeRedis, monkeypatch, held_files: HeldStoredFiles
 ) -> None:
     await _role_naming_the_file(mem, monkeypatch, held_files, "gated")
@@ -1280,15 +1308,19 @@ async def test_a_create_whose_bump_raises_after_its_commit_raises_with_both_rows
 
     monkeypatch.setattr(policy_version, "bump_policy_version", bump_fails)
 
-    with pytest.raises(ConnectionError, match="could not be bumped"):
+    with pytest.raises(CompletionOwedError) as raised:
         await _create_bob()
 
+    assert str(raised.value) == (
+        "principal bob was created with the role gated; its enforcement is not yet refreshed: "
+        "the policy version could not be bumped"
+    )
     assert pg.principal("bob") is not None
     assert pg.policy_body("bob")["condition"] == {"id": "jq/acl"}
     assert not held_files._locks["jq/acl"].locked()
 
 
-async def test_a_create_whose_history_write_raises_raises_with_both_rows_landed_and_bumped(
+async def test_a_create_whose_history_write_raises_raises_its_owed_completion_with_both_rows_landed_and_bumped(
     mem: MemoryVersionedStore, pg: FakeAccessControlPg, redis: FakeRedis, monkeypatch, held_files: HeldStoredFiles
 ) -> None:
     import tai42_skeleton.access_control.roles as roles_module
@@ -1301,9 +1333,13 @@ async def test_a_create_whose_history_write_raises_raises_with_both_rows_landed_
 
     monkeypatch.setattr(roles_module, "ac_policy_store", lambda: SimpleNamespace(write=write_fails))
 
-    with pytest.raises(ConnectionError, match="versioned store is down"):
+    with pytest.raises(CompletionOwedError) as raised:
         await _create_bob()
 
+    assert str(raised.value) == (
+        "principal bob was created with the role gated; its policy's version history is not yet written: "
+        "the versioned store is down"
+    )
     assert pg.principal("bob") is not None
     assert pg.policy_body("bob")["condition"] == {"id": "jq/acl"}
     assert redis.policy_version() == before + 1

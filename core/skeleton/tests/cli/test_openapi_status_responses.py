@@ -3,14 +3,12 @@ their shapes, and per-door documented status sets."""
 
 from __future__ import annotations
 
-from dataclasses import replace
-
 import pytest
 from jsonschema import Draft202012Validator, ValidationError
 
 from tai42_skeleton.app.reload_gate import REJECT_MESSAGE
 from tai42_skeleton.app.route_registry import RouteMetadata
-from tai42_skeleton.cli.openapi import _COMPLETION_OWED_DESCRIPTION, _unavailable_response
+from tai42_skeleton.cli.openapi import _COMPLETION_OWED_DESCRIPTION
 
 from .conftest import _openapi_path, _operation
 
@@ -68,7 +66,8 @@ def test_gated_routes_declare_the_retriable_503(spec: dict, api_routes: list[Rou
 #   which relays a projected change's refusal) answers ``{"error": …, "leaving": <reason>}`` —
 #   ``LeavingError``: a worker that decided to leave refuses the change before it begins;
 # * a landed change's owed completion (``answers_completion_owed``) answers
-#   ``{"error": …, "completion_owed": true}`` — ``CompletionOwedError``: the request was served.
+#   ``{"error": …, "completion_owed": true}`` — ``CompletionOwedError``: a change the request
+#   made landed. Run-tool relays a projected change's.
 #
 # Every route publishing a 503 is pinned into its class below, so a route changing
 # source — or a new one arriving — trips here and its shape is re-confirmed.
@@ -209,10 +208,6 @@ _EXPECTED_503_ALL_THREE: set[tuple[str, str]] = {
     ("POST", "/api/marketplace/uninstall"),
     ("POST", "/api/marketplace/update"),
     ("POST", "/api/marketplace/upgrade-all"),
-    # The synchronous run-tool door declares the pending-save UnavailableError (a subject of the
-    # run still has a pending state save after the drain timeout) and relays the leaving refusal
-    # of a projected change it runs.
-    ("POST", "/api/run-tool"),
     # The writes that can change an MCP tool selection check the tools still used against the
     # listing this worker bound the server from; with no listing held they refuse a 503 while the
     # server's start is in progress (``mcp-server-starting``) or while this worker has not loaded
@@ -226,12 +221,20 @@ _EXPECTED_503_ALL_THREE: set[tuple[str, str]] = {
     ("PUT", "/api/mcp-config/entries/{title}/tool-filter"),
 }
 
+_EXPECTED_503_ALL_FOUR: set[tuple[str, str]] = {
+    # The synchronous run-tool door declares the pending-save UnavailableError (a subject of the
+    # run still has a pending state save after the drain timeout) and relays a projected change's
+    # leaving refusal and its owed completion.
+    ("POST", "/api/run-tool"),
+}
+
 _EXPECTED_503_COMPLETION_OWED_ONLY: set[tuple[str, str]] = {
     # The transfer answers a 503 where the record landed and its former owner is not yet told; it is not
     # reload-gated, so it carries that 503 alone.
     ("POST", "/api/ownership/team-things/{kind}/{name:path}/transfer"),
-    # A principal's disable and removal answer a 503 where the end landed and its step failed or a
-    # reader of it is not yet told; neither is reload-gated, so each carries that 503 alone.
+    # A principal's create, change and removal answer a 503 where it landed and a step it owes failed
+    # or a reader of it is not yet told; none is reload-gated, so each carries that 503 alone.
+    ("POST", "/api/auth/principals"),
     ("PUT", "/api/auth/principals/{user_id}"),
     ("DELETE", "/api/auth/principals/{user_id}"),
     # A member action whose end landed and its step failed or a reader of it is not yet told answers
@@ -248,6 +251,7 @@ _EXPECTED_503_CLASSES: dict[tuple[str, ...], set[tuple[str, str]]] = {
     (_ERROR, _RELOADING): _EXPECTED_503_DECLARED_AND_GATE,
     (_RELOADING, _LEAVING): _EXPECTED_503_GATE_AND_LEAVING,
     (_ERROR, _RELOADING, _LEAVING): _EXPECTED_503_ALL_THREE,
+    (_ERROR, _RELOADING, _LEAVING, _COMPLETION_OWED): _EXPECTED_503_ALL_FOUR,
 }
 
 _EXPECTED_503_SHAPES: list[tuple[str, str, tuple[str, ...]]] = sorted(
@@ -299,23 +303,17 @@ def test_a_declared_only_503_names_the_unavailable_reason(spec: dict) -> None:
 
 
 @pytest.mark.parametrize(("method", "path"), sorted(_EXPECTED_503_COMPLETION_OWED_ONLY))
-def test_an_owed_completion_503_is_described_as_served_not_retriable(spec: dict, method: str, path: str) -> None:
+def test_an_owed_completion_503_is_described_as_landed_not_retriable(spec: dict, method: str, path: str) -> None:
     response = spec["paths"][_openapi_path(path)][method.lower()]["responses"]["503"]
     assert response["description"] == _COMPLETION_OWED_DESCRIPTION
 
 
-def test_a_route_with_a_retriable_503_and_an_owed_completion_admits_each_body_and_names_each_meaning(
-    api_routes: list[RouteMetadata],
-) -> None:
-    owed = next(meta for meta in api_routes if meta.answers_completion_owed)
-    response = _unavailable_response(replace(owed, error_statuses=(*owed.error_statuses, 503)))
-    assert response is not None
+def test_the_run_tool_503_names_the_retriable_reasons_then_the_owed_completion(spec: dict) -> None:
+    response = spec["paths"]["/api/run-tool"]["post"]["responses"]["503"]
     assert response["description"] == (
-        f"The server cannot serve this request right now; retry shortly. {_COMPLETION_OWED_DESCRIPTION}"
+        "The server cannot serve this request right now, or the server is applying a config reload, "
+        f"or this worker is leaving and begins no change; retry shortly. {_COMPLETION_OWED_DESCRIPTION}"
     )
-    assert response["content"]["application/json"]["schema"] == {
-        "anyOf": [{"$ref": "#/components/schemas/Error"}, {"$ref": "#/components/schemas/CompletionOwedError"}]
-    }
 
 
 @pytest.mark.parametrize(
@@ -349,7 +347,7 @@ def test_the_leaving_shape_requires_the_message_and_the_reason(spec: dict) -> No
 def test_the_combined_503_schema_admits_every_body_and_oneof_would_not(spec: dict) -> None:
     """The combined shape is ``anyOf`` for a reason, pinned by validating real bodies.
 
-    ``Error`` constrains only ``error``, so a reloading or a leaving body satisfies two
+    ``Error`` constrains only ``error``, so a reloading, a leaving or an owed body satisfies two
     branches. Under ``anyOf`` each real body validates; under ``oneOf`` — exactly one
     branch — the route's own answer would fail the spec it is published under.
     """
@@ -359,14 +357,15 @@ def test_the_combined_503_schema_admits_every_body_and_oneof_would_not(spec: dic
     components = {"components": spec["components"]}
     reloading_body = {"error": REJECT_MESSAGE, "reloading": True}
     leaving_body = {"error": "leaving — this worker is leaving (a restart) and begins no change", "leaving": "a"}
+    owed_body = {"error": "preset p is usr-2's now; its former owner is not yet told: down", "completion_owed": True}
     unavailable_body = {"error": "a subject of the run has a pending save"}
 
     any_of = Draft202012Validator({**combined, **components})
-    for body in (reloading_body, leaving_body, unavailable_body):
+    for body in (reloading_body, leaving_body, owed_body, unavailable_body):
         any_of.validate(body)
 
     one_of = Draft202012Validator({"oneOf": combined["anyOf"], **components})
-    for body in (reloading_body, leaving_body):
+    for body in (reloading_body, leaving_body, owed_body):
         with pytest.raises(ValidationError):
             one_of.validate(body)
 

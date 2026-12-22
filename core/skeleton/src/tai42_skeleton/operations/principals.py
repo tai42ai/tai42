@@ -163,7 +163,7 @@ async def list_principals() -> PrincipalListing:
     summary="Create a principal",
     tags=["access-control"],
     authority_changing=True,
-    errors=[BadRequestError, ForbiddenError, ConflictError],
+    errors=[BadRequestError, CompletionOwedError, ConflictError, ForbiddenError],
     request_model=PrincipalCreate,
     response_model=Principal,
 )
@@ -172,7 +172,8 @@ async def create_principal(user_id: str | None, kind: AddedPrincipalKind, displa
 
     The door mints a ``user_id`` when absent. A duplicate id, the deployment's own id, and an id in the
     platform's reserved ``system:`` namespace are a 409; an unknown role is a 400. ``created_by`` records
-    the admin who created it.
+    the admin who created it. A create that landed whose completion is owed answers 503 with the principal
+    standing.
     """
     caller = await resolve_caller()
     require_admin(caller)

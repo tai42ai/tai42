@@ -19,7 +19,7 @@ from tai42_skeleton.access_control.store import access_control_store
 from tai42_skeleton.access_control.user import DEPLOYMENT_PRINCIPAL
 from tai42_skeleton.operations import principals as principals_ops
 from tai42_skeleton.operations.errors import PermissionDeniedError
-from tai42_skeleton.ownership import completer, team_things, tells, transfer_rows
+from tai42_skeleton.ownership import completer, team_thing_transfer, team_things, tells, transfer_rows
 from tai42_skeleton.ownership.completer import complete_once
 from tai42_skeleton.ownership.owed_completion import FormerOwnerNotToldError
 from tai42_skeleton.ownership.team_thing_refusals import PrincipalMissingError
@@ -152,6 +152,36 @@ async def test_a_tell_that_fails_answers_503_and_the_completer_tells_from_the_ro
 
     assert len(world.told_to(world.maker)) == 1
     assert await column("SELECT told_at IS NOT NULL FROM owner_transfers WHERE former_owner = %s", world.maker)
+
+
+async def test_a_told_write_that_fails_answers_503_and_the_completer_tells_again_under_the_same_id(
+    receivers: ActsWorld, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = receivers
+    world.gadgets.records["g-private"] = gadget(world.maker)
+
+    async def down(_row_id: str, _holder: str) -> bool:
+        raise ConnectionError("transfer store down")
+
+    monkeypatch.setattr(team_thing_transfer, "mark_transfer_told", down)
+    with pytest.raises(FormerOwnerNotToldError) as refused:
+        await transfer_team_thing(world.admin, "gadgets", "g-private", None)
+
+    assert str(refused.value) == (
+        f"gadget g-private is {world.admin}'s now; its former owner is not yet told: transfer store down"
+    )
+    assert world.gadgets.records["g-private"].owner == world.admin
+    assert await column("SELECT told_at IS NULL FROM owner_transfers WHERE former_owner = %s", world.maker)
+
+    await execute_store_sql(
+        "UPDATE owner_transfers SET lease_until = now() - interval '1 second' WHERE former_owner = %s", (world.maker,)
+    )
+    await complete_once()
+
+    assert await column("SELECT told_at IS NOT NULL FROM owner_transfers WHERE former_owner = %s", world.maker)
+    told = [call["notification_id"] for call in world.told if call["address"].principal == world.maker]
+    assert len(told) == 2
+    assert len(set(told)) == 1
 
 
 async def test_a_transfer_whose_tell_fails_past_its_lease_is_taken_once_a_pass(

@@ -9,7 +9,7 @@ from tai42_skeleton.ownership.end_rows import EndKind
 
 
 class FormerOwnerNotToldError(CompletionOwedError):
-    """A transfer that landed whose former owner's notification could not be written.
+    """A transfer that landed whose former owner's notification could not be written, or not recorded as told.
 
     The ownership completer writes it.
     """

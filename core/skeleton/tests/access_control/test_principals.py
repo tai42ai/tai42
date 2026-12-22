@@ -132,6 +132,35 @@ async def test_create_principal_creates_row_and_applies_role(
     assert pg.policy("svc") is not None
 
 
+async def test_the_create_route_answers_a_503_marked_as_owing_its_completion(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller, monkeypatch
+) -> None:
+    await _seed_roles(pg)
+
+    async def down() -> None:
+        raise ConnectionError("redis down")
+
+    monkeypatch.setattr(policy_version, "bump_policy_version", down)
+    create = register_operation_route(
+        _SpecApp(),
+        operation_metadata_of(principals_ops.create_principal),
+        path="/api/auth/principals",
+        method="POST",
+        action="fenced",
+        door=TEST_ROUTES_DOOR.name,
+    )
+
+    body = {"user_id": "n", "kind": "service", "display_name": "N", "role": "viewer"}
+    response = await create(json_request("POST", "/api/auth/principals", body=body))
+
+    assert response.status_code == 503
+    assert response_json(response) == {
+        "error": "principal n was created with the role viewer; its enforcement is not yet refreshed: redis down",
+        "completion_owed": True,
+    }
+    assert pg.principal("n") is not None
+
+
 async def test_create_principal_mints_an_id_when_absent(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, admin_caller
 ) -> None:

@@ -25,7 +25,7 @@ declared by flags: the reload gate (``reload_gated``) answers the constant-messa
 (``answers_leaving``) answers the ``LeavingError`` body naming why the worker
 leaves, both retriable; a landed change's owed completion (``answers_completion_owed``)
 answers the ``CompletionOwedError`` body marked ``completion_owed``, described as
-served, not retriable. This module owns the three shapes. A route carrying several
+landed, not retriable. This module owns the three shapes. A route carrying several
 publishes one ``503`` admitting each of its bodies and naming each meaning.
 
 Emission is OFFLINE by construction: the registry is populated purely by
@@ -98,10 +98,10 @@ _STATUS_DESCRIPTIONS: dict[int, str] = {
 _UNAVAILABLE_REASON = "the server cannot serve this request right now"
 _RELOADING_REASON = "the server is applying a config reload"
 _LEAVING_REASON = "this worker is leaving and begins no change"
-# The owed completion's ``503`` was served, so it is no transient refusal.
+# The owed completion's ``503`` follows a change that landed, so it is no transient refusal.
 _COMPLETION_OWED_DESCRIPTION = (
-    "The request's change landed, and a step it owes after the change failed; the error names "
-    "what landed and what is owed."
+    'Marked "completion_owed", the answer is no refusal: a change the request made landed, and the '
+    "error names it and what is not done."
 )
 
 
@@ -384,7 +384,7 @@ def _unavailable_response(meta: RouteMetadata) -> dict[str, Any] | None:
     ``Error`` envelope; the reload gate (``reload_gated``) the constant-message ``ReloadingError``
     body plus the ``Retry-After`` header it stamps; the leaving refusal (``answers_leaving``) the
     ``LeavingError`` body. A landed change's owed completion (``answers_completion_owed``) answers
-    the ``CompletionOwedError`` body and is described apart, since its request was served. One shape
+    the ``CompletionOwedError`` body and is described apart, since its change landed. One shape
     publishes its body's ``$ref``; several publish ``anyOf`` — not ``oneOf``: ``Error`` is open (it
     constrains only ``error``), so each other body satisfies two branches, and under
     ``oneOf``, which demands exactly one match, the route's own answer would fail its own spec.
@@ -624,7 +624,7 @@ def build_openapi_spec() -> dict[str, Any]:
                 "completion_owed": {
                     "type": "boolean",
                     "const": True,
-                    "description": "The request's change landed; a step it owes after the change is not done.",
+                    "description": "A change the request made landed; the error names it and what is not done.",
                 },
             },
             "required": ["error", "completion_owed"],

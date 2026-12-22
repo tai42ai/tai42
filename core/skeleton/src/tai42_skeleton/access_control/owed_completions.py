@@ -1,7 +1,8 @@
 """The completions a principal's landed change may still owe, one error each.
 
-Each error names the principal, the change that landed — ``disabled``, ``enabled``, ``removed``
-or ``given the role <name>`` with what else the request held —, what is owed and its cause.
+Each error names the principal, the change that landed — ``created with the role
+<name>``, ``disabled``, ``enabled``, ``removed`` or ``given the role <name>`` with what else the
+request held —, what is owed and its cause.
 """
 
 from __future__ import annotations
