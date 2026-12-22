@@ -9,7 +9,6 @@ takes exactly the seconds the product asks for."""
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import time
 from collections.abc import Callable
@@ -840,8 +839,8 @@ async def test_the_receipt_door_flags_the_receipt_before_resolving_its_id(lua_en
     assert flag is not None
     assert flag.status is DeliveryReceipt.FAILED
     assert flag.errors == {"code": 1}
-    raw = await lua_env.redis.get(ConversationsSettings().keyspace.receipt_flag_key(_CHANNEL, "unknown-1"))
-    assert json.loads(raw)["status"] == DeliveryReceipt.FAILED.value
+    key = ConversationsSettings().keyspace.receipt_flag_key(_CHANNEL, "unknown-1")
+    assert await lua_env.redis.hget(key, "status") == DeliveryReceipt.FAILED.value
 
 
 @in_virtual_time

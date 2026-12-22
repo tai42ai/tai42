@@ -1054,3 +1054,24 @@ async def test_mark_unreadable_keeps_the_receipts_recorded(store, caplog):
     assert record.delivery_status is DeliveryStatus.FAILED
     assert record.receipts == {"out-1": DeliveryStatus.DELIVERED}
     assert [message for message in caplog.messages if "m1" in message] == []
+
+
+async def test_a_flag_is_a_hash_whose_status_the_scripts_read_by_field(store, lua_redis):
+    """The provider's detail is written and read back by Python's ``json`` alone; no script decodes it."""
+    detail = [{"details": "cut \ud83d"}, {"k\ud83d": 1}]
+    await store.signal_receipt("twilio", "out-1", DeliveryReceipt.FAILED, errors=detail)
+
+    key = store.settings.keyspace.receipt_flag_key("twilio", "out-1")
+    assert await lua_redis.type(key) == "hash"
+    assert await lua_redis.hget(key, "status") == DeliveryReceipt.FAILED.value
+    [flag] = await store.receipt_flags([("twilio", "out-1")])
+    assert flag is not None
+    assert flag.errors == detail
+
+
+async def test_the_index_takes_an_early_receipt_onto_the_record_whatever_its_provider_detail(store):
+    await create_record(store, _record("m1"))
+    await store.signal_receipt("twilio", "out-1", DeliveryReceipt.FAILED, errors=[{"details": "cut \ud83d"}])
+
+    assert await store.index_outbound("twilio", "+15550001111", "+15550002222", ["out-1"], "m1") == 1
+    assert (await store.get_record("m1")).receipts == {"out-1": DeliveryStatus.FAILED}

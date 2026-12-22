@@ -143,8 +143,8 @@ local function record_receipt(rk, pid, status)
   return 'recorded'
 end
 local function record_flagged(rk, flag_key, pid)
-  local flag = redis.call('GET', flag_key)
-  if flag then record_receipt(rk, pid, cjson.decode(flag)['status']) end
+  local status = redis.call('HGET', flag_key, 'status')
+  if status then record_receipt(rk, pid, status) end
 end
 local function sent_ids(sends_json)
   local ids = {{}}

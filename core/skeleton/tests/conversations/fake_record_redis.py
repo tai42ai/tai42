@@ -274,9 +274,9 @@ class FakeRecordRedis:
         return "recorded"
 
     def _record_flagged(self, record_key: str, flag_key: str, provider_id: str) -> None:
-        flag = self._strings.get(flag_key)
-        if flag is not None:
-            self._record_receipt(record_key, provider_id, json.loads(flag)["status"])
+        status = self._hashes.get(flag_key, {}).get("status")
+        if status is not None:
+            self._record_receipt(record_key, provider_id, status)
 
     @staticmethod
     def _sent_ids(sends_json: str) -> list[str]:
@@ -489,6 +489,9 @@ class FakeRecordRedis:
     # -- hash commands -------------------------------------------------------
     async def hgetall(self, key: str) -> dict[str, str]:
         return dict(self._hashes.get(key, {}))
+
+    async def hmget(self, key: str, fields: list[str]) -> list[str | None]:
+        return [self._hashes.get(key, {}).get(field) for field in fields]
 
     async def hget(self, key: str, field: str) -> str | None:
         # Reads THEN yields, exactly like ``get``: a hypothetical NON-atomic ensure that HGETs
@@ -831,6 +834,13 @@ class FakeRecordRedis:
         row["forgotten_threads"] = _compact(threads)
         return 1
 
+    def _signal_receipt_script(self, keys: list[str], argv: list[str]) -> int:
+        if keys[0] in self._hashes:
+            return 0
+        self._hashes[keys[0]] = {"status": argv[0], "errors": argv[1]}
+        self.ttl_ms[keys[0]] = int(argv[2])
+        return 1
+
     def _index_outbound_script(self, keys: list[str], argv: list[str]) -> int:
         record_key = keys[0]
         if not self._exists(record_key):
@@ -1021,6 +1031,7 @@ class FakeRecordRedis:
             "conversations:person:erase": self._erase_script,
             "conversations:person:read_for_erase": self._read_for_erase_script,
             "conversations:thread:outside_writer": self._outside_writer_script,
+            "conversations:receipt:signal": self._signal_receipt_script,
         }
         if marker in scripted:
             return scripted[marker](keys, argv)
