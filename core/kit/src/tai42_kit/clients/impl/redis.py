@@ -459,3 +459,10 @@ def hset_mapping(client: AsyncRedis, key: str, mapping: Mapping[str, str]) -> Aw
 def scan_iter(client: AsyncRedis, match: str) -> AsyncIterator[Any]:
     """``client.scan_iter(match=match)`` pinned to the async client's iterator."""
     return cast("AsyncIterator[Any]", client.scan_iter(match=match))
+
+
+def glob_escape(segment: str) -> str:
+    """``segment`` with the Redis glob metacharacters backslash-escaped, so a ``MATCH`` takes it literally."""
+    for ch in ("\\", "*", "?", "[", "]"):
+        segment = segment.replace(ch, "\\" + ch)
+    return segment

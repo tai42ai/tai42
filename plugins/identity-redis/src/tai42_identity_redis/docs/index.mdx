@@ -32,7 +32,7 @@ policies live in Postgres.
 | `ACCESS_CONTROL_AUTH_PROVIDERS` | unset: every registered provider, sorted by name | Ordered provider chain the verifier tries. |
 | `ACCESS_CONTROL_REDIS_URL` | unset | The gate's Redis: the per-user live counters and the setup token (policies live in Postgres). Falls back to the shared `TAI_DEFAULT_REDIS_URL`; with the gate on, one must be set. |
 | `TAI_IDENTITY_REDIS_URL` | unset | Redis holding the key records. Falls back to the shared `TAI_DEFAULT_REDIS_URL`; with this provider loaded, one must be set. |
-| `TAI_IDENTITY_KEY_PREFIX` | `ac:key:` | Namespace every key record carries (`<prefix><sha256 of the key>`). |
+| `TAI_IDENTITY_KEY_PREFIX` | `ac:` | Prefix of every Redis key this provider uses: the key records (`<prefix>key:<sha256 of the key>`) and the lookups by user id (`<prefix>management:key:<user id>`). Deployments that share one Redis each need their own. A changed prefix is another, empty key store: existing keys stop validating until each is re-minted or the old prefix is set back. |
 | `TAI_IDENTITY_REDIS_MAX_CONNECTIONS` | `10` | Connection pool size. |
 | `TAI_IDENTITY_SOCKET_CONNECT_TIMEOUT` | `5` | Seconds to connect before the auth path fails; must be positive. |
 | `TAI_IDENTITY_SOCKET_TIMEOUT` | `5` | Seconds per Redis read before the auth path fails. |

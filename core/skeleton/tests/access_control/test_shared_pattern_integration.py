@@ -71,7 +71,7 @@ class _SharedPattern:
         await store.create_policy(user_id, [self.scope(name) for name in names], {OWNER_USER_ID_CLAIM: owner})
         api_key = f"key-{user_id}"
         await self._redis.hset(
-            f"{redis_identity_settings().key_prefix}{hash_api_key(api_key)}",
+            redis_identity_settings().record_key(hash_api_key(api_key)),
             mapping={"user_id": user_id, "description": "", "owner_user_id": owner},
         )
         return api_key

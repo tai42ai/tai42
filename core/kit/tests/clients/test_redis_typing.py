@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 
-from tai42_kit.clients.impl.redis import hgetall, hset_mapping, scan_iter
+from tai42_kit.clients.impl.redis import glob_escape, hgetall, hset_mapping, scan_iter
 
 if TYPE_CHECKING:
     from redis.asyncio import Redis as AsyncRedis
@@ -94,3 +94,8 @@ async def test_hset_mapping_then_hgetall_round_trip(mapping: dict[str, Any]):
     fake = _FakeRedis()
     await hset_mapping(_client(fake), "doc", mapping)
     assert await hgetall(_client(fake), "doc") == mapping
+
+
+def test_glob_escape_leaves_no_live_metacharacter():
+    assert glob_escape("ac:key:") == "ac:key:"
+    assert glob_escape("a*b?[c]\\") == r"a\*b\?\[c\]\\"

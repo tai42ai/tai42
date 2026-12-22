@@ -10,10 +10,11 @@ that yields it through the ``client_ctx`` seam the provider imports. No real red
 from __future__ import annotations
 
 import fnmatch
+import re
 from collections.abc import Callable
 
 import pytest
-from redis.exceptions import WatchError
+from redis.exceptions import ResponseError, WatchError
 
 
 class FakeRedis:
@@ -54,6 +55,8 @@ class FakeRedis:
     async def hgetall(self, key):
         if self._raise_hash is not None:
             raise self._raise_hash
+        if key in self._strings:
+            raise ResponseError("WRONGTYPE Operation against a key holding the wrong kind of value")
         # Copy so an in-place edit never leaks into the store; ``{}`` for a missing key.
         return dict(self._hashes.get(key, {}))
 
@@ -66,7 +69,9 @@ class FakeRedis:
         return new_fields
 
     async def scan_iter(self, match):
-        # SCAN matches keys of every type with GLOB semantics; ``fnmatch`` mirrors it.
+        # SCAN matches keys of every type with GLOB semantics; ``fnmatch`` mirrors it, a
+        # backslash-escaped character written as its one-character set.
+        match = re.sub(r"\\(.)", r"[\1]", match)
         seen: set[str] = set()
         for store in (self._strings, self._hashes):
             for key in list(store):

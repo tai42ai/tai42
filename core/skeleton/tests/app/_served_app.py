@@ -74,7 +74,7 @@ MCP_CALL_TIMEOUT_S = RELOAD_SWAP_BOUND_S + REQUEST_TIMEOUT_S
 
 
 def _identity(raw_key: str, key_id: str, owner_id: str) -> tuple[str, dict[str, str]]:
-    identity_key = f"{redis_identity_settings().key_prefix}{hash_api_key(raw_key)}"
+    identity_key = redis_identity_settings().record_key(hash_api_key(raw_key))
     return identity_key, {"user_id": key_id, "description": "d", "owner_user_id": owner_id}
 
 

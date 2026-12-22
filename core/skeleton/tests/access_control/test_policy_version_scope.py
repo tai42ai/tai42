@@ -54,7 +54,7 @@ class _CountingRedis(FakeRedis):
 def fake(monkeypatch: pytest.MonkeyPatch) -> _CountingRedis:
     """A counting fake Redis behind every client the policy read, the bump and the identity provider open."""
     settings = access_control_settings()
-    identity_key = f"{redis_identity_settings().key_prefix}{hash_api_key(_KEY)}"
+    identity_key = redis_identity_settings().record_key(hash_api_key(_KEY))
     redis = _CountingRedis(
         settings.policy_version_key,
         strings={settings.policy_version_key: "3"},

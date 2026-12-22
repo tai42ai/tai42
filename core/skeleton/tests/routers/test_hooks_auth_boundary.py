@@ -150,7 +150,7 @@ def credentialed_client(monkeypatch, bound_app):
     # policy row and the route rows the enforcement reads.
     fake = FakeRedis(
         hashes={
-            f"{redis_identity_settings().key_prefix}{hash_api_key(_VALID_KEY)}": {
+            redis_identity_settings().record_key(hash_api_key(_VALID_KEY)): {
                 "user_id": "u1",
                 "description": "d",
                 # Every api key belongs to a principal, so the record carries the owner claim.

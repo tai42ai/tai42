@@ -37,7 +37,7 @@ async def _endpoint(scope, receive, send) -> None:
 
 def _client(monkeypatch: pytest.MonkeyPatch) -> TestClient:
     settings = AccessControlSettings()
-    identity_key = f"{redis_identity_settings().key_prefix}{hash_api_key(_VALID_KEY)}"
+    identity_key = redis_identity_settings().record_key(hash_api_key(_VALID_KEY))
     # The identity record hash + the version counter stay on Redis; the route and
     # the enforced policy body come from the Postgres store. No context is seeded —
     # an absent context hash reads as the empty live view via ``HGETALL``.

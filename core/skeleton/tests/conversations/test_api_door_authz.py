@@ -95,12 +95,12 @@ def client(monkeypatch, bound_app) -> TestClient:
     ac_settings = AccessControlSettings(path_patterns={_MESSAGES_PATTERN: _TEMPLATE})
     redis = FakeRedis(
         hashes={
-            f"{redis_identity_settings().key_prefix}{hash_api_key(_SENDER_KEY)}": {
+            redis_identity_settings().record_key(hash_api_key(_SENDER_KEY)): {
                 "user_id": "sender",
                 "description": "d",
                 "owner_user_id": "owner1",
             },
-            f"{redis_identity_settings().key_prefix}{hash_api_key(_STRANGER_KEY)}": {
+            redis_identity_settings().record_key(hash_api_key(_STRANGER_KEY)): {
                 "user_id": "stranger",
                 "description": "d",
                 "owner_user_id": "owner1",
@@ -213,12 +213,12 @@ def event_client(monkeypatch, bound_app) -> TestClient:
     ac_settings = AccessControlSettings(path_patterns={_EVENTS_PATTERN: _TEMPLATE})
     redis = FakeRedis(
         hashes={
-            f"{redis_identity_settings().key_prefix}{hash_api_key(_SENDER_KEY)}": {
+            redis_identity_settings().record_key(hash_api_key(_SENDER_KEY)): {
                 "user_id": "sender",
                 "description": "d",
                 "owner_user_id": "owner1",
             },
-            f"{redis_identity_settings().key_prefix}{hash_api_key(_STRANGER_KEY)}": {
+            redis_identity_settings().record_key(hash_api_key(_STRANGER_KEY)): {
                 "user_id": "stranger",
                 "description": "d",
                 "owner_user_id": "owner1",
