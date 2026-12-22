@@ -402,7 +402,7 @@ async def test_delete_template_dir_rejects_traversal(manager: RecordingTemplateS
 
 async def test_delete_template_dir_holding_no_stored_file_is_not_found(manager: RecordingTemplateStore) -> None:
     # A directory holding none of the caller's stored files is a loud 404, never a no-op.
-    with pytest.raises(NotFoundError, match=r"^directory 'prompts/gone' not found$"):
+    with pytest.raises(NotFoundError, match=r"^directory 'prompts/gone' holds no file of yours or does not exist$"):
         await delete_template_dir("prompts/gone")
     assert manager.deleted == []
 

@@ -782,7 +782,7 @@ async def test_a_directory_delete_deletes_the_caller_s_own_files_under_it_and_no
 async def test_a_directory_holding_none_of_the_caller_s_files_is_not_found(files: MemoryStoredFileOwnership) -> None:
     await _upload("bob", "dir/b.txt")
     await _stored().upload("dir/loose.txt", "x")
-    with pytest.raises(NotFoundError, match=r"^directory 'dir' not found$"):
+    with pytest.raises(NotFoundError, match=r"^directory 'dir' holds no file of yours or does not exist$"):
         await _as("alice", lambda: storage_ops.delete_dir("dir"))
     assert sorted(await _stored().list()) == ["dir/b.txt", "dir/loose.txt"]
 
@@ -915,7 +915,7 @@ async def test_a_private_template_is_out_of_another_principal_s_reach_at_every_t
     for act in refused:
         with pytest.raises(RecordOutOfReachError, match=r"^file t/a.j2 is not yours or does not exist$"):
             await _as("bob", act)
-    with pytest.raises(NotFoundError, match=r"^directory 't' not found$"):
+    with pytest.raises(NotFoundError, match=r"^directory 't' holds no file of yours or does not exist$"):
         await _as("bob", lambda: templates_ops.delete_template_dir("t"))
     with pytest.raises(NotFoundError, match=r"not found"):
         await _as("bob", lambda: templates_ops.render_template(TemplatedText(id="t/a.j2")))

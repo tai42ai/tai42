@@ -330,8 +330,9 @@ async def stored_files_under(directory: str) -> list[tuple[str, StoredFileOwners
     """The acting principal's stored files under ``directory``, each its own to delete, with its record, in key order.
 
     Each record is the one this listing read; the delete acts on it and reads none again. A
-    directory holding none of them is ``404 directory '<directory>' not found``; a file under it
-    the principal may not delete is left out. A directory the store refuses — the root or above it,
+    directory holding none of them is ``404 directory '<directory>' holds no file of yours or does
+    not exist``, the same words whether or not it holds others' files; a file under it the
+    principal may not delete is left out. A directory the store refuses — the root or above it,
     or one that is no store key — is a ``400`` in the store's words, nothing read.
     """
     deletable: list[tuple[str, StoredFileOwnership]] = []
@@ -344,7 +345,7 @@ async def stored_files_under(directory: str) -> list[tuple[str, StoredFileOwners
             continue
         deletable.append((resource_id, record))
     if not deletable:
-        raise NotFoundError(f"directory {directory!r} not found")
+        raise NotFoundError(f"directory {directory!r} holds no file of yours or does not exist")
     return deletable
 
 
