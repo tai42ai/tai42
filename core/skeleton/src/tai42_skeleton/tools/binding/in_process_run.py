@@ -115,13 +115,16 @@ def _function_body(name: str, tool: FunctionTool, fastmcp: FastMCP) -> InProcess
     return run_function
 
 
-def _passes_the_stages(returned: Any) -> bool:
-    """Whether a body's return is a park signal, a ``RunEnd`` its own stages shaped, or a failed call's result."""
+def is_failed_result(returned: Any) -> bool:
+    """Whether a body's return is a failed call's result: read of the result's type, never of a value's own fields."""
     if isinstance(returned, ToolResult):
         return returned.is_error
-    if isinstance(returned, CallToolResult):
-        return returned.isError
-    return isinstance(returned, ParkSignal | RunEnd)
+    return isinstance(returned, CallToolResult) and returned.isError
+
+
+def _passes_the_stages(returned: Any) -> bool:
+    """Whether a body's return is a park signal, a ``RunEnd`` its own stages shaped, or a failed call's result."""
+    return is_failed_result(returned) or isinstance(returned, ParkSignal | RunEnd)
 
 
 async def _run_preset_stages(tool: Tool, returned: Any, value: Any) -> Any:
@@ -172,6 +175,7 @@ __all__ = [
     "InProcessBody",
     "in_process_answer",
     "in_process_body",
+    "is_failed_result",
     "offloading_plain_functions",
     "output_mapped",
     "preset_return",

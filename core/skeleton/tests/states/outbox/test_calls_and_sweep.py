@@ -22,6 +22,7 @@ from tai42_skeleton.states.outbox import loud as loud_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
 from tai42_skeleton.states.outbox.apply import in_flight_tasks, run_calls
 from tai42_skeleton.states.outbox.drain import current_applying_save
+from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
 from ..._refused_characters import refused_characters
 from ..conftest import REAL_POSTGRES_FIXTURES, ProbeKind
@@ -174,6 +175,108 @@ async def test_a_call_a_lapsed_claim_interrupted_is_re_run_only_when_resumable(
             error == "deferred call 'echo' was interrupted before its end was recorded, "
             "and its tool does not declare crash-resume"
         )
+
+
+async def _cut_in_its_call(bed: OutboxBed, probe: ProbeKind, row: int) -> None:
+    """Run the save's calls, end the run while its call is in progress, and let its lease lapse."""
+    probe.gate = asyncio.Event()
+    seen = len(probe.applied)
+    runner = asyncio.create_task(run_calls(bed.svc, row))
+    await poll_until(lambda: len(probe.applied) > seen)
+    runner.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await runner
+    probe.gate = None
+    assert await bed.status(row) == "running"
+    await execute("UPDATE state_outbox SET lease_until = now() - interval '1 second' WHERE id = %s", (row,))
+
+
+async def _attempts_and_failure(row: int) -> tuple[Any, ...]:
+    rows = await execute("SELECT status, attempts, failed_phase, last_error FROM state_outbox WHERE id = %s", (row,))
+    return rows[0]
+
+
+_NO_ATTEMPTS_REMAIN = (
+    "deferred call 'echo' was interrupted on attempt 2 of 2 before its end was recorded, and no attempts remain"
+)
+
+
+async def test_a_resumable_call_cut_on_its_last_attempt_fails_its_save_loudly_and_a_retry_runs_it_again(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch, notified: list[str]
+) -> None:
+    events: list[tuple[str, Any, Any, Any]] = []
+
+    async def _emit(topic: str, payload: dict[str, Any], *, failure_desc: str) -> None:
+        events.append((topic, payload["phase"], payload["error_kind"], payload["error"]))
+
+    monkeypatch.setattr(loud_mod, "emit_platform_event", _emit)
+    set_states_env(monkeypatch, STATES_OUTBOX_MAX_ATTEMPTS="2")
+    probe.resume = True
+    failed = outbox_metrics().failed.labels("calls")
+    before = failed._value.get()
+    row = await _calls_row(bed, ("echo", {}))
+    await _cut_in_its_call(bed, probe, row)
+    await _cut_in_its_call(bed, probe, row)
+    await run_calls(bed.svc, row)
+    assert len(probe.applied) == 2
+    assert await _attempts_and_failure(row) == ("failed", 2, "calls", _NO_ATTEMPTS_REMAIN)
+    assert [_NO_ATTEMPTS_REMAIN in notice for notice in notified] == [True]
+    assert events == [("states_outbox_save_failed", "calls", None, _NO_ATTEMPTS_REMAIN)]
+    assert failed._value.get() == before + 1
+
+    assert (await bed.svc.retry_pending_save(row)).requeued is True
+    await run_calls(bed.svc, row)
+    assert probe.applied == [({"target": "echo", "arguments": {}}, f"{row}:0")] * 3
+    assert await bed.status(row) is None
+
+
+async def test_a_transient_failure_and_a_cut_count_as_attempts_together(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch, notified: list[str]
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_MAX_ATTEMPTS="2")
+    probe.resume = True
+    probe.raises = TimeoutError("slow")
+    row = await _calls_row(bed, ("echo", {}))
+    await run_calls(bed.svc, row)
+    assert await _attempts_and_failure(row) == ("calls", 1, None, "TimeoutError: slow")
+    await execute("UPDATE state_outbox SET next_attempt_at = now() WHERE id = %s", (row,))
+    probe.raises = None
+    await _cut_in_its_call(bed, probe, row)
+    await run_calls(bed.svc, row)
+    assert len(probe.applied) == 2
+    assert await _attempts_and_failure(row) == ("failed", 2, "calls", _NO_ATTEMPTS_REMAIN)
+    assert len(notified) == 1
+
+
+async def test_a_cut_call_that_is_not_resumable_reads_the_one_attempt_it_ran(
+    bed: OutboxBed, probe: ProbeKind, notified: list[str]
+) -> None:
+    row = await _calls_row(bed, ("echo", {}))
+    await _cut_in_its_call(bed, probe, row)
+    await run_calls(bed.svc, row)
+    assert len(probe.applied) == 1
+    assert await _attempts_and_failure(row) == (
+        "failed",
+        1,
+        "calls",
+        "deferred call 'echo' was interrupted before its end was recorded, and its tool does not declare crash-resume",
+    )
+
+
+async def test_a_run_cut_after_its_last_call_was_recorded_finishes_its_save_with_no_attempt_left(
+    bed: OutboxBed, probe: ProbeKind, monkeypatch: pytest.MonkeyPatch, notified: list[str]
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_MAX_ATTEMPTS="2")
+    probe.resume = True
+    row = await _calls_row(bed, ("echo", {}))
+    await execute(
+        "UPDATE state_outbox SET status = 'running', claimed_by = 'dead', attempts = 2, calls_done = 1, "
+        "lease_until = now() - interval '1 second' WHERE id = %s",
+        (row,),
+    )
+    await run_calls(bed.svc, row)
+    assert await bed.status(row) is None
+    assert (probe.applied, notified) == ([], [])
 
 
 async def test_the_heartbeat_extends_the_lease_while_the_call_runs(

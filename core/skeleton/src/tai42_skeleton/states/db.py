@@ -67,7 +67,10 @@ class StatesSettings(TaiBaseSettings):
     outbox_max_attempts: int = Field(
         default=5,
         gt=0,
-        description="Attempts in all a pending state write or deferred call gets when it fails with a transient error.",
+        description=(
+            "Attempts in all a pending state write or deferred call gets when it fails with a transient error; "
+            "a deferred call's interrupted run counts as one."
+        ),
     )
     outbox_retry_base_seconds: float = Field(
         default=1.0,

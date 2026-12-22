@@ -385,11 +385,14 @@ class _OutboxStore(_StoreBase):
             return None if row is None else max(0.0, row["retry_in"] or 0.0)
 
     async def outbox_fail(self, row_id: int, *, phase: str, error: str, claim: str | None) -> bool:
-        """Fail row ``row_id`` outright (``running`` under ``claim``); ``False`` when the claim no longer holds."""
+        """Fail row ``row_id`` outright (``running`` under ``claim``); ``False`` when the claim no longer holds.
+
+        The claim ran no call, so it is not counted among the row's attempts.
+        """
         async with self._write_cursor(None) as cur:
             await cur.execute(
                 "UPDATE state_outbox SET status = 'failed', failed_phase = %s, failed_at = clock_timestamp(), "
-                "last_error = %s, claimed_by = NULL, lease_until = NULL "
+                "attempts = attempts - 1, last_error = %s, claimed_by = NULL, lease_until = NULL "
                 "WHERE id = %s AND status = 'running' AND claimed_by = %s",
                 (phase, error, row_id, claim),
             )

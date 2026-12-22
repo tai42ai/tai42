@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import json
 from contextlib import AsyncExitStack
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import ErrorKind
@@ -20,7 +20,7 @@ from tai42_contract.states.errors import DeferredCallRefusedError
 from tai42_contract.states.models import StateContext
 from tai42_contract.tools import TOOL_EXTRA_IDEMPOTENCY_KEY, TOOL_META_CRASH_RESUME
 from tai42_kit.monitoring import RunTraceRoot, open_lineage_span
-from tai42_kit.utils.data.mcp_output_util import extract_tool_error, tool_has_error
+from tai42_kit.utils.data.mcp_output_util import extract_tool_error
 
 from tai42_skeleton.authz.execution_identity import capture_fire_identity
 from tai42_skeleton.connectors.token_injection import connector_error_payload
@@ -28,7 +28,14 @@ from tai42_skeleton.interactions.continuation_frame import CONTINUATION_DOOR, co
 from tai42_skeleton.states.context import current_state_context, state_context
 from tai42_skeleton.states.outbox.calls import register_deferred_call_kind
 from tai42_skeleton.tools.attribution import get_run_attribution, run_attribution, stamp_run_attribution
+from tai42_skeleton.tools.binding.door_call import InProcessCall
 from tai42_skeleton.tools.binding.errors import UnknownToolError
+from tai42_skeleton.tools.binding.in_process_run import is_failed_result
+
+if TYPE_CHECKING:
+    from fastmcp.tools.base import Tool
+
+    from tai42_skeleton.tools.dispatch_scope import DispatchScope
 
 
 class DeferredCallErrorResultError(Exception):
@@ -53,6 +60,17 @@ def _answered_error(tool: str, result: Any) -> DeferredCallErrorResultError:
     if kind is None or not isinstance(message, str):
         return DeferredCallErrorResultError(tool, text, ErrorKind.UNKNOWN)
     return DeferredCallErrorResultError(tool, message, kind)
+
+
+class _DeferredToolCall(InProcessCall):
+    """The in-process call of a deferred tool; :attr:`failed` says whether what its body returned is a failed result."""
+
+    failed = False
+
+    async def settle(self, scope: DispatchScope, tool: Tool, returned: Any, value: Any) -> None:
+        """Note whether ``returned`` is a failed result, then record ``value``."""
+        self.failed = is_failed_result(returned)
+        await super().settle(scope, tool, returned, value)
 
 
 class ToolCallKind:
@@ -126,16 +144,20 @@ class ToolCallKind:
                 lineage = stack.enter_context(
                     open_lineage_span(f"deferred-call:{tool}", parent=parent, input_=payload["arguments"])
                 )
-            result = await tai42_app.tools.run_tool(
-                tool, payload["arguments"], extras={TOOL_EXTRA_IDEMPOTENCY_KEY: idempotency_key}
+            from tai42_skeleton.app.instance import build_app
+
+            app = build_app()
+            call = _DeferredToolCall(tool, app.fastmcp)
+            result = await app._tool_binding.run_tool(
+                tool, payload["arguments"], extras={TOOL_EXTRA_IDEMPOTENCY_KEY: idempotency_key}, door_call=call
             )
             outcome = await tai42_app.interactions.normalise_started(result)
             if outcome.kind in ("asks", "parked"):
                 raise DeferredCallRefusedError(
                     f"deferred call {tool!r} parked; a call after the reply cannot wait for an answer"
                 )
-            if tool_has_error(outcome.result):
-                raise _answered_error(tool, outcome.result)
+            if call.failed:
+                raise _answered_error(tool, result)
             if lineage is not None:
                 lineage.record_output(result)
 

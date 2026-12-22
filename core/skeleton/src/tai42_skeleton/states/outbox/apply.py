@@ -31,11 +31,11 @@ from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.states.db import states_settings
 from tai42_skeleton.states.service.staging import staged_from_outbox
 
-from .calls import deferred_call_kind
+from .calls import DeferredCallKind, deferred_call_kind
 from .keys import record_key
 from .loud import report_failed
 from .metrics import outbox_metrics
-from .models import OutboxRow, RowApply
+from .models import OutboxCall, OutboxRow, RowApply
 
 if TYPE_CHECKING:
     from psycopg import AsyncConnection
@@ -282,8 +282,8 @@ class _ClaimLostError(Exception):
     """The calls claim was taken over by another runner."""
 
 
-class _NotResumableError(Exception):
-    """The call a lapsed claim interrupted may not be run again."""
+class _NotRunAgainError(Exception):
+    """The call a lapsed claim interrupted is not run again; the message is the save's error."""
 
 
 @dataclass(slots=True)
@@ -298,10 +298,10 @@ async def run_calls(service: _StatesServiceBase, row_id: int) -> None:
 
     No claim (another runner holds it, an older row on its subjects is outstanding, or it is not
     due) is a no-op. A call a lapsed claim interrupted is re-run only when its kind reports it
-    resumable; otherwise the row fails. The end of a claimed call is recorded on the row, with three
-    exceptions: a run that is itself cancelled, or whose store cannot be reached to record the end,
-    leaves the row claimed until its lease lapses; a run whose claim another runner took leaves the
-    row to that runner.
+    resumable and an attempt remains; otherwise the row fails. The end of a claimed call is recorded
+    on the row, with three exceptions: a run that is itself cancelled, or whose store cannot be
+    reached to record the end, leaves the row claimed until its lease lapses; a run whose claim
+    another runner took leaves the row to that runner.
     """
     store = service._store
     me = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex}"
@@ -313,12 +313,26 @@ async def run_calls(service: _StatesServiceBase, row_id: int) -> None:
     await _run_under_claim(store, row, previous, me, lease)
 
 
-async def _fail_interrupted(store: PostgresStatesStore, row_id: int, target: str, claim: str) -> None:
-    """Fail a row whose call was interrupted before its end was recorded and whose kind cannot re-run it."""
-    error = (
-        f"deferred call {target!r} was interrupted before its end was recorded, "
-        "and its tool does not declare crash-resume"
-    )
+async def _refuse_another_run(kind: DeferredCallKind, call: OutboxCall, attempts: int) -> None:
+    """Raise unless the interrupted ``call`` may run again: its kind reports it resumable and an attempt remains.
+
+    ``attempts`` counts the claim that asks.
+    """
+    if not await kind.resumable(call.payload):
+        raise _NotRunAgainError(
+            f"deferred call {call.target!r} was interrupted before its end was recorded, "
+            "and its tool does not declare crash-resume"
+        )
+    allowed = states_settings().outbox_max_attempts
+    if attempts > allowed:
+        raise _NotRunAgainError(
+            f"deferred call {call.target!r} was interrupted on attempt {attempts - 1} of {allowed} "
+            "before its end was recorded, and no attempts remain"
+        )
+
+
+async def _fail_interrupted(store: PostgresStatesStore, row_id: int, error: str, claim: str) -> None:
+    """Fail a row whose interrupted call is not run again."""
     if await store.outbox_fail(row_id, phase="calls", error=error, claim=claim):
         outbox_metrics().failed.labels("calls").inc()
         failed = await store.outbox_row(row_id)
@@ -347,8 +361,8 @@ async def _run_under_claim(store: PostgresStatesStore, row: OutboxRow, previous:
         own = DeferredCallCancelledError(at.target)
         own.__cause__ = exc
         await _attempt_failed(store, row.id, "calls", own, claim=claim)
-    except _NotResumableError:
-        await _fail_interrupted(store, row.id, at.target, claim)
+    except _NotRunAgainError as exc:
+        await _fail_interrupted(store, row.id, str(exc), claim)
     except _ClaimLostError:
         logger.exception("states outbox: pending save %s lost its calls claim to another runner", row.id)
     except Exception as exc:
@@ -368,9 +382,8 @@ async def _run_claimed(store: PostgresStatesStore, row: OutboxRow, previous: str
         call = row.calls[index]
         at.target = call.target
         kind = deferred_call_kind(call.kind)
-        interrupted = previous == "running" and index == row.calls_done
-        if interrupted and not await kind.resumable(call.payload):
-            raise _NotResumableError
+        if previous == "running" and index == row.calls_done:
+            await _refuse_another_run(kind, call, row.attempts)
         with outbox_apply_scope(row.id, subject_keys, claim):
             await kind.apply(call.payload, idempotency_key=f"{row.id}:{index}")
         if not await store.outbox_call_done(row.id, claim):

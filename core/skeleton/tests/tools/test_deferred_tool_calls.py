@@ -9,6 +9,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from mcp.types import CallToolResult, TextContent
 from tai42_contract.app import tai42_app
 from tai42_contract.errors import error_kind
 from tai42_contract.monitoring import (
@@ -40,6 +41,8 @@ from tai42_skeleton.states.outbox.calls import deferred_call_kind
 from tai42_skeleton.tools import deferred as deferred_mod
 from tai42_skeleton.tools.attribution import get_run_attribution, run_attribution
 from tai42_skeleton.tools.binding.errors import UnknownToolError
+from tai42_skeleton.tools.dispatch_scope import DispatchScope
+from tai42_skeleton.tools.run_value import serialize_tool_result
 
 from .._fakes.access_control_gate import set_execution_gate
 from .._fakes.caller_identity import hold_keys_without_store
@@ -69,7 +72,7 @@ class _Tools:
             raise UnknownToolError(name)
         return self.known[name]
 
-    async def run_tool(self, name: str, arguments: dict[str, Any], *, extras: Any = None) -> Any:
+    async def run_tool(self, name: str, arguments: dict[str, Any], *, extras: Any = None, door_call: Any) -> Any:
         trace = get_ambient_trace_context()
         self.runs.append(
             {
@@ -85,7 +88,9 @@ class _Tools:
         )
         if self.error is not None:
             raise self.error
-        return self.result
+        value = serialize_tool_result(self.result)
+        await door_call.settle(DispatchScope(), None, self.result, value)
+        return value
 
 
 class _Interactions:
@@ -97,9 +102,11 @@ class _Interactions:
 
 
 @pytest.fixture
-def tools(recording_monitoring: RecordingMonitoring) -> Iterator[_Tools]:
+def tools(recording_monitoring: RecordingMonitoring, monkeypatch: pytest.MonkeyPatch) -> Iterator[_Tools]:
     registry = _Tools({"echo": SimpleNamespace(meta={}), "durable": SimpleNamespace(meta={"tai42/crash_resume": True})})
     monitoring = SimpleNamespace(active=recording_monitoring)
+    process_app = SimpleNamespace(fastmcp=None, _tool_binding=registry)
+    monkeypatch.setattr("tai42_skeleton.app.instance.build_app", lambda: process_app)
     with tai42_app.bound(SimpleNamespace(tools=registry, interactions=_Interactions("result"), monitoring=monitoring)):
         yield registry
 
@@ -233,9 +240,9 @@ async def test_a_raising_target_leaves_the_deferred_call_span_at_error(
     assert deferred["span"].ended
 
 
-def _error_result(text: str) -> dict[str, Any]:
-    """The envelope ``run_tool`` hands back for a tool's error result."""
-    return {"content": [{"type": "text", "text": text}], "isError": True}
+def _error_result(text: str) -> CallToolResult:
+    """A failed call's result, as a mounted tool's body returns it."""
+    return CallToolResult(content=[TextContent(type="text", text=text)], isError=True)
 
 
 def _structured(**payload: Any) -> str:

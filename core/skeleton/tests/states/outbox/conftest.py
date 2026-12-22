@@ -30,6 +30,7 @@ from tai42_kit.clients.impl.postgres import PostgresClient
 from tai42_kit.db import apply_migrations, component_store_settings
 from tai42_kit.settings import reset_all_settings
 
+from tai42_skeleton.db.discovery import skeleton_entry
 from tai42_skeleton.states import db as states_db
 from tai42_skeleton.states import service as service_mod
 from tai42_skeleton.states.context import current_state_context, state_context
@@ -38,9 +39,11 @@ from tai42_skeleton.states.outbox import drain as drain_mod
 from tai42_skeleton.states.outbox import enqueue as enqueue_mod
 from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox import sweep as sweep_mod
+from tai42_skeleton.states.outbox.apply import run_calls
 from tai42_skeleton.states.service import StatesService
 
 from ..._env_gated_tiers import require_real_pg
+from ..._fakes.mcp_surface import remove_every_surface_tool
 from ..._held_door import held_door
 
 SCHEMA = {"type": "object", "properties": {"n": {"type": "integer"}, "note": {"type": "string"}}}
@@ -160,6 +163,28 @@ async def bed(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[OutboxBed]:
     await execute("DELETE FROM state_writes WHERE state = %s", (state,))
     await execute("DELETE FROM state_records WHERE state = %s", (state,))
     await execute("DELETE FROM state_declarations WHERE name = %s", (state,))
+
+
+@pytest.fixture
+async def surface(bed: OutboxBed) -> AsyncIterator[None]:
+    """The runs index's tables, and the app's server with no tool before and after."""
+    await apply_migrations([skeleton_entry()])
+    await remove_every_surface_tool()
+    yield
+    await remove_every_surface_tool()
+
+
+async def run_deferred(bed: OutboxBed, tool: str) -> int:
+    """Defer one call to ``tool``, bound on the app's server, and run it; the save's id."""
+    ctx = StateContext(
+        door="api:tools",
+        candidates=SubjectCandidates(target_kind="agent", target_name="a", by_kind={"thread": "A"}),
+        thread=None,
+    )
+    with state_context(ctx):
+        row = await bed.enqueue(calls=((tool, {}),))
+    await run_calls(bed.svc, row)
+    return row
 
 
 @pytest.fixture
