@@ -42,7 +42,8 @@ def tool_body(tool: Tool) -> Callable[..., Any] | None:
 def connector_of(manifest: Manifest, fn: Callable[..., Any]) -> str | None:
     """The connector the ``tools`` row of ``fn``'s module names, or ``None``.
 
-    An object is served by its ``__call__``, which another module may have written: the object's module is read.
+    An object is served by its bound ``__call__``, which another module may have written: the object's ``__module__`` is
+    read. Whatever ``functools.wraps`` or ``functools.update_wrapper`` made has the module of what it wraps.
     """
     declared = fn.__self__ if inspect.ismethod(fn) and fn.__name__ == "__call__" else fn
     return manifest.connector_of_module(getattr(declared, "__module__", "") or "")

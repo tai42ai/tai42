@@ -157,6 +157,15 @@ def test_an_extension_that_returns_an_objects_own_name_is_refused() -> None:
         _served(_OBJECTS, "called_object", {"number": 3}, ("keeps_name",))
 
 
+@pytest.mark.parametrize("extension", ["writes_hint", "writes_signature", "returns_handed"])
+@pytest.mark.parametrize(("module", "tool"), [(_POSTPONED, "number_of"), (_OBJECTS, "called_object")])
+def test_a_wrapper_that_changes_the_arguments_through_what_it_is_handed_is_refused(
+    module: str, tool: str, extension: str
+) -> None:
+    with pytest.raises(Exception, match=f"'{extension}' changed the schema of tool '{tool}'"):
+        _served(module, tool, {}, (extension,))
+
+
 @pytest.mark.parametrize("extension", ["presents", "sigwrap"])
 def test_a_branch_of_an_object_is_described_as_its_tool_is(extension: str) -> None:
     served, branch, _ = _served(_OBJECTS, "undescribed_object", {"number": 3}, (extension,))

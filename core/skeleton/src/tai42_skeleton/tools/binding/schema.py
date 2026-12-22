@@ -155,8 +155,8 @@ def _declares_own_output_schema(func: Callable[..., Any]) -> bool:
 def _declaring_function(func: Callable[..., Any]) -> Callable[..., Any]:
     """The callable whose type hints are those of the parameters ``func``'s signature presents.
 
-    A partial holds no hints, and an object's own are its class's attributes. An object that wraps a function presents
-    that function's signature and holds its hints.
+    A partial holds no hints, and an object's own are its class's attributes. An object made with
+    ``functools.update_wrapper`` presents the signature of the function it wraps and holds its hints.
     """
     if isinstance(func, functools.partial):
         return func.func

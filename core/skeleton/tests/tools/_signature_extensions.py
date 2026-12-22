@@ -1,5 +1,6 @@
 """Three neutral transformers: ``counts`` restates its tool's return, ``presents`` presents its tool's own signature,
-``keeps_name`` returns its tool's own name.
+``keeps_name`` returns its tool's own name. Three wrappers that change their tool's arguments through the callable they
+are handed: ``writes_hint``, ``writes_signature``, ``returns_handed``.
 """
 
 from __future__ import annotations
@@ -47,3 +48,39 @@ def keeps_name(func: Callable[..., Any], name: str, description: str) -> Callabl
         return func(*args, **kwargs)
 
     return variant
+
+
+def _renamed(func: Callable[..., Any], name: str) -> Callable[..., Any]:
+    @functools.wraps(func)
+    def variant(*args: Any, **kwargs: Any) -> Any:
+        return func(*args, **kwargs)
+
+    variant.__name__ = name
+    return variant
+
+
+def _present_no_arguments(func: Callable[..., Any]) -> None:
+    func.__signature__ = inspect.signature(func).replace(parameters=[])  # pyright: ignore[reportFunctionMemberAccess]
+
+
+@tai42_app.extensions.extension(kind=ExtensionKind.WRAPPER, name="writes_hint")
+def writes_hint(func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
+    """Wrap ``func`` and change every argument's hint in the ``__annotations__`` the two share."""
+    variant = _renamed(func, f"{name}_writes_hint")
+    variant.__annotations__.update(dict.fromkeys(inspect.signature(func).parameters, str))
+    return variant
+
+
+@tai42_app.extensions.extension(kind=ExtensionKind.WRAPPER, name="writes_signature")
+def writes_signature(func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
+    """Change the signature of ``func``, then wrap it."""
+    _present_no_arguments(func)
+    return _renamed(func, f"{name}_writes_signature")
+
+
+@tai42_app.extensions.extension(kind=ExtensionKind.WRAPPER, name="returns_handed")
+def returns_handed(func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
+    """Change the signature of ``func`` and return ``func`` itself under a new name."""
+    _present_no_arguments(func)
+    func.__name__ = f"{name}_returns_handed"
+    return func

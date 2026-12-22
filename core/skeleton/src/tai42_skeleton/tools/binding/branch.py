@@ -137,11 +137,12 @@ def combo_layers(
             )
         if kind.relocates_execution:
             relocating_name = ext_name
-        # Wrapper schema enforcement compares against what this
-        # extension received, not the original tool, so a
-        # transformer->wrapper stack is judged against the
-        # transformer's composed schema.
-        handed = handed_callable(curr_func)
+        # Capture the layer's INPUT function: wrapper schema
+        # enforcement compares against what this extension received,
+        # not the original tool, so a transformer->wrapper stack is
+        # judged against the transformer's composed schema.
+        prev_func = curr_func
+        handed = handed_callable(prev_func)
         # Author config is threaded (by keyword) only to a factory that
         # declares a settings schema (registration ties the schema to the
         # ``config`` parameter); a config-agnostic factory keeps its
@@ -157,7 +158,9 @@ def combo_layers(
                 "Extensions must return a new name to create a branch."
             )
 
-        _enforce_extension_schema(ext_name, kind, extension_func, handed, curr_func, prepared.orig_name)
+        # The extension may have written to the callable it was handed: the check reads one it never held.
+        received = handed_callable(prev_func)
+        _enforce_extension_schema(ext_name, kind, extension_func, received, curr_func, prepared.orig_name)
 
         stack_preserves_output = stack_preserves_output and kind.preserves_output_shape
         stack_pauses = stack_pauses or extension_registry.pauses(extension)
