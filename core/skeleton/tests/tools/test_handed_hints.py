@@ -11,6 +11,7 @@ from fastmcp import Client
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.tools.binding.call_connection import connector_of
 
 from .._fakes.mcp_surface import clean_server
 
@@ -138,6 +139,41 @@ def test_an_object_is_extended_as_it_is_served(
 
     assert branch.parameters == served.parameters
     assert answered == answer
+
+
+def test_an_object_and_its_branch_use_the_connector_their_tools_row_names() -> None:
+    served, branch, answered = _served(_OBJECTS, "inheriting_object", {"number": 3}, ("presents",))
+    manifest = Manifest.model_validate(
+        {"tools": [{"title": "objects", "module": _OBJECTS, "include": ["inheriting_object"], "connector": "acme"}]}
+    )
+
+    assert connector_of(manifest, served.fn) == "acme"
+    assert connector_of(manifest, branch.fn) == "acme"
+    assert answered == {"number": 9}
+
+
+def test_an_extension_that_returns_an_objects_own_name_is_refused() -> None:
+    with pytest.raises(Exception, match="Extension 'keeps_name' returned the same name 'called_object'"):
+        _served(_OBJECTS, "called_object", {"number": 3}, ("keeps_name",))
+
+
+@pytest.mark.parametrize("extension", ["presents", "sigwrap"])
+def test_a_branch_of_an_object_is_described_as_its_tool_is(extension: str) -> None:
+    served, branch, _ = _served(_OBJECTS, "undescribed_object", {"number": 3}, (extension,))
+
+    assert served.description == "Return ``number`` as it is."
+    assert branch.description == served.description
+
+
+@pytest.mark.parametrize("extension", ["presents", "sigwrap"])
+def test_a_branch_of_an_object_that_wraps_a_function_presents_that_function(extension: str) -> None:
+    _, branch, answered = _served(_OBJECTS, "decorated", {"number": 3}, (extension,), _by_a_client)
+
+    assert {name: "integer" in str(schema) for name, schema in branch.parameters["properties"].items()} == {
+        "number": True,
+        "limit": True,
+    }
+    assert answered == {"number": 3, "limit": None}
 
 
 @pytest.mark.parametrize(

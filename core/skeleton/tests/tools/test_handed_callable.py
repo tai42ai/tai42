@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import inspect
 from typing import Any
 
 import pytest
@@ -104,3 +105,43 @@ def test_a_partial_is_handed_with_the_types_of_its_parameters() -> None:
     handed = handed_callable(functools.partial(_times, factor=2))
 
     assert resolved_type_hints(handed) == {"number": int, "factor": int, "return": dict[str, int]}
+
+
+def _with_an_unannotated_parameter(number: int, label="x"):
+    return {"number": number, "label": label}
+
+
+def test_an_unannotated_parameter_is_handed_without_a_type() -> None:
+    assert resolved_type_hints(handed_callable(_with_an_unannotated_parameter)) == {"number": int}
+
+
+class _Unresolved:
+    """An object whose attribute bears its parameter's name, one of whose hints names nothing."""
+
+    number: str
+
+    async def __call__(self, number: int, other: _Nothing) -> None: ...  # noqa: F821  # pyright: ignore[reportUndefinedVariable]
+
+
+def test_an_object_is_handed_as_its_call_is_written_where_a_hint_does_not_resolve() -> None:
+    handed = handed_callable(_Unresolved())
+
+    assert handed.__annotations__ == {"number": "int", "other": "_Nothing", "return": "None"}
+    assert inspect.iscoroutinefunction(handed)
+
+
+class _Decorated:
+    """An object that presents the function it wraps."""
+
+    def __init__(self, func: Any) -> None:
+        functools.update_wrapper(self, func)
+        self._func = func
+
+    def __call__(self, **arguments: Any) -> Any:
+        return self._func(**arguments)
+
+
+def test_an_object_that_wraps_a_function_is_handed_with_the_types_of_that_function() -> None:
+    handed = handed_callable(_Decorated(_times))
+
+    assert handed.__annotations__ == {"number": int, "factor": int, "return": dict[str, int]}

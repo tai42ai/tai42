@@ -1,7 +1,10 @@
-"""Two neutral transformers: ``counts`` restates its tool's return, ``presents`` presents its tool's own signature."""
+"""Three neutral transformers: ``counts`` restates its tool's return, ``presents`` presents its tool's own signature,
+``keeps_name`` returns its tool's own name.
+"""
 
 from __future__ import annotations
 
+import functools
 import inspect
 from collections.abc import Callable
 from typing import Any
@@ -33,3 +36,14 @@ def presents(func: Callable[..., Any], name: str, description: str) -> Callable[
         func_name=f"{name}_presents",
         module_name=func.__module__,
     )
+
+
+@tai42_app.extensions.extension(kind=ExtensionKind.TRANSFORMER, name="keeps_name")
+def keeps_name(func: Callable[..., Any], name: str, description: str) -> Callable[..., Any]:
+    """Wrap ``func`` under the name it has."""
+
+    @functools.wraps(func)
+    def variant(*args: Any, **kwargs: Any) -> Any:
+        return func(*args, **kwargs)
+
+    return variant

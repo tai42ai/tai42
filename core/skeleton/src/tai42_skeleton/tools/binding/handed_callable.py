@@ -8,7 +8,7 @@ from typing import Any
 
 from fastmcp.tools.function_tool import FunctionTool
 
-from tai42_skeleton.tools.binding.schema import _resolved_signature
+from tai42_skeleton.tools.binding.schema import _declaring_function, _resolved_signature
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +47,10 @@ def handed_callable(func: Callable[..., Any]) -> Callable[..., Any]:
             return _read(returned)
         return _listed(returned)
 
-    handed = read_async if inspect.iscoroutinefunction(func) or inspect.isasyncgenfunction(func) else read
+    declaring = _declaring_function(func)
+    is_async = inspect.iscoroutinefunction(declaring) or inspect.isasyncgenfunction(declaring)
+    handed = read_async if is_async else read
+    handed.__annotations__ = getattr(declaring, "__annotations__", {})
     try:
         # A branch built with makefun lives in makefun's namespace, where a hint left as a string names nothing.
         signature = _resolved_signature(func)

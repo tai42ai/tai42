@@ -21,7 +21,11 @@ from tai42_skeleton.tools.binding.errors import ExtensionComboRefusedError
 from tai42_skeleton.tools.binding.extension_schema import _enforce_extension_schema
 from tai42_skeleton.tools.binding.handed_callable import handed_callable
 from tai42_skeleton.tools.binding.preset_tool import PresetTool
-from tai42_skeleton.tools.binding.schema import _called_function, _declares_own_output_schema, _derive_output_schema
+from tai42_skeleton.tools.binding.schema import (
+    _declares_own_output_schema,
+    _declaring_function,
+    _derive_output_schema,
+)
 from tai42_skeleton.tools.binding.secret_tool import _SecretRevealingTool
 from tai42_skeleton.tools.binding.state import _ToolBindingBase
 from tai42_skeleton.tools.binding.surface import add_surface_tool
@@ -133,11 +137,10 @@ def combo_layers(
             )
         if kind.relocates_execution:
             relocating_name = ext_name
-        # Capture the layer's INPUT function: wrapper schema
-        # enforcement compares against what this extension received,
-        # not the original tool, so a transformer->wrapper stack is
-        # judged against the transformer's composed schema.
-        prev_func = curr_func
+        # Wrapper schema enforcement compares against what this
+        # extension received, not the original tool, so a
+        # transformer->wrapper stack is judged against the
+        # transformer's composed schema.
         handed = handed_callable(curr_func)
         # Author config is threaded (by keyword) only to a factory that
         # declares a settings schema (registration ties the schema to the
@@ -154,7 +157,7 @@ def combo_layers(
                 "Extensions must return a new name to create a branch."
             )
 
-        _enforce_extension_schema(ext_name, kind, extension_func, prev_func, curr_func, prepared.orig_name)
+        _enforce_extension_schema(ext_name, kind, extension_func, handed, curr_func, prepared.orig_name)
 
         stack_preserves_output = stack_preserves_output and kind.preserves_output_shape
         stack_pauses = stack_pauses or extension_registry.pauses(extension)
@@ -207,7 +210,9 @@ class _BranchBindingMixin(_ToolBindingBase):
         """
         is_obj = isinstance(func, Tool)
         orig_name = kwargs.pop("name", None) or (func.name if is_obj else func.__name__)
-        orig_desc = kwargs.pop("description", None) or (func.description if is_obj else inspect.getdoc(func))
+        orig_desc = kwargs.pop("description", None) or (
+            func.description if is_obj else inspect.getdoc(func) or inspect.getdoc(_declaring_function(func))
+        )
 
         # The base tool's declared OUTPUT schema, which a shape-preserving branch that declares
         # none of its own inherits. A preset advertises its own; any other base's is
@@ -218,7 +223,7 @@ class _BranchBindingMixin(_ToolBindingBase):
             resolve_branch_base = partial(self._branch_base_callable, func)
             base_output_schema = func.output_schema
         else:
-            branch_base = self._branch_base_callable(func) if is_obj else _called_function(func)
+            branch_base = self._branch_base_callable(func) if is_obj else func
             resolve_branch_base = partial(_identity, branch_base)
             base_output_schema = _derive_output_schema(branch_base)
         # A prebuilt Tool object's behaviour hints, which its branches serve: a branch wraps the

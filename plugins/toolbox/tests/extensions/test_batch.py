@@ -134,6 +134,16 @@ def test_an_item_has_no_field_for_what_the_server_injects():
     assert {name: field.annotation for name, field in item_model.model_fields.items()} == {"n": int, "label": str}
 
 
+def _unresolved_tool(n: int, factor: "_Nothing" = Depends(_two)) -> int:  # noqa: B008, F821  # pyright: ignore[reportUndefinedVariable]
+    return n
+
+
+def test_an_items_types_do_not_need_an_injected_hint_to_resolve():
+    item_model = _item_model(batch(_unresolved_tool, "unresolved_tool", "desc"))
+
+    assert {name: field.annotation for name, field in item_model.model_fields.items()} == {"n": int}
+
+
 def _bind_counting_app(bind_fake_app) -> None:
     async def run_tool(key: str, arguments: dict[str, Any]) -> Any:
         if arguments.get("fail"):

@@ -152,12 +152,15 @@ def _declares_own_output_schema(func: Callable[..., Any]) -> bool:
     return schema is not None and not schema.get("x-fastmcp-wrap-result")
 
 
-def _called_function(func: Callable[..., Any]) -> Callable[..., Any]:
-    """What a call of ``func`` runs, as FastMCP takes it: the ``__call__`` of an object, else ``func`` itself.
+def _declaring_function(func: Callable[..., Any]) -> Callable[..., Any]:
+    """The callable whose type hints are those of the parameters ``func``'s signature presents.
 
-    The type hints of an object are its class's attributes, not the parameters its signature presents.
+    A partial holds no hints, and an object's own are its class's attributes. An object that wraps a function presents
+    that function's signature and holds its hints.
     """
-    if inspect.isroutine(func) or isinstance(func, functools.partial):
+    if isinstance(func, functools.partial):
+        return func.func
+    if inspect.isroutine(func) or hasattr(func, "__wrapped__"):
         return func
     return func.__call__
 
@@ -177,9 +180,7 @@ def _resolved_signature(func: Callable[..., Any]) -> inspect.Signature:
     tool's. An unannotated parameter keeps its empty annotation. An unresolvable hint raises
     loudly.
     """
-    func = _called_function(func)
-    # A partial presents its function's parameters and holds no hints of its own.
-    hints = resolved_type_hints(func.func if isinstance(func, functools.partial) else func)
+    hints = resolved_type_hints(_declaring_function(func))
     signature = inspect.signature(func)
     parameters = [
         param.replace(annotation=hints.get(param.name, param.annotation)) for param in signature.parameters.values()
