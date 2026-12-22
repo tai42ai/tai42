@@ -15,6 +15,7 @@ from tai42_kit.clients.base import PooledClient, is_loop_bound_runtime_error, re
 from tai42_kit.clients.error_kinds import stamp_mcp_error_kind
 from tai42_kit.clients.settings import mcp_client_settings
 from tai42_kit.transport import get_mcp_transport
+from tai42_kit.utils.uncancellable_wait import finish_through_cancellation
 
 # Connection kwargs a FastMCP client accepts. Anything else is rejected so it
 # can't silently split the pool key.
@@ -36,6 +37,14 @@ _DEAD_SESSION_ERROR_MARKERS = (
 # error on a nearby code cannot false-evict the pooled client.
 _SESSION_TERMINATED_CODE = 32600
 _SESSION_TERMINATED_MESSAGE = "Session terminated"
+
+
+async def _result_within(task: asyncio.Task[Client], budget: float) -> Client:
+    """The result of ``task``, or ``TimeoutError`` once ``budget`` seconds pass; ``task`` is never cancelled."""
+    done, _ = await asyncio.wait([task], timeout=budget)
+    if not done:
+        raise TimeoutError
+    return task.result()
 
 
 class FastMCPClient(PooledClient[Client]):
@@ -62,8 +71,8 @@ class FastMCPClient(PooledClient[Client]):
         #
         # Bound the connect/init: this runs inside the pooled per-key creation
         # lock, so an unbounded connect-stall would queue every same-config caller
-        # forever. wait_for cancels the inner enter on expiry, letting fastmcp
-        # unwind its partial transport state; nothing is registered in the pool.
+        # forever. A connect that does not succeed is ended, its transport closed,
+        # before its error is raised; nothing is registered in the pool.
         # Any build failure — the transport build (an invalid URL), the fastmcp
         # connect (__aenter__ raises RuntimeError on a down upstream) or the
         # connect timeout — is wrapped in ClientConnectError so the dispatch seam's
@@ -72,7 +81,7 @@ class FastMCPClient(PooledClient[Client]):
         timeout = mcp_client_settings().connect_timeout_seconds
         try:
             transport = get_mcp_transport(tai_config, uds_protocol=uds_protocol)
-            return await asyncio.wait_for(Client(transport).__aenter__(), timeout=timeout)
+            return await self._connect(Client(transport), timeout)
         except TimeoutError as exc:
             raise ClientConnectError(
                 "MCP client connect failed: connect/init did not complete within "
@@ -81,8 +90,39 @@ class FastMCPClient(PooledClient[Client]):
         except Exception as exc:
             raise ClientConnectError(f"MCP client connect failed: {exc}") from exc
 
+    async def _connect(self, client: Client, budget: float) -> Client:
+        """Enter ``client`` within ``budget`` seconds; a connect that does not succeed is ended before its error rises.
+
+        The wait never cancels the connect: fastmcp cuts the transport's close short on a cancelled one, and a
+        stdio server that ignores SIGTERM would outlive it.
+        """
+        connect = asyncio.create_task(client.__aenter__())
+        try:
+            return await _result_within(connect, budget)
+        except BaseException as failed:
+            what = "ending the MCP connect"
+            try:
+                await finish_through_cancellation(self._end_connect(client, connect), what=what)
+            except Exception as exc:
+                failed.add_note(f"{what} failed: {exc!r}")
+            raise
+
+    async def _end_connect(self, client: Client, connect: asyncio.Task[Client]) -> None:
+        """Close the transport, then end the connect task; a client that had connected after all is closed."""
+        try:
+            await client.transport.close()
+        finally:
+            connect.cancel()
+            await asyncio.wait([connect])
+            if not connect.cancelled() and connect.exception() is None:
+                await self._close(client)
+
     async def _close(self, client: Client):
-        await client.__aexit__(None, None, None)
+        # Leaving the session keeps a stdio server running; only its transport's close ends it.
+        try:
+            await client.__aexit__(None, None, None)
+        finally:
+            await client.transport.close()
 
     def _classify_error(self, exc: BaseException) -> None:
         stamp_mcp_error_kind(exc)

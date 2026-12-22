@@ -21,10 +21,12 @@ sequential lifespans in one process (enter -> exit -> enter) stay legal.
 
 Deliberately CLI-owned and absent here: root-logger configuration (an embedded
 app never touches the host's logging), the Prometheus multiprocess metrics
-environment (the embedded app serves its own in-app ``/metrics`` route in
-IN-PROCESS mode, rendering this process's default registry; it does not set up the
-MULTIPROCESS dir — a separate reader over a shared multiproc dir is yours to run),
-and process-fleet orchestration. Fleet config-reload fan-out is the app's internal
+environment (the embedded app serves its own in-app ``/metrics`` route, rendering
+this process's default registry or, where the host has set
+``PROMETHEUS_MULTIPROC_DIR``, the merged directory; it neither sets that variable nor
+wipes the directory), keeping the worker's inherited descriptors (its listening
+socket, its supervisor's pipes) from the processes it starts, and process-fleet
+orchestration. Fleet config-reload fan-out is the app's internal
 worker bus: an embedded worker joins it like any other process when
 ``TAI_BUS_REDIS_URL`` is set (the rules cannot count sibling processes in an
 embedded host, so set it in any multi-process embed). Sub-MCP registrations are

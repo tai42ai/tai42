@@ -334,12 +334,30 @@ async def test_mcp_create_rejects_unknown_kwarg():
         await mcp_mod.FastMCPClient()._create(config={"url": "http://h/mcp"}, bogus=1)
 
 
+class _FakeMCPTransport:
+    """A transport that notes its close, then raises ``failure`` where it has one."""
+
+    def __init__(self, failure: Exception | None = None):
+        self.closed = False
+        self._failure = failure
+
+    async def close(self):
+        self.closed = True
+        if self._failure is not None:
+            raise self._failure
+
+
 async def test_mcp_create_builds_client_from_transport(monkeypatch):
     captured = {}
+    transport = _FakeMCPTransport()
+
+    def _transport(cfg, uds_protocol):
+        captured["uds_protocol"] = uds_protocol
+        return transport
 
     class _FakeClient:
         def __init__(self, transport):
-            captured["transport"] = transport
+            self.transport = transport
 
         async def __aenter__(self):
             captured["entered"] = True
@@ -349,15 +367,31 @@ async def test_mcp_create_builds_client_from_transport(monkeypatch):
             captured["exited"] = True
 
     monkeypatch.setattr(mcp_mod, "Client", _FakeClient)
-    monkeypatch.setattr(mcp_mod, "get_mcp_transport", lambda cfg, uds_protocol: ("T", uds_protocol))
+    monkeypatch.setattr(mcp_mod, "get_mcp_transport", _transport)
 
     client = await mcp_mod.FastMCPClient()._create(
         config={"title": "srv", "config": {"url": "http://h/mcp"}}, uds_protocol="sse"
     )
     assert captured["entered"] is True
-    assert captured["transport"] == ("T", "sse")
+    assert client.transport is transport
+    assert captured["uds_protocol"] == "sse"
+    assert transport.closed is False
     await mcp_mod.FastMCPClient()._close(client)
     assert captured["exited"] is True
+    assert transport.closed is True
+
+
+async def test_mcp_close_closes_the_transport_of_a_session_whose_exit_raises():
+    class _RefusedClient:
+        transport = _FakeMCPTransport()
+
+        async def __aexit__(self, *a):
+            raise RuntimeError("the session ended with a refusal")
+
+    client = _RefusedClient()
+    with pytest.raises(RuntimeError, match="the session ended with a refusal"):
+        await mcp_mod.FastMCPClient()._close(cast(mcp_mod.Client, client))
+    assert client.transport.closed is True
 
 
 async def test_mcp_create_connect_timeout_raises_named(monkeypatch):
@@ -367,7 +401,7 @@ async def test_mcp_create_connect_timeout_raises_named(monkeypatch):
     # still names the env var, and the underlying TimeoutError is chained.
     class _BlockingClient:
         def __init__(self, transport):
-            pass
+            self.transport = transport
 
         async def __aenter__(self):
             await asyncio.Event().wait()  # never set -> blocks forever
@@ -376,7 +410,7 @@ async def test_mcp_create_connect_timeout_raises_named(monkeypatch):
             pass
 
     monkeypatch.setattr(mcp_mod, "Client", _BlockingClient)
-    monkeypatch.setattr(mcp_mod, "get_mcp_transport", lambda cfg, uds_protocol: "T")
+    monkeypatch.setattr(mcp_mod, "get_mcp_transport", lambda cfg, uds_protocol: _FakeMCPTransport())
     monkeypatch.setenv("MCP_CLIENT_CONNECT_TIMEOUT_SECONDS", "0.01")
     reset_all_settings()
     try:
@@ -395,7 +429,7 @@ async def test_mcp_create_connect_failure_raises_client_connect_error(monkeypatc
 
     class _FailingClient:
         def __init__(self, transport):
-            pass
+            self.transport = transport
 
         async def __aenter__(self):
             raise original
@@ -404,12 +438,31 @@ async def test_mcp_create_connect_failure_raises_client_connect_error(monkeypatc
             pass
 
     monkeypatch.setattr(mcp_mod, "Client", _FailingClient)
-    monkeypatch.setattr(mcp_mod, "get_mcp_transport", lambda cfg, uds_protocol: "T")
+    monkeypatch.setattr(mcp_mod, "get_mcp_transport", lambda cfg, uds_protocol: _FakeMCPTransport())
     with pytest.raises(ClientConnectError, match="connection refused") as excinfo:
         await mcp_mod.FastMCPClient()._create(config={"title": "srv", "config": {"url": "http://h/mcp"}})
     assert excinfo.value.__cause__ is original
     # A ClientConnectError is a ClientDisconnectedError, so seam handling catches both.
     assert isinstance(excinfo.value, ClientDisconnectedError)
+
+
+async def test_mcp_create_connect_failure_stands_when_closing_the_transport_fails_too(monkeypatch):
+    original = RuntimeError("Client failed to connect: connection refused")
+
+    class _FailingClient:
+        def __init__(self, transport):
+            self.transport = transport
+
+        async def __aenter__(self):
+            raise original
+
+    monkeypatch.setattr(mcp_mod, "Client", _FailingClient)
+    transport = _FakeMCPTransport(OSError("transport close boom"))
+    monkeypatch.setattr(mcp_mod, "get_mcp_transport", lambda cfg, uds_protocol: transport)
+    with pytest.raises(ClientConnectError, match="connection refused") as excinfo:
+        await mcp_mod.FastMCPClient()._create(config={"title": "srv", "config": {"url": "http://h/mcp"}})
+    assert excinfo.value.__cause__ is original
+    assert original.__notes__ == ["ending the MCP connect failed: OSError('transport close boom')"]
 
 
 async def test_mcp_create_invalid_url_raises_client_connect_error():
@@ -425,7 +478,7 @@ async def test_mcp_create_cancelled_propagates_unwrapped(monkeypatch):
     # _create; it must propagate as CancelledError, never as ClientConnectError.
     class _CancelledClient:
         def __init__(self, transport):
-            pass
+            self.transport = transport
 
         async def __aenter__(self):
             raise asyncio.CancelledError
@@ -434,7 +487,7 @@ async def test_mcp_create_cancelled_propagates_unwrapped(monkeypatch):
             pass
 
     monkeypatch.setattr(mcp_mod, "Client", _CancelledClient)
-    monkeypatch.setattr(mcp_mod, "get_mcp_transport", lambda cfg, uds_protocol: "T")
+    monkeypatch.setattr(mcp_mod, "get_mcp_transport", lambda cfg, uds_protocol: _FakeMCPTransport())
     with pytest.raises(asyncio.CancelledError):
         await mcp_mod.FastMCPClient()._create(config={"title": "srv", "config": {"url": "http://h/mcp"}})
 

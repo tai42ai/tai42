@@ -694,13 +694,13 @@ async def call_with_auth(
     return await with_managed_auth(config, transport, mcp_client, _call, tool_name=tool_name, connection=connection)
 
 
-async def evict_pooled_sessions(config: TaiMCPConfig, mcp_client: FastMCPClient) -> None:
-    """Close every pooled MCP session of the entry ``config`` names, whoever's credential keyed it.
+async def evict_pooled_sessions(title: str, mcp_client: FastMCPClient) -> None:
+    """Close every pooled MCP session of the entry ``title``, whoever's credential keyed it.
 
     A managed entry serves every principal with their own credential, so the pool holds one session
     per caller; each is the entry's by its title. A probe passes on a throwaway off-pool client, so a
     dead pooled session survives it; closing them forces each caller's next dispatch to build a
     fresh one. Nothing is resolved. A failed close raises once every session of the entry is dropped
-    and its close attempted; the reload op reports it.
+    and its close attempted; the reload or deregister op reports it.
     """
-    await mcp_client.close_where(lambda identity: identity.get("config", {}).get("title") == config.title)
+    await mcp_client.close_where(lambda identity: identity.get("config", {}).get("title") == title)

@@ -202,6 +202,59 @@ async def test_deregister_mcp_forgets_health():
     assert "svc" not in mcp_health._HEALTH
 
 
+def _recording_client(closed: list[dict[str, Any]], failure: Exception | None = None) -> type[FastMCPClient]:
+    """A pooled client over sessions that are their own config; a close notes its session, then raises ``failure``."""
+
+    class _RecordingClient(FastMCPClient):
+        async def _create(self, **kwargs: Any) -> Any:
+            return kwargs["config"]
+
+        async def _close(self, client: Any) -> None:
+            closed.append(client)
+            if failure is not None:
+                raise failure
+
+    return _RecordingClient
+
+
+async def test_deregister_closes_every_pooled_session_of_the_title_and_no_others(monkeypatch):
+    m = _Mixin()
+    m._mcp_bound_tools = {"svc": {"svc_t"}}
+    closed: list[dict[str, Any]] = []
+    client = _recording_client(closed)
+    monkeypatch.setattr(lifecycle_module, "FastMCPClient", client)
+    alice, bob = ({"title": "svc", "config": {"headers": {"authorization": caller}}} for caller in ("alice", "bob"))
+    other = {"title": "other"}
+    for config in (alice, bob, other):
+        async with client().current(config=config):
+            pass
+
+    out = await m._deregister_mcp("svc")
+
+    assert out == {"title": "svc", "status": "ok", "removed": ["svc_t"]}
+    assert closed == [alice, bob]
+    await client().close(config=other)
+
+
+async def test_deregister_raises_a_failed_close_with_the_tools_already_gone(monkeypatch):
+    m = _Mixin()
+    m._mcp_bound_tools = {"svc": {"svc_t"}}
+    unregistered: list[str] = []
+    m._tool_registry.unregister_tool_base = lambda name: (unregistered.append(name), [])[1]  # type: ignore[method-assign]
+    client = _recording_client([], httpx.ConnectError("no route to host"))
+    monkeypatch.setattr(lifecycle_module, "FastMCPClient", client)
+    async with client().current(config={"title": "svc"}):
+        pass
+
+    with pytest.raises(ExceptionGroup) as raised:
+        await m._deregister_mcp("svc")
+
+    assert [str(error) for error in raised.value.exceptions] == ["no route to host"]
+    assert "svc" not in m._mcp_bound_tools
+    assert unregistered == ["svc_t"]
+    assert m.preset_manager.reconciled == [{"svc_t"}]  # pyright: ignore[reportAttributeAccessIssue]
+
+
 async def test_deregister_driven_from_a_job_loop_reconciles_on_the_serving_loop(monkeypatch):
     """The deregister reconcile takes the ``PresetManager`` locks on the SERVING
     loop, not the loop of the in-process job that drove the door, because the door's
