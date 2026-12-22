@@ -1,6 +1,6 @@
 {
   "name": "@tai42/e2e-playwright-target",
-  "version": "0.0.0",
+  "version": "1.0.0",
   "description": "Point a Playwright suite at a running tai42 stack: name the stack, declare what each test needs, and leave out of the run the tests the stack cannot serve.",
   "license": "Apache-2.0",
   "author": "tai42 <oss@tai42.ai>",
