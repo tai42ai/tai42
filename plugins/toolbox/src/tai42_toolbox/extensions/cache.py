@@ -43,10 +43,9 @@ def cache(func, name, description):
                 if value is not MISS:
                     return value
 
-                if inspect.iscoroutinefunction(func):
-                    result = await func(*args, **kwargs)
-                else:
-                    result = func(*args, **kwargs)
+                result = func(*args, **kwargs)
+                if inspect.isawaitable(result):
+                    result = await result
 
                 # Only a successful result is memoized. A failed tool is handed back as an MCP
                 # ``isError`` result (the platform returns it, it does not raise), and caching it

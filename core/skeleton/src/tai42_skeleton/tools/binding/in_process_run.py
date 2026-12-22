@@ -171,13 +171,29 @@ async def preset_return(tool: PresetTool, returned: Any) -> Any:
     if _passes_the_stages(returned) or not _stages(tool):
         return returned
     value = await in_process_answer(tool.name, tool, returned)
-    if output_mapped(tool, returned):
-        return value
+    return value if output_mapped(tool, returned) else _handed_on(returned, value)
+
+
+def checked_return(name: str, returned: Any, check: Callable[[Any], None]) -> Any:
+    """What an extension of the tool ``name`` hands on of ``returned``, its value passed by ``check``.
+
+    What no preset stage reads is no answer to check, and is handed on as it is.
+    """
+    if _passes_the_stages(returned):
+        return returned
+    value = tool_run_value(name, returned)
+    check(value)
+    return _handed_on(returned, value)
+
+
+def _handed_on(returned: Any, value: Any) -> Any:
+    """``value``, reduced from ``returned``, as a return: each content block kept, a ``ToolResult`` as itself."""
     return returned if isinstance(returned, ToolResult) else content_form(returned, value)
 
 
 __all__ = [
     "InProcessBody",
+    "checked_return",
     "in_process_answer",
     "in_process_body",
     "is_failed_result",

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import functools
+from collections.abc import AsyncIterator, Callable, Iterator
 from typing import Any
 
 from tai42_contract.app import tai42_app
@@ -31,6 +33,41 @@ def mapping():
 async def mapping_async():
     """Return a map over three numbers from a coroutine."""
     return map(int, "012")
+
+
+def _unawaited(func: Callable[..., Any]) -> Callable[..., Any]:
+    """The plain function that returns what ``func`` returns, a coroutine left for its caller to await."""
+
+    @functools.wraps(func)
+    def call(*args: Any, **kwargs: Any) -> Any:
+        return func(*args, **kwargs)
+
+    return call
+
+
+@tai42_app.tools.tool
+@_unawaited
+async def coroutine_of_a_list():
+    """Return a coroutine of three numbers."""
+    return [0, 1, 2]
+
+
+@tai42_app.tools.tool
+@_unawaited
+async def coroutine_of_a_map() -> Iterator[int]:
+    """Return a coroutine of a map over three numbers."""
+    return map(int, "012")
+
+
+@tai42_app.tools.tool
+def async_generator() -> AsyncIterator[int]:
+    """Return an async generator of three numbers."""
+
+    async def numbers() -> AsyncIterator[int]:
+        for number in range(3):
+            yield number
+
+    return numbers()
 
 
 @tai42_app.tools.tool

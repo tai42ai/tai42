@@ -1,5 +1,5 @@
-"""Two neutral wrappers: ``keeps`` keeps the return it was handed and reads it in full before handing it on;
-``iterates`` answers an iterator over the items of the return.
+"""Three neutral wrappers: ``keeps`` keeps the return it was handed and reads it in full before handing it on,
+``keeps_as_set`` does so and takes settings; ``iterates`` answers an iterator over the items of the return.
 """
 
 from __future__ import annotations
@@ -37,6 +37,16 @@ def keeps(func: Callable[..., Any], name: str, description: str) -> Callable[...
         return returned
 
     variant.__name__ = f"{name}_keeps"
+    return variant
+
+
+@tai42_app.extensions.extension(kind=ExtensionKind.WRAPPER, name="keeps_as_set", config_schema={"type": "object"})
+def keeps_as_set(
+    func: Callable[..., Any], name: str, description: str, config: dict[str, Any] | None
+) -> Callable[..., Any]:
+    """Branch ``func`` into ``<name>_keeps_as_set``. Accepts any settings."""
+    variant = keeps(func, name, description)
+    variant.__name__ = f"{name}_keeps_as_set"
     return variant
 
 

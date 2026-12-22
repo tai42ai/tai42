@@ -171,7 +171,8 @@ def _resolved_signature(func: Callable[..., Any]) -> inspect.Signature:
     parameters = [
         param.replace(annotation=hints.get(param.name, param.annotation)) for param in signature.parameters.values()
     ]
+    declared = signature.return_annotation
+    # ``get_type_hints`` answers a ``None`` return as ``NoneType``, which FastMCP advertises an output schema for.
     return signature.replace(
-        parameters=parameters,
-        return_annotation=hints.get("return", signature.return_annotation),
+        parameters=parameters, return_annotation=None if declared is None else hints.get("return", declared)
     )

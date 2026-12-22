@@ -102,3 +102,17 @@ def test_wrapper_supports_sync_tools(monkeypatch):
 
     wrapped = proxy(tool, "tool", "desc")
     assert asyncio.run(wrapped("hi")) == "HI"
+
+
+def test_an_awaitable_a_plain_tool_returns_runs_with_the_route_active(monkeypatch):
+    _settings(monkeypatch, pool=["http://pool-proxy.example:8080"])
+
+    async def answer() -> object:
+        return active_route.get()
+
+    def tool(text: str):
+        return answer()
+
+    routed = asyncio.run(proxy(tool, "tool", "desc")("hi"))
+    assert isinstance(routed, RouteConfig)
+    assert routed.proxy_host == "pool-proxy.example"

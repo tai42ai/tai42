@@ -6,10 +6,12 @@ the tool's callable, its current name, and its description, and returns a
 NEW-NAMED callable that the platform binds as a branch tool ALONGSIDE the
 original. :class:`ExtensionFactory` names that shape.
 
-An iterator the tool returns, a tool that yields among them, reaches the
-extension as the list of its items. An iterator inside a returned value, and an
-async generator a plain function returns, reaches it unread: the first reader
-empties it.
+The callable an extension is handed presents the tool's hints as types. An
+iterator the tool returns, a tool that yields among them, reaches the extension
+as the list of its items. A plain function may return an awaitable: an extension
+awaits what is awaitable before it reads the return. An iterator inside a
+returned value reaches it unread, and the first reader empties it: an extension
+that reads the answer reads it through ``app.tools.checked_return``.
 
 Per-kind rules (keyed by :class:`ExtensionKind` properties, never by member):
 

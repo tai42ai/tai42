@@ -1,4 +1,4 @@
-"""An extension is handed an iterator its tool returns as the list of its items, whatever reads it afterwards."""
+"""An extension is handed the finished return of its tool, an iterator as the list of its items."""
 
 from __future__ import annotations
 
@@ -15,7 +15,9 @@ from .._fakes.mcp_surface import clean_server
 
 pytestmark = pytest.mark.usefixtures("process_app_bound", clean_server.__name__, "door_context", "as_the_platform")
 
+_MONITOR = "tai42_skeleton.extensions.builtin.monitor"
 _READ_ONCE = ["yielding", "yielding_async", "mapping", "mapping_async"]
+_AWAITABLE = ["coroutine_of_a_list", "coroutine_of_a_map", "async_generator"]
 
 
 @pytest.fixture(autouse=True)
@@ -28,11 +30,11 @@ def _answer(tool: str, *combo: str, **arguments: Any) -> Any:
     """The answer of ``tool``'s branch under ``combo``, run by name."""
     manifest = Manifest.model_validate(
         {
-            "extensions_modules": ["tests.tools._returned_iterator_extensions", "tests.presets._ext_fixtures"],
+            "extensions_modules": ["tests.tools._handed_callable_extensions", "tests.presets._ext_fixtures", _MONITOR],
             "tools": [
                 {
                     "title": "read_once",
-                    "module": "tests.tools._returned_iterator_fixtures",
+                    "module": "tests.tools._handed_callable_fixtures",
                     "include": [tool],
                     "extensions": {tool: [list(combo)]},
                 }
@@ -48,10 +50,20 @@ def _answer(tool: str, *combo: str, **arguments: Any) -> Any:
 
 
 @pytest.mark.parametrize("combo", [("keeps",), ("keeps", "exta")], ids=["alone", "under_another"])
-@pytest.mark.parametrize("tool", _READ_ONCE)
-def test_a_return_read_only_once_is_handed_as_its_list(tool: str, combo: tuple[str, ...]) -> None:
+@pytest.mark.parametrize("tool", [*_READ_ONCE, *_AWAITABLE])
+def test_a_return_is_handed_finished(tool: str, combo: tuple[str, ...]) -> None:
     assert _answer(tool, *combo) == [0, 1, 2]
     assert RETURNS == [[0, 1, 2]]
+
+
+def test_an_extension_with_settings_is_handed_the_list() -> None:
+    assert _answer("yielding", "keeps_as_set") == [0, 1, 2]
+    assert RETURNS == [[0, 1, 2]]
+
+
+@pytest.mark.parametrize("tool", _AWAITABLE)
+def test_monitor_answers_a_plain_function_that_returns_an_awaitable(tool: str) -> None:
+    assert _answer(tool, "monitor") == [0, 1, 2]
 
 
 def test_a_failure_while_yielding_is_met_by_the_extension() -> None:
