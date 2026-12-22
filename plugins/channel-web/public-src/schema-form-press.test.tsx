@@ -1,11 +1,11 @@
-import { act, cleanup, render, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { FormCard } from '@/form-card';
 import { mountRoot, okUpdate, reactions } from '@/form-reaction.test-support';
 import { formQuestion, renderCard } from '@/question-card.test-support';
-import type { FormPage, JsonSchema, ReactionEventKind } from '@/transcript-model';
+import type { FormPage, FormPrefill, JsonSchema, ReactionEventKind } from '@/transcript-model';
 
 const NOTE: JsonSchema = {
   type: 'object',
@@ -37,6 +37,39 @@ const helperDown = (): Response =>
     status: 502,
     text: () => Promise.resolve(JSON.stringify({ error: 'helper down' })),
   }) as Response;
+
+function renderAsklessCard(
+  schema: JsonSchema,
+  formData: FormPrefill | null,
+  onSubmitForm: () => Promise<void>,
+): void {
+  render(
+    <FormCard
+      item={{
+        kind: 'form',
+        id: 'f1',
+        text: 'Fill this in',
+        schema,
+        token: 'tok-1',
+        media: null,
+        location: null,
+        formData,
+        pages: null,
+        wording: null,
+        ts: new Date().toISOString(),
+      }}
+      onSubmitForm={onSubmitForm}
+      locked={false}
+    />,
+  );
+}
+
+const step = (title: string, name: string): FormPage => ({
+  title,
+  elements: [{ kind: 'field', name }],
+  kind: 'input',
+  buttonLabel: null,
+});
 
 beforeEach(() => {
   mountRoot();
@@ -139,25 +172,7 @@ describe('a submit press on its way', () => {
       new Promise<void>((resolve) => {
         accept = resolve;
       });
-    render(
-      <FormCard
-        item={{
-          kind: 'form',
-          id: 'f1',
-          text: 'Fill this in',
-          schema: NOTE,
-          token: 'tok-1',
-          media: null,
-          location: null,
-          formData: NOTE_IS_ONE,
-          pages: null,
-          wording: null,
-          ts: new Date().toISOString(),
-        }}
-        onSubmitForm={onSubmitForm}
-        locked={false}
-      />,
-    );
+    renderAsklessCard(NOTE, NOTE_IS_ONE, onSubmitForm);
     const field = screen.getByRole('textbox');
     expect(field).toBeEnabled();
     await user.click(screen.getByRole('button', { name: 'Send' }));
@@ -187,13 +202,6 @@ describe('a "Next" press on its way', () => {
       third: { type: 'string', title: 'Third' },
     },
   };
-  const step = (title: string, name: string): FormPage => ({
-    title,
-    elements: [{ kind: 'field', name }],
-    kind: 'input',
-    buttonLabel: null,
-  });
-
   function renderSteps(): void {
     renderCard(
       formQuestion(
@@ -240,5 +248,130 @@ describe('a "Next" press on its way', () => {
     expect(next).toHaveFocus();
     expect(next).not.toHaveAttribute('aria-disabled');
     expect(screen.getByRole('textbox', { name: 'Note' })).toBeEnabled();
+  });
+});
+
+describe('a form with a file field', () => {
+  const FILE_AND_NOTE: JsonSchema = {
+    type: 'object',
+    properties: {
+      file: {
+        type: 'string',
+        title: 'File',
+        contentEncoding: 'base64',
+        contentMediaType: 'text/plain',
+      },
+      note: { type: 'string', title: 'Note' },
+    },
+  };
+
+  let reads: (() => void)[] = [];
+
+  /** Reads a file as `hello`, once the case ends the read. */
+  class HeldFileReader {
+    result: string | null = null;
+    onload: (() => void) | null = null;
+    readAsDataURL(): void {
+      reads.push(() => {
+        this.result = 'data:text/plain;base64,aGVsbG8=';
+        this.onload?.();
+      });
+    }
+  }
+
+  beforeEach(() => {
+    reads = [];
+    vi.stubGlobal('FileReader', HeldFileReader);
+  });
+
+  async function endReads(): Promise<void> {
+    for (const end of reads.splice(0)) end();
+    await settle();
+  }
+
+  function dropFile(): void {
+    fireEvent.drop(screen.getByText(/Drag & drop a file here/), {
+      dataTransfer: {
+        types: ['Files'],
+        files: [new File(['hello'], 'a.txt', { type: 'text/plain' })],
+      },
+    });
+  }
+
+  it('takes no file dropped after the submit press', async () => {
+    const user = userEvent.setup();
+    const { onAnswer } = renderCard(
+      formQuestion(
+        FILE_AND_NOTE,
+        NOTE_IS_ONE,
+        null,
+        reactions({ submitted: true, fieldChanged: ['file'] }),
+      ),
+    );
+    const submit = screen.getByRole('button', { name: 'Answer' });
+
+    await user.click(submit);
+    dropFile();
+    await endReads();
+    expect(waiting.map((one) => one.kind)).toEqual(['submitted']);
+    expect(submit).toHaveTextContent('Sending your answer…');
+    expect(screen.queryByText('a.txt')).not.toBeInTheDocument();
+
+    await land('submitted');
+    expect(onAnswer.mock.calls).toEqual([['int-1', { note: 'one' }]]);
+  });
+
+  it('shows no file dropped on an ask-less card during its send', async () => {
+    const user = userEvent.setup();
+    let accept = (): void => {};
+    const onSubmitForm = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          accept = resolve;
+        }),
+    );
+    renderAsklessCard(FILE_AND_NOTE, NOTE_IS_ONE, onSubmitForm);
+
+    await user.click(screen.getByRole('button', { name: 'Send' }));
+    dropFile();
+    await endReads();
+    accept();
+    await settle();
+    expect(screen.getByText('Sent')).toBeInTheDocument();
+    expect(screen.queryByText('a.txt')).not.toBeInTheDocument();
+    expect(onSubmitForm.mock.calls).toEqual([['tok-1', { note: 'one' }]]);
+  });
+
+  it('sends nothing while its file is read, then the file and the text typed meanwhile', async () => {
+    const user = userEvent.setup();
+    const { onAnswer } = renderCard(formQuestion(FILE_AND_NOTE, null, null));
+    const submit = screen.getByRole('button', { name: 'Answer' });
+
+    dropFile();
+    await user.click(submit);
+    expect(onAnswer).not.toHaveBeenCalled();
+    await user.type(screen.getByRole('textbox', { name: 'Note' }), 'typed');
+
+    await endReads();
+    expect(screen.getByText('a.txt')).toBeInTheDocument();
+    await user.click(submit);
+    expect(onAnswer.mock.calls).toEqual([['int-1', { file: 'aGVsbG8=', note: 'typed' }]]);
+  });
+
+  it('turns no step while its file is read, and keeps the file and the next step text', async () => {
+    const user = userEvent.setup();
+    const { onAnswer } = renderCard(
+      formQuestion(FILE_AND_NOTE, null, [step('One', 'file'), step('Two', 'note')]),
+    );
+
+    dropFile();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    expect(screen.getByText(/Step 1 of 2/)).toBeInTheDocument();
+
+    await endReads();
+    await user.click(screen.getByRole('button', { name: 'Next' }));
+    await user.type(screen.getByRole('textbox', { name: 'Note' }), 'second');
+    await user.click(screen.getByRole('button', { name: 'Submit' }));
+    expect(onAnswer.mock.calls).toEqual([['int-1', { file: 'aGVsbG8=', note: 'second' }]]);
   });
 });

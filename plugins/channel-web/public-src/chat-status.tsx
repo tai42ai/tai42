@@ -19,7 +19,9 @@ export function ConnectionStatus({
       <div role="status">
         {reconnecting ? (
           <p className="tcw-pill">
-            <Spinner label="Reconnecting" />
+            <span className="tcw-pill-spinner" aria-hidden="true">
+              <Spinner label="Reconnecting" />
+            </span>
             <span>Reconnecting…</span>
           </p>
         ) : null}

@@ -11,11 +11,12 @@
  * checked again the same way before the step turns. The presentational `FormSurface` reads
  * what this returns; it owns no state of its own.
  */
-import type { JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
+import type { HoldFormReady, JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
 import {
   changedTopLevelKeys,
   fieldNamesOf,
   firstPageWithError,
+  useFormReadiness,
   withFoldedUpdate,
 } from '@tai42/studio-sdk';
 import type { RefObject } from 'react';
@@ -74,13 +75,16 @@ export interface ReactingForm {
   readonly stepped: boolean;
   readonly isLast: boolean;
   readonly reactionError: ReactionError | null;
-  /** A reaction or the submission is in flight. */
+  /** A reaction or the submission is in flight, or a field still holds work its value does
+   * not carry (a file being read). */
   readonly busy: boolean;
   /** The submit press is in flight: its reaction, then the submission itself. */
   readonly submitting: boolean;
   /** A Next or submit press is in flight. What it checks and sends is the value it was
    * pressed on, so the fields take no edit until it ends. */
   readonly fieldsHeld: boolean;
+  /** What a field of the form holds it not ready with. */
+  readonly hold: HoldFormReady;
   readonly pageRef: RefObject<HTMLFieldSetElement | null>;
   readonly headingRef: RefObject<HTMLParagraphElement | null>;
   readonly onChange: (value: unknown) => void;
@@ -337,6 +341,7 @@ export function useReactingForm(input: ReactingFormInput): ReactingForm {
   const [pageIndex, setPageIndex] = useState(0);
   const st = useFormState(schema, formData);
   const runner = useReactionRunner(interactionId, resolvedPages, st.applyUpdate);
+  const readiness = useFormReadiness();
   const { pageRef, headingRef, armStepMove } = useStepFocus(pageIndex);
   // `resolvePages` always yields at least one page; the fallback never renders.
   const page = resolvedPages[Math.min(pageIndex, resolvedPages.length - 1)] ?? EMPTY_PAGE;
@@ -365,9 +370,10 @@ export function useReactingForm(input: ReactingFormInput): ReactingForm {
     stepped,
     isLast: pageIndex >= resolvedPages.length - 1,
     reactionError: runner.reactionError,
-    busy: sending || runner.reacting !== null,
+    busy: sending || runner.reacting !== null || !readiness.ready,
     submitting: sending || runner.reacting === 'submitted',
     fieldsHeld: sending || (runner.reacting !== null && runner.reacting !== 'field_changed'),
+    hold: readiness.hold,
     pageRef,
     headingRef,
     ...handlers,

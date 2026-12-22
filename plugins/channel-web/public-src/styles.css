@@ -838,6 +838,11 @@ fieldset.tcw-form-field > legend {
   font-size: var(--tai-text-sm);
 }
 
+/* No line box around the spinner, whose height would grow the pill. */
+.tcw-pill-spinner {
+  display: flex;
+}
+
 .tcw-pill--warn {
   border-color: var(--tai-color-warn-text);
   color: var(--tai-color-warn-text);

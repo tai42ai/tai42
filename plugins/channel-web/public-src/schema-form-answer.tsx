@@ -12,10 +12,11 @@
  * presentation: the per-field controls and the step surface they render on; a field
  * with a per-send choice list draws through `OptionField`.
  */
-import type { JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
+import type { HoldFormReady, JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
 import {
   Badge,
   Button,
+  FormReadyScope,
   isFieldVisible,
   pageElementRuns,
   SchemaForm,
@@ -203,6 +204,7 @@ function FormSurface({
   busy,
   submitting,
   fieldsHeld,
+  hold,
   submitLabel,
   steppedSubmitLabel,
   sendingLabel,
@@ -234,6 +236,7 @@ function FormSurface({
   readonly busy: boolean;
   readonly submitting: boolean;
   readonly fieldsHeld: boolean;
+  readonly hold: HoldFormReady;
   readonly submitLabel: string;
   readonly steppedSubmitLabel: string;
   readonly sendingLabel: string;
@@ -263,36 +266,38 @@ function FormSurface({
           {updateFailed(updateFailedLine, reactionError)}
         </p>
       ) : null}
-      <fieldset className="tcw-form-page" ref={pageRef} disabled={fieldsHeld}>
-        {pageElementRuns(page.elements, properties).flatMap((run, index) =>
-          run.kind === 'fields'
-            ? run.names.map((field) => (
-                <FormField
-                  key={field}
-                  field={field}
-                  schema={schema}
-                  options={options}
-                  value={value}
-                  errors={errors}
-                  idPrefix={idPrefix}
-                  fieldWording={fieldWording}
-                  fieldPlaceholder={fieldPlaceholder}
-                  onChange={onChange}
-                />
-              ))
-            : [
-                <DisplayBlockView
-                  key={`element-${index}`}
-                  block={run.element}
-                  slots={slots}
-                  imageSources={imageSources}
-                />,
-              ],
-        )}
-        {page.kind === 'review' ? (
-          <ReviewReadback schema={schema} value={objectValue} fieldWording={fieldWording} />
-        ) : null}
-      </fieldset>
+      <FormReadyScope value={hold}>
+        <fieldset className="tcw-form-page" ref={pageRef} disabled={fieldsHeld}>
+          {pageElementRuns(page.elements, properties).flatMap((run, index) =>
+            run.kind === 'fields'
+              ? run.names.map((field) => (
+                  <FormField
+                    key={field}
+                    field={field}
+                    schema={schema}
+                    options={options}
+                    value={value}
+                    errors={errors}
+                    idPrefix={idPrefix}
+                    fieldWording={fieldWording}
+                    fieldPlaceholder={fieldPlaceholder}
+                    onChange={onChange}
+                  />
+                ))
+              : [
+                  <DisplayBlockView
+                    key={`element-${index}`}
+                    block={run.element}
+                    slots={slots}
+                    imageSources={imageSources}
+                  />,
+                ],
+          )}
+          {page.kind === 'review' ? (
+            <ReviewReadback schema={schema} value={objectValue} fieldWording={fieldWording} />
+          ) : null}
+        </fieldset>
+      </FormReadyScope>
       <FormNav
         stepped={stepped}
         pageIndex={pageIndex}
@@ -362,6 +367,7 @@ export function SchemaFormAnswer(
       busy={form.busy}
       submitting={form.submitting}
       fieldsHeld={form.fieldsHeld}
+      hold={form.hold}
       submitLabel={submitLabel}
       steppedSubmitLabel={steppedSubmitLabel}
       sendingLabel={sendingLabel}

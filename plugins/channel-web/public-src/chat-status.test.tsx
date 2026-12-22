@@ -1,4 +1,4 @@
-import { cleanup, render, screen } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { ConnectionStatus } from '@/chat-status';
@@ -17,6 +17,9 @@ describe('ConnectionStatus', () => {
     rerender(<ConnectionStatus {...shown} />);
     expect(standing.filter((region) => region.textContent === words)).toHaveLength(1);
     expect(standing.every((region) => region.isConnected)).toBe(true);
+    for (const region of standing) {
+      expect(within(region).queryByRole('status')).not.toBeInTheDocument();
+    }
 
     rerender(<ConnectionStatus reconnecting={false} frameDropped={false} />);
     for (const region of standing) expect(region).toBeEmptyDOMElement();
