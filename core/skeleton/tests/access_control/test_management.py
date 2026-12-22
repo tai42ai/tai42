@@ -154,6 +154,21 @@ async def test_tokens_payload_flags_orphaned_minted_rows(
     assert "account" not in by_id
 
 
+@pytest.mark.parametrize("enumerated", [["d", "a", "c"], ["c", "d", "a"]])
+async def test_tokens_payload_is_ordered_by_user_id_whatever_the_provider_order(
+    pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis, enumerated: list[str]
+) -> None:
+    provider.identities = dict.fromkeys(enumerated, "desc")
+    pg.add_policy("b", scopes=["s"], policy_data={KEY_FINGERPRINT_CLAIM: "fp-b"})
+    payload = await management.get_all_existing_tokens_payload()
+    assert [(row["user_id"], row["orphaned"]) for row in payload] == [
+        ("a", False),
+        ("b", True),
+        ("c", False),
+        ("d", False),
+    ]
+
+
 async def test_api_key_state_reads_the_four_states(
     pg: FakeAccessControlPg, provider: SpyApiKeyProvider, redis: FakeRedis
 ) -> None:

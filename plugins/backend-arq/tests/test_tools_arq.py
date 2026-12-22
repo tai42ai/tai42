@@ -106,6 +106,19 @@ async def test_active_tasks_lists_only_in_progress(arq_redis) -> None:
     assert await backend_tools().backend_active_tasks() == {running.job_id: {"status": "in_progress"}}
 
 
+async def test_active_tasks_are_ordered_by_id_whatever_the_scan_order(arq_redis, monkeypatch) -> None:
+    keys = [in_progress_key_prefix + job_id for job_id in ("job-b", "job-c", "job-a")]
+    for key in keys:
+        await arq_redis.set(key, b"1")
+
+    async def _scan(match: Any = None) -> Any:
+        for key in keys:
+            yield key.encode()
+
+    monkeypatch.setattr(arq_redis, "scan_iter", _scan)
+    assert list(await backend_tools().backend_active_tasks()) == ["job-a", "job-b", "job-c"]
+
+
 async def test_active_tasks_reads_each_job_in_one_round_trip(arq_redis, monkeypatch) -> None:
     await register_queue(arq_redis, f"{SETTINGS_QUEUE}.gpu")
     for job_id in ("job-a", "job-b", "job-c"):

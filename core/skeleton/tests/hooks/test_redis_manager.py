@@ -97,6 +97,25 @@ async def test_list_hooks_aggregates_across_topics(monkeypatch, fake_redis):
     assert listed["b"].topic == "t2"
 
 
+async def test_the_hook_listings_are_ordered_by_name(monkeypatch, fake_redis):
+    manager = _manager(monkeypatch, fake_redis)
+    for name, topic in (("b", "t1"), ("d", "t1"), ("c", "t2"), ("a", "t1")):
+        await manager.register(
+            HookParams(
+                owner="k-fire",
+                name=name,
+                topic=topic,
+                target_kind="tool",
+                target_name="x",
+                runs_as="k-fire",
+                runs_as_fingerprint="fp-fire",
+            )
+        )
+
+    assert list(await manager.list_hooks()) == ["a", "b", "c", "d"]
+    assert list(await manager.list_hooks_by_topic("t1")) == ["a", "b", "d"]
+
+
 async def test_list_hooks_empty_when_no_map(monkeypatch, fake_redis):
     manager = _manager(monkeypatch, fake_redis)
     assert await manager.list_hooks() == {}

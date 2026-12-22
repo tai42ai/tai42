@@ -180,6 +180,24 @@ async def test_register_then_list_and_unregister(hooks_manager: InMemoryHooksMan
     assert (await hooks_ops.list_hooks())["items"] == []
 
 
+async def test_list_hooks_is_ordered_by_name_and_its_verifiers_by_topic(
+    hooks_manager: InMemoryHooksManager, registry
+) -> None:
+    registry.register("prov", RecordingVerifier())
+    for name in ("b", "c", "a"):
+        await hooks_ops.register_hook(
+            name=name, topic="events", target_kind="tool", target_name="forward", runs_as=None
+        )
+    for topic in ("relay", "events", "alerts"):
+        await hooks_ops.set_topic_verifier(topic=topic, verifier="prov")
+
+    listed = await hooks_ops.list_hooks()
+    assert [item["name"] for item in listed["items"]] == ["a", "b", "c"]
+    assert list(listed["topic_verifiers"]) == ["alerts", "events", "relay"]
+    by_topic = await hooks_ops.list_hooks(topic="events")
+    assert [item["name"] for item in by_topic["items"]] == ["a", "b", "c"]
+
+
 async def test_register_rejects_invalid_jq_condition(hooks_manager: InMemoryHooksManager) -> None:
     # The manager's jq compile failure is a client-input 400, not a raw crash.
     with pytest.raises(BadRequestError, match="condition is refused"):

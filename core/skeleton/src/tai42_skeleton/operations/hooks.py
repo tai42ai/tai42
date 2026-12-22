@@ -146,7 +146,7 @@ async def list_hooks(topic: str | None = None) -> dict[str, Any]:
     return {
         "items": items,
         "total": len(items),
-        "topic_verifiers": {name: binding.model_dump(mode="json") for name, binding in topic_verifiers.items()},
+        "topic_verifiers": {name: binding.model_dump(mode="json") for name, binding in sorted(topic_verifiers.items())},
         "trigger_auth": trigger_auth,
     }
 

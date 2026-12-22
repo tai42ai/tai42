@@ -209,7 +209,7 @@ class ArqInspection(BackendInspection):
             return await _abort_outcome(job, task_id, timeout=arq_settings().task_timeout, unconfirmed=unconfirmed)
 
     async def active_tasks(self, worker_name: str | None) -> dict[str, Any]:
-        """Each running job's id with its ``{"status": "in_progress"}``.
+        """Each running job's id, in id order, with its ``{"status": "in_progress"}``.
 
         arq marks a running job with an in-progress key; the job's status API is the authority (a
         lingering key after completion reads complete).
@@ -221,7 +221,7 @@ class ArqInspection(BackendInspection):
                 raw = key.decode() if isinstance(key, bytes) else key
                 job_ids.append(raw.removeprefix(in_progress_key_prefix))
             tasks: dict[str, Any] = {}
-            for job_id in job_ids:
+            for job_id in sorted(job_ids):
                 status = await in_progress_handle(arq_redis, job_id).status()
                 if status == JobStatus.in_progress:
                     tasks[job_id] = {"status": status.value}

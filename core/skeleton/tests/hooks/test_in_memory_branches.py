@@ -52,6 +52,25 @@ async def test_unregister_one_of_two_keeps_topic_bucket():
     assert await manager.list_hooks_by_topic("t") == {}
 
 
+async def test_the_hook_listings_are_ordered_by_name():
+    manager = InMemoryHooksManager(HooksSettings())
+    for name, topic in (("b", "t1"), ("d", "t1"), ("c", "t2"), ("a", "t1")):
+        await manager.register(
+            HookParams(
+                owner="k-fire",
+                name=name,
+                topic=topic,
+                target_kind="tool",
+                target_name="x",
+                runs_as="k-fire",
+                runs_as_fingerprint="fp-fire",
+            )
+        )
+
+    assert list(await manager.list_hooks()) == ["a", "b", "c", "d"]
+    assert list(await manager.list_hooks_by_topic("t1")) == ["a", "b", "d"]
+
+
 async def test_reregister_under_new_topic_moves_hook(hook_runs, make_app):
     # Re-registering the same name under a new topic must drop the old topic's
     # bucket entry: the old topic fires nothing, the new topic fires the hook,

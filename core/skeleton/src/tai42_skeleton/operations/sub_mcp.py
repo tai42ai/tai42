@@ -65,7 +65,7 @@ async def list_sub_mcp() -> dict:
             "mount_url": sub_mcp_mount_url(slug),
             "access_pattern": sub_mcp_access_pattern(slug),
         }
-        for slug, config in routes.items()
+        for slug, config in sorted(routes.items())
     }
 
 

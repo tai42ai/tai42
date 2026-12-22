@@ -361,7 +361,7 @@ def _default_name() -> str:
 
 
 async def list_trigger_links() -> list[ListedTriggerLink]:
-    """Every live trigger link: its record, its hash PREFIX and its DERIVED ``trigger_auth``.
+    """Every live trigger link by name: its record, its hash PREFIX and its DERIVED ``trigger_auth``.
 
     The hash prefix never exposes a raw token (none is stored). ``trigger_auth`` — how the
     door authenticates its caller — is derived from the record AND the topic verifier
@@ -379,7 +379,7 @@ async def list_trigger_links() -> list[ListedTriggerLink]:
 
     listed: list[ListedTriggerLink] = []
     async with client_ctx(RedisClient, settings.redis) as r:
-        name_keys = await scan_all_keys(r, settings.trigger_name_scan_pattern())
+        name_keys = sorted(await scan_all_keys(r, settings.trigger_name_scan_pattern()))
         if not name_keys:
             return []
         hashes = await awaited(r.mget(name_keys))

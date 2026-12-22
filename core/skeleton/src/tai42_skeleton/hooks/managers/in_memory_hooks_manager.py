@@ -108,20 +108,20 @@ class InMemoryHooksManager(BaseHooksManager):
         return True
 
     async def list_hooks_by_topic(self, topic: str) -> dict[str, HookParams]:
-        """A copy of the hooks registered under ``topic``, keyed by name."""
+        """A copy of the hooks registered under ``topic``, keyed by name, in name order."""
         key = self.settings.get_hook_key(topic)
         # Return a copy, not the live bucket: ``on_event`` iterates this map
         # across an await (condition render), so a concurrent register/unregister
         # mutating the live dict mid-iteration would raise "dictionary changed
         # size during iteration".
-        return dict(self._hooks.get(key, {}))
+        return dict(sorted(self._hooks.get(key, {}).items()))
 
     async def list_hooks(self) -> dict[str, HookParams]:
-        """Every registered hook across all topics, keyed by name."""
+        """Every registered hook across all topics, keyed by name, in name order."""
         all_hooks: dict[str, HookParams] = {}
         for hooks in self._hooks.values():
             all_hooks.update(hooks)
-        return all_hooks
+        return dict(sorted(all_hooks.items()))
 
     async def set_topic_verifier(self, topic: str, binding: dict[str, Any]) -> None:
         """Store the verifier ``binding`` for ``topic``, validating its shape on write."""

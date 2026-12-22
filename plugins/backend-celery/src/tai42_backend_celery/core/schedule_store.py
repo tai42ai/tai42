@@ -170,7 +170,7 @@ class CeleryScheduleStore:
         return None if entry is None else _stored(settings, key, *entry)
 
     async def read_all(self) -> list[StoredSchedule]:
-        """Every entry: the zset members, then the entry hashes a key scan finds outside the zset.
+        """Every entry: the zset members by next run, then the entry hashes a key scan finds outside the zset, by name.
 
         The scan finds the paused entries, which have no member. RedBeat's own keys (the
         ``redbeat::`` namespace: the zset, its lock, its statics) are left out.
@@ -179,15 +179,15 @@ class CeleryScheduleStore:
         internal_prefix = f"{settings.redbeat_key_prefix}:"
         async with _redbeat_redis() as r:
             keys = [_text(member) for member in await r.zrange(settings.redbeat_schedule_key, 0, -1)]
-            seen = set(keys)
+            members = set(keys)
+            unscheduled: set[str] = set()
             async for scanned in r.scan_iter(match=f"{settings.redbeat_key_prefix}*"):
                 key = _text(scanned)
-                if key.startswith(internal_prefix) or key in seen:
+                if key.startswith(internal_prefix) or key in members:
                     continue
-                seen.add(key)
-                keys.append(key)
+                unscheduled.add(key)
             stored: list[StoredSchedule] = []
-            for key in keys:
+            for key in [*keys, *sorted(unscheduled)]:
                 entry = await _read_entry(r, settings, key)
                 if entry is not None:
                     stored.append(_stored(settings, key, *entry))

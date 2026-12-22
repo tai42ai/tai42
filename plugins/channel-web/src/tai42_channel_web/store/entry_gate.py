@@ -121,7 +121,7 @@ async def get_entry_code(identity: str, code_id: str) -> EntryCode | None:
 
 
 async def list_entry_codes(identity: str) -> list[EntryCode]:
-    """Every live code for a route.
+    """Every live code for a route, oldest first.
 
     SCAN over the identity prefix with the identity glob-escaped, so the ``MATCH`` cannot reach a sibling
     identity's keys; a code whose TTL lapsed between the SCAN and the GET is simply skipped.
@@ -136,7 +136,7 @@ async def list_entry_codes(identity: str) -> list[EntryCode]:
             if raw is None:
                 continue
             codes.append(_decode_entry_code(key_str[len(prefix) :], raw))
-    return codes
+    return sorted(codes, key=lambda code: (code.created_at, code.code_id))
 
 
 async def revoke_entry_code(identity: str, code_id: str) -> bool:

@@ -145,14 +145,14 @@ class RedisHooksManager(BaseHooksManager):
         return bool(removed)
 
     async def list_hooks_by_topic(self, topic: str) -> dict[str, HookParams]:
-        """Return the hooks registered under ``topic``, keyed by name."""
+        """Return the hooks registered under ``topic``, keyed by name, in name order."""
         key = self.settings.get_hook_key(topic)
         async with client_ctx(RedisClient, self.settings.redis) as r:
             data = await awaited(r.hgetall(key))
-            return {name: HookParams.model_validate_json(hook_json) for name, hook_json in data.items()} if data else {}
+            return {name: HookParams.model_validate_json(hook_json) for name, hook_json in sorted(data.items())}
 
     async def list_hooks(self) -> dict[str, HookParams]:
-        """Return every registered hook across all topics, keyed by name."""
+        """Return every registered hook across all topics, keyed by name, in name order."""
         hooks: dict[str, HookParams] = {}
         async with client_ctx(RedisClient, self.settings.redis) as r:
             name_topic_map = await awaited(r.hgetall(self.settings.name_trigger_map_key))
@@ -162,7 +162,7 @@ class RedisHooksManager(BaseHooksManager):
             pipe = r.pipeline()
             names = []
 
-            for name, topic in name_topic_map.items():
+            for name, topic in sorted(name_topic_map.items()):
                 key = self.settings.get_hook_key(topic)
                 pipe.hget(key, name)
                 names.append(name)

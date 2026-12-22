@@ -39,6 +39,21 @@ def _fresh_heartbeat() -> str:
     return datetime.now(UTC).isoformat()
 
 
+async def test_workers_and_queues_are_ordered_by_name_whatever_the_set_order(monkeypatch):
+    settings = rq_settings()
+    redis = FakeAsyncRedis(hashes={settings.rq_worker_key(name): {"state": b"idle"} for name in ("a", "b", "c")})
+
+    async def _smembers(key: str) -> list[bytes]:
+        member = {settings.rq_workers_key: settings.rq_worker_key, settings.rq_queues_key: settings.rq_queue_key}[key]
+        return [member(name).encode() for name in ("b", "c", "a")]
+
+    monkeypatch.setattr(redis, "smembers", _smembers)
+    _patch_redis(monkeypatch, redis)
+
+    assert list(await tools.backend_worker_stats()) == ["a", "b", "c"]
+    assert list(await tools.backend_reserved_tasks()) == ["a", "b", "c"]
+
+
 async def test_ping_worker_specific_and_all(monkeypatch):
     settings = rq_settings()
     # The registry set stores full worker KEYS; the hashes live under them.

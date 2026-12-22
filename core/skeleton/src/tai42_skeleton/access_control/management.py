@@ -155,6 +155,9 @@ async def get_all_existing_tokens_payload() -> list[dict[str, Any]]:
     a partial-restore state rather than a silently missing key. A never-minted
     role-assigned account row (no fingerprint) is not enumerated here.
 
+    The rows are ordered by ``user_id``, orphans among them: a provider's enumeration
+    promises no order.
+
     Ownership rides the policy merge: the mint path dual-homes the owner claim into
     ``policy_data`` under ``OWNER_USER_ID_CLAIM`` (its management/listing home), so an
     owned key's ``owner_user_id`` surfaces here for the route layer to filter on.
@@ -190,7 +193,7 @@ async def get_all_existing_tokens_payload() -> list[dict[str, Any]]:
         if user_id in seen or user_id in _RESERVED_USER_IDS:
             continue
         payload.append({"user_id": user_id, "description": "", **policy, "orphaned": True})
-    return payload
+    return sorted(payload, key=lambda row: row["user_id"])
 
 
 async def _has_identity_record(provider: ApiKeyIdentityProvider, user_id: str) -> bool:
