@@ -97,14 +97,10 @@ llm = [
     # The checkpoint thread delete counts what a thread still holds through the
     # Redis saver's own search indexes.
     "redisvl>=0.15.0,<1",
-    # The Redis checkpoint encodes a checkpoint once, its channels' encodings
-    # assembled as JSON fragments.
-    "orjson>=3.11,<4",
 ]
 
-# jq expression compilation (the jq helpers) — a C extension, opt-in;
-# orjson encodes the evaluation envelope into the JSON text jq reads.
-jq = ["jq>=1.10", "orjson>=3.11"]
+# jq expression compilation (the jq helpers) — a C extension, opt-in.
+jq = ["jq>=1.10"]
 
 # uvicorn CLI-arg parsing (the uvicorn helpers) — opt-in for
 # consumers that run their own server.
@@ -142,9 +138,9 @@ langgraph-checkpoint-sqlite = [
     "aiosqlite>=0.20",
 ]
 
-# The monitoring writer (tai42_kit.monitoring.otel and the encoder): an own
-# OpenTelemetry TracerProvider exporting OTLP/HTTP to a collector, and orjson
-# for the one encoding per recorded value.
+# The monitoring writer (tai42_kit.monitoring.otel): an own OpenTelemetry
+# TracerProvider exporting OTLP/HTTP to a collector, and orjson, which reads
+# the recorded values back.
 monitoring = [
     "opentelemetry-api>=1.45.1,<2",
     "opentelemetry-sdk>=1.44,<2",

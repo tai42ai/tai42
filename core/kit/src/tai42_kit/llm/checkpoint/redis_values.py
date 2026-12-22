@@ -17,7 +17,6 @@ import zlib
 from collections.abc import Collection, Mapping, Sequence
 from typing import TYPE_CHECKING, Any, Final, cast
 
-import orjson
 from tai42_contract.byte_text import byte_count_text
 
 from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError, PreEncodedCheckpoint, PreEncodedValue
@@ -33,6 +32,7 @@ from tai42_kit.llm.checkpoint.envelope import (
 from tai42_kit.llm.checkpoint.reads import decode_failures, open_failures, raise_failures
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
 from tai42_kit.utils.data.json_schema_util import MSGPACK_INT_MAX, MSGPACK_INT_MIN, find_oversized_int
+from tai42_kit.utils.json_bytes import json_bytes
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
@@ -49,7 +49,7 @@ COMPRESSED_JSON_BLOB_TYPE: Final = "json+zlib"
 class RedisJsonValueEncoding:
     """The Redis checkpoint store's JSON encoding of a faithfully rewritten value, for the chunker and resolver.
 
-    A value is encoded once by orjson with the serializer's default handler, which writes the library's
+    A value is encoded once by ``json_bytes`` with the serializer's default handler, which writes the library's
     markers for its ``Interrupt``, ``Send`` and ``_DeltaSnapshot`` objects and the kit's envelope for a
     ``SharedValue``: the same text the serializer writes for a rewritten value.
     """
@@ -67,9 +67,8 @@ class RedisJsonValueEncoding:
     def encode(self, value: Any) -> tuple[str, bytes]:
         """The JSON text of a rewritten ``value``."""
         try:
-            return "json", orjson.dumps(value, default=self._default, option=orjson.OPT_PASSTHROUGH_DATACLASS)
-        except (TypeError, orjson.JSONEncodeError) as exc:
-            # orjson encodes the integers of the native msgpack range and no others.
+            return "json", json_bytes(value, default=self._default)
+        except TypeError as exc:
             overflow = find_oversized_int(value, minimum=MSGPACK_INT_MIN, maximum=MSGPACK_INT_MAX)
             if overflow is not None:
                 path, number = overflow
@@ -183,14 +182,19 @@ class RedisCheckpointEncoder:
         rewritten: dict[str, Any] = {
             key: _walk(value, f"$.{key}") for key, value in checkpoint.items() if key != "channel_values"
         }
-        channels: dict[str, Any] = {}
-        for name, value in checkpoint["channel_values"].items():
-            if name in reused:
-                channels[name] = reused[name]
-            else:
-                channels[name] = orjson.Fragment(self.encode_value(value, f"$.channel_values.{name}", chunker))
-        rewritten["channel_values"] = channels
-        return self.encoding.encode(rewritten)[1]
+        channels = [
+            self.encoding.encode(name)[1]
+            + b":"
+            + (
+                self.encoding.encode(reused[name])[1]
+                if name in reused
+                else self.encode_value(value, f"$.channel_values.{name}", chunker)
+            )
+            for name, value in checkpoint["channel_values"].items()
+        ]
+        # A checkpoint always holds its channel versions, so the object the channels are written into has a member.
+        rest = self.encoding.encode(rewritten)[1]
+        return rest[:-1] + b',"channel_values":{' + b",".join(channels) + b"}}"
 
 
 async def _parent_channels(

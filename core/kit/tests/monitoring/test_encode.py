@@ -1,11 +1,13 @@
-"""The monitoring encoder: one orjson encoding per value, secrets masked, markers reserved."""
+"""The monitoring encoder: one encoding per value, secrets masked, markers reserved."""
 
 from __future__ import annotations
 
 import collections
+import enum
 import ipaddress
 import re
-from datetime import timedelta
+import uuid
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import PurePosixPath
 from typing import Any
@@ -126,6 +128,31 @@ def test_out_of_range_int_is_refused():
 
 def test_int_dict_keys_encode_as_strings():
     assert _round_trip({1: "a", 2: {3: "b"}}) == {"1": "a", "2": {"3": "b"}}
+
+
+class _Color(enum.Enum):
+    RED = "red"
+
+
+def test_enum_uuid_and_date_keys_encode_as_their_text():
+    keyed = {_Color.RED: 1, uuid.UUID(int=5): b"ab", date(2026, 1, 2): 3, datetime(2026, 1, 2, 3, 4): SecretValue("s")}
+    expected = {
+        "red": 1,
+        "00000000-0000-0000-0000-000000000005": {"$tai42_bytes": "YWI="},
+        "2026-01-02": 3,
+        "2026-01-02T03:04:00": SECRET_PLACEHOLDER,
+    }
+    assert _round_trip({"plain": keyed, "model": _Holder(token=keyed)}) == {
+        "plain": expected,
+        "model": {"token": expected, "note": "n"},
+    }
+
+
+def test_a_value_that_holds_itself_is_refused_beside_a_key_json_does_not_know():
+    holder: dict[Any, Any] = {uuid.UUID(int=5): 1}
+    holder["self"] = [0, holder]
+    with pytest.raises(MonitoringEncodeError, match="a dict that holds itself"):
+        encode_payload(holder)
 
 
 def test_encode_error_is_a_type_error():

@@ -35,7 +35,7 @@ from tai42_backend_arq.records import (
 )
 from tai42_backend_arq.schedule_hashes import read_schedule_hashes
 from tai42_backend_arq.scheduler import abort_schedule_task, safe_schedule_transition, schedule_lock
-from tai42_backend_arq.settings import arq_settings
+from tai42_backend_arq.settings import arq_settings, stored_json
 
 
 def _decode_optional(value: bytes | None) -> str | None:
@@ -107,8 +107,8 @@ class ArqScheduleStore:
         defer_by, last_scheduled_ts = next_run_after(cron_or_interval, datetime.now(UTC))
         mapping_updates = {
             "target": "tool_execution",
-            "args": orjson.dumps(record.args),
-            "kwargs": orjson.dumps(fired_kwargs(record, arq_settings().tool_name_arg)),
+            "args": stored_json(record.args),
+            "kwargs": stored_json(fired_kwargs(record, arq_settings().tool_name_arg)),
             "schedule": record.cadence.model_dump_json(),
             "cron_or_interval": str(cron_or_interval),
             "paused": "true" if record.paused else "false",

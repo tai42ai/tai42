@@ -53,7 +53,7 @@ from langgraph.types import Interrupt, Send
 from pydantic_core import TzInfo
 
 from tai42_kit.llm.checkpoint.checkpoint import CheckpointSerializationError
-from tai42_kit.llm.checkpoint.chunking import SharedValue, ValueChunker
+from tai42_kit.llm.checkpoint.chunking import RedisSnapshot, SharedValue, ValueChunker
 from tai42_kit.llm.checkpoint.envelope import envelope, is_kit_envelope, reference_from_payload
 from tai42_kit.llm.checkpoint.reads import record_failure, record_reference
 
@@ -317,7 +317,7 @@ def _walk(value: Any, path: str) -> Any:  # noqa: C901, PLR0912 -- one ordered d
     if isinstance(value, Send):
         return Send(value.node, _walk(value.arg, f"{path}.arg"))
     if isinstance(value, _DeltaSnapshot):
-        return _DeltaSnapshot(_walk(value.value, f"{path}.value"))
+        return RedisSnapshot(_walk(value.value, f"{path}.value"))
     if isinstance(value, SharedValue):
         return SharedValue(_walk(value.value, f"{path}.value"))
     if isinstance(value, Serializable) and value.is_lc_serializable():
@@ -547,6 +547,8 @@ class FaithfulRedisSerializer(JsonPlusRedisSerializer):
     def _default_handler(self, obj: Any) -> Any:
         if isinstance(obj, SharedValue):
             return _dataclass_envelope(obj, {"value": obj.value}, "$")
+        if isinstance(obj, RedisSnapshot):
+            obj = _DeltaSnapshot(obj.value)
         return super()._default_handler(obj)
 
     def _reconstruct_dataclass_constructor(self, obj: dict[str, Any], cls: type[Any]) -> Any:

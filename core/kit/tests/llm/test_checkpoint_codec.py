@@ -328,11 +328,11 @@ def test_an_unencodable_integer_names_its_path():
 
 def test_a_value_json_cannot_encode_after_the_rewrite_is_refused(monkeypatch):
     def _refuse(*args: Any, **kwargs: Any) -> bytes:
-        raise orjson.JSONEncodeError("cannot encode")
+        raise TypeError("cannot encode")
 
     from tai42_kit.llm.checkpoint import redis_values
 
-    monkeypatch.setattr(redis_values.orjson, "dumps", _refuse)
+    monkeypatch.setattr(redis_values, "json_bytes", _refuse)
     with pytest.raises(CheckpointSerializationError, match="could not be JSON-encoded after the faithful rewrite"):
         RedisFaithfulCodec(None).dumps_typed(FaithfulRedisSerializer(), {"v": 1})
 

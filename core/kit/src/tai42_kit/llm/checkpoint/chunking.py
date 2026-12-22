@@ -92,6 +92,19 @@ class SharedSnapshot(_DeltaSnapshot):
     __slots__ = ()
 
 
+class RedisSnapshot:
+    """A ``_DeltaSnapshot`` the Redis store's walk rewrote.
+
+    A plain class: JSON writes the library's own, a named tuple, as an array.
+    """
+
+    __slots__ = ("value",)
+
+    def __init__(self, value: Any) -> None:
+        """Mark ``value`` as a snapshot's payload."""
+        self.value = value
+
+
 @dataclass(frozen=True, slots=True)
 class SharedValue:
     """A checkpoint value stored once per thread, whatever its size.
@@ -126,6 +139,8 @@ def _marker_payload(
         return value.arg, lambda payload: Send(value.node, payload)
     if isinstance(value, _DeltaSnapshot):
         return value.value, snapshot
+    if isinstance(value, RedisSnapshot):
+        return value.value, RedisSnapshot
     if isinstance(value, SharedValue):
         return value.value, SharedValue
     return None

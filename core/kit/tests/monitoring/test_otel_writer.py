@@ -5,6 +5,8 @@ from __future__ import annotations
 import contextvars
 import logging
 import os
+import subprocess
+import sys
 import weakref
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -289,6 +291,28 @@ def test_unencodable_field_is_marked_counted_and_the_span_still_recorded(
     assert writer.export_health().records_failed == 1
     assert "Opaque" in (writer.export_health().last_error or "")
     assert "could not encode" in caplog.text
+
+
+_UNREADABLE_ENUM = """
+import enum
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+from tai42_kit.monitoring.otel import OtelWriter
+
+class Unreadable(enum.Enum):
+    MEMBER = 1
+
+    @property
+    def value(self):
+        raise ValueError("no value")
+
+print(OtelWriter(exporter=InMemorySpanExporter()).encode_field([Unreadable.MEMBER], "n"))
+"""
+
+
+def test_a_value_whose_own_code_raises_is_marked_and_the_process_lives():
+    done = subprocess.run([sys.executable, "-c", _UNREADABLE_ENUM], capture_output=True, text=True, timeout=60)
+    assert (done.returncode, done.stdout) == (0, '{"$tai42_unencodable":"list"}\n')
+    assert "no value" in done.stderr
 
 
 def test_hand_built_marker_in_user_data_is_refused_loudly(writer: OtelWriter, exporter: InMemorySpanExporter):
