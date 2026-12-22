@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract this package implements.
     # The release rewrites the contract floor.
-    "tai42-contract>=39.0,<40",
+    "tai42-contract>=40.0,<41",
     # Generic leaf helpers + pooled-client framework. Extras: the LLM stack
     # (agent facets, the checkpoint registry), jq (hooks + policy
     # conditions), uvicorn (CLI arg parsing), redis/postgres drivers. Used directly:
@@ -35,10 +35,10 @@ dependencies = [
     # BackendDispatchSettings), which the backend CLI and the dispatch settings use,
     # and `tai42_kit.states.apply`, the op apply the states store and service run.
     # The release rewrites the kit floor.
-    "tai42-kit[llm,jq,uvicorn,redis,postgres]>=36.0,<37",
+    "tai42-kit[llm,jq,uvicorn,redis,postgres]>=37.0,<38",
     # The `tai` command client. The server owns no console script; it contributes
     # its local/runtime commands to the CLI through the `tai.commands` entry point.
-    "tai42-cli>=31.0,<32",
+    "tai42-cli>=32.0,<33",
     # Direct third-party deps imported by the orchestrator + copied-in impl.
     "click>=8.3",
     # The local commands the skeleton contributes are Typer apps. Typer builds on
@@ -121,7 +121,7 @@ skeleton = "tai42_skeleton.cli.local:register"
 # (chain, batch) and a collection of generic tools — loaded from the manifest,
 # never imported by skeleton code. Toolbox's own extras still gate its heavier
 # modules. Loose pin: track compatibility, don't pin the patch.
-toolbox = ["tai42-toolbox>=7.0,<8"]
+toolbox = ["tai42-toolbox>=8.0,<9"]
 
 # File loading + media: opt-in backing deps for the ResourceManager type-detect
 # registry (``load_file``) and the ``file_loader`` builtin. A module whose dep is
@@ -150,14 +150,14 @@ dev = [
     # (which ships NO concrete identity provider) — a deployment names it in its
     # manifest — but the test suite and the example manifest register it as the
     # default "redis" provider, so it is installed for dev/test.
-    "tai42-identity-redis>=6.0,<7",
+    "tai42-identity-redis>=7.0,<8",
     # The local-filesystem storage provider plugin. Not a runtime dep of the skeleton (which
     # ships NO concrete storage provider), but the stored files' provider-backed records store
     # is tested over it on a temporary root.
-    "tai42-storage-local>=7.0,<8",
+    "tai42-storage-local>=8.0,<9",
     # The monitoring feature's OpenTelemetry writer: the masking and counting tests
     # record through it over an in-memory exporter.
-    "tai42-kit[monitoring]>=36.0,<37",
+    "tai42-kit[monitoring]>=37.0,<38",
     # The LangGraph Postgres checkpoint saver, for the checkpoint-retention integration
     # tests that run the sweep against a real Postgres store.
     "tai42-kit[langgraph-checkpoint-postgres]",

@@ -28,46 +28,46 @@ dependencies = [
     # own ranges predate the current fleet, so the published harness stays resolvable
     # even where a member floor still admits an older patch.
     # The workspace sources in [tool.uv.sources] float them at their checkouts.
-    "tai42-contract>=39.0,<40",
+    "tai42-contract>=40.0,<41",
     # The hosted LLM providers' extras: the real ``llm`` leg runs against whichever one
     # REAL_E2E_LLM_PROVIDER selects, in this process and in the stack it boots.
-    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=36.0,<37",
-    "tai42-skeleton[toolbox,files]>=62.0,<63",
-    "tai42-toolbox[http,prometheus,chain,embeddings,proxy,classifier]>=7.0,<8",
+    "tai42-kit[llm,anthropic,google,mistral,xai,jq,uvicorn,redis,postgres,curl,monitoring]>=37.0,<38",
+    "tai42-skeleton[toolbox,files]>=63.0,<64",
+    "tai42-toolbox[http,prometheus,chain,embeddings,proxy,classifier]>=8.0,<9",
     # The Stripe payment tools plugin (split out of toolbox); its curl backing
     # dependency for the REST calls is unconditional.
-    "tai42-tools-stripe>=5.0,<6",
-    "tai42-agents>=18.0,<19",
+    "tai42-tools-stripe>=6.0,<7",
+    "tai42-agents>=19.0,<20",
     # The sandbox provider plugins the sandbox-axis stacks boot: the Docker-backed
     # provider and the in-process local provider. Workspace siblings, floated at
     # their checkouts by the source overrides below.
-    "tai42-sandbox-docker>=4.1,<5",
-    "tai42-sandbox-local>=3.0,<4",
+    "tai42-sandbox-docker>=5.0,<6",
+    "tai42-sandbox-local>=4.0,<5",
     # The default identity-provider plugin; auth stacks need it in the SUT venv.
-    "tai42-identity-redis>=6.0,<7",
+    "tai42-identity-redis>=7.0,<8",
     # The Postgres-backed accounts provider (password login, sessions, invites) the
     # accounts auth stacks load.
-    "tai42-accounts-postgres>=11.0,<12",
+    "tai42-accounts-postgres>=12.0,<13",
     # The Backend plugins the matrix legs run — one per TAI_E2E_BACKEND value.
-    "tai42-backend-arq>=13.0,<14",
-    "tai42-backend-celery>=13.0,<14",
-    "tai42-backend-rq>=13.0,<14",
+    "tai42-backend-arq>=14.0,<15",
+    "tai42-backend-celery>=14.0,<15",
+    "tai42-backend-rq>=14.0,<15",
     # The real Storage plugins: the local filesystem backing plus the S3 and
     # GitHub object stores the storage-axis variant sweep boots.
-    "tai42-storage-local>=7.0,<8",
-    "tai42-storage-s3>=6.0,<7",
-    "tai42-storage-github>=5.0,<6",
+    "tai42-storage-local>=8.0,<9",
+    "tai42-storage-s3>=7.0,<8",
+    "tai42-storage-github>=6.0,<7",
     # The real webhook verifiers.
-    "tai42-webhook-verifier-github>=2.0,<3",
-    "tai42-webhook-verifier-stripe>=2.0,<3",
+    "tai42-webhook-verifier-github>=3.0,<4",
+    "tai42-webhook-verifier-stripe>=3.0,<4",
     # The channel plugins that deliver ask questions over a chat transport.
-    "tai42-channel-telegram>=15.0,<16",
-    "tai42-channel-slack>=16.0,<17",
-    "tai42-channel-twilio>=13.0,<14",
-    "tai42-channel-whatsapp>=23.0,<24",
-    "tai42-channel-web>=21.0,<22",
+    "tai42-channel-telegram>=16.0,<17",
+    "tai42-channel-slack>=17.0,<18",
+    "tai42-channel-twilio>=14.0,<15",
+    "tai42-channel-whatsapp>=24.0,<25",
+    "tai42-channel-web>=22.0,<23",
     # Loaded only by the monitoring stack's manifest.
-    "tai42-monitoring-langfuse>=8.1,<9",
+    "tai42-monitoring-langfuse>=9.0,<10",
 
     # Harness runtime.
     "pytest>=8",
