@@ -374,4 +374,45 @@ describe('a form with a file field', () => {
     await user.click(screen.getByRole('button', { name: 'Submit' }));
     expect(onAnswer.mock.calls).toEqual([['int-1', { file: 'aGVsbG8=', note: 'second' }]]);
   });
+
+  it('keeps the file and the text typed before the page drew the file', async () => {
+    const user = userEvent.setup();
+    const { onAnswer } = renderCard(formQuestion(FILE_AND_NOTE, null, null));
+    const note = screen.getByRole('textbox', { name: 'Note' });
+
+    dropFile();
+    await act(async () => {
+      for (const end of reads.splice(0)) end();
+      for (let turn = 0; turn < 20; turn += 1) await Promise.resolve();
+      fireEvent.change(note, { target: { value: 'typed' } });
+    });
+    await user.click(screen.getByRole('button', { name: 'Answer' }));
+    expect(onAnswer.mock.calls).toEqual([['int-1', { file: 'aGVsbG8=', note: 'typed' }]]);
+  });
+
+  it.each([
+    ['Answer', null],
+    ['Submit', [step('One', 'note'), step('Two', 'file')]],
+    ['Back', [step('One', 'note'), step('Two', 'file')]],
+  ] as const)('keeps the focus on "%s" while its file is read', async (name, pages) => {
+    const user = userEvent.setup();
+    const { onAnswer } = renderCard(formQuestion(FILE_AND_NOTE, null, pages));
+    if (pages !== null) await user.click(screen.getByRole('button', { name: 'Next' }));
+    const button = screen.getByRole('button', { name });
+    button.focus();
+
+    dropFile();
+    expect(button).toHaveFocus();
+    // jsdom keeps the focus on a natively disabled control, where a browser drops it.
+    expect(button).not.toBeDisabled();
+    expect(button).toHaveAttribute('aria-disabled', 'true');
+    await user.keyboard('{Enter}');
+    expect(onAnswer).not.toHaveBeenCalled();
+    expect(screen.getByText(/Drag & drop a file here/)).toBeInTheDocument();
+
+    await endReads();
+    expect(button).toHaveFocus();
+    expect(button).toBeEnabled();
+    expect(button).not.toHaveAttribute('aria-disabled');
+  });
 });

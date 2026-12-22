@@ -149,7 +149,7 @@ function FormNav({
         </Button>
       ) : null}
       {stepped && !isLast ? (
-        <Button type="button" variant="primary" aria-disabled={busy} onClick={onNext}>
+        <Button type="button" variant="primary" disabled={busy} onClick={onNext}>
           {buttonLabel ?? 'Next'}
         </Button>
       ) : (
@@ -247,7 +247,7 @@ function FormSurface({
   readonly stepProgressLine: string | null;
   readonly pageRef: RefObject<HTMLFieldSetElement | null>;
   readonly headingRef: RefObject<HTMLParagraphElement | null>;
-  readonly onChange: (value: unknown) => void;
+  readonly onChange: (next: unknown, names: readonly string[]) => void;
   readonly onBack: () => void;
   readonly onNext: () => void;
   readonly onSubmit: () => void;
@@ -281,7 +281,7 @@ function FormSurface({
                     idPrefix={idPrefix}
                     fieldWording={fieldWording}
                     fieldPlaceholder={fieldPlaceholder}
-                    onChange={onChange}
+                    onChange={(next) => onChange(next, [field])}
                   />
                 ))
               : [

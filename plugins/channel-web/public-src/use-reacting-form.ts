@@ -17,6 +17,7 @@ import {
   fieldNamesOf,
   firstPageWithError,
   useFormReadiness,
+  withFieldsOf,
   withFoldedUpdate,
 } from '@tai42/studio-sdk';
 import type { RefObject } from 'react';
@@ -87,7 +88,8 @@ export interface ReactingForm {
   readonly hold: HoldFormReady;
   readonly pageRef: RefObject<HTMLFieldSetElement | null>;
   readonly headingRef: RefObject<HTMLParagraphElement | null>;
-  readonly onChange: (value: unknown) => void;
+  /** Take the fields `names` from `next`, the value a control was drawn with and changed. */
+  readonly onChange: (next: unknown, names: readonly string[]) => void;
   readonly onBack: () => void;
   readonly onNext: () => void;
   readonly onSubmit: () => void;
@@ -98,7 +100,9 @@ type ImageSources = ReadonlyMap<string, string | null>;
 
 interface FormState {
   readonly value: unknown;
-  readonly replaceValue: (value: unknown) => void;
+  /** Lay the fields `names` of `next` over the current value, which may hold a change made
+   * since `next` was drawn. */
+  readonly setFields: (next: unknown, names: readonly string[]) => void;
   readonly errors: SchemaFormErrors;
   readonly setErrors: (errors: SchemaFormErrors) => void;
   readonly reactionErrors: SchemaFormErrors;
@@ -143,7 +147,7 @@ function useFormState(schema: JsonSchema, formData: FormPrefill | null): FormSta
   };
   return {
     value,
-    replaceValue: setValue,
+    setFields: (next, names) => setValue((current: unknown) => withFieldsOf(current, next, names)),
     errors,
     setErrors,
     reactionErrors,
@@ -285,9 +289,9 @@ function makeHandlers(
     armStepMove();
     setPageIndex((index) => index + 1);
   };
-  const onChange = (next: unknown): void => {
+  const onChange = (next: unknown, names: readonly string[]): void => {
     const changed = changedTopLevelKeys(st.value, next);
-    st.replaceValue(next);
+    st.setFields(next, names);
     if (reactions === null) return;
     const triggered = changed.find((key) => reactions.fieldChanged.includes(key));
     if (triggered !== undefined) {

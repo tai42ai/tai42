@@ -126,20 +126,10 @@ function ConfirmAnswer({ question, sending, onSubmit }: ControlsProps): ReactEle
   const sendingLabel = question.wording?.status?.sending ?? SENDING_LABEL;
   return (
     <div className="tcw-question-actions">
-      <Button
-        type="button"
-        variant="primary"
-        aria-disabled={sending}
-        onClick={() => onSubmit(true)}
-      >
+      <Button type="button" variant="primary" disabled={sending} onClick={() => onSubmit(true)}>
         {answer?.confirm ?? CONFIRM_LABEL}
       </Button>
-      <Button
-        type="button"
-        variant="secondary"
-        aria-disabled={sending}
-        onClick={() => onSubmit(false)}
-      >
+      <Button type="button" variant="secondary" disabled={sending} onClick={() => onSubmit(false)}>
         {answer?.decline ?? DECLINE_LABEL}
       </Button>
       {sending ? <Spinner label={sendingLabel} /> : null}
@@ -165,7 +155,7 @@ function SelectAnswer({
           key={option}
           type="button"
           variant="secondary"
-          aria-disabled={sending}
+          disabled={sending}
           onClick={() => onSubmit(option)}
         >
           {option}
