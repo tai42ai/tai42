@@ -25,13 +25,18 @@ from langgraph.channels.delta import DeltaChannel
 from langgraph.checkpoint.base import empty_checkpoint
 from langgraph.graph import END, START, StateGraph
 
-from tai42_kit.llm.checkpoint.checkpoint import create_checkpoint_resource, get_saver_from_resource
+from tai42_kit.llm.checkpoint.checkpoint import (
+    CheckpointSerializationError,
+    create_checkpoint_resource,
+    get_saver_from_resource,
+)
 from tai42_kit.llm.checkpoint.chunking import CheckpointReferenceError
 from tai42_kit.llm.checkpoint.envelope import envelope_reference
 from tai42_kit.llm.checkpoint.stores.redis import REDIS_VALUE_INDEX_PREFIX, REDIS_VALUE_KEY_PREFIX
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import poll_until
 
+from .._nested_values import nested  # noqa: TID252 shared across the suite's packages
 from ._checkpoint_store_params import real_store_conn_string
 from ._delta_reducer import extend_with_writes
 from .conftest import CHECKPOINT_METADATA, install_counting_encode, put_checkpoint
@@ -682,6 +687,29 @@ async def test_redis_with_the_switch_off_stores_inline(monkeypatch: pytest.Monke
         assert await opened.digests(thread_id) == set()
         assert calls == []
         assert (await opened.saver.aget_tuple(_config(thread_id))).checkpoint["channel_values"] == {"v": large}
+    finally:
+        await opened.saver.adelete_thread(thread_id)
+        await closer()
+        reset_all_settings()
+
+
+@pytest.mark.parametrize("shared", ["true", "false"], ids=["shared", "inline"])
+async def test_a_value_nested_too_deep_is_refused_and_its_thread_still_reads_on_redis(
+    monkeypatch: pytest.MonkeyPatch, shared: str
+) -> None:
+    opened, closer = await _open("redis", monkeypatch, shared, "65536")
+    thread_id = f"deep-{uuid.uuid4().hex}"
+    config = _config(thread_id)
+    deep = nested(85, lambda value: (value,), "x" * 200_000)
+    refusal = "nested more than 254 levels deep"
+    try:
+        saved, previous = await put_checkpoint(opened.saver, config, None, {"v": 1}, {"v": "1"})
+        with pytest.raises(CheckpointSerializationError, match=refusal):
+            await opened.saver.aput_writes(saved, [("v", deep)], task_id="task-1")
+        with pytest.raises(CheckpointSerializationError, match=refusal):
+            await put_checkpoint(opened.saver, saved, previous, {"v": deep}, {"v": "2"})
+        tup = await opened.saver.aget_tuple(config)
+        assert (tup.checkpoint["channel_values"], tup.pending_writes) == ({"v": 1}, [])
     finally:
         await opened.saver.adelete_thread(thread_id)
         await closer()

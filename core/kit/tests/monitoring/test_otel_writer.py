@@ -39,6 +39,7 @@ from tai42_kit.monitoring.otel import OtelWriter
 from tai42_kit.monitoring.otel import attributes as attr
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
 
+from .._nested_values import nested  # noqa: TID252 shared across the suite's packages
 from .conftest import BlockingExporter, ReusableExporter, attrs, decoded, finished, only
 
 _TRACE = "0af7651916cd43dd8448eb211c80319c"
@@ -313,6 +314,12 @@ def test_a_value_whose_own_code_raises_is_marked_and_the_process_lives():
     done = subprocess.run([sys.executable, "-c", _UNREADABLE_ENUM], capture_output=True, text=True, timeout=60)
     assert (done.returncode, done.stdout) == (0, '{"$tai42_unencodable":"list"}\n')
     assert "no value" in done.stderr
+
+
+def test_a_value_nested_too_deep_is_marked_and_counted(writer: OtelWriter):
+    assert writer.encode_field(nested(248), "n") == '{"$tai42_unencodable":"list"}'
+    assert writer.export_health().records_failed == 1
+    assert "nested more than 247 levels deep" in (writer.export_health().last_error or "")
 
 
 def test_hand_built_marker_in_user_data_is_refused_loudly(writer: OtelWriter, exporter: InMemorySpanExporter):

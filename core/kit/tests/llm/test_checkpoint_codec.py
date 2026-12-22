@@ -47,6 +47,7 @@ from tai42_kit.llm.checkpoint.codec import (
 from tai42_kit.llm.checkpoint.envelope import COMPRESSED_BLOB_TYPE, KIT_ENVELOPE_ID, BlobCompressCodec
 from tai42_kit.llm.checkpoint.redis_saver import GuardedAsyncRedisSaver
 
+from .._nested_values import nested  # noqa: TID252 shared across the suite's packages
 from .conftest import NodeFailureError
 
 THRESHOLD = 65536
@@ -75,6 +76,11 @@ class Tally:
 @dataclasses.dataclass(frozen=True)
 class FrozenPoint:
     x: int
+
+
+@dataclasses.dataclass
+class Link:
+    held: Any
 
 
 class Opaque:
@@ -335,6 +341,35 @@ def test_a_value_json_cannot_encode_after_the_rewrite_is_refused(monkeypatch):
     monkeypatch.setattr(redis_values, "json_bytes", _refuse)
     with pytest.raises(CheckpointSerializationError, match="could not be JSON-encoded after the faithful rewrite"):
         RedisFaithfulCodec(None).dumps_typed(FaithfulRedisSerializer(), {"v": 1})
+
+
+#: One holder of each stored shape, with the deepest nesting of it whose stored JSON is within 254 levels.
+_DEEPEST_STORED = [
+    pytest.param(lambda value: [value], 254, id="list"),
+    pytest.param(lambda value: {"k": value}, 254, id="dict"),
+    pytest.param(lambda value: (value,), 84, id="tuple"),
+    pytest.param(lambda value: frozenset([value]), 84, id="frozenset"),
+    pytest.param(lambda value: {1: value}, 63, id="integer-key"),
+    pytest.param(Link, 63, id="dataclass"),
+]
+
+
+@pytest.mark.parametrize(("hold", "levels"), _DEEPEST_STORED)
+def test_a_value_at_the_deepest_stored_level_reads_back(hold, levels):
+    codec, serializer = RedisFaithfulCodec(None), FaithfulRedisSerializer()
+    value = nested(levels, hold)
+    assert codec.loads_typed(serializer, codec.dumps_typed(serializer, value)) == value
+
+
+@pytest.mark.parametrize(("hold", "levels"), _DEEPEST_STORED)
+def test_a_value_nested_one_level_deeper_is_refused(hold, levels):
+    with pytest.raises(CheckpointSerializationError, match="nested more than 254 levels deep in its stored JSON"):
+        RedisFaithfulCodec(None).dumps_typed(FaithfulRedisSerializer(), nested(levels + 1, hold))
+
+
+def test_a_channel_name_json_escapes_reads_back():
+    _type, data = _serde().dumps_typed(_checkpoint({'a"b': 1, "c\\": 2}))
+    assert orjson.loads(data)["channel_values"] == {'a"b': 1, "c\\": 2}
 
 
 # --------------------------------------------------------------------------- #

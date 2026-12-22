@@ -1,4 +1,4 @@
-"""One value as the UTF-8 JSON text every JSON reader takes."""
+"""One value as UTF-8 JSON text, and how deep such a text nests."""
 
 import json
 from collections.abc import Callable
@@ -16,6 +16,27 @@ _DIGIT_RUN = b"d" * 19
 def may_hold_wide_int(text: bytes) -> bool:
     """Whether the JSON ``text`` may hold an integer outside ``[-2**63, 2**64 - 1]``: each has 19 digits or more."""
     return _DIGIT_RUN in text.translate(_DIGIT_MASK)
+
+
+# Turns every bracket into a square one and, with ``_NO_BRACKET``, leaves the brackets and the quotes alone.
+_SQUARE = bytes.maketrans(b"{}", b"[]")
+_NO_BRACKET = bytes(set(range(256)) - set(b'[]{}"'))
+
+
+def nested_past(text: bytes, levels: int) -> bool:
+    """Whether an object or array of the JSON ``text``, the outermost counted, lies deeper than ``levels``."""
+    if text.count(b"[") + text.count(b"{") <= levels:
+        return False
+    if b"\\" in text:
+        text = text.replace(b"\\\\", b"").replace(b'\\"', b"")
+    # Every second part between quotes is a string's inside.
+    brackets = b"".join(text.translate(_SQUARE, _NO_BRACKET).split(b'"')[::2])
+    for _ in range(levels):
+        if not brackets:
+            return False
+        # The innermost containers go, one level a turn.
+        brackets = brackets.replace(b"[]", b"")
+    return bool(brackets)
 
 
 def _no_json_form(value: Any) -> NoReturn:

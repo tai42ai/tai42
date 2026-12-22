@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import pytest
+from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
 from tai42_contract.monitoring import (
     TIMING_METADATA_KEY,
     MonitoringError,
@@ -15,6 +17,7 @@ from tai42_contract.monitoring import (
     SpanKind,
 )
 from tai42_kit.monitoring.encode import encode_payload
+from tai42_kit.monitoring.otel import OtelWriter
 
 from tai42_monitoring_langfuse.observation_query import EXPAND_METADATA
 
@@ -218,3 +221,25 @@ async def test_an_item_carries_the_producer_metadata_the_writer_recorded(fake, r
     )
     [item] = await reader.list_spans_in_window(T0, T1)
     assert item.metadata == {**recorded, TIMING_METADATA_KEY: timing}
+
+
+async def test_metadata_nested_past_a_readers_bound_leaves_its_page_readable(fake, reader, monkeypatch):
+    monkeypatch.setenv("OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED", "true")
+    nested: Any = 1
+    for _ in range(1020):
+        nested = [nested]
+    writer = OtelWriter(exporter=InMemorySpanExporter())
+    for minute, value in enumerate(["short", nested]):
+        attributes = writer.metadata_attributes({"reply": value}, "echo")
+        fake.add(
+            id=f"row-{minute}",
+            trace_id="t1",
+            type="TOOL",
+            start=T0 + timedelta(minutes=minute),
+            metadata={f"attributes.{key}": text for key, text in attributes.items()},
+        )
+    items = await reader.list_spans_in_window(T0, T1)
+    assert {item.id: item.metadata for item in items} == {
+        "row-0": {"reply": "short"},
+        "row-1": {"$tai42_unencodable": "dict"},
+    }

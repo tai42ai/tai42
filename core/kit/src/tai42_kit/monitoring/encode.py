@@ -30,7 +30,7 @@ from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
 
 from tai42_kit.monitoring.errors import MonitoringEncodeError
 from tai42_kit.monitoring.refs import PayloadRefValue, UnrecordedValue
-from tai42_kit.utils.json_bytes import json_bytes
+from tai42_kit.utils.json_bytes import json_bytes, nested_past
 
 __all__ = ["BYTES_KEY", "UNENCODABLE_KEY", "MonitoringEncodeError", "encode_payload"]
 
@@ -38,6 +38,10 @@ __all__ = ["BYTES_KEY", "UNENCODABLE_KEY", "MonitoringEncodeError", "encode_payl
 BYTES_KEY = RESERVED_KEY_PREFIX + "bytes"
 # The writer's form of a field it could not encode ``{"$tai42_unencodable": <type qualname>}``.
 UNENCODABLE_KEY = RESERVED_KEY_PREFIX + "unencodable"
+
+# A door's answer is written to 254 containers inside one another. The answer lies inside at most three of the door's
+# own, and a trace's answer puts a recorded value inside at most four.
+_DEEPEST_RECORDED = 247
 
 _MARKER_OPENING = '{"' + RESERVED_KEY_PREFIX
 _IP_TYPES = (
@@ -54,23 +58,26 @@ def encode_payload(value: Any) -> str:
     """Encode ``value`` as JSON text, masking every ``SecretValue`` and rendering the kit's markers.
 
     Raises ``MonitoringEncodeError`` for a value of a type with no monitoring form or that
-    cannot be read, an integer outside 64 bits, a lone surrogate, or a user object whose first
-    key starts with the reserved ``"$tai42_"`` prefix.
+    cannot be read, an integer outside 64 bits, a lone surrogate, a value nested more than 247
+    levels deep, or a user object whose first key starts with the reserved ``"$tai42_"`` prefix.
     """
     rendering = _Rendering()
     try:
         try:
-            text = json_bytes(value, default=rendering).decode()
+            encoded = json_bytes(value, default=rendering)
         except MonitoringEncodeError:
             raise
         except TypeError:
             # The refusal may be a key's alone: every object is given text keys and the value is encoded once more.
             rendering = _Rendering(text_keys=True)
-            text = json_bytes(_with_text_keys(value), default=rendering).decode()
+            encoded = json_bytes(_with_text_keys(value), default=rendering)
     except MonitoringEncodeError:
         raise
     except Exception as exc:
         raise MonitoringEncodeError(str(exc)) from exc
+    if nested_past(encoded, _DEEPEST_RECORDED):
+        raise MonitoringEncodeError(f"a value nested more than {_DEEPEST_RECORDED} levels deep is not recorded")
+    text = encoded.decode()
     if text.count(_MARKER_OPENING) != rendering.markers:
         raise MonitoringEncodeError(
             f'value carries an object whose first key starts with the reserved prefix "{RESERVED_KEY_PREFIX}"; '
@@ -133,8 +140,9 @@ def _form(obj: Any) -> Any:  # noqa: C901, PLR0912 - one flat type dispatch
     if isinstance(obj, enum.Enum):
         return obj.value
     if dataclasses.is_dataclass(obj) and not isinstance(obj, type):
-        names = (field.name for field in dataclasses.fields(obj))
-        return {name: getattr(obj, name) for name in names if not name.startswith("_")}
+        names = (field.name for field in dataclasses.fields(obj) if not field.name.startswith("_"))
+        # A field left out of ``__init__`` may not be set yet.
+        return {name: getattr(obj, name) for name in names if hasattr(obj, name)}
     if isinstance(obj, (date, time)):
         return obj.isoformat()
     if isinstance(obj, uuid.UUID):

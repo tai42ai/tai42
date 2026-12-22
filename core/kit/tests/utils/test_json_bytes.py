@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from tai42_kit.utils.json_bytes import json_bytes
+from tai42_kit.utils.json_bytes import json_bytes, nested_past
 
 _NESTED = """
 {write}
@@ -88,3 +88,41 @@ def _cycle():
 def test_every_refusal_is_a_type_error(value, text):
     with pytest.raises(TypeError, match=text):
         json_bytes(value, default=_own_failure)
+
+
+@pytest.mark.parametrize(
+    ("text", "depth"),
+    [
+        ("1", 0),
+        ("[]", 1),
+        ("{}", 1),
+        ('[[],{},{"a":[]},[1]]', 3),
+        ('{"a":[1,{"b":2}],"c":[]}', 3),
+        ('[ [ 1 , { "a" : [ ] } ]\n, { } ]', 4),
+        ('["[[[{{{",[1]]', 2),
+        ('{"]}[[":"}}]]"}', 1),
+        (r'["\"[[[",[1]]', 2),
+        (r'["\\",[[1]],"\\"]', 3),
+        (r'["\\\"[[[","\\\\",[1]]', 2),
+        (r'["\n\u005b[[",{"\\":[1]}]', 3),
+    ],
+    ids=[
+        "number",
+        "empty_list",
+        "empty_object",
+        "empties_inside",
+        "mixed",
+        "spaced",
+        "brackets_in_a_string",
+        "brackets_in_a_key",
+        "escaped_quote",
+        "closing_backslash",
+        "backslash_then_quote",
+        "other_escapes",
+    ],
+)
+def test_nested_past_answers_both_sides_of_the_depth(text, depth):
+    json.loads(text)
+    assert [nested_past(text.encode(), levels) for levels in range(depth + 3)] == [
+        levels < depth for levels in range(depth + 3)
+    ]

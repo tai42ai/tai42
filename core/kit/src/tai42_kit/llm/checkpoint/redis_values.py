@@ -32,7 +32,7 @@ from tai42_kit.llm.checkpoint.envelope import (
 from tai42_kit.llm.checkpoint.reads import decode_failures, open_failures, raise_failures
 from tai42_kit.llm.checkpoint.value_store import StoredBlob
 from tai42_kit.utils.data.json_schema_util import MSGPACK_INT_MAX, MSGPACK_INT_MIN, find_oversized_int
-from tai42_kit.utils.json_bytes import json_bytes
+from tai42_kit.utils.json_bytes import json_bytes, nested_past
 
 if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
@@ -46,12 +46,16 @@ JSON_BLOB_TYPE: Final = "json"
 COMPRESSED_JSON_BLOB_TYPE: Final = "json+zlib"
 
 
+# A read revives a value with one interpreter frame a level, on top of its caller's, and the interpreter allows 1,000.
+_DEEPEST_STORED: Final = 254
+
+
 class RedisJsonValueEncoding:
     """The Redis checkpoint store's JSON encoding of a faithfully rewritten value, for the chunker and resolver.
 
     A value is encoded once by ``json_bytes`` with the serializer's default handler, which writes the library's
     markers for its ``Interrupt``, ``Send`` and ``_DeltaSnapshot`` objects and the kit's envelope for a
-    ``SharedValue``: the same text the serializer writes for a rewritten value.
+    ``SharedValue``. A value whose JSON is nested more than 254 levels deep is refused.
     """
 
     def __init__(self, serializer: FaithfulRedisSerializer, compress_threshold: int | None) -> None:
@@ -67,7 +71,7 @@ class RedisJsonValueEncoding:
     def encode(self, value: Any) -> tuple[str, bytes]:
         """The JSON text of a rewritten ``value``."""
         try:
-            return "json", json_bytes(value, default=self._default)
+            data = json_bytes(value, default=self._default)
         except TypeError as exc:
             overflow = find_oversized_int(value, minimum=MSGPACK_INT_MIN, maximum=MSGPACK_INT_MAX)
             if overflow is not None:
@@ -79,6 +83,12 @@ class RedisJsonValueEncoding:
             raise CheckpointSerializationError(
                 f"checkpoint value could not be JSON-encoded after the faithful rewrite: {exc}"
             ) from exc
+        if nested_past(data, _DEEPEST_STORED):
+            raise CheckpointSerializationError(
+                f"checkpoint value is nested more than {_DEEPEST_STORED} levels deep in its stored JSON, deeper than "
+                "the redis checkpointer reads back"
+            )
+        return "json", data
 
     def reference(self, ref: CheckpointValueRef) -> Any:
         """The ``ref`` envelope."""

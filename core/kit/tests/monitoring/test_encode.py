@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import collections
+import dataclasses
 import enum
 import ipaddress
 import re
 import uuid
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from decimal import Decimal
 from pathlib import PurePosixPath
 from typing import Any
@@ -18,6 +19,8 @@ from pydantic import BaseModel, ConfigDict
 from tai42_contract.secrets import SECRET_PLACEHOLDER, SecretValue
 
 from tai42_kit.monitoring import MonitoringEncodeError, encode_payload, payload_ref, unrecorded
+
+from .._nested_values import nested  # noqa: TID252 shared across the suite's packages
 
 _RESERVED_MESSAGE = 'reserved prefix "$tai42_"'
 
@@ -56,6 +59,8 @@ def test_secret_text_never_appears_in_the_encoding():
     ("value", "expected"),
     [
         (Decimal("1.50"), "1.50"),
+        (uuid.UUID(int=5), "00000000-0000-0000-0000-000000000005"),
+        (time(3, 4, 5), "03:04:05"),
         (timedelta(seconds=90, milliseconds=500), 90.5),
         ({3}, [3]),
         (frozenset({"x"}), ["x"]),
@@ -134,6 +139,22 @@ class _Color(enum.Enum):
     RED = "red"
 
 
+def test_a_time_key_encodes_as_its_text():
+    assert _round_trip({time(3, 4): 1}) == {"03:04:00": 1}
+
+
+def test_a_key_of_an_unknown_type_is_refused_naming_the_type():
+    with pytest.raises(MonitoringEncodeError, match="cannot encode a key of type tuple for monitoring"):
+        encode_payload({(1, 2): 1})
+
+
+def test_a_marker_ahead_of_a_key_json_does_not_know_is_counted_once():
+    assert _round_trip([b"ab", {uuid.UUID(int=5): 1}]) == [
+        {"$tai42_bytes": "YWI="},
+        {"00000000-0000-0000-0000-000000000005": 1},
+    ]
+
+
 def test_enum_uuid_and_date_keys_encode_as_their_text():
     keyed = {_Color.RED: 1, uuid.UUID(int=5): b"ab", date(2026, 1, 2): 3, datetime(2026, 1, 2, 3, 4): SecretValue("s")}
     expected = {
@@ -157,3 +178,42 @@ def test_a_value_that_holds_itself_is_refused_beside_a_key_json_does_not_know():
 
 def test_encode_error_is_a_type_error():
     assert issubclass(MonitoringEncodeError, TypeError)
+
+
+@dataclasses.dataclass
+class _Job:
+    name: str
+    result: Any = dataclasses.field(init=False)
+
+
+@dataclasses.dataclass
+class _Held:
+    name: str
+    _handle: Any
+
+
+@dataclasses.dataclass(slots=True)
+class _SlottedJob:
+    name: str
+    result: Any = dataclasses.field(init=False)
+
+
+def test_a_private_dataclass_field_is_left_out():
+    assert _round_trip(_Held("a", "held")) == {"name": "a"}
+
+
+@pytest.mark.parametrize("job", [_Job("a"), _SlottedJob("a")], ids=["dict", "slots"])
+def test_a_dataclass_field_not_set_is_left_out(job: Any):
+    assert _round_trip({"job": job, "n": 1}) == {"job": {"name": "a"}, "n": 1}
+
+
+def test_a_value_at_the_deepest_recorded_level_reads_back():
+    assert _round_trip(nested(247)) == nested(247)
+
+
+@pytest.mark.parametrize("levels", [248, 1020, 9000])
+@pytest.mark.parametrize("held_by_model", [False, True], ids=["list", "model"])
+def test_a_value_nested_deeper_is_refused(levels: int, held_by_model: bool):
+    value = _Holder(token=nested(levels - 1)) if held_by_model else nested(levels)
+    with pytest.raises(MonitoringEncodeError, match="a value nested more than 247 levels deep is not recorded"):
+        encode_payload(value)
