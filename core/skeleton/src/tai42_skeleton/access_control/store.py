@@ -95,7 +95,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
     # -- route / scope enumeration -------------------------------------------
 
     async def get_all_existing_scopes(self) -> dict[str, str]:
-        """Every NON-public route mapping as ``{url: scope_id}``.
+        """Every NON-public route mapping as ``{url: scope_id}``, by url.
 
         The public marker names no scope, so a public route is excluded.
         """
@@ -106,7 +106,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
             conn.cursor() as cur,
         ):
             await cur.execute(
-                "SELECT url, scope_id FROM access_control_routes WHERE scope_id <> %s",
+                "SELECT url, scope_id FROM access_control_routes WHERE scope_id <> %s ORDER BY url",
                 (public,),
             )
             rows = await cur.fetchall()

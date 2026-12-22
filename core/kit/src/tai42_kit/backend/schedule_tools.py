@@ -155,6 +155,10 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
             return None
         return stored
 
+    async def stored_by_name() -> list[StoredSchedule]:
+        """Every stored schedule by name: a store promises no order."""
+        return sorted(await store.read_all(), key=lambda stored: stored.name)
+
     async def owner_wrote[T](name: str, act: OwnershipAct, write: Callable[[OwnedSchedule], Awaitable[T]]) -> T | None:
         """``write`` made as the owner's ``act`` on the schedule ``name`` under its lock; ``None`` where not reached."""
 
@@ -174,14 +178,14 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
 
     @tool
     async def backend_list_schedules() -> list[dict[str, Any]]:
-        """List every schedule in the caller's reach, paused or not.
+        """List every schedule in the caller's reach, paused or not, by name.
 
         Each row carries the schedule's ``name``, the ``target_kind`` and ``target_name`` it fires, its ``cadence``,
         ``paused``, its ownership fields (``enabled``, ``owner``, ``visibility``,
         ``shared_with``), its next run (``next_run_at_ts`` and ``next_run_at_iso``, ``None`` when
         it has none) and its last scheduling ``error`` — never its arguments.
         """
-        keyed = [(stored, owned_schedule(stored)) for stored in await store.read_all()]
+        keyed = [(stored, owned_schedule(stored)) for stored in await stored_by_name()]
         reached = await tai42_app.ownership.in_reach(keyed, feature=SCHEDULE_FEATURE)
         return [listing_row(stored).model_dump(mode="json") for stored, _ in reached]
 
@@ -372,7 +376,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
 
     @tool
     async def backend_export_schedules() -> list[dict[str, Any]]:
-        """Export every schedule as a ``ScheduleRecord`` dump that ``backend_import_schedules`` takes back.
+        """Export every schedule, by name, as a ``ScheduleRecord`` dump that ``backend_import_schedules`` takes back.
 
         Each record carries the schedule's ``name``, the ``target_kind`` and ``target_name`` it fires, its ``args`` and
         ``kwargs``, its ``cadence``, ``paused`` and its ``ownership`` — its definition, never its
@@ -381,7 +385,7 @@ def register_schedule_tools(  # noqa: C901, PLR0915 - one closure per tool
         """
         assert_platform_schedule_export()
         records: list[dict[str, Any]] = []
-        for stored in await store.read_all():
+        for stored in await stored_by_name():
             target_kind, target_name, kwargs = split_fired_target(stored.name, stored.kwargs, settings().tool_name_arg)
             record = ScheduleRecord(
                 name=stored.name,

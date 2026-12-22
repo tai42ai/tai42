@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 from collections.abc import Awaitable, Callable, Sequence
 from datetime import UTC, datetime
 from itertools import batched
@@ -509,6 +510,9 @@ class _StoreReads(_StoreKeys):
         ``finished``/``failed`` (a waiting outcome). A member whose backing record has vanished (a
         resolved run's stale membership) is skipped. The caller resumes only ``asking`` caller
         entries and takes ``finished``/``failed`` outcomes; the gate lives at the resume/take door.
+
+        Oldest first: an ask by when it was asked, an outcome by when its run ended, an entry with
+        neither last; ties by id.
         """
         seen: set[str] = set()
         members: list[str] = []
@@ -519,15 +523,19 @@ class _StoreReads(_StoreKeys):
                 if member not in seen:
                     seen.add(member)
                     members.append(member)
-        entries: list[dict[str, Any]] = []
+        dated: list[tuple[float, dict[str, Any]]] = []
         for member in members:
-            entry = await self._parked_entry(r, member)
-            if entry is not None:
-                entries.append(entry)
-        return entries
+            found = await self._parked_entry(r, member)
+            if found is not None:
+                dated.append(found)
+        dated.sort(key=lambda found: (found[0], found[1]["id"]))
+        return [entry for _at_ms, entry in dated]
 
-    async def _parked_entry(self, r: Redis, member: str) -> dict[str, Any] | None:
-        """Resolve one subject-index member to its full entry + ``status``, or ``None`` when its record is gone."""
+    async def _parked_entry(self, r: Redis, member: str) -> tuple[float, dict[str, Any]] | None:
+        """``(at_ms, entry)`` of one subject-index member, or ``None`` when its record is gone.
+
+        The full entry + ``status``, and the epoch milliseconds it is ordered by: infinity where it has no time.
+        """
         raw_state = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.state_key(member)))
         if raw_state:
             fields = {serde.as_str(k): serde.as_str(v) for k, v in raw_state.items()}
@@ -542,11 +550,11 @@ class _StoreReads(_StoreKeys):
         # No state hash: an expired-state entry still resuming, or a waiting outcome
         # (keyed by the run's completion id, never a state hash).
         if await self._record_present(r, self.continuation_due_key(member)):
-            return {"id": member, "status": "running"}
+            return math.inf, {"id": member, "status": "running"}
         raw_outcome = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.outcome_key(member)))
         if raw_outcome:
             fields = {serde.as_str(k): serde.as_str(v) for k, v in raw_outcome.items()}
-            return {
+            return int(fields["created_at_ms"]), {
                 "id": member,
                 "status": fields["status"],
                 "result": json.loads(fields["result"]),
@@ -564,10 +572,10 @@ class _StoreReads(_StoreKeys):
         return bool(raw)
 
     @staticmethod
-    def _entry_from_state(member: str, fields: dict[str, str], status: str) -> dict[str, Any]:
-        """Build a parked-entry dict from a member's state hash, tagged with ``status``."""
+    def _entry_from_state(member: str, fields: dict[str, str], status: str) -> tuple[int, dict[str, Any]]:
+        """``(asked_at_ms, entry)`` of a member's state hash, the parked-entry dict tagged with ``status``."""
         request = InteractionRequest.model_validate_json(fields["request"])
-        return {
+        return ttl.instant_ms(request.created_at), {
             "id": member,
             "status": status,
             "to": fields.get("to") or "user",

@@ -775,21 +775,6 @@ async def test_list_includes_a_paused_schedule(stub_app):
     assert {row["name"]: row["next_run_at_ts"] for row in rows} == {"on": 100.0, "off": None}
 
 
-async def test_list_orders_the_paused_schedules_by_name_after_the_due_ones(stub_app):
-    stub_app.clients.client = FakeRedis(
-        hashes={
-            _key(name): {
-                "definition": _reply_definition(name, enabled=name.startswith("on")),
-                "ownership": SCHEDULE_OWNERSHIP_JSON,
-            }
-            for name in ("off-b", "on-a", "off-c", "off-a", "on-b")
-        },
-        zset={_key("on-b"): 100.0, _key("on-a"): 200.0},
-    )
-    rows = await _tool(stub_app, "backend_list_schedules")()
-    assert [row["name"] for row in rows] == ["on-b", "on-a", "off-a", "off-b", "off-c"]
-
-
 async def test_get_replies_the_schedule_detail(stub_app):
     stub_app.clients.client = FakeRedis(
         hashes={_key("job"): {"definition": _reply_definition("job"), "ownership": SCHEDULE_OWNERSHIP_JSON}},

@@ -478,11 +478,13 @@ class _PgCursor:
                     p["condition"] = _unwrap(condition)
                     self.rowcount = 1
         elif norm.startswith("SELECT url, scope_id FROM access_control_routes"):
+            matched = pg.routes
             if "<>" in norm:
                 (public,) = params
-                self._all = [(r["url"], r["scope_id"]) for r in pg.routes if r["scope_id"] != public]
-            else:
-                self._all = [(r["url"], r["scope_id"]) for r in sorted(pg.routes, key=lambda r: r["url"])]
+                matched = [r for r in matched if r["scope_id"] != public]
+            if "ORDER BY url" in norm:
+                matched = sorted(matched, key=lambda r: r["url"])
+            self._all = [(r["url"], r["scope_id"]) for r in matched]
         elif norm.startswith("SELECT url FROM access_control_routes WHERE scope_id"):
             (scope_id,) = params
             # Emulate the real query's ORDER BY faithfully: sort only when the SQL

@@ -34,6 +34,12 @@ async def test_add_url_to_scope_and_enumerate(pg: FakeAccessControlPg) -> None:
     assert pg.route("/a")["scope_id"] == "scope-a"
 
 
+async def test_the_scope_enumeration_is_ordered_by_url(pg: FakeAccessControlPg) -> None:
+    await STORE().add_url_to_scope("scope-a", "/b")
+    await STORE().add_url_to_scope("scope-a", "/a")
+    assert list(await STORE().get_all_existing_scopes()) == ["/a", "/b"]
+
+
 async def test_public_route_excluded_from_scope_enumeration(pg: FakeAccessControlPg) -> None:
     await STORE().add_url_to_scope("scope-a", "/a")
     await STORE().add_url_to_scope(PUBLIC, "/open")

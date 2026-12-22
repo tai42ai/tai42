@@ -263,3 +263,4 @@ async def test_field_stats(states_pg: FakeStatesPg, store: PostgresStatesStore) 
     assert records == 3
     assert per_field == {"n": 2, "x": 2}
     assert per_kind == {"thread": 2, "person": 1}
+    assert list(per_kind) == ["person", "thread"]

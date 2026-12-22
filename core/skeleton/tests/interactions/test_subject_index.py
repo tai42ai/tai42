@@ -4,8 +4,8 @@ Every async park that carries a state context joins ``subject-parks:{scope}:{kin
 per subject it addresses (each ``candidates.by_kind`` entry and the context's ``thread``) — user
 asks and caller asks alike — plus the ``subject-scopes`` set that lets an erasure/merge find every
 scope without a SCAN. ``list_parked_for`` unions the
-run's subject keys, de-duplicates by id, is scope-exact, and tags each entry ``asking`` /
-``running`` / ``finished`` / ``failed``. The membership leaves wherever the backing record leaves
+run's subject keys, de-duplicates by id, is scope-exact, answers oldest first, and tags each entry
+``asking`` / ``running`` / ``finished`` / ``failed``. The membership leaves wherever the backing record leaves
 (prune, kill teardown, outcome take/delete) and is KEPT across an answer (``asking`` →
 ``running``). The caller cap (``open:caller``) is independent of the user cap (``open``). A person
 merge re-keys the index and the stored subject. And the continuation-due record carries the run's
@@ -205,7 +205,7 @@ async def test_answer_frees_the_caller_slot_not_the_user_slot(fake_redis):
     assert await fake_redis.zcard(store.open_key) == 0
 
 
-# -- list_parked_for: union, de-dup, scope-exact, status ---------------------
+# -- list_parked_for: union, de-dup, scope-exact, status, order --------------
 
 
 async def test_list_parked_for_unions_and_dedups(fake_redis):
@@ -261,6 +261,58 @@ async def test_list_parked_for_reports_running_and_finished(fake_redis):
     )
     finished = await store.list_parked_for(fake_redis, cands)
     assert [(e["id"], e["status"], e["result"]) for e in finished] == [("cid", "finished", {"v": 1})]
+
+
+def _answer_members_in(monkeypatch: pytest.MonkeyPatch, fake_redis, *, descending: bool) -> None:
+    """Make every ``SMEMBERS`` reply a list in id order, or in the reverse of it."""
+    smembers = fake_redis.smembers
+
+    async def ordered(key: str) -> list[str]:
+        return sorted(await smembers(key), reverse=descending)
+
+    monkeypatch.setattr(fake_redis, "smembers", ordered)
+
+
+@pytest.mark.parametrize("descending", [False, True])
+async def test_list_parked_for_is_oldest_first_whatever_order_the_members_arrive_in(
+    fake_redis, monkeypatch, descending
+):
+    store = InteractionStore("t:")
+    person, thread = _candidates(person="pA"), _candidates(thread="th")
+    now = datetime.now(UTC)
+    older = _park(store, "c-older-ask", candidates=thread).model_copy(update={"created_at": now - timedelta(hours=2)})
+    newer = _park(store, "a-newer-ask", gid="g2", candidates=person).model_copy(update={"created_at": now})
+    for ask in (newer, older):
+        await store.add(fake_redis, ask, idle_ttl=86400, to="caller")
+    await store.add_outcome(
+        fake_redis,
+        completion_id="d-outcome",
+        interaction_id="i1",
+        status="finished",
+        result=1,
+        candidates=person,
+        retention_ttl=3600,
+    )
+    ended_ms = int((now - timedelta(hours=1)).timestamp() * 1000)
+    await fake_redis.hset(store.outcome_key("d-outcome"), mapping={"created_at_ms": str(ended_ms)})
+    # A running entry whose state hash has expired carries no time.
+    await fake_redis.sadd(store.subject_parks_key("agent", "a", "thread", "th"), "b-running")
+    await fake_redis.hset(store.continuation_due_key("b-running"), mapping={"tool": "resume_tool"})
+    _answer_members_in(monkeypatch, fake_redis, descending=descending)
+
+    entries = await store.list_parked_for(fake_redis, _candidates(person="pA", thread="th"))
+
+    assert [e["id"] for e in entries] == ["c-older-ask", "d-outcome", "a-newer-ask", "b-running"]
+
+
+async def test_list_parked_for_orders_entries_of_one_time_by_id(fake_redis):
+    store = InteractionStore("t:")
+    now = datetime.now(UTC)
+    for iid, cands in (("b", _candidates(person="pA")), ("a", _candidates(thread="th"))):
+        ask = _park(store, iid, gid=iid, candidates=cands).model_copy(update={"created_at": now})
+        await store.add(fake_redis, ask, idle_ttl=86400, to="caller")
+    entries = await store.list_parked_for(fake_redis, _candidates(person="pA", thread="th"))
+    assert [e["id"] for e in entries] == ["a", "b"]
 
 
 # -- waiting outcomes --------------------------------------------------------

@@ -458,14 +458,18 @@ def _lock_decl_for_guard(cur, pg, norm, params):
     )
 
 
-@_on(r"SELECT subject_kind, count\(\*\) AS n FROM state_records WHERE state = %s GROUP BY subject_kind$")
+@_on(
+    r"SELECT subject_kind, count\(\*\) AS n FROM state_records WHERE state = %s "
+    r"GROUP BY subject_kind( ORDER BY subject_kind)?$"
+)
 def _per_kind_counts(cur, pg, norm, params):
     (state,) = params
     counts: dict[str, int] = {}
     for rec in pg.records.values():
         if rec["state"] == state:
             counts[rec["subject_kind"]] = counts.get(rec["subject_kind"], 0) + 1
-    cur._all = [{"subject_kind": k, "n": n} for k, n in counts.items()]
+    rows = sorted(counts.items()) if "ORDER BY subject_kind" in norm else counts.items()
+    cur._all = [{"subject_kind": k, "n": n} for k, n in rows]
 
 
 @_on(r"SELECT name FROM state_declarations WHERE name = %s FOR (UPDATE|SHARE)$")

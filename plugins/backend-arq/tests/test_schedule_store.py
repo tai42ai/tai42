@@ -118,13 +118,6 @@ async def test_read_all_keeps_a_name_holding_a_colon_whole(redis: Any) -> None:
     assert await store.read("team:nightly") == stored
 
 
-async def test_read_all_is_ordered_by_name_whatever_the_scan_order(redis: Any) -> None:
-    store = ArqScheduleStore()
-    for name in ("b", "c", "a"):
-        await store.write(_record(IntervalCadence(every=60)).model_copy(update={"name": name}))
-    assert [stored.name for stored in await store.read_all()] == ["a", "b", "c"]
-
-
 async def test_an_update_of_a_schedule_not_stored_is_false(redis: Any) -> None:
     store = ArqScheduleStore()
     assert await store.update("nope", cadence=IntervalCadence(every=120), next_run_at_ts=None) is False

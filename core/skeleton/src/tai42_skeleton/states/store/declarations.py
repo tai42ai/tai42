@@ -268,7 +268,7 @@ class _DeclarationStore(_StoreBase):
 
         A top-level key is present in ``data`` only while it holds data, so a per-key count
         IS the count of records holding that field; ``per_kind`` counts records by subject
-        kind.
+        kind, by kind name.
         """
         async with (
             _pool(_settings()) as pool,
@@ -285,7 +285,8 @@ class _DeclarationStore(_StoreBase):
             )
             per_field = {row["key"]: int(row["n"]) for row in await cur.fetchall()}
             await cur.execute(
-                "SELECT subject_kind, count(*) AS n FROM state_records WHERE state = %s GROUP BY subject_kind",
+                "SELECT subject_kind, count(*) AS n FROM state_records WHERE state = %s "
+                "GROUP BY subject_kind ORDER BY subject_kind",
                 (state,),
             )
             per_kind = {row["subject_kind"]: int(row["n"]) for row in await cur.fetchall()}

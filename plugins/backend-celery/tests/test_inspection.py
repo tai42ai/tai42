@@ -150,6 +150,15 @@ async def test_scheduled_tasks_go_by_worker_name_then_the_worker_s_own_due_order
     assert list(await tools.backend_scheduled_tasks()) == ["t3", "t2", "t1"]
 
 
+async def test_a_worker_that_failed_to_list_its_held_tasks_is_raised_by_name_with_its_error(tools, fake_inspect):
+    fake_inspect[0]._payload = {
+        "celery@a": [_held("t1", "2023-11-14T22:13:20+00:00")],
+        "celery@b": {"error": "RuntimeError('no')"},
+    }
+    with pytest.raises(RuntimeError, match=r"^Worker celery@b did not list its held tasks: RuntimeError\('no'\)$"):
+        await tools.backend_scheduled_tasks()
+
+
 async def test_a_held_task_with_no_eta_is_refused(tools, fake_inspect):
     fake_inspect[0]._payload = {"celery@a": [_held("t1", None)]}
     with pytest.raises(ValueError, match=r"^Task t1 is held for later with no eta$"):

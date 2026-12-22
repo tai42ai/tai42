@@ -3,8 +3,9 @@
 A schedule is RedBeat's entry hash ``redbeat:{name}`` (its ``definition`` field holds the
 name, args, kwargs, cadence and RedBeat's ``enabled`` flag, the negation of ``paused``) plus its
 member in the schedule zset ``redbeat::schedule``, keyed by the entry key and scored with the next
-run's timestamp. A running entry is a zset member; pausing an entry removes the member and keeps
-the hash. The hash's ``fire_error`` field holds the refusal of the entry's last fire, a
+run's timestamp. A running entry is a zset member. A paused entry has its flag off, and Beat never
+fires it; pausing an entry removes its member and keeps the hash, while one written as paused has a
+member. The hash's ``fire_error`` field holds the refusal of the entry's last fire, a
 ``ScheduleRowError`` dump, and its ``ownership`` field the schedule's ownership fields, a
 ``ScheduleOwnership`` dump.
 The reads go through the host's pooled Redis client; the write saves through RedBeat itself.
@@ -132,7 +133,7 @@ class CeleryScheduleStore:
 
     @property
     def holds_paused(self) -> bool:
-        """``True``: a paused entry keeps its hash, out of the schedule zset."""
+        """``True``: a paused entry keeps its hash, its ``enabled`` flag off."""
         return True
 
     async def write(self, record: ScheduleRecord) -> None:
@@ -162,7 +163,7 @@ class CeleryScheduleStore:
             return bool(await r.exists(celery_settings().redbeat_task_key(name)))
 
     async def read(self, name: str) -> StoredSchedule | None:
-        """The entry of ``name``, its next run the zset score (``None`` when paused)."""
+        """The entry of ``name``, its next run the zset score (``None`` when it has no member)."""
         settings = celery_settings()
         key = settings.redbeat_task_key(name)
         async with _redbeat_redis() as r:
@@ -170,24 +171,24 @@ class CeleryScheduleStore:
         return None if entry is None else _stored(settings, key, *entry)
 
     async def read_all(self) -> list[StoredSchedule]:
-        """Every entry: the zset members by next run, then the entry hashes a key scan finds outside the zset, by name.
+        """Every entry: the zset members, then the entry hashes a key scan finds outside the zset.
 
-        The scan finds the paused entries, which have no member. RedBeat's own keys (the
+        The scan finds the entries with no member, as a pause leaves them. RedBeat's own keys (the
         ``redbeat::`` namespace: the zset, its lock, its statics) are left out.
         """
         settings = celery_settings()
         internal_prefix = f"{settings.redbeat_key_prefix}:"
         async with _redbeat_redis() as r:
             keys = [_text(member) for member in await r.zrange(settings.redbeat_schedule_key, 0, -1)]
-            members = set(keys)
-            unscheduled: set[str] = set()
+            seen = set(keys)
             async for scanned in r.scan_iter(match=f"{settings.redbeat_key_prefix}*"):
                 key = _text(scanned)
-                if key.startswith(internal_prefix) or key in members:
+                if key.startswith(internal_prefix) or key in seen:
                     continue
-                unscheduled.add(key)
+                seen.add(key)
+                keys.append(key)
             stored: list[StoredSchedule] = []
-            for key in [*keys, *sorted(unscheduled)]:
+            for key in keys:
                 entry = await _read_entry(r, settings, key)
                 if entry is not None:
                     stored.append(_stored(settings, key, *entry))

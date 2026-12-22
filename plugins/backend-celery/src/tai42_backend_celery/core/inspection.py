@@ -167,13 +167,17 @@ class CeleryInspection(BackendInspection):
         return {worker: _by_id(answer) for worker, answer in replies.items()}
 
     async def scheduled_tasks(self) -> dict[str, float]:
-        """Each task a worker holds for its ``eta``, by its id, with the POSIX timestamp it is due at."""
-        replies = await _replies(None, lambda workers: workers.scheduled())
-        return {
-            held["request"]["id"]: _due_ts(held["request"]["id"], held["eta"])
-            for worker_held in replies.values()
-            for held in worker_held
-        }
+        """Each task a worker holds for its ``eta``, by its id, with the POSIX timestamp it is due at.
+
+        A worker that answers an error raises it: a part of the list would read as the whole.
+        """
+        due: dict[str, float] = {}
+        for worker, answer in (await _replies(None, lambda workers: workers.scheduled())).items():
+            if not isinstance(answer, list):
+                raise RuntimeError(f"Worker {worker} did not list its held tasks: {answer['error']}")  # noqa: TRY004 a worker's failure, not a wrong type
+            for held in answer:
+                due[held["request"]["id"]] = _due_ts(held["request"]["id"], held["eta"])
+        return due
 
     async def registered_tasks(self, worker_name: str | None) -> dict[str, Any]:
         """Each worker's registered task names."""

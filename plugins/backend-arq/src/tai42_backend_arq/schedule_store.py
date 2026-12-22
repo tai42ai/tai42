@@ -135,9 +135,9 @@ class ArqScheduleStore:
         return _stored(name, data) if data else None
 
     async def read_all(self) -> list[StoredSchedule]:
-        """Every schedule hash a key scan finds, by name."""
+        """Every schedule hash a key scan finds."""
         async with pool.arq_connection() as arq_redis:
-            return [_stored(name, data) for name, data in sorted((await read_schedule_hashes(arq_redis)).items())]
+            return [_stored(name, data) for name, data in (await read_schedule_hashes(arq_redis)).items()]
 
     async def delete(self, name: str) -> bool:
         """Abort the pending job, then remove the hash."""

@@ -86,6 +86,14 @@ async def test_list_replies_a_row_per_schedule_without_its_arguments(tools: Surf
     ]
 
 
+async def test_list_is_ordered_by_name_whatever_order_the_store_answers_in(
+    tools: SurfaceTools, store: FakeStore
+) -> None:
+    for name in ("c", "a", "b"):
+        store.seed(name, paused=name == "a")
+    assert [row["name"] for row in await tools["backend_list_schedules"]()] == ["a", "b", "c"]
+
+
 async def test_a_listed_row_names_the_key_its_schedule_runs_as(tools: SurfaceTools, store: FakeStore) -> None:
     store.seed("s1")
     store.schedules["s1"].kwargs.update({SCHEDULE_RUNS_AS_ARG: "key-1", SCHEDULE_RUNS_AS_FINGERPRINT_ARG: "fp-1"})
@@ -244,6 +252,14 @@ async def test_an_export_outside_the_platform_s_export_is_refused(tools: Surface
     store.seed("s1", text="hi")
     with pytest.raises(DirectScheduleExportError, match="dispatched directly"):
         await tools["backend_export_schedules"]()
+
+
+async def test_export_is_ordered_by_name_whatever_order_the_store_answers_in(
+    tools: SurfaceTools, store: FakeStore, platform_export: None
+) -> None:
+    for name in ("c", "a", "b"):
+        store.seed(name, paused=name == "a")
+    assert [record["name"] for record in await tools["backend_export_schedules"]()] == ["a", "b", "c"]
 
 
 async def test_export_replies_records_import_takes_back(
@@ -420,7 +436,7 @@ async def test_the_list_answers_the_caller_s_reach(tools: SurfaceTools, store: F
     store.seed("shared", ownership=_SHARED_WITH_ALICE)
     store.seed("shared-off", ownership=_SHARED_WITH_ALICE.model_copy(update={"enabled": False}))
     store.seed("everyone", ownership=_BOBS.model_copy(update={"visibility": "shared", "shared_with": "*"}))
-    assert [row["name"] for row in await tools["backend_list_schedules"]()] == ["mine", "shared", "everyone"]
+    assert [row["name"] for row in await tools["backend_list_schedules"]()] == ["everyone", "mine", "shared"]
 
 
 async def test_another_s_private_schedule_answers_as_one_not_stored(tools: SurfaceTools, store: FakeStore) -> None:
