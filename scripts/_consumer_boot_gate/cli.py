@@ -30,14 +30,14 @@ consumer the gate cannot boot is never a silent pass.
 
 A consumer that declares ``permissions.network`` (it reaches an external messaging API
 or identity provider at startup) is given the deployment config it needs with every
-outbound endpoint pointed at a closed loopback port. Its boot then runs through install,
-import, registration and lifecycle and either becomes health-ready (its startup contacts
-nothing, e.g. a config-guard-only channel) or fails ONLY with a connection-class error at
-that endpoint. The latter is reported ``install-only (external service: <handler>)`` — the
-plugin needs a live external service the gate cannot provide, distinct from a candidate
-break (a missing symbol, a refused route, a guard). The
-install-only-vs-broken decision reads only the declared network permission and the runtime
-error class, never a distribution name.
+outbound endpoint pointed at a closed loopback port, or at a unix socket path nothing
+serves. Its boot then runs through install, import, registration and lifecycle and
+either becomes health-ready (its startup contacts nothing, e.g. a config-guard-only
+channel) or fails ONLY with a connection-class error at that endpoint. The latter is
+reported ``install-only (external service: <handler>)`` — the plugin needs a live
+external service the gate cannot provide, distinct from a candidate break (a missing
+symbol, a refused route, a guard). The install-only-vs-broken decision reads only the
+declared network permission and the runtime error class, never a distribution name.
 
 Rule: a boot failure of a previously published consumer against the candidate is
 a BREAKING change. The gate fails unless the candidate is a MAJOR bump. The candidate's

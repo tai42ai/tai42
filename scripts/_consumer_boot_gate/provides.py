@@ -25,7 +25,9 @@ class Provides:
     """
 
     routers: list[str] = field(default_factory=list)
-    tools: list[str] = field(default_factory=list)
+    # Each tool module with the connector its item ships or uses (``None`` where it declares
+    # none): its ``tools`` row names it, as an install writes it.
+    tools: dict[str, str | None] = field(default_factory=dict)
     lifecycle: list[str] = field(default_factory=list)
     channels: list[tuple[str, str]] = field(default_factory=list)
     extensions: list[str] = field(default_factory=list)
@@ -110,8 +112,8 @@ def _add_router(provides: Provides, entry: dict, module: str) -> None:
 
 
 def _add_tool(provides: Provides, entry: dict, module: str) -> None:
-    if module not in provides.tools:
-        provides.tools.append(module)
+    shipped = entry.get("connector")
+    provides.tools.setdefault(module, shipped["id"] if shipped else entry.get("uses_connector"))
 
 
 def _add_channel(provides: Provides, entry: dict, module: str) -> None:
