@@ -44,10 +44,7 @@ if TYPE_CHECKING:
 # (``db migrate``/``db status``) — :meth:`MarketplaceService._apply_ddl` drives
 # that CLI path and nothing older. An unresolvable pin fails the out-of-band
 # install loudly rather than silently resolving an older ``db init``-only ref.
-#
-# This pin runs the contract-4.x-era tai-marketplace: its api pins tai42-contract
-# >=4.1,<5 + tai42-kit[postgres] >=3.5,<4, resolving contract 4.2.0.
-_MARKETPLACE_PIN = "2c22ee1ee2fc65696608fc5f1888dce2497145f3"
+_MARKETPLACE_PIN = "d9e3e4c58fce64971b69c5ebfae6ae6acd9bd876"
 
 # The fleet-e2e workflow DISPATCHES the source sha under test here when a
 # tai-marketplace push drives the run, so the harness boots the registry at the
