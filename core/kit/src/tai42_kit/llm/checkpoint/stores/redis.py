@@ -70,6 +70,9 @@ REDIS_VALUE_INDEX_PREFIX: Final = "tai42:checkpoint:values:"
 # Digests per command or pipeline over a thread's values.
 _DIGEST_BATCH: Final = 500
 
+# The search indexes a saver's set-up creates: the checkpoints' and their writes'.
+_INDEXES: Final = 2
+
 
 @dataclass(frozen=True)
 class RedisHandle:
@@ -245,14 +248,21 @@ def _ttl_config(waiting_minutes: int) -> dict[str, Any]:
 
 
 async def _setup(saver: Any) -> None:
-    try:
-        await saver.asetup()
-    except Exception as e:
-        # asetup() is idempotent; only the benign "already exists" race
-        # is safe to ignore — any other setup failure must surface.
-        if "already exists" not in str(e).lower():
-            raise
-        logger.debug("Redis checkpoint setup already applied; ignoring: %s", e)
+    """Set ``saver`` up whole, also where another process sets the same store up at this moment.
+
+    A set-up that finds an index created since it looked is refused and stops short of what follows the index. The
+    index is there from then on, so each one can refuse once, and a set-up begun again goes past it.
+    """
+    for _ in range(_INDEXES):
+        try:
+            await saver.asetup()
+        except Exception as e:
+            if "already exists" not in str(e).lower():
+                raise
+            logger.info("another process is setting the Redis checkpoint store up; setting it up again: %s", e)
+        else:
+            return
+    await saver.asetup()
 
 
 @register_checkpoint_provider
