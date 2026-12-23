@@ -2,14 +2,15 @@ spec_version: 1
 namespace: tai42
 name: sandbox-local
 package: tai42-sandbox-local
-version: 3.0.30
+version: 4.0.0
 description: >-
   Host sandbox provider for the TAI ecosystem — runs each session on the host in
-  namespaces of its own, its network tier enforced; no container, isolation none.
+  namespaces of its own, its network tier enforced; no container, isolation
+  none.
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/sandbox-local
-contract: '>=39.0,<40'
+contract: '>=40.0,<41'
 categories:
   - execution
 tags:

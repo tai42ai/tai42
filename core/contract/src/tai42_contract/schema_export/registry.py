@@ -129,11 +129,10 @@ def build_document_schemas() -> dict[str, Any]:
 
 
 def bundle_json(bundle: dict[str, Any]) -> str:
-    r"""The canonical on-disk form of a bundle — sorted keys, two-space indent, non-ASCII un-escaped, trailing newline.
+    """The canonical on-disk form of a bundle — sorted keys, two-space indent, non-ASCII un-escaped, trailing newline.
 
-    Emitting raw UTF-8 rather than ``\\uXXXX`` escapes keeps the committed bytes identical to what
-    the release tooling's JSON version-bump rewrites, so cutting a release touches only the
-    ``contract_version`` line.
+    The form is a pure function of the bundle, so a release, which emits the bundle again at its
+    new version, touches only the ``contract_version`` line.
     """
     return json.dumps(bundle, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
