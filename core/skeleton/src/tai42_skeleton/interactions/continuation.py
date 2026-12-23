@@ -486,8 +486,8 @@ async def drive_and_deliver(
       for one: a live receiver, with nothing to wait on, is turned away the same way
       (:class:`~tai42_skeleton.interactions.live_receiver.RunDrivenElsewhereError`); receiver-less,
       nothing is delivered, as for a re-park;
-    * any other raise, a cancel included, delivers nothing and goes on, to a live receiver where there is
-      one, whose due record is made due at once; receiver-less, the record stands at the backoff the
+    * any other raise, a cancel included, delivers nothing of this run and goes on, to a live receiver where
+      there is one, whose due record is made due at once; receiver-less, the record stands at the backoff the
       reaper's claim gave it. The reaper then redelivers the answer with no receiver, which goes on from
       the end the drive recorded, or drives again where it recorded none;
     * a park identity the builder refuses (:class:`IdentityBindError`) runs nothing and is never

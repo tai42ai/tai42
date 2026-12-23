@@ -210,7 +210,7 @@ class InteractionsFacet(_Facet):
     async def deliver_run_end(
         self, end: Any, chain_key: str, *, refusal: RunIdentityUnboundError | None = None
     ) -> None:
-        """Deliver ``end``, the own end of the run that waited under ``chain_key``, to the door held for it.
+        """Deliver ``end``, what the run that waited under ``chain_key`` came to, to whoever reads it.
 
         Delegates to :func:`tai42_skeleton.interactions.door_delivery.deliver_run_end`.
         """

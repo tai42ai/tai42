@@ -55,9 +55,10 @@ async def deliver_run_end(end: Any, chain_key: str, *, refusal: RunIdentityUnbou
     named = end.run_delivery_id if isinstance(end, (RunEnd, RunFailed)) else None
     if door is None:
         logger.error(
-            "run %s, which waited on %s, ended with no door held for it; its outcome is dropped untaken",
+            "run %s, which waited on %s, %s with no door held for it; what it came to is dropped untaken",
             named,
             chain_key,
+            "paused again" if is_nonterminal(end) else "ended",
         )
         return
     store = InteractionStore(interactions_settings().key_prefix)

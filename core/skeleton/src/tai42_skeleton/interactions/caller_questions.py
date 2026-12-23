@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
+from typing import Any
 
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.interactions.park_drivers import owner_of
+from tai42_kit.interactions.park_drivers import ParkDriver, owner_of
 from tai42_kit.interactions.park_nesting import nesting_of_key
 from tai42_kit.interactions.park_waited import OpenQuestions, open_questions_behind
 
@@ -34,23 +35,22 @@ async def questions_behind_answer(answered: str) -> OpenQuestions | None:
     That step is the one that asked it, else, once that one ended, the outermost of the runs it is nested in that still
     waits; with none waiting there are no questions. ``None`` where no driver's index holds ``answered``.
     """
-    if await owner_of(answered) is None:
+    asked = await owner_of(answered)
+    if asked is None:
         return None
-    behind = await _questions_behind(answered)
+    behind = await _questions_behind(asked)
     if behind is not None:
         return behind
     for chain_key in await nesting_of_key(answered):
-        behind = await _questions_behind(chain_key)
+        waiting = await owner_of(chain_key)
+        behind = None if waiting is None else await _questions_behind(waiting)
         if behind is not None:
             return behind
     return OpenQuestions((), None, {}, ())
 
 
-async def _questions_behind(member: str) -> OpenQuestions | None:
-    """The questions open behind the live step parked on ``member``, ``None`` where that step ended."""
-    owned = await owner_of(member)
-    if owned is None:
-        return None
+async def _questions_behind(owned: tuple[ParkDriver, dict[str, Any]]) -> OpenQuestions | None:
+    """The questions open behind the live step ``owned`` holds, ``None`` where that step ended."""
     driver, entry = owned
     if driver.index.tombstone_kind(entry) != "live":
         return None
