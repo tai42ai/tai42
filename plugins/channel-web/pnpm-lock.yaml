@@ -9,8 +9,8 @@ importers:
   .:
     dependencies:
       '@tai42/studio-sdk':
-        specifier: ^45.0.0
-        version: 45.0.0(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        specifier: ^46.0.0
+        version: 46.0.0(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@tanstack/react-query':
         specifier: ^5.108.7
         version: 5.108.7(@types/react@19.3.4)(react@19.3.1)
@@ -771,11 +771,11 @@ packages:
   '@rolldown/pluginutils@1.1.2':
     resolution: {integrity: sha512-9r1cDtD0TxNBF9lVoW3Xj29xy+K+6581w4SN++wpqCDp+PG7i6hL1iU6H3pxy0ULkApALahn4s8uvN/AsKAIWA==}
 
-  '@tai42/api-client@45.0.0':
-    resolution: {integrity: sha512-DajCYllgur8p+/0XStckplF4Sn3/Uhhtola7MiFrzaqimUGcS+koSQSNgDQFSd9pyD60EycaWNjhVcqs7chGsw==}
+  '@tai42/api-client@46.0.0':
+    resolution: {integrity: sha512-9iXe7JmsKYqhW7JjPSBl7JD7YITRgdXGZ5/VLHkND5qFHeISQzCKTgbvIhqFXgkrfTLATkkqP7PQI6501Dox1A==}
 
-  '@tai42/studio-sdk@45.0.0':
-    resolution: {integrity: sha512-pLWffbI2wd0PwtOxUMdyTXCpgOGt4VDLU94VgI5N+50t3n0DpawQz0k+giQytLAulu1WC9keVIHSS6fqvFTOOw==}
+  '@tai42/studio-sdk@46.0.0':
+    resolution: {integrity: sha512-gqJjvWJqGa4wtHolKTu9H0IRpP2JTvxmQl6VL5kO1wjRj6k7m4fStMexgR4G+y2bp6yBWER77HglTwsmrbehEQ==}
     peerDependencies:
       react: ^19.0.0
       react-dom: ^19.0.0
@@ -2907,22 +2907,23 @@ snapshots:
 
   '@rolldown/pluginutils@1.1.2': {}
 
-  '@tai42/api-client@45.0.0':
+  '@tai42/api-client@46.0.0':
     dependencies:
       zod: 4.6.7
 
-  '@tai42/studio-sdk@45.0.0(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
+  '@tai42/studio-sdk@46.0.0(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)':
     dependencies:
       '@fontsource-variable/geist-mono': 5.3.0
       '@fontsource-variable/inter': 5.3.0
       '@radix-ui/react-checkbox': 1.4.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+      '@radix-ui/react-compose-refs': 1.1.5(@types/react@19.3.4)(react@19.3.1)
       '@radix-ui/react-dialog': 1.3.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-popover': 1.3.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-radio-group': 1.5.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-select': 2.4.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-tabs': 1.2.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       '@radix-ui/react-tooltip': 1.4.1(@types/react-dom@19.3.0(@types/react@19.3.4))(@types/react@19.3.4)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
-      '@tai42/api-client': 45.0.0
+      '@tai42/api-client': 46.0.0
       react: 19.3.1
       react-dom: 19.3.1(react@19.3.1)
     transitivePeerDependencies:
