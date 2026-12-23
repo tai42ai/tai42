@@ -4,9 +4,10 @@ The provider runs in this pytest process, its ledger on the job's Redis (``TAI_E
 deployment configures it through the ``TAI_SANDBOX_`` env. The provider registers itself on ``tai42_app`` as
 its module is imported, so a stub app is bound for that import alone.
 
-The host allows unprivileged user namespaces and carries the provider's host tools. Its resolver answers
-:data:`PRIVATE_LISTENER_NAME` with a private address of its own off its default route, and it holds the
-public addresses of :data:`PUBLIC_ADDRESSES`. A session's command reaches an address of the host through
+The host allows unprivileged user namespaces and carries the provider's host tools. Its resolver, the first
+nameserver of its ``/etc/resolv.conf``, answers over UDP and TCP and names :data:`PRIVATE_LISTENER_NAME` as a
+private address of the host's own off its default route; the host holds the public addresses of
+:data:`PUBLIC_ADDRESSES`. A session's command reaches an address of the host through
 pasta as it reaches any other, so a listener the test starts there stands for a host of the network.
 """
 
