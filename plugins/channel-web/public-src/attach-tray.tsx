@@ -36,31 +36,28 @@ export function AttachTray({
   onRemove,
   onRetry,
   disabled,
-}: AttachTrayProps): ReactElement | null {
-  if (items.length === 0) {
-    // The live region stays mounted so a "ready"/"failed" for the last item is still
-    // announced as the tray empties; nothing else renders.
-    return (
-      <p className="tai-visually-hidden" role="status" aria-live="polite">
-        {announcement}
-      </p>
-    );
-  }
+}: AttachTrayProps): ReactElement {
   return (
-    <div className="tcw-compose-tray" data-testid="compose-tray">
-      {items.map((item) => (
-        <AttachItemRow
-          key={item.id}
-          item={item}
-          onRemove={onRemove}
-          onRetry={onRetry}
-          disabled={disabled}
-        />
-      ))}
+    <>
+      {items.length > 0 ? (
+        <div className="tcw-compose-tray" data-testid="compose-tray">
+          {items.map((item) => (
+            <AttachItemRow
+              key={item.id}
+              item={item}
+              onRemove={onRemove}
+              onRetry={onRetry}
+              disabled={disabled}
+            />
+          ))}
+        </div>
+      ) : null}
+      {/* One region for the tray's whole life, so the first file's and the last file's changes
+       * are heard as every other's. */}
       <p className="tai-visually-hidden" role="status" aria-live="polite">
         {announcement}
       </p>
-    </div>
+    </>
   );
 }
 

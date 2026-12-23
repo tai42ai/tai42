@@ -122,6 +122,33 @@ describe('EntryGatePanel — toggle', () => {
     });
   });
 
+  it('keeps the focus on the checkbox while the flip runs and after a refusal', async () => {
+    const user = userEvent.setup();
+    let refuse = (_error: Error): void => {};
+    const setGate = vi.fn(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuse = reject;
+        }),
+    );
+    const getGate = vi.fn().mockResolvedValue({ enabled: true, codes: [makeCode()] });
+    renderPanel({ getGate, setGate });
+
+    const box = await screen.findByRole('checkbox', { name: 'Require an entry code' });
+    box.focus();
+    await user.keyboard(' ');
+    await waitFor(() => expect(box).toHaveAttribute('aria-disabled', 'true'));
+    expect(box).toHaveFocus();
+    expect(box).not.toBeDisabled();
+    await user.keyboard(' ');
+    expect(setGate).toHaveBeenCalledTimes(1);
+
+    refuse(apiError('flip denied', 403));
+    expect(await screen.findByText('flip denied')).toBeInTheDocument();
+    expect(box).toHaveFocus();
+    expect(box).not.toHaveAttribute('aria-disabled');
+  });
+
   it('CONFIRMS turning ON while zero codes exist, then flips on confirm', async () => {
     const user = userEvent.setup();
     const setGate = vi.fn().mockResolvedValue({ enabled: true });
@@ -265,7 +292,7 @@ describe('EntryGatePanel — mint + revoke', () => {
   });
 });
 
-/** The api-client's 401, as it reaches the bundle (recognised by name). */
+/** The api-client's 401, as it reaches the bundle. */
 function unauthorized(): Error {
   return Object.assign(new Error('unauthorized'), { name: 'ApiUnauthorizedError', status: 401 });
 }
@@ -278,24 +305,20 @@ describe('EntryGatePanel — the host rules', () => {
     expect(getGate).toHaveBeenCalledTimes(1);
   });
 
-  it('sends a 401 on the gate read to sign-in', async () => {
+  it('shows a 401 on the gate read at once, with no retry', async () => {
     const getGate = vi.fn().mockRejectedValue(unauthorized());
-    const { onUnauthorized } = renderPanel({ getGate });
-    await waitFor(() => {
-      expect(onUnauthorized).toHaveBeenCalledTimes(1);
-    });
+    renderPanel({ getGate });
+    expect(await screen.findByRole('alert')).toHaveTextContent('unauthorized');
     expect(getGate).toHaveBeenCalledTimes(1);
   });
 
-  it('sends a 401 on a gate change to sign-in', async () => {
+  it('shows a 401 on a gate change at once, with no retry', async () => {
     const user = userEvent.setup();
     const getGate = vi.fn().mockResolvedValue({ enabled: true, codes: [makeCode()] });
     const setGate = vi.fn().mockRejectedValue(unauthorized());
-    const { onUnauthorized } = renderPanel({ getGate, setGate });
+    renderPanel({ getGate, setGate });
     await user.click(await screen.findByRole('checkbox', { name: 'Require an entry code' }));
-    await waitFor(() => {
-      expect(onUnauthorized).toHaveBeenCalledTimes(1);
-    });
+    expect(await screen.findByRole('alert')).toHaveTextContent('unauthorized');
     expect(setGate).toHaveBeenCalledTimes(1);
   });
 });

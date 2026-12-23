@@ -15,7 +15,7 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.tool_runs import await_status, run_result, submit
 from tai42_e2e.waiting import wait_for_async
 
-pytestmark = pytest.mark.needs("kind:interactions")
+pytestmark = pytest.mark.needs("kind:interactions", "setting:tool:ask")
 
 
 async def test_a_run_s_ask_answered_through_the_tool_is_the_door_s_answer_and_the_asking_run_resumes(

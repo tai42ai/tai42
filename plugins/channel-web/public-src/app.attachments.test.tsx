@@ -3,7 +3,8 @@ import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { ChatApiError } from '@/api';
-import { app, CLIENT_MESSAGE_ID, streamState } from '@/app.test-support';
+import { agentSentForm, app, CLIENT_MESSAGE_ID, streamState } from '@/app.test-support';
+import type { ChatItem } from '@/transcript-model';
 
 const api = vi.hoisted(() => ({
   sendMessage: vi.fn(),
@@ -192,5 +193,35 @@ describe('the drag-and-drop zone', () => {
 
     fireEvent.dragLeave(zone, fileDrag());
     expect(zone).not.toHaveClass('tcw-drop-active');
+  });
+
+  it('leaves a file dropped on the file field of a form to that field', async () => {
+    const form = {
+      ...agentSentForm('f1'),
+      schema: {
+        type: 'object',
+        properties: {
+          file: {
+            type: 'string',
+            title: 'File',
+            contentEncoding: 'base64',
+            contentMediaType: 'image/*',
+          },
+        },
+      },
+    } as ChatItem;
+    stream.state = streamState({ items: [form] });
+    render(app());
+    const zone = screen.getByTestId('drop-zone');
+    fireEvent.dragEnter(zone, fileDrag());
+
+    fireEvent.drop(screen.getByText(/Drag & drop a file here/), {
+      dataTransfer: { types: ['Files'], files: [image('a.png')] },
+    });
+
+    expect(await screen.findByRole('img', { name: 'a.png' })).toBeInTheDocument();
+    expect(zone).not.toHaveClass('tcw-drop-active');
+    expect(api.uploadAttachment).not.toHaveBeenCalled();
+    expect(screen.queryByTestId('attach-item')).not.toBeInTheDocument();
   });
 });

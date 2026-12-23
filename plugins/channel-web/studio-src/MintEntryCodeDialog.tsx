@@ -17,7 +17,6 @@ import {
   errorMessage,
   ErrorState,
   Field,
-  Spinner,
   TextInput,
   useApi,
 } from '@tai42/studio-sdk';
@@ -160,8 +159,12 @@ export function MintEntryCodeDialog({
             <Button type="button" onClick={onClose} disabled={mutation.isPending}>
               Cancel
             </Button>
-            <Button type="submit" variant="primary" disabled={mutation.isPending}>
-              {mutation.isPending ? <Spinner label="Minting" /> : null}
+            <Button
+              type="submit"
+              variant="primary"
+              pending={mutation.isPending}
+              pendingLabel="Minting"
+            >
               Mint code
             </Button>
           </div>

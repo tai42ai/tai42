@@ -10,9 +10,8 @@
  * per-second text is for the eye alone; what is SPOKEN changes only at coarse
  * thresholds, so a minute of ticks cannot drown out the transcript's live region.
  *
- * Every settled state wears a badge, and a card that takes the controls away under
- * the visitor — by settling, or by sending the answer they just gave — keeps focus
- * on itself rather than dropping it to the document.
+ * Every settled state wears a badge, and a card that settles takes the controls away
+ * under the visitor, so it keeps focus on itself rather than dropping it to the document.
  */
 import { Badge } from '@tai42/studio-sdk';
 import type { ReactElement, RefObject } from 'react';
@@ -260,12 +259,6 @@ export function QuestionCard({
 
   const submit = useCallback(
     (answer: unknown) => {
-      // Sending disables the control the visitor is inside; the browser will not
-      // leave focus on a disabled control, so it drops to the document and clears
-      // the latch. Whether they were in the card is therefore read HERE, and a
-      // refusal puts focus back on the card — where the alert now is — unless the
-      // visitor has meanwhile put it somewhere of their own choosing.
-      const held = hadFocus.current;
       setSending(true);
       setError(null);
       onAnswer(question.interactionId, answer).then(
@@ -277,11 +270,10 @@ export function QuestionCard({
         (err: unknown) => {
           setSending(false);
           setError(rejectionMessage(err, question.wording?.answer));
-          if (held && document.activeElement === document.body) cardRef.current?.focus();
         },
       );
     },
-    [onAnswer, onAnswered, question.interactionId, question.wording, cardRef, hadFocus],
+    [onAnswer, onAnswered, question.interactionId, question.wording],
   );
 
   return (

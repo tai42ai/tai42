@@ -373,10 +373,15 @@ describe('offline', () => {
   });
 });
 
-function dragEvent(files: File[] = [], types: string[] = ['Files']): DragEvent<HTMLElement> {
+function dragEvent(
+  files: File[] = [],
+  types: string[] = ['Files'],
+  { defaultPrevented = false, dropEffect = '' } = {},
+): DragEvent<HTMLElement> {
   return {
+    defaultPrevented,
     preventDefault: vi.fn(),
-    dataTransfer: { types, files, dropEffect: '' },
+    dataTransfer: { types, files, dropEffect },
   } as unknown as DragEvent<HTMLElement>;
 }
 
@@ -411,6 +416,29 @@ describe('the drop zone', () => {
 
     act(() => result.current.onDragEnter(dragEvent([], ['text/plain'])));
     expect(result.current.active).toBe(false);
+  });
+
+  it('hands on no file of a drop taken inside it, and ends the highlight', () => {
+    const onFiles = vi.fn();
+    const { result } = renderHook(() => useDropZone(onFiles, true));
+
+    act(() => result.current.onDragEnter(dragEvent()));
+    act(() => result.current.onDrop(dragEvent([image()], ['Files'], { defaultPrevented: true })));
+
+    expect(onFiles).not.toHaveBeenCalled();
+    expect(result.current.active).toBe(false);
+  });
+
+  it('keeps the drop effect of a drag over a target inside it', () => {
+    const { result } = renderHook(() => useDropZone(vi.fn(), true));
+    const taken = dragEvent([], ['Files'], { defaultPrevented: true, dropEffect: 'none' });
+    const free = dragEvent();
+
+    act(() => result.current.onDragOver(taken));
+    act(() => result.current.onDragOver(free));
+
+    expect(taken.dataTransfer.dropEffect).toBe('none');
+    expect(free.dataTransfer.dropEffect).toBe('copy');
   });
 
   it('ignores a drop while disabled', () => {

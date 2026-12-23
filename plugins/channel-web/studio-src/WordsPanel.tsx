@@ -9,9 +9,9 @@
  * as an error.
  *
  * Where the web channel's routes are not mounted on this deployment the panel makes no
- * request and says so. The panel holds its own query cache with the host's rules (no
- * retry, a 401 routes to sign-in) and renders only SDK components and tokens, so it themes
- * with the host in both themes.
+ * request and says so. The panel holds its own query cache with the host's rule (no
+ * retry) and renders only SDK components and tokens, so it themes with the host in both
+ * themes.
  */
 import {
   Button,
@@ -25,10 +25,9 @@ import {
   Skeleton,
   TextInput,
   useApi,
-  useOnUnauthorized,
 } from '@tai42/studio-sdk';
 import { QueryClientProvider, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { type CSSProperties, type ReactNode, useRef, useState } from 'react';
+import { type CSSProperties, type ReactNode, useState } from 'react';
 
 import { wordsKey } from './keys';
 import { getMountBase } from './mount-base';
@@ -168,16 +167,8 @@ function WordsUnavailable(): ReactNode {
 
 export function WordsPanel({ route }: RoutePanelProps): ReactNode {
   const base = getMountBase();
-  // The panel's own query cache with the host's rules (no retry; a 401 routes to sign-in),
-  // held for the life of the mounted panel. The ref keeps the current sign-in handler.
-  const onUnauthorized = useOnUnauthorized();
-  const signIn = useRef(onUnauthorized);
-  signIn.current = onUnauthorized;
-  const [queryClient] = useState(() =>
-    panelQueryClient(() => {
-      signIn.current();
-    }),
-  );
+  // The panel's own query cache, held for the life of the mounted panel.
+  const [queryClient] = useState(panelQueryClient);
   if (base === null) return <WordsUnavailable />;
   return (
     <QueryClientProvider client={queryClient}>
@@ -310,7 +301,9 @@ function WordsForm({
       <div style={actionsStyle}>
         <Button
           variant="primary"
-          disabled={save.isPending || nothingSet}
+          pending={save.isPending}
+          pendingLabel="Saving"
+          disabled={nothingSet}
           onClick={() => {
             setMemberErrors({});
             setSaved(false);
@@ -330,7 +323,7 @@ function WordsForm({
             Clear words
           </Button>
         )}
-        {saved ? <span role="status">Words saved.</span> : null}
+        <span role="status">{saved ? 'Words saved.' : null}</span>
       </div>
       {confirmClear ? (
         <ConfirmDialog

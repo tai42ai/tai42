@@ -238,7 +238,8 @@ describe("QuestionControls draw the send's wording", () => {
     );
     await user.type(screen.getByRole('textbox'), 'go');
     await user.click(screen.getByRole('button', { name: 'Answer' }));
-    expect(await screen.findByRole('status', { name: 'On its way' })).toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: 'On its way…' })).toBeInTheDocument();
+    expect(screen.getByText('On its way…', { selector: '[role="status"]' })).toBeInTheDocument();
   });
 });
 

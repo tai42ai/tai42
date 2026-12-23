@@ -1,6 +1,7 @@
 """The scripted engine every fake kind runs: no model, each act of the engine set by its template's ``kind_settings``.
 
-``build`` writes the template's agent file at the workspace's root; a turn answers its input's text back as one
+``build`` writes the template's agent file at the workspace's root and its skills' files under the kind's
+``skills_path``; a turn answers its input's text back as one
 message, or as the several numbered ones the script asks for, the turn's own count where the script numbers each
 turn's, or as none — the thread lines it was handed, each with its files, shown after the text where the script says,
 and each message streamed word by word as deltas before it where the script says —, then its usage; where the
@@ -87,6 +88,7 @@ from tai42_contract.agent_kinds import (
     WorkFinished,
     WorkStarted,
 )
+from tai42_contract.app import tai42_app
 from tai42_contract.connectors.models import ResolvedConnection
 from tai42_contract.interactions import AnswerFormat
 from tai42_contract.sandbox.base import SessionSandbox
@@ -443,6 +445,12 @@ class ScriptedKind:
         if await self._fails(rt, script, "build"):
             raise RuntimeError(script.fail_text)
         await rt.sandbox.put_file(AGENT_FILE, template.instructions.encode())
+        for skill in template.skills:
+            for file_id in skill.files or []:
+                data, _ = await tai42_app.storage.resource_manager.load_stored(file_id, with_mime=False)
+                await rt.sandbox.put_file(
+                    f"{self.skills_path}/{skill.name}/{file_id.removeprefix(f'{skill.source}/')}", data
+                )
         versions = ",".join(str(document.version) for document in previous) or "none"
         await rt.sandbox.put_file(".previous-build", versions.encode())
 

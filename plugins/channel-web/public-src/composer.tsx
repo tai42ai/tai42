@@ -154,10 +154,11 @@ export function Composer({
         aria-hidden="true"
         onChange={onPickFiles}
       />
-      <Button
+      {/* A plain button: the SDK's takes no press while `aria-disabled`, and a press at
+          the cap announces the reason. */}
+      <button
         type="button"
-        variant="ghost"
-        className="tcw-attach"
+        className="tai-btn tai-btn-ghost tcw-attach"
         onClick={() => {
           if (attachAtCap) onAttachBlocked();
           else fileRef.current?.click();
@@ -168,7 +169,7 @@ export function Composer({
         aria-label="Attach a file"
       >
         <FolderIcon aria-hidden="true" />
-      </Button>
+      </button>
       <Textarea
         ref={(el: HTMLTextAreaElement | null) => {
           localRef.current = el;

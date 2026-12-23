@@ -71,17 +71,15 @@ describe('WordsPanel — loading', () => {
     expect(await screen.findByLabelText('Busy')).toHaveValue('Please wait a moment.');
   });
 
-  it('sends a 401 on the words read to sign-in', async () => {
+  it('shows a 401 on the words read at once, with no retry', async () => {
     const unauthorized = Object.assign(new Error('unauthorized'), {
       name: 'ApiUnauthorizedError',
       status: 401,
     });
-    const { onUnauthorized } = renderWordsPanel({
-      getWords: vi.fn().mockRejectedValue(unauthorized),
-    });
-    await waitFor(() => {
-      expect(onUnauthorized).toHaveBeenCalledTimes(1);
-    });
+    const getWords = vi.fn().mockRejectedValue(unauthorized);
+    renderWordsPanel({ getWords });
+    expect(await screen.findByRole('alert')).toHaveTextContent('unauthorized');
+    expect(getWords).toHaveBeenCalledTimes(1);
   });
 
   it('shows the unavailable card and makes no request where the channel is not mounted', () => {
@@ -111,9 +109,23 @@ describe('WordsPanel — saving', () => {
     await waitFor(() => {
       expect(replaceWords).toHaveBeenCalledWith('web-ident', saved);
     });
-    expect(await screen.findByRole('status')).toHaveTextContent('Words saved.');
+    expect(await screen.findByText('Words saved.', { selector: '[role="status"]' })).toBeVisible();
     expect(screen.getByLabelText('Busy')).toHaveValue('');
     expect(screen.getByLabelText('Not sent')).toHaveValue('{subject} was refused.');
+  });
+
+  it('says "Words saved." in a region that stands before it', async () => {
+    const user = userEvent.setup();
+    const replaceWords = vi.fn().mockResolvedValue(SET_WORDS);
+    renderWordsPanel({ getWords: vi.fn().mockResolvedValue(SET_WORDS), replaceWords });
+
+    const save = await screen.findByRole('button', { name: 'Save words' });
+    const standing = screen.getAllByRole('status');
+    for (const region of standing) expect(region).toBeEmptyDOMElement();
+
+    await user.click(save);
+    const said = await screen.findByText('Words saved.');
+    expect(standing).toContain(said);
   });
 
   it('offers no save while no input is set, since the door refuses empty words', async () => {
@@ -131,6 +143,33 @@ describe('WordsPanel — saving', () => {
     await user.type(screen.getByLabelText('Failed'), 'That did not go through.');
     expect(save).toBeEnabled();
     expect(replaceWords).not.toHaveBeenCalled();
+  });
+
+  it('keeps the focus on "Save words" while the save runs and after a refusal', async () => {
+    const user = userEvent.setup();
+    let refuse = (_error: Error): void => {};
+    const replaceWords = vi.fn(
+      () =>
+        new Promise((_resolve, reject) => {
+          refuse = reject;
+        }),
+    );
+    renderWordsPanel({ getWords: vi.fn().mockResolvedValue(SET_WORDS), replaceWords });
+
+    const save = await screen.findByRole('button', { name: 'Save words' });
+    await user.click(save);
+    await waitFor(() => expect(save).toHaveTextContent('Saving…'));
+    expect(save).toHaveFocus();
+    expect(save).not.toBeDisabled();
+    expect(save).toHaveAttribute('aria-disabled', 'true');
+    await user.keyboard('{Enter}');
+    expect(replaceWords).toHaveBeenCalledTimes(1);
+
+    refuse(apiError('words write boom', 500));
+    expect(await screen.findByRole('alert')).toHaveTextContent('words write boom');
+    expect(save).toHaveFocus();
+    expect(save).toHaveTextContent('Save words');
+    expect(save).not.toHaveAttribute('aria-disabled');
   });
 
   it("shows a refused save's field error on that field", async () => {

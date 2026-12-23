@@ -14,7 +14,6 @@ import {
   CapabilityProvider,
   type ChannelConversationRoute,
   ThemeProvider,
-  UnauthorizedProvider,
   useCapabilities,
 } from '@tai42/studio-sdk';
 import { render, type RenderResult } from '@testing-library/react';
@@ -100,9 +99,9 @@ export function webRoute(
 ): ChannelConversationRoute {
   return {
     route_name: 'web-chat',
-    door: 'channel',
-    channel: 'web',
+    door: 'channel:web',
     our_identity: 'web-ident',
+    enabled: true,
     target_kind: 'agent',
     target_name: 'assistant',
     start_expr: null,
@@ -111,15 +110,20 @@ export function webRoute(
     resume_expr: null,
     extras_expr: null,
     initial_mode: 'agent',
-    execution_key: 'svc-chat',
     callback_url: null,
     turns_per_hour_override: null,
     reply_texts: null,
-    execution_key_fingerprint: 'fp-1',
     locale: null,
     overlap: { running: 'continue', deliver: 'one', settle_seconds: 0 },
+    owner: 'alice',
+    runs_as: 'svc-chat',
+    runs_as_fingerprint: 'fp-1',
+    shared_with: null,
+    transferred_at: null,
+    transferred_by: null,
+    visibility: 'private',
     ...overrides,
-  } as ChannelConversationRoute;
+  };
 }
 
 export function makeCode(overrides: Record<string, unknown> = {}) {
@@ -205,65 +209,49 @@ function OnceProjected({ children }: { readonly children: ReactNode }): ReactNod
 export function renderWithClient(
   ui: ReactElement,
   client: ApiClient,
-  onUnauthorized: () => void = vi.fn(),
   { projected = false }: { projected?: boolean } = {},
 ): RenderResult {
   const themed = (
     <ThemeProvider>{projected ? <OnceProjected>{ui}</OnceProjected> : ui}</ThemeProvider>
   );
   if (!projected) {
-    return render(
-      <UnauthorizedProvider value={onUnauthorized}>
-        <ApiProvider value={client}>{themed}</ApiProvider>
-      </UnauthorizedProvider>,
-    );
+    return render(<ApiProvider value={client}>{themed}</ApiProvider>);
   }
   // A signed-in session: the AuthProvider seeds its key from sessionStorage.
   globalThis.sessionStorage.setItem('tai-studio.apiKey', 'test-key');
   return render(
-    <UnauthorizedProvider value={onUnauthorized}>
-      <AuthProvider>
-        <ApiProvider value={client}>
-          <CapabilityProvider>{themed}</CapabilityProvider>
-        </ApiProvider>
-      </AuthProvider>
-    </UnauthorizedProvider>,
+    <AuthProvider>
+      <ApiProvider value={client}>
+        <CapabilityProvider>{themed}</CapabilityProvider>
+      </ApiProvider>
+    </AuthProvider>,
   );
 }
 
 /** Render the panel for the default web route under a captured mount base. */
 export function renderPanel(
   doors: GateDoors,
-  {
-    base = MOUNT_BASE,
-    baseUrl = '',
-    onUnauthorized = vi.fn(),
-  }: { base?: string | null; baseUrl?: string; onUnauthorized?: Mock } = {},
+  { base = MOUNT_BASE, baseUrl = '' }: { base?: string | null; baseUrl?: string } = {},
 ) {
   setMountBase(base);
   const request = doorRequest(doors, base ?? MOUNT_BASE);
   const result = renderWithClient(
     <EntryGatePanel pluginId="tai42_channel_web" route={webRoute()} />,
     stubClient(request, baseUrl),
-    onUnauthorized,
   );
-  return { ...result, request, onUnauthorized };
+  return { ...result, request };
 }
 
 /** Render the words panel for the default web route under a captured mount base. */
 export function renderWordsPanel(
   doors: WordsDoors,
-  {
-    base = MOUNT_BASE,
-    onUnauthorized = vi.fn(),
-  }: { base?: string | null; onUnauthorized?: Mock } = {},
+  { base = MOUNT_BASE }: { base?: string | null } = {},
 ) {
   setMountBase(base);
   const request = doorRequest(doors, base ?? MOUNT_BASE);
   const result = renderWithClient(
     <WordsPanel pluginId="tai42_channel_web" route={webRoute()} />,
     stubClient(request),
-    onUnauthorized,
   );
-  return { ...result, request, onUnauthorized };
+  return { ...result, request };
 }

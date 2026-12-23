@@ -84,6 +84,10 @@ _TREE_COMMANDS = (
     ("ln", "-s", "/etc/passwd", f"{_TREE}/outside"),
     ("mkfifo", "-m", "640", f"{_TREE}/pipe"),
     ("mkdir", "-m", "750", f"{_TREE}/empty"),
+    # A directory made in one that carries the set-group-id bit inherits it, and a numeric mode leaves it there.
+    ("chmod", "g-s", f"{_TREE}/empty"),
+    ("chmod", "g-s", f"{_TREE}/sub"),
+    ("chmod", "g-s", _TREE),
     ("chmod", "700", _TREE),
 )
 _NOTES = frozenset({"./note.txt", "./same-note"})

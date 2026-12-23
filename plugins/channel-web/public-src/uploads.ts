@@ -371,7 +371,9 @@ export function useUploads(params: {
 
 /** A drag-and-drop file target: the active-highlight flag and the handlers to spread
  * onto the drop region. Enter/leave are depth-counted so dragging over a child does
- * not flicker the highlight off; a drop while disabled (an ended session) is ignored. */
+ * not flicker the highlight off; a drop while disabled (an ended session) is ignored. A
+ * drag or drop a target inside the zone has taken (default-prevented on arrival) is not the
+ * zone's: it ends the highlight and hands on no file. */
 export interface DropZone {
   readonly active: boolean;
   readonly onDragEnter: (event: DragEvent<HTMLElement>) => void;
@@ -400,7 +402,7 @@ export function useDropZone(onFiles: (files: readonly File[]) => void, enabled: 
 
   const onDragOver = useCallback(
     (event: DragEvent<HTMLElement>): void => {
-      if (!enabled || !carriesFiles(event)) return;
+      if (!enabled || !carriesFiles(event) || event.defaultPrevented) return;
       event.preventDefault();
       event.dataTransfer.dropEffect = 'copy';
     },
@@ -416,10 +418,11 @@ export function useDropZone(onFiles: (files: readonly File[]) => void, enabled: 
   const onDrop = useCallback(
     (event: DragEvent<HTMLElement>): void => {
       if (!carriesFiles(event)) return;
+      const taken = event.defaultPrevented;
       event.preventDefault();
       depth.current = 0;
       setActive(false);
-      if (!enabled) return;
+      if (!enabled || taken) return;
       const files = Array.from(event.dataTransfer.files);
       if (files.length > 0) onFiles(files);
     },

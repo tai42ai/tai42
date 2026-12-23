@@ -12,15 +12,15 @@
  * presentation: the per-field controls and the step surface they render on; a field
  * with a per-send choice list draws through `OptionField`.
  */
-import type { JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
+import type { HoldFormReady, JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
 import {
   Badge,
   Button,
+  FormReadyScope,
   isFieldVisible,
   pageElementRuns,
   SchemaForm,
   schemaWithRangeFloors,
-  Spinner,
 } from '@tai42/studio-sdk';
 import type { ReactElement, RefObject } from 'react';
 
@@ -109,12 +109,14 @@ function FormField({
  * terminal Submit/Answer button on the last (or only) page. The current page's
  * `buttonLabel` overrides the primary button's text when the sender set one; absent, the
  * primary button keeps its generic word ('Next' off the last step, the terminal
- * Submit/Answer copy on it). */
+ * Submit/Answer copy on it). The primary button is one component on every step, so a
+ * submit turned back to an earlier step keeps the focus on it. */
 function FormNav({
   stepped,
   pageIndex,
   isLast,
-  sending,
+  busy,
+  submitting,
   sendingLabel,
   submitLabel,
   steppedSubmitLabel,
@@ -127,7 +129,8 @@ function FormNav({
   readonly stepped: boolean;
   readonly pageIndex: number;
   readonly isLast: boolean;
-  readonly sending: boolean;
+  readonly busy: boolean;
+  readonly submitting: boolean;
   readonly sendingLabel: string;
   readonly submitLabel: string;
   readonly steppedSubmitLabel: string;
@@ -141,17 +144,24 @@ function FormNav({
   return (
     <div className="tcw-form-nav">
       {stepped && pageIndex > 0 ? (
-        <Button type="button" variant="secondary" disabled={sending} onClick={onBack}>
+        <Button type="button" variant="secondary" aria-disabled={busy} onClick={onBack}>
           {backLabel}
         </Button>
       ) : null}
       {stepped && !isLast ? (
-        <Button type="button" variant="primary" disabled={sending} onClick={onNext}>
+        <Button type="button" variant="primary" aria-disabled={busy} onClick={onNext}>
           {buttonLabel ?? 'Next'}
         </Button>
       ) : (
-        <Button type="button" variant="primary" disabled={sending} onClick={onSubmit}>
-          {sending ? <Spinner label={sendingLabel} /> : (buttonLabel ?? terminalLabel)}
+        <Button
+          type="button"
+          variant="primary"
+          pending={submitting}
+          pendingLabel={sendingLabel}
+          aria-disabled={busy}
+          onClick={onSubmit}
+        >
+          {buttonLabel ?? terminalLabel}
         </Button>
       )}
     </div>
@@ -192,6 +202,9 @@ function FormSurface({
   idPrefix,
   reactionError,
   busy,
+  submitting,
+  fieldsHeld,
+  hold,
   submitLabel,
   steppedSubmitLabel,
   sendingLabel,
@@ -221,6 +234,9 @@ function FormSurface({
   readonly idPrefix: string;
   readonly reactionError: ReactionError | null;
   readonly busy: boolean;
+  readonly submitting: boolean;
+  readonly fieldsHeld: boolean;
+  readonly hold: HoldFormReady;
   readonly submitLabel: string;
   readonly steppedSubmitLabel: string;
   readonly sendingLabel: string;
@@ -229,9 +245,9 @@ function FormSurface({
   readonly fieldPlaceholder: string;
   readonly updateFailedLine: string | null;
   readonly stepProgressLine: string | null;
-  readonly pageRef: RefObject<HTMLDivElement | null>;
+  readonly pageRef: RefObject<HTMLFieldSetElement | null>;
   readonly headingRef: RefObject<HTMLParagraphElement | null>;
-  readonly onChange: (value: unknown) => void;
+  readonly onChange: (next: unknown, names: readonly string[]) => void;
   readonly onBack: () => void;
   readonly onNext: () => void;
   readonly onSubmit: () => void;
@@ -250,41 +266,44 @@ function FormSurface({
           {updateFailed(updateFailedLine, reactionError)}
         </p>
       ) : null}
-      <div className="tcw-form-page" ref={pageRef}>
-        {pageElementRuns(page.elements, properties).flatMap((run, index) =>
-          run.kind === 'fields'
-            ? run.names.map((field) => (
-                <FormField
-                  key={field}
-                  field={field}
-                  schema={schema}
-                  options={options}
-                  value={value}
-                  errors={errors}
-                  idPrefix={idPrefix}
-                  fieldWording={fieldWording}
-                  fieldPlaceholder={fieldPlaceholder}
-                  onChange={onChange}
-                />
-              ))
-            : [
-                <DisplayBlockView
-                  key={`element-${index}`}
-                  block={run.element}
-                  slots={slots}
-                  imageSources={imageSources}
-                />,
-              ],
-        )}
-        {page.kind === 'review' ? (
-          <ReviewReadback schema={schema} value={objectValue} fieldWording={fieldWording} />
-        ) : null}
-      </div>
+      <FormReadyScope value={hold}>
+        <fieldset className="tcw-form-page" ref={pageRef} disabled={fieldsHeld}>
+          {pageElementRuns(page.elements, properties).flatMap((run, index) =>
+            run.kind === 'fields'
+              ? run.names.map((field) => (
+                  <FormField
+                    key={field}
+                    field={field}
+                    schema={schema}
+                    options={options}
+                    value={value}
+                    errors={errors}
+                    idPrefix={idPrefix}
+                    fieldWording={fieldWording}
+                    fieldPlaceholder={fieldPlaceholder}
+                    onChange={(next) => onChange(next, [field])}
+                  />
+                ))
+              : [
+                  <DisplayBlockView
+                    key={`element-${index}`}
+                    block={run.element}
+                    slots={slots}
+                    imageSources={imageSources}
+                  />,
+                ],
+          )}
+          {page.kind === 'review' ? (
+            <ReviewReadback schema={schema} value={objectValue} fieldWording={fieldWording} />
+          ) : null}
+        </fieldset>
+      </FormReadyScope>
       <FormNav
         stepped={stepped}
         pageIndex={pageIndex}
         isLast={isLast}
-        sending={busy}
+        busy={busy}
+        submitting={submitting}
         sendingLabel={sendingLabel}
         submitLabel={submitLabel}
         steppedSubmitLabel={steppedSubmitLabel}
@@ -305,7 +324,7 @@ export function SchemaFormAnswer(
     readonly submitLabel: string;
     /** The terminal button on the last step of a paged form. */
     readonly steppedSubmitLabel: string;
-    /** The spinner label shown while a submission is in flight. */
+    /** The terminal button's label while a submission is in flight. */
     readonly sendingLabel: string;
     /** The button that returns to the previous step of a stepped form. */
     readonly backLabel: string;
@@ -346,6 +365,9 @@ export function SchemaFormAnswer(
       idPrefix={idPrefix}
       reactionError={form.reactionError}
       busy={form.busy}
+      submitting={form.submitting}
+      fieldsHeld={form.fieldsHeld}
+      hold={form.hold}
       submitLabel={submitLabel}
       steppedSubmitLabel={steppedSubmitLabel}
       sendingLabel={sendingLabel}

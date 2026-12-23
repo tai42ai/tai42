@@ -11,11 +11,17 @@
  * checked again the same way before the step turns. The presentational `FormSurface` reads
  * what this returns; it owns no state of its own.
  */
-import type { JsonSchema, SchemaFormErrors } from '@tai42/studio-sdk';
+import type {
+  FormValueChange,
+  HoldFormReady,
+  JsonSchema,
+  SchemaFormErrors,
+} from '@tai42/studio-sdk';
 import {
-  changedTopLevelKeys,
   fieldNamesOf,
   firstPageWithError,
+  useFormReadiness,
+  useOpenFormValue,
   withFoldedUpdate,
 } from '@tai42/studio-sdk';
 import type { RefObject } from 'react';
@@ -42,6 +48,7 @@ import type {
   FormReactions,
   FormUpdate,
   ReactionEvent,
+  ReactionEventKind,
 } from '@/transcript-model';
 
 export interface ReactingFormInput {
@@ -73,10 +80,20 @@ export interface ReactingForm {
   readonly stepped: boolean;
   readonly isLast: boolean;
   readonly reactionError: ReactionError | null;
+  /** A reaction or the submission is in flight, or a field still holds work its value does
+   * not carry (a file being read). */
   readonly busy: boolean;
-  readonly pageRef: RefObject<HTMLDivElement | null>;
+  /** The submit press is in flight: its reaction, then the submission itself. */
+  readonly submitting: boolean;
+  /** A Next or submit press is in flight. What it checks and sends is the value it was
+   * pressed on, so the fields take no edit until it ends. */
+  readonly fieldsHeld: boolean;
+  /** What a field of the form holds it not ready with. */
+  readonly hold: HoldFormReady;
+  readonly pageRef: RefObject<HTMLFieldSetElement | null>;
   readonly headingRef: RefObject<HTMLParagraphElement | null>;
-  readonly onChange: (value: unknown) => void;
+  /** Take the fields `names` from `next`, the value a control was drawn with and changed. */
+  readonly onChange: (next: unknown, names: readonly string[]) => void;
   readonly onBack: () => void;
   readonly onNext: () => void;
   readonly onSubmit: () => void;
@@ -87,7 +104,8 @@ type ImageSources = ReadonlyMap<string, string | null>;
 
 interface FormState {
   readonly value: unknown;
-  readonly replaceValue: (value: unknown) => void;
+  /** Take the fields `names` of `next`, and give the value the form then holds. */
+  readonly change: (next: unknown, names: readonly string[]) => FormValueChange;
   readonly errors: SchemaFormErrors;
   readonly setErrors: (errors: SchemaFormErrors) => void;
   readonly reactionErrors: SchemaFormErrors;
@@ -112,7 +130,7 @@ const EMPTY_PAGE: FormPage = {
  * all of them. Display slots and image sources come from a reaction only, never from the send
  * values, so every value a slot draws went through the update parser's vetting. */
 function useFormState(schema: JsonSchema, formData: FormPrefill | null): FormState {
-  const [value, setValue] = useState<unknown>(() => initialFormValue(schema, formData));
+  const formValue = useOpenFormValue(schema, () => initialFormValue(schema, formData));
   const [errors, setErrors] = useState<SchemaFormErrors>({});
   // Reaction messages are kept apart from the client validation bag so a reaction that
   // returns none clears its own without wiping a live validation error.
@@ -122,7 +140,7 @@ function useFormState(schema: JsonSchema, formData: FormPrefill | null): FormSta
   const [imageSources, setImageSources] = useState<ImageSources>(() => new Map());
   const applyUpdate = (update: FormUpdate): void => {
     if (Object.keys(update.options).length > 0 || Object.keys(update.values).length > 0) {
-      setValue((current: unknown) => withFoldedUpdate(schema, current, update));
+      formValue.update(update);
     }
     if (Object.keys(update.options).length > 0)
       setOptions((cur) => ({ ...cur, ...update.options }));
@@ -131,8 +149,8 @@ function useFormState(schema: JsonSchema, formData: FormPrefill | null): FormSta
     if (update.images.size > 0) setImageSources((cur) => new Map([...cur, ...update.images]));
   };
   return {
-    value,
-    replaceValue: setValue,
+    value: formValue.value,
+    change: formValue.change,
     errors,
     setErrors,
     reactionErrors,
@@ -155,7 +173,8 @@ export interface ReactionError {
 }
 
 interface ReactionRunner {
-  readonly reacting: boolean;
+  /** The event whose reaction is in flight, or `null`. */
+  readonly reacting: ReactionEventKind | null;
   readonly reactionError: ReactionError | null;
   readonly clearError: () => void;
   readonly fireReaction: (
@@ -172,7 +191,7 @@ function useReactionRunner(
   pages: readonly FormPage[],
   applyUpdate: (update: FormUpdate) => void,
 ): ReactionRunner {
-  const [reacting, setReacting] = useState(false);
+  const [reacting, setReacting] = useState<ReactionEventKind | null>(null);
   const [reactionError, setReactionError] = useState<ReactionError | null>(null);
   const seq = useRef(0);
   const fireReaction = async (
@@ -181,7 +200,7 @@ function useReactionRunner(
   ): Promise<FormUpdate | null> => {
     if (interactionId === null) return null;
     const mine = ++seq.current;
-    setReacting(true);
+    setReacting(event.kind);
     setReactionError(null);
     try {
       const update = await reactToForm(interactionId, event, partial, imageSlotsOf(pages));
@@ -196,7 +215,7 @@ function useReactionRunner(
         });
       return null;
     } finally {
-      if (mine === seq.current) setReacting(false);
+      if (mine === seq.current) setReacting(null);
     }
   };
   return { reacting, reactionError, clearError: () => setReactionError(null), fireReaction };
@@ -273,15 +292,14 @@ function makeHandlers(
     armStepMove();
     setPageIndex((index) => index + 1);
   };
-  const onChange = (next: unknown): void => {
-    const changed = changedTopLevelKeys(st.value, next);
-    st.replaceValue(next);
+  const onChange = (next: unknown, names: readonly string[]): void => {
+    const { value: held, changed } = st.change(next, names);
     if (reactions === null) return;
     const triggered = changed.find((key) => reactions.fieldChanged.includes(key));
     if (triggered !== undefined) {
       void runner.fireReaction(
         { kind: 'field_changed', field: triggered },
-        isRecord(next) ? next : {},
+        isRecord(held) ? held : {},
       );
     }
   };
@@ -329,6 +347,7 @@ export function useReactingForm(input: ReactingFormInput): ReactingForm {
   const [pageIndex, setPageIndex] = useState(0);
   const st = useFormState(schema, formData);
   const runner = useReactionRunner(interactionId, resolvedPages, st.applyUpdate);
+  const readiness = useFormReadiness();
   const { pageRef, headingRef, armStepMove } = useStepFocus(pageIndex);
   // `resolvePages` always yields at least one page; the fallback never renders.
   const page = resolvedPages[Math.min(pageIndex, resolvedPages.length - 1)] ?? EMPTY_PAGE;
@@ -357,7 +376,10 @@ export function useReactingForm(input: ReactingFormInput): ReactingForm {
     stepped,
     isLast: pageIndex >= resolvedPages.length - 1,
     reactionError: runner.reactionError,
-    busy: sending || runner.reacting,
+    busy: sending || runner.reacting !== null || !readiness.ready,
+    submitting: sending || runner.reacting === 'submitted',
+    fieldsHeld: sending || (runner.reacting !== null && runner.reacting !== 'field_changed'),
+    hold: readiness.hold,
     pageRef,
     headingRef,
     ...handlers,
