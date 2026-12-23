@@ -440,13 +440,12 @@ class CountdownWording(BaseModel):
 class StatusWording(BaseModel):
     """The caller's words for in-flight and settled status copy, for ONE send. Frozen, strict keys.
 
-    ``sending`` is the word while a send is in flight: the button's text, or a screen-reader label
-    where only a spinner shows; ``answered`` / ``expired`` / ``closed`` are the badges once a
-    question settles; ``sent`` is the badge after an ask-less form is submitted; ``unavailable`` is
-    the line when a form's door no longer resolves; ``countdown`` carries the live-countdown words.
-    Each is the sender's own words, in the end-user's language; absent, the surface shows its own
-    generic word. A set value is non-blank; an empty object names nothing and is refused; an unknown
-    key is refused.
+    ``sending`` is the screen-reader label while a send is in flight; ``answered`` / ``expired`` /
+    ``closed`` are the badges once a question settles; ``sent`` is the badge after an ask-less form
+    is submitted; ``unavailable`` is the line when a form's door no longer resolves; ``countdown``
+    carries the live-countdown words. Each is the sender's own words, in the end-user's language;
+    absent, the surface shows its own generic word. A set value is non-blank; an empty object names
+    nothing and is refused; an unknown key is refused.
     """
 
     model_config = ConfigDict(frozen=True, extra="forbid")

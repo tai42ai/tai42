@@ -23775,7 +23775,7 @@
       },
       "StatusWording": {
         "additionalProperties": false,
-        "description": "The caller's words for in-flight and settled status copy, for ONE send. Frozen, strict keys.\n\n``sending`` is the word while a send is in flight: the button's text, or a screen-reader label\nwhere only a spinner shows; ``answered`` / ``expired`` / ``closed`` are the badges once a\nquestion settles; ``sent`` is the badge after an ask-less form is submitted; ``unavailable`` is\nthe line when a form's door no longer resolves; ``countdown`` carries the live-countdown words.\nEach is the sender's own words, in the end-user's language; absent, the surface shows its own\ngeneric word. A set value is non-blank; an empty object names nothing and is refused; an unknown\nkey is refused.",
+        "description": "The caller's words for in-flight and settled status copy, for ONE send. Frozen, strict keys.\n\n``sending`` is the screen-reader label while a send is in flight; ``answered`` / ``expired`` /\n``closed`` are the badges once a question settles; ``sent`` is the badge after an ask-less form\nis submitted; ``unavailable`` is the line when a form's door no longer resolves; ``countdown``\ncarries the live-countdown words. Each is the sender's own words, in the end-user's language;\nabsent, the surface shows its own generic word. A set value is non-blank; an empty object names\nnothing and is refused; an unknown key is refused.",
         "properties": {
           "answered": {
             "anyOf": [
