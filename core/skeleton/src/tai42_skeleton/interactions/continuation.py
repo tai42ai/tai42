@@ -22,7 +22,7 @@ outcome writes once, and re-driving is harmless.
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Awaitable, Sequence
 from contextlib import AbstractContextManager, AsyncExitStack, nullcontext
 from typing import Any
 
@@ -38,7 +38,6 @@ from tai42_contract.interactions import (
     DeliveryAddress,
     NoRunResult,
     ParkRunTakenDownError,
-    ResumeHandedOff,
     RunFailed,
     RunTerminalFailed,
     deferred_binding_scope,
@@ -71,13 +70,20 @@ from tai42_skeleton.interactions.delivery_ladder import (
     is_nonterminal,
 )
 from tai42_skeleton.interactions.drive_end import completing_owed_kills
+from tai42_skeleton.interactions.live_receiver import (
+    end_live_raise,
+    read_taken_run,
+    resolve_live,
+    serving_receiver,
+    turn_away_where_handed_off,
+)
 from tai42_skeleton.interactions.owed_delivery import OwedDelivery, noting_owed_delivery
 from tai42_skeleton.interactions.park_turn_writes import (
     finish_turn_writes_unmade,
     held_turn,
     park_turn_writes,
-    settle_resumed_turn_writes,
 )
+from tai42_skeleton.interactions.received_run import ReceivedRun, TakenRun
 from tai42_skeleton.interactions.run_completion import (
     apply_deferred_binding,
     run_completion_id,
@@ -113,65 +119,19 @@ async def _stay_parked(
     *,
     receives_outcome: bool,
     owed: bool,
+    taken: TakenRun | None,
 ) -> None:
     """Leave a non-terminal step parked: nothing is delivered and the due record is cleared.
 
     Receiver-less, the writes the park context's turn held for its reply are parked first, since no
-    record lands to park them; a live receiver resolves the park (:func:`_resolve_live`), and its own
+    record lands to park them; a live receiver resolves the park (:func:`resolve_live`), and its own
     turn lands and parks what it then holds.
     """
     if receives_outcome:
-        await _resolve_live(store, interaction_id, park_context, drive_context, owed=owed)
+        await resolve_live(store, interaction_id, park_context, drive_context, owed=owed, taken=taken)
         return
     await park_turn_writes(park_context, interaction_id)
     await clear_due(store, interaction_id)
-
-
-async def _resolve_live(
-    store: InteractionStore,
-    interaction_id: str,
-    park_context: StateContext | None,
-    drive_context: StateContext | None,
-    *,
-    owed: bool,
-) -> None:
-    """A live receiver's resolution of the park: clear its due record, then settle the park turn's held writes.
-
-    Where the drive left a waiting run untold (``owed``), the record is made due at once in place of cleared, the
-    writes settled first: its redelivery then tells what is left, and nothing of the reply is its to land.
-
-    The park turn's held writes follow the turn the receiver's reply lands under
-    (:func:`settle_resumed_turn_writes`). The order is the design: while the due record stands, the
-    reaper may still re-drive the run under the park's own context and land its reply under the park
-    turn, which must find the writes there. A failed settle is counted and raised by the outbox to the
-    receiver, whose turn then lands without the reply.
-    """
-    if not owed:
-        await clear_due(store, interaction_id)
-    await settle_resumed_turn_writes(held_turn(park_context), drive_context)
-    if owed:
-        await make_due_now(store, interaction_id)
-
-
-async def _end_live_raise(
-    store: InteractionStore,
-    raised: _OwnedRaise,
-    *,
-    interaction_id: str,
-    run_delivery_id: str | None,
-    park_context: StateContext | None,
-    drive_context: StateContext | None,
-    owed: bool,
-) -> None:
-    """End a drive whose live receiver reads ``raised``, by the type of ``raised`` alone.
-
-    A ``RunTerminalFailed`` recorded its end and a run taken down has none: the park is resolved. A live drive of the
-    step keeps the record, its deadline moved.
-    """
-    if isinstance(raised, DriveInProgressError):
-        await leave_to_live_drive(store, interaction_id, run_delivery_id)
-    else:
-        await _resolve_live(store, interaction_id, park_context, drive_context, owed=owed)
 
 
 async def _state_resumed(
@@ -418,7 +378,7 @@ async def _end_unbound_drive(
     turn held is finished unmade (the run ends without a reply), then the record is cleared.
     """
     if receives_outcome:
-        await _resolve_live(store, interaction_id, park_context, drive_context, owed=False)
+        await resolve_live(store, interaction_id, park_context, drive_context, owed=False)
         raise refusal
     if not await ticket_stands(store, interaction_id, run_delivery_id, park_context):
         return NO_RUN_RESULT
@@ -434,24 +394,32 @@ async def _end_unbound_drive(
     return NO_RUN_RESULT
 
 
-class RunDrivenElsewhereError(DriveInProgressError):
-    """The answer was the last its run waited on, and another worker drives that run on.
+async def _drives_end(
+    drive: Awaitable[Any],
+    received: ReceivedRun,
+    *,
+    interaction_id: str,
+    run_delivery_id: str | None,
+    receives_outcome: bool,
+    stages: PresetParkStages | None,
+    deferred_binding: DeferredBinding | None,
+) -> TakenEnd:
+    """What ``drive`` comes to: what was taken for its receiver, else its own return, shaped (:func:`take_run_end`).
 
-    The platform knows the question alone, so the error names it in place of a thread and a step.
+    What was taken (:mod:`~tai42_skeleton.interactions.received_run`) stands in place of a failure ``drive`` raised
+    too: that of the call answered, which the run that waited for it went on from.
     """
-
-    def __init__(self, interaction_id: str) -> None:
-        """Name the question answered."""
-        self.interaction_id = interaction_id
-        RuntimeError.__init__(
-            self, f"the answer to {interaction_id!r} is in and a drive of its run is in progress elsewhere"
-        )
-
-
-def _turn_away_where_handed_off(interaction_id: str, result: Any) -> None:
-    """Raise :class:`RunDrivenElsewhereError` where ``result`` has no end for the receiver that waits, nor any wait."""
-    if isinstance(result, ResumeHandedOff):
-        raise RunDrivenElsewhereError(interaction_id)
+    result: Any = None
+    try:
+        result = await drive
+    except RunTerminalFailed:
+        if received.taken is None:
+            raise
+    if received.taken is not None:
+        return read_taken_run(received.taken)
+    if receives_outcome:
+        turn_away_where_handed_off(interaction_id, result)
+    return await take_run_end(result, run_delivery_id=run_delivery_id, stages=stages, deferred_binding=deferred_binding)
 
 
 async def drive_and_deliver(
@@ -499,7 +467,12 @@ async def drive_and_deliver(
       state writes the park context's turn held for its reply are parked first, since no record
       lands to park them;
     * a session's ask (``session`` set) delivers nothing: its continuation handed the end to its session;
-    * a terminal WITH a live inline receiver is RETURNED to it, nothing is fired;
+    * a terminal WITH a live inline receiver is RETURNED to it, nothing is fired. Where the question is nested in
+      runs that wait and the receiver is no run of a chained call itself, what it reads, an end, a failure or a next
+      wait, is that of the outermost of them that was told
+      (:mod:`~tai42_skeleton.interactions.received_run`), with neither the question's stages nor its deferred binding
+      applied; an end it never came to read goes to that run's door
+      (:func:`~tai42_skeleton.interactions.live_receiver.serving_receiver`);
     * a terminal WITHOUT a receiver runs the ladder (``deliver_terminal``: fire the address, else
       subject-track, else drop);
     * a ``RunTerminalFailed`` is a TERMINAL to deliver FAILED — with a live receiver it clears the
@@ -511,9 +484,10 @@ async def drive_and_deliver(
       the error;
     * a ``ResumeHandedOff`` says this resume has no end to deliver, another worker driving the run on
       for one: a live receiver, with nothing to wait on, is turned away the same way
-      (:class:`RunDrivenElsewhereError`); receiver-less, nothing is delivered, as for a re-park;
-    * any other raise, a cancel included, delivers nothing and goes on, to a live receiver where there is
-      one, whose due record is made due at once; receiver-less, the record stands at the backoff the
+      (:class:`~tai42_skeleton.interactions.live_receiver.RunDrivenElsewhereError`); receiver-less,
+      nothing is delivered, as for a re-park;
+    * any other raise, a cancel included, delivers nothing of this run and goes on, to a live receiver where
+      there is one, whose due record is made due at once; receiver-less, the record stands at the backoff the
       reaper's claim gave it. The reaper then redelivers the answer with no receiver, which goes on from
       the end the drive recorded, or drives again where it recorded none;
     * a park identity the builder refuses (:class:`IdentityBindError`) runs nothing and is never
@@ -554,10 +528,11 @@ async def drive_and_deliver(
 
     The due record is cleared only AFTER a terminal is delivered, so a transient delivery failure
     leaves it for the reaper. A live receiver settles the park turn's held writes right after that
-    clear, by the receiver's turn (:func:`_resolve_live`); where the drive left a run that waits for its
-    end untold (:func:`~tai42_skeleton.interactions.owed_delivery.owe_delivery`), the receiver is served all
-    the same and its record is made due at once in place of cleared. Returns the inline receiver's outcome (or
-    the non-terminal value); a receiver-less drive returns
+    clear, by the receiver's turn (:func:`~tai42_skeleton.interactions.live_receiver.resolve_live`);
+    where the drive left a run that waits for its end untold
+    (:func:`~tai42_skeleton.interactions.owed_delivery.owe_delivery`), the receiver is served all the same and
+    its record is made due at once in place of cleared. Returns the inline receiver's outcome (or the
+    non-terminal value); a receiver-less drive returns
     :data:`~tai42_contract.interactions.NO_RUN_RESULT`, its terminal delivered out of band.
     """
     drive_context = resumer_context if receives_outcome else park_context
@@ -582,7 +557,11 @@ async def drive_and_deliver(
         if receives_outcome or run_delivery_id is None or delivery is None or park_thread is None
         else working_signal.hold(run_completion_id(run_delivery_id), thread_id=park_thread)
     )
-    async with completing_owed_kills(store, run_delivery_id), AsyncExitStack() as frame:
+    async with (
+        serving_receiver(store, interaction_id, receives_outcome=receives_outcome) as received,
+        completing_owed_kills(store, run_delivery_id),
+        AsyncExitStack() as frame,
+    ):
         try:
             await frame.enter_async_context(
                 continuation_scope(
@@ -624,20 +603,20 @@ async def drive_and_deliver(
                     answering_run(),
                     noting_owed_delivery(untold if receives_outcome else None),
                 ):
-                    result = await _run_continuation(
-                        tool,
-                        interaction_id,
-                        answer,
-                        park_asked_by,
-                        answered_by=answered_by,
-                        reply_to_medium_message_id=reply_to_medium_message_id,
-                        params=params,
-                    )
-                    if receives_outcome:
-                        _turn_away_where_handed_off(interaction_id, result)
-                    end = await take_run_end(
-                        result,
+                    end = await _drives_end(
+                        _run_continuation(
+                            tool,
+                            interaction_id,
+                            answer,
+                            park_asked_by,
+                            answered_by=answered_by,
+                            reply_to_medium_message_id=reply_to_medium_message_id,
+                            params=params,
+                        ),
+                        received,
+                        interaction_id=interaction_id,
                         run_delivery_id=run_delivery_id,
+                        receives_outcome=receives_outcome,
                         stages=output_stages,
                         deferred_binding=deferred_binding,
                     )
@@ -652,7 +631,7 @@ async def drive_and_deliver(
                         what=f"making the answer of interaction {interaction_id} due at once",
                     )
                 if receives_outcome:
-                    await _end_live_raise(
+                    await end_live_raise(
                         store,
                         exc,
                         interaction_id=interaction_id,
@@ -660,6 +639,7 @@ async def drive_and_deliver(
                         park_context=park_context,
                         drive_context=drive_context,
                         owed=untold.owed,
+                        taken=received.taken,
                     )
                     raise
                 raised = exc
@@ -688,6 +668,7 @@ async def drive_and_deliver(
                 drive_context=drive_context,
                 session=session,
                 owed=untold.owed,
+                taken=received.taken,
             )
 
 
@@ -704,6 +685,7 @@ async def _deliver_drive_return(
     drive_context: StateContext | None,
     session: str | None,
     owed: bool,
+    taken: TakenRun | None,
 ) -> Any:
     """Hand a drive's non-failing return on: a re-park stays parked, a live receiver takes it, else the ladder.
 
@@ -716,7 +698,13 @@ async def _deliver_drive_return(
         return result
     if is_nonterminal(result):
         await _stay_parked(
-            store, interaction_id, park_context, drive_context, receives_outcome=receives_outcome, owed=owed
+            store,
+            interaction_id,
+            park_context,
+            drive_context,
+            receives_outcome=receives_outcome,
+            owed=owed,
+            taken=taken,
         )
         return result
 
@@ -724,7 +712,7 @@ async def _deliver_drive_return(
         # A live inline receiver takes the run's outcome; nothing is fired. The run's deferred door
         # updates apply over the terminal output before the record is cleared.
         await apply_deferred_binding(end.deferred_binding, result)
-        await _resolve_live(store, interaction_id, park_context, drive_context, owed=owed)
+        await resolve_live(store, interaction_id, park_context, drive_context, owed=owed, taken=taken)
         return result
 
     await _deliver_receiverless_outcome(

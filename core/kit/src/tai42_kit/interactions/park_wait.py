@@ -172,11 +172,6 @@ def failed_end(failure: RunTerminalFailed) -> RunFailed:
     return RunFailed(outcome=failure.outcome, reply=failure.reply, run_delivery_id=failure.run_delivery_id)
 
 
-def _is_end(value: Any) -> bool:
-    """Whether a waiter's returned ``value`` is an end and not a wait."""
-    return not isinstance(value, ParkSignal)
-
-
 async def _fire(record: ResolutionRecord, waiter: Waiter, *, notes: Any, abandoned: ParkGiveUpFailure | None) -> Any:
     """What firing the end of ``record`` at ``waiter`` comes to: the waiter's end, a raised failed one as a value."""
     given_up_with: ParkGiveUpFailure
@@ -223,7 +218,10 @@ def _went_on(owned: tuple[ParkDriver, dict[str, Any]] | None) -> bool:
 async def _tell(
     index: ParkIndex, record: ResolutionRecord, waiter: Waiter, *, abandoned: ParkGiveUpFailure | None
 ) -> None:
-    """Fire the end of ``record`` at ``waiter``, in its run's frame, and deliver what that run ends with to its door.
+    """Fire the end of ``record`` at ``waiter``, in its run's frame, and report what that run comes to to the platform.
+
+    Reported is its end or its wait; of a run whose end was handed on, each run it was handed to is reported in its own
+    turn.
 
     The notes on the end go with it to a run of the driver that noted them alone, the one ``index`` is of.
     A waiter that went on without the call is told nothing. With ``abandoned``, one that cannot be told is given up on
@@ -250,12 +248,12 @@ async def _tell(
             else:
                 own = owned is not None and owned[0].index.namespace == index.namespace
                 end = await _fire(record, waiter, notes=record.notes if own else None, abandoned=abandoned)
-        if _is_end(end):
-            await tai42_app.interactions.deliver_run_end(end, waiter.chain_key, refusal=refusal)
-        elif refusal is not None:
+        if refusal is not None and isinstance(end, ParkSignal):
             logger.error(
                 "the run waiting under %r ends failed, and whoever waits for it is told: %s", waiter.chain_key, refusal
             )
+        elif not isinstance(end, ResumeHandedOff):
+            await tai42_app.interactions.deliver_run_end(end, waiter.chain_key, refusal=refusal)
 
 
 async def _platforms_end(record: ResolutionRecord) -> Any:
@@ -302,9 +300,9 @@ async def deliver_end(index: ParkIndex, record: ResolutionRecord, *, abandoned: 
     """Deliver the end ``record`` holds to each of its waiters it has not reached; return what the caller hands on.
 
     Called inside the platform's drive. Each waiter is fired the end along its routing, in its own door's frame; an
-    aborted end, a failure, is fired as one. What the waiter's run ends with is delivered to its own door, and the
-    waiter then noted served. One that went on without the call is noted served and told nothing. A raise propagates
-    before its waiter is noted, so the next delivery fires it and those after it.
+    aborted end, a failure, is fired as one. What the waiter's run comes to, its end or its wait, is reported to the
+    platform (``deliver_run_end``), and the waiter then noted served. One that went on without the call is noted served
+    and told nothing. A raise propagates before its waiter is noted, so the next delivery fires it and those after it.
 
     A run that waits for this drive inline, and is a waiter, is neither fired nor noted: it reads the end returned.
     Where that never reaches it, the platform's next delivery, which nobody waits for inline, fires it as any other.

@@ -69,11 +69,9 @@ from tai42_contract.states import StateContext
 from tai42_contract.tools import ToolInvocation, reset_current_tool_invocation, set_current_tool_invocation
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.redis import RedisClient
-from tai42_kit.interactions.park_drivers import owner_of
-from tai42_kit.interactions.park_waited import OpenQuestions, open_questions_behind
 
 from tai42_skeleton.interactions.answer_check import check_answer
-from tai42_skeleton.interactions.caller_questions import caller_questions
+from tai42_skeleton.interactions.caller_questions import caller_questions, questions_behind_answer
 from tai42_skeleton.interactions.continuation import drive_and_deliver
 from tai42_skeleton.interactions.continuation_dispatch import CALLER_RESUMED_BY, continuation_due_timing
 from tai42_skeleton.interactions.kill import kill_park
@@ -561,7 +559,7 @@ async def _normalise(
     """Classify a start/resume return into ``(kind, result, asks, suspended)`` PER ASK.
 
     A ``SuspendedInteraction`` with caller asks → ``asks`` (their full entries); with only user asks
-    → ``parked`` (the sentinel). A ``ResumeBuffered`` of the step of ``answered`` → ``asks`` for any
+    → ``parked`` (the sentinel). A ``ResumeBuffered`` after the answer to ``answered`` → ``asks`` for any
     question left that is the caller's, else ``parked``, its sentinel over every id left, or the wait
     itself where none is. A ``ResumeHandedOff`` and
     :data:`~tai42_contract.interactions.NO_RUN_RESULT` (a terminal that reached its receiver another
@@ -611,12 +609,13 @@ async def _normalise_buffered(
 
     Both kinds carry the re-park sentinel over ALL remaining ids, the ``asks`` kind with its caller subset split out,
     under the owner and the deadline the driver reported. The caller's are those asked of it that every run on the way
-    from the step of ``answered`` hands on. With no id remaining the step waits with nothing to answer now, and the
-    outcome carries that wait. An id the driver named may be off the parked list: its answer was given meanwhile.
+    from the waiting step hands on (:func:`questions_behind_answer`). With no id remaining the step waits with nothing
+    to answer now, and the outcome carries that wait. An id the driver named may be off the parked list: its answer was
+    given meanwhile.
     """
     if not buffered.remaining_ids:
         return "parked", None, [], buffered
-    behind = await _questions_behind(answered)
+    behind = None if answered is None else await questions_behind_answer(answered)
     handed = [iid for iid in buffered.remaining_ids if behind is None or iid in behind.handed]
     caller_ids = await caller_questions(handed)
     sentinel = await _open_step_sentinel(
@@ -630,20 +629,6 @@ async def _normalise_buffered(
     if caller_ids:
         return "asks", None, await _entries_for(store, candidates, caller_ids), sentinel
     return "parked", None, [], sentinel
-
-
-async def _questions_behind(answered: str | None) -> OpenQuestions | None:
-    """The questions open behind the step the question ``answered`` is of; ``None`` where no driver's index holds it.
-
-    A step that ended since has none.
-    """
-    owned = None if answered is None else await owner_of(answered)
-    if owned is None:
-        return None
-    driver, entry = owned
-    if driver.index.tombstone_kind(entry) != "live":
-        return OpenQuestions((), None, {}, ())
-    return await open_questions_behind(driver.index, *driver.index.entry_coordinates(entry))
 
 
 async def _open_step_sentinel(

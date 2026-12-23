@@ -20,15 +20,26 @@ from tai42_skeleton.interactions.continuation_frame import continuation_frame, c
 from tai42_skeleton.interactions.waiter_doors import waiter_door
 from tai42_skeleton.states.context import state_context
 
-__all__ = ["waiter_frame"]
+__all__ = ["door_frame", "waiter_frame"]
 
 
 @asynccontextmanager
 async def waiter_frame(chain_key: str, *, unbound: bool = False) -> AsyncIterator[None]:
     """Go on inside as the run that waits under ``chain_key``, under the door the platform holds for it.
 
-    Nobody waits inline for what it comes to: its end goes to its door, so a drive inside reads that the platform
-    redelivers it. With no door held, nothing of the surrounding run is in force in its place.
+    Raises:
+        RunIdentityUnboundError: As :func:`door_frame`.
+    """
+    async with door_frame(await waiter_door(chain_key), unbound=unbound):
+        yield
+
+
+@asynccontextmanager
+async def door_frame(door: RunDoor | None, *, unbound: bool = False) -> AsyncIterator[None]:
+    """Go on inside as the run started at ``door``.
+
+    Nobody inside waits inline for what it comes to, so a drive inside reads that the platform redelivers it. With no
+    door, nothing of the surrounding run is in force in its place.
 
     ``unbound`` leaves the run's identity unbound, for a run whose identity was refused to be ended: nothing starts as
     it inside.
@@ -36,7 +47,6 @@ async def waiter_frame(chain_key: str, *, unbound: bool = False) -> AsyncIterato
     Raises:
         RunIdentityUnboundError: The run's identity cannot be bound; the body is never entered.
     """
-    door = await waiter_door(chain_key)
     redelivery = set_drive_redelivery(True)
     try:
         async with AsyncExitStack() as run:

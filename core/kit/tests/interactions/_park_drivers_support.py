@@ -18,6 +18,7 @@ from tai42_contract.interactions import (
     CHAINED_PARK_TOKEN_KEY,
     PARK_COMPLETION_FAILED,
     ChainedResume,
+    ParkSignal,
     ResumeBuffered,
     RunDoor,
     RunFailed,
@@ -175,9 +176,10 @@ class NeutralDriver:
 @dataclass
 class Platform:
     """The platform as the kit's acts reach it: each fire, the keys admitted around it, the waiter it runs as and
-    where that is nested, each end delivered and the waiter whose door it went to, each end of a waiter whose identity
-    it ``refused``, the doors it holds, each with its wait, how often it was told that a delivery is still owed, each
-    step it was told to abort, by its question, and those of them a live drive turned away."""
+    where that is nested, each end delivered and the waiter whose door it went to, each wait a waiter came
+    to, each end of a waiter whose identity it ``refused``, the doors it holds, each with its wait, how often it was
+    told that a delivery is still owed, each step it was told to abort, by its question, and those of them a live drive
+    turned away."""
 
     drivers: dict[str, NeutralDriver] = field(default_factory=dict)
     fired: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
@@ -187,6 +189,7 @@ class Platform:
     refused: set[str] = field(default_factory=set)
     unbound: list[tuple[Any, str, str]] = field(default_factory=list)
     delivered: list[tuple[Any, str]] = field(default_factory=list)
+    reported_waits: list[tuple[Any, str]] = field(default_factory=list)
     doors: dict[str, tuple[RunDoor, datetime | None]] = field(default_factory=dict)
     waits: list[tuple[str, datetime | None]] = field(default_factory=list)
     forgotten: list[str] = field(default_factory=list)
@@ -254,7 +257,7 @@ class Platform:
         if refusal is not None:
             self.unbound.append((end, chain_key, str(refusal)))
             return
-        self.delivered.append((end, chain_key))
+        (self.reported_waits if isinstance(end, ParkSignal) else self.delivered).append((end, chain_key))
 
     async def run_tool(self, tool: str, payload: dict[str, Any], *, continues_chain: Any = None) -> Any:
         key = payload[CHAINED_PARK_TOKEN_KEY]

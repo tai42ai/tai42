@@ -213,23 +213,27 @@ async def test_a_call_told_its_nested_runs_end_is_refused_its_caller_ask_at_its_
     platform: AskingPlatform,
 ) -> None:
     question = await _paused_on_a_nested_caller_ask(platform)
-    with declare_caller_ask_landing(_CANNOT_LAND):
-        outcome = await platform.resume(question, "blue")
-    assert (outcome.kind, outcome.result) == ("result", "nested done")
+    with declare_caller_ask_landing(_CANNOT_LAND), pytest.raises(RunTerminalFailed) as raised:
+        await platform.resume(question, "blue")
+    assert raised.value.outcome == _REFUSED_END
     assert platform.tool_lines("t") == ["nested done"]
     assert await platform.questions() == [question]
-    assert await platform.waiting_outcomes() == [("failed", _REFUSED_END)]
+    assert await platform.waiting_outcomes() == []
 
 
 async def test_a_call_told_its_nested_runs_end_is_judged_by_its_own_door_and_not_by_the_resumer(
     platform: AskingPlatform,
 ) -> None:
     question = await _paused_on_a_nested_caller_ask(platform)
-    with declare_caller_ask_landing(_CANNOT_LAND), declare_holder_caller_ask_landing(_LANDS):
-        outcome = await platform.resume(question, "blue")
-    assert (outcome.kind, outcome.result) == ("result", "nested done")
+    with (
+        declare_caller_ask_landing(_CANNOT_LAND),
+        declare_holder_caller_ask_landing(_LANDS),
+        pytest.raises(RunTerminalFailed) as raised,
+    ):
+        await platform.resume(question, "blue")
+    assert raised.value.outcome == _REFUSED_END
     assert await platform.questions() == [question]
-    assert await platform.waiting_outcomes() == [("failed", _REFUSED_END)]
+    assert await platform.waiting_outcomes() == []
 
 
 @pytest.mark.parametrize("stored", [None, _CANNOT_LAND], ids=["the door claimed nothing", "the door cannot land"])

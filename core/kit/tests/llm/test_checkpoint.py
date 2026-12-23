@@ -326,18 +326,31 @@ async def test_a_saver_with_its_own_waiting_shares_the_stores_clients(monkeypatc
     assert values._client is client
 
 
-async def test_redis_setup_ignores_already_exists(monkeypatch):
+@pytest.mark.parametrize(("refusals", "set_up"), [(1, True), (2, True), (3, False)])
+async def test_redis_setup_is_begun_again_once_per_index_another_process_created(monkeypatch, refusals, set_up):
+    attempts = []
+
     class _FakeSaver:
         def __init__(self, *, redis_client, search_client, ttl=None):
             pass
 
         async def asetup(self):
-            raise RuntimeError("Index already exists")
+            attempts.append(self)
+            if len(attempts) <= refusals:
+                raise RuntimeError("Index already exists")
+
+        async def __aexit__(self, *exc):
+            pass
 
     _use_fake_redis_saver(monkeypatch, _FakeSaver)
 
-    resource, _ = await cp.create_checkpoint_resource("redis", "redis://h/0")
-    assert isinstance(resource.handle.saver, _FakeSaver)
+    if set_up:
+        resource, _ = await cp.create_checkpoint_resource("redis", "redis://h/0")
+        assert attempts == [resource.handle.saver] * (refusals + 1)
+    else:
+        with pytest.raises(RuntimeError, match="already exists"):
+            await cp.create_checkpoint_resource("redis", "redis://h/0")
+        assert len(attempts) == 3
 
 
 async def test_redis_setup_reraises_other_errors(monkeypatch):
