@@ -387,6 +387,10 @@ class FakeSandboxSession(ManagedSandboxSession):
                 self._set_member(self._resolve(name), tarfile.FIFOTYPE, int(mode, 8))
             case ["mkdir", "-m", mode, name]:
                 self._set_member(self._resolve(name), tarfile.DIRTYPE, int(mode, 8))
+            case ["chmod", "g-s", name]:
+                path = self._resolve(name)
+                held = self._members.get(path)
+                self._set_member(path, tarfile.DIRTYPE, (0o755 if held is None else held.mode) & ~0o2000)
             case ["chmod", mode, name]:
                 path = self._resolve(name)
                 self._set_member(path, tarfile.REGTYPE if path in self._files else tarfile.DIRTYPE, int(mode, 8))

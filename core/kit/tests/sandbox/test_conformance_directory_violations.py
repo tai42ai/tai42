@@ -23,6 +23,7 @@ from typing import ClassVar, cast
 
 import pytest
 from tai42_contract.sandbox import (
+    ExecResult,
     SandboxDirEntry,
     SandboxError,
     SandboxFileNotFoundError,
@@ -152,6 +153,23 @@ def _retarred(tar_stream: bytes, change: Callable[[tarfile.TarInfo], None]) -> b
             change(header)
             archive.addfile(header, body)
     return out.getvalue()
+
+
+class _SetGroupIdInheritedSession(FakeSandboxSession):
+    """A workspace whose directories are made with the set-group-id bit, which a numeric mode leaves on them."""
+
+    def _run_tree_command(self, cmd: list[str]) -> ExecResult | None:
+        path = self._resolve(cmd[-1])
+        held = self._members.get(path)
+        result = super()._run_tree_command(cmd)
+        made = self._members.get(path)
+        if cmd[0] in ("chmod", "mkdir") and cmd[1] != "g-s" and made is not None and made.isdir():
+            made.mode |= 0o2000 if held is None else held.mode & 0o2000
+        return result
+
+
+async def test_a_workspace_whose_directories_inherit_the_set_group_id_bit_passes() -> None:
+    await check_directory_transfer(permissive_sandbox_of(_SetGroupIdInheritedSession), FAKE_CONFORMANCE_CONFIG)
 
 
 class _ModesLostSession(FakeSandboxSession):
