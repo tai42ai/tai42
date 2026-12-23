@@ -80,18 +80,6 @@ def auth_providers(provides: Provides, identity: IdentityFixture) -> list[str]:
     return list(dict.fromkeys([*identity.providers, *provides.providers]))
 
 
-# The platform routers a served app always mounts, plus the access-control doors
-# (api_keys/login) the on posture needs. Kept minimal and generic: the health and
-# metrics probes, the tool/config surface, and the auth doors.
-_CORE_ROUTERS = (
-    "tai42_skeleton.routers.health",
-    "tai42_skeleton.routers.metrics",
-    "tai42_skeleton.routers.tools",
-    "tai42_skeleton.routers.config",
-    "tai42_skeleton.routers.api_keys",
-    "tai42_skeleton.routers.login",
-)
-
 # Every builtin tool module the skeleton ships, so a consumer composing a core tool finds it served.
 _CORE_TOOLS = (
     "tai42_skeleton.tools.builtin.connections",
@@ -115,8 +103,9 @@ def _tools_row(module: str, connector: str | None) -> dict[str, str]:
 def build_manifest(provides: Provides, identity: IdentityFixture) -> dict:
     """The serve manifest for one consumer: the core surface plus the consumer's declared surface.
 
-    The core surface is the core routers, every skeleton builtin tool module, and the operation
-    projection at its platform default (``api_tools`` left unset).
+    The core surface is the platform's default routers (``default_routers`` left unset), every
+    skeleton builtin tool module, and the operation projection at its platform default
+    (``api_tools`` left unset).
 
     The additive modules (routers, tools, channels, extensions, lifecycle) AND the exclusive
     slots it selects (``backend_module`` / ``storage_module`` / ``sandbox_module`` /
@@ -125,11 +114,9 @@ def build_manifest(provides: Provides, identity: IdentityFixture) -> dict:
     provider; a module is mounted once.
     """
     lifecycle = list(dict.fromkeys([*identity.lifecycle, *provides.lifecycle]))
-    routers = [*_CORE_ROUTERS, *provides.routers]
     manifest: dict = {
-        "default_routers": "none",
         "lifecycle_modules": lifecycle,
-        "routers_modules": routers,
+        "routers_modules": list(provides.routers),
         "tools": [
             _tools_row(module, connector)
             for module, connector in {**dict.fromkeys(_CORE_TOOLS), **provides.tools}.items()
