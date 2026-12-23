@@ -2,13 +2,12 @@ spec_version: 1
 namespace: tai42
 name: agents
 package: tai42-agents
-version: 18.0.13
-description: >-
-  The long-running agent kinds of the platform, each the engine of a session.
+version: 19.0.0
+description: The long-running agent kinds of the platform, each the engine of a session.
 license: Apache-2.0
 homepage: https://tai42.ai
 repository: https://github.com/tai42ai/tai42/tree/main/plugins/agents
-contract: '>=39.0,<40'
+contract: '>=40.0,<41'
 categories:
   - agents
 tags:
@@ -23,8 +22,8 @@ provides:
     name: claude_code
     module: tai42_agents.claude_code
     description: >-
-      Run Claude Code inside a session: the real claude binary over the Agent SDK,
-      with the platform's tools, your skills, commands and subagents.
+      Run Claude Code inside a session: the real claude binary over the Agent
+      SDK, with the platform's tools, your skills, commands and subagents.
     tags:
       - agents
       - coding
@@ -51,348 +50,612 @@ provides:
       id: claude_code
       ways:
         - id: api_key
-          label: "API key (Remote Control needs the full login)"
+          label: API key (Remote Control needs the full login)
           credential:
             kind: form
             fields:
-              - {key: anthropic_api_key, label: "Anthropic API key", target: env, secret: true}
+              - key: anthropic_api_key
+                label: Anthropic API key
+                target: env
+                secret: true
         - id: auth_token
-          label: "Bearer token (an Anthropic or gateway token)"
+          label: Bearer token (an Anthropic or gateway token)
           credential:
             kind: form
             fields:
-              - {key: anthropic_auth_token, label: "Bearer token", target: env, secret: true}
+              - key: anthropic_auth_token
+                label: Bearer token
+                target: env
+                secret: true
         - id: setup_token
-          label: "Setup token (Remote Control needs the full login)"
+          label: Setup token (Remote Control needs the full login)
           credential:
             kind: form
             fields:
-              - {key: claude_code_oauth_token, label: "The token `claude setup-token` prints on your machine (a Claude subscription)", target: env, secret: true}
+              - key: claude_code_oauth_token
+                label: >-
+                  The token `claude setup-token` prints on your machine (a
+                  Claude subscription)
+                target: env
+                secret: true
         - id: login
-          label: "Claude sign-in (Remote Control available)"
+          label: Claude sign-in (Remote Control available)
           credential:
             kind: form
         - id: bedrock_api_key
-          label: "Amazon Bedrock API key"
+          label: Amazon Bedrock API key
           credential:
             kind: form
             fields:
-              - {key: aws_bearer_token_bedrock, label: "Bedrock API key", target: env, secret: true}
-              - {key: aws_region, label: "AWS region", target: env}
+              - key: aws_bearer_token_bedrock
+                label: Bedrock API key
+                target: env
+                secret: true
+              - key: aws_region
+                label: AWS region
+                target: env
           hosts:
-            - "bedrock-runtime.{aws_region}.amazonaws.com"
+            - bedrock-runtime.{aws_region}.amazonaws.com
         - id: bedrock_aws_keys
-          label: "Amazon Bedrock with AWS access keys"
+          label: Amazon Bedrock with AWS access keys
           credential:
             kind: form
             fields:
-              - {key: aws_access_key_id, label: "AWS access key ID", target: env}
-              - {key: aws_secret_access_key, label: "AWS secret access key", target: env, secret: true}
-              - {key: aws_session_token, label: "AWS session token", target: env, secret: true, required: false}
-              - {key: aws_region, label: "AWS region", target: env}
+              - key: aws_access_key_id
+                label: AWS access key ID
+                target: env
+              - key: aws_secret_access_key
+                label: AWS secret access key
+                target: env
+                secret: true
+              - key: aws_session_token
+                label: AWS session token
+                target: env
+                secret: true
+                required: false
+              - key: aws_region
+                label: AWS region
+                target: env
           hosts:
-            - "bedrock-runtime.{aws_region}.amazonaws.com"
+            - bedrock-runtime.{aws_region}.amazonaws.com
         - id: mantle_aws_keys
-          label: "Amazon Bedrock Mantle with AWS access keys"
+          label: Amazon Bedrock Mantle with AWS access keys
           credential:
             kind: form
             fields:
-              - {key: aws_access_key_id, label: "AWS access key ID", target: env}
-              - {key: aws_secret_access_key, label: "AWS secret access key", target: env, secret: true}
-              - {key: aws_session_token, label: "AWS session token", target: env, secret: true, required: false}
-              - {key: aws_region, label: "AWS region", target: env}
+              - key: aws_access_key_id
+                label: AWS access key ID
+                target: env
+              - key: aws_secret_access_key
+                label: AWS secret access key
+                target: env
+                secret: true
+              - key: aws_session_token
+                label: AWS session token
+                target: env
+                secret: true
+                required: false
+              - key: aws_region
+                label: AWS region
+                target: env
           hosts:
-            - "bedrock-mantle.{aws_region}.api.aws"
+            - bedrock-mantle.{aws_region}.api.aws
         - id: anthropic_aws_api_key
-          label: "Claude Platform on AWS API key"
+          label: Claude Platform on AWS API key
           credential:
             kind: form
             fields:
-              - {key: anthropic_aws_api_key, label: "workspace API key", target: env, secret: true}
-              - {key: anthropic_aws_workspace_id, label: "workspace ID", target: env}
-              - {key: aws_region, label: "AWS region", target: env}
+              - key: anthropic_aws_api_key
+                label: workspace API key
+                target: env
+                secret: true
+              - key: anthropic_aws_workspace_id
+                label: workspace ID
+                target: env
+              - key: aws_region
+                label: AWS region
+                target: env
           hosts:
-            - "aws-external-anthropic.{aws_region}.api.aws"
+            - aws-external-anthropic.{aws_region}.api.aws
         - id: anthropic_aws_keys
-          label: "Claude Platform on AWS with AWS access keys"
+          label: Claude Platform on AWS with AWS access keys
           credential:
             kind: form
             fields:
-              - {key: aws_access_key_id, label: "AWS access key ID", target: env}
-              - {key: aws_secret_access_key, label: "AWS secret access key", target: env, secret: true}
-              - {key: aws_session_token, label: "AWS session token", target: env, secret: true, required: false}
-              - {key: anthropic_aws_workspace_id, label: "workspace ID", target: env}
-              - {key: aws_region, label: "AWS region", target: env}
+              - key: aws_access_key_id
+                label: AWS access key ID
+                target: env
+              - key: aws_secret_access_key
+                label: AWS secret access key
+                target: env
+                secret: true
+              - key: aws_session_token
+                label: AWS session token
+                target: env
+                secret: true
+                required: false
+              - key: anthropic_aws_workspace_id
+                label: workspace ID
+                target: env
+              - key: aws_region
+                label: AWS region
+                target: env
           hosts:
-            - "aws-external-anthropic.{aws_region}.api.aws"
+            - aws-external-anthropic.{aws_region}.api.aws
         - id: vertex_service_account
-          label: "Google Cloud Agent Platform service account"
+          label: Google Cloud Agent Platform service account
           credential:
             kind: form
             fields:
-              - {key: google_application_credentials, label: "service-account key (JSON)", target: env, secret: true}
-              - {key: anthropic_vertex_project_id, label: "Google Cloud project ID", target: env}
-              - {key: cloud_ml_region, label: "Google Cloud region", target: env}
-              - {key: vertex_region_claude_3_5_haiku, label: "Google Cloud region for claude-3-5-haiku", target: env, required: false}
-              - {key: vertex_region_claude_3_5_sonnet, label: "Google Cloud region for claude-3-5-sonnet", target: env, required: false}
-              - {key: vertex_region_claude_3_7_sonnet, label: "Google Cloud region for claude-3-7-sonnet", target: env, required: false}
-              - {key: vertex_region_claude_4_0_opus, label: "Google Cloud region for claude-opus-4", target: env, required: false}
-              - {key: vertex_region_claude_4_0_sonnet, label: "Google Cloud region for claude-sonnet-4", target: env, required: false}
-              - {key: vertex_region_claude_4_1_opus, label: "Google Cloud region for claude-opus-4-1", target: env, required: false}
-              - {key: vertex_region_claude_4_5_opus, label: "Google Cloud region for claude-opus-4-5", target: env, required: false}
-              - {key: vertex_region_claude_4_5_sonnet, label: "Google Cloud region for claude-sonnet-4-5", target: env, required: false}
-              - {key: vertex_region_claude_4_6_opus, label: "Google Cloud region for claude-opus-4-6", target: env, required: false}
-              - {key: vertex_region_claude_4_6_sonnet, label: "Google Cloud region for claude-sonnet-4-6", target: env, required: false}
-              - {key: vertex_region_claude_4_7_opus, label: "Google Cloud region for claude-opus-4-7", target: env, required: false}
-              - {key: vertex_region_claude_4_8_opus, label: "Google Cloud region for claude-opus-4-8", target: env, required: false}
-              - {key: vertex_region_claude_5_opus, label: "Google Cloud region for claude-opus-5", target: env, required: false}
-              - {key: vertex_region_claude_5_sonnet, label: "Google Cloud region for claude-sonnet-5", target: env, required: false}
-              - {key: vertex_region_claude_5_5_opus, label: "Google Cloud region for claude-opus-5-5", target: env, required: false}
-              - {key: vertex_region_claude_5_5_sonnet, label: "Google Cloud region for claude-sonnet-5-5", target: env, required: false}
-              - {key: vertex_region_claude_fable_5, label: "Google Cloud region for claude-fable-5", target: env, required: false}
-              - {key: vertex_region_claude_fable_5_1, label: "Google Cloud region for claude-fable-5-1", target: env, required: false}
-              - {key: vertex_region_claude_fable_5_2, label: "Google Cloud region for claude-fable-5-2", target: env, required: false}
-              - {key: vertex_region_claude_haiku_4_5, label: "Google Cloud region for claude-haiku-4-5", target: env, required: false}
-              - {key: vertex_region_claude_haiku_5_5, label: "Google Cloud region for claude-haiku-5-5", target: env, required: false}
+              - key: google_application_credentials
+                label: service-account key (JSON)
+                target: env
+                secret: true
+              - key: anthropic_vertex_project_id
+                label: Google Cloud project ID
+                target: env
+              - key: cloud_ml_region
+                label: Google Cloud region
+                target: env
+              - key: vertex_region_claude_3_5_haiku
+                label: Google Cloud region for claude-3-5-haiku
+                target: env
+                required: false
+              - key: vertex_region_claude_3_5_sonnet
+                label: Google Cloud region for claude-3-5-sonnet
+                target: env
+                required: false
+              - key: vertex_region_claude_3_7_sonnet
+                label: Google Cloud region for claude-3-7-sonnet
+                target: env
+                required: false
+              - key: vertex_region_claude_4_0_opus
+                label: Google Cloud region for claude-opus-4
+                target: env
+                required: false
+              - key: vertex_region_claude_4_0_sonnet
+                label: Google Cloud region for claude-sonnet-4
+                target: env
+                required: false
+              - key: vertex_region_claude_4_1_opus
+                label: Google Cloud region for claude-opus-4-1
+                target: env
+                required: false
+              - key: vertex_region_claude_4_5_opus
+                label: Google Cloud region for claude-opus-4-5
+                target: env
+                required: false
+              - key: vertex_region_claude_4_5_sonnet
+                label: Google Cloud region for claude-sonnet-4-5
+                target: env
+                required: false
+              - key: vertex_region_claude_4_6_opus
+                label: Google Cloud region for claude-opus-4-6
+                target: env
+                required: false
+              - key: vertex_region_claude_4_6_sonnet
+                label: Google Cloud region for claude-sonnet-4-6
+                target: env
+                required: false
+              - key: vertex_region_claude_4_7_opus
+                label: Google Cloud region for claude-opus-4-7
+                target: env
+                required: false
+              - key: vertex_region_claude_4_8_opus
+                label: Google Cloud region for claude-opus-4-8
+                target: env
+                required: false
+              - key: vertex_region_claude_5_opus
+                label: Google Cloud region for claude-opus-5
+                target: env
+                required: false
+              - key: vertex_region_claude_5_sonnet
+                label: Google Cloud region for claude-sonnet-5
+                target: env
+                required: false
+              - key: vertex_region_claude_5_5_opus
+                label: Google Cloud region for claude-opus-5-5
+                target: env
+                required: false
+              - key: vertex_region_claude_5_5_sonnet
+                label: Google Cloud region for claude-sonnet-5-5
+                target: env
+                required: false
+              - key: vertex_region_claude_fable_5
+                label: Google Cloud region for claude-fable-5
+                target: env
+                required: false
+              - key: vertex_region_claude_fable_5_1
+                label: Google Cloud region for claude-fable-5-1
+                target: env
+                required: false
+              - key: vertex_region_claude_fable_5_2
+                label: Google Cloud region for claude-fable-5-2
+                target: env
+                required: false
+              - key: vertex_region_claude_haiku_4_5
+                label: Google Cloud region for claude-haiku-4-5
+                target: env
+                required: false
+              - key: vertex_region_claude_haiku_5_5
+                label: Google Cloud region for claude-haiku-5-5
+                target: env
+                required: false
           hosts:
             - field: cloud_ml_region
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{cloud_ml_region}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{cloud_ml_region}-aiplatform.googleapis.com'
             - field: vertex_region_claude_3_5_haiku
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_3_5_haiku}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_3_5_haiku}-aiplatform.googleapis.com'
             - field: vertex_region_claude_3_5_sonnet
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_3_5_sonnet}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_3_5_sonnet}-aiplatform.googleapis.com'
             - field: vertex_region_claude_3_7_sonnet
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_3_7_sonnet}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_3_7_sonnet}-aiplatform.googleapis.com'
             - field: vertex_region_claude_4_0_opus
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_4_0_opus}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_4_0_opus}-aiplatform.googleapis.com'
             - field: vertex_region_claude_4_0_sonnet
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_4_0_sonnet}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_4_0_sonnet}-aiplatform.googleapis.com'
             - field: vertex_region_claude_4_1_opus
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_4_1_opus}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_4_1_opus}-aiplatform.googleapis.com'
             - field: vertex_region_claude_4_5_opus
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_4_5_opus}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_4_5_opus}-aiplatform.googleapis.com'
             - field: vertex_region_claude_4_5_sonnet
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_4_5_sonnet}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_4_5_sonnet}-aiplatform.googleapis.com'
             - field: vertex_region_claude_4_6_opus
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_4_6_opus}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_4_6_opus}-aiplatform.googleapis.com'
             - field: vertex_region_claude_4_6_sonnet
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_4_6_sonnet}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_4_6_sonnet}-aiplatform.googleapis.com'
             - field: vertex_region_claude_4_7_opus
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_4_7_opus}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_4_7_opus}-aiplatform.googleapis.com'
             - field: vertex_region_claude_4_8_opus
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_4_8_opus}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_4_8_opus}-aiplatform.googleapis.com'
             - field: vertex_region_claude_5_opus
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_5_opus}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_5_opus}-aiplatform.googleapis.com'
             - field: vertex_region_claude_5_sonnet
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_5_sonnet}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_5_sonnet}-aiplatform.googleapis.com'
             - field: vertex_region_claude_5_5_opus
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_5_5_opus}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_5_5_opus}-aiplatform.googleapis.com'
             - field: vertex_region_claude_5_5_sonnet
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_5_5_sonnet}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_5_5_sonnet}-aiplatform.googleapis.com'
             - field: vertex_region_claude_fable_5
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_fable_5}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_fable_5}-aiplatform.googleapis.com'
             - field: vertex_region_claude_fable_5_1
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_fable_5_1}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_fable_5_1}-aiplatform.googleapis.com'
             - field: vertex_region_claude_fable_5_2
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_fable_5_2}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_fable_5_2}-aiplatform.googleapis.com'
             - field: vertex_region_claude_haiku_4_5
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_haiku_4_5}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_haiku_4_5}-aiplatform.googleapis.com'
             - field: vertex_region_claude_haiku_5_5
               hosts:
-                global: "aiplatform.googleapis.com"
-                us: "aiplatform.us.rep.googleapis.com"
-                eu: "aiplatform.eu.rep.googleapis.com"
-              otherwise: "{vertex_region_claude_haiku_5_5}-aiplatform.googleapis.com"
+                global: aiplatform.googleapis.com
+                us: aiplatform.us.rep.googleapis.com
+                eu: aiplatform.eu.rep.googleapis.com
+              otherwise: '{vertex_region_claude_haiku_5_5}-aiplatform.googleapis.com'
         - id: google_cloud_service_account
-          label: "Claude Models on Google Cloud service account"
+          label: Claude Models on Google Cloud service account
           credential:
             kind: form
             fields:
-              - {key: google_application_credentials, label: "service-account key (JSON)", target: env, secret: true}
-              - {key: anthropic_google_cloud_project, label: "Google Cloud project ID", target: env}
-              - {key: anthropic_google_cloud_workspace_id, label: "workspace ID", target: env}
-              - {key: anthropic_google_cloud_location, label: "Google Cloud location", target: env, required: false}
+              - key: google_application_credentials
+                label: service-account key (JSON)
+                target: env
+                secret: true
+              - key: anthropic_google_cloud_project
+                label: Google Cloud project ID
+                target: env
+              - key: anthropic_google_cloud_workspace_id
+                label: workspace ID
+                target: env
+              - key: anthropic_google_cloud_location
+                label: Google Cloud location
+                target: env
+                required: false
         - id: foundry_api_key
-          label: "Microsoft Foundry API key"
+          label: Microsoft Foundry API key
           credential:
             kind: form
             fields:
-              - {key: anthropic_foundry_api_key, label: "Foundry API key", target: env, secret: true}
-              - {key: anthropic_foundry_resource, label: "resource name", target: env}
+              - key: anthropic_foundry_api_key
+                label: Foundry API key
+                target: env
+                secret: true
+              - key: anthropic_foundry_resource
+                label: resource name
+                target: env
           hosts:
-            - "{anthropic_foundry_resource}.services.ai.azure.com"
+            - '{anthropic_foundry_resource}.services.ai.azure.com'
         - id: foundry_auth_token
-          label: "Microsoft Foundry Entra token"
+          label: Microsoft Foundry Entra token
           credential:
             kind: form
             fields:
-              - {key: anthropic_foundry_auth_token, label: "Entra token", target: env, secret: true}
-              - {key: anthropic_foundry_resource, label: "resource name", target: env}
+              - key: anthropic_foundry_auth_token
+                label: Entra token
+                target: env
+                secret: true
+              - key: anthropic_foundry_resource
+                label: resource name
+                target: env
           hosts:
-            - "{anthropic_foundry_resource}.services.ai.azure.com"
+            - '{anthropic_foundry_resource}.services.ai.azure.com'
         - id: bedrock_gateway
-          label: "Amazon Bedrock through a gateway"
+          label: Amazon Bedrock through a gateway
           credential:
             kind: form
             fields:
-              - {key: anthropic_bedrock_base_url, label: "the gateway's address", target: env}
-              - {key: anthropic_auth_token, label: "the gateway's token", target: env, secret: true, required: false}
-              - {key: aws_region, label: "AWS region", target: env, required: false}
+              - key: anthropic_bedrock_base_url
+                label: the gateway's address
+                target: env
+              - key: anthropic_auth_token
+                label: the gateway's token
+                target: env
+                secret: true
+                required: false
+              - key: aws_region
+                label: AWS region
+                target: env
+                required: false
           hosts:
-            - "{anthropic_bedrock_base_url}"
+            - '{anthropic_bedrock_base_url}'
         - id: mantle_gateway
-          label: "Amazon Bedrock Mantle through a gateway"
+          label: Amazon Bedrock Mantle through a gateway
           credential:
             kind: form
             fields:
-              - {key: anthropic_bedrock_mantle_base_url, label: "the gateway's address", target: env}
-              - {key: anthropic_auth_token, label: "the gateway's token", target: env, secret: true, required: false}
-              - {key: aws_region, label: "AWS region", target: env, required: false}
+              - key: anthropic_bedrock_mantle_base_url
+                label: the gateway's address
+                target: env
+              - key: anthropic_auth_token
+                label: the gateway's token
+                target: env
+                secret: true
+                required: false
+              - key: aws_region
+                label: AWS region
+                target: env
+                required: false
           hosts:
-            - "{anthropic_bedrock_mantle_base_url}"
+            - '{anthropic_bedrock_mantle_base_url}'
         - id: anthropic_aws_gateway
-          label: "Claude Platform on AWS through a gateway"
+          label: Claude Platform on AWS through a gateway
           credential:
             kind: form
             fields:
-              - {key: anthropic_aws_base_url, label: "the gateway's address", target: env}
-              - {key: anthropic_aws_workspace_id, label: "workspace ID", target: env}
-              - {key: anthropic_auth_token, label: "the gateway's token", target: env, secret: true, required: false}
+              - key: anthropic_aws_base_url
+                label: the gateway's address
+                target: env
+              - key: anthropic_aws_workspace_id
+                label: workspace ID
+                target: env
+              - key: anthropic_auth_token
+                label: the gateway's token
+                target: env
+                secret: true
+                required: false
           hosts:
-            - "{anthropic_aws_base_url}"
+            - '{anthropic_aws_base_url}'
         - id: vertex_gateway
-          label: "Google Cloud Agent Platform through a gateway"
+          label: Google Cloud Agent Platform through a gateway
           credential:
             kind: form
             fields:
-              - {key: anthropic_vertex_base_url, label: "the gateway's address", target: env}
-              - {key: anthropic_vertex_project_id, label: "Google Cloud project ID", target: env}
-              - {key: cloud_ml_region, label: "Google Cloud region", target: env}
-              - {key: vertex_region_claude_3_5_haiku, label: "Google Cloud region for claude-3-5-haiku", target: env, required: false}
-              - {key: vertex_region_claude_3_5_sonnet, label: "Google Cloud region for claude-3-5-sonnet", target: env, required: false}
-              - {key: vertex_region_claude_3_7_sonnet, label: "Google Cloud region for claude-3-7-sonnet", target: env, required: false}
-              - {key: vertex_region_claude_4_0_opus, label: "Google Cloud region for claude-opus-4", target: env, required: false}
-              - {key: vertex_region_claude_4_0_sonnet, label: "Google Cloud region for claude-sonnet-4", target: env, required: false}
-              - {key: vertex_region_claude_4_1_opus, label: "Google Cloud region for claude-opus-4-1", target: env, required: false}
-              - {key: vertex_region_claude_4_5_opus, label: "Google Cloud region for claude-opus-4-5", target: env, required: false}
-              - {key: vertex_region_claude_4_5_sonnet, label: "Google Cloud region for claude-sonnet-4-5", target: env, required: false}
-              - {key: vertex_region_claude_4_6_opus, label: "Google Cloud region for claude-opus-4-6", target: env, required: false}
-              - {key: vertex_region_claude_4_6_sonnet, label: "Google Cloud region for claude-sonnet-4-6", target: env, required: false}
-              - {key: vertex_region_claude_4_7_opus, label: "Google Cloud region for claude-opus-4-7", target: env, required: false}
-              - {key: vertex_region_claude_4_8_opus, label: "Google Cloud region for claude-opus-4-8", target: env, required: false}
-              - {key: vertex_region_claude_5_opus, label: "Google Cloud region for claude-opus-5", target: env, required: false}
-              - {key: vertex_region_claude_5_sonnet, label: "Google Cloud region for claude-sonnet-5", target: env, required: false}
-              - {key: vertex_region_claude_5_5_opus, label: "Google Cloud region for claude-opus-5-5", target: env, required: false}
-              - {key: vertex_region_claude_5_5_sonnet, label: "Google Cloud region for claude-sonnet-5-5", target: env, required: false}
-              - {key: vertex_region_claude_fable_5, label: "Google Cloud region for claude-fable-5", target: env, required: false}
-              - {key: vertex_region_claude_fable_5_1, label: "Google Cloud region for claude-fable-5-1", target: env, required: false}
-              - {key: vertex_region_claude_fable_5_2, label: "Google Cloud region for claude-fable-5-2", target: env, required: false}
-              - {key: vertex_region_claude_haiku_4_5, label: "Google Cloud region for claude-haiku-4-5", target: env, required: false}
-              - {key: vertex_region_claude_haiku_5_5, label: "Google Cloud region for claude-haiku-5-5", target: env, required: false}
-              - {key: anthropic_auth_token, label: "the gateway's token", target: env, secret: true, required: false}
+              - key: anthropic_vertex_base_url
+                label: the gateway's address
+                target: env
+              - key: anthropic_vertex_project_id
+                label: Google Cloud project ID
+                target: env
+              - key: cloud_ml_region
+                label: Google Cloud region
+                target: env
+              - key: vertex_region_claude_3_5_haiku
+                label: Google Cloud region for claude-3-5-haiku
+                target: env
+                required: false
+              - key: vertex_region_claude_3_5_sonnet
+                label: Google Cloud region for claude-3-5-sonnet
+                target: env
+                required: false
+              - key: vertex_region_claude_3_7_sonnet
+                label: Google Cloud region for claude-3-7-sonnet
+                target: env
+                required: false
+              - key: vertex_region_claude_4_0_opus
+                label: Google Cloud region for claude-opus-4
+                target: env
+                required: false
+              - key: vertex_region_claude_4_0_sonnet
+                label: Google Cloud region for claude-sonnet-4
+                target: env
+                required: false
+              - key: vertex_region_claude_4_1_opus
+                label: Google Cloud region for claude-opus-4-1
+                target: env
+                required: false
+              - key: vertex_region_claude_4_5_opus
+                label: Google Cloud region for claude-opus-4-5
+                target: env
+                required: false
+              - key: vertex_region_claude_4_5_sonnet
+                label: Google Cloud region for claude-sonnet-4-5
+                target: env
+                required: false
+              - key: vertex_region_claude_4_6_opus
+                label: Google Cloud region for claude-opus-4-6
+                target: env
+                required: false
+              - key: vertex_region_claude_4_6_sonnet
+                label: Google Cloud region for claude-sonnet-4-6
+                target: env
+                required: false
+              - key: vertex_region_claude_4_7_opus
+                label: Google Cloud region for claude-opus-4-7
+                target: env
+                required: false
+              - key: vertex_region_claude_4_8_opus
+                label: Google Cloud region for claude-opus-4-8
+                target: env
+                required: false
+              - key: vertex_region_claude_5_opus
+                label: Google Cloud region for claude-opus-5
+                target: env
+                required: false
+              - key: vertex_region_claude_5_sonnet
+                label: Google Cloud region for claude-sonnet-5
+                target: env
+                required: false
+              - key: vertex_region_claude_5_5_opus
+                label: Google Cloud region for claude-opus-5-5
+                target: env
+                required: false
+              - key: vertex_region_claude_5_5_sonnet
+                label: Google Cloud region for claude-sonnet-5-5
+                target: env
+                required: false
+              - key: vertex_region_claude_fable_5
+                label: Google Cloud region for claude-fable-5
+                target: env
+                required: false
+              - key: vertex_region_claude_fable_5_1
+                label: Google Cloud region for claude-fable-5-1
+                target: env
+                required: false
+              - key: vertex_region_claude_fable_5_2
+                label: Google Cloud region for claude-fable-5-2
+                target: env
+                required: false
+              - key: vertex_region_claude_haiku_4_5
+                label: Google Cloud region for claude-haiku-4-5
+                target: env
+                required: false
+              - key: vertex_region_claude_haiku_5_5
+                label: Google Cloud region for claude-haiku-5-5
+                target: env
+                required: false
+              - key: anthropic_auth_token
+                label: the gateway's token
+                target: env
+                secret: true
+                required: false
           hosts:
-            - "{anthropic_vertex_base_url}"
+            - '{anthropic_vertex_base_url}'
         - id: google_cloud_gateway
-          label: "Claude Models on Google Cloud through a gateway"
+          label: Claude Models on Google Cloud through a gateway
           credential:
             kind: form
             fields:
-              - {key: anthropic_google_cloud_base_url, label: "the gateway's address", target: env}
-              - {key: anthropic_google_cloud_project, label: "Google Cloud project ID", target: env}
-              - {key: anthropic_google_cloud_workspace_id, label: "workspace ID", target: env, required: false}
-              - {key: anthropic_auth_token, label: "the gateway's token", target: env, secret: true, required: false}
+              - key: anthropic_google_cloud_base_url
+                label: the gateway's address
+                target: env
+              - key: anthropic_google_cloud_project
+                label: Google Cloud project ID
+                target: env
+              - key: anthropic_google_cloud_workspace_id
+                label: workspace ID
+                target: env
+                required: false
+              - key: anthropic_auth_token
+                label: the gateway's token
+                target: env
+                secret: true
+                required: false
           hosts:
-            - "{anthropic_google_cloud_base_url}"
+            - '{anthropic_google_cloud_base_url}'
         - id: foundry_gateway
-          label: "Microsoft Foundry through a gateway"
+          label: Microsoft Foundry through a gateway
           credential:
             kind: form
             fields:
-              - {key: anthropic_foundry_base_url, label: "the gateway's address", target: env}
-              - {key: anthropic_foundry_api_key, label: "the gateway's key", target: env, secret: true, required: false}
+              - key: anthropic_foundry_base_url
+                label: the gateway's address
+                target: env
+              - key: anthropic_foundry_api_key
+                label: the gateway's key
+                target: env
+                secret: true
+                required: false
           hosts:
-            - "{anthropic_foundry_base_url}"
+            - '{anthropic_foundry_base_url}'
