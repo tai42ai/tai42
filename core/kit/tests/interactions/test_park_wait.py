@@ -16,6 +16,7 @@ from tai42_contract.interactions import (
     PARK_COMPLETION_SUCCEEDED,
     CallerAskLanding,
     ChainedResume,
+    ResumeBuffered,
     ResumeHandedOff,
     RunEnd,
     RunFailed,
@@ -395,9 +396,7 @@ async def test_the_end_of_each_waiter_goes_to_its_own_door(
     assert platform.forgotten == [K1, K2, K3]
 
 
-async def test_a_waiter_that_waits_on_is_delivered_nothing(
-    platform: Platform, one: NeutralDriver, two: NeutralDriver
-) -> None:
+async def test_a_waiters_wait_is_reported_once(platform: Platform, one: NeutralDriver, two: NeutralDriver) -> None:
     await two.park("w", [K1, "asked"])
     await one.park("s", ["q"], waiter=two.waiter(K1))
 
@@ -405,7 +404,22 @@ async def test_a_waiter_that_waits_on_is_delivered_nothing(
 
     assert [key for key, _payload in platform.fired] == [K1]
     assert platform.delivered == []
+    assert platform.reported_waits == [(ResumeBuffered(remaining_ids=["asked"]), K1)]
     assert (await one.index.read_resolution("s", "s")).served == {K1}  # type: ignore[union-attr]
+
+
+async def test_of_two_waiters_one_nested_in_the_other_the_outermosts_wait_alone_is_reported(
+    platform: Platform, one: NeutralDriver, two: NeutralDriver
+) -> None:
+    await two.park("top", [K2, "asked"])
+    await two.park("w", [K1], waiter=two.waiter(K2), under=K2)
+    await one.park("s", ["q"], waiter=two.waiter(K1), under=K1)
+
+    await deliver_end(one.index, await end_of(one, "s"))
+
+    assert [key for key, _payload in platform.fired] == [K1, K2]
+    assert platform.delivered == []
+    assert platform.reported_waits == [(ResumeBuffered(remaining_ids=["asked"]), K2)]
 
 
 async def test_a_waiter_that_waits_inline_reads_the_end_and_is_neither_fired_nor_marked(

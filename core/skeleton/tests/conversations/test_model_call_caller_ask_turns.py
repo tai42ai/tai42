@@ -25,7 +25,14 @@ from tai42_skeleton.operations.model_call.pause.index import pause_index
 
 from .._fakes.scripted_chat import answer
 from .._held_door import held_door
-from ..operations.model_call._asking_platform import AskingPlatform, ask_call, asking_platform, bound_as_alice, step
+from ..operations.model_call._asking_platform import (
+    AskingPlatform,
+    ask_call,
+    asking_platform,
+    bound_as_alice,
+    step,
+    tool_call,
+)
 from ..operations.model_call._rig import DURABLE
 from .conftest import FakeChannel, FakeManager, _settle, _store, _wire, serve_tool
 
@@ -112,6 +119,38 @@ async def test_a_question_reaches_the_address_and_its_next_message_answers_it(
     assert '"answer": "blue"' in str(line.content)
     assert await platform.questions() == [question]
     assert await platform.standing() == []
+
+
+async def test_a_message_that_answers_a_held_calls_question_is_replied_to_with_the_targets_own_end(
+    conversations_env: Any, platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conversations_env.seed_route("line")
+    await platform.saved_call("held", tools=["ask"], thread="held", checkpoint_provider=DURABLE)
+    fixed = {"tools": ["held"], "checkpoint_provider": DURABLE}
+    await platform.app.preset_manager.register(
+        "assistant", "model_call", fixed, [], "Ends with a status.", output_map='{status: "success", said: .}'
+    )
+    channel = _serve_route(
+        monkeypatch,
+        platform,
+        "assistant",
+        reply_expr='"DONE:" + .status',
+        resume_expr="if ($parked | length) > 0 then {id: $parked[0].id, payload: .message} else null end",
+        start_expr="if ($parked | length) > 0 then null else {input: {text: .message}} end",
+    )
+    platform.stores.script(step(tool_call("held", input={"text": "ask"})))
+    platform.stores.script(step(ask_call(to="caller", question="which colour?")))
+    await _turn("paint it", "P1")
+    assert len(await platform.standing()) == 1
+    platform.stores.script(answer("the held call's text"))
+    platform.stores.script(answer("painted blue"))
+
+    answered = await _turn("blue", "P2")
+    await platform.redeliver_due()
+    await _settle()
+
+    assert (answered.error, answered.answer) == (None, "DONE:success")
+    assert len(channel.sends) == 1
 
 
 async def test_a_turn_reads_once_whether_its_target_runs_a_model_call(

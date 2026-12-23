@@ -404,7 +404,11 @@ class AppInteractions(Protocol):
     async def deliver_run_end(
         self, end: Any, chain_key: str, *, refusal: RunIdentityUnboundError | None = None
     ) -> None:
-        """Deliver ``end``, the own end of the run that waited under ``chain_key``, to the door held for it.
+        """Deliver ``end``, what the run that waited under ``chain_key`` came to, to whoever reads it.
+
+        Where a door answered a question nested in that run and waits inline for the outcome, ``end`` is that door's to
+        read, a wait (a :class:`~tai42_contract.interactions.ParkSignal`) included. Else a wait is delivered nothing,
+        and an end goes to the door held for the run.
 
         A :class:`~tai42_contract.interactions.RunEnd` or a :class:`~tai42_contract.interactions.RunFailed` is
         delivered under the run it names, any other value, and one that names none, as the end of the door's run; only

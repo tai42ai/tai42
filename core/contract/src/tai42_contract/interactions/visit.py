@@ -290,7 +290,9 @@ class Visit(Protocol):
         is the door's binding, deposited ONLY around ``start`` — never around a resume/take/cancel
         continuation. ``receives_outcome`` is whether THIS caller takes the resumed run's outcome
         inline (a route, a holder run, ``resume_parked``, a direct run) or has no receiver (a hook,
-        a schedule), which decides where the platform delivers a resumed run's terminal.
+        a schedule), which decides where the platform delivers a resumed run's terminal. That outcome is what
+        the outermost run the answered question is nested in comes to, however deep it was asked; a caller
+        that is a run waiting for the call it answered reads that call's.
         ``on_act`` is awaited at each point where the visit acts, as :class:`VisitAct` states;
         ``None`` (the default) asks for no notice.
         """
