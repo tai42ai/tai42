@@ -1102,6 +1102,23 @@ jobs:
           done
           sudo ip link set sandbox-local up
           echo "10.112.0.9 sandbox-local-listener" | sudo tee -a /etc/hosts
+      - name: Give the runner a resolver that answers over UDP and TCP (default leg's suite shards only)
+        # Pasta hands a session's DNS queries to the first nameserver of the runner's
+        # /etc/resolv.conf, and the sandbox_local set queries it over both protocols;
+        # not every runner's own resolver answers over TCP. dnsmasq answers for
+        # /etc/hosts and `.invalid` itself, so neither waits on what the runner's
+        # upstream serves, and forwards every other name to that upstream.
+        if: env.TAI_E2E_TARGET == '' && matrix.backend == 'arq' && matrix.sets == 'suite'
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo apt-get update && sudo apt-get install -y --no-install-recommends dnsmasq-base
+          sudo ip address add 10.112.0.53/32 dev sandbox-local
+          sudo dnsmasq --listen-address=10.112.0.53 --bind-interfaces --local=/invalid/ \
+            --resolv-file=/run/systemd/resolve/resolv.conf --no-poll
+          echo "nameserver 10.112.0.53" > "$RUNNER_TEMP/resolv.conf"
+          # A new file in the place of systemd-resolved's link, which a write would follow.
+          sudo install -m 0644 "$RUNNER_TEMP/resolv.conf" /etc/resolv.conf
       - name: Run the suite
         # The real Claude Code legs run in a step of their own, which alone holds their
         # credentials.
