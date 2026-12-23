@@ -253,8 +253,21 @@ def test_read_provides_collects_routers_tools_lifecycle():
         }
     )
     assert provides.routers == ["pkg.routes_a", "pkg.routes_b"]
-    assert provides.tools == ["pkg.tools"]  # de-duplicated across the two tool entries
+    assert provides.tools == {"pkg.tools": None}  # de-duplicated across the two tool entries
     assert provides.lifecycle == ["pkg.lifecycle"]
+
+
+def test_read_provides_reads_the_connector_each_tool_ships_or_uses():
+    provides = gate.read_provides(
+        {
+            "provides": [
+                {"kind": "tool", "name": "t1", "module": "pkg.create", "connector": {"id": "pkg_service"}},
+                {"kind": "tool", "name": "t2", "module": "pkg.delete", "uses_connector": "pkg_service"},
+                {"kind": "tool", "name": "t3", "module": "pkg.plain"},
+            ]
+        }
+    )
+    assert provides.tools == {"pkg.create": "pkg_service", "pkg.delete": "pkg_service", "pkg.plain": None}
 
 
 def test_read_provides_ignores_entries_without_a_module():
@@ -325,7 +338,7 @@ def test_build_manifest_mounts_channels_and_extensions():
 
 def test_build_manifest_mounts_core_and_consumer_surface():
     manifest = gate.build_manifest(
-        gate.Provides(routers=["pkg.routes"], tools=["pkg.tools"], lifecycle=["pkg.life"]), _identity()
+        gate.Provides(routers=["pkg.routes"], tools={"pkg.tools": None}, lifecycle=["pkg.life"]), _identity()
     )
     assert manifest["routers_modules"][: len(gate._CORE_ROUTERS)] == list(gate._CORE_ROUTERS)
     assert "pkg.routes" in manifest["routers_modules"]
@@ -335,6 +348,11 @@ def test_build_manifest_mounts_core_and_consumer_surface():
         {"title": "pkg.tools", "module": "pkg.tools"},
     ]
     assert "api_tools" not in manifest
+
+
+def test_build_manifest_names_the_connector_of_a_tools_row_as_an_install_does():
+    manifest = gate.build_manifest(gate.Provides(tools={"pkg.tools": "pkg_service"}), _identity())
+    assert manifest["tools"][-1] == {"title": "pkg.tools", "module": "pkg.tools", "connector": "pkg_service"}
 
 
 def test_build_manifest_mounts_only_the_core_tools_when_none_declared():
@@ -443,6 +461,15 @@ def test_slot_env_supplies_placeholder_config_for_an_eager_provider():
     assert env["OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"]
 
 
+def test_host_storage_env_gives_the_local_sandbox_a_root_in_the_boots_own_dir(tmp_path: Path):
+    env = gate._host_storage_env("tai42-sandbox-local", tmp_path)
+    assert env == {"SANDBOX_LOCAL_ROOT": str(tmp_path / "sandbox-local")}
+
+
+def test_host_storage_env_empty_for_an_unknown_distribution(tmp_path: Path):
+    assert gate._host_storage_env("tai42-some-other-plugin", tmp_path) == {}
+
+
 def test_slot_env_empty_for_a_lazy_provider():
     infra = gate.Infra(redis_url="redis://r:1", pg_host="h", pg_port="1", pg_user="u", pg_password="p")
     assert gate._slot_env(gate.Provides(storage_module="pkg_storage"), "tai42-pkg-storage", infra) == {}
@@ -534,6 +561,21 @@ def test_parse_boot_failure_without_lifecycle_line_keeps_error_detail():
     assert "consumer payload store is not configured" in failure.detail
 
 
+def test_parse_boot_failure_with_an_unreadable_handler_error_keeps_the_whole_line():
+    # An error whose repr is no Python expression cannot be told apart from its neighbours: it is
+    # reported whole and never read as an external service's.
+    log = "RuntimeError: lifecycle handlers failed: connect: ConnectError(<socket 3>), seed: ValueError('guard')\n"
+    failure = gate.parse_boot_failure(log)
+    assert failure.summary() == log.partition(": ")[2].strip()
+    assert gate.is_external_service_only(failure) is False
+
+
+def test_boot_failure_summary_carries_each_handlers_error():
+    log = "RuntimeError: lifecycle handlers failed: open_store: SandboxError('[Errno 13] Permission denied: /srv')\n"
+    summary = gate.parse_boot_failure(log).summary()
+    assert summary == "failing handler(s): open_store; error(s): SandboxError('[Errno 13] Permission denied: /srv')"
+
+
 def test_boot_failure_summary_lists_routes_then_handlers():
     summary = gate.BootFailure(handlers=("h1", "h2"), routes=("GET /x",), detail="d").summary()
     assert summary == "route(s): GET /x; failing handler(s): h1, h2"
@@ -583,11 +625,11 @@ def test_external_service_env_black_holes_endpoints(dist: str, expected_keys: se
         assert blackhole in env[key]
 
 
-def test_external_service_env_points_the_docker_engine_at_the_black_hole():
+def test_external_service_env_points_the_docker_engine_at_a_socket_no_engine_serves():
     env = gate._external_service_env("tai42-sandbox-docker", "http://127.0.0.1:54321")
-    # The engine endpoint takes the provider's documented tcp:// shape; the netfilter image is required.
+    # A tcp:// engine is dialed over mutual TLS and needs a client identity; a unix:// one carries none.
     assert env == {
-        "SANDBOX_DOCKER_HOST": "tcp://127.0.0.1:54321",
+        "SANDBOX_DOCKER_HOST": "unix:///nonexistent/docker.sock",
         "SANDBOX_DOCKER_NETFILTER_IMAGE": "docker:28-dind-rootless",
     }
 
@@ -642,6 +684,40 @@ def test_mixed_connection_and_guard_failure_is_not_external_service():
     )
     failure = gate.parse_boot_failure(log)
     assert gate.is_external_service_only(failure) is False
+
+
+_ENGINE_UNREACHABLE = (
+    "SandboxError('docker engine error [900]: Cannot connect to Docker Engine via unix://localhost "
+    "[Cannot connect to unix socket /nonexistent/docker.sock ssl:default [No such file or directory]]')"
+)
+
+
+def _registration_failure(*errors: str) -> gate.BootFailure:
+    """The failure of one handler that ran several acts and raised their errors as one group."""
+    return gate.parse_boot_failure(
+        "LifecycleHandlersError: lifecycle handlers failed: recover_and_reach: ActsFailedError('the sandbox\\'s "
+        f"registration: act(s) failed; the first, the recovery: {errors[0].split(chr(39))[0]}', "
+        f"[{', '.join(errors)}])\n"
+    )
+
+
+def test_a_grouped_failure_names_its_handler_alone():
+    failure = _registration_failure(_ENGINE_UNREACHABLE, _ENGINE_UNREACHABLE)
+    assert failure.handlers == ("recover_and_reach",)
+    assert failure.handler_errors == (("recover_and_reach", _ENGINE_UNREACHABLE),) * 2
+
+
+def test_a_group_of_connection_errors_alone_is_external_service():
+    failure = _registration_failure(_ENGINE_UNREACHABLE, f"ActsFailedError('1 act', [{_ENGINE_UNREACHABLE}])")
+    assert gate.is_external_service_only(failure) is True
+    assert gate.external_service_handlers(failure) == ("recover_and_reach",)
+
+
+def test_a_group_hiding_another_error_beside_a_connection_error_is_not_external_service():
+    broken = "TypeError('apply() takes 1 positional argument but 2 were given')"
+    assert gate.is_external_service_only(_registration_failure(_ENGINE_UNREACHABLE, broken)) is False
+    nested = f"ActsFailedError('2 acts', [{_ENGINE_UNREACHABLE}, {broken}])"
+    assert gate.is_external_service_only(_registration_failure(_ENGINE_UNREACHABLE, nested)) is False
 
 
 def test_non_lifecycle_failure_is_not_external_service():

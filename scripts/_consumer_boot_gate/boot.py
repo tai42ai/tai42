@@ -9,7 +9,6 @@ import re
 import subprocess
 from dataclasses import dataclass
 from pathlib import Path
-from urllib.parse import urlsplit
 
 from _consumer_boot_gate.boot_failure import BootFailure, parse_boot_failure
 from _consumer_boot_gate.consumers import Consumer, member_dist_name
@@ -106,6 +105,13 @@ _CORE_TOOLS = (
 )
 
 
+def _tools_row(module: str, connector: str | None) -> dict[str, str]:
+    row = {"title": module, "module": module}
+    if connector is not None:
+        row["connector"] = connector
+    return row
+
+
 def build_manifest(provides: Provides, identity: IdentityFixture) -> dict:
     """The serve manifest for one consumer: the core surface plus the consumer's declared surface.
 
@@ -124,7 +130,10 @@ def build_manifest(provides: Provides, identity: IdentityFixture) -> dict:
         "default_routers": "none",
         "lifecycle_modules": lifecycle,
         "routers_modules": routers,
-        "tools": [{"title": module, "module": module} for module in dict.fromkeys([*_CORE_TOOLS, *provides.tools])],
+        "tools": [
+            _tools_row(module, connector)
+            for module, connector in {**dict.fromkeys(_CORE_TOOLS), **provides.tools}.items()
+        ],
     }
     if provides.channels:
         manifest["channel_modules"] = [module for _name, module in provides.channels]
@@ -179,6 +188,17 @@ def _slot_env(provides: Provides, dist_name: str, infra: Infra) -> dict[str, str
     return env
 
 
+def _host_storage_env(dist_name: str, boot_dir: Path) -> dict[str, str]:
+    """The directory a provider that keeps its state on the host's disk is given, inside ``boot_dir``.
+
+    Its default is a system directory the deployment makes writable for the server's user; the
+    gate's user cannot make one.
+    """
+    if dist_name == "tai42-sandbox-local":
+        return {"SANDBOX_LOCAL_ROOT": str(boot_dir / "sandbox-local")}
+    return {}
+
+
 def _channel_env(provides: Provides, redis_url: str) -> dict[str, str]:
     """Each mounted channel binds its own Redis (``CHANNEL_<NAME>_REDIS_URL``).
 
@@ -192,7 +212,8 @@ def _external_service_env(dist_name: str, blackhole_url: str) -> dict[str, str]:
     """The deployment config a network-declaring consumer needs to boot far enough to reach its service.
 
     Every OUTBOUND endpoint is pointed at ``blackhole_url`` (a closed loopback port the gate
-    allocates).
+    allocates), or at a unix socket path nothing serves where a network endpoint would need a
+    client identity the gate has none of.
 
     A deployment supplies these credentials; the gate has no live messaging API, identity
     provider or container engine to point them at, so the endpoint is a black hole by design. The
@@ -216,7 +237,7 @@ def _external_service_env(dist_name: str, blackhole_url: str) -> dict[str, str]:
         }
     if dist_name == "tai42-sandbox-docker":
         return {
-            "SANDBOX_DOCKER_HOST": f"tcp://{urlsplit(blackhole_url).netloc}",
+            "SANDBOX_DOCKER_HOST": "unix:///nonexistent/docker.sock",
             "SANDBOX_DOCKER_NETFILTER_IMAGE": "docker:28-dind-rootless",
         }
     if dist_name == "tai42-channel-slack":
@@ -394,6 +415,7 @@ def boot_consumer(
         **_channel_env(provides, infra.redis_url),
         **_db_binding_env(provides),
         **_slot_env(provides, consumer.dist_name, infra),
+        **_host_storage_env(consumer.dist_name, workdir),
         **(_external_service_env(consumer.dist_name, blackhole_url) if provides.network else {}),
     }
 

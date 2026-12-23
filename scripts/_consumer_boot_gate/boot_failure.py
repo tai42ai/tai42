@@ -5,10 +5,10 @@ Plus the external-service-only classification.
 
 from __future__ import annotations
 
+import ast
 import re
 from dataclasses import dataclass
 
-_HANDLER_RE = re.compile(r"(\w+): (?:\w+\.)*\w*(?:Error|Exception|Exit)\(")
 _ROUTE_RE = re.compile(r"\b([A-Z]{3,7}) (/\S+?)(?=[\s'\"]|$)")
 
 
@@ -23,6 +23,7 @@ _CONNECTION_ERROR_MARKERS = (
     "Transport error fetching",
     "Connection refused",
     "Connection reset",
+    "Cannot connect to unix socket",
     "All connection attempts failed",
     "Failed to establish a new connection",
     "Name or service not known",
@@ -44,7 +45,8 @@ class BootFailure:
     """What a failed boot surfaced: the handlers that raised, their error text, and the routes named.
 
     So the report says exactly what broke and the classification can read each handler's
-    failure class.
+    failure class. ``handler_errors`` pairs a handler with each error it raised: one pair for
+    each error of a group.
     """
 
     handlers: tuple[str, ...]
@@ -58,38 +60,66 @@ class BootFailure:
             parts.append("route(s): " + ", ".join(self.routes))
         if self.handlers:
             parts.append("failing handler(s): " + ", ".join(self.handlers))
-        return "; ".join(parts) if parts else self.detail
+        if self.handler_errors:
+            parts.append("error(s): " + ", ".join(dict.fromkeys(text for _name, text in self.handler_errors)))
+        return "; ".join(parts) if self.handlers else self.detail
+
+
+def _single_errors(error: ast.expr) -> list[ast.expr]:
+    """The errors a raised error's repr holds: every member of a group, nested ones included, else itself."""
+    last = error.args[-1] if isinstance(error, ast.Call) and error.args else None
+    members = last.elts if isinstance(last, ast.List) else []
+    if members and all(isinstance(member, ast.Call) for member in members):
+        return [single for member in members for single in _single_errors(member)]
+    return [error]
+
+
+def _handler_errors(tail: str) -> tuple[tuple[str, str], ...]:
+    """Each failed handler of ``<name>: <repr>, ...`` paired with each single error it raised.
+
+    The line reads as the items of a dict display. One that does not, as where an error's repr is
+    no expression, gives none: its errors cannot be told apart.
+    """
+    source = f"{{{tail}}}"
+    try:
+        display = ast.parse(source, mode="eval").body
+    except SyntaxError:
+        return ()
+    if not isinstance(display, ast.Dict):
+        return ()
+    return tuple(
+        (ast.unparse(name) if name else "", ast.get_source_segment(source, single) or "")
+        for name, error in zip(display.keys, display.values, strict=True)
+        for single in _single_errors(error)
+    )
 
 
 def parse_boot_failure(log_text: str) -> BootFailure:
     """The lifecycle handlers, their error text, and routes named in a boot's failure log.
 
     The skeleton raises ``lifecycle handlers failed: <name>: <Exc>(...), ...`` when a
-    startup handler raises; each handler name, the exception text that follows it (sliced
-    up to the next handler), and any ``METHOD /path`` tokens are extracted. When no
-    structured line is present the last error line is kept as the detail, so a
-    non-lifecycle boot failure still reports.
+    startup handler raises; each handler name, the text of each error it raised, and any
+    ``METHOD /path`` tokens are extracted. When no structured line is present the last
+    error line is kept as the detail, so a non-lifecycle boot failure still reports.
     """
     marker = "lifecycle handlers failed:"
-    handlers: list[str] = []
     routes: list[str] = []
-    handler_errors: list[tuple[str, str]] = []
+    handler_errors: tuple[tuple[str, str], ...] = ()
     detail = ""
     idx = log_text.rfind(marker)
     if idx != -1:
-        tail = log_text[idx + len(marker) :].splitlines()[0]
-        detail = f"{marker}{tail}".strip()
-        handlers = list(dict.fromkeys(m.group(1) for m in _HANDLER_RE.finditer(tail)))
+        tail = log_text[idx + len(marker) :].splitlines()[0].strip()
+        detail = f"{marker} {tail}"
+        handler_errors = _handler_errors(tail)
         routes = list(dict.fromkeys(f"{m.group(1)} {m.group(2)}" for m in _ROUTE_RE.finditer(tail)))
-        spans = list(_HANDLER_RE.finditer(tail))
-        for pos, match in enumerate(spans):
-            end = spans[pos + 1].start() if pos + 1 < len(spans) else len(tail)
-            handler_errors.append((match.group(1), tail[match.start() : end]))
     if not detail:
         error_lines = [line.strip() for line in log_text.splitlines() if re.search(r"Error|Exception|Traceback", line)]
         detail = error_lines[-1] if error_lines else "boot failed with no error line captured"
     return BootFailure(
-        handlers=tuple(handlers), routes=tuple(routes), detail=detail, handler_errors=tuple(handler_errors)
+        handlers=tuple(dict.fromkeys(name for name, _text in handler_errors)),
+        routes=tuple(routes),
+        detail=detail,
+        handler_errors=handler_errors,
     )
 
 
