@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-channel-telegram"
-version = "16.0.0"
+version = "16.0.1"
 description = "Telegram channel plugin for the TAI ecosystem — delivers ask questions to a Telegram chat and bridges the typed reply back to the interactions callback door."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -26,10 +26,10 @@ dependencies = [
     # The pure interface contract — Channel, ChannelDelivery, ChannelDeliveryError,
     # and the tai42_app handle the plugin registers through.
     # The release rewrites the contract floor.
-    "tai42-contract>=40.0,<41",
+    "tai42-contract>=40.1,<41",
     # HttpxClient + RedisClient (redis extra) + TaiBaseSettings + the settings
     # cache registry + RedisConnectionSettings.
-    "tai42-kit[redis]>=37.0,<38",
+    "tai42-kit[redis]>=37.1,<38",
     # The whole transport: Bot API calls, the callback forward, and the error
     # types the channel classifies. No Telegram SDK — the Bot API is flat
     # JSON-over-HTTPS and there is no official Python SDK.

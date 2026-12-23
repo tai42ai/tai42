@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-sandbox-docker"
-version = "5.0.0"
+version = "5.0.1"
 description = "Docker sandbox provider for the TAI ecosystem — per-session containers on a remote engine over the Docker Engine API."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -27,12 +27,12 @@ dependencies = [
     # the session models, the SandboxPolicy, the error family, PluginItemKind.SANDBOX,
     # and the tai42_app.sandboxes facet.
     # The release rewrites the contract floor.
-    "tai42-contract>=40.0,<41",
+    "tai42-contract>=40.1,<41",
     # TaiBaseSettings + settings cache and the sandbox lifecycle base:
     # `tai42_kit.sandbox` (ManagedSandbox, ManagedSandboxSession,
     # SandboxDispatchSettings, the conformance suite), which this provider builds on.
     # The release rewrites the kit floor.
-    "tai42-kit[redis]>=37.0,<38",
+    "tai42-kit[redis]>=37.1,<38",
     # Pure-python async Docker Engine API client over aiohttp; the provider drives a
     # REMOTE engine through it and spawns no local process. Pinned to a line that
     # ships a py3-none-any wheel (the release lane is wheels-only).
