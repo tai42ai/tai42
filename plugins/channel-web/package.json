@@ -17,7 +17,7 @@
   },
   "dependencies": {
     "@tai42/studio-sdk": "^46.0.0",
-    "@tanstack/react-query": "^5.108.7",
+    "@tanstack/react-query": "^5.108.9",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "zod": "^4.6.7"
