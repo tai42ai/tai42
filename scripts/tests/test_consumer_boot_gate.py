@@ -340,8 +340,8 @@ def test_build_manifest_mounts_core_and_consumer_surface():
     manifest = gate.build_manifest(
         gate.Provides(routers=["pkg.routes"], tools={"pkg.tools": None}, lifecycle=["pkg.life"]), _identity()
     )
-    assert manifest["routers_modules"][: len(gate._CORE_ROUTERS)] == list(gate._CORE_ROUTERS)
-    assert "pkg.routes" in manifest["routers_modules"]
+    assert manifest["routers_modules"] == ["pkg.routes"]
+    assert "default_routers" not in manifest
     assert manifest["lifecycle_modules"] == ["id_plugin.provider", "pkg.life"]
     assert manifest["tools"] == [
         *({"title": module, "module": module} for module in gate._CORE_TOOLS),
