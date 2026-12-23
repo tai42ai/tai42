@@ -5524,7 +5524,7 @@ dev = [
 
 [[package]]
 name = "tai42-channel-web"
-version = "22.0.0"
+version = "22.0.1"
 source = { editable = "plugins/channel-web" }
 dependencies = [
     { name = "httpx" },
@@ -5694,7 +5694,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-e2e"
-version = "40.0.0"
+version = "40.0.1"
 source = { editable = "e2e" }
 dependencies = [
     { name = "aiosqlite" },
@@ -5853,7 +5853,7 @@ provides-extras = ["dev"]
 
 [[package]]
 name = "tai42-kit"
-version = "37.0.0"
+version = "37.0.1"
 source = { editable = "core/kit" }
 dependencies = [
     { name = "anyio" },
