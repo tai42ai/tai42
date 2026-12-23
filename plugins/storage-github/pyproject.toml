@@ -26,9 +26,9 @@ dependencies = [
     # The pure interface contract the backend registers through — Storage,
     # ObjectStat, assert_not_root, and the tai42_app handle.
     # The release rewrites the contract floor.
-    "tai42-contract>=40.0,<41",
+    "tai42-contract>=40.1,<41",
     # Pooled clients + settings primitives (PooledClient, TaiBaseSettings, cache).
-    "tai42-kit>=37.0,<38",
+    "tai42-kit>=37.1,<38",
     "httpx>=0.28",
     "pydantic>=2.12",
     "pydantic-settings>=2.15.0",

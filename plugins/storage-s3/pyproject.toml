@@ -26,9 +26,9 @@ dependencies = [
     # The pure interface contract — the Storage ABC, ObjectStat, assert_not_root,
     # and the tai42_app handle the backend registers through.
     # The release rewrites the contract floor.
-    "tai42-contract>=40.0,<41",
+    "tai42-contract>=40.1,<41",
     # PooledClient + TaiBaseSettings + the settings cache registry.
-    "tai42-kit>=37.0,<38",
+    "tai42-kit>=37.1,<38",
     # The async S3 driver and its config/exception types (imported directly).
     "aioboto3>=15,<16",
     # The client's config and HTTP session classes (imported directly).

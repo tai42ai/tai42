@@ -25,7 +25,7 @@ classifiers = [
 dependencies = [
     # The pure interface contract — kit's only tai-* dependency (leaf rule).
     # The release rewrites the contract floor.
-    "tai42-contract>=40.0,<41",
+    "tai42-contract>=40.1,<41",
     "pydantic>=2.14",
     "pydantic-settings>=2.15.0",
     "python-dotenv>=1.0",

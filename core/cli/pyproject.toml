@@ -26,7 +26,7 @@ dependencies = [
     # The pure interface contract — combo-element and channel/interaction models the
     # remote commands round-trip to the wire.
     # The release rewrites the contract floor.
-    "tai42-contract>=40.0,<41",
+    "tai42-contract>=40.1,<41",
     "typer>=0.27.2",
     # Imported directly (TyperGroup plumbing, click.shell_completion).
     "click>=8.3",

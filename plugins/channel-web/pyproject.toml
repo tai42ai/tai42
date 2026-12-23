@@ -26,10 +26,10 @@ dependencies = [
     # The pure interface contract — Channel/ChannelDelivery/ChannelDeliveryError,
     # the caller-identity context, and the tai42_app handle the plugin registers through.
     # The release rewrites the contract floor.
-    "tai42-contract>=40.0,<41",
+    "tai42-contract>=40.1,<41",
     # HttpxClient (pooled answer-forward HTTP), RedisClient (transcript store),
     # TaiBaseSettings + the settings cache registry. [redis] pulls redis-py.
-    "tai42-kit[redis]>=37.0,<38",
+    "tai42-kit[redis]>=37.1,<38",
     # Imported directly (transport error types on the answer forward).
     "httpx>=0.28",
     # Imported directly: the routes, the stream and the visitor session use its request, response,
