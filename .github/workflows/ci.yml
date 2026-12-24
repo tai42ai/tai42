@@ -878,10 +878,16 @@ jobs:
         with:
           node-version: "22"
           cache: npm
-          cache-dependency-path: scripts/release-please/package-lock.json
+          cache-dependency-path: |
+            scripts/release-please/package-lock.json
+            scripts/whole-repo-checks/package-lock.json
       - name: Install release-please
         # The release-label check's projection and its tests run on this install.
         working-directory: scripts/release-please
+        run: npm ci
+      - name: Install the Node checkers
+        # The tests of the whole-repository checks run them.
+        working-directory: scripts/whole-repo-checks
         run: npm ci
       - name: release-please projection and minting tests
         id: release_please_tests
@@ -902,7 +908,8 @@ jobs:
       - name: Fleet consistency
         # Runs after red release-please tests, as its tests are independent of theirs.
         if: ${{ !cancelled() && (success() || steps.release_please_tests.outcome == 'failure') }}
-        run: uv run pytest tests scripts/tests
+        # The guard tests have a job of their own.
+        run: uv run pytest tests scripts/tests --ignore=tests/guards
       - name: Plugin docs gate
         # Every packaged plugin's in-package docs/ tree validated against the
         # canonical contract (kit's validate_docs) — the fleet's docs enforcement
@@ -911,6 +918,38 @@ jobs:
         # env that does not depend on it) and discovers plugins fleet-wide, so it
         # needs the full-workspace sync. Skips a plugin with no docs/ tree yet.
         run: uv run --no-sync python scripts/check_plugin_docs.py
+
+  # The checks only the whole tree shows, each red on any violation it finds, and the tests
+  # that every door of the app carries the guard it claims.
+  whole-repo-checks:
+    needs: [reuse, changes]
+    # Skipped for a tree already proven green, and in a run started for the browser lane alone.
+    if: ${{ needs.reuse.outputs.should_skip != 'true' && needs.changes.outputs.browser_lane != 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          version: "0.11.26"
+          enable-cache: true
+      - run: uv python install 3.13
+      - run: uv sync --locked
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: scripts/whole-repo-checks/package-lock.json
+      - name: Install the Node checkers
+        working-directory: scripts/whole-repo-checks
+        run: npm ci
+      - name: Duplicates, import layers and dead code
+        id: whole_tree
+        run: uv run --no-sync python scripts/whole_repo_checks.py
+      - name: Every door carries its guard
+        # Runs after a red check of the tree, as these tests are independent of it.
+        if: ${{ !cancelled() && (success() || steps.whole_tree.outcome == 'failure') }}
+        run: uv run --no-sync pytest tests/guards
 
   # Guards against a workspace floor only a pre-release can satisfy — the class
   # that let backend-arq's `pydantic-core>=2.48.0` (wired solely by the pydantic
@@ -1690,7 +1729,7 @@ jobs:
   # Single required check. Fails if any needed job failed or was cancelled;
   # skipped members do not fail it.
   ci-ok:
-    needs: [reuse, changes, check, process-namespace, skeleton-unit, skeleton-integration, skeleton-coverage, module-isolation, plugin-frontend, e2e-playwright-target, fleet, stable-resolution, first-party-npm-majors, e2e, ui-e2e, e2e-memory, consumer-boot-gate, consumer-boot-gate-plan, consumer-boot-gate-first-party]
+    needs: [reuse, changes, check, process-namespace, skeleton-unit, skeleton-integration, skeleton-coverage, module-isolation, plugin-frontend, e2e-playwright-target, fleet, whole-repo-checks, stable-resolution, first-party-npm-majors, e2e, ui-e2e, e2e-memory, consumer-boot-gate, consumer-boot-gate-plan, consumer-boot-gate-first-party]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 15
