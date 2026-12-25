@@ -200,9 +200,10 @@ def _projected_lines(
         action: TargetAction | None = turn.target_action
         own = _target_of(turn) == target
         received = own and action in ("started", "resumed")
-        said = _participant_text(record)
-        if record.origin == "client" and said and not received and record.message_id not in reread:
-            lines.append(MemoryLine(record.message_id, "user", said))
+        if record.origin == "client" and not received and record.message_id not in reread:
+            said = _participant_text(record)
+            if said:
+                lines.append(MemoryLine(record.message_id, "user", said))
         answer = record.caller_view()["answer"]
         produced = own and action == "taken" and record.answer_status == "answered"
         read = answer or record_media(record, "assistant")

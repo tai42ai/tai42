@@ -175,6 +175,28 @@ async def test_a_failed_late_completion_is_unseen(thread):
 
 
 @pytest.mark.parametrize(
+    ("completion", "assistant_lines"),
+    [
+        pytest.param({"status": "error"}, ["line o1"], id="failed"),
+        pytest.param({"status": None, "answer": None, "delivery_status": DeliveryStatus.SILENT}, [], id="silent"),
+        pytest.param({"target": PRIOR}, ["line o1"], id="of another target"),
+    ],
+)
+async def test_a_late_completion_of_an_event_turn_adds_no_participant_line(thread, completion, assistant_lines):
+    """The completion carries its turn's kind and no event: the thread is read past it."""
+    await seed(
+        _client("c0", THREAD_BASE_EPOCH),
+        _operator("o1", THREAD_BASE_EPOCH + 1, send=False, inbound_kind="event", **completion),
+        _client("c2", THREAD_BASE_EPOCH + 2, status="error"),
+    )
+    unseen = await _read()
+    assert _ids(unseen) == ["o1", "c2"]
+    assert [(line.role, line.content) for line in unseen.lines if line.record_id == "o1"] == [
+        ("assistant", content) for content in assistant_lines
+    ]
+
+
+@pytest.mark.parametrize(
     ("status", "target_action"),
     [("silent", "none"), ("answered", "none"), ("error", None), ("error", "started"), ("answered", "taken")],
     ids=["manual-turn", "turn-without-target", "stranded-redrive", "failed-turn", "taken-outcome"],
