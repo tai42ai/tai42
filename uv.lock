@@ -6269,7 +6269,7 @@ dev = [
 
 [[package]]
 name = "tai42-skeleton"
-version = "63.1.0"
+version = "63.1.1"
 source = { editable = "core/skeleton" }
 dependencies = [
     { name = "anyio" },
