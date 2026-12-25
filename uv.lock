@@ -5791,7 +5791,7 @@ requires-dist = [
     { name = "tai42-contract", editable = "core/contract" },
     { name = "tai42-identity-redis", editable = "plugins/identity-redis" },
     { name = "tai42-kit", extras = ["llm", "anthropic", "google", "mistral", "xai", "jq", "uvicorn", "redis", "postgres", "curl", "monitoring"], editable = "core/kit" },
-    { name = "tai42-mcp-dynamic-postgres", specifier = ">=0.5,<0.6" },
+    { name = "tai42-mcp-dynamic-postgres", specifier = ">=1.0,<2" },
     { name = "tai42-monitoring-langfuse", editable = "plugins/monitoring-langfuse" },
     { name = "tai42-sandbox-docker", editable = "plugins/sandbox-docker" },
     { name = "tai42-sandbox-local", editable = "plugins/sandbox-local" },
@@ -6114,19 +6114,20 @@ provides-extras = ["llm", "jq", "uvicorn", "anthropic", "mistral", "google", "xa
 
 [[package]]
 name = "tai42-mcp-dynamic-postgres"
-version = "0.5.11"
+version = "1.0.0"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "click" },
     { name = "fastmcp" },
-    { name = "psycopg", extra = ["binary", "pool"] },
+    { name = "psycopg", extra = ["binary"] },
+    { name = "psycopg-pool" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
     { name = "python-dotenv" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/92/55/96eeb250834804481ce4ef6b4ae54859aaaf790da8e2d85811fa55fb7774/tai42_mcp_dynamic_postgres-0.5.11.tar.gz", hash = "sha256:2444b6969dafc277a01d4df96158a8191e298adb3ede33fe365286c57f5164b9", size = 40266, upload-time = "2026-11-11T09:41:08.201Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/de/ff/abca2589b7db35485d3c83d279a3c6ceacd92d8a18bfe070aa8b4f478349/tai42_mcp_dynamic_postgres-1.0.0.tar.gz", hash = "sha256:975fd9eb6b7962dfdfb7a72ab14211dd9b7a03bf311e8aa13a92ec0d24083303", size = 57844, upload-time = "2026-12-25T13:57:51.335Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/40/a0/7f002b14efceba1114cb9899a4d82c62f3421cfd881599b473dcc9d08333/tai42_mcp_dynamic_postgres-0.5.11-py3-none-any.whl", hash = "sha256:29137c0579ee2333eebbf51b8a4ec17c3662012a3db397cdde1753988b3d30f9", size = 54252, upload-time = "2026-11-11T09:41:07.083Z" },
+    { url = "https://files.pythonhosted.org/packages/f4/8c/b29d5109906fd1c147489324f3eb996f51dc63330828ea3c2576fd1e05c7/tai42_mcp_dynamic_postgres-1.0.0-py3-none-any.whl", hash = "sha256:66b8cfe17f8a47de6f7d793f33cd639d7e53eff519c915e702e3ac1465cba093", size = 73760, upload-time = "2026-12-25T13:57:50.545Z" },
 ]
 
 [[package]]
