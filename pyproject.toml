@@ -27,7 +27,7 @@ constraint-dependencies = [
 # ``[project.optional-dependencies].dev`` for the scoped
 # ``--package <member> --extra dev`` CI leg.
 dev = [
-    "pytest>=8",
+    "pytest>=9.2.0",
     "pytest-timeout>=2.3",
     "pyyaml>=6",
     "packaging>=24",

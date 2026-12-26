@@ -42,7 +42,7 @@ Changelog = "https://github.com/tai42ai/tai42/blob/main/core/contract/CHANGELOG.
 # and run the self-contained contract tests. The vendor libs are here so pyright
 # can resolve the TYPE_CHECKING-only annotations; they are never runtime deps.
 dev = [
-    "pytest>=8",
+    "pytest>=9.2.0",
     "pytest-timeout>=2.3",
     "pytest-cov>=5",
     "ruff>=0.6",

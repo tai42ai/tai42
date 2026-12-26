@@ -70,7 +70,7 @@ dependencies = [
     "tai42-monitoring-langfuse>=9.0,<10",
 
     # Harness runtime.
-    "pytest>=8",
+    "pytest>=9.2.0",
     "pytest-asyncio>=0.25",
     "pytest-timeout>=2.3",
     "httpx>=0.28",
