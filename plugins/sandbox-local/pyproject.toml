@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-sandbox-local"
-version = "4.0.1"
+version = "4.0.2"
 description = "Host sandbox provider for the TAI ecosystem — runs each session on the host in namespaces of its own, its network tier enforced; no container, isolation none."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -33,7 +33,7 @@ dependencies = [
     # HostExecHandle (the exec as a host child process, and its handle), and the
     # importable conformance suite. The release rewrites the kit floor, so it names
     # the kit release this provider was built against.
-    "tai42-kit[redis]>=37.1,<38",
+    "tai42-kit[redis]>=37.2,<38",
     # SettingsConfigDict / SecretStr for the settings model and the env credential
     # channel; imported directly, so declared directly rather than leaned on as a
     # transitive.

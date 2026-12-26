@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "tai42-agents"
-version = "19.0.1"
+version = "19.0.2"
 description = "The long-running agent kinds of the platform, each the engine of a session."
 readme = "README.md"
 requires-python = ">=3.13"
@@ -28,7 +28,7 @@ dependencies = [
     # The release rewrites the contract floor.
     "tai42-contract>=40.1,<41",
     # Leaf helpers: the settings machinery and the sandbox support the kinds run on.
-    "tai42-kit>=37.1,<38",
+    "tai42-kit>=37.2,<38",
     # The model layer the kinds describe their declarations and settings with. Declared
     # directly rather than relied on as a transitive.
     "pydantic>=2",
