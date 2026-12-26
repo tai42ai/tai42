@@ -35,7 +35,7 @@ dependencies = [
     # BackendDispatchSettings), which the backend CLI and the dispatch settings use,
     # and `tai42_kit.states.apply`, the op apply the states store and service run.
     # The release rewrites the kit floor.
-    "tai42-kit[llm,jq,uvicorn,redis,postgres]>=37.1,<38",
+    "tai42-kit[llm,jq,uvicorn,redis,postgres]>=37.2,<38",
     # The `tai` command client. The server owns no console script; it contributes
     # its local/runtime commands to the CLI through the `tai.commands` entry point.
     "tai42-cli>=32.0,<33",
@@ -157,7 +157,7 @@ dev = [
     "tai42-storage-local>=8.0,<9",
     # The monitoring feature's OpenTelemetry writer: the masking and counting tests
     # record through it over an in-memory exporter.
-    "tai42-kit[monitoring]>=37.1,<38",
+    "tai42-kit[monitoring]>=37.2,<38",
     # The LangGraph Postgres checkpoint saver, for the checkpoint-retention integration
     # tests that run the sweep against a real Postgres store.
     "tai42-kit[langgraph-checkpoint-postgres]",

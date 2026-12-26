@@ -32,7 +32,7 @@ dependencies = [
     # `tai42_kit.sandbox` (ManagedSandbox, ManagedSandboxSession,
     # SandboxDispatchSettings, the conformance suite), which this provider builds on.
     # The release rewrites the kit floor.
-    "tai42-kit[redis]>=37.1,<38",
+    "tai42-kit[redis]>=37.2,<38",
     # Pure-python async Docker Engine API client over aiohttp; the provider drives a
     # REMOTE engine through it and spawns no local process. Pinned to a line that
     # ships a py3-none-any wheel (the release lane is wheels-only).

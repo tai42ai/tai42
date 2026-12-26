@@ -28,7 +28,7 @@ dependencies = [
     # The release rewrites the contract floor.
     "tai42-contract>=40.1,<41",
     # Leaf helpers: the settings base class and the settings-cache decorator.
-    "tai42-kit>=37.1,<38",
+    "tai42-kit>=37.2,<38",
     # Async file I/O for the driver's non-blocking reads/writes.
     "aiofiles>=24",
     # The settings config type used by the backend's settings class.

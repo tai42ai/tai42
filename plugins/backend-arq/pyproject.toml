@@ -33,7 +33,7 @@ dependencies = [
     # This backend builds on `tai42_kit.backend` (ManagedBackend +
     # BackendDispatchSettings).
     # The release rewrites the kit floor.
-    "tai42-kit[jq,redis]>=37.1,<38",
+    "tai42-kit[jq,redis]>=37.2,<38",
     # The broker SDK: worker runtime, ArqRedis pool, Job status/result API.
     "arq~=0.28.0",
     # Crontab iteration for the Redis-hash scheduler.
