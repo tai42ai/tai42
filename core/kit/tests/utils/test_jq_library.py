@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import importlib.metadata
-import random
-import time
-from collections.abc import Iterable, Iterator
+import tracemalloc
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 
 import pytest
 from tai42_contract.errors import ErrorKind, error_kind
@@ -29,8 +28,13 @@ from tai42_kit.utils.data.jq_library import (
     pinned,
     verify_library,
 )
+from tai42_kit.utils.data.jq_reads.prelude_defs import reach
+from tai42_kit.utils.data.jq_reads.tokens import Token, tokenize
 from tai42_kit.utils.data.jq_settings import jq_settings
 from tai42_kit.utils.data.jq_util import compile_check, run_jq_first
+from tai42_kit.utils.data.jq_worker import ComposedDef, PlacedDef
+
+from .jq_library_of_size import def_name, library_files, sized_library
 
 
 class _Provider:
@@ -211,42 +215,9 @@ async def test_a_library_error_is_a_compile_error() -> None:
     assert issubclass(JqLibraryError, JqCompileError)
 
 
-_BUILTINS = (
-    "ascii_downcase", "tostring", "tojson", "length", "keys", "to_entries", "add", "flatten", "unique", "sort",
-    'splits("-")', 'test("a")', 'sub("a"; "b")', 'gsub("a"; "b")', 'ltrimstr("x")', 'join(",")', "map(.)",
-    "select(. != null)", "with_entries(.)", "group_by(.)", "min_by(.)", "walk(.)", "todate", 'getpath(["a"])',
-    "del(.a)", "implode", 'capture("(?<a>a)")', 'scan("a")', "limit(1; .[])", "until(. > 3; . + 1)", "range(3)",
-    "combinations", "isempty(.[])", "tostream",
-)  # fmt: skip
-
-
-def _large_library_files(broken: int | None = None) -> dict[str, str]:
-    """3,300 defs in 400 files: most reach a few defs, a backbone of every tenth def reaches up to ~960.
-
-    The def numbered ``broken`` calls a name nothing defines.
-    """
-    rng = random.Random(7)
-    files: list[list[str]] = [[] for _ in range(400)]
-    backbone: list[int] = []
-    for i in range(3300):
-        callees: set[int] = set()
-        if i % 10 == 0:
-            callees.update(backbone[-1:])
-            callees.update([rng.randrange(max(0, i - 6), i)] if i else [])
-            backbone.append(i)
-        elif i > 10 and rng.random() < 0.5:
-            callees.add(rng.choice([j for j in range(i - 6, i) if j % 10]))
-        calls = [f"f{j}" if j % 5 else f"f{j}(.)" for j in sorted(callees)]
-        body = " | ".join([*calls, *rng.sample(_BUILTINS, 2), *(["missing_function"] if i == broken else [])])
-        head = f"f{i}(p)" if i % 5 == 0 else f"f{i}"
-        use = " | p" if i % 5 == 0 else ""
-        files[i % 400].append(f"def {head}: .k{i} as $v | if $v == null then {body} else [$v, ({body})] end{use};")
-    return {f"lib/m{n:03}.jq": "\n".join(rows) for n, rows in enumerate(files)}
-
-
 async def test_a_large_library_verifies_inside_the_default_budget() -> None:
     assert jq_settings().timeout_seconds == 10
-    await verify_library(build_library(_large_library_files()))
+    await verify_library(build_library(library_files()))
 
 
 class _TimedOutPool:
@@ -289,10 +260,10 @@ def test_a_proof_id_is_the_engine_and_the_text() -> None:
 
 
 async def test_a_broken_def_deep_in_a_large_library_is_named() -> None:
-    library = build_library(_large_library_files(broken=2953))
+    library = build_library(library_files(broken=2953))
     with pytest.raises(JqLibraryError) as excinfo:
         await verify_library(library)
-    assert "missing_function/0 is not defined at jq library file 'lib/m153.jq', def f2953/0, line 1, column" in str(
+    assert "missing_function/0 is not defined at jq library file 'lib/m13.jq', def f2953/0, line 1, column" in str(
         excinfo.value
     )
 
@@ -332,33 +303,235 @@ def test_a_library_def_calling_another_reaches_it() -> None:
 
 def test_the_callers_prelude_reaching_a_library_def_composes_it_before_that_prelude() -> None:
     composition = build_library(_LIBRARY_FILES).compose("env_value", "def env_value: double + 1;")
-    assert composition.prelude == "def base : 5 ;\ndef double : base * 2 ;\ndef env_value: double + 1;"
+    assert composition.prelude == "def base : 5 ;\ndef double : base * 2 ;\ndef env_value : double + 1 ;"
+    assert composition.library == (
+        ComposedDef(1, 1, "lib/base.jq", "base/0"),
+        ComposedDef(2, 1, "lib/math.jq", "double/0"),
+    )
+    assert composition.own == (PlacedDef(3, 1, "env_value/0"),)
 
 
-def test_a_program_reaching_no_library_def_keeps_its_prelude() -> None:
-    composition = build_library(_LIBRARY_FILES).compose(".a", "def own: 1;")
-    assert (composition.prelude, composition.files, composition.library_lines) == ("def own: 1;", frozenset(), 0)
+def test_a_program_reaching_no_library_def_keeps_the_prelude_defs_it_calls() -> None:
+    composition = build_library(_LIBRARY_FILES).compose("own", "def own: 1;")
+    assert (composition.prelude, composition.files, composition.library_lines) == ("def own : 1 ;", frozenset(), 0)
 
 
-def test_a_program_jq_cannot_read_composes_the_defs_its_names_reach() -> None:
-    composition = build_library(_LIBRARY_FILES).compose("double # continued \\\n", "")
-    assert composition.prelude == "def base : 5 ;\ndef double : base * 2 ;\n"
+def _own_prelude(composition: jq_library.Composition) -> str:
+    """The part of the composed prelude that follows the library's defs."""
+    return composition.prelude.split("\n", composition.library_lines)[-1]
 
 
-def test_a_name_in_a_string_or_a_comment_reaches_its_def() -> None:
-    composition = build_library(_LIBRARY_FILES).compose('"double" # shout', "")
-    assert composition.files == frozenset({"lib/base.jq", "lib/math.jq", "lib/words.jq"})
+_CALLERS_PRELUDE = (
+    "def one: 1;\ndef unreached: shout;\ndef two: one + one; # doubled\ndef pair(f): f;\ndef pair: [two, double];"
+)
 
 
-def test_a_ten_megabyte_program_composes_in_a_bounded_time(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", str(16 * 1024 * 1024))
-    unit = '{"field_name": .input.value | tostring, "other": (.items | map(.x + 1))} | '
-    program = unit * (10_000_000 // len(unit)) + "double"
-    library = build_library(_LIBRARY_FILES)
-    started = time.process_time()
-    composition = library.compose(program, "")
-    assert time.process_time() - started < 1.0
+def test_the_callers_prelude_is_cut_to_the_defs_the_program_reaches_in_prelude_order() -> None:
+    composition = build_library(_LIBRARY_FILES).compose("pair", _CALLERS_PRELUDE)
+    assert _own_prelude(composition) == (
+        "def one : 1 ;\ndef two : one + one ;\ndef pair ( f ) : f ;\ndef pair : [ two , double ] ;"
+    )
     assert composition.files == frozenset({"lib/base.jq", "lib/math.jq"})
+
+
+def test_a_program_calling_no_def_of_its_prelude_carries_none_of_it() -> None:
+    composition = build_library(_LIBRARY_FILES).compose('.pair | {two: "one"}', _CALLERS_PRELUDE)
+    assert (composition.prelude, composition.library, composition.own) == ("", (), ())
+
+
+@pytest.mark.parametrize(
+    ("program", "prelude", "value"),
+    [
+        ("..", "def recurse: 7;", 7),
+        ('"\\(.)"', 'def format($f): "seven";', "seven"),
+        ("@json", "def format($f): 7;", 7),
+        (". + 1", "def _plus($a; $b): 7;", 7),
+        ("-.", "def _negate: 7;", 7),
+        (". |= 1", "def _modify(p; f): 7;", 7),
+        ("[label $out | 1, break $out]", "def error: 7;", [1, 7]),
+        ("true(1)", "def true(f): f + 1;", 2),
+    ],
+)
+async def test_a_prelude_def_of_a_function_jqs_syntax_calls_still_answers_it(
+    program: str, prelude: str, value: object
+) -> None:
+    assert await run_jq_first(program, 1, prelude=prelude) == value
+
+
+def test_a_program_the_reader_cannot_read_composes_the_defs_its_names_reach_and_its_prelude_whole() -> None:
+    prelude = "def own: shout;\ndef other: 1;"
+    composition = build_library(_LIBRARY_FILES).compose("double # continued \\\n", prelude)
+    assert composition.prelude == f'def base : 5 ;\ndef double : base * 2 ;\ndef shout : "\\(base)!" ;\n{prelude}'
+    assert composition.own == ()
+
+
+@pytest.mark.parametrize(
+    "prelude", ["def own: 1; # continued \\\n", "def own: lib::f;", "def broken: (;", "def f(a]: 1;"]
+)
+def test_a_prelude_the_reader_cannot_read_stays_whole(prelude: str) -> None:
+    composition = build_library(_LIBRARY_FILES).compose("double", prelude)
+    assert composition.prelude == f"def base : 5 ;\ndef double : base * 2 ;\n{prelude}"
+    assert composition.own == ()
+
+
+@pytest.mark.parametrize(
+    ("text", "prelude"),
+    [
+        pytest.param("(" * 5000 + "own" + ")" * 5000, "def own: double;", id="text"),
+        pytest.param("own", f"def own: {'(' * 5000}double{')' * 5000};", id="prelude"),
+    ],
+)
+def test_a_program_nested_deeper_than_the_reader_goes_composes_the_defs_its_names_reach(
+    text: str, prelude: str
+) -> None:
+    composition = build_library(_LIBRARY_FILES).compose(text, prelude)
+    assert composition.prelude == f"def base : 5 ;\ndef double : base * 2 ;\n{prelude}"
+
+
+def test_a_name_in_a_field_a_key_a_string_or_a_comment_reaches_no_def() -> None:
+    composition = build_library(_LIBRARY_FILES).compose('.double | {shout: "double"} # shout', "")
+    assert (composition.prelude, composition.files) == ("", frozenset())
+
+
+@pytest.mark.parametrize(("text", "prelude"), [("double + " + "1 + " * 20 + "1", ""), (".", "def own: 1;" * 8)])
+def test_a_program_whose_text_or_prelude_alone_exceeds_the_bound_is_refused_before_it_is_composed(
+    monkeypatch: pytest.MonkeyPatch, text: str, prelude: str
+) -> None:
+    _bound_memo_to(monkeypatch, 64)
+    composed = _count_compositions(monkeypatch)
+    with pytest.raises(JqCacheBoundError) as exc:
+        build_library(_LIBRARY_FILES).compose(text, prelude)
+    size = max(len(text), len(prelude))
+    assert str(exc.value) == (
+        f"jq composed program text is {size} bytes, over JQ_COMPILED_CACHE_SOURCE_BYTES=64; "
+        "raise the bound or shrink the program"
+    )
+    assert composed == []
+
+
+_LARGEST_READ = 128 * 1024
+_OWN_PRELUDE = "def own: double;\ndef other: shout;"
+_OWN_CUT = "def base : 5 ;\ndef double : base * 2 ;\ndef own : double ;"
+_WHOLE_LIBRARY = 'def base : 5 ;\ndef double : base * 2 ;\ndef shout : "\\(base)!" ;\n'
+
+
+def _padded(text: str, size: int) -> str:
+    return text + " " * (size - len(text))
+
+
+@pytest.mark.parametrize("text_size", [len("own"), _LARGEST_READ // 2, _LARGEST_READ - len(_OWN_PRELUDE)])
+def test_a_text_and_a_prelude_of_128_kib_together_are_read_by_their_calls(text_size: int) -> None:
+    text, prelude = _padded("own", text_size), _padded(_OWN_PRELUDE, _LARGEST_READ - text_size)
+    assert build_library(_LIBRARY_FILES).compose(text, prelude).prelude == _OWN_CUT
+
+
+@pytest.mark.parametrize(
+    ("text", "prelude"),
+    [
+        pytest.param(_padded("own", _LARGEST_READ), _OWN_PRELUDE, id="large-text"),
+        pytest.param("own", _padded(_OWN_PRELUDE, _LARGEST_READ), id="large-prelude"),
+        pytest.param(_padded("own", _LARGEST_READ // 2 + 1), _padded(_OWN_PRELUDE, _LARGEST_READ // 2), id="together"),
+        pytest.param('own, "' + "é" * (_LARGEST_READ // 2) + '"', _OWN_PRELUDE, id="in-bytes"),
+    ],
+)
+def test_a_larger_pair_composes_the_defs_its_names_reach_and_its_prelude_whole(text: str, prelude: str) -> None:
+    composition = build_library(_LIBRARY_FILES).compose(text, prelude)
+    assert composition.prelude == _WHOLE_LIBRARY + prelude
+    assert composition.own == ()
+
+
+def test_only_the_names_the_library_defines_are_followed(monkeypatch: pytest.MonkeyPatch) -> None:
+    followed: list[str] = []
+
+    def _recording(names: Iterable[str], by_name: Mapping[str, Sequence[object]], onward: Callable) -> list:
+        followed.extend(names)
+        return reach(followed, by_name, onward)
+
+    monkeypatch.setattr(jq_library, "reach", _recording)
+    text = _padded("double, " + ", ".join(f"n{n}" for n in range(1000)), _LARGEST_READ + 1)
+    build_library(_LIBRARY_FILES).compose(text, "")
+    assert followed == ["double"]
+
+
+def test_a_large_program_with_no_library_is_not_searched_for_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(jq_library, "_IDENTIFIER", None)
+    text = _padded("own", _LARGEST_READ + 1)
+    assert NO_LIBRARY.compose(text, _OWN_PRELUDE) == jq_library.Composition(_OWN_PRELUDE, ())
+
+
+async def test_a_program_is_composed_in_the_calling_process_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    def _no_pool() -> None:
+        raise AssertionError("a composition took the compute pool")
+
+    monkeypatch.setattr(jq_library, "compute_pool", _no_pool)
+    with pinned(build_library(_LIBRARY_FILES)):
+        assert (await compose_prelude("own", _OWN_PRELUDE)).prelude == _OWN_CUT
+
+
+def _count_texts_read(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """Every text a composition reads, in order."""
+    read: list[str] = []
+
+    def _counting(text: str) -> list[Token]:
+        read.append(text)
+        return tokenize(text)
+
+    monkeypatch.setattr(jq_library, "tokenize", _counting)
+    return read
+
+
+def test_a_prelude_is_read_once_for_all_its_programs(monkeypatch: pytest.MonkeyPatch) -> None:
+    library, other = build_library(_LIBRARY_FILES), build_library({"lib/other.jq": "def more: 1;"})
+    read = _count_texts_read(monkeypatch)
+    library.compose("own", _OWN_PRELUDE)
+    library.compose("other", _OWN_PRELUDE)
+    other.compose("own", _OWN_PRELUDE)
+    assert [text for text in read if text == _OWN_PRELUDE] == [_OWN_PRELUDE]
+
+
+def test_the_defs_of_the_preludes_share_the_compositions_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    prelude = "def own: 1;" + "def f: 2;" * 10
+    composed = len("own") + len("def own : 1 ;")
+    _bound_memo_to(monkeypatch, len(prelude) + composed)
+    read = _count_texts_read(monkeypatch)
+    library = build_library({})
+    library.compose("own", prelude)
+    library.compose("own ", prelude)
+    assert read.count(prelude) == 1
+    _bound_memo_to(monkeypatch, len(prelude) + composed - 1)
+    library.compose("own", prelude)
+    library.compose("own ", prelude)
+    assert read.count(prelude) == 3
+
+
+def test_the_memory_the_preludes_hold_stops_growing_at_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    _bound_memo_to(monkeypatch, 256 * 1024)
+    uncalled = "".join(f"def f{n}: .a{n} | .b{n} + {n};\n" for n in range(700))
+    assert 256 * 1024 // 16 < len(uncalled) < 256 * 1024 // 8
+    library = build_library(_LIBRARY_FILES)
+    held: list[int] = []
+    tracemalloc.start()
+    try:
+        for n in range(64):
+            assert len(library.compose("own", f"def own: double + {n};\n{uncalled}").own) == 1
+            held.append(tracemalloc.get_traced_memory()[0])
+    finally:
+        tracemalloc.stop()
+    assert held[-1] < 1.1 * held[15]
+
+
+def test_a_large_librarys_programs_compose_the_defs_they_call_and_nothing_of_the_others() -> None:
+    sized = sized_library()
+    library = build_library(sized.files)
+    assert len(library.defs) == 3500
+    assert 900 < len(sized.deepest.reached) <= 1000
+    called_bytes = 0
+    for program in (*sized.programs, sized.deepest):
+        names = {def_name(number) for number in program.reached}
+        expected = "".join(f"{definition.text}\n" for definition in library.defs if definition.name in names)
+        assert library.compose(program.text, "").prelude == expected
+        called_bytes += len(program.text) + len(expected)
+    assert called_bytes < jq_settings().compiled_cache_source_bytes
 
 
 def test_a_composition_is_memoized_by_the_files_its_library_was_built_from() -> None:
@@ -388,6 +561,14 @@ def test_the_sources_digest_is_of_the_file_ids_and_texts() -> None:
     assert NO_LIBRARY.sources_digest == jq_library.library_sources_digest({})
 
 
+def test_two_callers_preludes_under_one_program_text_do_not_share_a_composition() -> None:
+    library = build_library(_LIBRARY_FILES)
+    first, second = library.compose("own", "def own: 1;"), library.compose("own", "def own: 2;")
+    assert (first.prelude, second.prelude) == ("def own : 1 ;", "def own : 2 ;")
+    assert library.compose("own", "def own: 1;") is first
+    assert library.compose("own", "def own: 2;") is second
+
+
 def _composition_bytes(text: str, composition: jq_library.Composition) -> int:
     """The weight a composition takes in the composition memo: the bytes of the program text it stands for."""
     return len(text.encode("utf-8")) + len(composition.prelude.encode("utf-8"))
@@ -403,9 +584,9 @@ def _count_compositions(monkeypatch: pytest.MonkeyPatch) -> list[str]:
     composed: list[str] = []
     real = JqLibrary._composed
 
-    def _counting(self: JqLibrary, text: str, prelude: str) -> jq_library.Composition:
+    def _counting(self: JqLibrary, text: str, prelude: str, **size: bool) -> jq_library.Composition:
         composed.append(text)
-        return real(self, text, prelude)
+        return real(self, text, prelude, **size)
 
     monkeypatch.setattr(JqLibrary, "_composed", _counting)
     return composed
@@ -467,17 +648,29 @@ def test_compositions_reaching_no_library_def_are_bounded_too(monkeypatch: pytes
 
 
 def test_a_composition_heavier_than_the_bound_raises_at_compose(monkeypatch: pytest.MonkeyPatch) -> None:
-    _bound_memo_to(monkeypatch, 64)
+    _bound_memo_to(monkeypatch, 100)
     library = build_library(_LIBRARY_FILES)
     library.compose("double", "")
     program = "double + " + "1 + " * 20 + "1"
     with pytest.raises(JqCacheBoundError) as exc:
         library.compose(program, "")
-    size = _composition_bytes(program, build_library(_LIBRARY_FILES)._composed(program, ""))
+    size = len(program) + len("def base : 5 ;\ndef double : base * 2 ;\n")
     assert str(exc.value) == (
-        f"jq composed program text is {size} bytes, over JQ_COMPILED_CACHE_SOURCE_BYTES=64; "
+        f"jq composed program text is {size} bytes, over JQ_COMPILED_CACHE_SOURCE_BYTES=100; "
         "raise the bound or shrink the program"
     )
+
+
+def test_a_bound_lowered_while_a_program_is_composed_refuses_it_as_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = JqLibrary._composed
+
+    def _lowering(self: JqLibrary, text: str, prelude: str, **size: bool) -> jq_library.Composition:
+        _bound_memo_to(monkeypatch, 20)
+        return real(self, text, prelude, **size)
+
+    monkeypatch.setattr(JqLibrary, "_composed", _lowering)
+    with pytest.raises(JqCacheBoundError, match="JQ_COMPILED_CACHE_SOURCE_BYTES=20;"):
+        build_library(_LIBRARY_FILES).compose("double", "")
 
 
 async def test_a_lone_surrogate_in_a_composed_program_is_the_compiles_to_refuse(provider: _Provider) -> None:
@@ -486,9 +679,9 @@ async def test_a_lone_surrogate_in_a_composed_program_is_the_compiles_to_refuse(
         await compile_check('double, "\ud800"')
 
 
-def test_the_empty_library_composes_the_prelude_unchanged() -> None:
-    composition = NO_LIBRARY.compose("anything", "def own: 1;")
-    assert (composition.prelude, composition.files) == ("def own: 1;", frozenset())
+def test_the_empty_library_composes_the_callers_prelude_alone() -> None:
+    composition = NO_LIBRARY.compose("own", "def own: 1;\ndef other: 2;")
+    assert (composition.prelude, composition.files) == ("def own : 1 ;", frozenset())
 
 
 # --------------------------------------------------------------------------- #
@@ -519,7 +712,7 @@ async def test_a_program_calling_a_name_no_library_defines_fails_as_jq_fails(pro
 
 async def test_a_compile_error_in_the_callers_prelude_is_located_on_the_callers_own_line(provider: _Provider) -> None:
     provider.library = build_library(_LIBRARY_FILES)
-    with pytest.raises(JqCompileError, match=r"at <prelude>, line 2, column"):
+    with pytest.raises(JqCompileError, match=r"at <prelude>, def bad/0, line 1, column"):
         await compile_check("own | bad", prelude="def own: double;\ndef bad: undefined_here;")
 
 
@@ -554,6 +747,13 @@ async def test_with_no_provider_bound_the_library_is_empty() -> None:
     composition = await compose_prelude("version", "")
     assert (composition.prelude, composition.files) == ("", frozenset())
     assert isinstance(jq_library._provider, jq_library._NoLibrary)
+
+
+async def test_a_compile_error_in_a_prelude_the_reader_cannot_read_is_located_by_its_line(provider: _Provider) -> None:
+    provider.library = build_library(_LIBRARY_FILES)
+    prelude = "# continued \\\nhere\ndef own: double;\ndef bad: undefined_here;"
+    with pytest.raises(JqCompileError, match=r"at <prelude>, line 4, column"):
+        await compile_check("own | bad", prelude=prelude)
 
 
 async def test_a_compile_error_inside_a_library_def_names_its_file_and_def(provider: _Provider) -> None:

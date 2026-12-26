@@ -1,6 +1,6 @@
-"""The functions a jq def calls free: the calls nothing inside the def binds.
+"""The functions a jq def or program calls free: the calls nothing inside it binds.
 
-The calls are read from the def's tokens by jq's binding structure alone, so every jq a def may hold is read, not only
+The calls are read from its tokens by jq's binding structure alone, so every jq a def may hold is read, not only
 the subset the read analysis parses. In jq only a def binds a function name: the def's own ``name/arity`` and its
 parameters (a ``$x`` parameter binds ``x/0`` too) inside its body, and its ``name/arity`` from the ``;`` that ends it
 to the end of the expression it opens. An expression ends at the closer of the group it stands in: a ``)`` or a ``;``
@@ -14,7 +14,33 @@ from typing import Final
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
 from tai42_kit.utils.data.jq_reads.tokens import Token
 
-__all__ = ["free_calls"]
+__all__ = ["SYNTAX_CALLED_NAMES", "free_calls"]
+
+SYNTAX_CALLED_NAMES: Final = frozenset(
+    {
+        "_assign",
+        "_divide",
+        "_equal",
+        "_greater",
+        "_greatereq",
+        "_less",
+        "_lesseq",
+        "_minus",
+        "_mod",
+        "_modify",
+        "_multiply",
+        "_negate",
+        "_notequal",
+        "_plus",
+        "error",
+        "format",
+        "recurse",
+    }
+)
+"""The functions jq's own syntax calls with no name written: an operator, ``..``, a format, an interpolation, ``break``.
+
+A def of one of these names in front of a program answers that syntax, and :func:`free_calls` does not report it.
+"""
 
 _EOF: Final = ("eof", "")
 _SEMICOLON: Final = ("op", ";")
@@ -36,25 +62,31 @@ _KEY_TOKENS: Final = frozenset({"ident", "kw", "var", "fmt", "num"})
 
 
 def free_calls(definition: Sequence[Token]) -> frozenset[str]:
-    """Every ``name/arity`` the def ``definition`` calls that its parameters, its inner defs and itself do not bind.
+    """Every ``name/arity`` ``definition`` calls that its own defs and those defs' parameters do not bind.
 
-    ``definition`` is one def's tokens, from ``def`` to the ``;`` that ends it. A format (``@base64``), a literal
-    (``true``) and ``break $label`` are not calls. Raises
+    ``definition`` is one def's tokens, from ``def`` to the ``;`` that ends it, or a whole program's. A format
+    (``@base64``), a literal (``true``) and ``break $label`` are not calls. Raises
     :class:`~tai42_kit.utils.data.jq_reads.errors.UnboundedProgramError` for a module reference (``lib::name``) or a
-    module directive, which a jq program here never holds, and for tokens that are not a def.
+    module directive, which a jq program here never holds, and for tokens that are neither a def nor a program.
     """
-    walk = _CallWalk((*definition, Token("eof", "")))
-    walk.expression(frozenset(), frozenset({_EOF}))
-    return frozenset(walk.calls)
+    calls: set[str] = set()
+    _CallWalk((*definition, Token("eof", "")), {}, calls).expression(frozenset({_EOF}))
+    return frozenset(calls)
 
 
 class _CallWalk:
-    """One pass over a token run, collecting the free calls of the expressions it reads."""
+    """One pass over a token run, adding the free calls of the expressions it reads to ``calls``.
 
-    def __init__(self, tokens: Sequence[Token]) -> None:
+    ``bound`` counts, for each ``name/arity``, the scopes that bind it where the pass stands; a string's interpolations
+    are read by passes of their own over the same ``bound`` and ``calls``.
+    """
+
+    def __init__(self, tokens: Sequence[Token], bound: dict[str, int], calls: set[str]) -> None:
         self._toks = tokens
         self._i = 0
-        self.calls: set[str] = set()
+        self._bound = bound
+        self._binds: list[str] = []
+        self._calls = calls
 
     def _peek(self) -> Token:
         return self._toks[self._i]
@@ -69,62 +101,75 @@ class _CallWalk:
         if (tok.kind, tok.text) != closer:
             raise UnboundedProgramError(_unexpected(tok))
 
-    def expression(self, bound: frozenset[str], stops: frozenset[tuple[str, str]]) -> Token:
-        """Read one expression with the functions ``bound``, up to the token of ``stops`` that ends it, left unread."""
-        local = set(bound)
+    def _bind(self, key: str) -> None:
+        self._bound[key] = self._bound.get(key, 0) + 1
+        self._binds.append(key)
+
+    def _unbind(self, mark: int) -> None:
+        """Undo every binding made since ``mark`` of them stood."""
+        while len(self._binds) > mark:
+            key = self._binds.pop()
+            if self._bound[key] == 1:
+                del self._bound[key]
+            else:
+                self._bound[key] -= 1
+
+    def expression(self, stops: frozenset[tuple[str, str]]) -> Token:
+        """Read one expression, up to the token of ``stops`` that ends it, left unread; its defs end with it."""
+        mark = len(self._binds)
         while True:
             tok = self._peek()
             if (tok.kind, tok.text) in stops:
+                self._unbind(mark)
                 return tok
             if (tok.kind, tok.text) in _CLOSERS:
                 raise UnboundedProgramError(_unexpected(tok))
             self._next()
             if tok.kind == "kw":
-                self._keyword(tok, local)
+                self._keyword(tok)
             elif tok.kind == "op":
-                self._group(tok, local)
+                self._group(tok)
             elif tok.kind == "ident":
-                self._ident(tok, local)
+                self._ident(tok)
             elif tok.kind == "str":
-                self._interpolations(tok, local)
+                self._interpolations(tok)
 
-    def _keyword(self, tok: Token, local: set[str]) -> None:
+    def _keyword(self, tok: Token) -> None:
         if tok.text == "def":
-            local.add(self._def(frozenset(local)))
+            self._def()
         elif tok.text == "if":
-            self._conditional(frozenset(local))
+            self._conditional()
         elif tok.text in {"import", "include"}:
             raise UnboundedProgramError(f"'{tok.text}'")
 
-    def _group(self, tok: Token, local: set[str]) -> None:
+    def _group(self, tok: Token) -> None:
         if tok.text == "(":
-            self._arguments(frozenset(local))
+            self._arguments()
         elif tok.text == "[":
-            self._brackets(frozenset(local))
+            self._brackets()
         elif tok.text == "{":
-            self._object(frozenset(local))
+            self._object()
 
-    def _ident(self, tok: Token, local: set[str]) -> None:
+    def _ident(self, tok: Token) -> None:
         if self._peek().kind == "op" and self._peek().text == "::":
             raise UnboundedProgramError("a module reference '::'")
-        if tok.text in _LITERALS or (tok.text == "break" and self._peek().kind == "var"):
+        bare = self._peek() != Token("op", "(")
+        if (tok.text in _LITERALS and bare) or (tok.text == "break" and self._peek().kind == "var"):
             return
         arity = 0
         if self._peek().kind == "op" and self._peek().text == "(":
             self._next()
-            arity = self._arguments(frozenset(local))
+            arity = self._arguments()
         key = f"{tok.text}/{arity}"
-        if key not in local:
-            self.calls.add(key)
+        if key not in self._bound:
+            self._calls.add(key)
 
-    def _interpolations(self, tok: Token, local: set[str]) -> None:
+    def _interpolations(self, tok: Token) -> None:
         for interpolation in tok.interpolations:
-            walk = _CallWalk(interpolation)
-            walk.expression(frozenset(local), frozenset({_EOF}))
-            self.calls |= walk.calls
+            _CallWalk(interpolation, self._bound, self._calls).expression(frozenset({_EOF}))
 
-    def _def(self, bound: frozenset[str]) -> str:
-        """``NAME(PARAMS): BODY;`` after ``def``: reads the body, returns the ``name/arity`` the def binds after it."""
+    def _def(self) -> None:
+        """``NAME(PARAMS): BODY;`` after ``def``: binds its ``name/arity`` here, its parameters in its body."""
         name = self._next()
         if name.kind != "ident":
             raise UnboundedProgramError(_unexpected(name))
@@ -142,49 +187,52 @@ class _CallWalk:
                 if (closer.kind, closer.text) != _SEMICOLON:
                     raise UnboundedProgramError(_unexpected(closer))
         self._expect(_COLON)
-        key = f"{name.text}/{len(params)}"
-        self.expression(bound | {key, *params}, frozenset({_SEMICOLON}))
+        self._bind(f"{name.text}/{len(params)}")
+        mark = len(self._binds)
+        for param in params:
+            self._bind(param)
+        self.expression(frozenset({_SEMICOLON}))
+        self._unbind(mark)
         self._expect(_SEMICOLON)
-        return key
 
-    def _conditional(self, bound: frozenset[str]) -> None:
+    def _conditional(self) -> None:
         """``COND then A (elif COND then A)* (else B)? end`` after ``if``."""
         while True:
-            self._next_of(self.expression(bound, frozenset({_THEN})))
-            closer = self._next_of(self.expression(bound, frozenset({_ELIF, _ELSE, _END})))
+            self._next_of(self.expression(frozenset({_THEN})))
+            closer = self._next_of(self.expression(frozenset({_ELIF, _ELSE, _END})))
             if closer == _ELSE:
-                self._next_of(self.expression(bound, frozenset({_END})))
+                self._next_of(self.expression(frozenset({_END})))
                 return
             if closer == _END:
                 return
 
-    def _arguments(self, bound: frozenset[str]) -> int:
+    def _arguments(self) -> int:
         """The ``;``-separated expressions after ``(`` up to its ``)``; returns how many there are."""
         count = 1
-        while self._next_of(self.expression(bound, frozenset({_SEMICOLON, _CLOSE_PAREN}))) == _SEMICOLON:
+        while self._next_of(self.expression(frozenset({_SEMICOLON, _CLOSE_PAREN}))) == _SEMICOLON:
             count += 1
         return count
 
-    def _brackets(self, bound: frozenset[str]) -> None:
+    def _brackets(self) -> None:
         """A collection, an index or a slice after ``[`` up to its ``]``."""
-        while self._next_of(self.expression(bound, frozenset({_COLON, _CLOSE_BRACKET}))) == _COLON:
+        while self._next_of(self.expression(frozenset({_COLON, _CLOSE_BRACKET}))) == _COLON:
             pass
 
-    def _object(self, bound: frozenset[str]) -> None:
+    def _object(self) -> None:
         """The entries after ``{`` up to its ``}``: a key (a word, a ``$name``, a string, ``(E)``) and its value."""
         while True:
             key = self._next()
-            if (key.kind, key.text) == _CLOSE_BRACE:
-                return
             if key.kind == "str":
-                self._interpolations(key, set(bound))
+                self._interpolations(key)
+            elif (key.kind, key.text) == _CLOSE_BRACE:
+                return
             elif (key.kind, key.text) == ("op", "("):
-                self._arguments(bound)
+                self._arguments()
             elif key.kind not in _KEY_TOKENS:
                 raise UnboundedProgramError(_unexpected(key))
             if self._peek().kind == "op" and self._peek().text == ":":
                 self._next()
-                self.expression(bound, frozenset({_COMMA, _CLOSE_BRACE}))
+                self.expression(frozenset({_COMMA, _CLOSE_BRACE}))
             closer = self._next()
             if (closer.kind, closer.text) == _CLOSE_BRACE:
                 return

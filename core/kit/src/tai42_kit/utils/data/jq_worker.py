@@ -134,6 +134,18 @@ class ComposedDef:
 
 
 @dataclass(frozen=True, slots=True)
+class PlacedDef:
+    """A def of the caller's own prelude composed into a prelude: where its text sits there, and which def it is."""
+
+    first_line: int
+    """The prelude line its text starts on, ``1`` for the prelude's first."""
+    lines: int
+    """How many lines its text spans."""
+    key: str
+    """Its ``name/arity``."""
+
+
+@dataclass(frozen=True, slots=True)
 class JqSource:
     """What a program is built from.
 
@@ -141,13 +153,16 @@ class JqSource:
     tuple of variable NAMES the expression may read as ``$name`` (their values arrive per
     evaluation through the envelope). ``library`` holds the jq library defs the prelude opens
     with, in prelude order, each line after the last of the one before; a compile error on one of
-    their lines names that def's file and the def.
+    their lines names that def's file and the def. ``own`` holds the caller's defs the prelude
+    goes on with, in the same order, where the caller's prelude was split into its defs; a compile
+    error on one of their lines names the def.
     """
 
     expression: str
     prelude: str
     variables: tuple[str, ...]
     library: tuple[ComposedDef, ...] = ()
+    own: tuple[PlacedDef, ...] = ()
 
     @property
     def library_lines(self) -> int:
@@ -173,6 +188,12 @@ def _binding_preamble(variable_names: tuple[str, ...]) -> str:
     return f". as $__in | {bindings}$__in.{_ENVELOPE_DATA} | "
 
 
+def _def_at[D: (ComposedDef, PlacedDef)](defs: Sequence[D], line: int) -> tuple[D, int]:
+    """The def of ``defs`` whose text holds the prelude line ``line``, and the line within that text."""
+    definition = next(definition for definition in reversed(defs) if definition.first_line <= line)
+    return definition, line - definition.first_line + 1
+
+
 def _author_message(message: str, prelude_lines: int, source: JqSource) -> str:
     """Locate jq's compile error ``message`` for the compiled text in the author's own lines.
 
@@ -181,19 +202,22 @@ def _author_message(message: str, prelude_lines: int, source: JqSource) -> str:
     ``L`` of the compiled text is the author's line ``L - 1``. On a line of a library def the
     header names its file and def and the line within the def's text (``at jq library file
     'lib/a.jq', def name/0, line 1``); on one of the caller's own prelude lines after the library
-    it is ``at <prelude>`` (numbered from the caller's first), else ``at <top-level>`` on the
-    expression's own line.
+    it is ``at <prelude>`` (numbered from the caller's first, or within the def where ``source.own``
+    names it: ``at <prelude>, def name/0, line 1``), else ``at <top-level>`` on the expression's own
+    line.
     """
     library, library_lines = source.library, source.library_lines
 
     def _locate(match: re.Match[str]) -> str:
         head, line, column = match.group(1), int(match.group(2)) - 1, match.group(3)
         if 1 <= line <= library_lines:
-            definition = next(definition for definition in reversed(library) if definition.first_line <= line)
-            within = line - definition.first_line + 1
+            definition, within = _def_at(library, line)
             return (
                 f"{head} at jq library file {definition.file!r}, def {definition.key}, line {within}, column {column}:"
             )
+        if line <= prelude_lines and source.own:
+            own, within = _def_at(source.own, line)
+            return f"{head} at <prelude>, def {own.key}, line {within}, column {column}:"
         if line <= prelude_lines:
             return f"{head} at <prelude>, line {line - library_lines}, column {column}:"
         return f"{head} at <top-level>, line {line - prelude_lines}, column {column}:"
@@ -255,11 +279,11 @@ def compile_jq(source: JqSource):
     directive among them), a reference to an undeclared ``$name``, a reserved variable name, a
     variable name that is not a jq identifier, a reference to ``$ENV`` / ``$__in``, a NUL
     character, text that is not valid Unicode, or an empty expression; jq's message names the
-    author's own line and column, ``at <prelude>`` for an error inside the caller's prelude and
-    the library file and def for an error inside a library def of ``source.library``. Inside the
-    program ``$__loc__`` reports the compiled text's line: one generated line, then the prelude
-    (its library defs first), then the expression, so an author's line reports itself plus one
-    plus ``source.library_lines``.
+    author's own line and column, ``at <prelude>`` for an error inside the caller's prelude (with
+    the def where ``source.own`` names it) and the library file and def for an error inside a
+    library def of ``source.library``. Inside the program ``$__loc__`` reports the compiled text's
+    line: one generated line, then the prelude (its library defs first), then the expression, so an
+    author's line reports itself plus one plus ``source.library_lines``.
 
     The author's text is compiled bare first, and that compile alone accepts or refuses it. The
     program returned wraps the accepted text in the bound (``limit`` over the envelope's ``n``),

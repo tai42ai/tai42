@@ -84,7 +84,9 @@ async def compile_check(expression: str, *, prelude: str = "", variables: Iterab
     ``$name`` bound only at evaluation must have that name declared here or it fails to
     compile; the bound VALUES are irrelevant to a compile check. ``prelude`` is the run of
     ``def`` declarations the expression may call, as in :func:`run_jq_first`; the jq library defs
-    the expression reaches are composed in front of it. Raises
+    the expression calls are composed in front of the defs of it the expression reaches. Where the
+    expression and ``prelude`` together are over 128 KiB, or either cannot be read for its calls, the
+    whole ``prelude`` is compiled, with every library def their names reach. Raises
     :class:`~tai42_kit.utils.data.jq_errors.JqCompileError` on a syntax error, a reference to a
     variable outside ``variables``, or a reserved name. The compile runs in a compute worker under
     ``JQ_TIMEOUT_SECONDS`` (:class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError` past it)
@@ -94,7 +96,7 @@ async def compile_check(expression: str, *, prelude: str = "", variables: Iterab
     names = tuple(sorted(set(variables)))
     composition = await compose_prelude(expression, prelude)
     key = _digest(expression, composition.prelude, names)
-    source = JqSource(expression, composition.prelude, names, composition.library)
+    source = JqSource(expression, composition.prelude, names, composition.library, composition.own)
     timeout = jq_settings().timeout_seconds
     try:
         await compute_pool().run(compile_job, key, source, timeout=timeout)
@@ -106,9 +108,9 @@ async def compile_check(expression: str, *, prelude: str = "", variables: Iterab
 async def _evaluate(expression: str, payload: Any, prelude: str, variables: dict[str, Any], count: int) -> list[Any]:
     """The first ``count`` values ``expression`` emits over ``payload``, evaluated in a compute worker.
 
-    The jq library defs ``expression`` reaches are composed in front of ``prelude`` before the
-    digest is taken. The worker is sent the program's digest and the envelope text; only when it
-    holds no program under that digest is the source sent, compiled there and cached. Past
+    The prelude is composed as :func:`compile_check` says before the digest is taken. The worker is
+    sent the program's digest and the envelope text; only when it holds no program under that digest
+    is the source sent, compiled there and cached. Past
     ``JQ_TIMEOUT_SECONDS`` raises :class:`~tai42_kit.utils.data.jq_errors.JqBudgetExceededError`; a program larger
     than ``JQ_COMPILED_CACHE_SOURCE_BYTES`` raises :class:`~tai42_kit.utils.data.jq_errors.JqCacheBoundError`, from
     the composition or from the worker.
@@ -122,7 +124,7 @@ async def _evaluate(expression: str, payload: Any, prelude: str, variables: dict
     try:
         values = await pool.run(evaluate_cached_job, key, input_text, timeout=timeout)
         if values is None:
-            source = JqSource(expression, composition.prelude, names, composition.library)
+            source = JqSource(expression, composition.prelude, names, composition.library, composition.own)
             values = await pool.run(compile_and_evaluate_job, key, source, input_text, timeout=timeout)
     except TimeoutError as exc:
         raise _budget_exceeded("evaluation", timeout, expression) from exc

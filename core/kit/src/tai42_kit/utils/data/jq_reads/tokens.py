@@ -7,7 +7,7 @@ import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
-from itertools import pairwise
+from itertools import chain, pairwise
 from types import MappingProxyType
 from typing import Final
 
@@ -105,6 +105,7 @@ _TOKEN_RE: Final = re.compile(
     re.VERBOSE,
 )
 _STRING_STOP_RE: Final = re.compile(r'["\\]')
+_NESTING: Final = {"(": 1, ")": -1}
 _INTERPOLATION_STOP_RE: Final = re.compile(r'["#()]')
 
 
@@ -120,19 +121,25 @@ class Token:
 
 def tokenize(text: str) -> list[Token]:
     """The tokens of ``text``, ending in an ``eof`` token."""
+    return _scan(text, 0, in_interpolation=False)[0]
+
+
+def _scan(text: str, i: int, *, in_interpolation: bool) -> tuple[list[Token], int]:
+    r"""The tokens of ``text`` from ``i``, ending in an ``eof`` token, and the index just past them.
+
+    ``in_interpolation`` reads one ``\(...)`` program, ``i`` just past its ``(``, up to the ``)`` that closes it.
+    """
     tokens: list[Token] = []
     append = tokens.append
     match = _TOKEN_RE.match
-    i = 0
     n = len(text)
+    depth = 0
     while i < n:
         m = match(text, i)
         if m is None:
-            if text[i] == '"':
-                tok, i = _string_token(text, i)
-                append(tok)
-                continue
-            raise _unscannable(text[i])
+            tok, i = _string_token(text, i)
+            append(tok)
+            continue
         kind = m.lastgroup
         i = m.end()
         if kind == "blank":
@@ -141,16 +148,32 @@ def tokenize(text: str) -> list[Token]:
             comment = m.group()
             if comment.endswith("\\") or "\r" in comment:
                 raise UnboundedProgramError("a comment continued onto the next line")
-        elif kind == "word":
-            word = m.group()
-            append(Token("kw" if word in _KEYWORDS else "ident", word))
-        elif kind == "str":
-            literal = m.group()
-            append(Token("str", literal, (literal[1:-1],)))
-        else:
-            append(Token(kind, m.group(kind)))  # type: ignore[arg-type]
+            if in_interpolation:
+                raise UnboundedProgramError("a comment inside a string interpolation")
+            continue
+        tok = _matched_token(m)
+        if in_interpolation and kind == "op":
+            depth += _NESTING.get(tok.text, 0)
+            if depth < 0:
+                append(Token("eof", ""))
+                return tokens, i
+        append(tok)
+    if in_interpolation:
+        raise UnboundedProgramError("an unterminated string interpolation")
     append(Token("eof", ""))
-    return tokens
+    return tokens, n
+
+
+def _matched_token(m: re.Match[str]) -> Token:
+    """The token of a ``_TOKEN_RE`` match that is neither a blank nor a comment."""
+    kind = m.lastgroup
+    if kind == "word":
+        word = m.group()
+        return Token("kw" if word in _KEYWORDS else "ident", word)
+    if kind == "str":
+        literal = m.group()
+        return Token("str", literal, (literal[1:-1],))
+    return Token(kind, m.group(kind))  # type: ignore[arg-type]
 
 
 _SIGILS: Final = {"field": ".", "var": "$", "fmt": "@"}
@@ -184,10 +207,15 @@ def _spelled_string(tok: Token, renames: Mapping[str, str]) -> str:
 
 def walk_tokens(tokens: Iterable[Token]) -> Iterable[Token]:
     """Every token, a string's interpolated tokens included."""
-    for tok in tokens:
-        yield tok
-        for interpolation in tok.interpolations:
-            yield from walk_tokens(interpolation)
+    unread = [iter(tokens)]
+    while unread:
+        for tok in unread[-1]:
+            yield tok
+            if tok.interpolations:
+                unread.append(chain.from_iterable(tok.interpolations))
+                break
+        else:
+            unread.pop()
 
 
 def _unscannable(c: str) -> UnboundedProgramError:
@@ -200,17 +228,28 @@ def _unscannable(c: str) -> UnboundedProgramError:
 
 
 def _string_token(text: str, i: int) -> tuple[Token, int]:
-    """The string token opening at ``text[i]`` and the index just past it; its interpolations are tokenized."""
-    end, interpolations = scan_string_literal(text, i)
+    """The string token opening at ``text[i]`` and the index just past it; its interpolations are tokenized.
+
+    Raises :class:`UnboundedProgramError` where no string opens there: no token form starts with that character.
+    """
+    if text[i] != '"':
+        raise _unscannable(text[i])
     segments: list[str] = []
     programs: list[tuple[Token, ...]] = []
-    segment_start = i + 1
-    for program_start, program_end in interpolations:
-        segments.append(text[segment_start : program_start - 2])
-        programs.append(tuple(tokenize(text[program_start:program_end])))
-        segment_start = program_end + 1
-    segments.append(text[segment_start : end - 1])
-    return Token("str", text[i:end], tuple(segments), tuple(programs)), end
+    segment_start = j = i + 1
+    while (stop := _STRING_STOP_RE.search(text, j)) is not None:
+        j = stop.start()
+        if text[j] == '"':
+            segments.append(text[segment_start:j])
+            return Token("str", text[i : j + 1], tuple(segments), tuple(programs)), j + 1
+        if text.startswith("(", j + 1):
+            segments.append(text[segment_start:j])
+            program, segment_start = _scan(text, j + 2, in_interpolation=True)
+            programs.append(tuple(program))
+            j = segment_start
+        else:
+            j += 2
+    raise UnboundedProgramError("an unterminated string")
 
 
 def scan_string_literal(text: str, i: int, *, lenient: bool = False) -> tuple[int, tuple[tuple[int, int], ...]]:

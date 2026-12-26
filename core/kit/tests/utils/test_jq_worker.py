@@ -8,7 +8,9 @@ from pydantic import ValidationError
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.utils.data import jq_worker
 from tai42_kit.utils.data.jq_errors import JqCacheBoundError, JqCompileError, JqEvaluationError
+from tai42_kit.utils.data.jq_library import build_library
 from tai42_kit.utils.data.jq_worker import (
+    ComposedDef,
     JqSource,
     check_compile_job,
     compile_and_evaluate_job,
@@ -17,6 +19,8 @@ from tai42_kit.utils.data.jq_worker import (
     envelope,
     evaluate_cached_job,
 )
+
+from .jq_library_of_size import sized_library
 
 
 def _compile(expression: str, prelude: str = "", variables: tuple[str, ...] = ()):
@@ -205,17 +209,30 @@ class TestPrelude:
         assert "line 2" in str(exc.value)
 
 
+# Under the count of defs one library def may reach, and five such chains over the 4,095 jq takes in one program.
+_DEFS_OF_A_CHAIN = 900
+_LIBRARY = build_library({"lib/a.jq": "def base: 5;\ndef scaled($by; f): base * $by + f;", "lib/b.jq": "def other: 0;"})
+
+
+def _composed(expression: str, prelude: str = "", variables: tuple[str, ...] = ()) -> JqSource:
+    composition = _LIBRARY.compose(expression, prelude)
+    return JqSource(expression, composition.prelude, variables, composition.library, composition.own)
+
+
 class TestBareThenBoundedCompile:
     """The author's text compiles bare, guarded, to be accepted or refused; an accepted one compiles again bounded."""
 
     def test_an_accepted_program_compiles_bare_then_bounded(self, compiles):
-        _compile(".a + $n", "def f: 1;", ("n",))
+        program = compile_jq(_composed("scaled($n; own)", "def own: 1;", ("n",)))
+        assert _all(program, None, {"n": 2}) == [11]
         assert len(compiles) == 2
         bare, bounded = compiles
+        text = "def base : 5 ;\ndef scaled ( $by ; f ) : base * $by + f ;\ndef own : 1 ;\nscaled($n; own)"
         assert bare.startswith("label $__halt | def halt:")
+        assert bare.endswith(f"| \n{text}")
         assert "limit($__in.n; (" not in bare
         assert bounded.startswith("label $__halt | def halt:")
-        assert "limit($__in.n; (\ndef f: 1;\n.a + $n" in bounded
+        assert f"limit($__in.n; (\n{text}\n" in bounded
 
     def test_a_refused_program_compiles_once(self, compiles):
         with pytest.raises(JqCompileError, match="jq: 1 compile error"):
@@ -225,8 +242,58 @@ class TestBareThenBoundedCompile:
     def test_text_that_compiles_only_inside_the_bounded_form_is_refused(self, compiles):
         # Bounded, ``.a) | (.b`` would close the bound's paren early and compile; bare, it is refused.
         with pytest.raises(JqCompileError) as exc:
-            _compile(".a) | (.b")
+            compile_jq(_composed("(base | .a) | (.b)) | (.c"))
         assert "at <top-level>, line 1, column" in str(exc.value)
+        assert len(compiles) == 1
+
+    def test_a_program_of_more_defs_than_jq_takes_is_refused(self, compiles):
+        chains = 5
+        files = {
+            f"lib/{name}.jq": "".join(
+                f"def {name}{n}: {f'{name}{n - 1}' if n else '1'};\n" for n in range(_DEFS_OF_A_CHAIN)
+            )
+            for name in "abcde"[:chains]
+        }
+        program = ", ".join(f"{name}{_DEFS_OF_A_CHAIN - 1}" for name in "abcde"[:chains])
+        composition = build_library(files).compose(program, "")
+        assert len(composition.library) == chains * _DEFS_OF_A_CHAIN
+        with pytest.raises(
+            JqCompileError, match=r"too many function parameters or local function definitions \(max 4095"
+        ):
+            compile_jq(JqSource(program, composition.prelude, (), composition.library))
+        assert len(compiles) == 1
+
+    def test_a_bounded_compile_that_fails_after_the_bare_one_is_a_fault_of_the_wrapping(self, monkeypatch):
+        monkeypatch.setattr(jq_worker, "_BOUND_CLOSE", "\n\n) | tojson")
+        with pytest.raises(RuntimeError, match="the bounded form of a program that compiles bare does not compile"):
+            _compile(".a")
+
+    def test_an_error_in_a_composed_def_of_the_callers_prelude_names_the_def(self):
+        source = _composed("base, bad", 'def fine: "one\ntwo";\ndef bad: "one\ntwo", fine, $nope;')
+        with pytest.raises(JqCompileError, match=r"\$nope is not defined at <prelude>, def bad/0, line 2, column"):
+            compile_jq(source)
+
+    def test_a_library_def_that_does_not_compile_is_named(self, compiles):
+        prelude = 'def fine: "one\ntwo";\ndef broken: missing;'
+        library = (ComposedDef(1, 2, "lib/a.jq", "fine/0"), ComposedDef(3, 1, "lib/x.jq", "broken/0"))
+        with pytest.raises(
+            JqCompileError,
+            match=r"missing/0 is not defined at jq library file 'lib/x\.jq', def broken/0, line 1, column",
+        ):
+            compile_jq(JqSource("fine, broken", prelude, (), library))
+        assert len(compiles) == 1
+
+    @pytest.mark.parametrize(("body", "message"), [("$ENV", r"\$ENV is disabled"), ("$__in", r"\$__in is reserved")])
+    def test_a_library_def_naming_a_sealed_variable_is_refused_before_any_compile(self, compiles, body, message):
+        leak = ComposedDef(1, 1, "lib/x.jq", "leak/0")
+        with pytest.raises(JqCompileError, match=message):
+            compile_jq(JqSource("leak", f"def leak: {body};", (), (leak,)))
+        assert compiles == []
+
+    def test_a_check_compile_proves_the_librarys_own_defs(self, compiles):
+        broken = ComposedDef(1, 1, "lib/x.jq", "broken/0")
+        with pytest.raises(JqCompileError, match=r"at jq library file 'lib/x\.jq', def broken/0, line 1, column"):
+            check_compile_job(JqSource("broken", "def broken: missing;", (), (broken,)))
         assert len(compiles) == 1
 
     def test_a_trailing_comment_and_a_continued_comment_compile(self):
@@ -556,3 +623,29 @@ class TestCompiledCacheBound:
         monkeypatch.setenv("JQ_COMPILED_CACHE_SOURCE_BYTES", size)
         with pytest.raises(ValidationError, match="compiled_cache_source_bytes"):
             compile_job("k", JqSource("1", "", ()))
+
+
+@pytest.fixture(scope="module")
+def sized():
+    generated = sized_library()
+    return build_library(generated.files), generated
+
+
+class TestALargeLibrary:
+    """Programs over a library of thousands of defs: what one worker compiles and holds, by the count of compiles."""
+
+    @staticmethod
+    def _source(library, program) -> JqSource:
+        composition = library.compose(program.text, "")
+        return JqSource(program.text, composition.prelude, (), composition.library, composition.own)
+
+    def test_one_worker_holds_every_program_and_compiles_each_once(self, sized, compiles):
+        library, programs = sized[0], sized[1].programs
+        sources = {f"k{n}": self._source(library, program) for n, program in enumerate(programs)}
+        for key, source in sources.items():
+            compile_job(key, source)
+        assert len(compiles) == 2 * len(sources)
+        compiles.clear()
+        for key, source in sources.items():
+            compile_job(key, source)
+        assert compiles == []

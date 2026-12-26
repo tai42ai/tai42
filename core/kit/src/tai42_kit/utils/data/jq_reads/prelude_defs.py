@@ -119,6 +119,7 @@ def prelude_definitions(tokens: Sequence[Token]) -> list[PreludeDef]:
         i += 2
         if tokens[i].kind == "op" and tokens[i].text == "(":
             i = _past_group(tokens, i)
+            _expect(tokens[i - 1], "op", ")", "')'")
         _expect(tokens[i], "op", ":", "':'")
         start = i + 1
         i = _body_end(tokens, start)

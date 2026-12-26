@@ -233,7 +233,7 @@ class TestDigestFirstProtocol:
         [(name, args)] = in_process_pool.calls
         assert name == "evaluate_cached_job"
         assert not any(isinstance(arg, jq_worker.JqSource) for arg in args)
-        assert args[0] == _digest(".a + $bump", "def f: 1;", ("bump",))
+        assert args[0] == _digest(".a + $bump", "", ("bump",))
 
     async def test_a_compile_check_leaves_the_program_warm_for_its_evaluation(self, in_process_pool):
         await compile_check(".a + $n", variables=("n",))

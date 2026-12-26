@@ -2,9 +2,10 @@
 
 A library is built from files of top-level defs (:func:`build_library`) and proven to compile, every def called
 once (:func:`verify_library`). Before a program is compiled, evaluated or analysed, :func:`compose_prelude` puts the
-library defs the program reaches in front of the caller's own prelude, in the library's dependency order, so a
-program carries only the defs it can call. The library comes from the bound :class:`JqLibraryProvider`
-(:func:`bind_library_provider`), or from the library :func:`pinned` in the current context.
+library defs the program calls, and of the caller's prelude the defs it reaches, in front of the expression; a program
+too large to be read, or that cannot be, gets every library def its names reach and that prelude whole. The library
+comes from the bound :class:`JqLibraryProvider` (:func:`bind_library_provider`), or from the library :func:`pinned` in
+the current context.
 """
 
 from __future__ import annotations
@@ -15,10 +16,10 @@ import heapq
 import importlib.metadata
 import re
 import threading
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence, Set
 from contextlib import contextmanager
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Final, Protocol
 
 from cachetools import LRUCache
@@ -32,11 +33,18 @@ from tai42_kit.utils.data.jq_errors import (
     JqLibraryProofTimeoutError,
 )
 from tai42_kit.utils.data.jq_reads.errors import UnboundedProgramError
-from tai42_kit.utils.data.jq_reads.free_calls import free_calls
+from tai42_kit.utils.data.jq_reads.free_calls import SYNTAX_CALLED_NAMES, free_calls
 from tai42_kit.utils.data.jq_reads.prelude_defs import PreludeDef, prelude_definitions, reach
 from tai42_kit.utils.data.jq_reads.tokens import Token, spell, tokenize
 from tai42_kit.utils.data.jq_settings import jq_settings
-from tai42_kit.utils.data.jq_worker import ComposedDef, JqSource, check_compile_job, library_lines, screen_source
+from tai42_kit.utils.data.jq_worker import (
+    ComposedDef,
+    JqSource,
+    PlacedDef,
+    check_compile_job,
+    library_lines,
+    screen_source,
+)
 
 __all__ = [
     "NO_LIBRARY",
@@ -54,8 +62,14 @@ __all__ = [
     "verify_library",
 ]
 
-# Every name a program may call a library def by: one C-level scan, no tokenizing on the caller's thread.
+# The most bytes of a program's text and prelude together that are read for their calls. They are read on the caller's
+# thread, and a byte of dense jq takes a few µs, so one read holds the thread a few tenths of a second at most. A larger
+# pair composes by its names, which are found in a small part of the time a byte.
+_READ_BYTES: Final = 128 * 1024
+# Every name a program that is not read may call a library def by.
 _IDENTIFIER: Final = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# What the reader raises for a text it cannot read.
+_UNREADABLE: Final = (UnboundedProgramError, RecursionError)
 
 
 @dataclass(frozen=True)
@@ -76,15 +90,17 @@ class LibraryDef:
 
 @dataclass(frozen=True)
 class Composition:
-    """A program's prelude with the library defs it reaches in front of the caller's own."""
+    """A program's prelude: the library defs it calls in front of what it needs of the caller's own prelude."""
 
     prelude: str
     library: tuple[ComposedDef, ...]
-    """The reached defs, in prelude order, where each sits in ``prelude``."""
+    """The library defs, in prelude order, where each sits in ``prelude``."""
+    own: tuple[PlacedDef, ...] = ()
+    """The defs of the caller's prelude that follow them; empty where that prelude is kept whole."""
 
     @property
     def files(self) -> frozenset[str]:
-        """The ids of the files the reached defs come from."""
+        """The ids of the files the library defs come from."""
         return frozenset(definition.file for definition in self.library)
 
     @property
@@ -94,10 +110,28 @@ class Composition:
 
 
 @dataclass(frozen=True, slots=True)
+class _CallersDef:
+    """One def of a caller's prelude."""
+
+    name: str
+    arity: int
+    position: int
+    """Its place in the prelude, ``0`` for the first."""
+    text: str
+    """Its spelled jq text, ``def`` to ``;``."""
+    calls: tuple[str, ...]
+    """The names it calls free, each once."""
+
+
+type _CallersDefs = Mapping[str, tuple[_CallersDef, ...]]
+"""The defs of a caller's prelude by name, in prelude order."""
+
+
+@dataclass(frozen=True, slots=True)
 class _Memoized:
-    composition: Composition
+    value: Composition | _CallersDefs
     weight: int
-    """The UTF-8 length of the program text the composition stands for."""
+    """The UTF-8 length of the program text a composition stands for, or of the prelude the defs were read from."""
 
 
 @dataclass(frozen=True, eq=False)
@@ -117,46 +151,133 @@ class JqLibrary:
     """The digest of the files it was built from, ids and texts (:func:`library_sources_digest`)."""
 
     def compose(self, text: str, prelude: str) -> Composition:
-        """The prelude of the program ``text``: the library defs it reaches, then ``prelude``.
+        """The prelude of the program ``text``: the library defs it calls, then the defs of ``prelude`` it reaches.
 
-        A def is reached by a name ``text`` or ``prelude`` holds and, transitively, by a call of a reached def. A name
-        is any identifier in the text, a string's, a comment's and a field's included: a def reached that way and
-        never called is dropped by jq. Memoized in one memo for the whole process, keyed by the library's
-        :attr:`sources_digest`, holding as many bytes of program text (``text`` and the composed prelude) as a worker
-        holds of compiled program source, the least recently used dropped first; a program whose text alone is larger
-        raises :class:`JqCacheBoundError`, as the worker would.
+        A def of ``prelude`` is reached by a call ``text`` makes and, transitively, by a call of a reached def; one of
+        a function jq's own syntax calls is always kept. A library def is reached by a call of ``text``, of a kept
+        prelude def or of a reached library def. A call reaches the defs of its name over every arity. A program whose
+        text and prelude together are at most 128 KiB is read for its calls; a larger one, or one the reader cannot
+        read, composes the defs its names reach, its prelude whole: never fewer defs than jq resolves.
+
+        Memoized in one memo for the whole process, keyed by the library's :attr:`sources_digest`, holding as many
+        bytes of program text (``text`` and the composed prelude) and of split preludes as a worker holds of compiled
+        program source, the least recently used dropped first; a program that is larger raises
+        :class:`JqCacheBoundError`, as the worker would, and one whose text or prelude alone is larger does so before
+        it is composed.
         """
-        if not self.defs:
-            return Composition(prelude, ())
-        key = (self.sources_digest, text, prelude)
-        with _compositions_lock:
-            entry = _composition_memo().get(key)
-        if entry is not None:
-            return entry.composition
-        composition = self._composed(text, prelude)
-        # surrogatepass weighs text that is not valid Unicode too; refusing it is the compile's to do.
-        weight = len(text.encode("utf-8", "surrogatepass")) + len(composition.prelude.encode("utf-8", "surrogatepass"))
+        if not self.defs and not prelude:
+            return Composition("", ())
+        prelude_bytes = _encoded(prelude)
+        key = (self.sources_digest, text, hashlib.sha256(prelude_bytes).hexdigest())
         with _compositions_lock:
             memo = _composition_memo()
             bound = int(memo.maxsize)
-            if weight > bound:
-                raise JqCacheBoundError.over_bound("composed program text", weight, bound)
-            memo[key] = _Memoized(composition, weight)
+            entry = memo.get(key)
+        if entry is not None and isinstance(entry.value, Composition):
+            return entry.value
+        text_size = len(_encoded(text))
+        _refuse_over(bound, max(text_size, len(prelude_bytes)))
+        composition = self._composed(text, prelude, readable=text_size + len(prelude_bytes) <= _READ_BYTES)
+        _memoize(key, composition, text_size + len(_encoded(composition.prelude)))
         return composition
 
-    def _composed(self, text: str, prelude: str) -> Composition:
-        names = {*_IDENTIFIER.findall(text), *_IDENTIFIER.findall(prelude)} & self.by_name.keys()
-        reached = sorted(reach(names, self.by_name, _call_names), key=lambda definition: definition.line)
-        if not reached:
+    def _composed(self, text: str, prelude: str, *, readable: bool) -> Composition:
+        if not readable:
+            return self._composed_by_names(text, prelude)
+        try:
+            return self._composed_by_calls(text, prelude)
+        except _UNREADABLE:
+            return self._composed_by_names(text, prelude)
+
+    def _composed_by_names(self, text: str, prelude: str) -> Composition:
+        """The composition by every identifier the program and its prelude hold, that prelude whole."""
+        if not self.defs:
             return Composition(prelude, ())
-        library_text = "\n".join(definition.text for definition in reached)
-        return Composition(f"{library_text}\n{prelude}", _composed_defs(reached))
+        names = {*_IDENTIFIER.findall(text), *_IDENTIFIER.findall(prelude)}
+        return _composition(self._reached(names), prelude)
+
+    def _composed_by_calls(self, text: str, prelude: str) -> Composition:
+        """The composition by the calls the program and the kept defs of its prelude make.
+
+        Raises one of ``_UNREADABLE`` for a text or a prelude the reader cannot read.
+        """
+        called = _names(free_calls(tokenize(text)))
+        own = sorted(
+            reach(called | SYNTAX_CALLED_NAMES, _callers_defs(prelude), lambda definition: definition.calls),
+            key=lambda definition: definition.position,
+        )
+        library = self._reached(called.union(*(definition.calls for definition in own)))
+        composition = _composition(library, "\n".join(definition.text for definition in own))
+        placed = tuple(
+            PlacedDef(first_line, lines, f"{definition.name}/{definition.arity}")
+            for definition, (first_line, lines) in zip(
+                own, _line_spans((definition.text for definition in own), composition.library_lines + 1), strict=True
+            )
+        )
+        return replace(composition, own=placed)
+
+    def _reached(self, names: Set[str]) -> list[LibraryDef]:
+        """The library defs ``names`` reach, in library order."""
+        reached = reach(names & self.by_name.keys(), self.by_name, lambda definition: _names(definition.calls))
+        return sorted(reached, key=lambda definition: definition.line)
 
 
-# Every library's compositions, keyed by (sources digest, program text, prelude); it holds at most
-# ``JQ_COMPILED_CACHE_SOURCE_BYTES`` of program text, the least recently used dropped first. Made on first use and
-# dropped on a settings reset; read and written by every event loop's thread, under the lock.
-_compositions: LRUCache[tuple[str, str, str], _Memoized] | None = None
+def _callers_defs(prelude: str) -> _CallersDefs:
+    """The defs of a caller's ``prelude``, split once for all the programs that carry it.
+
+    Raises one of ``_UNREADABLE`` for a prelude the reader cannot read.
+    """
+    encoded = _encoded(prelude)
+    key = ("prelude", hashlib.sha256(encoded).hexdigest())
+    with _compositions_lock:
+        entry = _composition_memo().get(key)
+    if entry is not None and not isinstance(entry.value, Composition):
+        return entry.value
+    gathered: dict[str, list[_CallersDef]] = {}
+    for definition in prelude_definitions(tokenize(prelude)):
+        held = _CallersDef(
+            name=definition.name,
+            arity=definition.arity,
+            position=definition.position,
+            text=_spelled(definition),
+            calls=tuple(_names(free_calls(definition.definition))),
+        )
+        gathered.setdefault(held.name, []).append(held)
+    by_name = {name: tuple(defs) for name, defs in gathered.items()}
+    _memoize(key, by_name, len(encoded))
+    return by_name
+
+
+def _composition(library: Sequence[LibraryDef], own_prelude: str) -> Composition:
+    """``library`` in front of ``own_prelude``."""
+    library_text = "".join(f"{definition.text}\n" for definition in library)
+    return Composition(library_text + own_prelude, _composed_defs(library))
+
+
+def _encoded(text: str) -> bytes:
+    """``text`` as UTF-8, a lone surrogate included: refusing text that is not valid Unicode is the compile's to do."""
+    return text.encode("utf-8", "surrogatepass")
+
+
+def _refuse_over(bound: int, size: int) -> None:
+    if size > bound:
+        raise JqCacheBoundError.over_bound("composed program text", size, bound)
+
+
+def _names(calls: Iterable[str]) -> frozenset[str]:
+    """The names of the ``name/arity`` ``calls``."""
+    return frozenset(call.rpartition("/")[0] for call in calls)
+
+
+def _spelled(definition: PreludeDef) -> str:
+    return spell((*definition.definition, Token("eof", "")))
+
+
+# Every library's compositions, keyed by (sources digest, program text, digest of the caller's prelude), and the defs
+# of each caller's prelude, keyed by its digest; it holds at most ``JQ_COMPILED_CACHE_SOURCE_BYTES`` of program text
+# and preludes, the least recently used dropped first. Made on first use and dropped on a settings reset; read and
+# written by every event loop's thread, under the lock.
+_compositions: LRUCache[tuple[str, ...], _Memoized] | None = None
 _compositions_lock: Final = threading.Lock()
 
 
@@ -167,7 +288,7 @@ def _drop_composition_memo() -> None:
         _compositions = None
 
 
-def _composition_memo() -> LRUCache[tuple[str, str, str], _Memoized]:
+def _composition_memo() -> LRUCache[tuple[str, ...], _Memoized]:
     """The composition memo, made on first use; called under ``_compositions_lock``."""
     global _compositions
     memo = _compositions
@@ -175,6 +296,14 @@ def _composition_memo() -> LRUCache[tuple[str, str, str], _Memoized]:
         bound = jq_settings().compiled_cache_source_bytes
         memo = _compositions = LRUCache(maxsize=bound, getsizeof=lambda entry: entry.weight)
     return memo
+
+
+def _memoize(key: tuple[str, ...], value: Composition | _CallersDefs, weight: int) -> None:
+    """Hold ``value``; raises :class:`JqCacheBoundError` for one heavier than the memo's bound as it now stands."""
+    with _compositions_lock:
+        memo = _composition_memo()
+        _refuse_over(int(memo.maxsize), weight)
+        memo[key] = _Memoized(value, weight)
 
 
 def library_sources_digest(files: Mapping[str, str]) -> str:
@@ -196,22 +325,24 @@ NO_LIBRARY: Final = JqLibrary(
     files=(),
     sources_digest=library_sources_digest({}),
 )
-"""The empty library: every composition is the caller's own prelude."""
+"""The empty library: every composition is of the caller's own prelude alone."""
 
 
-def _composed_defs(defs: Iterable[LibraryDef]) -> tuple[ComposedDef, ...]:
+def _composed_defs(defs: Sequence[LibraryDef]) -> tuple[ComposedDef, ...]:
     """Where each of ``defs`` sits in a prelude that opens with their texts, one after the other."""
-    composed: list[ComposedDef] = []
-    line = 1
-    for definition in defs:
-        lines = definition.text.count("\n") + 1
-        composed.append(ComposedDef(line, lines, definition.file, _key(definition)))
+    spans = _line_spans((definition.text for definition in defs), 1)
+    return tuple(
+        ComposedDef(first_line, lines, definition.file, _key(definition))
+        for definition, (first_line, lines) in zip(defs, spans, strict=True)
+    )
+
+
+def _line_spans(texts: Iterable[str], line: int) -> Iterator[tuple[int, int]]:
+    """The first line and the count of lines of each of ``texts``, one after the other from ``line``."""
+    for text in texts:
+        lines = text.count("\n") + 1
+        yield line, lines
         line += lines
-    return tuple(composed)
-
-
-def _call_names(definition: LibraryDef) -> Iterator[str]:
-    return (call.rpartition("/")[0] for call in definition.calls)
 
 
 # --------------------------------------------------------------------------- #
@@ -251,7 +382,7 @@ def build_library(files: Mapping[str, str], *, reserved_prefixes: Sequence[str] 
     line = 1
     for candidate in _dependency_order(candidates, keyed):
         definition = candidate.definition
-        text = spell((*definition.definition, Token("eof", "")))
+        text = _spelled(definition)
         defs.append(
             LibraryDef(
                 name=definition.name,

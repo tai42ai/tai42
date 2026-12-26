@@ -78,6 +78,7 @@ def test_a_def_is_matched_over_every_arity() -> None:
         pytest.param("1;\n", "an unexpected '1' (expected 'def') in the prelude", id="not-a-def"),
         pytest.param("def f($params) .a;\n", "an unexpected 'a' (expected ':') in the prelude", id="no-colon"),
         pytest.param("def f($params: .a;\n", "a truncated program (expected ')') in the prelude", id="open-params"),
+        pytest.param("def f(a]: 1;\n", "an unexpected ']' (expected ')') in the prelude", id="mismatched-params"),
         pytest.param("def f($params): .a\n", "a truncated program (expected ';') in the prelude", id="open-body"),
         pytest.param("def : .a;\n", "an unexpected ':' (expected a def name) in the prelude", id="no-name"),
         pytest.param("def f($params): .a ` 1;\n", "an unrecognised character '`' in the prelude", id="untokenizable"),
