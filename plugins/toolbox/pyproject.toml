@@ -63,7 +63,7 @@ proxy = ["PySocks~=1.7.1"]         # SOCKS routing for the proxy extension (HTTP
 # full checkout can run the whole suite (extension and tool tests alike).
 dev = [
     "tai42-toolbox[http,prometheus,chain,embeddings,classifier,proxy]",
-    "pytest>=8",
+    "pytest>=9.2.0",
     "pytest-timeout>=2.3",
     "pytest-cov>=5",
     "ruff>=0.6",
