@@ -1,0 +1,28 @@
+allowed clone 06b73e4871b3: core/skeleton/src/tai42_skeleton/storage/ownership.py -- the product's wrapper and the test fake each hand a store's reads on unchanged: the product's records the lock waits, the fake makes a hold fail
+allowed clone 06b73e4871b3: core/skeleton/tests/_fakes/stored_file_ownership.py -- the product's wrapper and the test fake each hand a store's reads on unchanged: the product's records the lock waits, the fake makes a hold fail
+allowed clone 1524a505ef00: core/contract/src/tai42_contract/presets/__init__.py -- the implementation repeats the signature the contract protocol states
+allowed clone 1524a505ef00: core/skeleton/src/tai42_skeleton/presets/store.py -- the implementation repeats the signature the contract protocol states
+allowed clone 1ebfecfa0d6c: core/contract/src/tai42_contract/presets/__init__.py -- the implementation repeats the signature the contract protocol states
+allowed clone 1ebfecfa0d6c: core/skeleton/src/tai42_skeleton/presets/store.py -- the implementation repeats the signature the contract protocol states
+allowed clone 24f9a3897d70: core/contract/src/tai42_contract/app/facets/routing.py -- the implementation repeats the signature the contract protocol states
+allowed clone 24f9a3897d70: core/skeleton/src/tai42_skeleton/app/facets/http.py -- the implementation repeats the signature the contract protocol states
+allowed clone 35ee5a9091fb: core/contract/src/tai42_contract/app/facets/messaging.py -- the implementation repeats the signature the contract protocol states
+allowed clone 35ee5a9091fb: core/skeleton/src/tai42_skeleton/conversations/turn/intake.py -- the implementation repeats the signature the contract protocol states
+allowed clone 4932f7dda38c: e2e/fixtures/marketplace_plugins/epsilon/src/tai_e2e_market_epsilon/_inbound.py -- each fixture plugin is installed alone, so it carries its own copy
+allowed clone 517e9655f9ab: e2e/fixtures/marketplace_plugins/epsilon/src/tai_e2e_market_epsilon/mw.py -- each fixture plugin is installed alone, so it carries its own copy
+allowed clone 517e9655f9ab: e2e/fixtures/marketplace_plugins/epsilon_v2/src/tai_e2e_market_epsilon/mw.py -- each fixture plugin is installed alone, so it carries its own copy
+allowed clone 51b3fbd99d6a: core/contract/src/tai42_contract/app/facets/authoring.py -- the implementation repeats the signature the contract protocol states
+allowed clone 51b3fbd99d6a: core/skeleton/src/tai42_skeleton/app/facets/presets.py -- the implementation repeats the signature the contract protocol states
+allowed clone 788e095cc6e6: core/skeleton/src/tai42_skeleton/runs/store.py -- the test fake repeats the signature of the store it stands for
+allowed clone 788e095cc6e6: core/skeleton/tests/_fakes/run_index_store.py -- the test fake repeats the signature of the store it stands for
+allowed clone 83c32e2a7489: e2e/fixtures/marketplace_plugins/eta/src/tai_e2e_market_eta/server.py -- each fixture plugin is installed alone, so it carries its own copy
+allowed clone 83c32e2a7489: e2e/fixtures/marketplace_plugins/pi/src/tai_e2e_market_pi/server.py -- each fixture plugin is installed alone, so it carries its own copy
+allowed clone 84a1e138abf2: core/contract/src/tai42_contract/app/facets/messaging.py -- the implementation repeats the signature the contract protocol states
+allowed clone 84a1e138abf2: core/skeleton/src/tai42_skeleton/app/conversations_facet.py -- the implementation repeats the signature the contract protocol states
+allowed clone a5924b14ad8d: core/contract/src/tai42_contract/interactions/asker.py -- the implementation repeats the signature the contract protocol states
+allowed clone a5924b14ad8d: core/skeleton/src/tai42_skeleton/interactions/helper.py -- the implementation repeats the signature the contract protocol states
+allowed clone aa8a420cd914: e2e/fixtures/marketplace_plugins/epsilon_v2/src/tai_e2e_market_epsilon/router.py -- each fixture plugin is installed alone, so it carries its own copy
+allowed clone aaf0cf37aa15: e2e/fixtures/marketplace_plugins/eta/src/tai_e2e_market_eta/server.py -- each fixture plugin is installed alone, so it carries its own copy
+allowed clone aaf0cf37aa15: e2e/fixtures/marketplace_plugins/pi/src/tai_e2e_market_pi/server.py -- each fixture plugin is installed alone, so it carries its own copy
+allowed clone fb8bce903e80: core/contract/src/tai42_contract/app/facets/authoring.py -- the implementation repeats the signature the contract protocol states
+allowed clone fb8bce903e80: core/skeleton/src/tai42_skeleton/app/facets/presets.py -- the implementation repeats the signature the contract protocol states

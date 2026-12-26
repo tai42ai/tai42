@@ -43,6 +43,17 @@ repository root is unsupported: no root config, so it falls back to defaults and
 reports hundreds of false positives. Always run it per package so that member's
 `[tool.pyright]` binds; `scripts/pyright-all.sh` sweeps every member as CI does.
 
+The checks only the whole tree shows run from the repository root:
+
+```sh
+npm ci --prefix scripts/whole-repo-checks
+uv run --no-sync python scripts/whole_repo_checks.py
+uv run --no-sync pytest tests/guards
+```
+
+They fail on every violation they find. A match that is none is allowed, with its
+reason, in `scripts/_whole_repo_checks/allowed/`; `CONTRIBUTING.md` gives the form.
+
 ## Comments and docs
 
 Terse, constraint-only, present tense. State the constraint and why it holds, not
@@ -71,5 +82,6 @@ per-kind duplicate test.
   Scope and registry are action inputs; it self-skips when no matching
   dependency is present.
 - The workspace makes every package physically importable from every other, so
-  the per-package ruff `banned-api` walls (e.g. plugins ban `tai42_skeleton`) are
-  the only guard against illegal cross-package imports — never delete them.
+  the per-package ruff `banned-api` walls (e.g. plugins ban `tai42_skeleton`) and
+  the `import-layers` check of `scripts/whole_repo_checks.py` are the only guards
+  against illegal cross-package imports — never delete them.

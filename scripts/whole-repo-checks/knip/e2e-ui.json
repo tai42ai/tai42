@@ -1,0 +1,10 @@
+{
+  // Started from outside the package's imports: Playwright loads each.
+  "entry": ["tests/**/*.spec.ts", "playwright.config.ts"],
+  "project": ["**/*.ts"],
+  // An export its own file uses is live code; only its `export` is spare.
+  "ignoreExportsUsedInFile": true,
+  // Off, so the result is the same with and without the package's own dependencies installed.
+  "playwright": false,
+  "typescript": false
+}
