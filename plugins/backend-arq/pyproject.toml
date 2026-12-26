@@ -37,7 +37,7 @@ dependencies = [
     # The broker SDK: worker runtime, ArqRedis pool, Job status/result API.
     "arq~=0.28.0",
     # Crontab iteration for the Redis-hash scheduler.
-    "croniter~=6.2.2",
+    "croniter~=8.0.1",
     # Reads the stored job and schedule payloads.
     "orjson~=3.11.8",
     # CLI arg parsing for the worker launch (same option surface as `arq worker`).
