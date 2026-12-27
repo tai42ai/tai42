@@ -13,6 +13,9 @@ operation's caller as it is, never retried, with :func:`run_unretried`.
 
 The async connections also open their socket from an empty context, never from the
 caller whose command opened them (:class:`EmptyContextConnectionPool`).
+
+Both kit pools refuse a caller they have no connection for with redis-py's
+``MaxConnectionsError``, a ``ConnectionError`` that no lost connection raises.
 """
 
 import asyncio
@@ -24,8 +27,8 @@ from typing import Any
 
 from redis.asyncio.connection import (
     AbstractConnection,
+    BlockingConnectionPool,
     Connection,
-    ConnectionPool,
     SSLConnection,
     UnixDomainSocketConnection,
 )
@@ -36,6 +39,7 @@ from redis.connection import ConnectionPool as SyncConnectionPool
 from redis.connection import SSLConnection as SyncSSLConnection
 from redis.connection import UnixDomainSocketConnection as SyncUnixDomainSocketConnection
 from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import MaxConnectionsError
 from redis.retry import Retry as SyncRetry
 
 # The error a ``connect`` raises when it is called while the connection's own connect
@@ -320,21 +324,49 @@ def kit_async_connection_class(base: type[AbstractConnection]) -> type[AbstractC
         return kit_class
 
 
-class EmptyContextConnectionPool(ConnectionPool):
+# redis-py's own cap of a pool given none.
+_UNLIMITED = 2**31
+
+
+class EmptyContextConnectionPool(BlockingConnectionPool):
     """A connection pool whose connections connect from an empty context, never their caller's.
 
-    Each connect of its connections is one attempt of the connection's retry, handshake included.
+    Each connect of its connections is one attempt of the connection's retry, handshake included. A caller that
+    finds ``max_connections`` in use waits for one to be returned, for as long as redis-py's blocking pool does; a
+    wait that runs out raises ``MaxConnectionsError``.
     """
 
-    def __init__(self, connection_class: type[AbstractConnection] = Connection, **connection_kwargs: Any) -> None:
-        """redis-py's pool over the empty-context class of ``connection_class``; any other class raises."""
+    def __init__(
+        self,
+        connection_class: type[AbstractConnection] = Connection,
+        max_connections: int | None = None,
+        **connection_kwargs: Any,
+    ) -> None:
+        """redis-py's pool over the empty-context class of ``connection_class``; any other class raises.
+
+        ``max_connections`` of ``None`` is no cap.
+        """
         empty_context_class = _EMPTY_CONTEXT_CONNECTIONS.get(connection_class)
         if empty_context_class is None:
             raise TypeError(
                 f"no empty-context connect is defined for the Redis connection class {connection_class.__qualname__}; "
                 f"supported: {sorted(cls.__qualname__ for cls in _EMPTY_CONTEXT_CONNECTIONS)}"
             )
-        super().__init__(connection_class=empty_context_class, **connection_kwargs)
+        super().__init__(
+            max_connections=_UNLIMITED if max_connections is None else max_connections,
+            connection_class=empty_context_class,
+            **connection_kwargs,
+        )
+
+    async def get_connection(self, *args: Any, **kwargs: Any) -> Any:
+        """A connected connection of the pool; ``args`` / ``kwargs`` as redis-py's own."""
+        try:
+            return await super().get_connection(*args, **kwargs)
+        except RedisConnectionError as error:
+            # redis-py raises the run-out wait from its timeout, and a failed connect from none.
+            if isinstance(error.__cause__, TimeoutError):
+                raise MaxConnectionsError(str(error)) from error
+            raise
 
 
 class _SyncConnectsUnderTheRetry(SyncAbstractConnection):
@@ -446,7 +478,8 @@ class KitSyncConnectionPool(SyncConnectionPool):
 
     ``ConnectionPool.from_url`` resolves the URL's scheme to its connection class (or
     takes a ``connection_class`` kwarg) before building the pool, so every scheme's
-    connection connects under its retry, handshake included.
+    connection connects under its retry, handshake included. A caller that finds
+    ``max_connections`` in use is refused at once with ``MaxConnectionsError``.
     """
 
     def __init__(
@@ -460,6 +493,12 @@ class KitSyncConnectionPool(SyncConnectionPool):
             connection_class=kit_sync_connection_class(connection_class),  # pyright: ignore[reportArgumentType]
             **connection_kwargs,
         )
+
+    def make_connection(self) -> Any:
+        """A new connection, not connected yet; refused where the pool holds ``max_connections``."""
+        if self._created_connections >= self.max_connections:
+            raise MaxConnectionsError("Too many connections")
+        return super().make_connection()
 
 
 def run_unretried(connection: object, action: Callable[[], object]) -> None:

@@ -92,7 +92,7 @@ def _types_only_schema(schema: dict[str, Any]) -> dict[str, Any]:
     # keyword (a value is checked against its declared shape by the surface before a reaction and
     # by the answer door after submit, never mid-form here), nothing required (the values are
     # partial), unknown properties refused. The one shape both the partial values and a handler's
-    # returned ``values`` are type-checked against.
+    # returned ``values`` are type-checked against, judged by the version the form's ``$schema`` names.
     properties = schema.get("properties")
     props: dict[str, Any] = {}
     if isinstance(properties, dict):
@@ -105,7 +105,8 @@ def _types_only_schema(schema: dict[str, Any]) -> dict[str, Any]:
             if prop.get("type") == "array" and isinstance(items, dict) and "type" in items:
                 typed["items"] = {"type": items["type"]}
             props[str(name)] = typed
-    return {"type": "object", "properties": props, "required": [], "additionalProperties": False}
+    version = {"$schema": schema["$schema"]} if "$schema" in schema else {}
+    return {**version, "type": "object", "properties": props, "additionalProperties": False}
 
 
 def _is_option_bearing(prop: dict[str, Any]) -> bool:
@@ -298,7 +299,8 @@ async def enforce_submitted_check(
     The authoritative enforcement of the consumer's submit check: every answer door calls this after the
     schema check (``check_answer``) and BEFORE the atomic record. A no-op unless the interaction is a FORM
     declaring the ``submitted`` trigger (the contract couples that trigger to a ``reaction_tool``). It reuses
-    the one :func:`react` chokepoint (the same identity, deadline and update validation), so a client that
+    the one :func:`react` chokepoint (the same identity, deadline and update validation), except that a field
+    the schema admits without declaring it reaches the handler with the rest of the answer. A client that
     ran ``submitted`` first is only an optimisation for early errors, never the enforcement — the server
     never trusts it and never skips.
 
@@ -313,7 +315,9 @@ async def enforce_submitted_check(
     reactions_raw = (format_payload or {}).get("reactions")
     if reactions_raw is None or not FormReactions.model_validate(reactions_raw).submitted:
         return
-    update = await react(interaction_id, SubmittedEvent(), answer if isinstance(answer, dict) else {})
+    update = await _react(
+        interaction_id, SubmittedEvent(), answer if isinstance(answer, dict) else {}, extra_fields=True
+    )
     errors = update.get("errors")
     if errors:
         raise SubmittedCheckRejectedError(errors)
@@ -327,6 +331,12 @@ async def react(interaction_id: str, event: Any, partial_values: Any) -> dict[st
     :class:`FormReactionHandlerError` when the handler raises, times out, or returns an invalid
     update. STATELESS — the durable record is never touched.
     """
+    return await _react(interaction_id, event, partial_values, extra_fields=False)
+
+
+async def _react(interaction_id: str, event: Any, partial_values: Any, *, extra_fields: bool) -> dict[str, Any]:
+    # ``extra_fields`` admits values under names the form does not declare: a submitted answer already
+    # passed the form's own schema, which decides them; mid-form values are declared fields alone.
     if not interactions_store_configured():
         # With no store configured no interaction can exist — the same closed signal a
         # missing interaction gives, so the door is no configured oracle.
@@ -350,7 +360,7 @@ async def react(interaction_id: str, event: Any, partial_values: Any) -> dict[st
         normalized_event = _normalize_event(event, reactions)
         if not isinstance(partial_values, dict):
             raise FormReactionRequestError("reaction values must be an object")
-        mismatch = schema_mismatch(partial_values, _types_only_schema(schema))
+        mismatch = schema_mismatch(partial_values, {**_types_only_schema(schema), "additionalProperties": extra_fields})
         if mismatch is not None:
             raise FormReactionRequestError(f"reaction values do not fit the schema: {mismatch[0]}")
         fingerprint = await store.continuation_fingerprint(r, interaction_id)

@@ -185,3 +185,34 @@ async def test_pending_key_stays_creation_ordered_not_deadline(fake_redis):
     # The parallel deadline index carries the reversed (deadline) order — proving
     # the two indexes are distinct and pending_key was never rescored.
     assert await fake_redis.zrange(store.pending_deadline_key, 0, -1) == ["g2", "g1", "g0"]
+
+
+async def test_the_pending_read_keeps_a_group_a_question_joined_while_it_was_read(monkeypatch, fake_redis):
+    store = InteractionStore("t:")
+    await store.add(fake_redis, _req("dead", "g", store, created_offset=-120, timeout_offset=-60), idle_ttl=100)
+    # The group's stream lapsed; its index members linger.
+    fake_redis._drop(store.group_key("g"))
+    read = fake_redis.xrange
+
+    async def _joined_after_the_read(key, *args, **kwargs):
+        entries = await read(key, *args, **kwargs)
+        if not entries:
+            await store.add(fake_redis, _req("live", "g", store), idle_ttl=100)
+        return entries
+
+    monkeypatch.setattr(fake_redis, "xrange", _joined_after_the_read)
+    await store.pending(fake_redis)
+
+    assert "g" in fake_redis._zsets[store.pending_deadline_key]
+    assert [entry.request.interaction_id for entry in await store.pending(fake_redis)] == ["live"]
+
+
+async def test_the_pending_read_takes_a_group_whose_stream_lapsed_off_both_lists(fake_redis):
+    store = InteractionStore("t:")
+    await store.add(fake_redis, _req("dead", "g", store, created_offset=-120, timeout_offset=-60), idle_ttl=100)
+    fake_redis._drop(store.group_key("g"))
+
+    assert await store.pending(fake_redis) == []
+
+    assert "g" not in fake_redis._zsets.get(store.pending_key, {})
+    assert "g" not in fake_redis._zsets.get(store.pending_deadline_key, {})

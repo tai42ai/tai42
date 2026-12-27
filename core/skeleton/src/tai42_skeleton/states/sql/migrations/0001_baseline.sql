@@ -111,20 +111,28 @@ CREATE TABLE IF NOT EXISTS state_subject_aliases (
 CREATE INDEX IF NOT EXISTS state_subject_aliases_canonical_idx
     ON state_subject_aliases (state, target_kind, target_name, canonical_kind, canonical_key);
 
--- The idempotency ledger: an `apply` carrying an op_id inserts here first, and so does the
--- save of an update set written once per run, under the set's key, and the end of a run
--- that closes its set to every later save; a replayed id returns without touching the
--- record. The retention sweep prunes rows older than the op-retention window.
+-- The idempotency ledger: an `apply` carrying an op_id inserts it here for the state and the
+-- surviving subject it writes, so one id applies once on each record; a replayed id returns
+-- without touching the record. A fold copies the folded subject's ids to the survivor. The save
+-- of an update set written once per run, and the end of a run that closes its set to every later
+-- save, insert the set's key, which belongs to no record: its five subject columns are empty. The
+-- retention sweep prunes rows older than the op-retention window.
 CREATE TABLE IF NOT EXISTS state_applied_ops (
-    op_id      TEXT PRIMARY KEY,
-    applied_at TIMESTAMPTZ NOT NULL DEFAULT now()
+    state        TEXT        NOT NULL,
+    target_kind  TEXT        NOT NULL,
+    target_name  TEXT        NOT NULL,
+    subject_kind TEXT        NOT NULL,
+    subject_key  TEXT        NOT NULL,
+    op_id        TEXT        NOT NULL,
+    applied_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
+    PRIMARY KEY (state, target_kind, target_name, subject_kind, subject_key, op_id)
 );
 CREATE INDEX IF NOT EXISTS state_applied_ops_applied_at_idx ON state_applied_ops (applied_at);
 
 -- The write provenance ledger — the audit of who wrote what. One row per write door
 -- crossing, recorded in the same transaction as the record change: the completed
 -- origin (`door`/`actor` stamped by the platform chokepoint from the ambient context;
--- `consumer`/`meta`/`run_id`/`turn_id`/`op_id` carrying what each side knows) and the
+-- `consumer`/`meta`/`run_id`/`turn_id`/`inbound_id`/`op_id` carrying what each side knows) and the
 -- absolute `paths` the write touched. The ledger is never optional and a consumer can
 -- never forge `door`/`actor`.
 CREATE TABLE IF NOT EXISTS state_writes (
@@ -142,6 +150,7 @@ CREATE TABLE IF NOT EXISTS state_writes (
     meta         JSONB,
     run_id       TEXT,
     turn_id      TEXT,
+    inbound_id   TEXT,
     paths        JSONB       NOT NULL DEFAULT '[]'::jsonb,
     op_id        TEXT
 );

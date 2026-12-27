@@ -3,14 +3,17 @@
 httpx logs every completed request as ``'HTTP Request: %s %s "%s %d %s"'`` with
 ``record.args = (method, request.url, http_version, status, reason)`` — the full URL at
 INFO. The redactor rewrites the URL arg to its origin only, so a URL-path or query
-credential never reaches a sink; ``setup_logging`` fits it on the ``httpx`` logger.
+credential never reaches a sink; ``setup_logging`` fits it on the ``httpx`` and ``httpx2`` loggers.
 """
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from typing import Any
 
 import httpx
+import httpx2
 import pytest
 
 from tai42_kit.logging.logger import (
@@ -84,19 +87,38 @@ def test_redactor_always_returns_true_and_keeps_the_record():
     assert _HttpxRequestLineRedactor().filter(record) is True
 
 
-@pytest.fixture
-def httpx_logger_restored():
-    """Snapshot the httpx logger's filters; setup_logging attaches the redactor to it."""
-    httpx_logger = logging.getLogger("httpx")
-    filters = httpx_logger.filters[:]
+@pytest.fixture(params=["httpx", "httpx2"])
+def request_logger_restored(request: pytest.FixtureRequest) -> Iterator[logging.Logger]:
+    """Snapshot the filters of a logger ``setup_logging`` attaches the redactor to."""
+    request_logger = logging.getLogger(request.param)
+    filters = request_logger.filters[:]
     try:
-        yield httpx_logger
+        yield request_logger
     finally:
-        httpx_logger.filters[:] = filters
+        request_logger.filters[:] = filters
 
 
-def test_setup_logging_attaches_the_redactor_once(root_logger_restored, httpx_logger_restored):
+def test_setup_logging_attaches_the_redactor_once(root_logger_restored, request_logger_restored):
     setup_logging(LoggingSettings(log_level="INFO"))
     setup_logging(LoggingSettings(log_level="INFO"))
-    redactors = [f for f in httpx_logger_restored.filters if isinstance(f, _HttpxRequestLineRedactor)]
+    redactors = [f for f in request_logger_restored.filters if isinstance(f, _HttpxRequestLineRedactor)]
     assert len(redactors) == 1  # idempotent: a re-setup never stacks a second filter
+
+
+@pytest.mark.parametrize("library", [httpx, httpx2])
+def test_a_request_line_either_library_logs_keeps_the_origin_alone(
+    library: Any, root_logger_restored, caplog: pytest.LogCaptureFixture
+):
+    request_logger = logging.getLogger(library.__name__)
+    filters = request_logger.filters[:]
+    setup_logging(LoggingSettings(log_level="INFO"))
+    request_logger.addHandler(caplog.handler)
+    try:
+        transport = library.MockTransport(lambda request: library.Response(200))
+        with library.Client(transport=transport) as client:
+            client.get("https://user:pass@gateway.example.com/tenant-SECRET/run?key=SECRET")
+    finally:
+        request_logger.removeHandler(caplog.handler)
+        request_logger.filters[:] = filters
+    [line] = [r.getMessage() for r in caplog.records if r.name == library.__name__]
+    assert line == 'HTTP Request: GET https://gateway.example.com "HTTP/1.1 200 OK"'

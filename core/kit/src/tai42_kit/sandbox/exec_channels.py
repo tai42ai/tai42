@@ -8,7 +8,8 @@ block at the front of the exec's stdin. Both are ``export NAME='value'`` lines, 
 
 Every exec runs as :func:`wrap_exec`'s command: it reads the block, sources the file, evaluates the block, so an
 overlay key wins over the file's, and becomes the command by ``exec``, in the same process, session and process
-group; a line the shell refuses fails the exec with exit 126, the command not run. The stdin it is handed is the
+group; a line the shell refuses, or one of a name whose value the shell keeps for itself, fails the exec with exit
+126, the command not run. The stdin it is handed is the
 block, :data:`ENV_BLOCK_END`, then the command's own stdin; with an empty block, the command's own stdin alone. It
 needs ``sh`` and ``dd`` in the image.
 """
@@ -36,7 +37,11 @@ _WRAPPER_NAME = "tai-exec"
 # sourced, so ``dd`` is found on the compute's own PATH; ``dd`` a byte at a time takes nothing of the command's stdin,
 # as ``head -c`` may. The block and the file's path stay in positional parameters, which no ``export`` line can write.
 # An ``export`` the shell refuses, of a name it holds read-only, ends the shell that runs it, so the file and the block
-# are first set in a subshell, whose end is the wrapper's own failure.
+# are first set in a subshell, whose end is the wrapper's own failure. There each ``export`` is also looked at once
+# done: a shell takes one of some names of its own without an error, then drops the value (bash's ``GROUPS``) or reads
+# its own in its place (``RANDOM``). It is read twice, as a random one may be the given one once; where the name read
+# as the given value before, the shell's own list of what it exports tells whether it is handed on. Bash counts its
+# ``SHLVL`` down as it becomes the command.
 EXEC_WRAPPER = f"""\
 if [ "$2" -gt 0 ]; then
   b=$(dd bs=1 count="$2" 2>/dev/null) || {{ echo "$0: cannot read the environment block" >&2; exit 126; }}
@@ -44,7 +49,17 @@ if [ "$2" -gt 0 ]; then
   [ "$m" = "{_END_MARK}" ] || {{ echo "$0: the environment block did not arrive whole" >&2; exit 126; }}
 else b=; fi
 set -- "$b" "$@"
-( . "$2" && eval "$1" ) || {{ echo "$0: cannot set the environment" >&2; exit 126; }}
+( set_given() {{
+    set -- "$1" "${{1%%=*}}" "${{1#*=}}"
+    eval "[ \\"\\$$2\\" = \\"\\$3\\" ]" && set -- "$@" already
+    export "$1"
+    eval "[ \\"\\$$2\\" = \\"\\$3\\" ] && [ \\"\\$$2\\" = \\"\\$3\\" ]" || kept "$2"
+    [ -z "$4" ] || case "$(export -p)" in *"export $2="*) ;; *) kept "$2" ;; esac
+    [ "$2" != SHLVL ] || [ -z "$BASH_VERSION" ] || kept "$2"
+  }}
+  kept() {{ echo "$0: the shell keeps $1 for itself" >&2; exit 126; }}
+  alias export=set_given
+  . "$2" && eval "$1" ) || {{ echo "$0: cannot set the environment" >&2; exit 126; }}
 . "$2"
 eval "$1"
 shift 3

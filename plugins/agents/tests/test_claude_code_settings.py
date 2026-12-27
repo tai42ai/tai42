@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import traceback
 from pathlib import Path
 from typing import Any
@@ -11,6 +12,7 @@ import pytest
 import yaml
 from tai42_contract.errors import UnavailableError
 from tai42_contract.plugins import PluginItemKind, PluginSpec
+from tai42_kit.interactions import MediaIngestCapSettings
 from tai42_kit.settings import registered_settings
 
 from tai42_agents.claude_code.settings import (
@@ -52,9 +54,15 @@ def test_the_defaults():
         "frame_max_bytes": 262144,
         "exec_output_bytes": 786432,
         "settings": None,
-        "sdk_buffer_bytes": 1048576,
+        "sdk_buffer_bytes": 16777216,
         "log_tail_lines": 20,
     }
+
+
+def test_a_line_of_the_engine_holds_the_largest_image_the_platform_takes():
+    encoded = 4 * math.ceil(MediaIngestCapSettings.model_fields["max_image_bytes"].default / 3)
+    message = {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": ""}}
+    assert claude_code_settings().sdk_buffer_bytes > encoded + len(json.dumps(message))
 
 
 def test_the_values_the_environment_sets(monkeypatch: pytest.MonkeyPatch):
@@ -106,7 +114,8 @@ def test_a_base_image_not_named_by_digest_is_refused(monkeypatch: pytest.MonkeyP
     [
         (
             {"env": {"ANTHROPIC_API_KEY": "k"}},
-            "env.ANTHROPIC_API_KEY: a model credential variable; a turn runs under one model credential",
+            "env.ANTHROPIC_API_KEY: a variable that decides the model credential; "
+            "a turn runs under one model credential",
         ),
         (
             {"env": {"ANTHROPIC_BEDROCK_BASE_URL": "https://gateway.example"}},
@@ -123,6 +132,14 @@ def test_a_base_image_not_named_by_digest_is_refused(monkeypatch: pytest.MonkeyP
             'instead: "Google Cloud Agent Platform through a gateway"',
         ),
         (
+            {"env": {"AWS_PROFILE": "work"}},
+            "env.AWS_PROFILE: a variable that decides the model credential; a turn runs under one model credential",
+        ),
+        (
+            {"env": {"AWS_ENDPOINT_URL": "https://elsewhere.example"}},
+            "env.AWS_ENDPOINT_URL: a variable of the model's provider; the provider is the credential's way",
+        ),
+        (
             {"apiKeyHelper": "/bin/key"},
             "apiKeyHelper: apiKeyHelper is a second model credential; a turn runs under one",
         ),
@@ -132,6 +149,20 @@ def test_a_settings_object_with_a_second_credential_or_provider_is_refused(
     monkeypatch: pytest.MonkeyPatch, settings: dict[str, Any], refusal: str
 ):
     assert _refusal(monkeypatch, "SETTINGS", json.dumps(settings)) == f"TAI_AGENTS_CLAUDE_SETTINGS: {refusal}"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("ANTHROPIC_BASE_URL", "https://gateway.example"),
+        ("HTTPS_PROXY", "http://proxy.example:3128"),
+        ("ANTHROPIC_SMALL_FAST_MODEL_AWS_REGION", "us-east-1"),
+        ("ANTHROPIC_CUSTOM_HEADERS", "X-Team: acme"),
+    ],
+)
+def test_a_variable_that_configures_the_engine_is_taken(monkeypatch: pytest.MonkeyPatch, name: str, value: str):
+    monkeypatch.setenv("TAI_AGENTS_CLAUDE_SETTINGS", json.dumps({"env": {name: value}}))
+    assert deployment_settings().settings == {"env": {name: value}}
 
 
 def test_every_refused_entry_of_a_settings_object_is_told(monkeypatch: pytest.MonkeyPatch):

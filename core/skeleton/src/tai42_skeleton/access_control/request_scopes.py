@@ -6,16 +6,15 @@ key's own scopes ∩ the owner's CURRENT scopes) and stamps them onto the access
 token, and it holds the caller's verified token CLAIMS (the ``.identity.*`` a jq
 condition reads, and the owner reference under ``OWNER_USER_ID_CLAIM`` that drives
 the owner second-pass enforce).
-:class:`~tai42_skeleton.access_control.middleware.ResourceGuardMiddleware` binds
-those already-decided facts here — alongside the caller id
-(``set_request_user_id``) and in the SAME place — so the tool-edge authorization
+Those already-decided facts are bound here alongside the caller id
+(``set_request_user_id``), so the tool-edge authorization
 (:func:`tai42_skeleton.authz.check.check`) reaches the identical decision the HTTP
 edge did, consuming its results rather than re-deriving them (which would let the
 MCP surface out-permit the HTTP surface).
 
 Each value is ``None`` when no caller is bound — an anonymous request, or code
 running outside a bound request. An authenticated request always binds the caller
-id, the effective scopes, and the identity claims TOGETHER (the guard binds them
+id, the effective scopes, and the identity claims TOGETHER (they are bound
 as a set), so a bound caller id always carries its bound facts; the ``None`` case
 is the no-caller / internal-principal / direct-construction path, never a real
 external tool dispatch with a resolvable identity.
@@ -59,8 +58,7 @@ def get_request_effective_scopes() -> tuple[str, ...] | None:
 def set_request_effective_scopes(scopes: tuple[str, ...] | None) -> Token[tuple[str, ...] | None]:
     """Bind ``scopes`` as the current caller's effective scopes and return the reset token.
 
-    The guard middleware calls this once per authenticated request, paired with
-    :func:`~tai42_contract.access_control.context.set_request_user_id`; pass the
+    Paired with :func:`~tai42_contract.access_control.context.set_request_user_id`; pass the
     returned token to :func:`reset_request_effective_scopes` to restore the previous
     value.
     """
@@ -87,8 +85,7 @@ def get_request_identity_claims() -> Mapping[str, Any] | None:
 def set_request_identity_claims(claims: Mapping[str, Any] | None) -> Token[Mapping[str, Any] | None]:
     """Bind ``claims`` as the current caller's verified token claims and return the reset token.
 
-    The guard middleware calls this once per authenticated request, paired with
-    :func:`~tai42_contract.access_control.context.set_request_user_id`; pass the
+    Paired with :func:`~tai42_contract.access_control.context.set_request_user_id`; pass the
     returned token to :func:`reset_request_identity_claims` to restore the previous
     value.
     """
@@ -107,7 +104,7 @@ def get_request_is_admin() -> bool:
     """Whether the current caller is ADMIN — the isolation seam's copy of the backend verdict.
 
     The auth backend's ``is_admin_policy`` verdict on the caller's owner-attenuated policy,
-    bound once per authenticated request by the guard middleware paired with the identity
+    bound per authenticated request, paired with the identity
     claims. An admin is never confined to an isolation slice. Defaults to ``False``
     (fail-closed): no caller bound, an anonymous request, or code outside a bound request is
     never admin. Distinct from the secret-read capability so the isolation rule and the
@@ -120,8 +117,7 @@ def get_request_is_admin() -> bool:
 def set_request_is_admin(is_admin: bool) -> Token[bool]:
     """Bind whether the current caller is admin and return the reset token.
 
-    The guard middleware calls this once per authenticated request, paired with
-    :func:`set_request_identity_claims`; pass the returned token to
+    Paired with :func:`set_request_identity_claims`; pass the returned token to
     :func:`reset_request_is_admin` to restore the previous value.
     """
     return _current_is_admin.set(is_admin)

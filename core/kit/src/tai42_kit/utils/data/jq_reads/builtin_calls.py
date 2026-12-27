@@ -1,14 +1,14 @@
 """The builtin calls of the jq read analysis: what a call consumes, the value it yields, and what it decides as a test.
 
-No builtin is modelled beyond the output category of ``type`` (a string), ``not`` (a boolean) and ``length`` (a number)
-(:data:`~tai42_kit.utils.data.jq_reads.values.BUILTIN_OUTPUTS`): a builtin call consumes its input and
-the outputs of its arguments, so ``length``, ``keys``, ``to_entries``, ``getpath``, ``paths``, ``del`` or ``map``
-over the ``.`` or a whole source read it whole. ``select(f)`` is no call here: it is parsed as jq defines it
-(:class:`~tai42_kit.utils.data.jq_reads.syntax.JqParser`). ``empty`` and ``error(msg)`` consume no input: ``empty``
-yields nothing and ``error(msg)`` raises its message, the output of its argument, which it consumes; a bare
-``error`` raises its input, so it consumes it. The message of ``error(msg)`` runs on the ``.`` itself, as jq runs
-it. Every other call's arguments see the ``.`` as a value of unknown category (its reads are still
-recorded) and every other input as unknown: what a builtin passes its filter argument is not followed, so
+No builtin is modelled beyond the output category of ``type`` (a string), ``not`` (a boolean) and ``length`` (a
+number) (:data:`~tai42_kit.utils.data.jq_reads.values.BUILTIN_OUTPUTS`): a builtin call consumes its input and the
+outputs of its arguments, so ``length``, ``keys``, ``to_entries``, ``getpath``, ``paths``, ``del`` or ``map`` over
+the ``.`` or a whole source read it whole. ``select(f)`` is no call here: it is parsed as jq defines it
+(:class:`~tai42_kit.utils.data.jq_reads.syntax.JqParser`). ``empty``, ``now`` and ``error(msg)`` consume no input:
+``empty`` yields nothing, ``now`` yields the time and ``error(msg)`` raises its message, the output of its argument,
+which it consumes; a bare ``error`` raises its input, so it consumes it. The message of ``error(msg)`` runs on the
+``.`` itself, as jq runs it. Every other call's arguments see the ``.`` as a value of unknown category (its reads
+are still recorded) and every other input as unknown: what a builtin passes its filter argument is not followed, so
 nothing is asserted inside it from the input's type. A dynamic index (``.a[$k]``) asserts nothing. A call the typing
 models (:class:`~tai42_kit.utils.data.jq_reads.typing.FunctionModel`) consumes the same, then reads the variable
 entries its model names and yields the value its model gives.
@@ -37,7 +37,7 @@ Evaluate = Callable[[SyntaxNode, Value, Scope], Value]
 
 # The builtins whose argument is a path expression into their input.
 _PATH_BUILTINS: Final = frozenset({"path", "del", "pick"})
-_INPUT_FREE_BUILTINS: Final = frozenset({"empty/0", "error/1"})
+_INPUT_FREE_BUILTINS: Final = frozenset({"empty/0", "error/1", "now/0"})
 """The builtins, by ``name/arity``, whose input reaches neither their output nor their error."""
 _MEMBERSHIP: Final = "IN"
 

@@ -129,22 +129,24 @@ class _DeclarationMixin(_StatesServiceBase):
         """Delete a state with its records, attachments, aliases and migration history.
 
         Refuses while a registered consumer still binds it, or for a save its drain did not
-        count (:class:`DeclarationInUseError`).
+        count (:class:`DeclarationInUseError`). Runs under the attachments lock, so no binding
+        save lands between the consumers' answer and the delete.
         """
         self._ensure_available()
         if await self._store.declaration_version(name) is None:
             raise StateNotFoundError(f"no state declared as {name!r}")
-        # Deleting the state under a pending save would leave a save whose declaration is gone.
-        deadline = monotonic() + states_settings().outbox_drain_timeout_seconds
-        await drain_state(self, name, deadline, held="raise", scan="delete_declaration")
-        consumers = await self.consumers(name)
-        binders = [c for c in consumers if c.unavailable is None]
-        if binders:
-            names = ", ".join(sorted(f"{c.kind}:{c.name}" for c in binders if c.name))
-            raise DeclarationInUseError(
-                f"state {name!r} is still bound by {names or 'a consumer'} — remove the binding(s) first"
-            )
-        await self._store.delete_declaration(name)
+        async with self.attachments_lock():
+            # Deleting the state under a pending save would leave a save whose declaration is gone.
+            deadline = monotonic() + states_settings().outbox_drain_timeout_seconds
+            await drain_state(self, name, deadline, held="raise", scan="delete_declaration")
+            consumers = await self.consumers(name)
+            binders = [c for c in consumers if c.unavailable is None]
+            if binders:
+                names = ", ".join(sorted(f"{c.kind}:{c.name}" for c in binders if c.name))
+                raise DeclarationInUseError(
+                    f"state {name!r} is still bound by {names or 'a consumer'} — remove the binding(s) first"
+                )
+            await self._store.delete_declaration(name)
 
     async def stats(self, name: str) -> dict[str, Any]:
         """``{records, per_field, per_kind, consumers}`` for the listing."""

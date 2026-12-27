@@ -168,10 +168,13 @@ async def stack_pause_index(stack: TaiStack) -> AsyncIterator[ParkIndex]:
 
 @contextlib.asynccontextmanager
 async def held_drive(stack: TaiStack, interaction_id: str) -> AsyncIterator[None]:
-    """Hold the drive lease of the step ``interaction_id`` paused, as the worker that drives it holds it."""
+    """Hold the drive lease of the step ``interaction_id`` paused, once it is indexed, as its driving worker does."""
     async with stack_pause_index(stack) as index:
-        entry = await index.read_entry(interaction_id)
-        assert entry is not None, interaction_id
+        entry = await wait_for_async(
+            lambda: index.read_entry(interaction_id),
+            deadline=SESSION_DEADLINE,
+            message=f"the pause of {interaction_id} was never indexed",
+        )
         async with index.claim(entry["thread_key"], entry["superstep_id"]):
             yield
 

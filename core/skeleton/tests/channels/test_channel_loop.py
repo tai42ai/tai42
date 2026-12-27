@@ -940,11 +940,9 @@ async def test_cancelled_delivery_is_never_retried(wired, monkeypatch, register_
     assert await wired.store.count_open(wired.fake) == 0
 
 
-async def test_hung_delivery_that_recorded_an_answer_times_out_at_the_budget(wired, register_channel):
-    # The reply lands while deliver is still hanging, then the hang consumes the
-    # rest of the ONE ask budget. The answer wait gets what is left — nothing — so
-    # the ask times out at the budget rather than blocking past it (the durable
-    # answered state remains, but this caller is not held open beyond its deadline).
+async def test_hung_delivery_that_recorded_an_answer_in_time_returns_it(wired, register_channel):
+    # The reply lands while deliver is still hanging, then the hang consumes the rest of the
+    # ONE ask budget: the answer was given in time, so the ask returns it.
     class AnswerThenHang(DeliverOnlyChannel):
         async def deliver(self, delivery: ChannelDelivery) -> SendOutcome:
             resp = await router.callback(
@@ -955,8 +953,27 @@ async def test_hung_delivery_that_recorded_an_answer_times_out_at_the_budget(wir
             return self.outcome(delivery, [])
 
     register_channel("hang", AnswerThenHang())
-    with pytest.raises(InteractionTimeoutError, match="an answer was recorded after the budget"):
-        await ask("q", channel="hang", timeout=0.3)
+    assert await ask("q", channel="hang", timeout=0.3) == AskAnswer(answer="fast", reply_to=None, params=None)
+
+
+async def test_an_answer_taken_after_the_deadline_is_returned_by_a_last_read_still_open(
+    wired, monkeypatch, fake_channel
+):
+    # The door takes an answer until the question is removed, which the asker does after its last read.
+    read = InteractionStore.wait_for_reply
+
+    async def answered_late(self, *args, **kwargs):
+        delivery = fake_channel.deliveries[0]
+        assert await condition_holds_within_bound(lambda: datetime.now(UTC) > delivery.timeout_at)
+        resp = await router.callback(
+            make_request("POST", path_params={"ticket": _ticket(delivery)}, body=b'{"answer": "late"}')
+        )
+        assert response_data(resp)["status"] == "answered"
+        return await read(self, *args, **kwargs)
+
+    monkeypatch.setattr(InteractionStore, "wait_for_reply", answered_late)
+
+    assert await ask("q", channel="fake", timeout=0.1) == AskAnswer(answer="late", reply_to=None, params=None)
 
 
 # -- one budget for the whole ask: delivery time shrinks the answer wait --------
@@ -1025,9 +1042,9 @@ async def test_delivery_that_eats_the_budget_times_out_without_a_forever_wait(wi
         await ask("q", channel="budgeteater", timeout=budget)
 
     assert await wired.store.count_open(wired.fake) == 0  # pruned
-    # BLPOP is never asked to block forever: the wait is either skipped (the host spent
-    # the remainder before the wait) or handed the shrunken remainder — never a
-    # non-positive value, never more than the delivery left.
+    # BLPOP is never asked to block forever: the wait is handed the shrunken remainder —
+    # never a non-positive value, never more than the delivery left.
+    assert timeouts
     assert all(0 < t <= left_after_delivery for t in timeouts)
 
 

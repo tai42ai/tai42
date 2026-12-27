@@ -117,3 +117,23 @@ async def test_a_deeper_answer_is_refused_and_its_question_stays_open(store, fak
     state = await store.get_state(fake_redis, parked.interaction_id)
     assert state is not None
     assert (state.status, state.response) == ("pending", None)
+
+
+async def test_a_failed_end_is_listed_with_its_error_and_a_finished_one_with_its_result(store, fake_redis) -> None:
+    for run, status in (("run-1", "finished"), ("run-2", "failed")):
+        await store.add_outcome(
+            fake_redis,
+            completion_id=run,
+            interaction_id=f"i-{run}",
+            status=status,
+            result={"of": run},
+            candidates=_SUBJECT,
+            retention_ttl=60,
+        )
+
+    listed = await store.list_parked_for(fake_redis, _SUBJECT)
+
+    assert sorted(listed, key=lambda entry: entry["id"]) == [
+        {"id": "run-1", "status": "finished", "result": {"of": "run-1"}},
+        {"id": "run-2", "status": "failed", "error": {"of": "run-2"}},
+    ]

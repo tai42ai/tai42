@@ -1,6 +1,6 @@
-"""The rendering layer resolves the subject's locale: a stored template resolves to its
-per-locale variant down a declared fallback chain (refusing loudly when none exists), and
-the ``list_format`` filter formats a sequence with that locale's CLDR patterns."""
+"""A stored template resolves to its variant in the first language of the list that has one, then to the
+bare id, and is refused loudly when none exists; the ``list_format`` filter formats a sequence with the
+first language's CLDR patterns."""
 
 from __future__ import annotations
 
@@ -41,31 +41,37 @@ async def test_locale_variant_chain_prefers_specific_then_language_then_default(
             "welcome@he-IL": "shalom israel",
         }
     )
-    assert await manager.render_by_id("welcome", locale="he-IL") == "shalom israel"
-    assert await manager.render_by_id("welcome", locale="he") == "shalom"
+    assert await manager.render_by_id("welcome", locales=("he-IL", "he")) == "shalom israel"
+    assert await manager.render_by_id("welcome", locales=("he",)) == "shalom"
     # No he-IL variant present -> falls back to the language variant.
     manager2 = _manager({"welcome": "default", "welcome@he": "shalom"})
-    assert await manager2.render_by_id("welcome", locale="he-IL") == "shalom"
+    assert await manager2.render_by_id("welcome", locales=("he-IL", "he")) == "shalom"
     # No locale variant at all -> the bare default variant is the last chain link.
-    assert await manager2.render_by_id("welcome", locale="en-US") == "default"
+    assert await manager2.render_by_id("welcome", locales=("en-US", "en")) == "default"
+
+
+async def test_the_languages_are_tried_in_their_order_before_the_bare_id() -> None:
+    manager = _manager({"welcome": "default", "welcome@it": "ciao", "welcome@he": "shalom"})
+    assert await manager.render_by_id("welcome", locales=("de-CH", "de", "it", "he")) == "ciao"
+    assert await manager.render_by_id("welcome", locales=("he", "it")) == "shalom"
 
 
 async def test_no_variant_and_no_default_refuses_loudly() -> None:
     manager = _manager({"welcome@fr": "bonjour"})
     with pytest.raises(TemplateNotFoundError, match=r"welcome.*he"):
-        await manager.render_by_id("welcome", locale="he")
+        await manager.render_by_id("welcome", locales=("he",))
 
 
 async def test_none_locale_renders_bare_template_unchanged() -> None:
     manager = _manager({"welcome": "hi {{ name }}", "welcome@he": "shalom"})
-    assert await manager.render_by_id("welcome", {"name": "Ada"}, locale=None) == "hi Ada"
+    assert await manager.render_by_id("welcome", {"name": "Ada"}, locales=()) == "hi Ada"
 
 
 async def test_list_format_uses_the_render_locale() -> None:
     manager = _manager({})
     text = TemplatedText(content="{{ x | list_format }}", kwargs={"x": ["a", "b", "c"]})
-    he = await manager.render_templated_text(text, "he")
-    en = await manager.render_templated_text(text, "en")
+    he = await manager.render_templated_text(text, ("he",))
+    en = await manager.render_templated_text(text, ("en", "he"))
     assert he != en
     assert "and" in en
 
@@ -74,7 +80,7 @@ async def test_list_format_without_a_locale_raises() -> None:
     manager = _manager({})
     with pytest.raises(TemplateBodyError, match=r"^is not a renderable template: .*needs the subject's locale"):
         await manager.render_templated_text(
-            TemplatedText(content="{{ x | list_format }}", kwargs={"x": ["a", "b"]}), None
+            TemplatedText(content="{{ x | list_format }}", kwargs={"x": ["a", "b"]}), ()
         )
 
 
@@ -82,7 +88,7 @@ async def test_list_format_unknown_locale_raises() -> None:
     manager = _manager({})
     with pytest.raises(TemplateBodyError, match=r"^is not a renderable template: .*no CLDR list patterns"):
         await manager.render_templated_text(
-            TemplatedText(content="{{ x | list_format }}", kwargs={"x": ["a", "b"]}), "zz"
+            TemplatedText(content="{{ x | list_format }}", kwargs={"x": ["a", "b"]}), ("zz",)
         )
 
 
@@ -90,5 +96,5 @@ async def test_reserved_locale_context_key_collision_raises() -> None:
     manager = _manager({})
     with pytest.raises(TemplateBodyError, match=r"^is not a renderable template: .*reserved render variable"):
         await manager.render_templated_text(
-            TemplatedText(content="{{ ok }}", kwargs={"_tai_locale": "he", "ok": "x"}), "he"
+            TemplatedText(content="{{ ok }}", kwargs={"_tai_locale": "he", "ok": "x"}), ("he",)
         )

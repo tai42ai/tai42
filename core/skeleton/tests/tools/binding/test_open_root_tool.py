@@ -12,11 +12,13 @@ import asyncio
 from typing import Any
 
 import pytest
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from tai42_kit.utils.data.json_schema_util import json_schema_to_pydantic_model
 
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.exceptions.exceptions import TaiValidationError
 from tai42_skeleton.manifest import Manifest
+from tai42_skeleton.tools.adapters.input_root import input_root
 from tai42_skeleton.tools.binding.schema import _derive_output_schema
 from tai42_skeleton.tools.tool_errors import ToolArgumentsRefusedError
 
@@ -78,3 +80,27 @@ def test_the_output_schema_of_an_open_root_function_is_derived() -> None:
 
     assert schema is not None
     assert schema["properties"] == {"total": {"type": "integer"}}
+
+
+def test_the_extra_values_type_of_an_open_root_is_read_without_its_named_union_field() -> None:
+    fields: dict[str, Any] = {"block": ("Block", ...)}
+    extra_values: dict[str, Any] = {"__pydantic_extra__": (dict[str, int], Field(init=False))}
+    root = create_model("PostArguments", __config__=ConfigDict(extra="allow"), **extra_values, **fields)
+    root.model_rebuild(_types_namespace={"Block": str | int})
+    untyped = create_model("Untyped", __config__=ConfigDict(extra="allow"), **fields)
+
+    assert input_root(root, "post").extra_type is int
+    assert input_root(untyped, "post").extra_type is Any
+
+
+def test_the_extra_values_type_of_a_root_built_from_a_schema_is_read() -> None:
+    schema = {
+        "type": "object",
+        "properties": {"a": {"type": "string"}},
+        "additionalProperties": {"type": "integer"},
+    }
+
+    root = input_root(json_schema_to_pydantic_model(schema, "Post"), "post")
+
+    assert set(root.fields) == {"a"}
+    assert root.extra_type is int

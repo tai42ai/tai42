@@ -9,12 +9,16 @@ verbatim, and that ``import_section`` validates the importer's result into a
 
 from __future__ import annotations
 
+import math
+from typing import Any
+
 import pytest
 from tai42_contract.backup import BackupSectionInfo, BackupSectionReport
 
 from tai42_skeleton.backup.registry import (
     BackupRegistry,
     BackupSectionReportError,
+    _empty_report,
     defer_to_import_end,
     import_mode,
     take_deferred_imports,
@@ -83,6 +87,59 @@ async def test_import_section_refuses_wrong_shape_naming_the_section():
     registry = BackupRegistry()
     registry.register_section("s", lambda: None, lambda _p: {"created": 1, "bogus": True})
     with pytest.raises(BackupSectionReportError, match="'s'"):
+        await registry.import_section("s", {})
+
+
+async def test_a_report_changed_after_it_was_made_is_refused_naming_the_section():
+    registry = BackupRegistry()
+
+    def _importer(_payload: Any) -> BackupSectionReport:
+        report = BackupSectionReport(created=1)
+        broken: list[Any] = report.errors
+        broken.append(ValueError("a row was refused"))
+        return report
+
+    registry.register_section("s", lambda: None, _importer)
+    with pytest.raises(BackupSectionReportError, match="'s'"):
+        await registry.import_section("s", {})
+
+
+@pytest.mark.parametrize(
+    "detail", [object(), math.nan, math.inf, "\ud800"], ids=["an object", "nan", "an infinity", "a lone surrogate"]
+)
+async def test_a_report_whose_details_have_no_json_is_refused_naming_the_section(detail: Any):
+    registry = BackupRegistry()
+    registry.register_section("s", lambda: None, lambda _p: BackupSectionReport(details={"rows": [detail]}))
+    with pytest.raises(BackupSectionReportError, match="'s'"):
+        await registry.import_section("s", {})
+
+
+async def test_an_importer_that_raises_part_way_answers_the_report_it_had_made_with_its_error():
+    registry = BackupRegistry()
+
+    async def _importer(_payload: Any) -> BackupSectionReport:
+        report = _empty_report()
+        report.created += 2
+        report.errors.append("row 'c': refused")
+        report.skipped += 1
+        raise ConnectionError("the store is down")
+
+    registry.register_section("s", lambda: None, _importer)
+    assert await registry.import_section("s", {}) == BackupSectionReport(
+        created=2, skipped=1, errors=["row 'c': refused", "the store is down"], details={"skipped_existing": 0}
+    )
+
+
+async def test_an_importer_that_raises_before_it_made_a_report_raises_whatever_ran_before_it():
+    registry = BackupRegistry()
+
+    async def _fails(_payload: Any) -> BackupSectionReport:
+        raise ConnectionError("the store is down")
+
+    registry.register_section("made", lambda: None, lambda _p: _empty_report())
+    registry.register_section("s", lambda: None, _fails)
+    await registry.import_section("made", {})
+    with pytest.raises(ConnectionError, match="the store is down"):
         await registry.import_section("s", {})
 
 

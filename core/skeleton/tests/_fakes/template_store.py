@@ -35,7 +35,7 @@ class RecordingTemplateStore:
         async with standing:
             self.deleted.append(path)
 
-    async def render_templated_text(self, text: TemplatedText, locale: str | None = None) -> str:
+    async def render_templated_text(self, text: TemplatedText, locales: tuple[str, ...] = ()) -> str:
         return f"rendered:{text.id or text.content}:{text.kwargs}"
 
     def clear_cache(self) -> None:

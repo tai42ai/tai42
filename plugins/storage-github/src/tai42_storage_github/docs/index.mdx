@@ -38,7 +38,9 @@ allows 60 of them an hour without a token and 5000 with one.
 </Warning>
 
 A whole read and a stat are one REST call each, made at the configured branch, so
-they answer the branch as it is right after a write. A ranged read resolves the
+they answer the branch as it is right after a write. A missing file costs one call more:
+GitHub answers 404 for a repository or branch it will not show as well, so the branch is
+resolved before the file is reported missing. A ranged read resolves the
 branch's head commit (one REST call) and then reads the raw content host at that
 commit with a `Range` header; reading at the commit, never at the branch name,
 means it never serves a cached copy of an older version.

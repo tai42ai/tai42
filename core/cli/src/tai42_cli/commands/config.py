@@ -323,9 +323,10 @@ def delete_profile(ctx: typer.Context, name: Annotated[str, typer.Argument(help=
 @profile_app.command("diff")
 @covers(("POST", "/api/config/profiles/{name}/diff"))
 def diff_profile(ctx: typer.Context, name: Annotated[str, typer.Argument(help="Profile name.")]) -> None:
-    """Preview a profile against the CURRENT stored env — ``{added, removed, changed, recycle_keys, refused_keys}``.
+    """Preview a profile against the CURRENT stored env — ``{added, removed, changed, recycle_keys}``.
 
-    Values are real; this is a preview, not the apply report.
+    ``recycle_keys`` are the changed keys that restart a worker. Values are real; this is a preview, not the
+    apply report, and it lists no refusal: the apply checks the profile again before it changes anything.
 
     Example: ``tai config profile diff staging``
     """

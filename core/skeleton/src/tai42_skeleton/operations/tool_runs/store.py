@@ -89,9 +89,9 @@ class ToolRunStore:
     ) -> None:
         """Persist a new ``running`` record, prime its liveness key, and index it in the recent-runs ZSET.
 
-        Trims the ZSET to the newest ``recent_runs_limit`` members. The record hash and the
-        index both carry the record TTL (``result_ttl_seconds``) so a tool that stops being run
-        eventually drops its index; the liveness key carries ``liveness_ttl_seconds``.
+        Trims the ZSET to the newest ``recent_runs_limit`` members. The liveness key carries
+        ``liveness_ttl_seconds``; the record hash and the index outlive it by ``result_ttl_seconds``,
+        so a tool that stops being run eventually drops its index.
 
         ``principal`` is the account the run acts as and ``key`` the minted key it acts as
         (``None`` on an account-bound run); each present one is stamped onto the record. Where
@@ -132,25 +132,71 @@ class ToolRunStore:
             record["state_context"] = json.dumps(state_context.model_dump(mode="json"))
         pipe = r.pipeline()
         pipe.hset(run_key, mapping=record)
-        pipe.expire(run_key, result_ttl_seconds)
-        pipe.set(self.liveness_key(run_id), "1", ex=liveness_ttl_seconds)
         pipe.zadd(recent_key, {run_id: score})
         # Trim to the newest N: rank 0..-(limit+1) is every member older than the
         # newest ``limit`` (lowest-scored first), removed in one call.
         pipe.zremrangebyrank(recent_key, 0, -(recent_runs_limit + 1))
-        pipe.expire(recent_key, result_ttl_seconds)
         if key is not None:
-            # The per-key index mirrors the shared index's shape exactly (same bound, same
-            # TTL) so a restricted key's own window stays complete.
+            # The per-key index mirrors the shared index's shape exactly (same bound) so a
+            # restricted key's own window stays complete.
             key_index = self.recent_key(tool_name, key)
             pipe.zadd(key_index, {run_id: score})
             pipe.zremrangebyrank(key_index, 0, -(recent_runs_limit + 1))
-            pipe.expire(key_index, result_ttl_seconds)
+        self._keep_alive(
+            pipe,
+            run_id,
+            tool_name=tool_name,
+            key=key,
+            result_ttl_seconds=result_ttl_seconds,
+            liveness_ttl_seconds=liveness_ttl_seconds,
+        )
         await pipe.execute()
 
-    async def refresh_liveness(self, r: Any, run_id: str, ttl: int) -> None:
-        """Re-prime ``run_id``'s liveness key with a fresh ``ttl``."""
-        await r.set(self.liveness_key(run_id), "1", ex=ttl)
+    def _keep_alive(
+        self,
+        pipe: Any,
+        run_id: str,
+        *,
+        tool_name: str,
+        key: str | None,
+        result_ttl_seconds: int,
+        liveness_ttl_seconds: int,
+    ) -> None:
+        """Queue on ``pipe`` a fresh life for a running run's liveness key, record and index entries.
+
+        The record and the indexes outlive the liveness key by ``result_ttl_seconds``.
+        """
+        life = liveness_ttl_seconds + result_ttl_seconds
+        pipe.set(self.liveness_key(run_id), "1", ex=liveness_ttl_seconds)
+        pipe.expire(self.run_key(run_id), life)
+        pipe.expire(self.recent_key(tool_name), life)
+        if key is not None:
+            pipe.expire(self.recent_key(tool_name, key), life)
+
+    async def refresh_liveness(
+        self,
+        r: Any,
+        run_id: str,
+        *,
+        tool_name: str,
+        key: str | None,
+        result_ttl_seconds: int,
+        liveness_ttl_seconds: int,
+    ) -> None:
+        """Renew ``run_id``'s liveness key, its record and its index entries, in one round trip.
+
+        ``key`` is the minted key the run acts as, whose per-key index holds it (``None`` for none).
+        """
+        pipe = r.pipeline()
+        self._keep_alive(
+            pipe,
+            run_id,
+            tool_name=tool_name,
+            key=key,
+            result_ttl_seconds=result_ttl_seconds,
+            liveness_ttl_seconds=liveness_ttl_seconds,
+        )
+        await pipe.execute()
 
     async def mark_terminal_if_running(self, r: Any, run_id: str, fields: dict[str, str], ttl: int) -> bool:
         """Compare-and-set terminal write, applied only while the stored ``status`` is still ``running``.

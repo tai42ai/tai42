@@ -1,22 +1,23 @@
-"""The conversation turn carries the subject's locale onto the payload's subject block and
-the ambient state context, resolving person-stored over channel-supplied over the route's
-operator-declared default over none — so the rendering layer resolves a language the run
-never selects."""
+"""The one order of a conversation's languages, and what a turn carries of it to its target."""
 
 from __future__ import annotations
 
 import time
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
+import pytest
 from tai42_contract.conversations import ChannelConversationRoute, ConversationRoute, Person, PersonAddress
 
+from tai42_skeleton.conversations import cache
+from tai42_skeleton.conversations.language import conversation_locales
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus
 from tai42_skeleton.conversations.turn.context import (
     _conversation_state_context,
-    _resolved_locale,
     _turn_block,
 )
 
+from .._fakes.stated_languages import StatedLanguages
 from .conftest import NO_REPLY_WINDOW, NO_UNSEEN
 
 
@@ -71,54 +72,64 @@ def _person(locale: str | None) -> Person:
     )
 
 
-def test_resolved_locale_prefers_person_over_channel_over_route_over_none() -> None:
-    # A person's stored locale wins over every other source, route default included.
-    assert _resolved_locale(_person("en"), _record("he"), _route("fr")) == "en"
-    # A per-turn channel hint wins over the route default (person absent).
-    assert _resolved_locale(_person(None), _record("he"), _route("fr")) == "he"
-    assert _resolved_locale(None, _record("he"), _route("fr")) == "he"
-    # No person, no per-turn hint: the route's operator-declared default fills.
-    assert _resolved_locale(_person(None), _record(None), _route("fr")) == "fr"
-    assert _resolved_locale(None, _record(None), _route("fr")) == "fr"
-    # No source at all: the explicit "no locale known" the renderer never defaults away.
-    assert _resolved_locale(_person(None), _record(None), _route()) is None
+@pytest.fixture
+def stated(monkeypatch):
+    """What the run stated per thread; empty until a test states something."""
+    records = StatedLanguages()
+    manager = SimpleNamespace(records=records)
+    monkeypatch.setattr(cache, "get_conversations_manager", lambda: manager)
+    return records.by_thread
 
 
-def test_route_default_fills_a_channel_turn_with_no_per_turn_locale() -> None:
-    # A channel turn that supplies no per-turn locale (WhatsApp/Twilio/Slack) and no stored
-    # contact override renders templated parts in the route's declared language, not English.
+async def _locales(*, person: str | None, hint: str | None, route: str | None) -> tuple[str, ...]:
+    return await conversation_locales(_route(route), thread_id="th", person=_person(person), inbound_locale=hint)
+
+
+async def test_the_languages_are_the_stated_the_person_s_the_message_s_and_the_route_s_in_this_order(stated) -> None:
+    stated["th"] = "de"
+    assert await _locales(person="en", hint="he", route="fr") == ("de", "en", "he", "fr")
+    del stated["th"]
+    assert await _locales(person="en", hint="he", route="fr") == ("en", "he", "fr")
+    assert await _locales(person=None, hint="he", route="fr") == ("he", "fr")
+    assert await _locales(person=None, hint=None, route="fr") == ("fr",)
+    assert await _locales(person=None, hint=None, route=None) == ()
+
+
+async def test_each_language_is_followed_by_its_shorter_forms_and_named_once(stated) -> None:
+    stated["th"] = "de-CH"
+    assert await _locales(person="de", hint="zh-Hant-TW", route="de-CH") == (
+        "de-CH",
+        "de",
+        "zh-Hant-TW",
+        "zh-Hant",
+        "zh",
+    )
+
+
+async def test_another_thread_s_stated_language_is_not_read(stated) -> None:
+    stated["other"] = "de"
+    assert await _locales(person=None, hint=None, route="fr") == ("fr",)
+
+
+async def test_a_conversation_with_no_route_and_no_person_keeps_its_message_s_language(stated) -> None:
+    assert await conversation_locales(None, thread_id="th", person=None, inbound_locale="he-IL") == ("he-IL", "he")
+
+
+@pytest.mark.parametrize(("locales", "locale"), [(("he-IL", "he", "fr"), "he-IL"), ((), None)])
+def test_the_payload_s_subject_and_the_state_context_carry_the_languages(locales, locale) -> None:
     block = _turn_block(
         _record(None),
-        _route("fr"),
+        _route(),
         person=_person(None),
         thread_id="th",
         reply_window=NO_REPLY_WINDOW,
         unseen=NO_UNSEEN,
+        locales=locales,
     )
     subject = block["subject"]
     assert isinstance(subject, dict)
-    assert subject["locale"] == "fr"
+    assert subject["locale"] == locale
 
-
-def test_turn_block_subject_carries_locale() -> None:
-    block = _turn_block(
-        _record("he"), _route(), person=_person(None), thread_id="th", reply_window=NO_REPLY_WINDOW, unseen=NO_UNSEEN
-    )
-    subject = block["subject"]
-    assert isinstance(subject, dict)
-    assert subject["locale"] == "he"
-
-
-def test_state_context_candidates_carry_locale() -> None:
-    ctx = _conversation_state_context(_route(), _record("he"), _person(None), actor="u")
-    assert ctx.candidates is not None
-    assert ctx.candidates.locale == "he"
-    ctx_none = _conversation_state_context(_route(), _record(None), None, actor="u")
-    assert ctx_none.candidates is not None
-    assert ctx_none.candidates.locale is None
-
-
-def test_state_context_candidates_fall_back_to_route_default() -> None:
-    ctx = _conversation_state_context(_route("fr"), _record(None), _person(None), actor="u")
-    assert ctx.candidates is not None
-    assert ctx.candidates.locale == "fr"
+    context = _conversation_state_context(_route(), _record(None), _person(None), locales=locales, actor="u")
+    assert context.candidates is not None
+    assert context.candidates.locales == locales

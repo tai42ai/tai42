@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from tai42_contract.conversations import ReplyTexts
+from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import persons as persons_module
 from tai42_skeleton.conversations import turn as turn_module
@@ -41,7 +41,7 @@ def _routes(**reply_texts):
     route_a = pairing_channel_route(route_name="line-a", our_identity="+15550001111")
     route_b = pairing_channel_route(route_name="line-b", our_identity="+15550009999")
     if reply_texts:
-        route_b = route_b.model_copy(update={"reply_texts": ReplyTexts(**reply_texts)})
+        route_b = route_b.model_copy(update={"reply_texts": reply_texts_in("es", **reply_texts), "locale": "es"})
     return route_a, route_b
 
 

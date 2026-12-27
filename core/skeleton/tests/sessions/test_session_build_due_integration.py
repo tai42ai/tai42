@@ -189,3 +189,11 @@ async def test_a_fork_s_build_is_handed_the_source_s_built_and_started_documents
     assert _builds(world)[-1] == "build 2 after [1, 2]"
     assert await _versions(forked) == (2, 2, [])
     assert await _versions(source) == (2, 1, [2])
+
+
+async def test_a_move_after_a_failed_move_names_the_version_the_failed_one_set(world: SessionWorld) -> None:
+    session_id = await _v2_failed_part_way(world)
+    await _new_version(world, "v3")
+    await _moved(world, session_id, 3, moves=1)
+    (moved,) = await world.events_named(session_id, "session.agent_version")
+    assert moved.data == {"from": 2, "to": 3}

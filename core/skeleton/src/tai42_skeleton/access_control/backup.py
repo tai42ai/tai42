@@ -2,9 +2,10 @@
 
 The export carries every route mapping (public ones included), the dynamic-route
 patterns, every principal with its own policy row, and every provisioned key merged with
-its policy. The import restores principals first (so a token's owner exists), then the
-route mappings, then the tokens, through :mod:`~tai42_skeleton.access_control.management` and
-(for the keys) :mod:`~tai42_skeleton.access_control.api_key_lifecycle`.
+its policy. The import restores the route mappings first (so every scope a policy names has
+its routes), then the principals (so a token's owner exists), then the tokens, through
+:mod:`~tai42_skeleton.access_control.management` and (for the keys)
+:mod:`~tai42_skeleton.access_control.api_key_lifecycle`.
 The whole import runs inside :func:`~tai42_skeleton.access_control.policy_version.policy_write_batch`,
 so the policy cache is invalidated once at the end — and still when a write part-way raises.
 """
@@ -16,14 +17,14 @@ from types import MappingProxyType
 from typing import Any, Final
 
 from pydantic import ValidationError
-from tai42_contract.access_control import OWNER_USER_ID_CLAIM
+from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.template import TemplatedText
 from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.access_control import api_key_lifecycle, management, policy_version
 from tai42_skeleton.access_control.settings import access_control_settings
-from tai42_skeleton.access_control.user import DeploymentPrincipalAdminError
+from tai42_skeleton.access_control.user import DEPLOYMENT_KIND, DeploymentPrincipalAdminError
 from tai42_skeleton.backup.registry import BackupMode, _empty_report
 
 # The policy a principal with no policy row exports, and the body a restored principal
@@ -70,8 +71,16 @@ async def export_access_control() -> dict[str, Any]:
     }
 
 
+async def _standing_owner_id() -> str | None:
+    """The id of the deployment's owner, the principal nobody created; ``None`` where none stands."""
+    for principal in await management.list_principals():
+        if principal["created_by"] is None and principal["kind"] != DEPLOYMENT_KIND:
+            return principal["user_id"]
+    return None
+
+
 async def _restore_principals(payload: dict[str, Any], report: BackupSectionReport) -> None:
-    """Restore principals FIRST so the token restore below finds every owner provisioned.
+    """Restore the principals, so the token restore finds every owner provisioned.
 
     Each principal's own policy row (the fingerprint-less role policy) travels with it, and its
     row, its policy and its ``disabled`` flag land in one transaction. An existing principal is
@@ -82,6 +91,9 @@ async def _restore_principals(payload: dict[str, Any], report: BackupSectionRepo
     on the deployment's own principal leave nothing of the principal. The deployment's own
     principal restores from its archive row as any other.
 
+    A deployment has one owner, the principal nobody created. Where one stands, the archive's
+    owner restores as a principal the standing owner added, with its own policy and keys.
+
     A principal whose policy row already exists in Postgres (but whose principal row does
     not — a Redis-only loss recovered from a surviving Postgres) keeps the live policy: the
     policy rows in Postgres are the source of truth, matching the token restore, so the
@@ -89,11 +101,13 @@ async def _restore_principals(payload: dict[str, Any], report: BackupSectionRepo
     ``disabled`` flag is then applied with the raw flip (no last-admin count), enabled or
     disabled: it is the authority, and the flip writes the policy's ``disabled`` projection
     from it whatever the archived or surviving policy carried. The flag lands with the
-    principal, before the route and token steps, so a later failure never leaves an archived
+    principal, before the token step, so a later failure never leaves an archived
     disabled principal enabled; the token restore re-mints its keys onto it while it stays
     disabled.
     """
-    for principal in payload.get("principals") or []:
+    archived = payload.get("principals") or []
+    owner_id = await _standing_owner_id() if archived else None
+    for principal in archived:
         user_id = principal.get("user_id")
         if not isinstance(user_id, str) or not user_id:
             report.errors.append(f"principal with missing or empty user_id: {user_id!r}")
@@ -102,12 +116,14 @@ async def _restore_principals(payload: dict[str, Any], report: BackupSectionRepo
         if await management.get_principal(user_id) is not None:
             report.details["skipped_existing"] += 1
             continue
+        created_by = principal.get("created_by")
+        names_owner = created_by is None and principal.get("kind") != DEPLOYMENT_KIND
         try:
             await management.restore_principal(
                 user_id,
                 principal["kind"],
                 principal["display_name"],
-                principal.get("created_by"),
+                owner_id if names_owner else created_by,
                 principal.get("policy") or _default_policy_body(),
                 bool(principal.get("disabled")),
             )
@@ -115,6 +131,8 @@ async def _restore_principals(payload: dict[str, Any], report: BackupSectionRepo
             report.errors.append(f"principal {user_id!r}: {exc}")
             report.skipped += 1
             continue
+        if names_owner and owner_id is None:
+            owner_id = user_id
         report.created += 1
 
 
@@ -156,10 +174,8 @@ async def import_access_control(payload: dict[str, Any], mode: BackupMode) -> Ba
     # Every write below records its change; the policy cache is invalidated once at the end,
     # and still when a write part-way raises.
     async with policy_version.policy_write_batch():
-        await _restore_principals(payload, report)
-
-        # Replay route -> scope mappings first so the token restore below finds every
-        # referenced scope already provisioned. Keyed by the canonical url the table holds:
+        # The route -> scope mappings go first: the principals and the tokens name scopes, and a
+        # scope with no route is refused. Keyed by the canonical url the table holds:
         # under ``skip`` an already-mapped url is left as it stands.
         marker = access_control_settings().public_resource_id
         # Read live mappings only when there are scopes to place; a token-only restore needs no store hit.
@@ -169,24 +185,25 @@ async def import_access_control(payload: dict[str, Any], mode: BackupMode) -> Ba
             if existed and mode == "skip":
                 report.details["skipped_existing"] += 1
                 continue
-            if scope_id == marker:
-                # The marker is a column value, not a scope: a public route restores through
-                # the dedicated pin writer, never ``add_url_to_scope``.
-                await management.pin_route_public(url, patterns.get(url))
-            else:
-                try:
+            try:
+                if scope_id == marker:
+                    # The marker is a column value, not a scope: a public route restores through
+                    # the dedicated pin writer, never ``add_url_to_scope``.
+                    await management.pin_route_public(url, patterns.get(url))
+                else:
                     await management.add_url_to_scope(scope_id, url, patterns.get(url))
-                except ValueError as exc:
-                    # A mapping the writer refuses (a route public by its own declaration,
-                    # the universal grant) is a loud per-url error; the rest restores.
-                    report.errors.append(f"route {url!r}: {exc}")
-                    report.skipped += 1
-                    continue
+            except ValueError as exc:
+                # A mapping its writer refuses (a page under a reserved prefix, a route public by
+                # its own declaration, the universal grant) is a loud per-url error; the rest restores.
+                report.errors.append(f"route {url!r}: {exc}")
+                report.skipped += 1
+                continue
             if existed:
                 report.updated += 1
             else:
                 report.created += 1
 
+        await _restore_principals(payload, report)
         await _restore_tokens(payload, report)
     return report
 
@@ -197,7 +214,8 @@ async def _restore_token(token: dict[str, Any], report: BackupSectionReport) -> 
     A user id with a live key or an account row is a clean ``skipped_existing``; an orphaned
     policy row (its identity record gone) is re-minted onto the surviving policy; a user id
     with no policy row is minted fresh with the owner threaded from the token's management
-    home. A token with no owner claim is an ownerless key row — a loud per-token error,
+    home and with the archived fingerprint, so what was bound to the key runs as the restored
+    one. A token with no owner claim is an ownerless key row — a loud per-token error,
     never re-minted ownerless.
     """
     user_id = token.get("user_id")
@@ -239,6 +257,7 @@ async def _restore_token(token: dict[str, Any], report: BackupSectionReport) -> 
                 # A key outlives its owner being disabled, so an archive can hold a disabled
                 # owner's key: it is re-minted onto the owner as restored, still disabled.
                 owner_may_be_disabled=True,
+                key_fingerprint=(token.get("policy_data") or {}).get(KEY_FINGERPRINT_CLAIM),
             )
     except ValueError as exc:
         # Per-token failure (collided id, absent scope, bad condition) surfaced loudly.

@@ -41,7 +41,7 @@ from tai42_agents.claude_code.engine.protocol import (
 
 from . import _claude_sdk_frames as frames
 from ._asynchronous import asynchronous, let_pass
-from ._claude_sdk_fake import Connected, Disconnected, Queried
+from ._claude_sdk_fake import SETTINGS_TAKEN, Connected, Disconnected, Queried, ScriptedClaude
 from ._claude_turn_engine import turn_frame
 from ._engine_conversation import SECRET
 from ._engine_home import (
@@ -52,13 +52,14 @@ from ._engine_home import (
     start_daemon,
     start_frame,
 )
-from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials, stuck
+from ._engine_life import ATTACH, CANCELLED, Holder, Life, a_first_turn, a_life, credentials, runs_turn, stuck
 from ._refused_removal import refuse_to_remove
 from ._session_home import enter_session_home
 from ._waits import DEADLINE_SECONDS, let_run, until, wait_until
 
 IDLE = HelloFrame(engine_id=ENGINE_ID, sdk_version=SDK_VERSION, state="idle", unanswered=[])
 PEER = {"kind": "peer", "name": "main"}
+NO_QUESTION = "the end of a question the engine does not hold: ask-1"
 
 
 @pytest.fixture(autouse=True)
@@ -260,46 +261,35 @@ async def test_a_question_gets_the_answer_of_the_id_it_was_raised_under() -> Non
 
 
 @asynchronous
-async def test_an_answer_to_no_question_is_the_running_turns_error() -> None:
-    async with a_life() as (life, holder):
-        holder.send(turn_frame(1))
-        uuid = await life.next_message()
-        holder.send(answer("a-1"))
-        await holder.taken("a-1")
-        life.claude.play(frames.result(uuid))
-        await holder.next(TurnDoneFrame)
-        assert holder.events()[0] == (1, "error", "the engine holds no question ask-1")
-
-
-@asynchronous
-async def test_an_answer_to_no_question_read_with_the_turns_frame_is_that_turns_error() -> None:
+async def test_an_answer_to_no_question_in_a_turn_is_logged_and_the_turn_goes_on(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
     async with a_life() as (life, holder):
         holder.send(turn_frame(1), answer("a-1"))
-        life.claude.play(frames.result(await life.next_message()))
+        uuid = await life.next_message()
+        holder.send(answer("a-2"))
+        await holder.taken("a-1", "a-2")
+        life.claude.play(frames.result(uuid))
         await holder.next(TurnDoneFrame)
-        assert holder.events() == [
-            (1, "error", "the engine holds no question ask-1"),
-            (1, "message.final", "done"),
-        ]
+        assert holder.events() == [(1, "message.final", "done")]
         assert not any(isinstance(frame, FailFrame) for frame in holder.read)
+        assert caplog.messages == [NO_QUESTION, NO_QUESTION]
 
 
+@pytest.mark.parametrize("is_behind_a_turn", [False, True])
 @asynchronous
-async def test_an_answer_to_no_question_behind_the_turns_end_fails_the_session() -> None:
+async def test_an_answer_to_no_question_outside_a_turn_is_logged_and_the_next_turn_runs(
+    caplog: pytest.LogCaptureFixture, is_behind_a_turn: bool
+) -> None:
     async with a_life() as (life, holder):
-        holder.is_acknowledging = False
-        await a_first_turn(life, holder)
+        if is_behind_a_turn:
+            await a_first_turn(life, holder)
         holder.send(answer("a-1"))
-        assert (await holder.next(FailFrame)).code == "unknown_ask"
-
-
-@asynchronous
-async def test_an_answer_to_no_question_outside_a_turn_fails_the_session() -> None:
-    async with a_life() as (_, holder):
-        holder.send(answer("a-1"))
-        failed = await holder.next(FailFrame)
-        assert failed == FailFrame(seq=1, code="unknown_ask", message="the engine holds no question ask-1")
         await holder.taken("a-1")
+        await runs_turn(life, holder, 2)
+        assert [event for event in holder.events() if event[0] == 2] == [(2, "message.final", "done")]
+        assert not any(isinstance(frame, FailFrame) for frame in holder.read)
+        assert caplog.messages == [NO_QUESTION]
 
 
 # --- A restart on new credentials -----------------------------------------------------------
@@ -354,6 +344,133 @@ async def test_a_restart_ends_the_interrupt_claude_code_had_not_answered() -> No
         holder.send(turn_frame(2))
         life.claude.play(frames.result(await life.next_message()))
         await holder.next(TurnDoneFrame, 2)
+
+
+# --- The settings a Claude Code runs on -----------------------------------------------------
+
+REFUSED = {
+    "sources": [{"source": "userSettings", "settings": {}}],
+    "errors": [
+        {
+            "file": "a-file",
+            "path": "includeCoAuthoredBy",
+            "message": "Expected boolean, but received string",
+        },
+        {"file": "a-file", "path": "cleanupPeriodDays", "message": "Expected number, but received string"},
+    ],
+}
+REFUSAL = (
+    "Claude Code refused its settings: includeCoAuthoredBy: Expected boolean, but received string; "
+    "cleanupPeriodDays: Expected number, but received string"
+)
+
+
+@asynchronous
+async def test_a_turn_on_settings_claude_code_dropped_fails_naming_each_fault_and_sends_no_message() -> None:
+    async with a_life() as (life, holder):
+        life.claude.answer("get_settings", REFUSED)
+        holder.send(turn_frame(1))
+        await holder.next(TurnDoneFrame)
+        assert holder.events() == [(1, "error", REFUSAL)]
+        (error,) = [frame.event.data for frame in holder.read if isinstance(frame, EventFrame)]
+        assert (error["code"], error["fails_turn"]) == ("engine_result_error", True)
+        assert [type(act) for act in life.claude.acts] == [Connected, Disconnected]
+
+        life.claude.answer("get_settings", SETTINGS_TAKEN)
+        await runs_turn(life, holder, 2)
+        assert holder.events()[1:] == [(2, "message.final", "done")]
+
+
+@pytest.mark.parametrize(
+    ("script", "said"),
+    [
+        (lambda claude: claude.refuse("get_settings", "not now"), "not now"),
+        (
+            lambda claude: claude.never_answer("get_settings"),
+            "no answer within TAI_AGENTS_CLAUDE_EXEC_TIMEOUT_SECONDS (5)",
+        ),
+    ],
+    ids=["refused", "unanswered"],
+)
+@asynchronous
+async def test_a_claude_code_that_does_not_tell_its_settings_fails_the_turn(
+    script: Callable[[ScriptedClaude], None], said: str
+) -> None:
+    async with a_life() as (life, holder):
+        script(life.claude)
+        holder.send(turn_frame(1))
+        await holder.next(TurnDoneFrame)
+        assert holder.events() == [(1, "error", f"Claude Code did not tell which settings it runs on: {said}")]
+        assert [type(act) for act in life.claude.acts] == [Connected, Disconnected]
+
+
+@asynchronous
+async def test_settings_dropped_at_a_restart_between_turns_are_told_first_on_the_next_turn() -> None:
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        life.claude.answer("get_settings", REFUSED)
+        holder.send(credentials("c-2", model="two"))
+        for _ in range(2):
+            await life.claude.next(Disconnected)
+        await life.acted()
+        assert holder.events() == [(1, "message.final", "done")]
+
+        life.claude.answer("get_settings", SETTINGS_TAKEN)
+        await runs_turn(life, holder, 2)
+        assert holder.events()[1:] == [(2, "error", REFUSAL), (2, "message.final", "done")]
+
+
+@asynchronous
+async def test_a_broken_settings_file_of_the_session_refuses_nothing() -> None:
+    async with a_life() as (life, holder):
+        life.claude.answer("get_settings", {**SETTINGS_TAKEN, "errors": REFUSED["errors"]})
+        await runs_turn(life, holder, 1)
+        assert holder.events() == [(1, "message.final", "done")]
+
+
+# --- The cost limit -------------------------------------------------------------------------
+
+
+async def _reaches_the_cost_limit(life: Life, holder: Holder, number: int) -> None:
+    ended = sum(isinstance(frame, TurnDoneFrame) for frame in holder.read)
+    holder.send(turn_frame(number))
+    uuid = await life.next_message()
+    life.claude.play(frames.error_result(uuid, subtype="error_max_budget_usd", errors=["Reached maximum budget"]))
+    await holder.next(TurnDoneFrame, ended + 1)
+
+
+@asynchronous
+async def test_the_reply_after_a_reached_cost_limit_runs_on_a_new_claude_code_and_the_one_after_it_on_that() -> None:
+    async with a_life() as (life, holder):
+        await a_first_turn(life, holder)
+        await _reaches_the_cost_limit(life, holder, 2)
+        await runs_turn(life, holder, 3)
+        await runs_turn(life, holder, 4)
+        assert (len(life.clients), life.disconnects()) == (2, 1)
+        assert holder.events()[1:] == [
+            (2, "error", "the turn ended at its bound: error_max_budget_usd"),
+            (3, "message.final", "done"),
+            (4, "message.final", "done"),
+        ]
+
+
+@asynchronous
+async def test_a_reached_cost_limit_ends_no_claude_code_with_background_work_open() -> None:
+    async with a_life() as (life, holder):
+        holder.send(turn_frame(1))
+        uuid = await life.next_message()
+        life.claude.play(
+            frames.agent_call("a"), frames.task_started("k", run_id="r", tool_use_id="a"), frames.result(uuid)
+        )
+        await holder.next(TurnDoneFrame)
+        await _reaches_the_cost_limit(life, holder, 2)
+        await _reaches_the_cost_limit(life, holder, 3)
+        assert (len(life.clients), life.disconnects()) == (1, 0)
+
+        life.claude.play(frames.task_notification("k", run_id="r", tool_use_id="a"))
+        await life.claude.next(Disconnected)
+        await runs_turn(life, holder, 4)
+        assert len(life.clients) == 2
 
 
 # --- A turn Claude Code ended on an error ---------------------------------------------------

@@ -5,10 +5,16 @@ Distributions are laid out the way pip leaves them and read from their installed
 
 from __future__ import annotations
 
+import importlib
 import sys
+from collections.abc import Callable
+from importlib.abc import Loader
+from importlib.machinery import ModuleSpec
 from pathlib import Path
+from types import ModuleType
 
 import pytest
+from tai42_kit.plugins import PLUGIN_SPEC_FILENAME
 from tests.db._hook_editable import DIST as HOOK_DIST
 from tests.db._hook_editable import lay_out as lay_out_hook_editable
 from tests.db._hook_editable import spec_yaml as hook_editable_spec
@@ -20,6 +26,7 @@ from tai42_skeleton.marketplace.installed_specs import (
     LocatedSpec,
     UnlocatablePackages,
     installed_plugin_specs,
+    located_package_root,
 )
 
 _SPEC = (
@@ -110,3 +117,132 @@ def test_a_malformed_spec_is_refused_naming_the_distribution(tmp_path: Path) -> 
     with pytest.raises(InstalledSpecError, match=refusal) as refused:
         _walk(site)
     assert isinstance(refused.value, MarketplaceError)
+
+
+def test_a_spec_holding_an_impossible_date_names_its_plugin(tmp_path: Path) -> None:
+    site = tmp_path / "site"
+    spec = _SPEC.replace("version: 1.0.0", "version: 2024-13-45")
+    _install(site, "acme-widget", {"acme_widget/__init__.py": "", "acme_widget/tai-plugin.yml": spec})
+    with pytest.raises(InstalledSpecError, match=r"acme-widget.*month must be in 1\.\.12"):
+        _walk(site)
+
+
+def test_a_namespace_packages_spec_is_located_before_its_import_as_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    code, described = tmp_path / "first" / "acme_widget", tmp_path / "second" / "acme_widget"
+    code.mkdir(parents=True)
+    described.mkdir(parents=True)
+    (code / "tools.py").write_text("", encoding="utf-8")
+    (described / PLUGIN_SPEC_FILENAME).write_text(_SPEC, encoding="utf-8")
+    monkeypatch.syspath_prepend(str(described.parent))
+    monkeypatch.syspath_prepend(str(code.parent))
+    monkeypatch.delitem(sys.modules, "acme_widget", raising=False)
+    try:
+        before = located_package_root("acme_widget")
+        assert before is not None
+        assert "acme_widget" not in sys.modules
+        importlib.import_module("acme_widget")
+        after = located_package_root("acme_widget")
+        assert after is not None
+        located = [Path(str(root.joinpath(PLUGIN_SPEC_FILENAME))) for root in (before, after)]
+        assert located == [described / PLUGIN_SPEC_FILENAME] * 2
+    finally:
+        sys.modules.pop("acme_widget", None)
+
+
+def _hollow_spec(fullname: str, location: str) -> ModuleSpec | None:
+    if fullname != "acme_hollow":
+        return None
+    spec = ModuleSpec(fullname, None, is_package=True)
+    spec.submodule_search_locations = [location]
+    return spec
+
+
+def _serve_by_a_sentinel(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve ``acme_hollow`` through a path hook answering a ``sys.path`` entry that is no directory."""
+    sentinel = "acme-hollow.__path_hook__"
+
+    class Finder:
+        @staticmethod
+        def find_spec(fullname: str, target: object = None) -> ModuleSpec | None:
+            return _hollow_spec(fullname, sentinel)
+
+    def hook(path: str) -> type[Finder]:
+        if path != sentinel:
+            raise ImportError
+        return Finder
+
+    monkeypatch.setattr(sys, "path_hooks", [*sys.path_hooks, hook])
+    monkeypatch.setattr(sys, "path", [*sys.path, sentinel])
+    monkeypatch.setattr(sys, "path_importer_cache", dict(sys.path_importer_cache))
+
+
+def _serve_at_a_virtual_location(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Serve ``acme_hollow`` through a finder whose one location lies under a file."""
+
+    class Finder:
+        @staticmethod
+        def find_spec(fullname: str, path: object = None, target: object = None) -> ModuleSpec | None:
+            return _hollow_spec(fullname, str(Path(__file__) / fullname))
+
+    monkeypatch.setattr(sys, "meta_path", [Finder, *sys.meta_path])
+
+
+@pytest.mark.parametrize("serve", [_serve_by_a_sentinel, _serve_at_a_virtual_location])
+def test_a_namespace_with_no_directory_portion_packages_no_spec_before_its_import_as_after(
+    monkeypatch: pytest.MonkeyPatch, serve: Callable[[pytest.MonkeyPatch], None]
+) -> None:
+    serve(monkeypatch)
+    importlib.invalidate_caches()
+    try:
+        assert located_package_root("acme_hollow") is None
+        assert "acme_hollow" not in sys.modules
+        importlib.import_module("acme_hollow")
+        assert located_package_root("acme_hollow") is None
+    finally:
+        sys.modules.pop("acme_hollow", None)
+
+
+def test_a_reader_with_files_is_read_whatever_its_class(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    package = tmp_path / "acme_duck"
+    package.mkdir()
+    (package / "tools.py").write_text("", encoding="utf-8")
+    (package / PLUGIN_SPEC_FILENAME).write_text(_SPEC, encoding="utf-8")
+
+    class Reader:
+        def files(self) -> Path:
+            return package
+
+    class PackageLoader(Loader):
+        def create_module(self, spec: ModuleSpec) -> None:
+            return None
+
+        def exec_module(self, module: ModuleType) -> None:
+            pass
+
+        def get_resource_reader(self, name: str) -> Reader:
+            return Reader()
+
+    class Finder:
+        @staticmethod
+        def find_spec(fullname: str, path: object = None, target: object = None) -> ModuleSpec | None:
+            if fullname != "acme_duck":
+                return None
+            spec = ModuleSpec(fullname, PackageLoader(), is_package=True)
+            spec.submodule_search_locations = [str(package)]
+            return spec
+
+    monkeypatch.setattr(sys, "meta_path", [Finder, *sys.meta_path])
+    monkeypatch.delitem(sys.modules, "acme_duck", raising=False)
+    try:
+        before = located_package_root("acme_duck")
+        assert before is not None
+        assert "acme_duck" not in sys.modules
+        importlib.import_module("acme_duck")
+        after = located_package_root("acme_duck")
+        assert after is not None
+        located = [Path(str(root.joinpath(PLUGIN_SPEC_FILENAME))) for root in (before, after)]
+        assert located == [package / PLUGIN_SPEC_FILENAME] * 2
+    finally:
+        sys.modules.pop("acme_duck", None)

@@ -60,7 +60,7 @@ from tai42_skeleton.routers.paths import AUTH_API_PREFIX
 # :func:`_self_service_route_clauses`), so the platform names no route here — its own or a
 # provider's. The admin-only mutation fence is the route action-class (enforced in code), not
 # composed here.
-_EDITOR_FIXED_CARVE = f"((.request.path | startswith({json.dumps(AUTH_API_PREFIX)})) | not)"
+_EDITOR_FIXED_CARVE = f"((.request.path | test({json.dumps(f'^{re.escape(AUTH_API_PREFIX)}(/|$)')})) | not)"
 
 # The methods a viewer's read-only ceiling admits on any surface.
 _READ_METHODS = ("GET", "HEAD", "OPTIONS")

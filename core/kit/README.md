@@ -169,11 +169,13 @@ into (`LivenessFile`), its `TAI_BACKEND_LIVENESS_` settings (`PATH`, `INTERVAL`,
 process's pid and a horizon: the seconds within which the next pass is
 promised, the report's own promise plus `INTERVAL`. The file is rewritten only
 when the promise already in it would expire before the next pass, so a steady
-loop writes about once per `INTERVAL`. A file holding the pid of another live
-process is refused: each process needs its own path. Of two processes claiming
-one file at once, the second is refused. A process removes its file when it
-exits (a file left by a process that no longer exists is removed too), and a
-report after that removal raises instead of writing the file again.
+loop writes about once per `INTERVAL`. A file another process wrote is
+refused while that process lives: each process needs its own path. A file left by
+a process that no longer exists is taken over, also when an unrelated process has
+its pid by now. Of two processes claiming one file at once, the second is
+refused. A process removes its file when it exits (a file left by a process that
+no longer exists is removed too), and a report after that removal raises instead
+of writing the file again.
 
 The `tai42-backend-probe` console script reads the file at
 `TAI_BACKEND_LIVENESS_PATH` and prints one line: it exits 0 while the file's age
@@ -282,9 +284,15 @@ through the app as `tai42_app.compute.run(fn, *args, timeout=...)`.
 
 ## Development
 
+From `core/kit` of a source checkout, install the package with its extras into the
+repository's one environment, `.venv` at its root, and run the gates:
+
 ```bash
-uv venv --python 3.13
-uv pip install --no-sources --editable ".[dev,llm,jq,uvicorn,redis,curl,postgres,langgraph-checkpoint-postgres,langgraph-checkpoint-sqlite,typesafe,monitoring,anthropic,mistral,google,xai,ollama,huggingface]"
+uv sync --locked --extra dev --extra llm --extra jq --extra uvicorn --extra redis \
+  --extra curl --extra postgres --extra langgraph-checkpoint-postgres \
+  --extra langgraph-checkpoint-sqlite --extra typesafe --extra monitoring \
+  --extra anthropic --extra mistral --extra google --extra xai --extra ollama \
+  --extra huggingface
 uv run --no-sync ruff check .
 uv run --no-sync ruff format --check .
 uv run --no-sync pyright       # 0 errors; missing optional ML backends report as warnings

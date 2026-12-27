@@ -7,6 +7,9 @@ sees the stripped messages while the original state messages stay untouched (the
 mark is never removed from checkpoint state, so each turn re-rolls it).
 """
 
+from typing import Any
+
+import pytest
 from langchain_core.messages import AIMessage, AnyMessage, HumanMessage, ToolMessage
 
 from tai42_kit.llm.middleware.rolling_cache_mark import RollingCacheMarkMiddleware, roll_cache_marks
@@ -63,15 +66,16 @@ def test_non_text_blocks_are_untouched():
     assert rolled[1] is newest
 
 
-def test_multi_block_marked_message_collapses_only_the_bare_text_block():
-    # An earlier marked message whose content holds a marked text block ALONGSIDE a
-    # sibling block: stripping drops the mark per block, the bare text block collapses
-    # to its plain string, the sibling is left verbatim, and the multi-block content
-    # stays a list — only a lone surviving string collapses to a bare string.
+@pytest.mark.parametrize(
+    "sibling",
+    [{"type": "text", "text": "tail"}, {"type": "image_url", "image_url": {"url": "https://example.com/a.png"}}],
+    ids=["text", "image"],
+)
+def test_a_text_block_beside_another_block_stays_a_block_without_its_mark(sibling: dict[str, Any]):
     older = HumanMessage(
         content=[
             {"type": "text", "text": "lead", "cache_control": _EPHEMERAL},
-            {"type": "text", "text": "tail"},
+            sibling,
         ],
         id="1",
     )
@@ -80,7 +84,7 @@ def test_multi_block_marked_message_collapses_only_the_bare_text_block():
     rolled = roll_cache_marks([older, newest], _KEY)
 
     assert rolled is not None
-    assert rolled[0].content == ["lead", {"type": "text", "text": "tail"}]
+    assert rolled[0].content == [{"type": "text", "text": "lead"}, sibling]
     assert rolled[1] is newest
 
 

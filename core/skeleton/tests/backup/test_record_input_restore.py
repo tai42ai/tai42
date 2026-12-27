@@ -17,7 +17,7 @@ from tai42_contract.sessions import AgentTemplateOwnership
 from tai42_kit.utils.schedule_subject import SCHEDULE_INPUT_ARG, in_platform_schedule_write
 
 from tai42_skeleton.backup import schedule_input_restore, schedules_section, webhooks_section
-from tai42_skeleton.backup.registry import import_mode
+from tai42_skeleton.backup.registry import BackupRegistry, import_mode
 from tai42_skeleton.interactions.media_claims import media_refusal
 from tai42_skeleton.interactions.record_media_claims import RecordClaims
 from tai42_skeleton.operations import record_target
@@ -293,6 +293,35 @@ async def test_a_schedule_restored_over_a_stored_one_releases_what_that_one_held
 
     assert report.errors == []
     assert media.released == [("schedule", "digest", "m-old")]
+
+
+async def test_a_schedule_restore_that_fails_after_the_backend_s_write_answers_what_was_written(
+    backend: _ScheduleBackend, media: SimpleNamespace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def lost(media_id: str, *, kind: str, record_id: str) -> None:
+        raise ConnectionError("media store lost")
+
+    monkeypatch.setattr(record_target, "release_owned_media", lost)
+    backend.stored = [_schedule("digest", **_held("m-old"))]
+    backend.outcome = {1: "error"}
+    media.lost.add("m-gone")
+    rows = [
+        _schedule("gone", **_held("m-gone")),
+        _schedule("digest", **_held("m-new")),
+        _schedule("refused", **_held()),
+    ]
+    registry = BackupRegistry()
+    schedules_section.register_schedules_backup_section(registry)
+
+    with import_mode("overwrite"):
+        report = await registry.import_section("schedules", rows)
+
+    assert (report.created, report.skipped) == (1, 2)
+    assert [error.split(":")[0] for error in report.errors] == [
+        "schedule 'gone' (row 0)",
+        "schedule 'refused' (row 2)",
+        "media store lost",
+    ]
 
 
 # -- an agent target checked as its owner's, the administrator restoring --------------------------

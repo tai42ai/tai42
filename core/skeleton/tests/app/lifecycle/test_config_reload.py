@@ -75,6 +75,26 @@ def test_reload_config_drops_env_keys_removed_from_source(monkeypatch):
         os.environ.pop("K2_RC", None)
 
 
+def test_reload_config_without_a_stored_env_builds_on_an_empty_one(monkeypatch):
+    from tai42_kit.clients.base import current_client_epoch
+
+    from tai42_skeleton.app.reload_gate import reload_gate
+
+    def never_written() -> dict[str, str]:
+        raise FileNotFoundError("Env file not found: .env")
+
+    async def run():
+        async with app.app_context(Manifest.model_validate({})):
+            monkeypatch.setattr(app.config.config_manager, "read_env", never_written)
+            monkeypatch.setattr(app.config.config_manager, "read_manifest", dict)
+            before = current_client_epoch()
+            out = await reload_gate.run(app.admin.reload_config, reimports=True)
+            assert out == {"status": "ok", "env_keys": 0, "awaiting_respawn": []}
+            assert current_client_epoch() == before + 1
+
+    asyncio.run(run())
+
+
 # -- a reload binds no principal and resolves no credential ---------------------------------------
 #
 # A managed OAuth entry, booted and then reloaded through each of the two doors that rebuild an

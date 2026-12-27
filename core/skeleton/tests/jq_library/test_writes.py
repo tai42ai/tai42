@@ -14,16 +14,21 @@ from typing import Any
 
 import pytest
 from tai42_contract.app import tai42_app
+from tai42_contract.backup import BackupSectionReport
 from tai42_kit.utils.data.jq_library import NO_LIBRARY
 
 import tai42_skeleton.jq_library.writes as writes_mod
 import tai42_skeleton.operations.state_templates as template_ops
 from tai42_skeleton.app import instance
+from tai42_skeleton.backup.jq_library_section import register_jq_library_backup_section
+from tai42_skeleton.backup.registry import BackupRegistry, import_mode
 from tai42_skeleton.jq_library import library_candidate, library_texts
 from tai42_skeleton.operations import ValidationRejectedError
+from tai42_skeleton.operations._broadcast import FleetBroadcastError
 from tai42_skeleton.operations.jq_library import put_jq_library_files
 from tai42_skeleton.template import NoStorageProviderError
 
+from .._fakes.bus import fork_child_bus
 from .._fakes.caller_identity import bound_caller_identity
 from .._fakes.gated_stored_files import stage_stored_file
 from .._fakes.jq_library_place import LibraryPlace, install_library_place
@@ -252,6 +257,94 @@ async def test_a_template_whose_file_the_write_names_is_not_compiled_against_it(
 
     assert place.store.items["jq-library/files/u.jq"] == "def g: 1;"
     assert place.store.items["jq-library/state-templates/tee.jq"] == "def t: 2;"
+
+
+# -- a forked job child: no member of the fleet, and a writer of the shared store like any other -----------------
+
+
+@pytest.fixture
+def fork_child(monkeypatch: pytest.MonkeyPatch) -> Iterator[LibraryPlace]:
+    """The place in a forked job child, whose bus is no member's."""
+    with install_library_place(monkeypatch, {"jq-library/files/base.jq": _BASE}, bus=fork_child_bus()) as installed:
+        yield installed
+
+
+async def _restored(files: dict[str, str]) -> BackupSectionReport:
+    """The report of an overwriting restore of ``files``, run as a backup import runs its section."""
+    registry = BackupRegistry()
+    register_jq_library_backup_section(registry)
+    with import_mode("overwrite"):
+        return await registry.import_section("jq_library", {"version": 3, "files": files})
+
+
+def _evicted_once_by_the_member_alone(place: LibraryPlace) -> bool:
+    return [(op["path"], local) for op, _targets, local in place.bus.publish_calls] == [("jq-library", None)]
+
+
+async def test_a_forked_job_child_s_restore_stores_the_archived_files(fork_child: LibraryPlace) -> None:
+    report = await _restored({"files/base.jq": "def base: 6;", "files/new.jq": "def new: 1;"})
+
+    assert (report.created, report.updated, report.errors) == (1, 1, [])
+    assert fork_child.store.items == {
+        "jq-library/files/base.jq": "def base: 6;",
+        "jq-library/files/new.jq": "def new: 1;",
+    }
+    assert _evicted_once_by_the_member_alone(fork_child)
+
+
+async def test_a_forked_job_child_s_set_of_uploaded_files_is_stored(fork_child: LibraryPlace) -> None:
+    answer = await put_jq_library_files({"p.jq": "def p: 1;"})
+
+    assert (answer["written"], answer["deleted"]) == (["p.jq"], ["base.jq"])
+    assert [row["name"] for row in answer["fanout"]["results"]] == ["backend-1"]
+    assert fork_child.store.items == {"jq-library/files/p.jq": "def p: 1;"}
+    assert _evicted_once_by_the_member_alone(fork_child)
+
+
+async def test_a_forked_job_child_s_template_goes_in_and_out_with_its_jq_file(fork_child: LibraryPlace) -> None:
+    await template_ops.put_state_template("tee", _calling("t > 0"), jq="def t: 1;")
+    assert fork_child.store.items.get("jq-library/state-templates/tee.jq") == "def t: 1;"
+    assert await fork_child.states_store.get_template("tee") is not None
+
+    await template_ops.delete_state_template("tee")
+    assert "jq-library/state-templates/tee.jq" not in fork_child.store.items
+    assert await fork_child.states_store.get_template("tee") is None
+
+
+@pytest.fixture(params=["place", "fork_child"])
+def losing_place(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> LibraryPlace:
+    """The place of a member and of a forked job child, its store lost at every upload of a file named ``lost``."""
+    installed: LibraryPlace = request.getfixturevalue(request.param)
+    upload = installed.store.upload
+
+    async def _lost(path: str, content: str) -> None:
+        if path.endswith("/lost.jq"):
+            raise ConnectionError("store lost")
+        await upload(path, content)
+
+    monkeypatch.setattr(installed.store, "upload", _lost)
+    return installed
+
+
+async def test_a_restore_that_loses_the_store_counts_what_it_stored_and_evicts(losing_place: LibraryPlace) -> None:
+    report = await _restored({"files/a.jq": "def a: 1;", "files/lost.jq": "def lost: 1;"})
+
+    assert (report.created, report.updated, len(report.errors)) == (1, 0, 1)
+    assert "store lost" in report.errors[0]
+    assert losing_place.store.items == {
+        "jq-library/files/base.jq": _BASE,
+        "jq-library/files/a.jq": "def a: 1;",
+    }
+    assert [op["path"] for op in losing_place.published()] == ["jq-library"]
+
+
+async def test_a_template_whose_jq_file_is_lost_is_not_stored_either(losing_place: LibraryPlace) -> None:
+    with pytest.raises(FleetBroadcastError) as caught:
+        await template_ops.put_state_template("lost", _calling("t > 0"), jq="def t: 1;")
+
+    assert isinstance(caught.value.__cause__, ConnectionError)
+    assert await losing_place.states_store.get_template("lost") is None
+    assert losing_place.store.items == {"jq-library/files/base.jq": _BASE}
 
 
 # -- no storage provider: a stored jq file is the storage doors' 501 -----------------

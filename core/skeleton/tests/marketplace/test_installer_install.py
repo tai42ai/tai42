@@ -37,6 +37,7 @@ from ._installer_fakes import (
     another_door_writes_during_the_row_record,
     assert_no_pip,
     fake_verified_fetch,
+    image_without_the_plugin,
     layer_inputs,
     server_inputs,
 )
@@ -187,6 +188,7 @@ async def test_install_github_integrity_mismatch_never_calls_pip(monkeypatch: py
     async def mismatch(package, version, artifact_ref, sha256, dest_dir):
         raise ArtifactIntegrityError(expected_sha256="a" * 64, actual_sha256="b" * 64, artifact_ref=artifact_ref)
 
+    image_without_the_plugin(monkeypatch)
     monkeypatch.setattr(build_module, "fetch_verified_artifact", mismatch)
     h = Harness()
     spec = make_spec(version="2.0.0")
@@ -207,6 +209,7 @@ async def test_install_github_fetch_failure_never_calls_pip(monkeypatch: pytest.
     async def boom(package, version, artifact_ref, sha256, dest_dir):
         raise RuntimeError("network down")
 
+    image_without_the_plugin(monkeypatch)
     monkeypatch.setattr(build_module, "fetch_verified_artifact", boom)
     h = Harness()
     spec = make_spec(version="2.0.0")

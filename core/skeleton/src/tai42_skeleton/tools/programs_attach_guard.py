@@ -183,6 +183,28 @@ async def _stored_door_bindings() -> list[tuple[BindingHolder, StateBinding]]:
     ]
 
 
+_KIND_OF_FAMILY = {
+    kind.kind: kind
+    for kind in (holder_kinds.PRESET, holder_kinds.CONVERSATION_CONFIG, holder_kinds.HOOK, holder_kinds.SCHEDULE)
+}
+
+
+async def _caller_may_read(holder: BindingHolder) -> bool:
+    """Whether the acting caller may read the stored ``holder``: its kind's feature, and the record where one is owned.
+
+    A holder of the open save region is the caller's own to save, and may be stored under no name yet.
+    """
+    from tai42_skeleton.access_control import feature_reach
+    from tai42_skeleton.operations import record_reach
+
+    if any(holder == admitted for admitted, _binding in _region_bindings.get() or []):
+        return True
+    kind = _KIND_OF_FAMILY[holder.kind]
+    if not await feature_reach.readable_feature_tags({kind.tag}):
+        return False
+    return kind.owned_kind is None or bool(await record_reach.names_in_reach(kind.owned_kind, kind.tag, {holder.name}))
+
+
 async def refuse_custom_slots_on_programs_attach(
     state: str,
     path: list[str],
@@ -194,7 +216,7 @@ async def refuse_custom_slots_on_programs_attach(
 
     The rule is per state, wherever on it the template sits. A binding the open save region admitted
     replaces its holder's stored one; the binding of the holder being saved is skipped: the save
-    replaces it.
+    replaces it. The refusal names the holder only to a caller who may read it.
     """
     del path, declarations, effective
     if template_doc.reads != "programs":
@@ -210,10 +232,13 @@ async def refuse_custom_slots_on_programs_attach(
                 continue
             slots = custom_slots(attach)
             if slots:
+                held_by = (
+                    f"{holder.label()} state binding"
+                    if await _caller_may_read(holder)
+                    else "a stored state binding you may not read: its"
+                )
                 raise TemplateValidationError(
-                    programs_custom_slot_refusal(
-                        f"{holder.label()} state binding", slots[0], state, [template_doc.name]
-                    )
+                    programs_custom_slot_refusal(held_by, slots[0], state, [template_doc.name])
                 )
 
 

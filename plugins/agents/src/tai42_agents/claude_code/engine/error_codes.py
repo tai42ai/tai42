@@ -26,7 +26,6 @@ class ErrorCode(StrEnum):
     TURN_TIMEOUT = "turn_timeout"
     TURN_BOUND = "turn_bound"
     ENGINE_RESULT_ERROR = "engine_result_error"
-    UNKNOWN_ASK = "unknown_ask"
     DESCRIBE_FAILED = "describe_failed"
     # The platform's: its refusal to open a turn the engine began.
     ENGINE_TURN_REFUSED = "engine_turn_refused"

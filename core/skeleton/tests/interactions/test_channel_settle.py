@@ -1,9 +1,10 @@
 """A delivered question's end before its deadline owes its channel one settle, completed at least once.
 
 The store writes the owed settle in the write that ends the question: an answer, a withdrawal and a prune
-before the question's deadline, for a question a channel delivered to a person. The door that ended it
-completes it at once where the delivery is over; the delivery's own exit completes what ended while it
-ran; the reaper's settle leg completes what neither could. An end at or past the deadline owes nothing,
+before the question's deadline, for a question a channel delivered to a person. Where the delivery is
+over, the door that ended it completes it at once, but an answer to a sync question, whose waiting ask
+does; the delivery's own exit completes what ended while it ran; the reaper's settle leg completes what
+none of them could. An end at or past the deadline owes nothing,
 so an expiry calls no channel. The whole-run kill and the delivery's exit are proven beside their own
 suites.
 """
@@ -16,11 +17,18 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from tai42_contract.channels import ChannelSettlement
-from tai42_contract.interactions import AnswerFormat, InteractionRequest, InteractionResponse
-from tai42_kit.time_testing import poll_until, wait_reached
+from tai42_contract.interactions import (
+    AnswerFormat,
+    AskAnswer,
+    InteractionRequest,
+    InteractionResponse,
+    InteractionState,
+)
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 
 from tai42_skeleton.channels import settle as settle_module
 from tai42_skeleton.channels.settle import complete_owed_settle
+from tai42_skeleton.interactions import continuation_dispatch as continuation_dispatch_module
 from tai42_skeleton.interactions import reaper as reaper_module
 from tai42_skeleton.interactions import withdrawal as withdrawal_module
 from tai42_skeleton.interactions.ask import wait as wait_module
@@ -30,6 +38,7 @@ from tai42_skeleton.interactions.store import InteractionStore, SettleDue
 from tai42_skeleton.interactions.withdrawal import cancel_session_ask, withdraw_session_ask
 from tai42_skeleton.operations import interactions as ops
 from tai42_skeleton.operations.errors import ConflictError
+from tai42_skeleton.routers.interactions.callback import _record_callback_answer
 
 from .._ask_delivery import delivery_window
 from .._fakes.caller_identity import bound_caller_identity
@@ -302,6 +311,46 @@ async def test_an_answer_at_the_inbox_settles_the_delivery_answered(wired, captu
     assert await _owed(wired, "a1") is None
 
 
+async def _answered_over_the_callback(wired, state: InteractionState) -> None:
+    interaction_id = state.request.interaction_id
+    reply = await _record_callback_answer(wired.fake, wired.store, wired.settings, "TKT", interaction_id, state, "yes")
+    assert reply.status_code == 200
+
+
+async def _answered_at_the_door(wired, state: InteractionState) -> None:
+    await _answered_at_the_inbox(state.request.interaction_id, "yes")
+
+
+async def _cancelled(wired, state: InteractionState) -> None:
+    assert await cancel_session_ask(wired.fake, wired.store, state) is True
+
+
+@pytest.mark.parametrize(
+    ("end_it", "end"),
+    [
+        (_answered_at_the_door, "answered"),
+        (_answered_over_the_callback, "answered"),
+        (_cancelled, "withdrawn"),
+    ],
+    ids=["inbox", "callback", "cancel"],
+)
+async def test_the_channel_is_told_of_the_end_before_the_run_goes_on(wired, monkeypatch, settles, end_it, end):
+    request = async_req(wired.store, iid="o1")
+    await _add_delivered(wired, request)
+    state = await wired.store.get_state(wired.fake, "o1")
+    assert state is not None
+    told_as_the_run_goes_on: list[list] = []
+    monkeypatch.setattr(
+        continuation_dispatch_module,
+        "dispatch_continuation",
+        lambda *_args: told_as_the_run_goes_on.append(list(settles)),
+    )
+
+    await end_it(wired, state)
+
+    assert told_as_the_run_goes_on == [[_settled(request, end)]]
+
+
 async def test_an_answer_that_lost_its_claim_settles_nothing_more(wired, captured, settles):
     request = async_req(wired.store, iid="a2")
     await _add_delivered(wired, request)
@@ -459,6 +508,24 @@ async def test_the_settle_leg_reconciles_an_orphan_member_off_with_a_warning(wir
     assert [r.levelno for r in caplog.records if "r5" in r.getMessage()] == [logging.WARNING]
 
 
+async def test_a_channel_slow_to_settle_holds_up_no_other_settle(wired, monkeypatch):
+    others_settled = asyncio.Event()
+
+    class SlowForOne:
+        async def settle(self, settlement: ChannelSettlement) -> None:
+            if settlement.interaction_id == "r6":
+                await park_until(others_settled)
+            else:
+                others_settled.set()
+
+    monkeypatch.setattr(settle_module, "resolve_channel", lambda _name: SlowForOne())
+    await _owe(wired, "r6")
+    await _owe(wired, "r7")
+
+    async with asyncio.timeout(WAIT_TIMEOUT_S):
+        assert await reaper_module.redeliver_due_settles_once() == 2
+
+
 # --- the sync wait ---------------------------------------------------------------------------------
 
 
@@ -480,17 +547,41 @@ def _spent_window() -> DeadlineWindow:
     return DeadlineWindow(budget=5, created_at=now, timeout_at=now, deadline=asyncio.get_running_loop().time() - 1)
 
 
+async def test_a_sync_wait_returns_its_answer_once_the_channel_was_told(wired, settles):
+    request = _open_sync_request(wired.store, "s0")
+    await _add_delivered(wired, request)
+    assert await wired.store.record_answer(wired.fake, _response("s0"), "sg", reply_ttl=60) is True
+
+    answered = await wait_module.await_answer(
+        wired.store,
+        delivery_window(60),
+        interaction_id="s0",
+        group="sg",
+        reply_key=wired.store.reply_key("s0"),
+        question="proceed?",
+        sensitive=False,
+    )
+
+    assert answered.answer == "x"
+    assert settles == [_settled(request, "answered")]
+    assert await _owed(wired, "s0") is None
+
+
+async def _await_with_spent_budget(store, iid: str) -> AskAnswer:
+    return await wait_module.await_answer(
+        store,
+        _spent_window(),
+        interaction_id=iid,
+        group="sg",
+        reply_key=store.reply_key(iid),
+        question="proceed?",
+        sensitive=False,
+    )
+
+
 async def _waited_out(store, iid: str) -> InteractionTimeoutError:
     with pytest.raises(InteractionTimeoutError) as raised:
-        await wait_module.await_answer(
-            store,
-            _spent_window(),
-            interaction_id=iid,
-            group="sg",
-            reply_key=store.reply_key(iid),
-            question="proceed?",
-            sensitive=False,
-        )
+        await _await_with_spent_budget(store, iid)
     return raised.value
 
 
@@ -504,23 +595,44 @@ async def test_a_sync_wait_that_times_out_and_prunes_calls_no_channel(wired, set
     assert await _owed(wired, "s1") is None
 
 
-@pytest.mark.parametrize(
-    ("before", "text"),
-    [("answered", "an answer was recorded after the budget"), ("withdrawn", "withdrawn after the budget")],
-)
-async def test_a_sync_wait_that_times_out_on_a_resolved_question_names_it_and_calls_no_channel(
-    wired, settles, before, text
+async def test_a_sync_wait_with_its_budget_spent_returns_the_answer_recorded_before(wired, settles):
+    await _add_delivered(wired, _sync_request(wired.store, "s2", timeout_at=datetime.now(UTC)))
+    assert await wired.store.record_answer(wired.fake, _response("s2"), "sg", reply_ttl=60) is True
+
+    answered = await _await_with_spent_budget(wired.store, "s2")
+
+    assert answered.answer == "x"
+    # The channel's hold lapsed with the deadline.
+    assert settles == []
+    assert await _owed(wired, "s2") is None
+
+
+async def test_a_sync_wait_whose_answer_lands_after_its_last_read_names_it_and_calls_no_channel(
+    monkeypatch, wired, settles
 ):
     await _add_delivered(wired, _sync_request(wired.store, "s2", timeout_at=datetime.now(UTC)))
-    response = _response("s2")
-    if before == "answered":
-        assert await wired.store.record_answer(wired.fake, response, "sg", reply_ttl=60) is True
-    else:
-        assert await wired.store.record_withdrawal(wired.fake, response, "sg", cause="stopped") is True
+    read = InteractionStore.wait_for_reply
+
+    async def _answered_after_the_read(self, *args, **kwargs):
+        response = await read(self, *args, **kwargs)
+        assert await wired.store.record_answer(wired.fake, _response("s2"), "sg", reply_ttl=60) is True
+        return response
+
+    monkeypatch.setattr(InteractionStore, "wait_for_reply", _answered_after_the_read)
 
     error = await _waited_out(wired.store, "s2")
 
-    assert text in str(error)
+    assert "an answer was recorded after the budget" in str(error)
+    assert settles == []
+
+
+async def test_a_sync_wait_that_times_out_on_a_withdrawn_question_names_it_and_calls_no_channel(wired, settles):
+    await _add_delivered(wired, _sync_request(wired.store, "s2", timeout_at=datetime.now(UTC)))
+    assert await wired.store.record_withdrawal(wired.fake, _response("s2"), "sg", cause="stopped") is True
+
+    error = await _waited_out(wired.store, "s2")
+
+    assert "withdrawn after the budget" in str(error)
     assert settles == []
 
 
@@ -574,16 +686,69 @@ async def test_a_sync_wait_cancelled_while_pending_settles_the_delivery_withdraw
     assert await _owed(wired, "s3") is None
 
 
-async def test_a_sync_wait_cancelled_after_an_answer_settles_nothing(monkeypatch, wired, settles):
-    await _add_delivered(wired, _open_sync_request(wired.store, "s4"))
+async def test_a_sync_wait_cancelled_after_an_answer_settles_the_delivery_answered(monkeypatch, wired, settles):
+    request = _open_sync_request(wired.store, "s4")
+    await _add_delivered(wired, request)
 
     async def _answered() -> None:
-        assert await wired.store.record_answer(wired.fake, _response("s4"), "sg", reply_ttl=60) is True
+        await _answered_at_the_inbox("s4", "yes")
 
     task = await _cancelled_while_waiting(monkeypatch, wired.store, "s4", before_cancel=_answered)
 
     assert task.cancelled()
+    assert settles == [_settled(request, "answered")]
+    assert await _owed(wired, "s4") is None
+
+
+_ANSWER_DOORS = pytest.mark.parametrize(
+    "answer_it", [_answered_at_the_door, _answered_over_the_callback], ids=["inbox", "callback"]
+)
+
+
+@_ANSWER_DOORS
+async def test_an_answer_to_a_waiting_ask_tells_the_channel_once(wired, monkeypatch, answer_it):
+    told: list[ChannelSettlement] = []
+
+    class TakesAWhile:
+        async def settle(self, settlement: ChannelSettlement) -> None:
+            told.append(settlement)
+            await asyncio.sleep(0.05)
+
+    monkeypatch.setattr(settle_module, "resolve_channel", lambda _name: TakesAWhile())
+    request = _open_sync_request(wired.store, "s6")
+    await _add_delivered(wired, request)
+    state = await wired.store.get_state(wired.fake, "s6")
+    assert state is not None
+
+    waiting = wait_module.await_answer(
+        wired.store,
+        delivery_window(60),
+        interaction_id="s6",
+        group="sg",
+        reply_key=wired.store.reply_key("s6"),
+        question="proceed?",
+        sensitive=False,
+    )
+    answered, _ = await asyncio.gather(waiting, answer_it(wired, state))
+
+    assert answered.answer == "yes"
+    assert told == [_settled(request, "answered")[1]]
+    assert await _owed(wired, "s6") is None
+
+
+@_ANSWER_DOORS
+async def test_an_answer_whose_waiting_ask_is_gone_is_told_to_the_channel_by_the_reaper(wired, settles, answer_it):
+    request = _open_sync_request(wired.store, "s7")
+    await _add_delivered(wired, request)
+    state = await wired.store.get_state(wired.fake, "s7")
+    assert state is not None
+
+    await answer_it(wired, state)
     assert settles == []
+
+    assert await reaper_module.redeliver_due_settles_once() == 1
+    assert settles == [_settled(request, "answered")]
+    assert await _owed(wired, "s7") is None
 
 
 async def test_a_settle_fault_in_a_cancelled_sync_wait_is_logged_and_the_cancellation_propagates(

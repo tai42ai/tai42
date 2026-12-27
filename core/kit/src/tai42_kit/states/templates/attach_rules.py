@@ -23,7 +23,6 @@ from dataclasses import dataclass
 from typing import Any
 
 import jsonschema
-from jsonschema import Draft202012Validator
 from tai42_contract.states.errors import AttachConflictError, TemplateValidationError
 from tai42_contract.states.models import (
     StateTemplateDeclarations,
@@ -36,7 +35,7 @@ from tai42_kit.states.templates.model import StateTemplate
 from tai42_kit.states.templates.programs import DECLARATIONS_CHECK_VARIABLES, RECONCILE_JQ_VARIABLES, ProgramRender
 from tai42_kit.utils.data.jq_errors import JqProgramError
 from tai42_kit.utils.data.jq_util import run_jq_first
-from tai42_kit.utils.data.json_schema_util import SCHEMA_REFS
+from tai42_kit.utils.data.json_schema_util import schema_validator
 
 #: A template whose parameters and declarations an attach reads: validated, or its stored document.
 type AttachedTemplate = StateTemplate | StateTemplateDocument
@@ -81,7 +80,7 @@ def validate_effective_parameters(template: AttachedTemplate, effective: dict[st
         if param is None:
             raise TemplateValidationError(f"attach supplies unknown parameter {name!r} for template {template.name!r}")
         try:
-            Draft202012Validator(param.schema_, registry=SCHEMA_REFS).validate(value)
+            schema_validator(param.schema_).validate(value)
         except jsonschema.ValidationError as exc:
             raise TemplateValidationError(f"attach parameter {name!r} is invalid: {exc.message}") from exc
     for name, param in template.parameters.items():
@@ -195,7 +194,7 @@ def _validate_section_schema(
 ) -> None:
     """``value`` against ``section``'s schema; ``invalid`` prefixes the refusal's cause."""
     try:
-        Draft202012Validator(section.schema_, registry=SCHEMA_REFS).validate(value)
+        schema_validator(section.schema_).validate(value)
     except jsonschema.ValidationError as exc:
         raise TemplateValidationError(f"{invalid}{exc.message}") from exc
 

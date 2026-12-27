@@ -59,6 +59,7 @@ from referencing.jsonschema import (
 )
 
 from tai42_kit.utils.data.json_schema_util.dynamic_bindings import DynamicBindings, names_a_dynamic_anchor
+from tai42_kit.utils.data.json_schema_util.instance_validator import SCHEMA_REFS
 from tai42_kit.utils.data.json_schema_util.json_pointer import check_array_indexes
 from tai42_kit.utils.data.json_schema_util.plain_json import (
     _entries,
@@ -73,13 +74,6 @@ from tai42_kit.utils.data.json_schema_util.reference_cycles import _Edge, _NodeK
 if TYPE_CHECKING:
     # ``referencing`` publishes its resolver types from its core module only.
     from referencing._core import Resolved, Resolver
-
-# The registry a validator resolves ``$ref``/``$dynamicRef`` through: it holds no resource and
-# retrieves nothing, so a reference resolves only inside the schema itself (``#``, a ``#/…``
-# pointer, an anchor, an absolute reference under the root's ``$id``) or into the JSON Schema
-# meta-schemas ``jsonschema`` adds to it. A reference naming any other schema does not resolve.
-SCHEMA_REFS: Registry[Any] = Registry()
-
 
 # The registry every reference resolves through, and per subschema of its resources, the anchor
 # names it or a subschema reachable from it binds dynamically: a schema whose root carries an

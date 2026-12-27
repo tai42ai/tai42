@@ -53,13 +53,19 @@ class TurnStates(FakeStates):
 
 
 class TargetConfigs:
-    """The target configs, each serving ``binding``."""
+    """The target configs, each serving ``binding`` and linking its participants' addresses where ``multichannel``."""
 
-    def __init__(self, binding: StateBinding | None) -> None:
+    def __init__(self, binding: StateBinding | None, *, multichannel: bool = False) -> None:
         self._binding = binding
+        self._multichannel = multichannel
 
     async def get(self, target_kind, target_name):
-        return TargetConversationConfig(target_kind=target_kind, target_name=target_name, state_binding=self._binding)
+        return TargetConversationConfig(
+            target_kind=target_kind,
+            target_name=target_name,
+            multichannel=self._multichannel,
+            state_binding=self._binding,
+        )
 
 
 def session_route(target_kind: str = "session") -> ConversationRoute:
@@ -75,6 +81,7 @@ def wire_session_route(
     binding: StateBinding | None = None,
     states: FakeStates | None = None,
     channel: FakeChannel | None = None,
+    multichannel: bool = False,
 ) -> FakeStates:
     """Serve ``route`` with its target configs serving ``binding``, under ``states`` (one holding a note by default).
 
@@ -83,7 +90,11 @@ def wire_session_route(
     """
     states = states if states is not None else TurnStates(record={"note": "n1"})
     channel = channel if channel is not None else FakeChannel()
-    _wire(monkeypatch, serve_stores(FakeManager(route), target_configs=TargetConfigs(binding)), channel)
+    _wire(
+        monkeypatch,
+        serve_stores(FakeManager(route), target_configs=TargetConfigs(binding, multichannel=multichannel)),
+        channel,
+    )
     serve_media(monkeypatch, _HoldsNoMedia())
     monkeypatch.setattr(accessors, "_app", lambda: fake_app(states))
     return states

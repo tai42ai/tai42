@@ -47,8 +47,8 @@ async def _gate(resource: CheckpointResource) -> None:
     await ensure_store_format(checkpoint_provider(resource.provider), resource)
 
 
-def test_the_generation_is_five():
-    assert CHECKPOINT_STORE_FORMAT_GENERATION == 5
+def test_the_generation_is_six():
+    assert CHECKPOINT_STORE_FORMAT_GENERATION == 6
 
 
 class _FakeStore:
@@ -90,7 +90,30 @@ async def test_a_store_with_data_and_no_marker_is_refused():
     assert "record" not in store.calls
 
 
-@pytest.mark.parametrize("found", [1, 2, 3])
+async def test_a_marker_another_process_records_before_its_data_is_read_again():
+    class _RacedStore(_FakeStore):
+        """A store another process marks, then writes to, between this one's two reads."""
+
+        async def holds_checkpoints(self, resource: Any) -> bool:
+            self.recorded, self.holds = CHECKPOINT_STORE_FORMAT_GENERATION, True
+            return await super().holds_checkpoints(resource)
+
+    store = _RacedStore()
+    await ensure_store_format(cast("Any", store), cast("Any", None))
+    assert store.calls == ["recorded", "holds", "recorded"]
+
+
+async def test_a_newer_generation_is_refused_as_newer():
+    newer = CHECKPOINT_STORE_FORMAT_GENERATION + 1
+    with pytest.raises(CheckpointStoreFormatError) as excinfo:
+        await ensure_store_format(cast("Any", _FakeStore(recorded=newer, holds=True)), cast("Any", None))
+    assert str(excinfo.value) == (
+        f"the fake checkpoint store holds data written in a newer format (generation {newer}, this version writes "
+        f"{CHECKPOINT_STORE_FORMAT_GENERATION}); run the newer version that wrote it"
+    )
+
+
+@pytest.mark.parametrize("found", [1, 2, 3, CHECKPOINT_STORE_FORMAT_GENERATION - 1])
 async def test_another_generation_is_refused(found):
     with pytest.raises(CheckpointStoreFormatError) as excinfo:
         await ensure_store_format(cast("Any", _FakeStore(recorded=found, holds=True)), cast("Any", None))
@@ -119,7 +142,7 @@ async def sqlite_store(tmp_path) -> AsyncIterator[tuple[Any, CheckpointResource]
 
     resource, close = await checkpoint_provider("sqlite").open(str(tmp_path / "store.db"))
     try:
-        yield AsyncSqliteSaver(resource.handle), resource
+        yield AsyncSqliteSaver(resource.handle.conn), resource
     finally:
         await close()
 
@@ -134,7 +157,7 @@ async def test_sqlite_empty_store_records_the_generation(sqlite_store):
     _saver, resource = sqlite_store
     await _gate(resource)
     await _gate(resource)
-    assert await _sqlite_marker(resource.handle) == CHECKPOINT_STORE_FORMAT_GENERATION
+    assert await _sqlite_marker(resource.handle.conn) == CHECKPOINT_STORE_FORMAT_GENERATION
 
 
 async def test_sqlite_data_without_a_marker_is_refused(sqlite_store):
@@ -148,8 +171,8 @@ async def test_sqlite_data_without_a_marker_is_refused(sqlite_store):
 async def test_sqlite_another_generation_is_refused(sqlite_store):
     _saver, resource = sqlite_store
     await _gate(resource)
-    await resource.handle.execute("UPDATE tai42_checkpoint_format SET generation = 1")
-    await resource.handle.commit()
+    await resource.handle.conn.execute("UPDATE tai42_checkpoint_format SET generation = 1")
+    await resource.handle.conn.commit()
     with pytest.raises(CheckpointStoreFormatError) as excinfo:
         await _gate(resource)
     assert str(excinfo.value) == _refusal("sqlite", "1")
@@ -158,8 +181,8 @@ async def test_sqlite_another_generation_is_refused(sqlite_store):
 async def test_sqlite_a_generation_two_store_is_refused(sqlite_store):
     _saver, resource = sqlite_store
     await _gate(resource)
-    await resource.handle.execute("UPDATE tai42_checkpoint_format SET generation = 2")
-    await resource.handle.commit()
+    await resource.handle.conn.execute("UPDATE tai42_checkpoint_format SET generation = 2")
+    await resource.handle.conn.commit()
     with pytest.raises(CheckpointStoreFormatError) as excinfo:
         await _gate(resource)
     assert str(excinfo.value) == _refusal("sqlite", "2")
@@ -169,8 +192,8 @@ async def test_sqlite_a_generation_three_store_is_refused(sqlite_store):
     saver, resource = sqlite_store
     await _gate(resource)
     await _put_one(saver)
-    await resource.handle.execute("UPDATE tai42_checkpoint_format SET generation = 3")
-    await resource.handle.commit()
+    await resource.handle.conn.execute("UPDATE tai42_checkpoint_format SET generation = 3")
+    await resource.handle.conn.commit()
     with pytest.raises(CheckpointStoreFormatError) as excinfo:
         await _gate(resource)
     assert str(excinfo.value) == _refusal("sqlite", "3")

@@ -12,11 +12,20 @@ import threading
 import time
 
 import pytest
-from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, poll_until_blocking, wait_reached
+from tai42_kit.clients.testing import client_ctx_yielding
+from tai42_kit.time_testing import (
+    WAIT_TIMEOUT_S,
+    in_virtual_time,
+    park_until,
+    poll_until,
+    poll_until_blocking,
+    wait_reached,
+)
 
-from tai42_skeleton.app.bus import WorkerBus, exclusive
+from tai42_skeleton.app.bus import WorkerBus, WorkerKind, exclusive
 from tai42_skeleton.app.bus.exclusive import process_exclusive
-from tai42_skeleton.app.bus_settings import BusSettings
+from tai42_skeleton.app.bus_settings import BusRedisSettings, BusSettings
+from tai42_skeleton.utils import redis_lease
 from tai42_skeleton.utils.redis_lease import LeaseWaitExpiredError
 
 from ..._fakes.lock_seeing_its_waiters import LockSeeingItsWaiters
@@ -56,6 +65,21 @@ async def test_a_wait_past_the_bound_raises_naming_the_lock(monkeypatch: pytest.
         with pytest.raises(LeaseWaitExpiredError, match=r"'test-bound' stayed taken for 0\.05s"):
             async with bus.exclusive("test-bound"):
                 pass
+
+
+@in_virtual_time
+async def test_a_change_whose_try_gets_no_answer_is_refused_at_the_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    class SilentRedis:
+        async def eval(self, *_args: object) -> None:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(redis_lease, "client_ctx", client_ctx_yielding(SilentRedis()))
+    settings = BusSettings(redis=BusRedisSettings(redis_url="redis://localhost:1/0"), lock_wait_seconds=5)
+    bus = WorkerBus(settings, kind=WorkerKind.serve, exit_drain=lambda: None)
+
+    with pytest.raises(LeaseWaitExpiredError, match=r"'test-silent'.* was not taken within 5"):
+        async with asyncio.timeout(500), bus.exclusive("test-silent"):
+            pass
 
 
 async def test_a_waiter_cancelled_mid_wait_does_not_strand_the_lock(monkeypatch: pytest.MonkeyPatch) -> None:

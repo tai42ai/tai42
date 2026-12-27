@@ -11,8 +11,10 @@ from contextlib import aclosing
 from typing import TYPE_CHECKING, Any, Final, cast
 
 from langgraph.checkpoint.redis.aio import AsyncRedisSaver
+from langgraph.checkpoint.redis.base import CHECKPOINT_PREFIX, CHECKPOINT_WRITE_PREFIX
 from langgraph.checkpoint.redis.key_registry import CheckpointKeyRegistry
 from langgraph.checkpoint.redis.util import to_storage_safe_id
+from redis.exceptions import WatchError
 from redisvl.query import CountQuery, FilterQuery
 from redisvl.query.filter import Tag
 
@@ -28,9 +30,19 @@ if TYPE_CHECKING:
     from langchain_core.runnables import RunnableConfig
     from langgraph.checkpoint.base import ChannelVersions, Checkpoint, CheckpointMetadata, CheckpointTuple
     from redis.asyncio import Redis as AsyncRedis
+    from redis.asyncio.client import Pipeline
+
+    from tai42_kit.llm.checkpoint.stores.redis import RedisCheckpointValueStore
 
 # Documents per search of a thread's keys.
 _THREAD_PAGE: Final = 1000
+
+# Keys per command of a thread's delete.
+_KEY_BATCH: Final = 500
+
+_DELETE_ROUNDS: Final = 100
+
+_DOCUMENT_KEYS: Final = (f"{CHECKPOINT_PREFIX}:", f"{CHECKPOINT_WRITE_PREFIX}:")
 
 
 def _with_thread(config: RunnableConfig, thread_id: Any) -> RunnableConfig:
@@ -147,16 +159,21 @@ class GuardedAsyncRedisSaver(AsyncRedisSaver):
 
     # -- deletes -------------------------------------------------------------- #
     async def adelete_thread(self, thread_id: str) -> None:
-        """Delete every checkpoint and pending write of ``thread_id``.
+        """Delete every checkpoint and pending write of ``thread_id``; :meth:`delete_thread_keys` without values."""
+        await self.delete_thread_keys(thread_id, None)
 
-        One library delete removes at most one search page of checkpoints and one of writes, so the
-        delete repeats until the thread holds nothing. A round that does not reduce what remains
-        raises :class:`CheckpointDeleteError`.
+    async def delete_thread_keys(self, thread_id: str, values: RedisCheckpointValueStore | None) -> None:
+        """Delete every key the saver, and ``values`` where given, hold for ``thread_id``, in one transaction.
+
+        The keys are read first and watched, so a write that lands meanwhile makes the delete begin again: the
+        thread leaves whole or stays whole. A thread still written to after ``_DELETE_ROUNDS`` rounds, or left with
+        documents by a round that did not reduce them, raises :class:`CheckpointDeleteError`.
         """
         stored = encode_thread_name(thread_id)
         previous: int | None = None
-        while True:
-            await super().adelete_thread(stored)
+        for _ in range(_DELETE_ROUNDS):
+            if not await self._delete_whole(thread_id, stored, values):
+                continue
             checkpoints, writes = await self._thread_documents(stored)
             remaining = checkpoints + writes
             if remaining == 0:
@@ -167,6 +184,34 @@ class GuardedAsyncRedisSaver(AsyncRedisSaver):
                     "after a delete round that did not reduce them"
                 )
             previous = remaining
+        raise CheckpointDeleteError(
+            f"checkpoint thread {thread_id!r} was written to during each of {_DELETE_ROUNDS} delete rounds"
+        )
+
+    async def _delete_whole(self, thread_id: str, stored: str, values: RedisCheckpointValueStore | None) -> bool:
+        """One round: whether the thread's keys were read whole and deleted, no write having come between."""
+        # A document written or moved between two pages of the read below is on none of them: the count tells.
+        documents = sum(await self._thread_documents(stored))
+        async with self._redis.pipeline(transaction=True) as pipeline:
+            if values is not None:
+                await pipeline.watch(values.written_key(thread_id), values.index_key(thread_id))
+            pages = [page async for page in self.thread_key_pages(thread_id)]
+            if values is not None:
+                pages += [page async for page in values.thread_key_pages(thread_id)]
+            keys = list(dict.fromkeys(key for page in pages for key in page))
+            batches = [keys[start : start + _KEY_BATCH] for start in range(0, len(keys), _KEY_BATCH)]
+            for batch in batches:
+                await pipeline.watch(*batch)
+            if documents != sum(key.startswith(_DOCUMENT_KEYS) for key in keys):
+                return False
+            cast("Pipeline", pipeline).multi()
+            for batch in batches:
+                pipeline.unlink(*batch)
+            try:
+                await pipeline.execute()
+            except WatchError:
+                return False
+            return True
 
     async def aprune(
         self,
@@ -197,10 +242,3 @@ class GuardedAsyncRedisSaver(AsyncRedisSaver):
     def _dump_metadata(self, metadata: CheckpointMetadata) -> str:
         _type, data = self.serde.dumps_metadata_typed(metadata)  # pyright: ignore[reportAttributeAccessIssue]
         return data.decode().replace("\\u0000", "")
-
-    def _recursive_deserialize(self, obj: Any) -> Any:
-        # The library's checkpoint-document walk revives lc envelopes and Send markers but returns an
-        # Interrupt marker as a plain dict; the serializer's own reviver rebuilds it.
-        if isinstance(obj, dict) and obj.get("__interrupt__") is True and "value" in obj:
-            return self.serde._revive_if_needed(obj)  # pyright: ignore[reportAttributeAccessIssue]
-        return super()._recursive_deserialize(obj)

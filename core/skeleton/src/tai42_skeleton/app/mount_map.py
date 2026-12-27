@@ -1,24 +1,18 @@
-"""The boot/reload MOUNT MAP: module → its declared HTTP mount.
+"""The MOUNT MAP: module → its declared HTTP mount.
 
-Built once per registration pass at the single import-driver seam every process
-door crosses (``TaiMCPLifecycleMixin._initialize_components``), BEFORE the
-manifest's channel/router modules are imported. While a bound module imports, a
-contextvar carries its :class:`MountBinding` so ``HttpSurface.custom_route``
-resolves each declared route to its absolute path and public flag from the
-declaration instead of trusting the module's own arguments.
+Built BEFORE its modules are imported. :func:`bind_module` carries a module's
+:class:`MountBinding` in a contextvar for the span of a manifest row's import, and
+under it ``HttpSurface.custom_route`` resolves each declared route to its absolute
+path and public flag instead of trusting the module's own arguments.
 
-Binding sources, in order:
-
-* every ``marketplace_installs`` row's stored spec — its route-carrying items,
-  each mounted at the row's persisted ``route_mounts[item_name]`` override or the
-  declaration's ``base``;
-* every manifest-listed channel/router module NOT covered by an install row —
-  located through its distribution's packaged ``tai-plugin.yml``. A module that
-  maps to a route-DECLARING item binds at the declaration's base; a module whose
-  matching item declares NO routes binds a ``forbidden`` marker (any
-  ``custom_route`` from it is a loud error); a module with no packaged
-  ``tai-plugin.yml`` at all (an operator-authored deployment module) gets no
-  binding and keeps core semantics.
+Each module is located through its packaged ``tai-plugin.yml``. A module that maps
+to a route-DECLARING item (a router, a channel with routes) binds at the
+``marketplace_installs`` row's persisted ``route_mounts[item_name]`` override or the
+declaration's ``base``; every other module gets no binding. Off a binding,
+``custom_route`` refuses a route whose handler's module lies beside a
+``tai-plugin.yml``: a plugin's route is served only under the binding of the item
+that declares it. A module beside no ``tai-plugin.yml`` (the core, an
+operator-authored deployment module) registers a core route.
 
 A resolved PUBLIC route under any reserved prefix fails the map build loudly.
 """
@@ -26,17 +20,16 @@ A resolved PUBLIC route under any reserved prefix fails the map build loudly.
 from __future__ import annotations
 
 import contextlib
-import importlib.util
 from collections.abc import Awaitable, Callable, Iterable, Iterator, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from pathlib import Path
 from typing import TYPE_CHECKING
 
 from tai42_contract.plugins import PluginItem, PluginItemKind, PluginSpec, RouteDecl
 from tai42_kit.plugins import PLUGIN_SPEC_FILENAME, parse_plugin_spec
 
 from tai42_skeleton.access_control.path_canon import canonicalize_path, under_prefix
+from tai42_skeleton.marketplace.installed_specs import located_package_root
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.route_registry import RouteMetadata
@@ -63,26 +56,21 @@ class MountMapError(RuntimeError):
 
 
 class MountRegistrationError(RuntimeError):
-    """A ``custom_route`` call that violates its module's mount binding.
+    """A ``custom_route`` call that violates its mount binding, or a plugin's route registered off one.
 
-    An undeclared route, an explicit ``authed`` on a declared route, a declared route
-    that never registered, or any route from a route-less item's module.
+    An undeclared route, an explicit ``authed`` on a declared route, a declared route that never registered, or a
+    route whose handler's module is packaged beside a ``tai-plugin.yml`` registered off a binding.
     """
 
 
 @dataclass(frozen=True)
 class MountBinding:
-    """One module's declared mount.
-
-    ``forbidden`` marks a module whose item declares NO routes: any ``custom_route`` from it is a registration error.
-    ``declared_routes`` is empty for a forbidden binding.
-    """
+    """One module's declared mount: the item's rows and the base they resolve under."""
 
     owner_ref: str
     item_name: str
     base: str
     declared_routes: tuple[RouteDecl, ...]
-    forbidden: bool = False
 
     def resolved_path(self, path: str) -> str:
         """The absolute served path of a declared relative ``path`` under this binding's mount ``base``."""
@@ -108,7 +96,8 @@ _current: ContextVar[_MountContext | None] = ContextVar("mount_binding", default
 def current_mount_binding() -> MountBinding | None:
     """The mount binding of the module importing on this coroutine/thread, or ``None`` off a bound import.
 
-    Off a bound import means a core router or an operator-authored module.
+    Off a bound import means the module maps to no route-declaring item: the core, an operator-authored module,
+    or a plugin module of any other kind.
     """
     ctx = _current.get()
     return ctx.binding if ctx is not None else None
@@ -160,25 +149,32 @@ async def build_mount_map(
     manifest_modules: Sequence[str],
     reserved_prefixes: Sequence[str],
     load_overrides: Callable[[], Awaitable[Mapping[str, Mapping[str, str]]]],
+    *,
+    read_spec: Callable[[str], PluginSpec | None] = lambda module: packaged_spec_for_module(module),
 ) -> dict[str, MountBinding]:
     """Build the module → :class:`MountBinding` map for one registration pass.
 
-    Each channel/router module this pass imports is resolved through its packaged
-    ``tai-plugin.yml`` (the actual installed code's declaration): a route-DECLARING
-    item binds at its declared base, a route-LESS item binds a ``forbidden`` marker,
-    and a module shipping no spec (an operator-authored module) gets no binding.
+    Each module this pass imports is resolved through its packaged ``tai-plugin.yml`` (the actual installed code's
+    declaration): a route-DECLARING item binds at its declared base; a module of a route-less item, of no item, or
+    shipping no spec gets no binding.
 
     ``load_overrides`` is awaited for the persisted ``{ref: {item_name: base}}`` route-mount
-    overrides — it is invoked ONLY when at least one real plugin route module is
-    present, so a deployment with none takes no install-store round-trip.
+    overrides — it is invoked ONLY when at least one module's item declares routes, so a
+    deployment with none takes no install-store round-trip.
     ``reserved_prefixes`` are the never-public prefixes a resolved public route may
-    not fall under.
+    not fall under. ``read_spec`` reads a module's packaged spec
+    (:func:`packaged_spec_for_module`), its failure raised as the caller names one; it is
+    called once per top-level package, whose modules share the spec.
     """
+    specs: dict[str, PluginSpec | None] = {}
     resolved: dict[str, tuple[str, PluginItem]] = {}
     for module in manifest_modules:
         if module in resolved:
             continue
-        spec = packaged_spec_for_module(module)
+        top_level = module.partition(".")[0]
+        if top_level not in specs:
+            specs[top_level] = read_spec(module)
+        spec = specs[top_level]
         if spec is None:
             continue
         item = _route_item_for_module(spec, module)
@@ -193,8 +189,7 @@ async def build_mount_map(
 
 
 def _binding_for_item(ref: str, item: PluginItem, route_mounts: Mapping[str, str]) -> MountBinding:
-    if item.routes is None:
-        return MountBinding(owner_ref=ref, item_name=item.name, base="", declared_routes=(), forbidden=True)
+    assert item.routes is not None  # noqa: S101 only a route-declaring item binds
     base = route_mounts.get(item.name, item.routes.base)
     return MountBinding(
         owner_ref=ref,
@@ -205,27 +200,42 @@ def _binding_for_item(ref: str, item: PluginItem, route_mounts: Mapping[str, str
 
 
 def _route_item_for_module(spec: PluginSpec, module: str) -> PluginItem | None:
-    for item in spec.provides:
-        if item.kind in ROUTE_CARRYING_KINDS and item.module == module:
-            return item
-    return None
+    """The item of ``spec`` declaring routes whose module is ``module``, or ``None``.
+
+    A module of a route-less item, or of no item, binds nothing.
+    """
+    return next((item for item in spec.provides if item.module == module and item.routes is not None), None)
 
 
 def packaged_spec_for_module(module: str) -> PluginSpec | None:
     """The ``PluginSpec`` packaged beside the module's top-level import package.
 
     Named ``<top_level>/tai-plugin.yml``, or ``None`` when the package ships none (an operator-authored module).
-    Located through the import finders without importing the package, so reading a spec runs no plugin code.
+    Located as :func:`~tai42_skeleton.marketplace.installed_specs.located_package_root` locates it, through the
+    import finders and the package's loader, never importing the package, so reading a spec runs no plugin code.
     """
     top_level = module.partition(".")[0]
-    package_spec = importlib.util.find_spec(top_level)
-    if package_spec is None or not package_spec.submodule_search_locations:
+    root = located_package_root(top_level)
+    if root is None:
         return None
-    for location in package_spec.submodule_search_locations:
-        resource = Path(location) / PLUGIN_SPEC_FILENAME
-        if resource.is_file():
-            return parse_plugin_spec(resource.read_text(encoding="utf-8"), source=f"{top_level}/{PLUGIN_SPEC_FILENAME}")
-    return None
+    return parse_plugin_spec(
+        root.joinpath(PLUGIN_SPEC_FILENAME).read_bytes(), source=f"{top_level}/{PLUGIN_SPEC_FILENAME}"
+    )
+
+
+def refuse_plugin_route_off_binding(module: str, methods: Sequence[str], path: str) -> None:
+    """Refuse a route registered off a mount binding by a handler whose ``module`` lies beside a ``tai-plugin.yml``.
+
+    A plugin's route is served only under the binding of the router or channel item whose declaration covers it;
+    a module beside no spec (the core, an operator-authored module) registers a core route.
+    """
+    spec = packaged_spec_for_module(module)
+    if spec is not None:
+        raise MountRegistrationError(
+            f"plugin {spec.ref!r} registers {'/'.join(methods)} {path} from module {module!r} outside the import of a "
+            "router or channel item of its tai-plugin.yml; a plugin's route is served only under such an item's "
+            "declared routes"
+        )
 
 
 def spec_route_item_modules(spec: PluginSpec) -> list[str]:
@@ -273,8 +283,6 @@ def package_mounts(package: str, routes: Iterable[RouteMetadata]) -> dict[str, s
 def _reject_reserved_public_routes(mapping: Mapping[str, MountBinding], reserved_prefixes: Sequence[str]) -> None:
     offenders: list[str] = []
     for binding in mapping.values():
-        if binding.forbidden:
-            continue
         for route in binding.declared_routes:
             if not route.public:
                 continue

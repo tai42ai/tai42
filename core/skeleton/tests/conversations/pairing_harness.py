@@ -5,11 +5,13 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable
+from datetime import UTC, datetime, timedelta
 
 from tai42_contract.conversations import (
     ApiConversationRoute,
     ChannelConversationRoute,
     ConversationTargetKind,
+    Person,
     TargetConversationConfig,
 )
 from tai42_contract.template import TemplatedText
@@ -18,7 +20,7 @@ from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.persons import ConversationPersonStore, PairingTarget
 from tai42_skeleton.conversations.settings import ConversationsSettings
 
-from .conftest import FakeChannel, FakeManager, _FakeTools, _settle, _store, _wire_tool, echo
+from .conftest import FakeChannel, FakeManager, _FakeTools, _settle, _store, _wire_tool, echo, person_address
 from .conftest import _wire as wire_conversation
 from .fake_record_redis import FakeRecordRedis
 
@@ -99,6 +101,21 @@ def seed_target_config(
 
 def person_store() -> ConversationPersonStore:
     return ConversationPersonStore(ConversationsSettings())
+
+
+def seed_linked_person(
+    fake: FakeRecordRedis, target: PairingTarget, person_id: str, *addresses: str, age_days: int = 0
+) -> Person:
+    """A standing person of ``target`` linked over ``addresses`` of the ``line`` route, made ``age_days`` ago."""
+    person = Person(
+        person_id=person_id,
+        target_kind=target.target_kind,
+        target_name=target.target_name,
+        created_at=datetime.now(UTC) - timedelta(days=age_days),
+        addresses=[person_address(address) for address in addresses],
+    )
+    fake.seed_person(person)
+    return person
 
 
 async def answer_of(message_id: str) -> str:

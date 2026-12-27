@@ -5,9 +5,11 @@ from __future__ import annotations
 import os
 
 import pytest
+from redbeat.schedulers import RedBeatConfig
 from tai42_kit.backend import BackendDispatchSettings
 from tai42_kit.settings import registered_settings
 
+from tai42_backend_celery.core.app import create_celery_app
 from tai42_backend_celery.core.settings import (
     CeleryBrokerRedisOptions,
     CeleryRedbeatRedisSettings,
@@ -68,6 +70,41 @@ def test_each_schedule_name_has_a_redbeat_key_of_its_own() -> None:
     settings = CelerySettings()
     assert settings.redbeat_task_key("job") == "redbeat:job"
     assert settings.redbeat_task_key("redbeat:job") == "redbeat:redbeat:job"
+
+
+@pytest.mark.parametrize("field", ["redbeat_key_prefix", "queue_name"])
+def test_the_names_a_running_process_keeps_are_recycle_class(field: str) -> None:
+    # A running worker or beat holds the values its app was built with.
+    extra = CelerySettings.model_fields[field].json_schema_extra
+    assert isinstance(extra, dict)
+    assert extra["reload"] == "recycle"
+
+
+def test_two_schedule_prefixes_share_no_schedule_and_no_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    def keys(prefix: str) -> set[str]:
+        monkeypatch.setenv("CELERY_REDBEAT_KEY_PREFIX", prefix)
+        celery_settings.cache_clear()
+        settings = CelerySettings()
+        conf = RedBeatConfig(create_celery_app())
+        assert conf.schedule_key == settings.redbeat_schedule_key
+        assert conf.statics_key == settings.redbeat_statics_key
+        assert conf.lock_key is not None
+        return {conf.schedule_key, conf.statics_key, conf.lock_key, settings.redbeat_task_key("job")}
+
+    try:
+        first, second = keys("stack-1:redbeat:"), keys("stack-2:redbeat:")
+    finally:
+        celery_settings.cache_clear()
+
+    assert len(first) == len(second) == 4
+    assert first.isdisjoint(second)
+
+
+@pytest.mark.parametrize("field", ["redbeat_key_prefix", "queue_name"])
+def test_each_name_s_text_says_that_deployments_sharing_one_redis_set_both(field: str) -> None:
+    description = CelerySettings.model_fields[field].description or ""
+    assert "sharing one Redis" in description
+    assert {"redbeat_key_prefix": "CELERY_QUEUE_NAME", "queue_name": "CELERY_REDBEAT_KEY_PREFIX"}[field] in description
 
 
 def test_env_prefix(monkeypatch: pytest.MonkeyPatch) -> None:

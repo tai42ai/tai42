@@ -164,14 +164,16 @@ def test_reload_starts_from_a_cold_template_cache():
 def test_module_handlers_and_middleware_idempotent_across_update():
     # A lifecycle module registers a startup/shutdown handler + a middleware on
     # import. Each start()/update() re-imports it and re-fires the decorators;
-    # the qualname-keyed registries must keep the counts at exactly one, never
+    # a rebuild must keep the counts at exactly one, never
     # 1->2->3 (which would re-run shutdowns N+1 times and duplicate middleware).
     manifest = Manifest.model_validate({"lifecycle_modules": ["tests.app._fixtures.lifecycle_reg"]})
 
     def _counts() -> tuple[int, int, int]:
         startups = sum(1 for k in app._startup_handlers if k.endswith(".startup_marker"))
         shutdowns = sum(1 for k in app._shutdown_handlers if k.endswith(".shutdown_marker"))
-        middlewares = sum(1 for k in app._http_surface._middlewares if k.endswith(".MarkerMiddleware"))
+        middlewares = sum(
+            1 for mw in app._http_surface._middlewares if getattr(mw.cls, "__name__", None) == "MarkerMiddleware"
+        )
         return startups, shutdowns, middlewares
 
     async def run():

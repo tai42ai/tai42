@@ -129,9 +129,8 @@ async def test_diff_buckets(agents_stack: TaiStack, uniq: Callable[[str], str]) 
     assert {"key": "E2E_DIFF_CHANGE", "old": "old", "new": "new"} in diff["changed"], diff
     assert "E2E_DIFF_KEEP" not in diff["added"], diff
     assert "E2E_DIFF_KEEP" not in diff["removed"], diff
-    # The recycle-classification buckets are always present lists (empty for an all-hot diff).
+    # The recycle list is always present (empty for an all-hot diff).
     assert isinstance(diff["recycle_keys"], list), diff
-    assert isinstance(diff["refused_keys"], list), diff
 
 
 @pytest.mark.needs("kind:versioning")

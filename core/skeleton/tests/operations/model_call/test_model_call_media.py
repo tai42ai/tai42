@@ -29,7 +29,11 @@ from tai42_skeleton.interactions.settings import interactions_settings
 from tai42_skeleton.interactions.store import InteractionStore
 from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.model_call import operation, prepare
-from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError, ThreadBusyError
+from tai42_skeleton.operations.model_call.errors import (
+    CallerAskRefusedError,
+    ProviderRefusalError,
+    ThreadBusyError,
+)
 from tai42_skeleton.operations.model_call.pause import thread_wait
 from tai42_skeleton.operations.model_call.thread_store import CallThread
 from tai42_skeleton.settings.media_ingest import media_ingest_settings
@@ -39,7 +43,7 @@ from ..._fakes.scripted_chat import ScriptedChatModel, answer
 from ..._fakes.template_holders import fresh_referees
 from ..._interactions_store import configure_interactions_store
 from ...conversations.conftest import media_meta_on_fakeredis, put_media_meta
-from ._rig import RigStores, bind_rig_stores
+from ._rig import DURABLE, RigStores, bind_rig_stores
 
 pytestmark = pytest.mark.usefixtures("process_app_bound")
 
@@ -76,12 +80,12 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> RigStores:
     return bound
 
 
-async def _upload(principal: str) -> str:
+async def _upload(principal: str, data: bytes = _PICTURE, *, mime: str = "image/png", filename: str = "pic.png") -> str:
     async def source() -> AsyncIterator[bytes]:
-        yield _PICTURE
+        yield data
 
     ingested = await media_ingest.ingest_principal_media(
-        source=source(), declared_mime="image/png", filename="pic.png", declared_size=len(_PICTURE), principal=principal
+        source=source(), declared_mime=mime, filename=filename, declared_size=len(data), principal=principal
     )
     return ingested.media_id
 
@@ -145,7 +149,6 @@ async def test_a_media_not_the_callers_is_refused_before_any_model_request(store
         "another attachment",
         "a bound media's bytes gone",
         "its own bytes gone",
-        "a line's media's bytes gone",
         "waiting run",
     ],
 )
@@ -164,7 +167,6 @@ async def test_a_refused_call_binds_no_upload_and_an_inputs_refusal_ends_no_wait
     stores.script()
     arguments: dict[str, Any] = {"thread": "t"}
     attachments = [media_id]
-    unseen: list[dict[str, Any]] = []
     if refusal == "caller ask":
 
         def _refused(_tools: Any) -> None:
@@ -186,10 +188,7 @@ async def test_a_refused_call_binds_no_upload_and_an_inputs_refusal_ends_no_wait
             bound_record_id="msg-1",
             expiry_at=time.time() + 600,
         )
-        if refusal.startswith("a line's"):
-            unseen.append({"role": "user", "content": "earlier", "attachments": [media_id, gone]})
-        else:
-            attachments.append(gone)
+        attachments.append(gone)
     else:
 
         @contextlib.asynccontextmanager
@@ -201,7 +200,7 @@ async def test_a_refused_call_binds_no_upload_and_an_inputs_refusal_ends_no_wait
 
     with pytest.raises(OperationError):
         await stores.call(
-            input={"text": "what is it?", "attachments": attachments, "unseen": unseen},
+            input={"text": "what is it?", "attachments": attachments},
             **arguments,
         )
 
@@ -258,3 +257,111 @@ async def test_an_assistant_line_names_an_inline_image_and_a_media_in_the_order_
     assert [message.text for message in model.sent[0] if isinstance(message, AIMessage)] == [
         f"the pictures\nAttached file: inline image (image/gif)\nAttached file: {media_id} (image/png)"
     ]
+
+
+@pytest.mark.parametrize("provider", ["openai", "anthropic", "google"])
+@pytest.mark.parametrize(("mime", "filename"), [("text/csv", "rows.csv"), ("text/plain", "notes.txt")])
+async def test_a_text_document_is_handed_to_every_provider_as_text(
+    stores: RigStores, mime: str, filename: str, provider: str
+) -> None:
+    media_id = await _upload("alice", "name,city\nAda,Köln\n".encode(), mime=mime, filename=filename)
+    model = stores.script(answer("read"))
+
+    await stores.call(input={"text": "what is in it?", "attachments": [media_id]}, llm_provider=provider)
+
+    assert _blocks(model)[1] == {"type": "text", "text": "name,city\nAda,Köln\n"}
+
+
+async def test_a_text_document_is_handed_without_its_utf_8_signature(stores: RigStores) -> None:
+    media_id = await _upload("alice", "name,city\nAda,Köln\n".encode("utf-8-sig"), mime="text/csv", filename="rows.csv")
+    model = stores.script(answer("read"))
+
+    await stores.call(input={"text": "what is in it?", "attachments": [media_id]})
+
+    assert _blocks(model)[1] == {"type": "text", "text": "name,city\nAda,Köln\n"}
+
+
+@pytest.mark.parametrize("encoding", ["latin-1", "cp1251", "utf-16"])
+async def test_a_text_document_that_is_not_utf_8_is_refused_before_any_model_request(
+    stores: RigStores, encoding: str
+) -> None:
+    text = "город" if encoding == "cp1251" else "Köln"
+    media_id = await _upload("alice", text.encode(encoding), mime="text/csv", filename="rows.csv")
+    model = stores.script(answer("read"))
+
+    with pytest.raises(BadRequestError) as raised:
+        await stores.call(
+            input={"text": "what is in it?", "attachments": [media_id]}, thread="t", checkpoint_provider=DURABLE
+        )
+
+    assert (raised.value.status, raised.value.message) == (
+        400,
+        f"a text/csv attachment {media_id} is not UTF-8 text",
+    )
+    assert model.sent == []
+    assert all(not list(saver.list(None)) for saver in stores.savers.values())
+    assert await _bound_to(media_id) == (True, None)
+
+
+async def _refused_file(case: str) -> tuple[str, str]:
+    """A media the platform refuses to read for ``alice``, and the text it refuses it with."""
+    if case == "another encoding":
+        media_id = await _upload("alice", "Ada,Köln".encode("latin-1"), mime="text/csv", filename="rows.csv")
+        return media_id, f"a text/csv attachment {media_id} is not UTF-8 text"
+    media_id = "u" * 43
+    return media_id, f"media {media_id} is unknown, expired or not yours"
+
+
+@pytest.mark.parametrize("role", ["user", "assistant"])
+@pytest.mark.parametrize("case", ["another encoding", "unknown"])
+async def test_a_file_of_a_line_the_platform_refuses_is_named_in_the_lines_text_and_the_call_answered(
+    stores: RigStores, caplog: pytest.LogCaptureFixture, case: str, role: str
+) -> None:
+    media_id, refusal = await _refused_file(case)
+    model = stores.script(answer("went on"))
+    line = {"role": role, "content": "the rows", "attachments": [media_id]}
+
+    answered = await stores.call(thread="t", input={"text": "and now?", "unseen": [line]})
+
+    assert answered == "went on"
+    handed = model.sent[0][-2]
+    assert (handed.type, handed.text) == (
+        "human" if role == "user" else "ai",
+        f"the rows\nAttached file: {media_id} ({refusal})",
+    )
+    assert all(block["type"] == "text" for block in handed.content if isinstance(block, dict))
+    [logged] = [record.getMessage() for record in caplog.records if "is not handed" in record.getMessage()]
+    assert logged == f"line 0 attachment {media_id} is not handed: {refusal}"
+
+
+async def test_a_line_s_readable_file_is_handed_beside_a_refused_one(stores: RigStores) -> None:
+    picture = await _upload("alice")
+    media_id, refusal = await _refused_file("another encoding")
+    model = stores.script(answer("seen"))
+    line = {"role": "user", "attachments": [media_id, picture]}
+
+    await stores.call(thread="t", input={"text": "and now?", "unseen": [line]})
+
+    words, image = _blocks(model)
+    assert words == {"type": "text", "text": f"Attached file: {media_id} ({refusal})"}
+    assert (image["type"], image["base64"]) == ("image", base64.b64encode(_PICTURE).decode("ascii"))
+    assert (await _bound_to(picture), await _bound_to(media_id)) == ((False, "run-1"), (True, None))
+
+
+async def test_a_line_s_refused_file_stays_named_once_the_provider_refused_the_input(stores: RigStores) -> None:
+    picture = await _upload("alice")
+    media_id, refusal = await _refused_file("another encoding")
+    stores.script(_ProviderRefusedError())
+    line = {"role": "user", "content": "both", "attachments": [media_id, picture]}
+
+    with pytest.raises(ProviderRefusalError):
+        await stores.call(thread="t", input={"text": "x", "unseen": [line]}, checkpoint_provider=DURABLE)
+
+    named = f"both\nAttached file: {media_id} ({refusal})\nAttached file: {picture} (image/png)"
+    assert stores.lines() == [("human", named)]
+
+
+class _ProviderRefusedError(Exception):
+    """A provider's refusal of the request itself."""
+
+    status_code = 400

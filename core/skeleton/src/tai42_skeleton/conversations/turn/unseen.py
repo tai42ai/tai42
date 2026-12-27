@@ -387,11 +387,14 @@ class _UnseenWalk:
 
 
 async def _thread_route_names(route_name: str, thread_id: str) -> list[str]:
-    """The routes whose indexes hold ``thread_id``: the turn's route, or every route a linked person spans."""
+    """The routes whose indexes hold ``thread_id``: the turn's route, or every route the person it names spans.
+
+    A person a link absorbed spans its survivor's routes.
+    """
     person_id = person_id_of(thread_id)
     if person_id is None:
         return [route_name]
-    person = await cache.get_conversations_manager().persons.get_by_id(person_id)
+    person = await cache.get_conversations_manager().persons.get_by_id_or_survivor(person_id)
     if person is None:
         raise RuntimeError(f"conversations: thread {thread_id!r} names person {person_id!r}, which does not exist")
     return sorted(person_routes(person))

@@ -45,15 +45,16 @@ class ConfigModeSettings(TaiBaseSettings):
         env_prefix="TAI_",
     )
 
-    # Config-location seam: the mode selects where profiles live and the dir path
-    # roots the .env/manifest a profile would be read from — neither can be carried
-    # by a profile, so the whole group is excluded from the reload boundary.
+    # Config-location seam: the mode selects the store of the settings and the manifest, and
+    # the dir path roots the file one's .env and manifest — neither can be carried by a
+    # profile, so the whole group is excluded from the reload boundary.
     reload_class: ClassVar[ReloadClass] = "excluded"
 
     config_mode: str = Field(
         default=ConfigMode.file,
         description=(
-            "Where settings profiles are read from: file, or the name of an installed tai42-config-<mode> provider."
+            "Where the stored settings and the manifest are kept: file, or the name of an installed "
+            "tai42-config-<mode> provider."
         ),
     )
 

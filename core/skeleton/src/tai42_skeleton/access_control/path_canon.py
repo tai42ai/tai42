@@ -17,6 +17,9 @@ so a data slash inside a segment stays inside ONE segment (never a separator) an
 stays distinguishable from ``%2F`` (a single encoded slash). The result is idempotent:
 canonicalizing a canonical path returns it unchanged, so a layer may re-canonicalize
 freely.
+
+A stored or configured path is folded to that form; a request path the folding would change
+is refused, because the router serves the path as sent.
 """
 
 from __future__ import annotations
@@ -36,7 +39,8 @@ class MalformedPathError(ValueError):
     """A request path that cannot be reasoned about safely.
 
     After its single decode a segment carries a NUL byte, an ASCII control char,
-    or a backslash, or the raw target is not ASCII. The classifier treats it as
+    or a backslash, the raw target is not ASCII, or a request path holds a segment the
+    canonical form would drop. The classifier treats it as
     fail-closed (never the SPA shell) and logs it; settings validation treats it
     as a config error.
     """
@@ -56,21 +60,24 @@ def canonicalize_path(path: str) -> str:
        ``\\x7f``), or backslash raises :class:`MalformedPathError` rather than being
        coerced into something servable.
     2. Collapse duplicate slashes and resolve ``.``/``..`` per DECODED segment, never
-       letting a ``..`` walk above root (an escaping ``..`` normalizes to root).
+       letting a ``..`` walk above root (an escaping ``..`` normalizes to root). A ``.``
+       that ends the path is kept: it names the whole of what a ``:path`` route holds.
     3. Re-encode each surviving segment reversibly (``%`` first, then ``/``).
 
-    The result is an absolute, slash-collapsed, dot-resolved path with no trailing
-    slash (except root ``/``). Case is preserved — the API is mounted lowercase, so
-    case-sensitivity is intentional.
+    The result is an absolute, slash-collapsed path with no trailing slash (except root
+    ``/``) and no dot segment but a final ``.``. Case is preserved — the API is mounted
+    lowercase, so case-sensitivity is intentional.
     """
     segments: list[str] = []
-    for raw_segment in path.split("/"):
+    raw_segments = path.split("/")
+    last = len(raw_segments) - 1
+    for index, raw_segment in enumerate(raw_segments):
         decoded = unquote(raw_segment)
         for ch in decoded:
             code = ord(ch)
             if ch == "\\" or code < 0x20 or code == 0x7F:
                 raise MalformedPathError(f"path {path!r} contains a NUL, control, or backslash byte")
-        if decoded in ("", "."):
+        if decoded == "" or (decoded == "." and index != last):
             # "" is a duplicate/leading/trailing slash; "." is the current dir.
             continue
         if decoded == "..":
@@ -82,9 +89,33 @@ def canonicalize_path(path: str) -> str:
     return "/" + "/".join(segments)
 
 
+def canonicalize_request_path(sent: str) -> str:
+    """The canonical form of a request path ``sent``, refusing one the folding would change.
+
+    The router serves the path as sent, so an empty segment, a ``..``, or a ``.`` before the
+    end — plain or percent-encoded — raises :class:`MalformedPathError`: its folded form
+    would name another route than the one served. One slash at the end is allowed.
+    """
+    canonical = canonicalize_path(sent)
+    if canonical == "/":
+        dropped = sent not in ("", "/")
+    else:
+        # Folding only ever drops segments, so an equal count means none was dropped.
+        dropped = canonical.count("/") != f"/{sent.removeprefix('/')}".removesuffix("/").count("/")
+    if dropped:
+        raise MalformedPathError(f"request path {sent!r} holds an empty or dot segment")
+    return canonical
+
+
 def decoded_request_path(scope: Mapping[str, Any]) -> str:
-    """The path an ordinary route matches: the once-decoded ``scope["path"]`` less any mounted ``root_path``."""
-    return strip_root_path(scope["path"], scope.get("root_path", ""))
+    """The path an ordinary route matches: the once-decoded ``scope["path"]`` less any mounted ``root_path``.
+
+    The prefix is removed as Starlette's ``get_route_path`` removes it.
+    """
+    path, root_path = scope["path"], scope.get("root_path", "")
+    if root_path and under_prefix(path, root_path):
+        return path[len(root_path) :]
+    return path
 
 
 def sent_request_path(scope: Mapping[str, Any]) -> str | None:
@@ -109,20 +140,21 @@ def request_canonical_path(scope: Mapping[str, Any]) -> str:
     """The canonical form of the CURRENT request's path, built from :func:`sent_request_path`.
 
     The raw target keeps a percent-encoded slash inside a segment (a state record ``{key}``)
-    to ONE segment — the SAME form the raw-path router matches. A non-ASCII raw target
-    raises :class:`MalformedPathError` (fail-closed).
+    to ONE segment — the SAME form the raw-path router matches. A non-ASCII raw target, or
+    one :func:`canonicalize_request_path` refuses, raises :class:`MalformedPathError`
+    (fail-closed).
     """
     sent = sent_request_path(scope)
     if sent is None:
         raise MalformedPathError("raw request path is not ASCII")
-    return canonicalize_path(sent)
+    return canonicalize_request_path(sent)
 
 
 def sent_path_is_canonical(scope: Mapping[str, Any]) -> bool:
     """Whether the request's path, as sent, is already the canonical form every access decision reads.
 
-    Compares :func:`sent_request_path` with :func:`request_canonical_path`'s result. They may
-    differ by one trailing slash at most; a ``.`` or ``..`` segment, an empty segment, or a
+    Compares :func:`sent_request_path` with its canonical form. They may differ by one
+    trailing slash at most; a ``..`` segment, a ``.`` before the end, an empty segment, or a
     segment the canonical form would decode makes the request non-canonical, and so does a
     target with no canonical form at all. A consumer that serves the path as sent uses this
     to serve exactly the path the gate decided on.
@@ -138,19 +170,26 @@ def sent_path_is_canonical(scope: Mapping[str, Any]) -> bool:
     return sent == canonical or (canonical != "/" and sent == f"{canonical}/")
 
 
-def strip_root_path(path: str, root_path: str) -> str:
-    """``path`` with a mounted ``root_path`` prefix removed, as Starlette's ``get_route_path`` does.
+def strip_root_path(target: str, root_path: str) -> str:
+    """The raw ``target`` with a mounted ``root_path`` prefix removed, the remainder kept as sent.
 
-    ``root_path`` is a mount literal without percent-encoding, so the plain prefix
-    strip keeps the remainder — an encoded slash inside a parameter included — intact.
+    ``root_path`` is a decoded literal and the router strips it from the decoded path, so the
+    target's leading segments are compared with it decoded.
     """
-    if not root_path or not path.startswith(root_path):
-        return path
-    if path == root_path:
-        return ""
-    if path[len(root_path)] == "/":
-        return path[len(root_path) :]
-    return path
+    if not root_path:
+        return target
+    decoded, start = "", 0
+    while start < len(target):
+        end = target.find("/", start + 1)
+        if end == -1:
+            end = len(target)
+        decoded += unquote(target[start:end])
+        if decoded == root_path:
+            return target[end:]
+        if not root_path.startswith(decoded):
+            return target
+        start = end
+    return target
 
 
 def under_prefix(path: str, prefix: str) -> bool:

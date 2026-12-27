@@ -23,13 +23,12 @@ from ._working_signal_support import (
 )
 
 RUN = "run-1"
-THREAD = "bridge:line:+15550002222"
 
 pytestmark = pytest.mark.usefixtures(manual_clock_env.__name__)
 
 
 def _enter(run_id: str = RUN) -> contextlib.AbstractContextManager[None]:
-    held = working_signal.hold(run_id, thread_id=THREAD)
+    held = working_signal.hold(run_id, route_name="line", client_address="+15550002222")
     held.__enter__()
     return held
 
@@ -117,7 +116,7 @@ async def test_a_release_with_nothing_shown_clears_nothing(manual_clock_env):
 async def test_the_kill_switch_holds_nothing(manual_clock_env, monkeypatch):
     monkeypatch.setenv("CONVERSATIONS_WORKING_SIGNAL_MAX_SECONDS", "0")
     conversations_settings.cache_clear()
-    with working_signal.hold(RUN, thread_id=THREAD):
+    with working_signal.hold(RUN, route_name="line", client_address="+15550002222"):
         assert not working_signal.has_loop(RUN)
 
 
@@ -151,7 +150,7 @@ async def test_a_newest_inbound_read_fault_logs_an_error_and_evicts_the_loop(man
     assert not working_signal.has_loop(RUN)
     errors = [r for r in caplog.records if r.levelno == logging.ERROR]
     assert errors
-    assert all(RUN in r.getMessage() and THREAD in r.getMessage() for r in errors)
+    assert all(RUN in r.getMessage() and "+15550002222" in r.getMessage() for r in errors)
     # No frame goes out without the message it names.
     assert len(actives(channel)) == 1
     assert clears(channel) == []

@@ -4,15 +4,13 @@ Jobs run as coroutines on the loop a config reload rebuilds on, and a sync step 
 to ``asyncio.to_thread`` keeps running on its worker thread while the loop is busy, so the
 span is what keeps ``callback_job`` and ``tool_execution`` out of a re-import: a rebuild
 waits for them, and one that arrives while a rebuild is pending starts after it, without
-holding the loop. The schedule driver ``task_scheduler`` runs platform code only and waits
-for the target it enqueued, so it holds no span and a rebuild never waits on it.
+holding the loop. The schedule driver ``task_scheduler`` runs platform code only, so it
+holds no span.
 """
 
 from __future__ import annotations
 
 import asyncio
-import contextvars
-import logging
 import threading
 import time
 from collections.abc import Iterator
@@ -85,50 +83,6 @@ async def test_task_scheduler_runs_outside_a_job_span(jobs: dict[str, list[Any]]
     assert await functions["task_scheduler"].coroutine({}) == "task_scheduler"
 
     assert jobs["task_scheduler"] == [0]
-
-
-async def test_a_rebuild_does_not_wait_on_a_schedule_waiting_for_its_target(
-    jobs: dict[str, list[Any]], monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
-) -> None:
-    """A schedule that enqueued its target and waits for the result while a rebuild is
-    pending: the rebuild enters at once, and the target starts after it."""
-    built: dict[str, Any] = {}
-    driving = threading.Event()
-    target_waits = threading.Event()
-    rebuilt = threading.Event()
-    tool_ran_during_rebuild: list[bool] = []
-
-    async def drive_schedule(ctx: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
-        driving.set()
-        while not fork_gate.blocked:
-            await asyncio.sleep(0.01)
-        # arq runs the target as a job of its own, started from no caller's context.
-        target = asyncio.create_task(built["tool_execution"].coroutine({"job_try": 1}), context=contextvars.Context())
-        await asyncio.sleep(_STAYS_CLEAR / 3)
-        target_waits.set()
-        return await target
-
-    def rebuild() -> None:
-        with fork_gate.exclusive(timeout=_REBUILD_BUDGET):
-            rebuilt.set()
-            assert target_waits.wait(_ARRIVES)
-            tool_ran_during_rebuild.append(bool(jobs["tool_execution"]))
-
-    drive_schedule.__qualname__ = "task_scheduler"
-    monkeypatch.setattr(worker, "task_scheduler", drive_schedule)
-    built.update(await _functions())
-    with caplog.at_level(logging.ERROR, logger="tai42_kit.fork_gate"):
-        schedule = asyncio.create_task(built["task_scheduler"].coroutine({}))
-        assert await asyncio.to_thread(driving.wait, _ARRIVES)
-        rebuilder = threading.Thread(target=rebuild, daemon=True)
-        rebuilder.start()
-        assert await asyncio.to_thread(rebuilt.wait, _STAYS_CLEAR)
-        assert await asyncio.wait_for(schedule, _ARRIVES) == "tool_execution"
-        await asyncio.to_thread(rebuilder.join, _ARRIVES)
-
-    assert tool_ran_during_rebuild == [False]
-    assert jobs["tool_execution"] == [1]
-    assert not caplog.records
 
 
 async def test_a_rebuild_waits_for_a_job_whose_sync_step_runs_off_the_loop(jobs: dict[str, list[Any]]) -> None:

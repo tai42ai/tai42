@@ -15,16 +15,24 @@ from pydantic import BaseModel, ValidationError
 from tai42_contract.app import tai42_app
 from tai42_contract.channels import Channel
 from tai42_contract.hooks import TopicVerifierBinding
-from tai42_contract.interactions import AnswerFormat, check_addressing, check_ask_timing
+from tai42_contract.interactions import (
+    AnswerFormat,
+    FormReactions,
+    QuestionFormat,
+    check_addressing,
+    check_ask_timing,
+    check_format_payload,
+)
 from tai42_kit.model_refusals import refusals_text
 
 from tai42_skeleton.access_control.write_audience import Addressee, clamp_write_audience
 from tai42_skeleton.channels.registry import resolve_channel
 from tai42_skeleton.interactions.form_schema import check_channel_form, validate_form_answer_schema
+from tai42_skeleton.interactions.form_shapes import prefilled_shape_errors
 from tai42_skeleton.interactions.schema_rules import check_answer_schema_rules
 
 from .format_args import check_format_arguments, parse_answer_format
-from .payload import normalize_schema
+from .payload import answer_payload, normalize_schema
 
 
 @dataclass(frozen=True)
@@ -80,6 +88,7 @@ async def validate_ask_arguments(
         expiry_at,
         answer_format,
         options,
+        schema,
         data,
         pages,
         reaction_tool,
@@ -95,18 +104,22 @@ async def validate_ask_arguments(
         channel_obj, schema = _validate_channel_args(
             channel, link, verifier, fmt, schema, question, recipient, reaction_tool
         )
+        if channel is None:
+            schema = _answerable_form_schema(fmt, schema, reactions)
         binding = _validate_external_args(is_external, link, channel, schema, verifier, in_session=False)
     else:
         # A session's channel is its door, not an argument of the ask: the ask's own arguments are read as a
         # channel-less ask's, and the delivery decides what the channel takes.
         channel_obj = None if channel is None else validate_channel(channel)
-        schema = _answerable_form_schema(fmt, schema)
+        schema = _answerable_form_schema(fmt, schema, reactions)
         binding = _validate_external_args(is_external, link, None, schema, verifier, in_session=True)
     if fmt is AnswerFormat.FREE and schema is not None:
         # A FREE answer is checked against its schema; normalize it here so a bad schema fails
         # before any state is written.
         schema = normalize_schema(schema)
         check_answer_schema_rules(schema)
+    if fmt is AnswerFormat.FORM and schema is not None and data is not None:
+        _check_prefilled_values(schema, data, pages, reactions)
     # The clamp reads the addressee's principal row, so it runs once every argument check passed.
     addressee = await clamp_write_audience(audience)
     return AskValidation(
@@ -120,6 +133,7 @@ def _validate_timing_and_format(
     expiry_at: datetime | None,
     answer_format: str,
     options: Any,
+    schema: Any,
     data: Any,
     pages: Any,
     reaction_tool: str | None,
@@ -127,9 +141,10 @@ def _validate_timing_and_format(
 ) -> AnswerFormat:
     """Validate the timing (sync ``timeout`` vs async ``expiry_at``) and the format's argument shape.
 
-    ``options`` only on select/text, ``data``/``pages``/``reactions``/``reaction_tool`` only on
-    form. The per-send ``wording`` members' per-format admission is the one admission table checked
-    when the ``InteractionRequest`` is built. Returns the parsed :class:`AnswerFormat`.
+    ``options`` only on select/text, ``schema`` never on text/confirm/select,
+    ``data``/``pages``/``reactions``/``reaction_tool`` only on form. The per-send ``wording`` members'
+    per-format admission is the one admission table checked when the ``InteractionRequest`` is built.
+    Returns the parsed :class:`AnswerFormat`.
     """
     check_ask_timing(timeout=timeout, expiry_at=expiry_at)
     if mode != "async" and expiry_at is not None:
@@ -141,7 +156,13 @@ def _validate_timing_and_format(
         raise ValueError("async mode requires expiry_at")
     fmt = parse_answer_format(answer_format)
     check_format_arguments(
-        fmt, options=options, data=data, pages=pages, reactions=reactions, reaction_tool=reaction_tool
+        fmt,
+        options=options,
+        schema=schema,
+        data=data,
+        pages=pages,
+        reactions=reactions,
+        reaction_tool=reaction_tool,
     )
     return fmt
 
@@ -171,7 +192,7 @@ def _validate_channel_args(
         # A reacting form with no channel is served by the in-app reaction door (the
         # authenticated sibling of the answer door), so it is allowed here — no transport
         # gate, the inbox IS the transport.
-        return None, _answerable_form_schema(fmt, schema)
+        return None, schema
     channel_obj = validate_channel(channel)
     if link is not None:
         # The channel owns the delivery surface for every format.
@@ -190,17 +211,28 @@ def _validate_channel_args(
 
 
 def _answerable_form_schema(
-    fmt: AnswerFormat, schema: type[BaseModel] | dict[str, Any] | None
+    fmt: AnswerFormat, schema: type[BaseModel] | dict[str, Any] | None, reactions: Any
 ) -> type[BaseModel] | dict[str, Any] | None:
     """A form answered in the inbox: held to no channel subset, its schema one an answer can meet.
 
+    A field named in the ``choices`` of ``reactions`` is judged by its type alone, so its own list refuses no answer.
     A channel form is held to that inside the subset walk. Returns the normalized schema.
     """
     if fmt is not AnswerFormat.FORM or schema is None:
         return schema
     normalized = normalize_schema(schema)
-    validate_form_answer_schema(normalized)
+    choices = () if reactions is None else FormReactions.model_validate(reactions).choices
+    validate_form_answer_schema(normalized, reaction_choices=choices)
     return normalized
+
+
+def _check_prefilled_values(schema: type[BaseModel] | dict[str, Any], data: Any, pages: Any, reactions: Any) -> None:
+    """Refuse a prefilled value that breaks a rule its field's answer is judged by; ``ValueError`` names the field."""
+    payload = answer_payload(AnswerFormat.FORM, None, schema, data=data, pages=pages, reactions=reactions)
+    check_format_payload(AnswerFormat.FORM, payload, durable=False)
+    errors = prefilled_shape_errors(QuestionFormat(answer_format=AnswerFormat.FORM, format_payload=payload))
+    if errors:
+        raise ValueError(f"form data value for {errors[0].field!r} is refused by its schema: {errors[0].message}")
 
 
 def _validate_channel_form(

@@ -44,7 +44,7 @@ from typing import Any, Final
 from psycopg import AsyncConnection
 from psycopg.rows import TupleRow
 from psycopg_pool import AsyncConnectionPool
-from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, UNIVERSAL_SCOPE
+from tai42_contract.access_control import KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM, UNIVERSAL_SCOPE
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import Json, PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
@@ -65,6 +65,9 @@ from tai42_skeleton.db.dedicated_pools import dedicated_pool
 
 #: The role of the skeleton database's dedicated pool every taker of the principal guard's key leases.
 PRINCIPAL_GUARD_ROLE: Final = "principal-guard"
+
+#: The claims that say a policy row is a key's and whose key it is.
+_KEY_CLAIMS: Final = (KEY_FINGERPRINT_CLAIM, OWNER_USER_ID_CLAIM)
 
 
 def _canonical_url(url: str) -> str:
@@ -421,7 +424,7 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
         extracts the claim as text, so a missing key AND a JSON ``null`` value both yield
         SQL ``NULL`` and fall outside ``IS NOT NULL`` — the same value-not-null test the
         management surface applies. The listing diffs this against the live identity
-        records to flag orphans; reserved ids are filtered by the management surface, not here.
+        records to flag orphans.
         """
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
@@ -544,17 +547,48 @@ class PostgresAccessControlStore(PrincipalsStoreMixin):
                 await write_policy_body(cur, user_id, resolved)
             return resolved
 
-    async def delete_policy(self, user_id: str) -> bool:
-        """Delete ``user_id``'s policy row (the store half of revoke).
+    async def empty_policy(self, user_id: str) -> dict[str, Any] | None:
+        """Take every right off ``user_id``'s policy row, keeping only its key fingerprint and its owner claim.
 
-        Returns whether a row existed. A real backend error propagates loudly.
+        No scope and no condition is left, so every door reads the row as no key, while the row still
+        says that a key was minted on it and whose it is. Returns the body left, or ``None``, nothing
+        written, where there is no row.
+        """
+        async with (
+            client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
+            pool.connection() as conn,
+            conn.transaction(),
+            conn.cursor() as cur,
+        ):
+            await cur.execute(
+                f"SELECT {POLICY_COLUMNS} FROM access_control_policies WHERE user_id = %s FOR UPDATE",  # noqa: S608 query built from constant, code-defined identifiers, not user input
+                (user_id,),
+            )
+            row = await cur.fetchone()
+            if row is None:
+                return None
+            policy_data = policy_body_from_row(row)["policy_data"]
+            kept = {claim: policy_data[claim] for claim in _KEY_CLAIMS if claim in policy_data}
+            body = {"scopes": [], "policy_data": kept, "condition": None}
+            await write_policy_body(cur, user_id, body)
+        return body
+
+    async def delete_policy(self, user_id: str, *, fingerprint: str | None) -> bool:
+        """Delete ``user_id``'s policy row where it carries the key ``fingerprint``, ``None`` for a row no key has.
+
+        A row of another key minted on the same id stands. Returns whether a row was deleted. A real
+        backend error propagates loudly.
         """
         async with (
             client_ctx(PostgresClient, component_store_settings(SKELETON_COMPONENT)) as pool,
             pool.connection() as conn,
             conn.cursor() as cur,
         ):
-            await cur.execute("DELETE FROM access_control_policies WHERE user_id = %s", (user_id,))
+            await cur.execute(
+                "DELETE FROM access_control_policies "
+                "WHERE user_id = %s AND policy_data ->> %s IS NOT DISTINCT FROM %s::text",
+                (user_id, KEY_FINGERPRINT_CLAIM, fingerprint),
+            )
             return cur.rowcount > 0
 
     # -- helpers -------------------------------------------------------------

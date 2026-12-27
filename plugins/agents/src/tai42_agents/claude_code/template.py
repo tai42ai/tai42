@@ -160,18 +160,24 @@ EngineTools = Annotated[
 ]
 
 
+def _refuse_blank_model(value: str) -> str:
+    if not value.strip():
+        raise _refused(_OF_VALUE, "must name a model")
+    return value
+
+
 class Subagent(_Settings):
     description: str
     prompt: str
     tools: list[str] | None = None
     disallowed_tools: list[str] | None = None
-    model: str | None = None
+    model: Annotated[str, AfterValidator(_refuse_blank_model)] | None = None
     skills: list[str] | None = None
     memory: Literal["user", "project", "local"] | None = None
     mcpServers: (
         list[Annotated[str | dict[str, Any], _one_rule("must be a server's name or an object {name: config}")]] | None
     ) = None
-    max_turns: int | None = None
+    max_turns: PositiveInteger | None = None
     background: bool | None = None
     effort: Annotated[Effort | int, _one_rule("must be low, medium, high, xhigh, max or an integer")] | None = None
     permission_mode: PermissionMode | None = None
@@ -227,9 +233,12 @@ def _refuse_unusable_schema(value: dict[str, Any], info: ValidationInfo) -> dict
     except InvalidJsonSchemaError:
         raise _refused(_OF_VALUE, "is not a JSON schema object") from None
     try:
-        to_portable_schema(value)
+        sent = to_portable_schema(value)
     except NonPortableSchemaError as exc:
         raise _refused(_OF_ENTRY, str(exc)) from None
+    # Claude Code gives the model the schema as a tool's input, which the model's API takes as an object alone.
+    if sent.get("type") != "object":
+        raise _refused(_OF_ENTRY, "the root must have type object")
     return value
 
 
@@ -295,8 +304,12 @@ class ClaudeCodeKindSettings(_Settings):
         | None
     ) = Field(
         default=None,
-        title="Max cost per reply (USD)",
-        description="The most one reply may cost; the reply stops at the bound.",
+        title="Max cost per run of Claude Code (USD)",
+        description=(
+            "The most one run of Claude Code may spend before it stops. Claude Code counts it itself, over every reply "
+            "that run serves, which are many where the session keeps it running between turns. Past the limit, the "
+            "next reply with no background work open starts a new run and a new count."
+        ),
     )
     permission_mode: PermissionMode = Field(
         default="default",

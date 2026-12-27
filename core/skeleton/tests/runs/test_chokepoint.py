@@ -20,6 +20,7 @@ from contextlib import AbstractAsyncContextManager, contextmanager
 from functools import partial
 from typing import Any
 
+import anyio
 import pytest
 from tai42_contract.interactions import ResumeBuffered, ResumeHandedOff, SuspendedInteraction
 from tai42_contract.monitoring import (
@@ -35,6 +36,7 @@ from tai42_contract.secrets import SecretValue
 from tai42_contract.tools import report_dispatch_usage
 from tai42_kit.interactions.park_index import DriveInProgressError
 from tai42_kit.monitoring import RunTraceRoot
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until
 
 import tai42_skeleton.runs.chokepoint as chokepoint
 from tai42_skeleton.exceptions.exceptions import TurnTimeoutError
@@ -193,9 +195,7 @@ async def test_cancellation_records_aborted_and_propagates(wire):
 
 
 async def test_real_task_cancellation_records_aborted_then_cancels(wire):
-    # A REAL ``task.cancel()`` mid-body: the terminal write is a best-effort
-    # unshielded attempt during the unwind (the drain idiom — one cancel, then wait),
-    # so the spy still sees ``aborted`` and the task ends cancelled.
+    # A REAL ``task.cancel()`` mid-body: the row still ends ``aborted`` and the task ends cancelled.
     store = wire(store=RecordingRunIndexStore())
 
     async def body() -> None:
@@ -208,6 +208,67 @@ async def test_real_task_cancellation_records_aborted_then_cancels(wire):
     with pytest.raises(asyncio.CancelledError):
         await task
     assert store.terminals[0]["outcome"] == "aborted"
+
+
+class _HeldTerminalStore(RecordingRunIndexStore):
+    """A spy whose terminal write waits for ``release`` before it is kept."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.writing = asyncio.Event()
+        self.release = asyncio.Event()
+
+    async def update_outcome(self, *args: Any, **kwargs: Any) -> None:
+        self.writing.set()
+        await park_until(self.release)
+        await super().update_outcome(*args, **kwargs)
+
+
+async def test_a_run_its_client_cancelled_ends_aborted_with_its_cost(wire):
+    # An MCP client's cancel closes an anyio scope, which cancels every later await of the run again.
+    store = _HeldTerminalStore()
+    wire(store=store)
+    started = asyncio.Event()
+    scope = anyio.CancelScope()
+
+    async def call() -> None:
+        with scope:
+            async with _record("wx", 1, arguments={}):
+                report_dispatch_usage(TokenUsage(input_tokens=3, cost_usd=0.5))
+                started.set()
+                await asyncio.sleep(60)
+
+    task = asyncio.create_task(call())
+    await asyncio.wait_for(started.wait(), WAIT_TIMEOUT_S)
+    scope.cancel()
+    await asyncio.wait_for(store.writing.wait(), WAIT_TIMEOUT_S)
+    await asyncio.sleep(0.01)
+    store.release.set()
+    await asyncio.wait_for(task, WAIT_TIMEOUT_S)
+
+    assert scope.cancelled_caught
+    (terminal,) = store.terminals
+    assert (terminal["outcome"], terminal["usage"].cost_usd, terminal["usage"].input_tokens) == ("aborted", 0.5, 3)
+
+
+async def test_a_run_cancelled_while_its_end_is_written_keeps_its_outcome_and_ends_cancelled(wire):
+    store = _HeldTerminalStore()
+    wire(store=store)
+
+    async def call() -> None:
+        async with _record("wx", 1, arguments={}) as run:
+            run.observe("ok")
+
+    task = asyncio.create_task(call())
+    await asyncio.wait_for(store.writing.wait(), WAIT_TIMEOUT_S)
+    for _ in range(2):
+        task.cancel()
+        await asyncio.sleep(0)
+    store.release.set()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(task, WAIT_TIMEOUT_S)
+
+    assert store.outcomes == ["success"]
 
 
 async def _until_cut() -> None:
@@ -510,6 +571,16 @@ async def test_terminal_write_carries_the_collected_resumed_interactions(wire):
         chokepoint.note_resumed_interaction("i-b")
         run.observe("ok")
     assert store.terminals[0]["resumed_interactions"] == ["i-a", "i-b"]
+
+
+async def test_a_resumed_question_is_noted_on_every_record_open_around_it():
+    with chokepoint.collect_resumed_interactions() as outer:
+        chokepoint.note_resumed_interaction("i-before")
+        with chokepoint.collect_resumed_interactions() as inner:
+            chokepoint.note_resumed_interaction("i-both")
+        chokepoint.note_resumed_interaction("i-after")
+    assert inner == ["i-both"]
+    assert outer == ["i-before", "i-both", "i-after"]
 
 
 async def test_nested_visit_ids_roll_up_to_the_outermost_row(wire):

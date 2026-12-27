@@ -3,8 +3,7 @@ middleware ON IMPORT.
 
 Loaded via a manifest ``lifecycle_modules`` entry so each ``start()`` re-imports
 it and re-fires the decorators — used to prove module-registered handlers and
-middlewares are idempotent (qualname-keyed) rather than accumulating across
-repeated ``update()``.
+middlewares do not accumulate across repeated ``update()``.
 """
 
 from tai42_contract.app import tai42_app

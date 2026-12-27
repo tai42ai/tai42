@@ -107,7 +107,7 @@ async def _route(
     start_expr: str,
     state_binding: dict[str, Any],
     reply_expr: str | None = None,
-    reply_texts: dict[str, str] | None = None,
+    reply_texts: dict[str, dict[str, str]] | None = None,
 ) -> str:
     """A twilio route on ``identity`` serving ``tool`` under ``state_binding``; return its name."""
     runs_as = uniq("om-runs-as")
@@ -122,13 +122,17 @@ async def _route(
         start_expr=start_expr,
         reply_expr=reply_expr,
         reply_texts=reply_texts,
+        locale="en",
     )
     await bridge.set_target_config(target_kind="tool", target_name=tool, state_binding=state_binding)
     return route_name
 
 
 async def _bound_route(
-    bridge: BridgeHarness, uniq: Callable[[str], str], identity: str, reply_texts: dict[str, str] | None = None
+    bridge: BridgeHarness,
+    uniq: Callable[[str], str],
+    identity: str,
+    reply_texts: dict[str, dict[str, str]] | None = None,
 ) -> tuple[str, str]:
     """Bind a twilio tool route on ``identity`` that holds a ``mark`` for the reply's outcome; ``(state, route)``."""
     state, template = await _declare_mark(bridge, uniq)
@@ -239,7 +243,7 @@ async def test_a_reply_held_past_the_drain_bound_fails_the_next_turn_naming_the_
     bridge: BridgeHarness, uniq: Callable[[str], str]
 ) -> None:
     error_text = uniq("om-error")
-    state, _ = await _bound_route(bridge, uniq, BRIDGE_TWILIO_FROM_B, reply_texts={"error": error_text})
+    state, _ = await _bound_route(bridge, uniq, BRIDGE_TWILIO_FROM_B, reply_texts={"error": {"en": error_text}})
     first, second = uniq("om-held"), uniq("om-after")
     released = threading.Event()
     bridge.fake_twilio.send_barrier = _hold_bodies_with(bridge, first, released)

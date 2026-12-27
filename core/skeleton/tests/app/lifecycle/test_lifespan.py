@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 from unittest.mock import AsyncMock, MagicMock
 
 import mcp
@@ -115,6 +116,49 @@ def test_app_context_startup_handler_failure_raises(monkeypatch):
             pass  # pragma: no cover — startup fails before the body runs
 
     with pytest.raises(RuntimeError, match=r"lifecycle handlers failed.*startup boom"):
+        asyncio.run(run())
+
+
+def test_a_leftover_ready_file_is_gone_while_the_tools_are_built_and_back_once_ready(monkeypatch, tmp_path):
+    from tai42_skeleton.app import instance
+
+    # What a process killed hard leaves behind in its container.
+    ready_file = tmp_path / "ready"
+    ready_file.write_text("ready\n")
+    monkeypatch.setenv("TAI_READY_SENTINEL_PATH", str(ready_file))
+    present_while_building: list[bool] = []
+    real_start = instance.app.start
+
+    async def start(manifest):
+        present_while_building.append(ready_file.exists())
+        await real_start(manifest)
+        present_while_building.append(ready_file.exists())
+
+    monkeypatch.setattr(instance.app, "start", start)
+    monkeypatch.setattr(instance.app, "_boot_ready", asyncio.Event())
+
+    async def run():
+        async with instance.app.app_context(Manifest.model_validate({})):
+            # What the first resync of a worker on a bus does; this app is on none.
+            instance.app._mark_boot_ready()
+            assert ready_file.exists()
+
+    asyncio.run(run())
+    assert present_while_building == [False, False]
+    assert not ready_file.exists()
+
+
+def test_a_leftover_ready_file_that_cannot_be_removed_refuses_the_start(monkeypatch, tmp_path):
+    from tai42_skeleton.app import instance
+
+    # A directory at the path is no file to remove: the probe would read ready with no tool built.
+    monkeypatch.setenv("TAI_READY_SENTINEL_PATH", str(tmp_path))
+
+    async def run():
+        async with instance.app.app_context(Manifest.model_validate({})):
+            pass  # pragma: no cover — the start is refused before the body runs
+
+    with pytest.raises(OSError, match=re.escape(str(tmp_path))):
         asyncio.run(run())
 
 

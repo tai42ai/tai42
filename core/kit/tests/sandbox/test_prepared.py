@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import timedelta
+from ipaddress import ip_network
 from typing import cast
 
 import pytest
@@ -30,6 +31,7 @@ from tai42_kit.sandbox.conformance_harness import (
     preceded_by,
     raising,
     raising_on,
+    raising_once_done,
     renewed_after,
     unanswered,
     with_permissive_policy,
@@ -38,10 +40,10 @@ from tai42_kit.sandbox.conformance_harness import (
 from tai42_kit.sandbox.environment_ledger import EnvironmentRow, EnvironmentUse, EnvironmentUseOutcome
 from tai42_kit.sandbox.network import ReachEntry, ReachPolicy
 from tai42_kit.sandbox.reach_in_force import put_reach_in_force
-from tai42_kit.time_testing import in_virtual_time, wait_reached
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, in_virtual_time, wait_reached
 
-from .fakes import FakeSandbox, session_spec
-from .replaced_method import replace_method
+from .fakes import FakeSandbox, NetworkSandbox, session_spec
+from .replaced_method import replace_method, sent_twice_once
 from .slowed_call import slowed_call
 
 
@@ -140,6 +142,46 @@ async def test_a_prepare_cancelled_while_it_builds_removes_its_row() -> None:
         with pytest.raises(asyncio.CancelledError):
             await preparing
     assert await _rows(sandbox) == []
+
+
+@in_virtual_time
+async def test_a_prepare_cancelled_while_its_take_lands_frees_the_key_and_the_next_prepare_starts_at_once() -> None:
+    sandbox = _sandbox()
+    reached, go_on = asyncio.Event(), asyncio.Event()
+    with pytest.MonkeyPatch.context() as patch:
+        replace_method(patch, sandbox.environment_ledger, "take_free", held(reached, go_on, done=True))
+        preparing = asyncio.create_task(sandbox.prepare_environment(_env("cut")))
+        await wait_reached(reached, "the take")
+        preparing.cancel()
+        await asyncio.sleep(0)
+        go_on.set()
+        with pytest.raises(asyncio.CancelledError):
+            await preparing
+    assert await _rows(sandbox) == []
+    asked_at = asyncio.get_running_loop().time()
+    await sandbox.prepare_environment(_env("cut"))
+    assert asyncio.get_running_loop().time() == asked_at
+    assert sandbox.prepare_calls == 1
+
+
+async def test_a_prepare_whose_landed_take_loses_its_answer_frees_the_key_and_raises() -> None:
+    sandbox = _sandbox()
+    failure = SandboxError("no reply")
+    with pytest.MonkeyPatch.context() as patch:
+        replace_method(patch, sandbox.environment_ledger, "take_free", raising_once_done(failure))
+        with pytest.raises(SandboxError) as raised:
+            await sandbox.prepare_environment(_env("lost"))
+    assert raised.value is failure
+    assert await _rows(sandbox) == []
+
+
+async def test_a_prepare_whose_take_was_sent_twice_takes_the_key_again() -> None:
+    sandbox = _sandbox()
+    with overridden_settings(sandbox, prepare_poll_seconds=0.01), pytest.MonkeyPatch.context() as patch:
+        replace_method(patch, sandbox.environment_ledger, "take_free", sent_twice_once)
+        async with asyncio.timeout(WAIT_TIMEOUT_S):
+            await sandbox.prepare_environment(_env("twice"))
+    assert sandbox.prepare_calls == 1
 
 
 async def test_a_prepare_cancelled_during_its_ready_write_leaves_the_environment_ready() -> None:
@@ -283,14 +325,31 @@ async def test_a_form_that_honours_a_definition_prepares_it(
     assert sandbox.prepare_calls == 1
 
 
+def _reach_with_a_list() -> None:
+    built = ReachEntry("192.0.2.0/24", (ip_network("192.0.2.0/24"),))
+    put_reach_in_force(ReachPolicy(allow_list=(built,), engine_hosts=(), unread_kinds=()))
+
+
 def _reach_with_an_unbuilt_entry() -> None:
     unbuilt = ReachEntry("index.example.test", error="index.example.test did not resolve")
     put_reach_in_force(ReachPolicy(allow_list=(unbuilt,), engine_hosts=(), unread_kinds=()))
 
 
+class _ListedImageSandbox(_ImageSandbox):
+    """A provider of the image form that enforces an allow-list."""
+
+    @property
+    def facets(self) -> ProviderCapabilities:
+        return super().facets.model_copy(update={"egress_allow_list": True})
+
+
 @pytest.mark.parametrize(
     ("provider", "packages"),
-    [(FakeSandbox, {"pip": ["httpx"]}), (FakeSandbox, {"npm": ["left-pad"]}), (_ImageSandbox, {"apt": ["git"]})],
+    [
+        (NetworkSandbox, {"pip": ["httpx"]}),
+        (NetworkSandbox, {"npm": ["left-pad"]}),
+        (_ListedImageSandbox, {"apt": ["git"]}),
+    ],
     ids=["pip", "npm", "apt"],
 )
 async def test_a_prepare_fetching_packages_is_refused_before_any_write_while_an_entry_of_the_list_did_not_build(
@@ -304,8 +363,38 @@ async def test_a_prepare_fetching_packages_is_refused_before_any_write_while_an_
     assert (await _rows(sandbox), sandbox.prepare_calls) == ([], 0)
 
 
-async def test_a_prepare_after_a_lapsed_claim_is_refused_while_an_entry_did_not_build_and_writes_nothing() -> None:
+@pytest.mark.parametrize(
+    ("provider", "packages"),
+    [(FakeSandbox, {"pip": ["httpx"]}), (FakeSandbox, {"npm": ["left-pad"]}), (_ImageSandbox, {"apt": ["git"]})],
+    ids=["pip", "npm", "apt"],
+)
+async def test_a_prepare_fetching_packages_under_a_list_the_provider_cannot_enforce_is_refused_and_builds_nothing(
+    provider: type[FakeSandbox], packages: dict[str, list[str]]
+) -> None:
+    sandbox = with_permissive_policy(provider())
+    _reach_with_a_list()
+    with pytest.raises(SandboxSpecRejectedError) as refused:
+        await sandbox.prepare_environment(_packaged("unenforced", **packages))
+    assert str(refused.value) == "this provider cannot enforce an egress allow-list"
+    assert (await _rows(sandbox), sandbox.prepare_calls) == ([], 0)
+
+
+async def test_a_prepare_fetching_nothing_goes_on_under_a_list_the_provider_cannot_enforce() -> None:
     sandbox = _sandbox()
+    _reach_with_a_list()
+    for definition in (_env("image"), _packaged("bare")):
+        assert (await sandbox.prepare_environment(definition)).cache_key == definition.cache_key
+
+
+async def test_a_prepare_fetching_packages_goes_on_under_a_list_the_provider_enforces() -> None:
+    sandbox = with_permissive_policy(NetworkSandbox())
+    _reach_with_a_list()
+    await sandbox.prepare_environment(_packaged("enforced", pip=["httpx"]))
+    assert sandbox.prepare_calls == 1
+
+
+async def test_a_prepare_after_a_lapsed_claim_is_refused_while_an_entry_did_not_build_and_writes_nothing() -> None:
+    sandbox = with_permissive_policy(NetworkSandbox())
     definition = _packaged("lapsed", pip=["httpx"])
     stopped = Claim.new(0.05)
     assert await sandbox.environment_ledger.take_free(definition.cache_key, stopped)
@@ -401,7 +490,7 @@ async def test_a_prepare_that_meets_a_live_preparer_under_a_list_with_an_unbuilt
 async def test_a_packaged_prepare_that_read_a_removal_s_claim_is_refused_once_it_ended_while_an_entry_is_unbuilt() -> (
     None
 ):
-    sandbox = _sandbox()
+    sandbox = with_permissive_policy(NetworkSandbox())
     definition = _packaged("removed", pip=["httpx"])
     await sandbox.prepare_environment(definition)
     _past_the_retention(sandbox)
@@ -429,7 +518,7 @@ async def test_a_packaged_prepare_that_read_a_removal_s_claim_is_refused_once_it
 async def test_a_packaged_prepare_that_read_a_live_claim_is_refused_once_it_lapsed_while_an_entry_did_not_build() -> (
     None
 ):
-    sandbox = _sandbox()
+    sandbox = with_permissive_policy(NetworkSandbox())
     definition = _packaged("stopped", pip=["httpx"])
     stopped = Claim.new(60)
     assert await sandbox.environment_ledger.take_free(definition.cache_key, stopped)

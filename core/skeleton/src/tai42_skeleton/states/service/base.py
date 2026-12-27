@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from tai42_skeleton.states.seeds import StateTemplateSeedRegistry
     from tai42_skeleton.states.store import PostgresStatesStore
     from tai42_skeleton.states.store.schema_change import ChangedDeclaration, WriteRow
+    from tai42_skeleton.states.store.writes import DerivedOps
 
     from .catalog import CatalogSnapshot, StateEntry, TemplateEntry
     from .migration import ProgramBinding
@@ -218,7 +219,7 @@ class _StatesServiceBase:
         data: dict[str, Any],
         *,
         origin: CompletedOrigin,
-        conn: AsyncConnection[Any] | None = None,
+        conn: AsyncConnection[Any],
         validate: bool = True,
         admit_erasing: bool = False,
     ) -> StateRecord: ...
@@ -227,7 +228,7 @@ class _StatesServiceBase:
         self,
         state: str,
         subject: StateSubject,
-        ops: list[dict[str, Any]],
+        ops: list[dict[str, Any]] | DerivedOps,
         *,
         op_id: str | None,
         origin: CompletedOrigin,
@@ -261,25 +262,13 @@ class _StatesServiceBase:
     ) -> ResolvedProgram: ...
 
     async def _resolve_template_jq_ops(
-        self,
-        state: str,
-        subject: StateSubject,
-        name: str,
-        input_: Any,
-        *,
-        conn: AsyncConnection[Any] | None = None,
-        admit_erasing: bool = False,
+        self, state: str, subject: StateSubject, name: str, input_: Any
     ) -> list[dict[str, Any]]: ...
 
     def open_unit(self) -> AbstractAsyncContextManager[_StateUnit]: ...
 
     async def _projected_record_view(
-        self,
-        state: str,
-        subject: StateSubject,
-        *,
-        conn: AsyncConnection[Any] | None = None,
-        check_outbox: bool = True,
+        self, state: str, subject: StateSubject, *, conn: AsyncConnection[Any] | None = None
     ) -> dict[str, Any] | None: ...
 
     async def list_subjects(

@@ -92,6 +92,26 @@ def test_the_index_of_the_described_groups_answers_as_the_registered_index_does(
     }
 
 
+def test_a_reader_lists_every_name_an_aliased_field_and_nested_group_are_read_under():
+    class AliasedInnerSettings(TaiBaseSettings):
+        model_config = SettingsConfigDict(env_prefix="READERS_AI_")
+        url: str = ""
+
+    class AliasedReader(BaseSettings):
+        model_config = SettingsConfigDict(env_prefix="READERS_A_", populate_by_name=True)
+        inner: AliasedInnerSettings = Field(
+            default_factory=AliasedInnerSettings, validation_alias=AliasChoices("READERS_ONE", "READERS_TWO")
+        )
+        port: int = Field(default=1, validation_alias="READERS_PORT")
+
+    names = {field.name: field.env_names for field in describe_env_reader(AliasedReader).fields}
+
+    assert names == {
+        "inner": ("READERS_ONE", "READERS_TWO", "READERS_A_INNER"),
+        "port": ("READERS_PORT", "READERS_A_PORT"),
+    }
+
+
 def test_the_encoding_of_a_reader_set_does_not_depend_on_its_order():
     conn, parent = _groups()
     readers = [describe_env_reader(parent), describe_env_reader(conn)]

@@ -1,8 +1,8 @@
-"""``BackendDispatchSettings`` — the dispatch surface both sides declare once.
+"""The settings groups a backend dispatches by, and the manifest key of them the host shares.
 
-What the mixin has to preserve is the ENV SURFACE of each side that inherits it:
+What each mixin has to preserve is the ENV SURFACE of each side that inherits it:
 same names, same defaults, same reload classes, each under its own prefix. The
-mixin itself must stay out of the settings registry, since its field names are
+mixins themselves must stay out of the settings registry, since their field names are
 unprefixed and belong to no side.
 """
 
@@ -12,12 +12,13 @@ import pytest
 from pydantic_settings import SettingsConfigDict
 
 from tai42_kit.backend import BackendDispatchSettings
+from tai42_kit.backend.settings import BackendManifestSettings
 from tai42_kit.settings import registered_settings
 
 from ..registered_groups import registered_fields  # noqa: TID252 shared across the suite's packages
 
 
-class _HostSettings(BackendDispatchSettings):
+class _HostSettings(BackendManifestSettings):
     model_config = SettingsConfigDict(env_prefix="HOSTSIDE_")
 
 
@@ -26,30 +27,27 @@ class _AdapterSettings(BackendDispatchSettings):
 
 
 def test_defaults_are_declared_once_for_every_side() -> None:
-    host = _HostSettings()
     adapter = _AdapterSettings()
 
-    for settings in (host, adapter):
-        assert settings.manifest_key == "MANIFEST_KEY"
-        assert settings.task_timeout == 300
-        assert settings.tool_name_arg == "backend_tool_name"
+    assert _HostSettings().manifest_key == adapter.manifest_key == "MANIFEST_KEY"
+    assert adapter.task_timeout == 300
+    assert adapter.tool_name_arg == "backend_tool_name"
 
 
 def test_each_side_keeps_its_own_env_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
-    # ``model_config`` merges down the MRO, so the subclass's prefix wins and the
-    # env surface is exactly what it was before the mixin.
-    monkeypatch.setenv("HOSTSIDE_TOOL_NAME_ARG", "host_arg")
-    monkeypatch.setenv("ADAPTERSIDE_TOOL_NAME_ARG", "adapter_arg")
+    # ``model_config`` merges down the MRO, so the subclass's prefix wins.
+    monkeypatch.setenv("HOSTSIDE_MANIFEST_KEY", "HOST_KEY")
+    monkeypatch.setenv("ADAPTERSIDE_MANIFEST_KEY", "ADAPTER_KEY")
 
-    assert _HostSettings().tool_name_arg == "host_arg"
-    assert _AdapterSettings().tool_name_arg == "adapter_arg"
+    assert _HostSettings().manifest_key == "HOST_KEY"
+    assert _AdapterSettings().manifest_key == "ADAPTER_KEY"
 
 
 def test_boot_pinned_fields_are_recycle_class() -> None:
     # A forked child reads the env key it was given, a queued job carries the kwarg
     # name the producer used, and a worker binds its job budget when it starts, so
     # none converges in-process.
-    fields = registered_fields("_HostSettings")
+    fields = registered_fields("_AdapterSettings")
     assert fields["manifest_key"].reload_class == "recycle"  # pyright: ignore[reportAttributeAccessIssue]
     assert fields["tool_name_arg"].reload_class == "recycle"  # pyright: ignore[reportAttributeAccessIssue]
     assert fields["task_timeout"].reload_class == "recycle"  # pyright: ignore[reportAttributeAccessIssue]
@@ -57,21 +55,25 @@ def test_boot_pinned_fields_are_recycle_class() -> None:
 
 def test_the_job_budget_is_positive_and_described() -> None:
     with pytest.raises(ValueError, match="greater than 0"):
-        _HostSettings(task_timeout=0)
+        _AdapterSettings(task_timeout=0)
     description = BackendDispatchSettings.model_fields["task_timeout"].description
     assert description is not None
     assert "job budget" in description
 
 
-def test_the_mixin_itself_never_registers() -> None:
-    # Its field names are unprefixed and belong to no side; only the concrete
+def test_the_mixins_themselves_never_register() -> None:
+    # Their field names are unprefixed and belong to no side; only the concrete
     # per-side subclasses are real env groups.
     names = {info.name for info in registered_settings()}
-    assert "BackendDispatchSettings" not in names
+    assert names.isdisjoint({"BackendManifestSettings", "BackendDispatchSettings"})
     assert {"_HostSettings", "_AdapterSettings"} <= names
 
 
-def test_each_side_registers_the_full_field_set() -> None:
+def test_the_host_side_registers_the_manifest_key_alone() -> None:
+    assert set(registered_fields("_HostSettings")) == {"manifest_key"}
+
+
+def test_a_backend_registers_the_full_field_set() -> None:
     fields = registered_fields("_AdapterSettings")
     assert set(fields) == {"manifest_key", "task_timeout", "tool_name_arg"}
     assert fields["manifest_key"].env_var == "ADAPTERSIDE_MANIFEST_KEY"  # pyright: ignore[reportAttributeAccessIssue]

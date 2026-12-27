@@ -12,15 +12,20 @@ resolution and the shared ownership predicate those ops call are pinned in
 from __future__ import annotations
 
 import pytest
+from fastmcp.exceptions import ToolError, ValidationError
+from fastmcp.tools import Tool
 from tai42_contract.access_control import OWNER_USER_ID_CLAIM
 from tai42_contract.access_control.context import reset_request_user_id, set_request_user_id
 from tai42_contract.access_control.models import AccessPolicy
+from tai42_contract.template import TemplatedText
 
 from tai42_skeleton.access_control import api_key_lifecycle, management
 from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.operations import _authority as authority
 from tai42_skeleton.operations import api_keys as ops
+from tai42_skeleton.operations import operation_metadata_of
 from tai42_skeleton.operations.errors import BadRequestError, ForbiddenError, NotFoundError, NotSupportedError
+from tai42_skeleton.operations.projection import _make_tool
 
 from .._fakes.access_control_gate import set_access_control
 
@@ -73,6 +78,56 @@ async def test_edit_api_key_non_admin_scope_superset_is_bad_request(monkeypatch)
     monkeypatch.setattr(management, "get_policy_body", _own_body)
     with pytest.raises(BadRequestError, match="exceed your own"):
         await ops.edit_api_key("k1", {"scopes": ["read", "write"]})
+
+
+# -- the key tools read their input as the routes do -------------------------
+
+
+def _key_tool(operation) -> Tool:
+    return Tool.from_function(_make_tool(operation_metadata_of(operation)))
+
+
+async def test_the_edit_tool_takes_a_condition_as_a_plain_object_and_only_the_fields_sent(monkeypatch):
+    monkeypatch.setattr(ops, "resolve_caller", lambda: _make(_caller(is_admin=True)))
+    edits: list[dict] = []
+
+    async def _edit(**fields):
+        edits.append(fields)
+        return {"scopes": ["*"], "policy_data": {}, "condition": {"content": "true"}}
+
+    async def _record(_user_id, _body):
+        return None
+
+    monkeypatch.setattr(api_key_lifecycle, "edit_user_payload", _edit)
+    monkeypatch.setattr(ops, "_record_policy_version", _record)
+    result = await _key_tool(ops.edit_api_key).run({"user_id": "k1", "updates": {"condition": {"content": "true"}}})
+    assert result.structured_content == {"user_id": "k1", "updated": True}
+    assert edits == [{"user_id": "k1", "condition": TemplatedText(content="true")}]
+
+
+async def test_an_edit_naming_a_field_a_key_does_not_have_is_refused_by_its_name(monkeypatch):
+    monkeypatch.setattr(ops, "resolve_caller", lambda: _make(_caller(is_admin=True)))
+    with pytest.raises(ToolError, match=r"^invalid edit: unknown field scope$"):
+        await _key_tool(ops.edit_api_key).run({"user_id": "k1", "updates": {"scope": ["read"]}})
+
+
+@pytest.mark.parametrize("field", ["scopes", "description"])
+async def test_an_edit_sending_null_for_a_field_that_cannot_be_cleared_is_bad_request(monkeypatch, field):
+    monkeypatch.setattr(ops, "resolve_caller", lambda: _make(_caller(is_admin=True)))
+    with pytest.raises(BadRequestError, match=rf"^invalid edit: {field}: .*null"):
+        await ops.edit_api_key("k1", {field: None})
+
+
+@pytest.mark.parametrize("field", ["user_id", "description"])
+async def test_the_create_tool_refuses_an_empty_user_id_and_an_empty_description(monkeypatch, field):
+    async def _never(**_fields):
+        raise AssertionError("a key was minted")
+
+    monkeypatch.setattr(ops, "resolve_caller", lambda: _make(_caller(is_admin=True)))
+    monkeypatch.setattr(api_key_lifecycle, "add_user_api_key", _never)
+    sent = {"user_id": "k1", "description": "d", "scopes": ["*"], "policy_data": None, "condition": None}
+    with pytest.raises(ValidationError, match=rf"(?s){field}.*at least 1 character"):
+        await _key_tool(ops.create_api_key).run({**sent, "owner_user_id": "alice", field: ""})
 
 
 # -- ValueError -> BadRequestError mappings ----------------------------------
@@ -262,7 +317,7 @@ async def test_list_reads_disabled_answer_empty(monkeypatch):
     # Every disabled READ door answers its honest empty shape, never a store read
     # under the synthetic admin.
     monkeypatch.setattr(ops, "access_control_settings", lambda: AccessControlSettings(enable=False))
-    assert await ops.list_routes([]) == []
+    assert await ops.list_routes() == []
     assert await ops.list_public_routes() == []
     assert await ops.list_tokens_payload() == []
 

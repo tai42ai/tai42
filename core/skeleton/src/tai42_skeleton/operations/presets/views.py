@@ -155,13 +155,14 @@ def _create_response(
     return view
 
 
-def _save_version_response(row: Any, report: FleetResult) -> dict[str, Any]:
+def _save_version_response(row: Any, report: FleetResult, notes: list[str]) -> dict[str, Any]:
     """The save-version response every save door returns, built once so no two doors drift.
 
     The new version row plus the per-worker rebind fan-out report embedded under ``fanout`` (mirrors the
     template writers) — the read-your-writes barrier proving the new version reached every serving worker.
+    ``notes`` is the activation cascades' lines.
     """
-    return {**row.model_dump(), "fanout": fleet_fanout(report)}
+    return {**row.model_dump(), "fanout": fleet_fanout(report), "notes": notes}
 
 
 def _verdict(error: str | None) -> dict[str, Any]:

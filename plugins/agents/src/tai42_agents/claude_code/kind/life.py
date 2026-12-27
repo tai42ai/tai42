@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import shlex
 from collections.abc import Awaitable
 from typing import Final
 
@@ -19,12 +18,11 @@ from tai42_kit.model_replay_settings import model_replay_settings
 
 from tai42_agents.claude_code.composition import compose_options
 from tai42_agents.claude_code.connector import KIND_NAME
-from tai42_agents.claude_code.declaration import engine_home
 from tai42_agents.claude_code.engine.codec import ProtocolFault, write_down_frame
 from tai42_agents.claude_code.engine.commands import Command
-from tai42_agents.claude_code.engine.engine_socket import SOCKET_NAME
 from tai42_agents.claude_code.engine.error_codes import ErrorCode
 from tai42_agents.claude_code.engine.protocol import (
+    ABSENT,
     CLAUDE_AGENT_SDK_VERSION,
     AttachFrame,
     HelloFrame,
@@ -32,7 +30,7 @@ from tai42_agents.claude_code.engine.protocol import (
     RaisedAsk,
     StartFrame,
 )
-from tai42_agents.claude_code.kind.delivery import ENGINE_ENDED, Delivery, EngineGoneError
+from tai42_agents.claude_code.kind.delivery import Delivery, EngineGoneError
 from tai42_agents.claude_code.kind.home import (
     SessionCommandError,
     SessionHome,
@@ -45,8 +43,8 @@ from tai42_agents.claude_code.template import ClaudeCodeKindSettings
 
 logger = logging.getLogger(__name__)
 
-#: The ``attach`` to an engine the log holds nothing of, or that this hold has already told what the log holds.
-NOTHING_ACKNOWLEDGED: Final = AttachFrame(acknowledged=None, turn=None, asks=[], held=[])
+#: What the log holds of an engine life that has no frame in it.
+NOTHING_ACKNOWLEDGED: Final = Acknowledged(frame_id=None, turn=None)
 
 
 class _StartFailedError(Exception):
@@ -68,23 +66,24 @@ def relay_settings() -> RelaySettings:
 
 
 async def join_engine(
-    rt: SessionRuntime, delivery: Delivery, home: str, attach: AttachFrame = NOTHING_ACKNOWLEDGED
+    rt: SessionRuntime, delivery: Delivery, home: str, acknowledged: Acknowledged | None = None
 ) -> HelloFrame:
-    """``Delivery.open`` to an engine that may never have been: with no socket on ``home``, it raises as a refused join.
+    """``Delivery.open`` within the deployment's bounds, telling the engine what the log holds of its frames.
 
-    The relay is a command of the engine's code, which only a start or a settle writes: on a home that has none the
-    relay fails, and would tell nothing of the engine.
+    That is ``acknowledged`` where it is given, else read now.
     """
-    try:
-        looked = await rt.sandbox.exec(
-            ["sh", "-c", f"test -S {shlex.quote(f'{engine_home(home)}/{SOCKET_NAME}')}"],
-            timeout_seconds=deployment_settings().exec_timeout_seconds,
-        )
-    except SandboxError as error:
-        raise ProtocolFault("the engine's socket could not be looked for", str(error).encode()) from error
-    if looked.exit_code == 1:
-        raise EngineGoneError(ENGINE_ENDED)
-    return await delivery.open(attach, relay_settings(), home=home)
+    logged = await rt.acknowledged() if acknowledged is None else acknowledged
+    return await delivery.open(_attach_of(logged), relay_settings(), home=home)
+
+
+def _attach_of(acknowledged: Acknowledged) -> AttachFrame:
+    turn = acknowledged.turn
+    return AttachFrame(
+        acknowledged=acknowledged.frame_id,
+        turn=None if turn is None else OpenTurn(turn=turn.turn, frame_id=turn.frame_id),
+        asks=[RaisedAsk(frame_id=ask.frame_id, ask_id=ask.ask_id) for ask in acknowledged.asks],
+        held=[],
+    )
 
 
 async def start_engine(rt: SessionRuntime, delivery: Delivery, session_home: SessionHome) -> None:
@@ -104,31 +103,42 @@ async def start_engine(rt: SessionRuntime, delivery: Delivery, session_home: Ses
 
 async def attach_engine(
     rt: SessionRuntime, delivery: Delivery, session_home: SessionHome, acknowledged: Acknowledged
-) -> EngineState:
-    """Join the engine a lost holder left, and tell it what the log holds of its frames."""
+) -> tuple[EngineState, int | None]:
+    """Join the engine a lost holder left, and tell it what the log holds of its frames.
+
+    The engine's state, and the number of a turn it has open that is not the one the log holds open.
+    """
     turn = acknowledged.turn
-    attach = AttachFrame(
-        acknowledged=acknowledged.frame_id,
-        turn=None if turn is None else OpenTurn(turn=turn.turn, frame_id=turn.frame_id),
-        asks=[RaisedAsk(frame_id=ask.frame_id, ask_id=ask.ask_id) for ask in acknowledged.asks],
-        held=[],
-    )
     try:
         home = await _home_to_attach_in(rt, session_home)
-        hello = await _in_time(join_engine(rt, delivery, home, attach))
+        hello = await _in_time(join_engine(rt, delivery, home, acknowledged))
     except EngineGoneError:
-        return "gone"
+        return "gone", None
     except ProtocolFault as fault:
         # The engine may live, so it is not gone; no turn of it can be read, and the failure ends its compute.
         await rt.fail(ErrorCode.ENGINE_PROTOCOL, str(fault))
-        return "idle"
+        return "idle", None
     if refusal := _replay_refusal():
         # The platform runs the failure before any other command, and ends the compute the engine calls its vendor from.
         await delivery.close()
         await rt.fail(ErrorCode.ENGINE_START_FAILED, refusal)
-        return "idle"
+        return "idle", None
     # An engine on another turn than the log's never gives the end of the log's.
-    return "mid_turn" if turn is not None and hello.turn == turn.turn else "idle"
+    if turn is not None and hello.turn == turn.turn:
+        return "mid_turn", None
+    return "idle", None if hello.turn is ABSENT else hello.turn
+
+
+async def rejoin_engine(rt: SessionRuntime, delivery: Delivery, session_home: SessionHome) -> int | None:
+    """Keep a relay again to the engine its relays' failure left up, telling it what the log holds.
+
+    The number of the turn it has open.
+
+    Raises ``EngineGoneError`` where no engine is up any more, and ``ProtocolFault`` where none can be joined.
+    """
+    home = await _home_to_attach_in(rt, session_home)
+    hello = await _in_time(join_engine(rt, delivery, home))
+    return None if hello.turn is ABSENT else hello.turn
 
 
 async def _home_to_attach_in(rt: SessionRuntime, session_home: SessionHome) -> str:
@@ -188,7 +198,7 @@ async def _new_engine(rt: SessionRuntime, delivery: Delivery, home: str) -> Hell
         message = result.stderr.strip() or f"the engine's start ended ({result.exit_code}) and gave no cause"
         raise _StartFailedError(ErrorCode.ENGINE_START_FAILED, message)
     try:
-        return await _in_time(delivery.open(NOTHING_ACKNOWLEDGED, relay_settings(), home=home))
+        return await _in_time(join_engine(rt, delivery, home, NOTHING_ACKNOWLEDGED))
     except EngineGoneError as gone:
         raise _StartFailedError(ErrorCode.ENGINE_START_FAILED, str(gone)) from gone
     except ProtocolFault as fault:
@@ -234,4 +244,4 @@ def _refuse_other_sdk(hello: HelloFrame) -> None:
         )
 
 
-__all__ = ["NOTHING_ACKNOWLEDGED", "attach_engine", "join_engine", "relay_settings", "start_engine"]
+__all__ = ["NOTHING_ACKNOWLEDGED", "attach_engine", "join_engine", "rejoin_engine", "relay_settings", "start_engine"]

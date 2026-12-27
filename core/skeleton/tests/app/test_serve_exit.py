@@ -14,7 +14,7 @@ import json
 import signal
 import sys
 from collections.abc import AsyncIterator, Iterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from datetime import timedelta
 from typing import Any
 
@@ -40,6 +40,7 @@ from ._served_app import (
     ADMIN_KEY,
     IGNORE_UNCLOSED_SSE_READER,
     INITIALIZE_BODY,
+    MCP_POST_HEADERS,
     REQUEST_TIMEOUT_S,
     bearer,
     install_access_control,
@@ -136,6 +137,55 @@ async def test_an_in_flight_mcp_reply_is_delivered_when_the_graceful_stop_begins
         # The server ends its streams and stops by itself, without the harness's own exit.
         await asyncio.wait_for(asyncio.shield(running.serving), REQUEST_TIMEOUT_S)
     assert sigterms_after_serve == [signal.SIGTERM]
+
+
+async def test_a_stop_at_the_request_limit_leaves_and_ends_the_open_streams_as_a_signal_does(
+    monkeypatch: pytest.MonkeyPatch, signal_handlers_restored: None
+) -> None:
+    install_access_control(monkeypatch)
+    async with served(monkeypatch, HELD_MANIFEST, timeout_graceful_shutdown=SHUTDOWN_CAP_S) as running:
+        stops_began = _StopsBegan()
+        arm_serve_exit(ExitDrain(), stops_began)
+        url = f"{running.base_url}/mcp"
+        async with httpx.AsyncClient(headers=bearer(ADMIN_KEY), timeout=httpx.Timeout(REQUEST_TIMEOUT_S)) as client:
+            opened = await client.post(url, headers=MCP_POST_HEADERS, content=INITIALIZE_BODY)
+            session = {"Accept": "text/event-stream", "Mcp-Session-Id": opened.headers["mcp-session-id"]}
+            async with client.stream("GET", url, headers=session) as stream:
+                assert stream.status_code == 200
+                # What ``limit_max_requests`` reads once the server served that many.
+                monkeypatch.setattr(running.server, "limit_max_requests", 1)
+                # The response library ends a stream by dropping it, its last chunk unsent.
+                with suppress(httpx.RemoteProtocolError):
+                    async for _ in stream.aiter_bytes():
+                        pass
+        await asyncio.wait_for(asyncio.shield(running.serving), REQUEST_TIMEOUT_S)
+        assert stops_began == ["server stop"]
+
+
+async def test_a_signal_while_the_server_stops_by_itself_begins_no_second_drain(
+    monkeypatch: pytest.MonkeyPatch, signal_handlers_restored: None
+) -> None:
+    server = _RecordingServer()
+    for sig in HANDLED_SIGNALS:
+        signal.signal(sig, server.handle_exit)
+    drains: list[uvicorn.Server] = []
+
+    async def drain(drained_server: uvicorn.Server) -> None:
+        drains.append(drained_server)
+
+    async def shut_down(sockets: object = None) -> None:
+        signal.raise_signal(signal.SIGTERM)
+        await poll_until(lambda: bool(drains))
+
+    monkeypatch.setattr(serve_exit, "end_streams_after_in_flight_replies", drain)
+    monkeypatch.setattr(server, "shutdown", shut_down)
+    stops_began = _StopsBegan()
+    arm_serve_exit(ExitDrain(), stops_began)
+    await server.shutdown()
+
+    assert server.exits == [signal.SIGTERM]
+    assert stops_began == ["server stop"]
+    assert drains == [server]
 
 
 async def test_a_request_accepted_before_uvicorn_stops_accepting_is_answered(

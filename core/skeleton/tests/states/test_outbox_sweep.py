@@ -109,11 +109,32 @@ async def test_shutdown_with_every_apply_finished_in_the_grace_logs_nothing(
     monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
 ) -> None:
     _settings(monkeypatch, grace=5)
-    quick = asyncio.create_task(asyncio.sleep(0))
-    monkeypatch.setattr(sweep_mod, "in_flight_tasks", lambda: {quick})
+    quick = spawn_tracked(asyncio.sleep(0), name="tai-states-outbox-quick")
     with caplog.at_level(logging.WARNING, logger=sweep_mod.__name__):
         await sweep_mod.stop_state_outbox_sweep()
     assert quick.done()
+    assert caplog.text == ""
+
+
+async def test_shutdown_waits_for_a_task_that_one_in_flight_starts_meanwhile(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    _settings(monkeypatch, grace=5)
+    told: list[str] = []
+
+    async def _tell() -> None:
+        await asyncio.sleep(0.05)
+        told.append("failed")
+
+    async def _failing_apply() -> None:
+        await asyncio.sleep(0)
+        spawn_tracked(_tell(), name="tai-states-outbox-failed-1")
+
+    spawn_tracked(_failing_apply(), name="tai-states-outbox-apply-1")
+    with caplog.at_level(logging.WARNING, logger=sweep_mod.__name__):
+        await sweep_mod.stop_state_outbox_sweep()
+    assert told == ["failed"]
+    assert in_flight_tasks() == set()
     assert caplog.text == ""
 
 

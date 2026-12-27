@@ -537,6 +537,67 @@ async def test_last_op_is_stamped_after_a_terminal_reply(wire_bus_client: None) 
         await _stop(task)
 
 
+@pytest.mark.parametrize("claim", ["held", "lost"])
+async def test_a_worker_that_reconnects_keeps_the_last_op_it_applied(
+    wire_bus_client: None, server: fakeredis.FakeServer, claim: str, caplog: pytest.LogCaptureFixture
+) -> None:
+    # ``lost`` is a Redis that came back without its keys: the worker mints a new life, whose row
+    # still names the op the process applied.
+    caplog.set_level(logging.INFO, logger="tai42_skeleton.app.bus.subscribe")
+    publisher = make_bus()
+    worker = make_bus()
+    task, ident = await _spawn_subscriber(worker, _noop_op)
+    try:
+        await publisher.publish(_RELOAD, targets=None, local=LocalApplyResult(outcome=OpOutcome.applied))
+
+        async def _stamped() -> bool:
+            return (await _row_of(publisher, ident.name)).last_op is not None
+
+        await poll_until(_stamped)
+        applied = (await _row_of(publisher, ident.name)).last_op
+
+        live_before = _logged(caplog, "subscription live as")
+        server.connected = False
+        await poll_until(lambda: _logged(caplog, "subscription transport error") >= 1)
+        server.connected = True
+        if claim == "lost":
+            probe: Any = aioredis.FakeRedis(server=server, decode_responses=True)
+            await probe.flushall()
+            await probe.aclose()
+        await poll_until(lambda: _logged(caplog, "subscription live as") > live_before)
+
+        assert (await _row_of(publisher, worker.identity.name)).last_op == applied
+    finally:
+        await _stop(task)
+
+
+async def test_an_op_whose_reply_the_transport_loses_is_the_last_op_after_the_reconnect(
+    wire_bus_client: None, server: fakeredis.FakeServer, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.INFO, logger="tai42_skeleton.app.bus.subscribe")
+    publisher = make_bus()
+    worker = make_bus()
+
+    async def apply_as_the_bus_drops(_op: dict, *, deadline: float) -> None:
+        server.connected = False
+
+    task, ident = await _spawn_subscriber(worker, apply_as_the_bus_drops)
+    try:
+        # The subscription is live once its resync's last presence write is out.
+        await poll_until(lambda: _logged(caplog, "subscription live as") == 1)
+        await publisher.publish(_RELOAD, targets=None, local=LocalApplyResult(outcome=OpOutcome.applied))
+        await poll_until(lambda: _logged(caplog, "subscription transport error") >= 1)
+        server.connected = True
+        await poll_until(lambda: _logged(caplog, "subscription live as") == 2)
+
+        last_op = (await _row_of(publisher, ident.name)).last_op
+        assert last_op is not None
+        assert (last_op.op, last_op.outcome) == ("reload_config", "applied")
+    finally:
+        server.connected = True
+        await _stop(task)
+
+
 async def test_the_callback_deadline_is_the_receipt_instant_plus_the_apply_window(wire_bus_client: None) -> None:
     publisher = make_bus(heartbeat_ttl=5.0, apply_timeout=7.0)
     worker = make_bus(heartbeat_ttl=5.0, apply_timeout=7.0)

@@ -69,7 +69,7 @@ class _FlakyResources:
         self.flaky = flaky
         self.faults = faults
 
-    async def render_templated_text(self, text, locale=None):
+    async def render_templated_text(self, text, locales=()):
         if text.content == self.flaky and self.faults:
             self.faults -= 1
             raise ConnectionError("template store down")

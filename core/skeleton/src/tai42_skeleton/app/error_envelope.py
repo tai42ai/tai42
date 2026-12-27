@@ -103,14 +103,15 @@ async def schema_gate_error_handler(request: Request, exc: Exception) -> Respons
 
 
 async def lifecycle_handlers_error_handler(request: Request, exc: Exception) -> Response:
-    """Surface the unset settings a rebuild's lifecycle handlers refused on; mask any other handler failure.
+    """Surface what a rebuild's lifecycle handlers refused on for the caller to fix; mask any other failure.
 
-    A handler's "not configured" refusal names the env var to set and is written for the user.
-    Any other handler error may carry internal detail, so it stays in the log.
+    A handler's "not configured" refusal names the env var to set, and a plugin that cannot be
+    loaded names what is wrong with it and the remedy; both are written for the user. Any other
+    handler error may carry internal detail, so it stays in the log.
     """
     from tai42_skeleton.app.lifecycle.errors import LifecycleHandlersError
 
-    text = exc.not_configured() if isinstance(exc, LifecycleHandlersError) else None
+    text = exc.caller_text() if isinstance(exc, LifecycleHandlersError) else None
     if text is None:
         return await internal_error_handler(request, exc)
     return JSONResponse({"error": operator_message(exc, text=text)}, status_code=500)
@@ -123,8 +124,8 @@ async def fleet_broadcast_error_handler(request: Request, exc: Exception) -> Res
     ``FleetBroadcastError``. When the underlying cause is a plugin that could not load
     (``CorePluginBootError``), a route mount collision (``CrossOwnerRouteCollisionError``,
     whose message names the remap remedy), a schema-gate refusal (``SchemaOutOfDateError`` or
-    ``MigrationDiscoveryError``, see :func:`schema_gate_error_handler`) or an unset setting a
-    lifecycle handler refused on (:func:`lifecycle_handlers_error_handler`), that message plus the
+    ``MigrationDiscoveryError``, see :func:`schema_gate_error_handler`) or an unset setting or a
+    broken plugin a lifecycle handler refused on (:func:`lifecycle_handlers_error_handler`), that message plus the
     fleet report reach the caller (the CLI prints it and exits non-zero); the cause's notes and
     then the broadcast error's own notes (a marketplace unwind notes the restored plugin
     environment there) follow the message. Any other cause — a bus transport error
@@ -153,7 +154,7 @@ async def fleet_broadcast_error_handler(request: Request, exc: Exception) -> Res
     text: str | None = None
     if isinstance(cause, operator_facing):
         text = operator_message(cause)
-    elif isinstance(cause, LifecycleHandlersError) and (refusals := cause.not_configured()) is not None:
+    elif isinstance(cause, LifecycleHandlersError) and (refusals := cause.caller_text()) is not None:
         text = operator_message(cause, text=refusals)
     if text is not None:
         body: dict[str, Any] = {

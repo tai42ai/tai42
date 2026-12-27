@@ -161,12 +161,17 @@ async def test_a_report_after_the_turn_started_write_and_before_its_launch_ends_
     assert await world.state(session_id) == "idle"
 
 
-async def test_a_turn_the_engine_s_end_cut_takes_its_frameless_null_usage_onto_its_row(world: SessionWorld) -> None:
+@pytest.mark.parametrize("figures", [(None, None, None), (3, 5, 0.25)], ids=["null", "figures"])
+async def test_a_turn_the_engine_s_end_cut_takes_its_frameless_usage_onto_its_row(
+    world: SessionWorld, figures: tuple[int | None, int | None, float | None]
+) -> None:
+    reported = TurnUsage(input_tokens=figures[0], output_tokens=figures[1], cost_usd=figures[2])
+
     async def turn(rt: SessionRuntime, turn_input: ResolvedInput) -> AsyncIterator[KindEvent]:
         world.kind.calls.append(f"turn {turn_input.text}")
         yield MessageDeltaEvent(frame_id="f1", data=MessageText(text="echo"))
         await park_until(world.kind.hold_turn)
-        yield UsageEvent(data=TurnUsage(input_tokens=None, output_tokens=None, cost_usd=None))
+        yield UsageEvent(data=reported)
 
     world.kind.turn = turn  # type: ignore[method-assign,assignment]
     session_id = await world.opened()
@@ -177,9 +182,9 @@ async def test_a_turn_the_engine_s_end_cut_takes_its_frameless_null_usage_onto_i
     (ended,) = await world.until_event(session_id, "turn.ended")
     assert ended.data["cause"] == "engine gone"
     (usage,) = await world.events_named(session_id, "usage")
-    assert (usage.frame_id, usage.data) == (None, {"input_tokens": None, "output_tokens": None, "cost_usd": None})
+    assert (usage.frame_id, usage.data) == (None, reported.model_dump())
     row = await turn_row(session_id, 1)
-    assert (row.input_tokens, row.output_tokens, row.cost_usd) == (None, None, None)
+    assert (row.input_tokens, row.output_tokens, row.cost_usd) == figures
     errors = [event.data for event in await world.events_named(session_id, "error")]
     assert errors == [{"code": "engine_gone", "message": GONE}]
 

@@ -1,9 +1,11 @@
 """The stored template ids one templated text names: its own id, or the stored ids its inline body loads.
 
-An inline body's ``{% include %}`` / ``{% import %}`` / ``{% extends %}`` of a literal name loads that
-stored file at every render, so it is a stored reference as an id is. A name the body computes at
-render time cannot be read before it, yet the body still loads a stored text. A body that does not
-parse names nothing here, and its render refuses it.
+Each literal name an inline body's ``{% include %}`` / ``{% import %}`` / ``{% extends %}`` gives is a
+stored reference as an id is, one under ``ignore missing`` or in a list included: a save that checks
+stored ids needs every one of them stored. The body of a stored file is not read here, so the names it
+loads are not checked so: there ``ignore missing`` and a list work as the render reads them. A name an
+inline body computes at render time cannot be read before it, yet the body still loads a stored text.
+A body that does not parse names nothing here, and its render refuses it.
 """
 
 from __future__ import annotations

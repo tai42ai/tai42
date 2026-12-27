@@ -15,7 +15,6 @@ from pydantic import BaseModel
 from starlette.requests import Request
 from starlette.responses import Response
 from tai42_contract.interactions import FormReactionClosedError, FormReactionHandlerError, FormReactionRequestError
-from tai42_kit.clients.impl.redis import RedisClient
 
 from tai42_skeleton.app.http import http_surface
 from tai42_skeleton.app.route_registry import DeclaredRouteMetadata
@@ -27,14 +26,13 @@ from tai42_skeleton.middleware.rate_limit import SKELETON_ROUTE_BUDGET
 from tai42_skeleton.operations.adapter import parse_json_object
 from tai42_skeleton.operations.errors import BadRequestError
 
-from .callback_envelope import callback_json, callback_post_size_guard
+from .callback_envelope import callback_json, callback_post
 
 logger = logging.getLogger(__name__)
 
 # This submodule's OWN package object, captured at import time from ``sys.modules`` — NOT
 # ``from tai42_skeleton.routers import interactions``, whose parent-attribute read is stale
-# mid-reload. The seam symbols (``client_ctx``/``interactions_settings``/
-# ``interactions_store_configured``) are read through it at call time.
+# mid-reload. ``interactions_settings`` is read through it at call time.
 _pkg = sys.modules["tai42_skeleton.routers.interactions"]
 
 
@@ -110,19 +108,4 @@ class InteractionReactionAck(BaseModel):
 )
 async def callback_react(request: Request) -> Response:
     """Serve the unauthenticated mid-form reaction route (POST only), under the ticket capability."""
-    settings = _pkg.interactions_settings()
-    store = InteractionStore(settings.key_prefix)
-    # OFF gate — same uniform-404 (after the shared size guard) the answer callback door gives,
-    # so an unconfigured store is no oracle on this public route.
-    if not _pkg.interactions_store_configured():
-        oversized = await callback_post_size_guard(request, settings)
-        if isinstance(oversized, Response):
-            return oversized
-        return callback_json({"error": "not found"}, 404)
-    async with _pkg.client_ctx(RedisClient, settings.redis) as r:
-        # Size caps (query string + actual body bytes) come first — the SAME guard the OFF
-        # gate runs, so an oversized POST answers 413 in both states.
-        guarded = await callback_post_size_guard(request, settings)
-        if isinstance(guarded, Response):
-            return guarded
-        return await _callback_react(request, r, store, settings, guarded)
+    return await callback_post(request, _pkg.interactions_settings(), _callback_react)

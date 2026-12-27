@@ -174,6 +174,28 @@ async def test_put_refuses_a_key_the_deployment_sets_naming_it(
         await view.get_profile("p")
 
 
+async def test_put_refuses_marks_the_apply_could_never_write(
+    monkeypatch: pytest.MonkeyPatch, view: SettingsProfileStoreView
+) -> None:
+    # The apply writes the marks as a stored setting; one the deployment sets can never be written.
+    monkeypatch.setenv("TAI_ENV_SECRET_KEYS", "DEPLOYED")
+    recapture_deployment_env()
+
+    with pytest.raises(BadRequestError, match=r"set by the deployment: TAI_ENV_SECRET_KEYS"):
+        await profile_ops.put_profile("p", **_body(env={"A": "1"}, secret_keys=["A"]))
+    with pytest.raises(SettingsProfileNotFoundError):
+        await view.get_profile("p")
+    assert await profile_ops.put_profile("p", **_body(env={"A": "1"}, secret_keys=[])) == {"ok": True, "version": 1}
+
+
+async def test_put_judges_a_blank_value_as_not_set(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("BLANK_TOKEN", raising=False)
+    entry = {"title": "a", "config": {"url": "http://a", "headers": {"Authorization": "!ENV ${BLANK_TOKEN}"}}}
+    monkeypatch.setattr(_FakeManager, "read_manifest_preserved", lambda _self: {"mcp": [entry]})
+    with pytest.raises(BadRequestError, match="BLANK_TOKEN"):
+        await profile_ops.put_profile("p", **_body(env={"BLANK_TOKEN": ""}, secret_keys=[]))
+
+
 # -- get / list / delete -----------------------------------------------------
 
 
@@ -204,7 +226,7 @@ async def test_delete_then_absent(view: SettingsProfileStoreView) -> None:
 # -- diff --------------------------------------------------------------------
 
 
-async def test_diff_reports_added_removed_changed_recycle_and_refused(
+async def test_diff_reports_added_removed_changed_and_recycle(
     monkeypatch: pytest.MonkeyPatch, view: SettingsProfileStoreView
 ) -> None:
     await view.create_profile(
@@ -250,9 +272,6 @@ async def test_diff_reports_added_removed_changed_recycle_and_refused(
         {"key": "TAI_BUS_REDIS_URL", "old": "redis://bus.invalid/0", "new": "redis://bus.invalid/1"},
     ]
     assert diff["recycle_keys"] == ["CH"]
-    # The bus URL and namespace are refused on every deployment, and a key the deployment sets is
-    # refused when the profile sets it; dropping or carrying a stored copy of one is not.
-    assert diff["refused_keys"] == ["DEPLOYED_SET", "TAI_BUS_NAMESPACE", "TAI_BUS_REDIS_URL"]
 
 
 async def test_diff_classifies_a_key_under_any_spelling_the_settings_layer_reads(
@@ -281,14 +300,13 @@ async def test_diff_classifies_a_key_under_any_spelling_the_settings_layer_reads
     monkeypatch.setattr(profile_ops, "_stored_env", dict)
     diff = await profile_ops.diff_profile("p")
     assert diff["recycle_keys"] == ["TAI_BUS_REDIS", "tai_bus_namespace", "tai_bus_redis_max_connections"]
-    assert diff["refused_keys"] == ["TAI_BUS_REDIS", "tai_bus_namespace"]
 
 
 async def test_diff_classifies_a_dropped_dead_copy_as_no_recycle(
     monkeypatch: pytest.MonkeyPatch, view: SettingsProfileStoreView
 ) -> None:
     # The deployment sets a recycle-class key whose stale copy the profile drops: the row is
-    # removed, but the reload produces no change, so nothing recycles and nothing is refused.
+    # removed, but the reload produces no change, so nothing recycles.
     await view.create_profile("p", SettingsProfileBody(description="d", env={"KEEP": "1"}, secret_keys=[]))
     monkeypatch.setenv("DEPLOYED_RECYCLE", "from-deployment")
     recapture_deployment_env()
@@ -299,7 +317,6 @@ async def test_diff_classifies_a_dropped_dead_copy_as_no_recycle(
     diff = await profile_ops.diff_profile("p")
     assert diff["removed"] == ["DEPLOYED_RECYCLE"]
     assert diff["recycle_keys"] == []
-    assert diff["refused_keys"] == []
 
 
 async def test_diff_previews_the_marks_the_apply_writes(
@@ -317,6 +334,19 @@ async def test_diff_previews_the_marks_the_apply_writes(
     assert (same["added"], same["removed"], same["changed"]) == ([], [], [])
     more = await profile_ops.diff_profile("more")
     assert more["changed"] == [{"key": "TAI_ENV_SECRET_KEYS", "old": "FOO", "new": "FOO,BAR"}]
+
+
+async def test_diff_shows_a_blank_value_as_not_set(
+    monkeypatch: pytest.MonkeyPatch, view: SettingsProfileStoreView
+) -> None:
+    env = {"KEEP": "1", "GONE": "", "NEVER": "", "TAI_BUS_NAMESPACE": ""}
+    await view.create_profile("p", SettingsProfileBody(description="d", env=env, secret_keys=[]))
+    monkeypatch.delenv("TAI_BUS_NAMESPACE", raising=False)
+    recapture_deployment_env()
+    monkeypatch.setattr(profile_ops, "_stored_env", lambda: {"KEEP": "1", "GONE": "g"})
+    diff = await profile_ops.diff_profile("p")
+    assert (diff["added"], diff["removed"], diff["changed"]) == ([], ["GONE"], [])
+    assert diff["recycle_keys"] == []
 
 
 async def test_diff_absent_is_404() -> None:
@@ -574,6 +604,15 @@ async def test_apply_carries_the_profile_secret_marks_into_the_replaced_env(
     assert seen["env"] == {"FOO": "x", "TAI_ENV_SECRET_KEYS": "FOO"}
 
 
+async def test_apply_writes_no_blank_value_of_the_profile(
+    monkeypatch: pytest.MonkeyPatch, view: SettingsProfileStoreView
+) -> None:
+    await view.create_profile("p", SettingsProfileBody(**_body(env={"A": "1", "BLANK": ""}, secret_keys=[])))
+    seen = _stub_apply_service(monkeypatch, _apply_outcome(writer_needs=False))
+    await profile_ops.apply_profile("p")
+    assert seen["env"] == {"A": "1"}
+
+
 async def test_apply_unions_marks_already_in_the_profile_env(
     monkeypatch: pytest.MonkeyPatch, view: SettingsProfileStoreView
 ) -> None:
@@ -678,7 +717,7 @@ async def _sibling_read_then_outage(monkeypatch: pytest.MonkeyPatch, key: str) -
     )
 
 
-async def test_diff_during_an_outage_refuses_a_key_last_read_as_a_sibling_s(
+async def test_diff_during_an_outage_recycles_no_key_last_read_as_a_sibling_s(
     monkeypatch: pytest.MonkeyPatch, view: SettingsProfileStoreView, caplog: pytest.LogCaptureFixture
 ) -> None:
     await view.create_profile(
@@ -686,13 +725,13 @@ async def test_diff_during_an_outage_refuses_a_key_last_read_as_a_sibling_s(
     )
     await _sibling_read_then_outage(monkeypatch, "SIBLING_SET")
     monkeypatch.setattr(profile_ops, "_stored_env", lambda: {"KEEP": "1"})
-    monkeypatch.setattr(profile_ops, "_recycle_class_keys", lambda keys: [])
+    monkeypatch.setattr(profile_ops, "_recycle_class_keys", sorted)
 
     with caplog.at_level(logging.WARNING):
         diff = await profile_ops.diff_profile("p")
 
     assert diff["added"] == ["SIBLING_SET"]
-    assert diff["refused_keys"] == ["SIBLING_SET"]
+    assert diff["recycle_keys"] == []
     assert any("'diff_profile'" in r.getMessage() for r in caplog.records if r.levelno == logging.WARNING)
 
 

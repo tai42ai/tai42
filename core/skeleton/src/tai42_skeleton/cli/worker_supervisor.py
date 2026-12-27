@@ -24,8 +24,8 @@ package's ``pyproject.toml`` holds that shape stable.
 from __future__ import annotations
 
 import logging
-import os
 import signal
+import socket
 import sys
 from typing import Any
 
@@ -143,29 +143,27 @@ class ExitReportingMultiprocess(Multiprocess):
             self.processes[idx] = process
 
 
-def run_workers(app: str, **kwargs: Any) -> None:
-    """Serve ``app`` on several workers as ``uvicorn.run`` does, under :class:`ExitReportingMultiprocess`.
+def run_workers(app: str, *, sock: socket.socket, **kwargs: Any) -> None:
+    """Serve ``app`` on ``sock`` under a supervisor as ``uvicorn.run`` does, workers under the reporting one.
 
-    Takes ``uvicorn.run``'s keyword arguments and follows its multi-worker sequence:
-    ``app_dir`` onto ``sys.path``, one :class:`uvicorn.Config`, a :class:`uvicorn.Server`,
-    then the reload supervisor when reload is on (it takes precedence over workers, as in
-    ``uvicorn.run``), else the worker supervisor on the bound socket; the Unix socket is
-    removed on the way out. A worker that failed its startup stops the supervisor, and the
-    run then exits with uvicorn's ``STARTUP_FAILURE`` status, as ``uvicorn.run`` does for a
-    single worker. Fewer than two workers is refused — a single worker has no supervisor and
-    runs through ``uvicorn.run`` itself.
+    ``sock`` is the bound socket the workers listen on, the caller's to close. Takes
+    ``uvicorn.run``'s keyword arguments and follows its supervised sequence: ``app_dir`` onto
+    ``sys.path``, one :class:`uvicorn.Config`, a :class:`uvicorn.Server`, then the reload
+    supervisor when reload is on (it takes precedence over workers, as in ``uvicorn.run``), else
+    :class:`ExitReportingMultiprocess`. A worker that failed its startup stops the supervisor, and
+    the run then exits with uvicorn's ``STARTUP_FAILURE`` status, as ``uvicorn.run`` does for a
+    single worker. Fewer than two workers without reload is refused: that run has no supervisor.
     """
     app_dir = kwargs.pop("app_dir", None)
     if app_dir is not None:
         sys.path.insert(0, app_dir)
 
     config = Config(app, **kwargs)
-    if config.workers < 2:
-        raise ValueError(f"run_workers serves more than one worker; got workers={config.workers}.")
+    if not config.use_subprocess:
+        raise ValueError(f"run_workers serves more than one worker, or reloads; got workers={config.workers}.")
     server = Server(config=config)
 
     try:
-        sock = config.bind_socket()
         if config.should_reload:
             ChangeReload(config, target=server.run, sockets=[sock]).run()
         else:
@@ -177,6 +175,3 @@ def run_workers(app: str, **kwargs: Any) -> None:
         # A Ctrl-C that reaches here (before the supervisor's own signal handling is
         # installed) ends the run normally, as in ``uvicorn.run``.
         pass
-    finally:
-        if config.uds and os.path.exists(config.uds):
-            os.remove(config.uds)

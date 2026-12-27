@@ -16,10 +16,6 @@ class HTTPUDSTransport(BaseUDSTransport):
     @asynccontextmanager
     async def connect_session(self, **session_kwargs: Any) -> AsyncGenerator[ClientSession]:
         """Open an MCP client session over the socket, yielding it for the block."""
-        client_cm = streamablehttp_client(
-            url="http://127.0.0.1/mcp",
-            httpx_client_factory=self._socket_factory,
-            headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
-        )
+        client_cm = self._socket_client(streamablehttp_client, "/mcp")
         async with self._run_session(client_cm, session_kwargs) as session:
             yield session

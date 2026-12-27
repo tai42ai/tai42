@@ -7,6 +7,8 @@ store-format marker (:mod:`tai42_kit.llm.checkpoint.postgres_store`).
 
 from __future__ import annotations
 
+import asyncio
+import copy
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from tai42_kit.clients.settings import PostgresConnectionSettings
@@ -34,6 +36,7 @@ if TYPE_CHECKING:
     from tai42_kit.llm.checkpoint.envelope import CheckpointCodec
     from tai42_kit.llm.checkpoint.retention import ThreadRetention
     from tai42_kit.llm.checkpoint.value_encoding import MsgpackValueEncoding
+    from tai42_kit.llm.checkpoint.value_store import CheckpointValueStore
 
 
 class PostgresFinishedThreadLedger:
@@ -77,8 +80,8 @@ class PostgresFinishedThreadLedger:
 class PostgresCheckpointValueStore:
     """Shared values as rows of the kit's value table, deleted with their thread."""
 
-    def __init__(self, pool: AsyncConnectionPool) -> None:
-        """Store through ``pool``."""
+    def __init__(self, pool: postgres_store.Connections) -> None:
+        """Store through ``pool``: the store's, or one act's connection."""
         self._pool = pool
 
     async def setup(self) -> None:
@@ -109,6 +112,18 @@ class PostgresCheckpointValueStore:
     async def delete_thread(self, thread_id: str) -> None:
         """Delete every row of ``thread_id``."""
         await postgres_store.delete_values(self._pool, thread_id)
+
+
+def _pool(saver: BaseCheckpointSaver) -> AsyncConnectionPool:
+    return cast("Any", saver).conn
+
+
+def _in_act(saver: BaseCheckpointSaver, act: postgres_store.InAct) -> BaseCheckpointSaver:
+    """``saver`` writing through the act's connection, with a lock of its own: the act shares it with nobody."""
+    bound = cast("Any", copy.copy(saver))
+    bound.conn = act.conn
+    bound.lock = asyncio.Lock()
+    return bound
 
 
 @register_checkpoint_provider
@@ -197,8 +212,6 @@ class PostgresCheckpointProvider(CheckpointProvider):
         every checkpoint, with its current version: the saver writes that version's blob when it lacks
         one and keeps the string out of the row. Other primitives stay inline.
         """
-        import asyncio
-
         from langgraph.checkpoint.serde.types import _DeltaSnapshot
 
         from tai42_kit.llm.checkpoint.checkpoint import PreEncodedValue
@@ -231,6 +244,18 @@ class PostgresCheckpointProvider(CheckpointProvider):
         await write.store(set(blobs), blobs)
         prepared = cast("Checkpoint", {**checkpoint, "channel_values": {**values, **channels}})
         return prepared, cast("ChannelVersions", versions)
+
+    async def save[T](self, write: CheckpointWrite, land: Callable[[BaseCheckpointSaver], Awaitable[T]]) -> T:
+        """The values and the saver's write in one transaction, which a delete of the thread waits for."""
+        async with postgres_store.thread_act(_pool(write.saver), write.thread_id, delete=False) as act:
+            await write.put_missing(PostgresCheckpointValueStore(act))
+            return await land(_in_act(write.saver, act))
+
+    async def delete_thread(self, saver: BaseCheckpointSaver, values: CheckpointValueStore, thread_id: str) -> None:
+        """The thread's rows of the saver's tables and of the value table, in one transaction."""
+        async with postgres_store.thread_act(_pool(saver), thread_id, delete=True) as act:
+            await _in_act(saver, act).adelete_thread(thread_id)
+            await PostgresCheckpointValueStore(act).delete_thread(thread_id)
 
     async def recorded_generation(self, resource: CheckpointResource) -> int | None:
         """The generation the marker table records."""

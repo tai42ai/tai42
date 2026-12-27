@@ -1,8 +1,9 @@
 """The ``request`` tool: an HTTP request backed by tai42-kit's pooled curl client.
 
 Requests without a ``session_key`` use a one-shot session; a ``session_key`` reuses a pooled session
-(shared cookies and connections) across calls. Execution, serialization, and SSRF pinning live in
-:mod:`tai42_toolbox._internal.tools.http_client`. Needs the ``http`` extra; fails loudly at import.
+(shared cookies and connections) across calls with equal ``session_params``.
+Execution, serialization, and SSRF pinning live in :mod:`tai42_toolbox._internal.tools.http_client`.
+Needs the ``http`` extra; fails loudly at import.
 """
 
 from __future__ import annotations
@@ -26,12 +27,15 @@ async def request(
     """Execute an HTTP request through a curl-backed session.
 
     Args:
-        url: The target URL.
+        url: The target URL, ``http`` or ``https``.
         method: HTTP method (e.g. ``"GET"``, ``"POST"``). Defaults to ``"GET"``.
-        session_key: Reuse key. Requests sharing a key share cookies and
-            connections; omit it for a one-shot session.
-        clear_session_cookies: Clear cookies before the request. Defaults to
-            ``True``.
+        session_key: Reuse key. Requests sharing a key and equal
+            ``session_params`` share cookies and connections; with different
+            ``session_params`` they share neither. Omit it for a one-shot
+            session.
+        clear_session_cookies: Clear the cookies earlier requests left before
+            this one; cookies given in ``session_params`` are kept. Defaults
+            to ``True``.
         session_params: ``AsyncSession`` configuration (e.g.
             ``{"impersonate": "chrome110", "proxies": {...}}``).
         request_params: ``session.request`` configuration (e.g.

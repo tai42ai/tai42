@@ -5,6 +5,8 @@ ONCE (the single decode the ASGI router / ``RawPathRoute`` applies) then re-enco
 only ``/`` → ``%2F`` and ``%`` → ``%25``. So a data slash inside a segment stays inside
 ONE segment, a double-encoded slash stays distinct from a single one, and the function is
 idempotent — canonicalizing a canonical path returns it unchanged.
+
+A stored or configured path folds; a request path the folding would change is refused.
 """
 
 from __future__ import annotations
@@ -53,7 +55,7 @@ def test_bare_percent_is_re_encoded_reversibly():
 
 
 def test_canonicalize_is_idempotent():
-    for raw in ("/x/a%2Fb", "/x/a%252Fb", "/segment/50%", "/api/../agents"):
+    for raw in ("/x/a%2Fb", "/x/a%252Fb", "/segment/50%", "/api/../agents", "/files/%2E", "/files/./."):
         once = canonicalize_path(raw)
         assert canonicalize_path(once) == once
 
@@ -88,6 +90,9 @@ def test_control_and_backslash_rejected(path):
         ("/a/b/", "/a/b"),  # trailing slash dropped
         ("/", "/"),  # root preserved
         ("/a/./b", "/a/b"),  # current-dir segment removed
+        ("/a/./", "/a"),  # …the one before a trailing slash too
+        ("/a/.", "/a/."),  # the "." that ends the path is a segment of its own
+        ("/a/%2E", "/a/."),  # …however it is spelled
         ("/api/../agents", "/agents"),  # dot-resolution before any prefix check
         ("/agents/../api/secret", "/api/secret"),  # …and the reverse
         ("/../../etc", "/etc"),  # a ".." that escapes root normalizes to root
@@ -119,6 +124,23 @@ def test_sent_request_path_strips_the_mounted_root_path():
         "/api/x%2Fy"
     )
     assert sent_request_path({"raw_path": b"/mount", "path": "/mount", "root_path": "/mount"}) == ""
+
+
+@pytest.mark.parametrize(
+    ("raw", "path", "root_path", "sent"),
+    [
+        (b"/%6Dount/api/x%2Fy", "/mount/api/x/y", "/mount", "/api/x%2Fy"),
+        (b"/mount%2Fsub/api/x", "/mount/sub/api/x", "/mount/sub", "/api/x"),
+        (b"/%6Dount", "/mount", "/mount", ""),
+        (b"/my%20app/api/x", "/my app/api/x", "/my app", "/api/x"),
+        # A segment that decodes to more than the mount's is no mount prefix.
+        (b"/%6Dountain/api", "/mountain/api", "/mount", "/%6Dountain/api"),
+        # Decoded once: ``%256Dount`` is the text ``%6Dount``, not the mount.
+        (b"/%256Dount/api", "/%6Dount/api", "/mount", "/%256Dount/api"),
+    ],
+)
+def test_a_root_path_sent_encoded_is_stripped_as_the_router_strips_it(raw, path, root_path, sent):
+    assert sent_request_path({"raw_path": raw, "path": path, "root_path": root_path}) == sent
 
 
 def test_sent_request_path_falls_back_to_the_decoded_path_when_no_raw():
@@ -156,6 +178,45 @@ def test_request_canonical_path_strips_the_mounted_root_path_like_the_router():
 def test_request_canonical_path_rejects_non_ascii_raw_target():
     with pytest.raises(MalformedPathError):
         request_canonical_path({"raw_path": "/x/café".encode(), "path": "/x"})
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "/api/things/../login",
+        "/api/things/%2E%2E/login",
+        "/api/things/.%2e/login",
+        "/api/things/..",
+        "/api//things",
+        "//api/things",
+        "/api/things//",
+        "//",
+        "/api/./things",
+        "/api/%2E/things",
+        "/api/things/./",
+    ],
+)
+def test_a_request_path_the_folding_would_change_is_refused(raw):
+    # The router serves the path as sent, so a segment the canonical form drops would let the
+    # decision be made on another route than the one served.
+    with pytest.raises(MalformedPathError, match="empty or dot segment"):
+        request_canonical_path({"raw_path": raw.encode("ascii"), "path": raw})
+
+
+@pytest.mark.parametrize(
+    ("raw", "canonical"),
+    [
+        ("", "/"),
+        ("/", "/"),
+        ("/api/things/", "/api/things"),
+        ("/api/files/.", "/api/files/."),
+        ("/api/files/%2E", "/api/files/."),
+        ("/api/files/...", "/api/files/..."),
+        ("/api/x/..%2Fy", "/api/x/..%2Fy"),
+    ],
+)
+def test_a_request_path_keeps_one_trailing_slash_and_a_final_dot(raw, canonical):
+    assert request_canonical_path({"raw_path": raw.encode("ascii"), "path": raw}) == canonical
 
 
 # -- segment-aware prefix helper ---------------------------------------------

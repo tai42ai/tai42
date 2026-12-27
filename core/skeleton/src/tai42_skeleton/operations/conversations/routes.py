@@ -267,11 +267,12 @@ async def create_conversation_route(
     A ``reply_texts`` catalogue carries the route's own words for the platform's fixed
     participant replies (a failed turn, the line a session-kind route's refused or dropped message
     gets — ``unavailable`` —, the slow-down line, the pairing replies, the inbound refusal notices),
-    in the line's language; ``None`` or an unset member sends the built-in
-    English reply.
-    A ``locale`` is the operator-declared default language templated reply parts render in when
-    a turn supplies none; it is the last fallback under a per-turn or stored-contact locale and
-    is stored canonicalized. ``None`` declares no route default (bare/English).
+    each a text per language keyed by BCP 47 tag; ``None``, an unset member or one holding none of
+    the conversation's languages sends the built-in English reply.
+    A ``locale`` is the conversation's language of last resort, stored canonicalized: it is tried
+    after the one the conversation's run stated, the person's stored one and the message's own hint.
+    A route with none leaves a participant of unknown language the built-in English replies, even
+    where its ``reply_texts`` hold an English text.
     An ``overlap`` policy governs how a running turn treats the newer participant messages that
     overlap it (learn/cancel/carry); ``None`` stores the default policy (continue/one/no window),
     which runs one turn per message and leaves the payload unchanged.

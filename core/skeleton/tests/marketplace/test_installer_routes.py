@@ -111,6 +111,64 @@ async def test_install_no_collision_when_methods_are_disjoint() -> None:
     ]
 
 
+def _two_routers(**bases: str):
+    """A plugin of two routers, ``first`` and ``second``, each serving ``GET /status`` at its base."""
+    paths = [{"path": "/status", "methods": ["GET"], "public": False}]
+    return make_spec(
+        namespace="acme",
+        name="relay",
+        package="acme-relay",
+        provides=[
+            router_item(name=name, module=f"acme_relay.{name}", base=base, paths=paths) for name, base in bases.items()
+        ],
+    )
+
+
+_ONE_ADDRESS = [
+    {
+        "item": item,
+        "full_path": "/api/relay/status",
+        "methods": ["GET"],
+        "conflict_owner": f"this plugin's item {other}",
+        "conflict_path": "/api/relay/status",
+    }
+    for item, other in (("first", "second"), ("second", "first"))
+]
+
+
+async def test_an_install_that_mounts_two_items_on_one_address_is_refused() -> None:
+    h = Harness()
+    h.registry.resolved = make_resolved(_two_routers(first="relay", second="relay-2"))
+    inst = h.installer(owned_routes=list, reserved_prefixes=_reserved)
+
+    with pytest.raises(RouteCollisionError) as exc:
+        await inst.install("acme/relay", route_mounts={"second": "relay"})
+
+    assert exc.value.collisions == _ONE_ADDRESS
+    assert h.pip.calls == []
+
+
+async def test_an_update_that_moves_an_item_onto_another_item_s_address_is_refused() -> None:
+    h = Harness()
+    old = _two_routers(first="relay", second="relay-2")
+    h.store.preload(old, version="1.0.0")
+    h.store.rows[old.ref] = h.store.rows[old.ref].model_copy(
+        update={"route_mounts": {"first": "relay", "second": "relay-2"}}
+    )
+    h.registry.resolved = make_resolved(old, version="2.0.0")
+    owned = [
+        _owned(f"/api/{base}/status", ["GET"], label="plugin:acme/relay", ref="acme/relay")
+        for base in ("relay", "relay-2")
+    ]
+    inst = h.installer(owned_routes=lambda: owned, reserved_prefixes=_reserved)
+
+    with pytest.raises(RouteCollisionError) as exc:
+        await inst.update("acme/relay", route_mounts={"second": "relay"})
+
+    assert exc.value.collisions == _ONE_ADDRESS
+    assert h.pip.calls == []
+
+
 # -- reserved prefix ---------------------------------------------------------
 
 
@@ -333,6 +391,43 @@ async def test_preview_reports_collisions_without_raising() -> None:
 
     out = await inst.preview("acme/relay")
     assert out["collisions"][0]["conflict_owner"] == "core"
+
+
+async def test_preview_names_a_public_route_under_a_reserved_prefix_beside_its_items() -> None:
+    h = Harness()
+    spec = _router_spec(
+        base="auth",
+        paths=[
+            {"path": "/login", "methods": ["POST"], "public": True},
+            {"path": "/users", "methods": ["GET"], "public": False},
+        ],
+    )
+    h.registry.resolved = make_resolved(spec)
+    owned = [_owned("/api/auth/login", ["POST"]), _owned("/api/auth/users", ["GET"])]
+    inst = h.installer(owned_routes=lambda: owned, reserved_prefixes=_reserved)
+
+    out = await inst.preview("acme/relay")
+
+    assert [item["base"] for item in out["items"]] == ["auth"]
+    # One row for each route: the public one's names the prefix, though a core route holds it too.
+    assert out["collisions"] == [
+        {
+            "item": "relay",
+            "full_path": "/api/auth/login",
+            "methods": ["POST"],
+            "conflict_owner": "reserved prefix",
+            "conflict_path": "/api/auth",
+        },
+        {
+            "item": "relay",
+            "full_path": "/api/auth/users",
+            "methods": ["GET"],
+            "conflict_owner": "core",
+            "conflict_path": "/api/auth/users",
+        },
+    ]
+    moved = await inst.preview("acme/relay", route_mounts={"relay": "relay"})
+    assert moved["collisions"] == []
 
 
 async def test_preview_update_narrows_new_public_rows() -> None:

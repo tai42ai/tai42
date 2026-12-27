@@ -18,6 +18,9 @@ from tai42_contract.conversations import (
     ReplyTexts,
 )
 from tests._fakes.addressing_channels import FailingNotifyChannel, NotifyRecordingChannel
+from tests._fakes.reply_texts import reply_texts_in
+from tests._fakes.stated_languages import StatedLanguages
+from tests._fakes.target_configs import NoTargetConfigs
 
 from tai42_skeleton.channels.inbound_rejection import INBOUND_REJECTED_EVENT_TOPIC, notify_inbound_rejected
 from tai42_skeleton.conversations import cache as conversations_cache
@@ -29,9 +32,11 @@ from .._fakes.hooks_manager import FailingHooksManager, RecordingHooksManager
 
 
 class _RoutesManager:
-    """A conversations manager double serving only the route table the rejection notice resolves."""
+    """A conversations manager double serving what the rejection notice reads: its route, on a plain target."""
 
     durable = True
+    target_configs = NoTargetConfigs()
+    records = StatedLanguages()
 
     def __init__(self, routes: list[ConversationRoute]) -> None:
         self.routes = {route.route_name: route for route in routes}
@@ -47,7 +52,9 @@ class _BrokenRoutesManager:
         raise RuntimeError("route store down")
 
 
-def _line(reply_texts: ReplyTexts | None = None, our_identity: str = "op-1") -> ChannelConversationRoute:
+def _line(
+    reply_texts: ReplyTexts | None = None, our_identity: str = "op-1", locale: str | None = "es"
+) -> ChannelConversationRoute:
     return ChannelConversationRoute(
         owner="svc",
         route_name="line-a",
@@ -58,6 +65,7 @@ def _line(reply_texts: ReplyTexts | None = None, our_identity: str = "op-1") -> 
         our_identity=our_identity,
         runs_as_fingerprint="fp-1",
         reply_texts=reply_texts,
+        locale=locale,
     )
 
 
@@ -129,7 +137,8 @@ async def test_unknown_channel_raises_before_any_emit(register_channel, monkeypa
     assert hooks.events == []
 
 
-_ROUTE_WORDS = ReplyTexts(
+_ROUTE_WORDS = reply_texts_in(
+    "es",
     rejected_unsupported_type="Este tipo de contenido no se admite aquí.",
     rejected_too_large="Ese archivo es demasiado grande.",
     rejected_could_not_receive="No se pudo recibir ese adjunto.",
@@ -163,13 +172,44 @@ async def test_each_refusal_notice_draws_the_route_words(register_channel, monke
     )
 
     (notification,) = channel.notifications
-    assert notification.message == getattr(_ROUTE_WORDS, member)
+    assert notification.message == _ROUTE_WORDS.text(member, ("es",))
+
+
+@pytest.mark.parametrize(
+    ("hint", "route_locale", "notice"),
+    [
+        ("IT-it", "es", "Troppo grande."),
+        ("fr", "es", "Demasiado grande."),
+        (None, "es", "Demasiado grande."),
+        ("fr", None, "That file is too large to accept here."),
+        (None, None, "That file is too large to accept here."),
+    ],
+)
+async def test_the_notice_is_in_the_message_s_language_then_the_route_s(
+    register_channel, monkeypatch, route_table, hint, route_locale, notice
+):
+    channel = register_channel("fakechan", NotifyRecordingChannel())
+    monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: RecordingHooksManager())
+    texts = ReplyTexts.model_validate({"rejected_too_large": {"it": "Troppo grande.", "es": "Demasiado grande."}})
+    route_table.routes = {"line-a": _line(texts, locale=route_locale)}
+
+    await notify_inbound_rejected(
+        channel_id="fakechan",
+        recipient="+15550001111",
+        sender_identity="op-1",
+        kind="document",
+        reason=InboundRejectionReason.TOO_LARGE,
+        locale=hint,
+    )
+
+    (notification,) = channel.notifications
+    assert notification.message == notice
 
 
 async def test_a_route_without_the_member_sends_the_built_in_notice(register_channel, monkeypatch, route_table):
     channel = register_channel("fakechan", NotifyRecordingChannel())
     monkeypatch.setattr(hooks_cache, "get_hooks_manager", lambda: RecordingHooksManager())
-    route_table.routes = {"line-a": _line(ReplyTexts(rejected_too_large="Ese archivo es demasiado grande."))}
+    route_table.routes = {"line-a": _line(reply_texts_in("es", rejected_too_large="Ese archivo es demasiado grande."))}
 
     await notify_inbound_rejected(
         channel_id="fakechan",

@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import http.server
 import json
+import socket
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -23,11 +24,12 @@ from tai42_kit.net import (
     GuardedResponse,
     guarded_request,
 )
+from tai42_kit.net.name_lookup_testing import lookup_answering
 from tai42_kit.net.url_guard import UrlGuardError
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until_blocking
 
 from ..loopback import closed_loopback_port  # noqa: TID252 shared across the suite's packages
-from .conftest import enable_url_guard, record_async_clients
+from .conftest import UNPACKED_BYTES, EncodedServer, enable_url_guard, peak_memory_of, record_async_clients
 
 # The pause between the drip mode's bytes: the slow body the server sends, cut short when the server stops.
 _DRIP_PAUSE_S = 0.2
@@ -213,6 +215,56 @@ async def test_the_size_cap_raises(
     server.set(payload=b"y" * 5000)
     with pytest.raises(GuardedRequestError, match="1000"):
         await guarded_request("GET", f"{server.base_url}/big", timeout=2, max_bytes=1000)
+
+
+async def test_a_compressed_body_over_the_cap_is_refused_before_it_is_unpacked_whole(
+    monkeypatch: pytest.MonkeyPatch, unpacking_server: EncodedServer
+) -> None:
+    _allow_loopback(monkeypatch)
+
+    async def _request() -> None:
+        with pytest.raises(GuardedRequestError, match="max_bytes=1048576"):
+            await guarded_request(
+                "GET", f"{unpacking_server.base_url}/packed", timeout=WAIT_TIMEOUT_S, max_bytes=1024 * 1024
+            )
+
+    assert await peak_memory_of(_request) < UNPACKED_BYTES // 4
+
+
+@pytest.mark.parametrize("answers", [{}, {"mistyped.example": []}])
+async def test_a_name_that_cannot_be_looked_up_is_an_unreachable_server(
+    monkeypatch: pytest.MonkeyPatch, answers: dict[str, list[str]]
+) -> None:
+    enable_url_guard(monkeypatch)
+    monkeypatch.setattr(socket, "getaddrinfo", lookup_answering(answers))
+    with pytest.raises(GuardedRequestError, match="ConnectError") as info:
+        await guarded_request("GET", "https://mistyped.example/mcp?code=query-secret", timeout=2, max_bytes=1024)
+    assert "mistyped.example" in str(info.value)
+    assert "TAI_URL_GUARD" not in str(info.value)
+    assert "query-secret" not in _chain_text(info.value)
+
+
+@pytest.mark.parametrize("guard_on", [True, False])
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://mcp.example:80a/mcp?code=query-secret",
+        "https://mcp.example:99999/mcp?code=query-secret",
+        "https://[zz]/mcp?code=query-secret",
+        "https://xn--/mcp?code=query-secret",
+        "https://user:userinfo-secret/mcp",
+    ],
+)
+async def test_an_address_that_cannot_be_parsed_is_refused_with_a_plain_reason(
+    monkeypatch: pytest.MonkeyPatch, disable_url_guard: Callable[[], None], guard_on: bool, url: str
+) -> None:
+    if guard_on:
+        enable_url_guard(monkeypatch)
+    else:
+        disable_url_guard()
+    with pytest.raises(UrlGuardError, match=r"^refused an address that is not valid: check its host and port$") as info:
+        await guarded_request("GET", url, timeout=2, max_bytes=1024)
+    assert "secret" not in _chain_text(info.value)
 
 
 async def test_a_dripping_server_is_cut_off_at_the_total_deadline(

@@ -92,9 +92,10 @@ class Person(BaseModel):
     target_name: str = Field(min_length=1)
     created_at: datetime
     addresses: list[PersonAddress] = Field(min_length=1)
-    # The person's BCP 47 locale the rendering layer resolves text against: seeded
-    # from the channel at first contact and overridable through the write door, or
-    # ``None`` when none is known. Canonical spelling (see
+    # The person's BCP 47 locale, one of the languages a conversation's text resolves against:
+    # tried after the one its run stated and before the message's own hint. Seeded from the
+    # channel at first contact and overridable through the write door, or ``None`` when none is
+    # known. Canonical spelling (see
     # :func:`tai42_contract.locale.canonical_locale`); never a silent default.
     locale: str | None = None
 

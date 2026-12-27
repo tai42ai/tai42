@@ -10,6 +10,8 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+import pytest
+
 from tai42_skeleton.config.file_manager import FileConfigManager
 
 from .._worker_bus import disable_bus
@@ -17,8 +19,6 @@ from .fake_pipeline import _service
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-    import pytest
 
 _BLANK_BEFORE_SEQUENCES = (
     "\nstudio_plugins:\n\n- plugin_a\n\n\n\nmcp:\n\n"
@@ -98,3 +98,18 @@ async def test_apply_replace_reads_back(tmp_path: Path, monkeypatch: pytest.Monk
     assert _titles(manager) == ["base", "replaced"]
     assert _includes(manager) == [["tool_a"], None]
     assert manager.read_manifest()["studio_plugins"] == ["plugin_a"]
+
+
+@pytest.mark.parametrize("text", ["NO", "on", "22:30"])
+async def test_a_text_value_reads_back_as_the_same_text(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, text: str
+) -> None:
+    manager = _manager(tmp_path, monkeypatch, stored="mcp: []\n")
+    service, _admin, _bus = _service(manager)
+
+    def mutator(document: dict[str, Any]) -> None:
+        document["mcp"] = [{"title": "a", "config": {"command": "run", "env": {"VALUE": text}}}]
+
+    await service.apply_change(mutator)
+    assert manager.read_manifest()["mcp"][0]["config"]["env"] == {"VALUE": text}
+    assert manager.read_manifest_preserved()["mcp"][0]["config"]["env"] == {"VALUE": text}

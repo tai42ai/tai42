@@ -34,7 +34,7 @@ from __future__ import annotations
 
 import logging
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -48,7 +48,11 @@ from tai42_contract.backend import (
     ScheduleCreate,
 )
 from tai42_contract.errors import UnavailableError
+from tai42_contract.interactions.door_contract import DoorContractError
 from tai42_contract.ownership import RecordOutOfReachError
+from tai42_contract.template import TemplateBodyError
+from tai42_kit.backend.testing import StoredTemplates
+from tai42_kit.utils.data import JqEvaluationError
 from tai42_kit.utils.schedule_export import assert_platform_schedule_export
 
 from tai42_skeleton.authz.resolver import OperationSurfaceUnsettledError
@@ -290,6 +294,59 @@ async def test_a_create_answers_400_for_arguments_its_own_tool_refuses(install, 
     own = "Error calling tool 'send': invalid arguments: to: Missing required argument"
     wrapped = "schedule creation failed (ToolArgumentsRefusedError)"
     assert caught.value.message == (own if refusing == "send" else wrapped)
+
+
+@pytest.mark.parametrize(
+    ("field", "program", "words"),
+    [
+        ("start_expr", '"text"', "invalid schedule: start_expr must yield an object or null, got str"),
+        ("start_expr", 'error("boom")', "boom"),
+        ("start_expr", "{", "syntax error"),
+        ("cancel_expr", "1, 2", "invalid schedule: cancel_expr must emit a single value"),
+    ],
+    ids=["another-shape", "raises", "does-not-compile", "many-values"],
+)
+async def test_a_run_once_create_whose_expression_fails_is_a_400_with_its_words(
+    install, monkeypatch, caplog, field: str, program: str, words: str
+) -> None:
+    from tai42_contract.template import TemplatedText
+
+    async def _noop_authz(name, args) -> None:
+        return None
+
+    monkeypatch.setattr(schedules_ops, "authorize_submitted_tool", _noop_authz)
+    tools = install(_RecordingTools(set(_MARKERS) | {"mytool"}))
+    monkeypatch.setattr(cast(Any, tai42_app)._impl, "storage", SimpleNamespace(resource_manager=StoredTemplates()))
+    exprs: dict[str, Any] = {field: TemplatedText(content=program)}
+
+    with caplog.at_level(logging.WARNING), pytest.raises(BadRequestError) as caught:
+        await schedules_ops.create_schedule("tool", "mytool", {}, **exprs)
+
+    assert caught.value.message.startswith("invalid schedule: ")
+    assert words in caught.value.message
+    assert tools.ran == []
+
+
+@pytest.mark.parametrize(
+    "failure",
+    [
+        DoorContractError("start_expr must yield an object or null, got str"),
+        JqEvaluationError('string ("abc") and number (1) cannot be added'),
+        TemplateBodyError("the inline text does not render"),
+    ],
+    ids=["contract", "jq", "template"],
+)
+async def test_a_run_once_tool_whose_own_expression_fails_is_a_500_that_is_logged(
+    install, caplog, failure: Exception
+) -> None:
+    install(_FakeTools(_MARKERS | {"send"}, run_exc=failure))
+    with (
+        caplog.at_level(logging.ERROR, logger=schedule_creation.logger.name),
+        pytest.raises(OperationFailedError) as caught,
+    ):
+        await schedules_ops.create_schedule("tool", "send", {})
+    assert caught.value.message == f"schedule creation failed ({type(failure).__name__})"
+    assert_one_error_logged(caplog, schedule_creation.logger.name, str(failure))
 
 
 async def test_a_create_whose_dispatch_its_door_may_not_start_propagates_the_seams_refusal(install) -> None:

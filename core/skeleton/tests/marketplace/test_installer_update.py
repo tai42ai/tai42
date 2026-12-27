@@ -436,6 +436,21 @@ async def test_upgrade_all_reports_every_outcome(monkeypatch: pytest.MonkeyPatch
     assert h.store.record_calls[-1][8:10] == ("0.1.0", "0.1.0")
 
 
+async def test_upgrade_all_asks_the_registry_for_the_version_as_it_was_published(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(importlib.metadata, "version", lambda name: "0.1.0")
+    h = Harness()
+    h.store.preload(make_spec(), version="2024.01.01")
+    h.registry.versions_map = {"tai42/toolbox": [_published_row("2024.02.01"), _published_row("2024.01.01")]}
+    h.registry.resolved = make_resolved(make_spec(), version="2024.02.01")
+
+    [entry] = (await h.installer().upgrade_all()).results
+
+    assert h.registry.resolve_calls == [("tai42", "toolbox", "2024.02.01")]
+    assert (entry["outcome"], entry["detail"]) == ("upgraded", "2024.01.01 -> 2024.02.01")
+
+
 async def test_upgrade_all_reports_an_address_install_up_to_date_asking_no_registry(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

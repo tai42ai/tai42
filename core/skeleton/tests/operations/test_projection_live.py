@@ -33,6 +33,7 @@ import pytest
 from tai42_contract.manifest import ApiToolsConfig
 
 import tai42_skeleton.routers as _routers_pkg
+from tai42_skeleton.access_control.settings import AccessControlSettings
 from tai42_skeleton.app.instance import app
 from tai42_skeleton.app.route_registry import load_all_routes, route_registry
 from tai42_skeleton.manifest import Manifest
@@ -40,6 +41,7 @@ from tai42_skeleton.operations.projection import is_tier1, is_tier2, project_ope
 from tai42_skeleton.operations.registry import operation_registry
 
 from .._fakes.projected_tools import ProjectedToolsRecorder
+from .._http_responses import response_data
 from .._operation_faces import faced_operation
 
 pytestmark = pytest.mark.usefixtures("door_context", "as_the_platform")
@@ -540,6 +542,61 @@ def test_user_tools_curation_coexists_with_api_tools():
             assert sorted(app.admin.live_manifest_typed.user_tools) == ["list_hooks", "remove_tool"]
 
     asyncio.run(run())
+
+
+# -- a tool whose operation needs nothing takes a call with no arguments ---
+
+
+def test_the_route_list_tool_answers_the_routes_the_route_answers(monkeypatch):
+    from starlette.requests import Request
+
+    from tai42_skeleton.access_control import management
+    from tai42_skeleton.app.epoch import current_epoch
+    from tai42_skeleton.operations import api_keys as api_keys_ops
+    from tai42_skeleton.routers import api_keys as api_keys_router
+
+    async def _mappings() -> dict[str, str]:
+        return {"/api/tools": "things"}
+
+    monkeypatch.setattr(management, "get_all_route_mappings", _mappings)
+    monkeypatch.setattr(api_keys_ops, "access_control_settings", lambda: AccessControlSettings(enable=True))
+
+    async def run():
+        async with app.app_context(_manifest(include=["list_routes"])):
+            serving = getattr(app.http_app(), "mcp_lifespan_app")  # noqa: B009
+            current_epoch().record_serving_surface(serving)
+            listed = await app.tools.run_tool("list_routes", {})
+            served = await api_keys_router.list_routes(Request({"type": "http", "method": "GET", "headers": []}))
+            assert served.status_code == 200
+            assert listed == response_data(served)
+            by_path = {entry["path"]: entry for entry in listed}
+            assert by_path["/api/tools"]["mapped"] == "things"
+            assert "/mcp" in by_path
+
+    asyncio.run(run())
+
+
+def test_the_fleet_restart_tool_called_with_no_arguments_reaches_the_whole_fleet(monkeypatch):
+    from tai42_skeleton.config.service import ConfigService
+
+    asked: list[list[str] | None] = []
+
+    class _AskedError(Exception):
+        pass
+
+    async def _reload_fleet(self, targets, *, change):
+        asked.append(targets)
+        raise _AskedError
+
+    monkeypatch.setattr(ConfigService, "reload_fleet", _reload_fleet)
+
+    async def run():
+        async with app.app_context(_manifest()):
+            with pytest.raises(_AskedError):
+                await app.tools.run_tool("fleet_reload_config", {})
+
+    asyncio.run(run())
+    assert asked == [None]
 
 
 # -- the channel listing tool carries each channel's identity hint ---

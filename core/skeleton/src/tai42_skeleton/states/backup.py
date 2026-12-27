@@ -17,8 +17,15 @@ writes the configuration rows as the backup holds them through this section's ow
 composition is the live doors'), and lands a state only as its backup composition; then the
 section's ``restore_aliases`` / ``restore_records`` paths, each imported write stamped with the
 completed origin. A refused row is REPORTED and skipped, with every row whose composition it
-enters; every row it does not reach lands. Under ``skip`` a stored row of any kind is left
-untouched and counted in its ``skipped_existing``. Order is load-bearing: the configuration
+enters; every row it does not reach lands. A record refused for its person, its subject or its
+document refuses every record of its state, and an alias naming a person being erased, or whose
+state is not declared, every alias of its state; a row that is no object or names no state is refused
+alone. A restore keeps one live record per subject: an alias over a subject that holds a record of
+its own, an alias that would point a subject at itself, and a record whose subject is merged into
+another are each refused alone, and every alias of the state is stored pointing straight at the
+subject that survives. Under ``skip`` a stored row of any kind is left untouched and counted in its
+``skipped_existing``, but a stored alias is moved on when the restore merges the subject it points
+at. Order is load-bearing: the configuration
 rows → aliases → records (a record needs its declared state).
 
 FEATURE GATE: with the ``states`` component's database unbound the exporter answers an
@@ -28,24 +35,30 @@ it would silently strand it).
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from contextlib import nullcontext
-from typing import Any
+from typing import Any, Literal
 
 from tai42_contract.backup import BackupSectionReport
 from tai42_contract.states.errors import StatesError
 from tai42_contract.states.models import StateTemplateDocument, WriteOrigin
+from tai42_kit.backup.import_mode import current_import_mode
 from tai42_kit.backup.payload import BackupPayloadVersionError, read_payload_version
+from tai42_kit.backup.report import section_report
 from tai42_kit.utils.data.jq_library import pinned
 
+from tai42_skeleton.conversations.persons import PersonErasingError
 from tai42_skeleton.states.db import states_store_configured
 from tai42_skeleton.states.store import PostgresStatesStore
+from tai42_skeleton.states.store.restore import RestoreOutcome
 
 _SECTION = "states"
 _VERSION = 2
 
-# What a malformed or service-refused entity raises: the state store's own error family,
-# plus the shape errors a hand-edited payload produces. Never a bare ``Exception``.
-_ENTITY_ERRORS = (StatesError, KeyError, TypeError, ValueError)
+# What a malformed or service-refused entity raises: the state store's own error family, the
+# refusal of a person being erased, and the shape errors a hand-edited payload produces. Never a
+# bare ``Exception``.
+_ENTITY_ERRORS = (StatesError, PersonErasingError, KeyError, TypeError, ValueError)
 
 _RESTORE_ORIGIN = WriteOrigin(consumer="backup-restore")
 
@@ -66,38 +79,41 @@ async def export_states() -> dict[str, Any]:
     if not states_store_configured():
         return empty
     store = PostgresStatesStore()
-    templates = [row["body"] for row in await store.list_templates()]
-    declarations: list[dict[str, Any]] = []
-    attachments: list[dict[str, Any]] = []
+    states = _concrete_states()
+    # An attach and a state's delete write under this lock: read under it, the configuration is of
+    # one moment.
+    async with states.attachments_lock():
+        templates = [row["body"] for row in await store.list_templates()]
+        attached = await store.list_all_attachments()
+        declared = await store.list_declarations()
+    declarations = [
+        {
+            "name": decl["name"],
+            "description": decl.get("description") or "",
+            "schema": decl["schema"],
+            "subject_kinds": list(decl["subject_kinds"]),
+            "default_subject_kind": decl["default_subject_kind"],
+            "retention_days": decl.get("retention_days"),
+            "effective_schema": decl["effective_schema"],
+        }
+        for decl in declared
+    ]
+    attachments = [
+        {
+            "state": attachment["state"],
+            "template": attachment["template"],
+            "path": list(attachment["path"]),
+            "parameters": dict(attachment["parameters"] or {}),
+            "declarations": dict(attachment["declarations"] or {}),
+        }
+        for attachment in attached
+    ]
     aliases: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
-    from tai42_skeleton.app import instance
-
-    for decl in await store.list_declarations():
+    for decl in declared:
         state = decl["name"]
         # A backup must not capture records that silently lack a held save.
-        await instance.app.states.drain_pending_saves(state, held="raise", scan="backup export")
-        declarations.append(
-            {
-                "name": state,
-                "description": decl.get("description") or "",
-                "schema": decl["schema"],
-                "subject_kinds": list(decl["subject_kinds"]),
-                "default_subject_kind": decl["default_subject_kind"],
-                "retention_days": decl.get("retention_days"),
-                "effective_schema": decl["effective_schema"],
-            }
-        )
-        attachments.extend(
-            {
-                "state": state,
-                "template": attachment["template"],
-                "path": list(attachment["path"]),
-                "parameters": dict(attachment["parameters"] or {}),
-                "declarations": dict(attachment["declarations"] or {}),
-            }
-            for attachment in await store.list_attachments_for_state(state)
-        )
+        await states.drain_pending_saves(state, held="raise", scan="backup export")
         aliases.extend({"state": state, **alias} for alias in await store.list_aliases(state))
         records.extend({"state": state, **record} for record in await store.export_records(state))
     return {
@@ -122,50 +138,34 @@ def _new_import_report() -> dict[str, Any]:
     }
 
 
-async def _import_aliases(payload: dict[str, Any], report: dict[str, Any]) -> None:
-    # ``restore_aliases`` is the states section's own restore path (off the ``AppStates``
-    # protocol), reached through the concrete skeleton facet.
-    from tai42_skeleton.app import instance
-    from tai42_skeleton.backup.registry import current_import_mode
-
+async def _import_rows(
+    entity: Literal["aliases", "records"],
+    payload: dict[str, Any],
+    report: dict[str, Any],
+    restore: Callable[..., Awaitable[RestoreOutcome]],
+) -> None:
+    """Restore the payload's ``entity`` rows state by state, each refusal counted and named in ``report``."""
     overwrite = current_import_mode() == "overwrite"
-    aliases_by_state: dict[str, list[dict[str, Any]]] = {}
-    for entry in payload.get("aliases") or []:
-        aliases_by_state.setdefault(entry["state"], []).append({k: v for k, v in entry.items() if k != "state"})
-    for state, rows in aliases_by_state.items():
-        try:
-            skipped = await instance.app.states.restore_aliases(
-                state, rows, origin=_RESTORE_ORIGIN, overwrite=overwrite
-            )
-        except _ENTITY_ERRORS as exc:
-            report["aliases"]["failed"] += len(rows)
-            report["errors"].append(f"aliases for state {state!r}: {exc}")
+    tally = report[entity]
+    rows_by_state: dict[str, list[dict[str, Any]]] = {}
+    for index, entry in enumerate(payload.get(entity) or []):
+        state = entry.get("state") if isinstance(entry, dict) else None
+        if not isinstance(state, str):
+            tally["failed"] += 1
+            report["errors"].append(f"{entity} row {index}: not an object naming its state")
             continue
-        report["aliases"]["skipped_existing"] += skipped
-        report["aliases"]["restored"] += len(rows) - skipped
-
-
-async def _import_records(payload: dict[str, Any], report: dict[str, Any]) -> None:
-    # ``restore_records`` is the states section's own restore path (off the ``AppStates``
-    # protocol), reached through the concrete skeleton facet.
-    from tai42_skeleton.app import instance
-    from tai42_skeleton.backup.registry import current_import_mode
-
-    overwrite = current_import_mode() == "overwrite"
-    records_by_state: dict[str, list[dict[str, Any]]] = {}
-    for entry in payload.get("records") or []:
-        records_by_state.setdefault(entry["state"], []).append({k: v for k, v in entry.items() if k != "state"})
-    for state, rows in records_by_state.items():
+        rows_by_state.setdefault(state, []).append({k: v for k, v in entry.items() if k != "state"})
+    for state, rows in rows_by_state.items():
         try:
-            skipped = await instance.app.states.restore_records(
-                state, rows, origin=_RESTORE_ORIGIN, overwrite=overwrite
-            )
+            outcome = await restore(state, rows, origin=_RESTORE_ORIGIN, overwrite=overwrite)
         except _ENTITY_ERRORS as exc:
-            report["records"]["failed"] += len(rows)
-            report["errors"].append(f"records for state {state!r}: {exc}")
+            tally["failed"] += len(rows)
+            report["errors"].append(f"{entity} for state {state!r}: {exc}")
             continue
-        report["records"]["skipped_existing"] += skipped
-        report["records"]["restored"] += len(rows) - skipped
+        tally["skipped_existing"] += outcome.skipped
+        tally["failed"] += len(outcome.refused)
+        tally["restored"] += len(rows) - outcome.skipped - len(outcome.refused)
+        report["errors"].extend(f"{entity} for state {state!r}: {refusal}" for refusal in outcome.refused)
 
 
 async def import_states(payload: dict[str, Any]) -> BackupSectionReport:
@@ -175,20 +175,32 @@ async def import_states(payload: dict[str, Any]) -> BackupSectionReport:
     entity kind's newly-made rows (and the bulk-restored aliases/records), ``updated`` the
     replaced rows, ``skipped`` the per-entity REJECTIONS (each also in ``errors``). The
     full per-entity breakdown rides ``details``, a stored entity of any kind left untouched
-    under ``skip`` in its ``skipped_existing``. A payload of any other version is refused.
+    under ``skip`` in its ``skipped_existing``. A payload of any other version is refused. A store
+    failure raises, the report of what landed before it kept.
     """
     read_payload_version(payload, supported=_VERSION, section=_SECTION)
     if not states_store_configured():
         raise RuntimeError(
             "cannot import the states section: bind the 'states' component's database to enable the feature"
         )
-    from tai42_skeleton.backup.registry import current_import_mode
-
     tally = _new_import_report()
-    await _concrete_states().restore_configuration(payload, tally, overwrite=current_import_mode() == "overwrite")
-    await _import_aliases(payload, tally)
-    await _import_records(payload, tally)
+    try:
+        await _import_entities(payload, tally)
+    finally:
+        report = section_report(_rolled_up(tally))
+    return report
 
+
+async def _import_entities(payload: dict[str, Any], tally: dict[str, Any]) -> None:
+    """Restore every entity kind of ``payload`` in the section's order, each outcome counted in ``tally``."""
+    states = _concrete_states()
+    await states.restore_configuration(payload, tally, overwrite=current_import_mode() == "overwrite")
+    await _import_rows("aliases", payload, tally, states.restore_aliases)
+    await _import_rows("records", payload, tally, states.restore_records)
+
+
+def _rolled_up(tally: dict[str, Any]) -> BackupSectionReport:
+    """The typed section report of a per-entity tally."""
     errors = tally.pop("errors")
     entities = tally.values()
     created = sum(entity.get("created", 0) + entity.get("restored", 0) for entity in entities)
@@ -211,8 +223,6 @@ async def restored_templates() -> dict[str, StateTemplateDocument]:
 
 
 async def _templates_written(payload: Any) -> dict[str, StateTemplateDocument]:
-    from tai42_skeleton.backup.registry import current_import_mode
-
     if not isinstance(payload, dict) or not states_store_configured():
         return {}
     try:

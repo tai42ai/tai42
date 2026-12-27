@@ -44,12 +44,12 @@ def _now_utc() -> datetime:
 def _parse_instant(value: str, *, now: datetime, field: str) -> datetime:
     """Resolve an absolute ISO instant or a relative token (e.g. ``7d`` = 7 days ago), normalized to UTC."""
     match = _RELATIVE_RE.match(value)
-    if match:
-        amount, unit = int(match.group(1)), match.group(2)
-        return now - timedelta(**{_RELATIVE_UNIT[unit]: amount})
     try:
+        if match:
+            amount, unit = int(match.group(1)), match.group(2)
+            return now - timedelta(**{_RELATIVE_UNIT[unit]: amount})
         parsed = datetime.fromisoformat(value)
-    except (TypeError, ValueError) as exc:
+    except (TypeError, ValueError, OverflowError) as exc:
         raise RequestParseError(f"Invalid {field}: {value}") from exc
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=UTC)
 

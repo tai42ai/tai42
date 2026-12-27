@@ -6,7 +6,7 @@ from collections.abc import Iterator
 from typing import Any
 
 import pytest
-from langchain_core.messages import HumanMessage
+from langchain_core.messages import AIMessage, HumanMessage
 from langchain_core.messages.content import create_image_block
 from pydantic import ValidationError
 from tai42_contract.interactions import CallerAskLanding, declare_caller_ask_landing
@@ -14,11 +14,15 @@ from tai42_contract.template import TemplatedText
 from tai42_kit.llm.checkpoint.redis_thread_name import MAX_STORED_NAME_BYTES, CheckpointThreadNameError
 
 from tai42_skeleton.operations.errors import BadRequestError
-from tai42_skeleton.operations.model_call.errors import CallerAskRefusedError
+from tai42_skeleton.operations.model_call.errors import (
+    CallerAskRefusedError,
+    ProviderRefusalError,
+    ToolCallCutOffError,
+)
 from tai42_skeleton.operations.model_call.input import Attachment, ModelCallArguments
 from tai42_skeleton.operations.model_call.names import minted_thread_name, stored_thread_name
 
-from ..._fakes.scripted_chat import answer
+from ..._fakes.scripted_chat import answer, call
 from ._rig import DURABLE, Rig, RigTool, asking_tool, rig_bound
 
 
@@ -158,7 +162,15 @@ def test_each_attachment_form_is_read(value: Any) -> None:
 
 @pytest.mark.parametrize(
     "value",
-    [{"url": "ftp://example.com/a.png"}, {"url": "data:text/plain;base64,AAAA"}, {"url": "https:///a.png"}],
+    [
+        {"url": "ftp://example.com/a.png"},
+        {"url": "data:text/plain;base64,AAAA"},
+        {"url": "https:///a.png"},
+        {"url": "data:image/png;base64,"},
+        {"url": "data:image/png;base64,A"},
+        {"url": "data:image/png,"},
+        {"url": "data:image/png"},
+    ],
 )
 def test_an_attachment_url_of_another_scheme_or_type_is_refused(value: Any) -> None:
     with pytest.raises(ValidationError):
@@ -257,3 +269,87 @@ async def test_a_call_that_can_ask_its_caller_where_no_question_lands_ends_at_it
         await rig.call(input={"text": "hi"}, thread="t", tools=["ask"])
     assert model.sent == []
     assert all(not list(saver.list(None)) for saver in rig.savers.values())
+
+
+async def test_an_answer_that_holds_only_a_cut_off_tool_call_ends_the_call_with_a_refusal_that_says_so(
+    rig: Rig,
+) -> None:
+    cut_off = answer()
+    cut_off.invalid_tool_calls = [
+        {"name": "clock", "args": '{"at": "no', "id": "c1", "error": None, "type": "invalid_tool_call"}
+    ]
+    rig.script(cut_off)
+
+    with pytest.raises(ToolCallCutOffError) as raised:
+        await rig.call(input={"text": "hi"}, thread="t", checkpoint_provider=DURABLE)
+
+    assert (raised.value.status, raised.value.code) == (422, "tool_call_cut_off")
+    assert "'clock'" in raised.value.message
+    assert rig.lines() == [("human", "hi")]
+
+
+class _ProviderAnswerError(Exception):
+    """A provider's error answer carrying its HTTP status."""
+
+    def __init__(self, status: int) -> None:
+        self.status_code = status
+        super().__init__(f"the provider answered {status}")
+
+
+_PICTURE = {"url": "data:image/png;base64,AAAA"}
+_LINES = [
+    {"role": "user", "content": "look", "attachments": [_PICTURE]},
+    {"role": "assistant", "content": "seen", "attachments": [_PICTURE]},
+    {"role": "user", "attachments": [_PICTURE]},
+]
+_NAMED = "Attached file: inline image (image/png)"
+
+
+async def _refused_with_lines(rig: Rig, status: int, *before: AIMessage) -> None:
+    """A call on thread ``t`` that hands lines and an input, its provider answering ``status`` after ``before``."""
+    rig.script(*before, _ProviderAnswerError(status))
+    given = {"text": "read this", "attachments": [_PICTURE], "unseen": _LINES}
+    with pytest.raises(ProviderRefusalError):
+        await rig.call(input=given, thread="t", checkpoint_provider=DURABLE, tools=["clock"])
+
+
+@pytest.mark.parametrize("status", [400, 413, 422])
+async def test_an_input_the_provider_refuses_leaves_the_thread_and_its_lines_stay_in_words(
+    rig: Rig, status: int
+) -> None:
+    rig.tools.add(RigTool(name="clock", run=lambda: "noon"))
+    rig.script(answer("hello"))
+    await rig.call(input={"text": "hi"}, thread="t", checkpoint_provider=DURABLE)
+
+    await _refused_with_lines(rig, status)
+
+    kept = [
+        ("human", "hi"),
+        ("ai", "hello"),
+        ("human", f"look\n{_NAMED}"),
+        ("ai", f"seen\n{_NAMED}"),
+        ("human", _NAMED),
+    ]
+    assert rig.lines() == kept
+    model = rig.script(answer("went on"))
+    assert await rig.call(input={"text": "next"}, thread="t", checkpoint_provider=DURABLE) == "went on"
+    sent = [message for message in model.sent[0] if isinstance(message, AIMessage | HumanMessage)]
+    assert [(message.type, message.text) for message in sent] == [*kept, ("human", "next")]
+    assert not any("base64" in str(message.content) for message in sent)
+
+
+@pytest.mark.parametrize("status", [401, 429, 503])
+async def test_an_input_stays_in_the_thread_after_any_other_failure_of_the_provider(rig: Rig, status: int) -> None:
+    rig.tools.add(RigTool(name="clock", run=lambda: "noon"))
+
+    await _refused_with_lines(rig, status)
+
+    assert rig.lines() == [("human", "look"), ("ai", f"seen\n{_NAMED}"), ("human", ""), ("human", "read this")]
+
+
+async def test_an_input_stays_in_the_thread_where_a_later_request_is_refused(rig: Rig) -> None:
+    rig.tools.add(RigTool(name="clock", run=lambda: "noon"))
+
+    await _refused_with_lines(rig, 400, call("clock"))
+
+    assert rig.lines()[-3:] == [("human", "read this"), ("ai", ""), ("tool", "noon")]

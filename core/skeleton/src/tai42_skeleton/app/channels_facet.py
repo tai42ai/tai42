@@ -15,7 +15,7 @@ from tai42_contract.conversations import DeliveryReceipt, channel_door
 from tai42_contract.doors import DoorDeclaration
 from tai42_kit.doors import register_door
 
-from tai42_skeleton.app.mount_map import current_mount_binding
+from tai42_skeleton.app.mount_map import packaged_spec_for_module
 
 if TYPE_CHECKING:
     from tai42_skeleton.app.server import TaiMCP
@@ -39,10 +39,11 @@ class ChannelsFacet:
         """Declare channel ``name``'s door — the one declaration every channel's door takes.
 
         A message on a channel route is a record door's fire, its turn writing an input or
-        dispatching a tool. The owner is the plugin the active mount binding names, else the top-level
-        package of ``module``, so every module of one channel plugin declares the same door.
+        dispatching a tool. The owner is the plugin whose ``tai-plugin.yml`` is packaged beside
+        ``module``, else the top-level package of ``module``, so every module of one channel plugin
+        declares the same door.
         """
-        binding = current_mount_binding()
+        spec = packaged_spec_for_module(module)
         register_door(
             DoorDeclaration(
                 name=channel_door(name),
@@ -50,7 +51,7 @@ class ChannelsFacet:
                 thread="session",
                 may_start=("tool-run", "model-call"),
                 studio_page="conversations",
-                owner=binding.owner_ref if binding is not None else module.partition(".")[0],
+                owner=spec.ref if spec is not None else module.partition(".")[0],
             )
         )
 

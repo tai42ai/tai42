@@ -19,7 +19,12 @@ class RunIndexSettings(TaiBaseSettings):
     model_config = SettingsConfigDict(env_prefix="TAI_RUNS_INDEX_")
 
     retention_days: int | None = Field(
-        default=None, ge=1, description="Days a run stays in the run list before it is deleted; unset keeps every run."
+        default=None,
+        ge=1,
+        description=(
+            "Age in days past which the clean-up (tai runs prune) deletes a run; the setting alone deletes nothing. "
+            "The clean-up keeps every run of a session that still exists; unset, it deletes none."
+        ),
     )
 
     max_page_size: int = Field(

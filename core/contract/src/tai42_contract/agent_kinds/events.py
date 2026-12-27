@@ -1,8 +1,8 @@
 """``KindEvent`` — the kind's half of the session's closed event vocabulary.
 
 An event that reports an engine frame carries its ``frame_id``, the engine's own id, opaque to the
-platform. Two report none: an ``error`` of a failure that came from no frame, and a ``usage`` whose
-every figure is ``None``.
+platform. Two report none: an ``error`` of a failure that came from no frame, and a ``usage`` of a turn
+that no frame of the engine ended.
 """
 
 from __future__ import annotations
@@ -78,10 +78,6 @@ class TurnUsage(_EventData):
     input_tokens: int | None = Field(ge=0)
     output_tokens: int | None = Field(ge=0)
     cost_usd: float | None = Field(ge=0)
-
-    def reports_no_figure(self) -> bool:
-        """Whether every figure is ``None``."""
-        return self.input_tokens is None and self.output_tokens is None and self.cost_usd is None
 
 
 class FailureText(_EventData):
@@ -174,9 +170,7 @@ def _event_name(event_type: type[_KindEventBase]) -> str:
 
 
 def _reports_no_frame(event: _KindEventBase) -> bool:
-    if isinstance(event, ErrorEvent):
-        return True
-    return isinstance(event, UsageEvent) and event.data.reports_no_figure()
+    return isinstance(event, ErrorEvent | UsageEvent)
 
 
 #: One event a kind writes: a turn's iterator yields it, a bound runtime's ``emit`` takes it.
@@ -203,8 +197,8 @@ KIND_EVENT_NAMES: Final = frozenset(_event_name(event_type) for event_type in KI
 def kind_event_refusal(kind: str, event: object) -> str | None:
     """The refusal of what ``kind`` emitted, or ``None`` for an event of the vocabulary that carries its frame.
 
-    A value that is no ``KindEvent`` is a name outside the vocabulary; an event that reports a frame
-    and carries no ``frame_id`` is refused with its own text, a ``usage`` with a figure among them.
+    A value that is no ``KindEvent`` is a name outside the vocabulary; an event with no ``frame_id`` is
+    refused with its own text, an ``error`` and a ``usage`` excepted.
     """
     if not isinstance(event, KIND_EVENT_TYPES):
         name = getattr(event, "event", type(event).__name__)

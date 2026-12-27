@@ -1,6 +1,6 @@
 """The inspection against a real Redis and a real RQ worker (``prefork``, and ``solo`` for the
-stop): both forms of ``backend_cancel_task`` on a queued job and on a running one, and the running
-job ``backend_active_tasks`` lists.
+stop): both forms of ``backend_cancel_task`` on a queued job, on a running one and on a schedule's
+name, and the running job ``backend_active_tasks`` lists.
 
 The worker serves a queue of its own per test, so no other job reaches it. These are
 ``integration`` tests: ``TAI_TEST_RQ_REDIS`` names the live Redis; selected without it, they fail.
@@ -13,6 +13,7 @@ import contextlib
 import time
 import uuid
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 import pytest
@@ -21,6 +22,7 @@ from rq import Queue
 from rq.job import Job, JobStatus
 
 from tai42_backend_rq.backend import RqBackend
+from tai42_backend_rq.schedules import scheduler_for
 from tai42_backend_rq.settings import rq_settings
 
 from .conftest import backend_tools
@@ -130,6 +132,22 @@ async def test_cancel_with_terminate_stops_a_running_job(queue: Queue, live_redi
     assert job.get_status() == JobStatus.STOPPED
     assert job.id in queue.failed_job_registry
     assert _marks(queue.connection, marker_key) == ["started"]
+
+
+@pytest.mark.parametrize("terminate", [False, True])
+async def test_cancel_of_a_schedule_s_name_leaves_the_schedule_stored(
+    queue: Queue, live_redis: str, terminate: bool
+) -> None:
+    name = f"cancel-live-{uuid.uuid4().hex}"
+    scheduler = scheduler_for(queue.connection)
+    schedule = scheduler.schedule(datetime.now(UTC) + timedelta(minutes=5), "os.getpid", interval=60, id=name)
+    try:
+        assert await tools.backend_cancel_task(name, terminate=terminate) == f"Task {name} not found"
+        assert name in scheduler
+        assert Job.fetch(name, connection=queue.connection).meta == {"interval": 60}
+    finally:
+        scheduler.cancel(name)
+        schedule.delete()
 
 
 async def test_active_tasks_lists_a_running_job_from_rqs_job_record(queue: Queue, live_redis: str) -> None:

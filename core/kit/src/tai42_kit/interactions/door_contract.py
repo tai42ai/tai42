@@ -35,9 +35,9 @@ from tai42_contract.interactions.door_contract import (
     parse_cancel_result,
     parse_resume_result,
 )
-from tai42_contract.template import TemplatedText
+from tai42_contract.template import TemplatedText, TemplateRenderError
 
-from tai42_kit.utils.data import run_jq_bounded
+from tai42_kit.utils.data import JqProgramError, run_jq_bounded
 from tai42_kit.utils.render import render_templated_text
 
 
@@ -53,6 +53,10 @@ class _DoorStartDefault:
 # Sentinel: the door declared no ``start_expr``, so it starts its OWN default payload rather than a
 # contract-built one. Distinct from ``None`` (a declared ``start_expr`` yielded null — start nothing).
 DOOR_START_DEFAULT = _DoorStartDefault()
+
+#: What :func:`evaluate_door_contract` raises where an expression itself is at fault: a text that cannot be
+#: rendered as authored, a jq that fails, a result of another shape.
+DOOR_EXPRESSION_FAILURES = (TemplateRenderError, JqProgramError, DoorContractError)
 
 
 @dataclass(frozen=True)
@@ -139,4 +143,10 @@ def _parse_object(field: str, result: Any) -> dict[str, Any] | None:
     raise DoorContractError(f"{field} must yield an object or null, got {type(result).__name__}")
 
 
-__all__ = ["DOOR_START_DEFAULT", "DoorContractOutcome", "evaluate_door_contract", "parked_entries_for_jq"]
+__all__ = [
+    "DOOR_EXPRESSION_FAILURES",
+    "DOOR_START_DEFAULT",
+    "DoorContractOutcome",
+    "evaluate_door_contract",
+    "parked_entries_for_jq",
+]

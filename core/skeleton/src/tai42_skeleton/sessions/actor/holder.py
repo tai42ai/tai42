@@ -34,7 +34,7 @@ from collections.abc import Awaitable, Callable, Coroutine
 from datetime import UTC, datetime
 from typing import Any
 
-from tai42_contract.agent_kinds import EngineOrigin, KindEvent, ToolBridge
+from tai42_contract.agent_kinds import Acknowledged, EngineOrigin, KindEvent, ToolBridge
 
 from tai42_skeleton.interactions.ask.prepared import AskShape
 from tai42_skeleton.runs.recorded_values import failure_text
@@ -383,7 +383,7 @@ class Holder:
     def _wait_seconds(self) -> float:
         block = sessions_settings().stream_block_seconds
         due = self.held.credentials_due
-        if due is None or not self.held.engine_up:
+        if due is None or not self.held.engine_up or self._turn_running():
             return block
         return max(0.0, min(block, (due - datetime.now(UTC)).total_seconds()))
 
@@ -471,6 +471,10 @@ class Holder:
             current = await pending_command(record.id, command.id)
             if current is None:
                 return
+            if current.kind == "input" and current.taken_at is not None:
+                # The expire dropped the input; what its address is owed is the drain's next act.
+                answer_started(command.id, None)
+                return
             command = current
         handler = {
             "open": opening.execute_open,
@@ -533,6 +537,10 @@ class Holder:
         """Take the kind's report that its engine ended and wake the drain for the one rule after it."""
         await engine_gone.report_engine_gone(self.held, message)
         self.poke()
+
+    async def logged_acknowledgement(self) -> Acknowledged:
+        """What the log holds of the engine's frames."""
+        return await opening.logged_acknowledgement(self.held.session_id)
 
     async def raise_kind_ask(
         self,

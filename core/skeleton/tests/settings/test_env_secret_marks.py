@@ -1,4 +1,4 @@
-"""The masked-key set (``effective_secret_keys``): the operator's stored marks (``TAI_ENV_SECRET_KEYS``)."""
+"""The masked-key set (``effective_secret_keys``): the operator's marks (``TAI_ENV_SECRET_KEYS``)."""
 
 from __future__ import annotations
 
@@ -7,16 +7,28 @@ import pytest
 from tai42_skeleton.settings.env_secret_marks import effective_secret_keys, env_secret_marks_settings
 
 
-def test_the_stored_marks_deduped_and_sorted(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("TAI_ENV_SECRET_KEYS", "ZED_MARK,ACME_SECRET,ZED_MARK")
-    env_secret_marks_settings.cache_clear()
-    assert effective_secret_keys() == ("ACME_SECRET", "ZED_MARK")
+def test_the_stored_marks_deduped_and_sorted() -> None:
+    stored = {"TAI_ENV_SECRET_KEYS": "ZED_MARK,ACME_SECRET,ZED_MARK"}
+    assert effective_secret_keys(stored, deployment_set=False) == ("ACME_SECRET", "ZED_MARK")
 
 
-def test_no_stored_marks_masks_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.delenv("TAI_ENV_SECRET_KEYS", raising=False)
+def test_no_stored_marks_masks_nothing() -> None:
+    assert effective_secret_keys({}, deployment_set=False) == ()
+
+
+def test_the_marks_come_from_the_stored_settings_not_from_what_the_process_loaded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("TAI_ENV_SECRET_KEYS", "LOADED")
     env_secret_marks_settings.cache_clear()
-    assert effective_secret_keys() == ()
+    assert effective_secret_keys({"tai_env_secret_keys": "WRITTEN"}, deployment_set=False) == ("WRITTEN",)
+    assert effective_secret_keys({}, deployment_set=False) == ()
+
+
+def test_marks_the_deployment_sets_win_over_a_stored_copy(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("TAI_ENV_SECRET_KEYS", "DEPLOYED")
+    env_secret_marks_settings.cache_clear()
+    assert effective_secret_keys({"TAI_ENV_SECRET_KEYS": "STALE"}, deployment_set=True) == ("DEPLOYED",)
 
 
 # ---------------------------------------------------------------------------

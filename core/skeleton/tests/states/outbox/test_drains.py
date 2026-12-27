@@ -32,6 +32,7 @@ from tai42_kit.time_testing import WAIT_TIMEOUT_S
 from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.outbox import outcome as outcome_mod
 from tai42_skeleton.states.outbox.keys import record_key
+from tai42_skeleton.states.outbox.metrics import outbox_metrics
 
 from ..conftest import REAL_POSTGRES_FIXTURES
 from .conftest import OutboxBed, execute, hold_on_outcome, mark_write, new_turn, on_turn, set_states_env
@@ -477,6 +478,20 @@ async def test_a_read_on_a_held_outcome_past_the_deadline_times_out_naming_it(
         await marks.svc.read(marks.state, marks.subject())
 
 
+async def test_a_read_that_times_out_is_counted_with_the_time_it_waited(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_TIMEOUT_SECONDS="0.3", STATES_OUTBOX_DRAIN_POLL_SECONDS="0.05")
+    await hold_on_outcome(marks, new_turn(), mark_write(marks))
+    metrics = outbox_metrics()
+    waits, seconds = metrics.drain_waits.labels("read"), metrics.drain_wait_seconds.labels("read")
+    before = (waits._value.get(), seconds._sum.get())
+    with pytest.raises(StatePendingSaveTimeoutError):
+        await marks.svc.read(marks.state, marks.subject())
+    assert waits._value.get() == before[0] + 1
+    assert seconds._sum.get() >= before[1] + 0.3
+
+
 async def test_a_skipping_scan_names_a_save_still_awaiting_its_outcome_past_the_deadline(
     marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -498,6 +513,43 @@ async def test_the_erase_drain_names_a_save_still_awaiting_its_outcome_past_the_
     lines = await marks.svc.drain_saves_for_erase("tool", "relay", [("thread", "t1")])
     assert lines == [
         f"pending state save {row} holds up work under target tool/relay until its reply's outcome is known"
+    ]
+
+
+async def test_the_erase_drain_names_a_save_that_parks_during_the_wait(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_POLL_SECONDS="0.02")
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s", (turn,))
+    erasing = asyncio.create_task(marks.svc.drain_saves_for_erase("tool", "relay", [("thread", "t1")]))
+    await asyncio.sleep(0.2)
+    assert not erasing.done()
+    assert await outcome_mod.park_outcome_writes(turn) == 1
+    assert await asyncio.wait_for(erasing, WAIT_TIMEOUT_S) == [
+        f"pending state save {row} under target tool/relay holds writes of a parked turn until the turn sends its "
+        "reply; an operator may discard it"
+    ]
+
+
+async def test_the_erase_drain_names_a_save_put_back_under_a_new_id_during_the_wait(
+    marks: OutboxBed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # The wait looks again only after the save has both parked and been put back.
+    set_states_env(monkeypatch, STATES_OUTBOX_DRAIN_POLL_SECONDS="1")
+    turn = new_turn()
+    await hold_on_outcome(marks, turn, mark_write(marks))
+    [(row,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s", (turn,))
+    erasing = asyncio.create_task(marks.svc.drain_saves_for_erase("tool", "relay", [("thread", "t1")]))
+    await asyncio.sleep(0.2)
+    assert not erasing.done()
+    assert await outcome_mod.park_outcome_writes(turn) == 1
+    assert await outcome_mod.rearm_outcome_writes(turn) == 1
+    [(put_back,)] = await execute("SELECT id FROM state_outbox WHERE turn_id = %s", (turn,))
+    assert put_back != row
+    assert await asyncio.wait_for(erasing, WAIT_TIMEOUT_S) == [
+        f"pending state save {put_back} holds up work under target tool/relay until its reply's outcome is known"
     ]
 
 

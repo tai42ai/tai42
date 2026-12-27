@@ -27,6 +27,8 @@ dependencies = [
     # The release rewrites the contract floor.
     "tai42-contract>=40.1,<41",
     "pydantic>=2.14",
+    # The JSON Schema converters import it directly (the bounds of a generated type).
+    "annotated-types>=0.6",
     "pydantic-settings>=2.15.0",
     "python-dotenv>=1.0",
     "fastmcp>=3.4.7,<4",
@@ -41,6 +43,8 @@ dependencies = [
     # The YAML helpers import it directly (comment-preserving manifest round-trip:
     # load/merge/dump keeping comments, ordering, and !ENV tags).
     "ruamel.yaml>=0.18",
+    # The YAML helpers import it directly (the manifest's run-time read, its !ENV tags resolved).
+    "pyaml-env>=1.2",
     # The plugin loader imports it directly (the strict plugin-spec SafeLoader).
     "PyYAML>=6",
     # The JSON Schema helpers import it directly (the draft-2020-12
@@ -48,6 +52,9 @@ dependencies = [
     # rules walk follows each validator's VALIDATORS table (draft 2020-12's lists no
     # ``additionalItems``).
     "jsonschema>=4.19.2",
+    # The validator that judges decimal steps carries its fields to the class a subschema's
+    # ``$schema`` names (``attrs.fields`` on jsonschema's attrs-built validators).
+    "attrs>=22.2",
     # The JSON Schema rules walk imports it directly (Registry, Specification and
     # Specification.detect, the draft specifications, lookup_recursive_ref and the resolver
     # exceptions).
@@ -175,6 +182,9 @@ dev = [
     "numpy>=2",
     # The clients' connection-context tests run on uvloop as well as asyncio.
     "uvloop>=0.22; sys_platform != 'win32'",
+    # The vendor stubs of the model tests and the log-redaction tests use both directly.
+    "httpx2>=2.13",
+    "httpcore2>=2.13",
     # The reshaped-threads tests run asyncio under the two thread-reshaping process preludes
     # the backend plugins declare.
     "gevent~=26.8.0",

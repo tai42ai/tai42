@@ -45,27 +45,32 @@ from typing import TYPE_CHECKING, Any
 
 from tai42_contract.states.errors import InvalidPathError
 from tai42_contract.states.models import ApplyResult, StateSubject, UnitCommitResult
-from tai42_contract.states.ops import validate_op
 from tai42_contract.states.unit import StateUnitClosedError, StateUnitSaveFailedError
 from tai42_kit.states.apply import apply_ops as apply_path_ops
-from tai42_kit.states.apply import guard_skip_rows, partition_guarded
+from tai42_kit.states.apply import guard_skip_rows, partition_guarded, validate_ops
 from tai42_kit.states.record_validation import validate_document
 
 from tai42_skeleton.runs.recorded_values import named_error_text
 from tai42_skeleton.states.outbox.calls import deferred_call_kind
 from tai42_skeleton.states.outbox.drain import drained
 from tai42_skeleton.states.outbox.keys import record_key
-from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem, OutboxPending, OutboxSubject
+from tai42_skeleton.states.outbox.models import OutboxCall, OutboxItem, OutboxSubject
 from tai42_skeleton.states.service.base import _StatesServiceBase
 from tai42_skeleton.states.service.outcome_hold import OutcomeHold
-from tai42_skeleton.states.service.staging import StagedItemRecord, StagedReplace, outbox_item
+from tai42_skeleton.states.service.staging import (
+    RecordName,
+    StagedItemRecord,
+    StagedReplace,
+    outbox_item,
+    record_name,
+    subject_where,
+)
+from tai42_skeleton.states.service.write_set_commit import _WriteSetCommitMixin
 from tai42_skeleton.states.store.trace import _refuse_composing_shape, stamp_trace, trace_stamp
-from tai42_skeleton.states.store.writes import ProjectedWrite
 
 if TYPE_CHECKING:
     from collections.abc import AsyncIterator, Sequence
 
-    from psycopg import AsyncConnection
     from tai42_contract.states.models import StateBatchWrite, WriteOrigin
 
     from tai42_skeleton.states.store.base import ApplyEntry
@@ -76,7 +81,6 @@ logger = logging.getLogger(__name__)
 # ordered even inside one wall-clock tick — enough for a reader ordering staged writes.
 _SEQ_EPSILON = 1e-6
 
-_SubjectKey = tuple[str, str, str, str, str]
 _ApplyContext = tuple[int, list[str], "ApplyEntry"]
 
 
@@ -90,15 +94,12 @@ def current_state_unit() -> _StateUnit | None:
     return _current_state_unit.get()
 
 
-def _subject_where(state: str, subject: StateSubject) -> str:
-    return f"state {state!r} subject {subject.target_kind}/{subject.target_name}/{subject.kind}/{subject.key}"
-
-
 class _StateUnit:
     """The staging + projection state of one open unit of work.
 
-    Holds the ordered staged writes with their stage records, the per-subject projected document
-    and its provisional sequence, the base committed views read once per touched subject, the
+    Holds the ordered staged writes with their stage records, the projected document of each record
+    and its provisional sequence, the base committed view read once per touched record, the record each
+    name addresses (so the names of one merged record share one copy), the
     per-state apply context (declaration version, subject kinds, entry), the ``op_id`` set that
     makes a staged replay answer ``applied=False``, the deferred calls and the writes held for the
     reply's outcome. One unit belongs to one scope on one event loop. The scope's tasks may stage,
@@ -110,11 +111,13 @@ class _StateUnit:
         self._service = service
         self._staged: list[StateBatchWrite | StagedReplace] = []
         self._records: list[StagedItemRecord] = []
-        self._staged_op_ids: set[str] = set()
-        self._base: dict[_SubjectKey, dict[str, Any] | None] = {}
+        self._staged_op_ids: set[tuple[RecordName, str]] = set()
+        # The record each name addresses, by the name of its surviving subject; every map below is keyed on it.
+        self._names: dict[RecordName, RecordName] = {}
+        self._base: dict[RecordName, dict[str, Any]] = {}
         self._contexts: dict[str, _ApplyContext] = {}
-        self._projected: dict[_SubjectKey, dict[str, Any]] = {}
-        self._proj_seq: dict[_SubjectKey, float] = {}
+        self._projected: dict[RecordName, dict[str, Any]] = {}
+        self._proj_seq: dict[RecordName, float] = {}
         self._last_seq = 0.0
         self._batches = 0
         self._calls: list[OutboxCall] = []
@@ -137,10 +140,6 @@ class _StateUnit:
         if self._closed:
             raise StateUnitClosedError("this unit of work is already committed or discarded")
 
-    @staticmethod
-    def _key(state: str, subject: StateSubject) -> _SubjectKey:
-        return (state, subject.target_kind, subject.target_name, subject.kind, subject.key)
-
     # -- projection-served read (consulted by the facet's readers) -----------
     def projected_view(self, state: str, subject: StateSubject) -> dict[str, Any] | None:
         """The projected read view for ``subject``, or ``None`` when the unit has staged nothing for it.
@@ -148,16 +147,20 @@ class _StateUnit:
         ``None`` sends the reader to the store's committed document; a value is the committed
         document overlaid with this unit's staged deltas, on the provisional sequence.
         """
-        key = self._key(state, subject)
-        if key not in self._projected:
+        key = self._names.get(record_name(state, subject))
+        if key is None or key not in self._projected:
             return None
-        base = self._base.get(key)
+        base = self._base[key]
         return {
             "data": self._projected[key],
             "seq": self._proj_seq[key],
-            "canonical_subject": base["canonical_subject"] if base is not None else subject,
-            "folded_from": base["folded_from"] if base is not None else [],
+            "canonical_subject": base["canonical_subject"],
+            "folded_from": base["folded_from"],
         }
+
+    def staged_record_keys(self) -> list[str]:
+        """The record keys of the subjects the unit holds staged writes on."""
+        return sorted({record_key(write.state, write.subject) for write in self._staged})
 
     # -- staging -------------------------------------------------------------
     async def stage(
@@ -174,17 +177,17 @@ class _StateUnit:
             batch = self._next_batch()
             try:
                 out: list[ApplyResult] = []
-                touched: dict[_SubjectKey, tuple[str, StateSubject]] = {}
+                touched: dict[RecordName, tuple[str, StateSubject]] = {}
                 for item in writes:
                     record = await self._stage_one(item, batch)
                     self._staged.append(item)
                     self._records.append(record)
                     out.append(record.provisional)
                     if record.applied_ops:
-                        touched[self._key(item.state, item.subject)] = (item.state, item.subject)
+                        touched[self._names[record_name(item.state, item.subject)]] = (item.state, item.subject)
                 for key, (state, subject) in touched.items():
                     _version, _kinds, entry = await self._apply_context(state)
-                    validate_document(entry.validator, self._projected[key], where=_subject_where(state, subject))
+                    validate_document(entry.validator, self._projected[key], where=subject_where(state, subject))
                 if on_outcome:
                     await self._outcome.hold(list(on_outcome), self._apply_context)
             except BaseException:
@@ -222,41 +225,53 @@ class _StateUnit:
             self._contexts[state] = ctx
         return ctx
 
-    async def _base_view(self, state: str, subject: StateSubject) -> dict[str, Any] | None:
-        key = self._key(state, subject)
-        if key not in self._base:
+    async def _base_view(self, state: str, subject: StateSubject) -> tuple[RecordName, dict[str, Any]]:
+        """The key and the committed view of the record ``subject`` addresses, both read once per record."""
+        key = self._names.get(record_name(state, subject))
+        if key is None:
             # Direct store read — the unit's own base is the store's committed document, never its
             # own projection (which is what the reader chokepoint would serve). An outstanding
             # pending save on the subject is applied first, so the base is the latest committed one.
-            self._base[key] = await drained(
-                self._service, lambda: self._service._store.read_record_view(state, subject)
-            )
-        return self._base[key]
+            view = await drained(self._service, lambda: self._service._store.read_record_view(state, subject))
+            key = record_name(state, view["canonical_subject"])
+            for name in (subject, view["canonical_subject"], *view["folded_from"]):
+                self._names.setdefault(record_name(state, name), key)
+            self._base.setdefault(key, view)
+        return key, self._base[key]
 
     async def _stage_one(self, item: StateBatchWrite, batch: int) -> StagedItemRecord:
         _version, subject_kinds, _entry = await self._apply_context(item.state)
         await self._service._validate_subject_admitted(subject_kinds, item.state, item.subject)
         # The base the commit compares against is read before a program reads the record, so a write landing between
         # the two moves the base and the commit runs the program again over it.
-        await self._base_view(item.state, item.subject)
-        if item.ops is not None:
-            if not isinstance(item.ops, list):
+        key, base = await self._base_view(item.state, item.subject)
+        ops = item.ops
+        if ops is not None:
+            if not isinstance(ops, list):
                 raise InvalidPathError("ops must be a list of operations")
-            ops = item.ops
-        else:
+            validate_ops(ops)
+        # A staged replay runs no program and changes no projection — the ledger answers the same at commit.
+        if ops != [] and item.op_id is not None:
+            canonical = base["canonical_subject"]
+            if (key, item.op_id) in self._staged_op_ids or await self._service._store.op_applied(
+                item.state, canonical, item.op_id
+            ):
+                return await self._project(item, [], batch)
+        if ops is None:
             if item.template_jq is None:
                 raise AssertionError
             ops = await self._service._resolve_template_jq_ops(item.state, item.subject, item.template_jq, item.input)
-        for i, op in enumerate(ops):
-            validate_op(op, where=f"ops[{i}]")
+            validate_ops(ops)
         return await self._project(item, ops, batch)
 
     async def _project(self, item: StateBatchWrite, ops: list[dict[str, Any]], batch: int) -> StagedItemRecord:
-        """Project one staged write onto the subject's document (no schema check: the batch checks it once)."""
+        """Project one staged write onto the subject's document (no schema check: the batch checks it once).
+
+        No ``ops`` is a write that changes nothing and answers unapplied.
+        """
         version, _kinds, entry = await self._apply_context(item.state)
-        key = self._key(item.state, item.subject)
-        base = await self._base_view(item.state, item.subject)
-        base_seq = base["seq"] if base is not None else None
+        key, base = await self._base_view(item.state, item.subject)
+        base_seq = base["seq"]
         completed = self._service._complete_origin(item.origin)
 
         def record(result: ApplyResult, *, applied_ops: list[dict[str, Any]], ledger: bool) -> StagedItemRecord:
@@ -266,6 +281,7 @@ class _StateUnit:
                 op_id=item.op_id,
                 batch=batch,
                 completed_origin=completed,
+                canonical=base["canonical_subject"],
                 ledger=ledger,
                 row=bool(applied_ops),
                 version=version,
@@ -274,26 +290,23 @@ class _StateUnit:
                 provisional=result,
             )
 
-        unapplied = ApplyResult(applied=False, data=None, seq=None, skipped=[])
         if not ops:
+            unapplied = ApplyResult(applied=False, data=None, seq=None, skipped=[])
             return record(unapplied, applied_ops=[], ledger=False)
         op_id = item.op_id
-        if op_id is not None and (op_id in self._staged_op_ids or await self._service._store.op_applied(op_id)):
-            # A staged replay: no re-write, no projection change — the ledger answers the same at commit.
-            return record(unapplied, applied_ops=[], ledger=False)
         current = self._projected.get(key)
         if current is None:
-            current = base["data"] if base is not None else {}
+            current = base["data"] if base["data"] is not None else {}
         # The composing-shape refusal, guard partition, trace stamp and pure op engine — the same
         # applier the persisted write path runs, so the projection matches the commit.
         _refuse_composing_shape(ops, entry.regime_paths)
         applied_ops, guard_skipped = partition_guarded(current, ops)
         skipped = guard_skip_rows(guard_skipped)
         if op_id is not None:
-            self._staged_op_ids.add(op_id)
+            self._staged_op_ids.add((key, op_id))
         ledger = op_id is not None
         if not applied_ops:
-            if base is not None or key in self._projected:
+            if base_seq is not None or key in self._projected:
                 seq = self._proj_seq.get(key, base_seq if base_seq is not None else 0.0)
                 return record(
                     ApplyResult(applied=True, data=current, seq=seq, skipped=skipped), applied_ops=[], ledger=ledger
@@ -302,7 +315,7 @@ class _StateUnit:
                 ApplyResult(applied=True, data=None, seq=None, skipped=skipped), applied_ops=[], ledger=ledger
             )
         if entry.traced_paths:
-            stamp_trace(applied_ops, entry.traced_paths, trace_stamp(completed))
+            applied_ops = stamp_trace(applied_ops, entry.traced_paths, trace_stamp(completed))
         merged = apply_path_ops(current, applied_ops)
         seq = self._next_seq(base_seq if base_seq is not None else 0.0)
         self._projected[key] = merged
@@ -319,10 +332,9 @@ class _StateUnit:
         """
         version, subject_kinds, entry = await self._apply_context(item.state)
         await self._service._validate_subject_admitted(subject_kinds, item.state, item.subject)
-        validate_document(entry.validator, item.data, where=_subject_where(item.state, item.subject))
-        key = self._key(item.state, item.subject)
-        base = await self._base_view(item.state, item.subject)
-        base_seq = base["seq"] if base is not None else None
+        validate_document(entry.validator, item.data, where=subject_where(item.state, item.subject))
+        key, base = await self._base_view(item.state, item.subject)
+        base_seq = base["seq"]
         new_doc = deepcopy(item.data)
         seq = self._next_seq(base_seq if base_seq is not None else 0.0)
         self._projected[key] = new_doc
@@ -333,6 +345,7 @@ class _StateUnit:
             op_id=None,
             batch=batch,
             completed_origin=self._service._complete_origin(item.origin),
+            canonical=base["canonical_subject"],
             ledger=False,
             row=True,
             version=version,
@@ -353,9 +366,10 @@ class _StateUnit:
         The registered ``tool`` call kind captures it with the caller's identity, state context,
         run attribution and trace; it is dropped with the unit on discard.
         """
-        self._ensure_open()
-        payload = await deferred_call_kind("tool").capture(tool, arguments)
-        self._calls.append(OutboxCall(kind="tool", target=tool, payload=payload))
+        async with self._staging:
+            self._ensure_open()
+            payload = await deferred_call_kind("tool").capture(tool, arguments)
+            self._calls.append(OutboxCall(kind="tool", target=tool, payload=payload))
 
     # -- calls held for the reply's outcome ----------------------------------
     async def defer_call_on_outcome(self, tool: str, arguments: dict[str, Any]) -> None:
@@ -364,25 +378,29 @@ class _StateUnit:
         That status is handed in the arguments under ``status``. Captured as :meth:`defer_call`
         captures; dropped with the unit on discard; written at commit, in the pending save's transaction.
         """
-        self._ensure_open()
-        await self._outcome.hold_call(tool, arguments)
+        async with self._staging:
+            self._ensure_open()
+            await self._outcome.hold_call(tool, arguments)
 
     # -- commit / discard ----------------------------------------------------
     def pending_save(self) -> tuple[list[OutboxItem], list[OutboxSubject], list[OutboxCall], list[ApplyResult]]:
-        """The unit's staging as one pending save: its items, subjects and calls, and the provisional results."""
+        """The unit's staging as one pending save: its items, subjects and calls, and the provisional results.
+
+        Each name a write used is a subject of its own, carrying the document its record ends at.
+        """
         items = [outbox_item(write, record) for write, record in zip(self._staged, self._records, strict=True)]
-        subjects: dict[_SubjectKey, OutboxSubject] = {}
+        subjects: dict[RecordName, OutboxSubject] = {}
         for write, record in zip(self._staged, self._records, strict=True):
-            key = self._key(write.state, write.subject)
-            base = self._base.get(key)
-            subjects[key] = OutboxSubject(
+            name = record_name(write.state, write.subject)
+            key = self._names[name]
+            subjects[name] = OutboxSubject(
                 state=write.state,
                 subject=write.subject,
-                canonical=base["canonical_subject"] if base is not None else write.subject,
-                aliases=list(base["folded_from"]) if base is not None else [],
+                canonical=record.canonical,
+                aliases=list(self._base[key]["folded_from"]),
                 base_seq=record.base_seq,
                 declaration_version=record.version,
-                projected=record.document,
+                projected=self._projected.get(key),
             )
         return items, list(subjects.values()), list(self._calls), [r.provisional for r in self._records]
 
@@ -494,6 +512,7 @@ class _StateUnit:
         self._staged_op_ids.clear()
         self._projected.clear()
         self._proj_seq.clear()
+        self._names.clear()
         self._base.clear()
         self._contexts.clear()
 
@@ -507,6 +526,7 @@ class _StateUnit:
             "proj_seq": dict(self._proj_seq),
             "op_ids": set(self._staged_op_ids),
             "last_seq": self._last_seq,
+            "names": dict(self._names),
             "base": dict(self._base),
             "contexts": dict(self._contexts),
         }
@@ -518,6 +538,7 @@ class _StateUnit:
         self._proj_seq = snapshot["proj_seq"]
         self._staged_op_ids = snapshot["op_ids"]
         self._last_seq = snapshot["last_seq"]
+        self._names = snapshot["names"]
         self._base = snapshot["base"]
         self._contexts = snapshot["contexts"]
 
@@ -539,12 +560,7 @@ async def _open_unit(service: _StatesServiceBase) -> AsyncIterator[_StateUnit]:
         _current_state_unit.reset(token)
 
 
-def replace_result(result: ApplyResult, seq: float | None) -> ApplyResult:
-    """``result`` with the committed ``seq``."""
-    return result.model_copy(update={"seq": seq})
-
-
-class _UnitMixin(_StatesServiceBase):
+class _UnitMixin(_WriteSetCommitMixin):
     """The facet's unit-of-work seam: open a unit, and serve every record read from a bound unit."""
 
     def open_unit(self) -> AbstractAsyncContextManager[_StateUnit]:
@@ -559,7 +575,7 @@ class _UnitMixin(_StatesServiceBase):
     async def write_set_recorded(self, set_key: str) -> bool:
         """Whether the write set ``set_key`` names is recorded in the ledger, as written or as closed."""
         self._ensure_available()
-        return await self._store.op_applied(set_key)
+        return await self._store.write_set_recorded(set_key)
 
     async def record_write_set(self, set_key: str) -> None:
         """Close the write set ``set_key`` names: record it in the ledger in a transaction of its own, writing nothing.
@@ -586,182 +602,12 @@ class _UnitMixin(_StatesServiceBase):
             await unit.stage(list(items), on_outcome=on_outcome)
             return await unit.commit()
 
-    async def _commit_writes(
-        self,
-        writes: Sequence[StateBatchWrite | StagedReplace],
-        *,
-        staged: Sequence[StagedItemRecord] | None = None,
-        conn: AsyncConnection[Any] | None = None,
-    ) -> list[ApplyResult]:
-        """Apply an ordered write set — ops/template_jq batch items and whole-document replaces — as ONE transaction.
-
-        One :class:`ApplyResult` per item in input order. Items are STABLY sorted by ``(state, subject)``
-        so two concurrent multi-subject commits take the per-declaration locks in one order rather than
-        opposing; items sharing a ``(state, subject)`` keep their input order, so a subject's writes land
-        as authored. Any item that raises propagates out of the transaction, rolling the WHOLE batch back
-        — no partial write survives, loud. An empty set returns ``[]`` without opening a transaction.
-
-        Without ``staged`` (``apply_batch``) each item is dispatched on the shared connection — a replace
-        through :meth:`replace`, an ``ops`` item through :meth:`apply`, a ``template_jq`` item through
-        :meth:`apply_template_jq` — so items on one subject read each other's uncommitted writes in
-        order. With ``staged`` (a unit's commit, one record per item) each subject's validated projected
-        document is written under a compare-and-set; a subject whose base, declaration version or
-        ledger moved replays its items through the store's apply path, validated once per staged batch.
-        With ``conn`` everything runs on the caller's transaction (no ``begin``, no commit of its own).
-        """
-        if not writes:
-            return []
-        order = sorted(range(len(writes)), key=lambda i: self._subject_sort_key(writes[i]))
-        if conn is not None:
-            return await self._commit_on(conn, writes, order, staged)
-
-        async def own_transaction() -> list[ApplyResult]:
-            async with self._store.begin() as own:
-                if staged is None:
-                    # The batch's items run on this transaction's connection, so the pending-save
-                    # check their own reads would make runs here, before any write.
-                    keys = sorted({record_key(w.state, w.subject) for w in writes})
-                    if await self._store.outbox_check_records(own, keys):
-                        raise OutboxPending(keys)
-                return await self._commit_on(own, writes, order, staged)
-
-        return await drained(self, own_transaction)
-
-    @staticmethod
-    def _subject_sort_key(item: StateBatchWrite | StagedReplace) -> tuple[str, str, str, str, str]:
-        return (item.state, item.subject.target_kind, item.subject.target_name, item.subject.kind, item.subject.key)
-
-    async def _commit_on(
-        self,
-        conn: AsyncConnection[Any],
-        writes: Sequence[StateBatchWrite | StagedReplace],
-        order: list[int],
-        staged: Sequence[StagedItemRecord] | None,
-    ) -> list[ApplyResult]:
-        results: dict[int, ApplyResult] = {}
-        if staged is None:
-            for i in order:
-                results[i] = await self._dispatch(writes[i], conn)
-            return [results[i] for i in range(len(writes))]
-        groups: dict[tuple[str, str, str, str, str], list[int]] = {}
-        for i in order:
-            groups.setdefault(self._subject_sort_key(writes[i]), []).append(i)
-        for indices in groups.values():
-            first = writes[indices[0]]
-            records = [staged[i] for i in indices]
-            landed, seq = await self._store.write_projected(
-                first.state,
-                first.subject,
-                version=records[0].version,
-                base_seq=records[0].base_seq,
-                document=records[-1].document,
-                writes=[
-                    ProjectedWrite(op_id=r.op_id, paths=r.paths, origin=r.completed_origin, ledger=r.ledger, row=r.row)
-                    for r in records
-                ],
-                conn=conn,
-            )
-            if landed:
-                for i in indices:
-                    provisional = staged[i].provisional
-                    results[i] = provisional if provisional.seq is None else replace_result(provisional, seq)
-                continue
-            replayed = await self._replay_subject(conn, writes, staged, indices)
-            results.update(zip(indices, replayed, strict=True))
-        return [results[i] for i in range(len(writes))]
-
-    async def _dispatch(self, item: StateBatchWrite | StagedReplace, conn: AsyncConnection[Any]) -> ApplyResult:
-        """Apply one item on ``conn`` through its facet door (validated per item)."""
-        if isinstance(item, StagedReplace):
-            record = await self.replace(item.state, item.subject, item.data, origin=item.origin, conn=conn)
-            return ApplyResult(applied=True, data=record.data, seq=record.seq, skipped=[])
-        if item.ops is not None:
-            return await self.apply(item.state, item.subject, item.ops, op_id=item.op_id, origin=item.origin, conn=conn)
-        if item.template_jq is None:
-            raise AssertionError
-        outcome = await self.apply_template_jq(
-            item.state, item.subject, item.template_jq, item.input, op_id=item.op_id, origin=item.origin, conn=conn
-        )
-        return ApplyResult(applied=outcome.applied, data=outcome.data, seq=outcome.seq, skipped=outcome.skipped)
-
-    async def _replay_subject(
-        self,
-        conn: AsyncConnection[Any],
-        writes: Sequence[StateBatchWrite | StagedReplace],
-        staged: Sequence[StagedItemRecord],
-        indices: list[int],
-    ) -> list[ApplyResult]:
-        """Replay one subject's staged items through the apply path, validating once per staged batch.
-
-        A save is admitted when it is written, so its replay admits a person under its erase mark
-        (``admit_erasing``): the erase's drain finishes it rather than meeting a refusal.
-
-        Each item runs unvalidated under its stage-time completed origin; after the last item of each
-        batch the subject's document as it now stands is validated with the entry of the declaration
-        version the replay holds locked, so the commit refuses only what one multi-op apply would.
-        """
-        last_of_batch = {staged[i].batch: i for i in indices}
-        out: list[ApplyResult] = []
-        for i in indices:
-            item = writes[i]
-            origin = staged[i].completed_origin
-            if isinstance(item, StagedReplace):
-                record = await self._replace_completed(
-                    item.state, item.subject, item.data, origin=origin, conn=conn, validate=False, admit_erasing=True
-                )
-                result = ApplyResult(applied=True, data=record.data, seq=record.seq, skipped=[])
-            elif item.ops is not None:
-                result = await self._apply_completed(
-                    item.state,
-                    item.subject,
-                    item.ops,
-                    op_id=item.op_id,
-                    origin=origin,
-                    conn=conn,
-                    validate=False,
-                    admit_erasing=True,
-                )
-            else:
-                if item.template_jq is None:
-                    raise AssertionError
-                outcome = await self._apply_template_jq_completed(
-                    item.state,
-                    item.subject,
-                    item.template_jq,
-                    item.input,
-                    op_id=item.op_id,
-                    origin=origin,
-                    conn=conn,
-                    validate=False,
-                    admit_erasing=True,
-                )
-                result = ApplyResult(
-                    applied=outcome.applied, data=outcome.data, seq=outcome.seq, skipped=outcome.skipped
-                )
-            out.append(result)
-            if last_of_batch[staged[i].batch] == i:
-                await self._validate_replayed(conn, item.state, item.subject, result)
-        return out
-
-    async def _validate_replayed(
-        self, conn: AsyncConnection[Any], state: str, subject: StateSubject, result: ApplyResult
-    ) -> None:
-        document = result.data
-        if document is None:
-            view = await self._store.read_record_view(state, subject, conn=conn)
-            if view is None:
-                return
-            document = view["data"]
-        entry = await self._store.locked_entry(state, catalog=self._catalog, conn=conn)
-        validate_document(entry.validator, document, where=_subject_where(state, subject))
-
     async def _projected_record_view(
         self,
         state: str,
         subject: StateSubject,
         *,
         conn: Any | None = None,
-        check_outbox: bool = True,
     ) -> dict[str, Any] | None:
         """The record view a facet reader gets: the bound unit's projection, else the store's committed read.
 
@@ -770,16 +616,14 @@ class _UnitMixin(_StatesServiceBase):
         threads a ``conn`` (an attach reconciler in its own transaction, or the commit replaying
         through the write transaction) reads the store directly — a unit is an out-of-transaction
         projection, never consulted on a transaction-bound read. A committed read waits for the
-        subject's outstanding pending saves first; ``check_outbox=False`` reads back a write that
-        just landed as it stands.
+        subject's outstanding pending saves first. ``None`` where there is no record.
         """
         if conn is None:
             unit = current_state_unit()
-            if unit is not None:
-                view = unit.projected_view(state, subject)
-                if view is not None:
-                    return view
-            if check_outbox:
-                return await drained(self, lambda: self._store.read_record_view(state, subject))
-            return await self._store.read_record_view(state, subject, check_outbox=False)
-        return await self._store.read_record_view(state, subject, conn=conn)
+            staged = None if unit is None else unit.projected_view(state, subject)
+            if staged is not None:
+                return staged
+            view = await drained(self, lambda: self._store.read_record_view(state, subject))
+        else:
+            view = await self._store.read_record_view(state, subject, conn=conn)
+        return None if view["data"] is None else view

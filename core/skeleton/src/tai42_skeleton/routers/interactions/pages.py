@@ -44,6 +44,10 @@ _FORM_HTML_HEADERS = {
 }
 
 
+#: What a person reads, absent the caller's own words, where another answer already stands.
+ALREADY_ANSWERED_TEXT = "This interaction has already been answered."
+
+
 def _answer_page_copy(wording: Wording | None, page: str) -> tuple[str | None, str | None]:
     # The caller's ``(heading, text)`` for one answer page off the per-send catalogue; each ``None``
     # when unset (the renderer then shows its own default). The record was contract-validated at the
@@ -90,11 +94,11 @@ def _render_done_page(wording: Wording | None) -> str:
     """The done page served on GET for an already-answered interaction of any format.
 
     Its ``<title>``/``<h1>`` read ``wording.answer_page.done.heading`` (else "Done") and its
-    sentence ``.text`` (else "This interaction has already been answered."), escaped.
+    sentence ``.text`` (else :data:`ALREADY_ANSWERED_TEXT`), escaped.
     """
     heading, body = _answer_page_copy(wording, "done")
     title = html.escape(heading) if heading else "Done"
-    sentence = html.escape(body) if body else "This interaction has already been answered."
+    sentence = html.escape(body) if body else ALREADY_ANSWERED_TEXT
     return (
         "<!doctype html>\n"
         f'<html lang="en"><head><meta charset="utf-8"><title>{title}</title>\n'

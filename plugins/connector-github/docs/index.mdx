@@ -30,8 +30,8 @@ OAuth App issues no refresh token and will fail Connect loudly.
 For a GitHub App the effective grant is the App's configured **permissions** (the
 `scope` query param is ignored). Grant the permissions the toolsets you enable
 need — Contents and Metadata (repos), Issues, Pull requests, Actions, Discussions,
-Code scanning alerts, Secret scanning alerts, Dependabot alerts, and the
-organization/member read permissions.
+Code scanning alerts, Secret scanning alerts, Dependabot alerts, the
+organization/member read permissions, and the user permission Gists (read and write).
 
 Add this exact callback URL, where `{origin}` is your deployment's public origin:
 
@@ -42,6 +42,12 @@ Add this exact callback URL, where `{origin}` is your deployment's public origin
 The path is the deployment's declared OAuth callback page, `HOSTED_UI_OAUTH_CALLBACK_PATH`
 (default `/oauth-bridge.html`); a deployment that declares another path registers
 `{origin}` plus that path instead.
+
+Install the App on each account and organization it is to reach: in the App's settings open
+**Install App**, choose **Install** next to the account, and select all repositories or the ones it
+may use. Whatever its permissions, the App reaches private repositories and an organization's
+resources only where it is installed. An App whose visibility is **Only on this account** can be
+installed on the account that owns it alone.
 
 Then give the platform this app as the connector's **vendor app**: once the plugin is installed, an
 administrator sets its client id and secret in the marketplace on the installed item

@@ -611,3 +611,14 @@ def test_tools_runs_submit_rejects_both_kwargs_and_file(monkeypatch: pytest.Monk
     )
     assert result.exit_code != 0
     assert "--kwargs-file" in result.output
+
+
+def test_tools_run_prints_a_failed_run_s_reason(monkeypatch: pytest.MonkeyPatch) -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        outcome = {"error": "the run's own reason", "error_kind": "bad_input"}
+        return httpx.Response(500, json={"error": "tool run failed", "outcome": outcome})
+
+    result = run_cli(monkeypatch, handler, ["tools", "run", "echo"])
+    assert result.exit_code == 1
+    assert "Error (HTTP 500): tool run failed" in result.stderr
+    assert "the run's own reason" in result.stderr

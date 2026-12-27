@@ -15,6 +15,7 @@ Proven here:
 * a hard ``DELETE`` of the role_audit document RAISES (no erasing the trail);
 * a soft-delete ``is_active`` flip RAISES;
 * a ``rename`` RAISES;
+* an overwriting restore over a standing audit trail leaves it as it stands;
 * a NON-role_audit kind is entirely unaffected — normal edit / rename / soft-delete
   / hard-delete still work.
 
@@ -31,15 +32,18 @@ import psycopg
 import pytest
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import component_store_settings
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql, fetch_store_value
 
+import tai42_skeleton.access_control.role_audit  # noqa: F401 (registers its kind on import)
 import tai42_skeleton.versioning.store as versioning_store
-from tai42_skeleton.db import SKELETON_COMPONENT, skeleton_entry
+from tai42_skeleton.db import SKELETON_COMPONENT
+from tai42_skeleton.versioning.backup import export_versioned_documents, import_versioned_documents
 from tai42_skeleton.versioning.store import PostgresVersionedStore
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
@@ -75,7 +79,7 @@ async def real_store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Pos
     reset_all_settings()
     # Apply the skeleton chain through the real runner so the test exercises the EXACT
     # role_audit triggers that ship — never a hand-copied duplicate that could drift.
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     tag = uuid.uuid4().hex
     try:
         yield PostgresVersionedStore(), tag
@@ -169,6 +173,29 @@ async def test_role_audit_rename_raises(real_store) -> None:
 
     with pytest.raises(psycopg.errors.RaiseException):
         await store.rename(_AUDIT_KIND, name, f"renamed_{tag}")
+
+
+async def test_an_overwriting_restore_over_an_edited_role_leaves_its_audit_as_it_stands(real_store) -> None:
+    """A restore of an archive holding an audit trail that stands changes no row of it, so no guard refuses it."""
+    store, tag = real_store
+    name = f"role_{tag}"
+    await store.create(_AUDIT_KIND, name, {"event": 1})
+    exported = await export_versioned_documents()
+    documents = [d for d in exported["documents"] if (d["kind"], d["name"]) == (_AUDIT_KIND, name)]
+    payload = {
+        "documents": documents,
+        "versions": [v for v in exported["versions"] if v["document_id"] == documents[0]["id"]],
+    }
+    await store.save_version(_AUDIT_KIND, name, {"event": 2})
+
+    report = await import_versioned_documents(payload, "overwrite")
+
+    assert (report.updated, report.details["skipped_existing"], report.errors) == (0, 1, [])
+    assert [(v.version, v.body) for v in await store.list_versions(_AUDIT_KIND, name)] == [
+        (1, {"event": 1}),
+        (2, {"event": 2}),
+    ]
+    assert await store.get_active_body(_AUDIT_KIND, name) == {"event": 2}
 
 
 async def test_non_role_audit_kind_unaffected(real_store) -> None:

@@ -75,6 +75,7 @@ async def _drive_visit(
     thread_id: str,
     *,
     message_id: str,
+    client_address: str,
     inbound_kind: Literal["message", "event"],
     contract: DoorContractOutcome,
     kwargs: dict[str, object],
@@ -100,18 +101,20 @@ async def _drive_visit(
     from tai42_skeleton.conversations.turn.completion_delivery import DELIVER_TOOL_COMPLETION_NAME
 
     # Bind the generic tool-route completion for the turn: a parking tool captures it, and its
-    # resumer fires the deferred outcome back to THIS thread out of band. A non-parking tool
-    # never reads it. Pin the ORIGINATING route, this turn's ``message_id`` (the late-path
+    # resumer fires the deferred outcome back to this turn's participant out of band. A
+    # non-parking tool never reads it. Pin the ORIGINATING route and the participant's address on it
+    # (who the run answers), this turn's ``message_id`` (the late-path
     # deliverer rebuilds ``$turn`` from that stored record), who sent the turn
     # (``inbound_kind``, which decides whether a failure owes the participant a line) and the
-    # tool it runs (``target_name``, the minted outcome's target); the thread is the turn's door
-    # context's. A linked person may write from a different route before the resume, and the
-    # completion must map the outcome through THIS route's reply_expr, not the route the
-    # thread's newest record names. Reset in a finally so it never leaks past the turn.
+    # tool it runs (``target_name``, the minted outcome's target). A linked person may write from a
+    # different route before the resume, and the completion must map the outcome through THIS
+    # route's reply_expr, not the route the thread's newest record names. Reset in a
+    # finally so it never leaks past the turn.
     completion_token = set_park_completion(
         DELIVER_TOOL_COMPLETION_NAME,
         {
             "route_name": route.route_name,
+            "client_address": client_address,
             "message_id": message_id,
             "inbound_kind": inbound_kind,
             "target_name": route.target_name,
@@ -179,6 +182,7 @@ async def _run_tool_turn(
     *,
     record: ConversationRecord,
     batch: Batch,
+    locales: tuple[str, ...],
     reply_window: ReplyWindow,
     unseen: ThreadUnseen,
 ) -> tuple[_ToolOutcome, TargetAction]:
@@ -225,9 +229,9 @@ async def _run_tool_turn(
     value is a success the route's ``reply_expr`` maps with no status inspection.
 
     The generic completion continuation (:data:`DELIVER_TOOL_COMPLETION_NAME`) is bound for
-    the dispatch's duration; the park records this turn's thread off the turn's door context
-    beside it. It lets ANY parking tool async-park with a path back to this thread: when the
-    parked tool's own resumer drives to a clean terminal out of band, it fires the completion
+    the dispatch's duration, naming the route and the participant's address. It lets ANY parking
+    tool async-park with a path back to this participant: when the parked
+    tool's own resumer drives to a clean terminal out of band, it fires the completion
     with that address so the deferred outcome is mapped through the route's ``reply_expr`` and
     posted back here. A tool that never parks never fires it; the turn stays byte-identical to
     a plain dispatch. The platform learns nothing of the tool's resume machinery — only that a
@@ -247,6 +251,7 @@ async def _run_tool_turn(
         record=record,
         batch=batch,
         person=person,
+        locales=locales,
         params=params,
         form=form,
         form_tag=form_tag,
@@ -305,6 +310,7 @@ async def _run_tool_turn(
                     route,
                     thread_id,
                     message_id=record.message_id,
+                    client_address=client_address,
                     inbound_kind=record.inbound_kind,
                     contract=contract,
                     kwargs=kwargs,

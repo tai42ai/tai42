@@ -33,6 +33,11 @@ from typing import Any
 from opentelemetry import trace as otel_trace
 from opentelemetry.context import Context
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
+from opentelemetry.sdk.environment_variables import (
+    OTEL_BSP_MAX_EXPORT_BATCH_SIZE,
+    OTEL_BSP_MAX_QUEUE_SIZE,
+    OTEL_BSP_SCHEDULE_DELAY,
+)
 from opentelemetry.sdk.metrics import MeterProvider
 from opentelemetry.sdk.metrics.export import PeriodicExportingMetricReader
 from opentelemetry.sdk.resources import Resource
@@ -103,6 +108,22 @@ def _parse_hex(value: str, width: int) -> int:
     return parsed
 
 
+def _check_batch_settings() -> None:
+    """Refuse the settings the batch processor refuses when it is built, each read as the processor reads it."""
+    queue = BatchSpanProcessor._default_max_queue_size()
+    delay = BatchSpanProcessor._default_schedule_delay_millis()
+    batch = BatchSpanProcessor._default_max_export_batch_size()
+    settings = {OTEL_BSP_MAX_QUEUE_SIZE: queue, OTEL_BSP_SCHEDULE_DELAY: delay, OTEL_BSP_MAX_EXPORT_BATCH_SIZE: batch}
+    for name, value in settings.items():
+        if value <= 0:
+            raise RuntimeError(f"monitoring requires {name} above 0, got {value}")
+    if queue < batch:
+        raise RuntimeError(
+            f"monitoring requires {OTEL_BSP_MAX_QUEUE_SIZE} ({queue}) not below {OTEL_BSP_MAX_EXPORT_BATCH_SIZE} "
+            f"({batch})"
+        )
+
+
 @dataclass(slots=True)
 class _Pipeline:
     provider: TracerProvider
@@ -119,8 +140,9 @@ class OtelWriter:
     environment itself.
 
     Raises ``RuntimeError`` at construction when the processor's queue-full drops could not
-    be counted (``OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED`` is not ``true``) or, with no
-    ``exporter``, when no OTLP endpoint is configured.
+    be counted (``OTEL_PYTHON_SDK_INTERNAL_METRICS_ENABLED`` is not ``true``), when the export
+    queue, delay or batch size is one the processor refuses or, with no ``exporter``, when no
+    OTLP endpoint is configured.
     """
 
     def __init__(
@@ -140,6 +162,7 @@ class OtelWriter:
                 "monitoring requires OTEL_EXPORTER_OTLP_TRACES_ENDPOINT (or OTEL_EXPORTER_OTLP_ENDPOINT): the "
                 "OTLP/HTTP endpoint of the collector"
             )
+        _check_batch_settings()
         self._resource_attributes = dict(resource_attributes or {})
         self._exporter = exporter
         self._health = ExportHealthCounters()

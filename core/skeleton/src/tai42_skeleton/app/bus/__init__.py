@@ -73,7 +73,7 @@ that life. It is NOT force-deleted on a reconnect: the TTL carries the row acros
 so a reader can tell "same worker, still here on TTL" from "new life". A transport-error
 or lost-slot exit leaves the keys to their TTL. A stop keeps the row through its shutdown
 handlers; then, before the resources are torn down, :meth:`WorkerBus.leave_census`
-deletes the row, only after the compare-token claim release succeeds (an absent/foreign
+releases the claim and deletes the row in one compare-token step (an absent/foreign
 claim means the slot already belongs to a new holder, whose row must not be deleted).
 The row's ``state`` is
 ``resyncing`` before the boot resync, ``ready`` after, and ``recycling``, with the drain

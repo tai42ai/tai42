@@ -5,14 +5,21 @@ from __future__ import annotations
 
 import contextlib
 from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from tai42_contract.interactions import SuspendedInteraction
 from tai42_contract.presets import preset_output_failed_outcome
 from tai42_kit.interactions.outcome_text import failed_outcome_text
 from tai42_kit.interactions.park_wait import WaiterNotParkedError
 
 from tai42_skeleton.interactions import reaper
+from tai42_skeleton.operations.model_call import thread_store
+from tai42_skeleton.operations.model_call.names import stored_thread_name, thread_key
+from tai42_skeleton.operations.model_call.pause import persist
+from tai42_skeleton.operations.model_call.pause.index import pause_index
 
 from ..._fakes.scripted_chat import answer
 from ._another_driver import (
@@ -24,7 +31,8 @@ from ._another_driver import (
     read_by,
     sent_to_doors,
 )
-from ._asking_platform import AskingPlatform, asking_platform
+from ._asking_platform import AskingPlatform, ask_call, asking_platform, step
+from ._rig import DURABLE
 
 pytestmark = pytest.mark.usefixtures("preset_use_admitted", "access_control_off")
 
@@ -150,3 +158,33 @@ async def test_a_refused_answers_end_is_owed_to_a_run_that_has_not_parked_until_
     firsts_end = ("firsts", "succeeded", "first went on") if parks else ("firsts", "failed", _ABANDONED)
     assert sent == [("holders", "succeeded", "holder's own end"), firsts_end]
     assert not await _owed(platform, persons)
+
+
+async def _let_pass(platform: AskingPlatform, *keys: str, time: timedelta) -> None:
+    """Let ``time`` pass for each of ``keys`` of the pause index: what is left of its life is that much shorter."""
+    for key in keys:
+        left = await platform.stores.redis.ttl(key)
+        await platform.stores.redis.expire(key, left - int(time.total_seconds()))
+
+
+async def test_a_question_answered_long_before_the_last_one_of_its_step_is_still_held_when_that_is_answered(
+    platform: AskingPlatform, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    now = datetime.now(UTC)
+    monkeypatch.setattr(thread_store, "latest_park_deadline", lambda _provider: now + timedelta(days=90))
+    monkeypatch.setattr(persist, "model_call_settings", lambda: SimpleNamespace(chained_park_horizon_cap_hours=24 * 90))
+    asks = step(ask_call("c1", expiry_at=now + timedelta(hours=1)), ask_call("c2", expiry_at=now + timedelta(days=60)))
+    platform.stores.script(asks)
+    paused = await platform.run(input={"text": "go"}, thread="t", checkpoint_provider=DURABLE, tools=["ask"])
+    assert isinstance(paused, SuspendedInteraction)
+    soon, late = await platform.questions()
+    await platform.answer(soon, "blue")
+    index, key = pause_index(), thread_key(DURABLE, stored_thread_name("alice", "t"))
+    [live] = await platform.live_steps("t")
+
+    held = [index.entry_key(soon), index.entry_key(late), index.barrier_key(key, live)]
+    await _let_pass(platform, *held, time=timedelta(days=50))
+    platform.stores.script(answer("both are in"))
+    await platform.answer(late, "green")
+
+    assert await platform.waiting_outcomes() == [("finished", "both are in")]

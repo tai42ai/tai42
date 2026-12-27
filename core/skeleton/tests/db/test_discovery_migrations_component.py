@@ -20,7 +20,12 @@ import logging
 
 import pytest
 from tai42_contract.plugins import PluginSpec
-from tai42_kit.db import MigrationEntry, component_migrator_settings, component_store_settings
+from tai42_kit.db import (
+    MigrationEntry,
+    component_migrator_settings,
+    component_store_configured,
+    component_store_settings,
+)
 
 from tai42_skeleton.db import installed_plugin_entries
 from tai42_skeleton.db.discovery import SkippedChain, plugin_chain
@@ -103,8 +108,12 @@ def test_store_and_migrator_selectors_resolve_the_same_chain(monkeypatch: pytest
     monkeypatch.setenv("TAI_DATABASE_ALERTSDB_PG_ADMIN_PASSWORD", "admin-secret")
     spec = _spec(migrations="sql/migrations", migrations_component="acme_alerts")
 
-    gated = plugin_chain(spec, settings_for=component_store_settings, package_root=_ROOT)
-    migrated = plugin_chain(spec, settings_for=component_migrator_settings, package_root=_ROOT)
+    gated = plugin_chain(
+        spec, settings_for=component_store_settings, store_configured=component_store_configured, package_root=_ROOT
+    )
+    migrated = plugin_chain(
+        spec, settings_for=component_migrator_settings, store_configured=component_store_configured, package_root=_ROOT
+    )
 
     assert not isinstance(gated, SkippedChain)
     assert not isinstance(migrated, SkippedChain)
@@ -127,9 +136,9 @@ def test_override_with_unset_binding_is_a_visible_skip(
     spec = _spec(migrations="sql/migrations", migrations_component="acme_alerts")
 
     # The three-outcome resolver returns the DISTINCT skip sentinel, not None/entry.
-    assert plugin_chain(spec, settings_for=component_migrator_settings, package_root=_ROOT) == SkippedChain(
-        component="acme_alerts"
-    )
+    assert plugin_chain(
+        spec, settings_for=component_migrator_settings, store_configured=component_store_configured, package_root=_ROOT
+    ) == SkippedChain(component="acme_alerts")
 
     with caplog.at_level(logging.WARNING, logger=_DISCOVERY_LOGGER):
         entry = _migrate_entry(monkeypatch, spec)

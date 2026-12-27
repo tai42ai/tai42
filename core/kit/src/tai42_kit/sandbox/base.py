@@ -99,8 +99,8 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
     The held :class:`SandboxPolicy` is installed by the skeleton at registration via
     :meth:`bind_policy` (the kit cannot read ``CoreSettings``); ``create_session`` enforces it on
     EVERY create, before the provider primitive runs, for every consumer, and
-    ``prepare_environment`` refuses an isolation floor the provider does not reach and hands the
-    provider the floor otherwise.
+    ``prepare_environment`` refuses an isolation floor the provider does not reach, and an allow-list
+    it cannot enforce, and hands the provider the floor otherwise.
     """
 
     def __init__(
@@ -278,15 +278,17 @@ class ManagedSandbox(ProviderPrimitives, Sandbox):
     async def prepare_environment(self, environment: PreparedEnvironment) -> PreparedEnvironmentRef:
         """Prepare ``environment`` once under its ``preparing`` claim and return its ref.
 
-        A floor the provider does not reach, or a definition its environment form does not honour, is refused
-        before anything is written.
+        A floor the provider does not reach, a definition its environment form does not honour, or one that fetches
+        packages under an allow-list the provider cannot enforce, is refused before anything is written.
         """
         isolation = self._require_policy().isolation
         capabilities = await self.capabilities()
         if capabilities.environment is not None:
             check_isolation_offered(isolation, capabilities)
             check_environment_offered(environment, capabilities.environment)
-        return await self.prepared_environments.prepare(self, environment, isolation=isolation)
+        return await self.prepared_environments.prepare(
+            self, environment, capabilities=capabilities, isolation=isolation
+        )
 
     @failing_as_sandbox_error
     async def list_prepared_environments(self) -> list[PreparedEnvironmentRef]:

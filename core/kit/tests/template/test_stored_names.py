@@ -16,6 +16,11 @@ def test_an_inline_body_names_each_literal_include_import_and_extends_once() -> 
     assert stored_ids_named(TemplatedText(content=body)) == ["base/page", "parts/a", "macros/m"]
 
 
+def test_an_inline_body_names_an_include_under_ignore_missing_and_each_one_of_a_list() -> None:
+    body = '{% include "parts/extra" ignore missing %}{% include ["parts/custom", "parts/default"] %}'
+    assert stored_ids_named(TemplatedText(content=body)) == ["parts/extra", "parts/custom", "parts/default"]
+
+
 def test_an_inline_body_loading_nothing_or_a_computed_name_names_nothing() -> None:
     assert stored_ids_named(TemplatedText(content=".ready")) == []
     assert stored_ids_named(TemplatedText(content="{% include name %}")) == []

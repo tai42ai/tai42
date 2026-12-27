@@ -292,6 +292,8 @@ def build_bridge_stack(res: StackResources, variants: Variants) -> StackConfig:
             # deployment does: the bridge suite drives it as a tool-target route to prove the
             # {code, expires_at} contract end to end.
             {"title": "builtin-pairing", "module": "tai42_skeleton.tools.builtin.get_pairing_code"},
+            # A run states its conversation's language.
+            {"title": "builtin-language", "module": "tai42_skeleton.tools.builtin.conversation_language"},
             # The in-process conversation door tools (send_conversation_message / _event): a run
             # posts to a route or an existing thread under the deployment's own identity.
             {"title": "builtin-doors", "module": "tai42_skeleton.tools.builtin.doors"},

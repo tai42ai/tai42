@@ -50,6 +50,58 @@ def test_build_skips_routes_the_projection_rejects():
     assert [matcher.payload for matcher in table] == [10, 20]  # /b absent
 
 
+def _capped(*routes: RouteMetadata) -> RouteMatcherTable[int]:
+    """The table of the routes declaring a bound, as the body cap builds it."""
+    return RouteMatcherTable(lambda meta: meta.max_body_bytes, cast(Any, _Registry(list(routes))))
+
+
+def _bound_on(table: RouteMatcherTable[int], path: str, method: str = "POST") -> int | None:
+    matched = table.matcher_for(_scope(method, path))
+    return None if matched is None else matched.payload
+
+
+def test_a_skipped_narrower_route_keeps_its_requests_from_the_wider_route():
+    table = _capped(
+        _meta("/items/{id}/import", ["POST"]),
+        _meta("/items/{id}/{attachment}", ["POST"], max_body_bytes=10),
+    )
+    assert _bound_on(table, "/items/7/import") is None
+    assert _bound_on(table, "/items/7/photo") == 10
+
+
+def test_a_narrower_accepted_route_answers_beside_a_skipped_wider_one():
+    table = _capped(
+        _meta("/items/{id}/import", ["POST"], max_body_bytes=10),
+        _meta("/items/{id}/{attachment}", ["POST"]),
+    )
+    assert _bound_on(table, "/items/7/import") == 10
+    assert _bound_on(table, "/items/7/photo") is None
+
+
+def test_a_skipped_route_of_another_method_takes_nothing_from_the_wider_route():
+    table = _capped(
+        _meta("/items/{id}/import", ["GET"]),
+        _meta("/items/{id}/{attachment}", ["POST"], max_body_bytes=10),
+    )
+    assert _bound_on(table, "/items/7/import") == 10
+
+
+def test_a_skipped_route_that_is_not_strictly_narrower_takes_nothing():
+    # The same paths under other names, and two routes that each match paths the other does not.
+    same = _capped(_meta("/items/{key}", ["POST"]), _meta("/items/{id}", ["POST"], max_body_bytes=10))
+    assert _bound_on(same, "/items/7") == 10
+    crossing = _capped(_meta("/{a}/import", ["POST"]), _meta("/items/{b}", ["POST"], max_body_bytes=10))
+    assert _bound_on(crossing, "/items/import") == 10
+
+
+def test_the_narrower_of_two_parameter_types_is_told_apart():
+    table = _capped(_meta("/items/{id:int}", ["POST"]), _meta("/items/{rest:path}", ["POST"], max_body_bytes=10))
+    assert _bound_on(table, "/items/7") is None
+    assert _bound_on(table, "/items/a/b") == 10
+    wider = _capped(_meta("/items/{rest:path}", ["POST"]), _meta("/items/{id:int}", ["POST"], max_body_bytes=10))
+    assert _bound_on(wider, "/items/7") == 10
+
+
 def test_build_orders_most_specific_first_and_folds_head_into_get():
     routes = [
         _meta("/{spa_path:path}", ["GET"]),  # catch-all, shortest static prefix

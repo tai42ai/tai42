@@ -149,7 +149,8 @@ async def test_the_routes_own_pairing_code_reply_and_refusal_are_read(
         runs_as=exec_ch,
         channel="twilio",
         our_identity=BRIDGE_TWILIO_FROM_B,
-        reply_texts={"pairing_code": "Code {pairing_code}, good until {expires_at}."},
+        reply_texts={"pairing_code": {"en": "Code {pairing_code}, good until {expires_at}."}},
+        locale="en",
     )
     link_inbound = bridge.twilio_inbound(
         our_identity=BRIDGE_TWILIO_FROM_B, client=BRIDGE_TWILIO_CLIENT_B, text="/link", port=port
@@ -172,7 +173,8 @@ async def test_the_routes_own_pairing_code_reply_and_refusal_are_read(
         runs_as=exec_web,
         channel="web",
         our_identity=identity,
-        reply_texts={"pairing_code_invalid": invalid_reply},
+        reply_texts={"pairing_code_invalid": {"en": invalid_reply}},
+        locale="en",
     )
     web, page = await WebChatClient.open_page(
         bridge.stack.origin(bridge.stack.port_b), identity, store_url=bridge.stack.resources.redis_url

@@ -65,7 +65,7 @@ def product_migration_entries(settings: PostgresConnectionSettings) -> list[Migr
     """The migration chains the product applies to a platform database: the
     skeleton chain, the skeleton-owned ``states`` record-store chain, and the
     accounts-postgres plugin chain, all pointed at ``settings``. The order mirrors
-    production discovery (``skeleton_entry`` → ``states_entry`` → plugin entries),
+    production discovery (``platform_chains``, then the plugin chains),
     so the harness template matches a from-scratch ``tai db migrate``. Building the
     template DB and the fresh-install replay leg run this exact set."""
     skeleton = MigrationEntry(

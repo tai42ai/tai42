@@ -75,7 +75,8 @@ async def test_claude_code_starts_with_the_platforms_server_its_hook_and_its_per
             ("PreToolUse", ["mcp__tai42__.*"])
         ]
         assert json.loads(str(options.settings)) == {
-            "permissions": {"allow": ["Read", "mcp__tai42__*"], "blockWritesOutsideWorkingDirectories": True}
+            "permissions": {"allow": ["Read", "mcp__tai42__*"], "blockWritesOutsideWorkingDirectories": True},
+            "apiKeyHelper": "",
         }
 
 
@@ -368,7 +369,7 @@ class SlowRead:
         self._may_end = threading.Event()
         self._failure: Exception | None = None
 
-    def result(self, *_: object) -> tuple[str, None]:
+    def result(self, *_: object, is_command: bool) -> tuple[str, None]:
         assert self._may_end.wait(DEADLINE_SECONDS)
         if self._failure is not None:
             raise self._failure
@@ -541,17 +542,15 @@ async def test_a_shutdown_ends_the_acts_of_a_held_turns_agent() -> None:
 
 
 @asynchronous
-async def test_a_shutdown_ends_a_turn_in_its_call_and_is_answered_once_the_call_is() -> None:
+async def test_a_shutdown_ends_a_turn_in_its_call_and_is_answered_with_the_call_unanswered() -> None:
     async with a_life() as (life, holder):
         await a_turn_with_a_tool(life, holder)
         calling = asyncio.create_task(life.claude.call_tool("tai42", "status", {}, tool_use_id="u"))
-        call = await holder.next(CallFrame)
+        await holder.next(CallFrame)
         holder.send(ShutdownFrame(id="end"))
         await holder.next(TurnDoneFrame)
         with pytest.raises(ConnectionError):
             await end_of(calling)
-        assert sent(holder, ShutdownResultFrame) == []
-        holder.send(call_result(call, "up"))
         assert await holder.to_the_end() == ShutdownResultFrame(id="end", ok=True)
         await life.running
 

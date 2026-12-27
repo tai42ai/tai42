@@ -1,9 +1,7 @@
 """The host-process test helpers: a kill ends a process or its group and a gone one is no error, a process is gone
-once reaped and not while it runs, a process's stat fields are read past its command name and are none once it
-is reaped, even between the open and the read, a process has ended once it exits and not while it runs, a
-flock's and a POSIX record lock's holder and waiter are named, a lock line names its file by device and inode, a
-file is named by its mount's device and its inode, and the loop serves while a child computes and not while a
-job holds it."""
+once reaped and not while it runs, a process has ended once it exits and not while it runs, a flock's and a
+POSIX record lock's holder and waiter are named, a lock line names its file by device and inode, a file is named
+by its mount's device and its inode, and the loop serves while a child computes and not while a job holds it."""
 
 from __future__ import annotations
 
@@ -16,7 +14,6 @@ import sys
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -31,7 +28,6 @@ from tai42_kit.process_testing import (
     posix_lock_pids,
     process_has_ended,
     process_is_gone,
-    process_stat_fields,
     until_a_descendant_computes,
 )
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until_blocking
@@ -102,44 +98,11 @@ async def test_a_running_process_is_not_gone_within_the_bound(
     assert await process_is_gone(pid) is False
 
 
-def test_the_stat_fields_are_read_past_a_command_name_holding_a_parenthesis(tmp_path: Path) -> None:
-    program = tmp_path / "a) S 1"
-    program.symlink_to(Path(sys.executable))
-    named = subprocess.Popen([program, "-c", "import time; time.sleep(60)"])
-    try:
-        assert Path(f"/proc/{named.pid}/comm").read_text() == f"{program.name}\n"
-        assert int(process_stat_fields(named.pid)[1]) == os.getpid()
-    finally:
-        named.kill()
-        named.wait(WAIT_TIMEOUT_S)
-
-
-def test_a_reaped_process_has_no_stat_fields_and_has_ended(fork_sleeper: Callable[..., int]) -> None:
+def test_a_reaped_process_has_ended(fork_sleeper: Callable[..., int]) -> None:
     pid = fork_sleeper()
     kill_process(pid)
     _reaped_exit_code(pid)
-    assert process_stat_fields(pid) == []
     assert process_has_ended(pid) is True
-
-
-@pytest.mark.parametrize(("read", "outcome"), [(process_stat_fields, []), (process_has_ended, True)])
-def test_a_process_reaped_between_the_stat_open_and_its_read_has_no_stat_fields_and_has_ended(
-    monkeypatch: pytest.MonkeyPatch, read: Callable[[int], Any], outcome: object, fork_sleeper: Callable[..., int]
-) -> None:
-    pid = fork_sleeper()
-    stat_path = Path(f"/proc/{pid}/stat")
-    read_text = Path.read_text
-
-    def read_once_reaped(path: Path, *args: Any, **kwargs: Any) -> str:
-        if path != stat_path:
-            return read_text(path, *args, **kwargs)
-        with path.open() as stat:
-            kill_process(pid)
-            _reaped_exit_code(pid)
-            return stat.read()
-
-    monkeypatch.setattr(Path, "read_text", read_once_reaped)
-    assert read(pid) == outcome
 
 
 def test_a_running_process_has_not_ended_and_an_exited_one_has_before_its_reap(
@@ -149,7 +112,6 @@ def test_a_running_process_has_not_ended_and_an_exited_one_has_before_its_reap(
     assert process_has_ended(pid) is False
     kill_process(pid)
     os.waitid(os.P_PID, pid, os.WEXITED | os.WNOWAIT)  # exited, left unreaped
-    assert process_stat_fields(pid)[0] == "Z"
     assert process_has_ended(pid) is True
     _reaped_exit_code(pid)
 

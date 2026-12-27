@@ -19,6 +19,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from tai42_kit.net.url_guard import (
+    HostLookupError,
     UrlGuardError,
     UrlGuardSettings,
     enforce_size,
@@ -60,6 +61,7 @@ __all__ = [
     "GuardedRequestError",
     "GuardedRequestTimeoutError",
     "GuardedResponse",
+    "HostLookupError",
     "MediaFetchError",
     "MediaStream",
     "UrlGuardError",

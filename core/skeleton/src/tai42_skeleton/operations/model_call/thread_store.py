@@ -21,7 +21,7 @@ from tai42_kit.llm.checkpoint import (
     mark_threads_active,
     mark_threads_finished,
 )
-from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry
+from tai42_kit.llm.checkpoint.checkpoint_registry import checkpoint_registry, configured_store
 from tai42_kit.llm.settings import llm_provider_settings
 
 from tai42_skeleton.conversations.target_validators import active_target_candidate_body
@@ -35,9 +35,8 @@ logger = logging.getLogger(__name__)
 
 async def thread_saver(provider: str) -> BaseCheckpointSaver[Any]:
     """The saver of the store ``provider`` names, opened once per process by the kit's registry."""
-    return await checkpoint_registry().get_checkpointer(
-        provider=provider, conn_string=llm_provider_settings().checkpoint_conn_string
-    )
+    named, conn_string = configured_store(provider, None)
+    return await checkpoint_registry().get_checkpointer(provider=named, conn_string=conn_string)
 
 
 def retention_bound(provider: str) -> datetime | None:

@@ -12,6 +12,7 @@ from typing import Any, Literal, cast
 
 from redis.asyncio import Redis
 from redis.exceptions import WatchError
+from tai42_contract.conversation_target import ConversationTargetKind
 from tai42_contract.states import SubjectCandidates
 
 from . import records, serde, ttl
@@ -38,8 +39,9 @@ class _StoreOutcomeWrites(_StoreKeys):
 
         Written when a resumed run reaches a terminal with a subject but no live receiver and no
         address. Keyed by the per-run ``completion_id``, so a redelivery of the same run — or
-        a buffered sibling re-driving the SAME terminal — is a no-op: exactly one row per run
-        terminal (a second write of the same terminal is a no-op). The row JOINS the subject index under each of
+        a buffered sibling re-driving the SAME terminal — stores nothing, a taken row's included: exactly
+        one row per run terminal, held by a mark written with the row (``outcome_stored_key``) that
+        outlives every owed record a redelivery comes from. The row JOINS the subject index under each of
         the run's subject keys (member = ``completion_id``) so the subject owner lists and takes it,
         JOINS the retention index (member = ``completion_id``, score = its creation time) so the
         retention sweep can find it aged without a SCAN, and takes one ``open_caller`` slot — COUNTED
@@ -47,8 +49,7 @@ class _StoreOutcomeWrites(_StoreKeys):
         be lost (only a fresh caller ask is refused at a full cap). The resumed interaction itself,
         whose ``running`` membership is now complete, is dropped from the same subject keys in the
         SAME step, so the entry moves cleanly ``running`` → ``finished``/``failed``. Its open slot was
-        already freed by ``record_answer``. Idempotent by construction: a re-run repeats identical
-        writes.
+        already freed by ``record_answer``. The mark is WATCHed, so of two racing writes one stores.
 
         ``retention_ttl`` is the record's Redis TTL — a BACKSTOP set to a MULTIPLE of the retention
         horizon (the sweep drops the untaken outcome at one horizon, before this backstop deletes it),
@@ -61,39 +62,61 @@ class _StoreOutcomeWrites(_StoreKeys):
         """
         descriptor = records.subjects_descriptor(candidates)
         subject_keys = records.iter_subject_keys(descriptor)
-        existing = await cast("Awaitable[dict[str | bytes, str | bytes]]", r.hgetall(self.outcome_key(completion_id)))
-        pipe = r.pipeline()
+        now_ms = ttl.now_ms()
+        outcome_key = self.outcome_key(completion_id)
+        stored_key = self.outcome_stored_key(completion_id)
+        async with r.pipeline() as pipe:
+            while True:
+                try:
+                    await pipe.watch(stored_key)
+                    stored = bool(await pipe.exists(stored_key))
+                    pipe.multi()
+                    for target_kind, target_name, kind, key in subject_keys:
+                        # The resumed interaction's ``running`` membership is complete — drop it.
+                        pipe.srem(self.subject_parks_key(target_kind, target_name, kind, key), interaction_id)
+                    if not stored:
+                        # ``retention_ttl`` spans at least one horizon, and no owed record a redelivery
+                        # comes from lives longer than this many of them.
+                        pipe.set(stored_key, "1", ex=records.CONTINUATION_DUE_TTL_HORIZONS * retention_ttl)
+                        pipe.hset(
+                            outcome_key,
+                            mapping=records._outcome_mapping(
+                                completion_id, status, result, descriptor, now_ms, interaction_id, run_delivery_id
+                            ),
+                        )
+                        pipe.expire(outcome_key, retention_ttl)
+                        self._queue_outcome_joins(pipe, completion_id, subject_keys, now_ms, retention_ttl)
+                    await pipe.execute()
+                except WatchError:
+                    continue
+                return
+
+    def _queue_outcome_joins(
+        self,
+        pipe: Any,
+        completion_id: str,
+        subject_keys: list[tuple[ConversationTargetKind, str, str, str]],
+        now_ms: int,
+        retention_ttl: int,
+    ) -> None:
+        """Enqueue a stored outcome's joins: the retention index, the caller cap and each subject's sets."""
+        # The retention sweep's work index: scored by creation time so the sweep finds an aged
+        # outcome without a SCAN and drops it before the Redis TTL backstop can silently delete it.
+        pipe.zadd(self.outcome_retention_index_key, {completion_id: now_ms})
+        # The outcome counts under the caller cap; its purge deadline is the
+        # retention horizon, so the open-index stale-purge never drops a live one.
+        pipe.zadd(self.open_caller_key, {completion_id: now_ms + retention_ttl * 1000})
         for target_kind, target_name, kind, key in subject_keys:
-            # The resumed interaction's ``running`` membership is complete — drop it.
-            pipe.srem(self.subject_parks_key(target_kind, target_name, kind, key), interaction_id)
-        if not existing:
-            now_ms = ttl.now_ms()
-            outcome_key = self.outcome_key(completion_id)
-            pipe.hset(
-                outcome_key,
-                mapping=records._outcome_mapping(
-                    completion_id, status, result, descriptor, now_ms, interaction_id, run_delivery_id
-                ),
-            )
-            pipe.expire(outcome_key, retention_ttl)
-            # The retention sweep's work index: scored by creation time so the sweep finds an aged
-            # outcome without a SCAN and drops it before the Redis TTL backstop can silently delete it.
-            pipe.zadd(self.outcome_retention_index_key, {completion_id: now_ms})
-            # The outcome counts under the caller cap; its purge deadline is the
-            # retention horizon, so the open-index stale-purge never drops a live one.
-            pipe.zadd(self.open_caller_key, {completion_id: now_ms + retention_ttl * 1000})
-            for target_kind, target_name, kind, key in subject_keys:
-                parks_key = self.subject_parks_key(target_kind, target_name, kind, key)
-                scopes_key = self.subject_scopes_key(kind, key)
-                pipe.sadd(parks_key, completion_id)
-                pipe.sadd(scopes_key, f"{target_kind}:{target_name}")
-                # Set-or-extend the index sets to the retention horizon (``NX`` sets it
-                # when the set is fresh here, ``GT`` raises it past the park's own).
-                pipe.expire(parks_key, retention_ttl, nx=True)
-                pipe.expire(parks_key, retention_ttl, gt=True)
-                pipe.expire(scopes_key, retention_ttl, nx=True)
-                pipe.expire(scopes_key, retention_ttl, gt=True)
-        await pipe.execute()
+            parks_key = self.subject_parks_key(target_kind, target_name, kind, key)
+            scopes_key = self.subject_scopes_key(kind, key)
+            pipe.sadd(parks_key, completion_id)
+            pipe.sadd(scopes_key, f"{target_kind}:{target_name}")
+            # Set-or-extend the index sets to the retention horizon (``NX`` sets it
+            # when the set is fresh here, ``GT`` raises it past the park's own).
+            pipe.expire(parks_key, retention_ttl, nx=True)
+            pipe.expire(parks_key, retention_ttl, gt=True)
+            pipe.expire(scopes_key, retention_ttl, nx=True)
+            pipe.expire(scopes_key, retention_ttl, gt=True)
 
     async def leave_subject_index(self, r: Redis, *, interaction_id: str, candidates: SubjectCandidates) -> None:
         """Drop ``interaction_id``'s ``running`` membership from every subject-parks set its subject addresses.
@@ -117,7 +140,7 @@ class _StoreOutcomeWrites(_StoreKeys):
         The subject owner's take. Returns the :class:`WaitingOutcome` when this call claimed it, or
         ``None`` when it was already taken / never existed (a lost duplicate race). The read + delete
         + index removals run in one WATCH/MULTI transaction, so two racing takers never both claim
-        the same row.
+        the same row. The mark of the stored terminal stays, so a redelivery stores no second row.
         """
         outcome_key = self.outcome_key(completion_id)
         async with r.pipeline() as pipe:

@@ -188,9 +188,14 @@ async def test_an_answer_in_pieces_after_a_strangers_is_read_whole(door: Path) -
             await write_rule_lists(door, _LISTS, owner=_OWNER)
 
 
-def test_pasta_joins_nothing_of_the_namespace_to_the_hosts_loopback() -> None:
+@pytest.mark.parametrize(("uid", "kept_user"), [(0, ("--runas", "0:0")), (1000, ())], ids=["root", "another-user"])
+def test_pasta_joins_nothing_of_the_namespace_to_the_hosts_loopback_and_stays_the_server_s_user(
+    monkeypatch: pytest.MonkeyPatch, uid: int, kept_user: tuple[str, ...]
+) -> None:
+    monkeypatch.setattr(os, "geteuid", lambda: uid)
+    monkeypatch.setattr(os, "getegid", lambda: uid)
     assert pasta_argv("/usr/bin/pasta", 42) == [
-        *("/usr/bin/pasta", "--config-net", "--dns-forward", "192.0.2.53"),
+        *("/usr/bin/pasta", *kept_user, "--config-net", "--dns-forward", "192.0.2.53"),
         *("--tcp-ports", "none", "--udp-ports", "none", "--tcp-ns", "none", "--udp-ns", "none"),
         *("--no-map-gw", "42"),
     ]

@@ -14,6 +14,7 @@ from tai42_skeleton.sessions.log import (
     bridge_result_of,
     insert_event,
     newest_event,
+    newest_frame_id,
     open_turn_started,
     unanswered_bridge_calls,
 )
@@ -68,6 +69,24 @@ async def test_the_open_turn_is_the_newest_started_with_no_end_of_it_after(world
     assert acknowledged.frame_id == "fe8"
     assert acknowledged.turn is not None
     assert (acknowledged.turn.turn, acknowledged.turn.frame_id) == (2, "fe7")
+
+
+async def test_the_newest_frame_is_the_kinds_newest_event_and_never_a_row_the_platform_logged_beside(
+    world: SessionWorld,
+) -> None:
+    session_id = await world.opened()
+    await _logged(session_id, (1, "ask", {"ask_id": "a-1"}, "life/1"), (2, "turn.started", {}, "life/2"))
+    assert await newest_frame_id(session_id) is None
+    await _logged(
+        session_id,
+        (1, "message.final", {"text": "x"}, "life/4"),
+        (1, "ask", {"ask_id": "a-2"}, "life/3"),
+        (3, "turn.started", {}, "life/3"),
+    )
+    assert await newest_frame_id(session_id) == "life/4"
+    figures = {"input_tokens": 1, "output_tokens": 2, "cost_usd": 0.5}
+    await _logged(session_id, (1, "usage", figures, "life/5"), (3, "usage", figures, None))
+    assert await newest_frame_id(session_id) == "life/5"
 
 
 async def test_a_call_s_result_and_the_calls_with_none_are_read_by_call_id(world: SessionWorld) -> None:

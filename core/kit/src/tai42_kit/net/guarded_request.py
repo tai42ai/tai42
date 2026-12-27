@@ -24,7 +24,9 @@ import httpx
 from tai42_contract.urls import is_loopback_host
 
 from tai42_kit.net import url_guard
+from tai42_kit.net.address import usable_address
 from tai42_kit.net.fetch_url import guarded_fetch_client, unwrap_guard_error
+from tai42_kit.net.response_body import iter_response_body
 from tai42_kit.net.url_guard import UrlGuardError
 
 
@@ -43,6 +45,14 @@ class GuardedResponse:
     status: int
     headers: httpx.Headers
     body: bytes
+
+
+def _parse_url(url: str) -> httpx.URL:
+    """Return ``url`` parsed; one with no valid host or port is refused, in a text that carries nothing of it."""
+    parsed = usable_address(url)
+    if parsed is None or not parsed.host:
+        raise UrlGuardError("refused an address that is not valid: check its host and port")
+    return parsed
 
 
 def _display_url(url: httpx.URL) -> str:
@@ -74,7 +84,7 @@ async def _send(
         client.stream(method, url, headers=dict(headers or {}), data=form, json=json_body, timeout=phases) as response,
     ):
         buffer = bytearray()
-        async for chunk in response.aiter_bytes():
+        async for chunk in iter_response_body(response):
             buffer.extend(chunk)
             if len(buffer) > max_bytes:
                 raise GuardedRequestError(f"{method} {_display_url(url)}: response body exceeds max_bytes={max_bytes}")
@@ -93,14 +103,15 @@ async def guarded_request(
 ) -> GuardedResponse:
     """Send one guarded request and return its complete answer, whatever its status.
 
-    Raises :class:`~tai42_kit.net.url_guard.UrlGuardError` when the URL is refused (not ``https`` on
-    a non-loopback host, or a host the guard blocks), :class:`GuardedRequestTimeoutError` when the
-    whole call outlasts ``timeout`` seconds, and :class:`GuardedRequestError` on a transport failure
-    or a body over ``max_bytes``. ``form`` is sent form-encoded, ``json_body`` as JSON; at most one.
+    Raises :class:`~tai42_kit.net.url_guard.UrlGuardError` when the URL is refused (one that cannot be
+    parsed, one not ``https`` on a non-loopback host, or a host the guard blocks),
+    :class:`GuardedRequestTimeoutError` when the whole call outlasts ``timeout`` seconds, and
+    :class:`GuardedRequestError` on a transport failure, a failed name lookup among them, or a body
+    over ``max_bytes``. ``form`` is sent form-encoded, ``json_body`` as JSON; at most one.
     """
     if form is not None and json_body is not None:
         raise ValueError("guarded_request takes form or json_body, not both")
-    parsed = httpx.URL(url)
+    parsed = _parse_url(url)
     if parsed.scheme != "https" and not (parsed.scheme == "http" and is_loopback_host(parsed.host)):
         raise UrlGuardError(f"refused {parsed.scheme}://{parsed.host}: https is required unless the host is loopback")
     try:

@@ -3,6 +3,8 @@
 (``find_oversized_int``) against a caller-supplied bound.
 """
 
+import pytest
+
 from tai42_kit.utils.data.json_schema_util import (
     INT64_MAX,
     INT64_MIN,
@@ -67,6 +69,12 @@ def test_inject_bounds_walks_objects_arrays_and_anyof():
     assert out["$defs"]["Ref"]["maximum"] == INT64_MAX
 
 
+def test_inject_bounds_walks_definitions_under_both_names():
+    limited = {"type": "integer", "minimum": INT64_MIN, "maximum": INT64_MAX}
+    for keyword in ("$defs", "definitions"):
+        assert inject_int64_bounds({keyword: {"N": {"type": "integer"}}}) == {keyword: {"N": limited}}
+
+
 def test_inject_bounds_covers_nullable_integer_type_list():
     out = inject_int64_bounds({"type": ["integer", "null"]})
     assert out["maximum"] == INT64_MAX
@@ -84,6 +92,18 @@ def test_find_oversized_int_names_nested_path_and_value():
 
 def test_find_oversized_int_in_range_returns_none():
     assert find_oversized_int({"n": INT64_MAX, "m": INT64_MIN}, minimum=INT64_MIN, maximum=INT64_MAX) is None
+
+
+@pytest.mark.parametrize(
+    ("schema", "read"),
+    [
+        ({"type": "array", "contains": {"type": "integer"}}, lambda schema: schema["contains"]),
+        ({"type": "array", "items": [{"type": "integer"}]}, lambda schema: schema["items"][0]),
+    ],
+    ids=["contains", "items-by-place"],
+)
+def test_inject_bounds_reaches_every_place_of_an_array(schema, read):
+    assert read(inject_int64_bounds(schema)) == {"type": "integer", "minimum": INT64_MIN, "maximum": INT64_MAX}
 
 
 def test_find_oversized_int_bound_is_caller_supplied():

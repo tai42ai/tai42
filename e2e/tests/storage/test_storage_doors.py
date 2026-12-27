@@ -25,7 +25,6 @@ from tai42_e2e.content_samples import (
     locked_pdf_message,
     not_loadable_prefix,
     png,
-    ragged_csv_message,
 )
 from tai42_e2e.httpapi import ApiClient
 from tai42_e2e.stack import TaiStack
@@ -178,18 +177,20 @@ async def test_a_pdf_is_a_document_on_both_entry_doors(core_stack: TaiStack, uni
 
 
 @pytest.mark.needs("kind:storage")
-async def test_sql_javascript_and_the_empty_object_are_text_and_the_sql_renders(
+async def test_sql_javascript_an_uneven_csv_and_the_empty_object_are_text_and_the_sql_renders(
     core_stack: TaiStack, uniq: Callable[[str], str]
 ) -> None:
     api = core_stack.api()
     sql_id = f"{uniq('queries')}/lookup.sql"
     script_id = f"{uniq('app')}/greet.js"
     empty_id = f"{uniq('empty')}.txt"
+    uneven_id = f"{uniq('data')}/scores.csv"
     await _upload_text(api, sql_id, SQL)
     await _upload_text(api, script_id, JAVASCRIPT)
     await _upload_text(api, empty_id, "")
+    await _upload_text(api, uneven_id, RAGGED_CSV)
 
-    for resource_id, content in ((sql_id, SQL), (script_id, JAVASCRIPT), (empty_id, "")):
+    for resource_id, content in ((sql_id, SQL), (script_id, JAVASCRIPT), (empty_id, ""), (uneven_id, RAGGED_CSV)):
         stored, template = await _entries(api, resource_id)
         assert (stored["kind"], stored["content"]) == ("text", content)
         assert (template["kind"], template["content"]) == ("text", content)
@@ -207,18 +208,14 @@ async def test_content_an_entry_door_refuses_is_400_on_both_doors(
     api = core_stack.api()
     latin_id = f"{uniq('queries')}/latin.sql"
     locked_id = f"{uniq('docs')}/locked.pdf"
-    ragged_id = f"{uniq('data')}/scores.csv"
     await _upload_bytes(api, latin_id, SQL_LATIN1)
     await _upload_bytes(api, locked_id, locked_pdf())
-    await _upload_text(api, ragged_id, RAGGED_CSV)
 
     for refusal in await _entries(api, latin_id, expect=400):
         assert refusal["error"].startswith(not_loadable_prefix(latin_id))
         assert "is detected as text but is not UTF-8" in refusal["error"]
     locked = {"error": not_loadable_prefix(locked_id) + locked_pdf_message(locked_id)}
     assert await _entries(api, locked_id, expect=400) == (locked, locked)
-    ragged = {"error": not_loadable_prefix(ragged_id) + ragged_csv_message(ragged_id)}
-    assert await _entries(api, ragged_id, expect=400) == (ragged, ragged)
 
 
 @pytest.mark.needs("kind:storage")

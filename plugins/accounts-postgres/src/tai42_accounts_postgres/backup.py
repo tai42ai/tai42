@@ -9,13 +9,10 @@ is exported. ``accounts_sessions`` (live logins) and ``accounts_invites`` (short
 lived pending tokens) are RUNTIME/transient and deliberately excluded, exactly as
 checkpoints and conversation records are excluded from the host's own sections.
 
-RESTORE IS SKIP-ONLY — an existing ``user_id`` is left untouched; only users absent
-on the target are created. This mirrors the access-control section, whose credential
-tokens are likewise "skip-only under every mode" (a credential is never silently
-overwritten by a restore). It also sidesteps a real contract limitation: the import
-mode (``skip``/``overwrite``) lives in the skeleton's backup registry and is not
-exposed on the contract ``AppBackup`` facet, so a contract-facing plugin cannot read
-it — skip (the non-destructive default) is the only mode a plugin can honor correctly.
+RESTORE IS SKIP-ONLY under every import mode — an existing ``user_id`` is left
+untouched; only users absent on the target are created. This mirrors the access-control
+section, whose credential tokens are likewise "skip-only under every mode" (a credential
+is never silently overwritten by a restore).
 To REPLACE an account from a backup, delete it first, then import.
 
 ``password_hash`` is a one-way VERIFIER, not a recoverable secret, so it round-trips
@@ -38,6 +35,7 @@ from psycopg.rows import dict_row
 from tai42_contract.app import tai42_app
 from tai42_contract.backup import BackupSectionReport
 from tai42_kit.backup.payload import payload_timestamp, read_payload_version
+from tai42_kit.backup.report import section_report
 from tai42_kit.clients import PostgresConnectionSettings, client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient, read_connection
 from tai42_kit.db import component_store_settings
@@ -48,6 +46,11 @@ from tai42_accounts_postgres.db import COMPONENT, accounts_store_configured
 # any other version is refused loudly before any write.
 _SECTION = "accounts"
 _VERSION = 2
+
+
+def _user_label(user: object) -> str:
+    """How a report names a payload record: its user id alone, never the record."""
+    return repr(user.get("user_id", "<missing user_id>") if isinstance(user, dict) else "<missing user_id>")
 
 
 class _BackupUserStore:
@@ -83,15 +86,19 @@ class _BackupUserStore:
         ]
 
     async def restore_users(self, users: list[dict[str, Any]]) -> BackupSectionReport:
-        """Create each absent user under its own savepoint (skip-only).
+        """Create each absent user in its own transaction (skip-only).
 
-        An existing ``user_id`` is a clean ``details["skipped_existing"]``; an email that
-        collides with a DIFFERENT existing user is a per-user error rejection (the savepoint
-        rolls it back, counted in ``skipped``), so one bad row never poisons the rest. These
+        An existing ``user_id`` is a clean ``details["skipped_existing"]``; a record the
+        database refuses (an email a DIFFERENT existing user holds, a required value that is
+        null) is a per-user error rejection (its transaction rolls back, counted in ``skipped``), so
+        one bad row never poisons the rest. A failure of the database itself raises, the count of
+        the users created before it kept. An error
+        names the user and the kind of failure, never the record or the database's text, which
+        carry the password hash. These
         are the section's OWN per-entity counts, so the ``skipped_existing`` tally rides
         ``details`` beside the typed ``created``/``skipped``/``errors``.
         """
-        report = BackupSectionReport(details={"skipped_existing": 0})
+        report = section_report(BackupSectionReport(details={"skipped_existing": 0}))
         async with (
             client_ctx(PostgresClient, self._settings) as pool,
             pool.connection() as conn,
@@ -99,10 +106,8 @@ class _BackupUserStore:
             for user in users:
                 try:
                     created = await self._create_if_absent(conn, user)
-                except psycopg.errors.UniqueViolation as exc:
-                    # An email already held by a different user_id — loud per-user
-                    # rejection, the rest still restore.
-                    report.errors.append(f"user {user.get('user_id')!r}: {exc.diag.constraint_name or exc}")
+                except psycopg.IntegrityError as exc:
+                    report.errors.append(f"user {_user_label(user)}: {exc.diag.constraint_name or type(exc).__name__}")
                     report.skipped += 1
                     continue
                 except (
@@ -118,12 +123,11 @@ class _BackupUserStore:
                     psycopg.ProgrammingError,
                     psycopg.DataError,
                 ) as exc:
-                    # All contained per user — an escape here rolls back the WHOLE
-                    # restore txn, losing every created sibling and the report. The
-                    # message names the user_id only, never the full record (it
-                    # carries the password hash and email).
-                    uid = user.get("user_id", "<missing user_id>") if isinstance(user, dict) else repr(user)
-                    report.errors.append(f"malformed user record {uid!r}: {type(exc).__name__}: {exc}")
+                    # All contained per user — an escape here loses the report and
+                    # every user after this one.
+                    kind = type(exc).__name__
+                    detail = kind if isinstance(exc, psycopg.Error) else f"{kind}: {exc}"
+                    report.errors.append(f"malformed user record {_user_label(user)}: {detail}")
                     report.skipped += 1
                     continue
                 if created:

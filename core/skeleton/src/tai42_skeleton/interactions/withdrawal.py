@@ -113,8 +113,9 @@ async def cancel_session_ask(r: Any, store: InteractionStore, state: Interaction
         continuation_first_attempt_at_ms=due_first_attempt_at_ms,
     )
     if withdrawn:
-        await fire_continuation_after_claim(r, store, state.request, response)
+        # The channel's hold ends before the run goes on, so its next question finds the conversation free.
         await complete_owed_settle(r, store, interaction_id)
+        await fire_continuation_after_claim(r, store, state.request, response)
     return withdrawn
 
 

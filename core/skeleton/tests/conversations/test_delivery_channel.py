@@ -11,7 +11,7 @@ import asyncio
 import json
 import logging
 import time
-from typing import Literal
+from typing import Literal, cast
 
 import pytest
 from tai42_contract.channels import ChannelTemplate, SendOutcome
@@ -25,6 +25,8 @@ from tai42_contract.conversations import (
 from tai42_contract.interactions.models import MediaItem, MediaKind
 from tai42_kit.time_testing import poll_until
 from tests._fakes.addressing_channels import AddressingChannel
+from tests._fakes.reply_texts import reply_texts_in
+from tests._fakes.target_configs import NoTargetConfigs
 
 from tai42_skeleton.conversations import cache as cache_module
 from tai42_skeleton.conversations import delivery as delivery_module
@@ -36,6 +38,7 @@ from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStat
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.session_replies import SESSION_REPLY_PRINCIPAL
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.target_config import ConversationTargetConfigStore
 from tai42_skeleton.conversations.turn import outcome as outcome_module
 
 from .conftest import (
@@ -104,7 +107,7 @@ def _wire_channel(monkeypatch, channel) -> None:
     monkeypatch.setattr(delivery_module, "tai42_app", _FakeApp(channel))
 
 
-def _channel_route(reply_texts: ReplyTexts | None = None) -> ConversationRoute:
+def _channel_route(reply_texts: ReplyTexts | None = None, locale: str | None = None) -> ConversationRoute:
     return ChannelConversationRoute(
         owner="svc",
         route_name="line",
@@ -115,6 +118,7 @@ def _channel_route(reply_texts: ReplyTexts | None = None) -> ConversationRoute:
         our_identity="+15550001111",
         runs_as_fingerprint="fp-1",
         reply_texts=reply_texts,
+        locale=locale,
     )
 
 
@@ -125,6 +129,7 @@ class _FakeRouteManager(FakeManager):
     def __init__(self, route: ConversationRoute | None) -> None:
         super().__init__()
         self.route = route
+        self.target_configs = cast(ConversationTargetConfigStore, NoTargetConfigs())
 
     async def get_route(self, name: str) -> ConversationRoute | None:
         return self.route
@@ -273,7 +278,7 @@ async def test_a_refusal_notice_uses_the_route_reply_texts_error_when_set(
     one — the SAME uniform text the failed park-completion path delivers — not the built-in
     default."""
     spanish = "Lo sentimos, no pudimos entregar la respuesta."
-    route_manager.route = _channel_route(reply_texts=ReplyTexts(error=spanish))
+    route_manager.route = _channel_route(reply_texts=reply_texts_in("es", error=spanish), locale="es")
     monkeypatch.setenv("CONVERSATIONS_MAX_OUTBOUND_CHUNKS", "3")
     store = ConversationRecordStore(ConversationsSettings())
     channel = ScriptedSendChannel()
@@ -470,7 +475,7 @@ async def test_a_refusal_notice_falls_back_and_logs_when_the_route_lookup_faults
 
     assert (await stored_record(store, "m-routefault")).delivery_status is DeliveryStatus.FAILED
     assert channel.sends == [outcome_module._ERROR_ANSWER_TEXT]
-    assert any("could not resolve route" in r.message and r.levelno == logging.ERROR for r in caplog.records)
+    assert any("could not read route" in r.message and r.levelno == logging.ERROR for r in caplog.records)
 
 
 async def test_a_ledger_claiming_more_than_the_answer_refuses_loudly(monkeypatch, delivery_redis, store):
@@ -1282,7 +1287,7 @@ async def test_an_undrawable_part_notice_is_the_route_reply_texts_error(
 ):
     """The notice for an undrawable part is the route's ``reply_texts.error`` when it sets one."""
     spanish = "Lo sentimos, no pudimos entregar la respuesta."
-    route_manager.route = _channel_route(reply_texts=ReplyTexts(error=spanish))
+    route_manager.route = _channel_route(reply_texts=reply_texts_in("es", error=spanish), locale="es")
     parts = [AnswerPart(message="hello"), AnswerPart(message="fill this in", schema=_UNDRAWABLE_FORM)]
     await create_record(store, answered_parts_record("m-undrawable-es", parts))
     channel = FormFakeChannel()

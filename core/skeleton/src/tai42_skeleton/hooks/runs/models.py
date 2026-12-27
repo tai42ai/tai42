@@ -14,7 +14,7 @@ from typing import Any, Literal, cast
 from tai42_contract.states import StateBinding, StateContext
 from tai42_kit.utils.keyset_paging import decode_cursor, pack_cursor
 
-from tai42_skeleton.utils.finite_json import finite_json
+from tai42_skeleton.utils.finite_json import readable_json
 from tai42_skeleton.utils.sorted_set_keyset import SortedSetPosition
 
 HookRunStatus = Literal["pending", "running", "failed"]
@@ -168,12 +168,15 @@ class HookRun:
     reclaimed: bool = field(default=False, compare=False)
 
     def to_fields(self) -> dict[str, str]:
-        """The job's hash fields; an absent value is left out."""
+        """The job's hash fields; an absent value is left out.
+
+        A payload that could not be read back raises :class:`~tai42_skeleton.utils.finite_json.UnstorableJsonError`.
+        """
         fields: dict[str, str] = {
             "id": self.id,
             "topic": self.topic,
             "hook": self.hook,
-            "payload": finite_json(self.payload, f"the payload of hook job {self.id!r}"),
+            "payload": readable_json(self.payload, f"the payload of hook job {self.id!r}"),
             "status": self.status,
             "attempts": str(self.attempts),
             "next_attempt_at": repr(self.next_attempt_at),

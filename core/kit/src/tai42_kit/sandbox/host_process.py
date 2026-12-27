@@ -136,6 +136,8 @@ class _PipeProtocol(asyncio.SubprocessProtocol):
         self._close_at_exit = False
         self._killed = False
         self._stdin_cut: SandboxError | None = None
+        # Whether a process the child started still held its stdin, open here, at an exit the kit's kill did not cause.
+        self._stdin_held_at_exit = False
 
     def connection_made(self, transport: asyncio.BaseTransport) -> None:
         # ``loop.subprocess_exec`` connects this protocol to its subprocess transport.
@@ -212,14 +214,25 @@ class _PipeProtocol(asyncio.SubprocessProtocol):
         if stdin is None:
             return
         unwritten = stdin.get_write_buffer_size()
-        if unwritten and not self._killed and _has_a_reader(stdin):
-            self._stdin_cut = SandboxError(
-                f"sandbox exec stdin was cut: the exec exited with code {self._transport.get_returncode()} "
-                f"while a process it started still held its stdin, with {byte_count_text(unwritten)} of its input"
-                " unwritten"
-            )
-        if not stdin.is_closing() or unwritten:
-            stdin.abort()
+        if stdin.is_closing() and not unwritten:
+            return
+        self._stdin_held_at_exit = not self._killed and _has_a_reader(stdin)
+        if unwritten and self._stdin_held_at_exit:
+            self._stdin_cut = self._cut_error(self._transport, unwritten)
+        stdin.abort()
+
+    @staticmethod
+    def _cut_error(transport: asyncio.SubprocessTransport, unwritten: int) -> SandboxError:
+        return SandboxError(
+            f"sandbox exec stdin was cut: the exec exited with code {transport.get_returncode()} "
+            f"while a process it started still held its stdin, with {byte_count_text(unwritten)} of its input"
+            " unwritten"
+        )
+
+    async def cut_after_exit(self, transport: asyncio.SubprocessTransport, unwritten: int) -> SandboxError | None:
+        """The cut that ``unwritten`` bytes given once the child had exited are, or ``None`` where nothing read them."""
+        await asyncio.shield(self.exited)
+        return self._cut_error(transport, unwritten) if self._stdin_held_at_exit else None
 
     def note_kill(self) -> None:
         """Record that the kit is killing the child: input its exit leaves unwritten was not cut by the exec."""
@@ -444,14 +457,19 @@ class HostProcess:
         process held its stdin, chose not to read the rest: the feed stops there and the child's
         output and exit code stand. A child that exited while a process it started still held its
         stdin leaves the rest unwritten: the feed stops there too, and the end of the output
-        raises that cut (:meth:`next_output`). Any other failed write raises, as :meth:`write`
-        does.
+        raises that cut (:meth:`next_output`). One that exited so before the feed began raises the
+        cut here. Any other failed write raises, as :meth:`write` does.
         """
+        exited_before = self.returncode is not None
         try:
             await self.write(data)
         except SandboxError:
             if not await self._stdin_closed_by_the_child():
                 raise
+            if exited_before and data:
+                cut = await self._protocol.cut_after_exit(self._transport, len(data))
+                if cut is not None:
+                    raise cut from None
         self.close_stdin()
 
     async def _stdin_closed_by_the_child(self) -> bool:

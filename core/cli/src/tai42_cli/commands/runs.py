@@ -47,7 +47,9 @@ def list_runs(
         typer.Option(
             "--interaction",
             help=(
-                "Filter your own runs to one park lifecycle by interaction id (the parked run and every resume of it)."
+                "Filter your own runs to one park lifecycle by interaction id (the parked run and every resume of it). "
+                "A run keeps the first question it carries: one resumed from a question and stopped on another stays "
+                "under the first, and the second question's id finds only the runs of its own answer."
             ),
         ),
     ] = None,
@@ -56,10 +58,18 @@ def list_runs(
         typer.Option("--outcome", help="Filter to one outcome: running, success, error, parked, or aborted."),
     ] = None,
     from_: Annotated[
-        str | None, typer.Option("--from", help="Inclusive lower bound on the run start as an ISO-8601 instant.")
+        str | None,
+        typer.Option(
+            "--from",
+            help="Inclusive lower bound on the run start as an ISO-8601 instant with its zone (Z or an offset).",
+        ),
     ] = None,
     to: Annotated[
-        str | None, typer.Option("--to", help="Inclusive upper bound on the run start as an ISO-8601 instant.")
+        str | None,
+        typer.Option(
+            "--to",
+            help="Inclusive upper bound on the run start as an ISO-8601 instant with its zone (Z or an offset).",
+        ),
     ] = None,
     cursor: PageCursor = None,
     page_size: Annotated[int | None, typer.Option("--page-size", help="Rows per page.")] = None,

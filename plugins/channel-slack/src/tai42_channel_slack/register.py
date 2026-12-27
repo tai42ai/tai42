@@ -2,7 +2,7 @@
 
 Importing this module registers :class:`SlackChannel` under ``"slack"`` and
 imports :mod:`tai42_channel_slack.inbound` so both inbound doors register too.
-The manifest names this package in ``channel_modules``; importing the package
+The manifest names this module in ``channel_modules``; importing the package
 ``__init__`` alone does NOT register (library use).
 
 The Events API Request URL is configured once in the Slack app dashboard, not per

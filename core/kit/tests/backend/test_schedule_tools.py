@@ -215,6 +215,22 @@ async def test_update_refuses_an_interval_whose_first_run_is_no_date_keeping_the
     assert store.schedules["s1"] == before
 
 
+@pytest.mark.parametrize(
+    ("new_schedule", "key"),
+    [
+        ({"type": "crontab", "expr": "0 9 * * *"}, "expr"),
+        ({"type": "interval", "every": 5, "unit": "hours"}, "unit"),
+    ],
+)
+async def test_update_refuses_a_misspelled_cadence_key_keeping_the_schedule(
+    tools: SurfaceTools, store: FakeStore, new_schedule: dict[str, object], key: str
+) -> None:
+    before = store.seed("s1")
+    with pytest.raises(ValueError, match=rf"schedule key '{key}'"):
+        await tools["backend_update_schedule"]("s1", new_schedule=new_schedule)
+    assert store.schedules["s1"] == before
+
+
 async def test_update_takes_the_first_and_the_last_second_a_next_run_can_be(
     tools: SurfaceTools, store: FakeStore
 ) -> None:

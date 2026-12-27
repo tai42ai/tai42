@@ -84,7 +84,7 @@ async def test_a_waited_for_resume_whose_thread_stays_busy_is_refused_and_its_an
     monkeypatch.setattr(
         thread_lease, "interactions_settings", lambda: SimpleNamespace(idle_ttl_seconds=next(bounds, 5))
     )
-    await platform.stores.redis.set(drive_key("t"), "another worker", px=300)
+    await platform.stores.redis.set(drive_key("t"), "another worker")
     platform.stores.script()
     with pytest.raises(ThreadBusyError) as raised:
         await platform.resume(question, "blue")

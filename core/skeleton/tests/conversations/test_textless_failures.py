@@ -93,6 +93,7 @@ async def test_a_pairing_turn_that_raises(conversations_env: Any, monkeypatch: p
         pairing.Redeem("LINK-ABCDEFGH"),
         None,
         pairing_channel_route(),
+        (),
     )
     assert isinstance(outcome, _FailedOutcome)
     assert outcome.error == f"pairing turn error: {type(error).__name__}"
@@ -144,8 +145,12 @@ async def test_an_answer_s_media_that_is_refused(monkeypatch: pytest.MonkeyPatch
         raise MediaRefusedError("")
 
     details: list[str] = []
+
+    async def refused_answer(record: Any, route: Any, detail: str, parts: Any) -> None:
+        details.append(detail)
+
     monkeypatch.setattr(answer_media, "claimed_message_media", refusing)
-    monkeypatch.setattr(answer_media, "_refused_answer", lambda record, route, detail, parts: details.append(detail))
+    monkeypatch.setattr(answer_media, "_refused_answer", refused_answer)
     record = SimpleNamespace(answer_parts=[], message_id="m-1", route_name="line-a")
 
     async def write(written: Any) -> None:

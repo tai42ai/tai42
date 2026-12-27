@@ -15,7 +15,6 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from psycopg.errors import CheckViolation, UniqueViolation
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tests._store_sql import execute_store_sql
 
@@ -25,9 +24,9 @@ from tai42_skeleton.connectors.oauth.registration import RegisteredClient
 from tai42_skeleton.connectors.store.backup import export_connector_oauth_clients, import_connector_oauth_clients
 from tai42_skeleton.connectors.store.client_store import ConnectorClientStore, client_aad, open_row
 from tai42_skeleton.connectors.store.reencrypt import reencrypt_connection_tokens
-from tai42_skeleton.db import skeleton_entry
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 from .conftest import TEST_KEK_B64
 
 pytestmark = pytest.mark.integration
@@ -41,7 +40,7 @@ CALLBACK = "https://app.example.com/oauth-bridge.html"
 async def connector() -> AsyncIterator[str]:
     require_real_pg("the real table, its constraints and bytea")
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     token = f"conn-it-{uuid.uuid4().hex[:12]}"
     yield token
     await execute_store_sql("DELETE FROM connector_oauth_clients WHERE connector_id LIKE %s", (f"{token}%",))

@@ -1,4 +1,4 @@
-"""The dispatch surface the host and every execution backend must agree on."""
+"""The settings an execution backend dispatches tools by, and the one of them the host shares."""
 
 from typing import ClassVar
 
@@ -7,21 +7,16 @@ from pydantic import Field
 from tai42_kit.settings import TaiBaseSettings
 
 
-class BackendDispatchSettings(TaiBaseSettings):
-    """The three fields tool dispatch needs both sides to name identically.
-
-    They are the env key the resolved manifest is exported under, the dispatch job budget, and
-    the kwarg name carrying the target tool name into a queued job.
+class BackendManifestSettings(TaiBaseSettings):
+    """The env key the resolved manifest is exported under: the one value the host and a backend share.
 
     Mixed into each side's own env group rather than shared as one group, so the
-    NAMES, DEFAULTS and RELOAD CLASSES are declared once while each side keeps
+    NAME, DEFAULT and RELOAD CLASS are declared once while each side keeps
     its own ``env_prefix`` (``model_config`` merges down the MRO, so the
-    subclass's prefix wins and the env surface is unchanged).
+    subclass's prefix wins).
 
-    ``manifest_key`` and ``tool_name_arg`` pin wiring built at boot — a forked
-    child reads the env key it was given and a queued job carries the kwarg name
-    the producer used — so a change converges through a process recycle, not an
-    in-process flip.
+    It pins wiring built at boot — a forked child reads the env key it was given — so a
+    change converges through a process recycle, not an in-process flip.
     """
 
     # Abstract group — its field names are unprefixed and it claims no env of its
@@ -37,6 +32,21 @@ class BackendDispatchSettings(TaiBaseSettings):
             "execution backend must use the same name."
         ),
     )
+
+
+class BackendDispatchSettings(BackendManifestSettings):
+    """The fields every execution backend dispatches tools by, mixed into its own env group.
+
+    Beside the ``manifest_key`` the host shares, they are the backend's alone: the dispatch job
+    budget, and the kwarg name carrying the target tool name into a queued job.
+
+    ``tool_name_arg`` pins wiring built at boot — a queued job carries the kwarg name the
+    producer used — so a change converges through a process recycle, not an in-process flip.
+    """
+
+    # Abstract like its base; the flag is each class's own.
+    registry_exclude: ClassVar[bool] = True
+
     task_timeout: int = Field(
         default=300,
         gt=0,
@@ -52,7 +62,7 @@ class BackendDispatchSettings(TaiBaseSettings):
         default="backend_tool_name",
         json_schema_extra={"reload": "recycle"},
         description=(
-            "Name of the job argument that carries the target tool's name into a queued job; the host and every "
-            "execution backend must use the same name."
+            "Name of the job argument that carries the target tool's name into a queued job; every process that "
+            "queues or runs the backend's jobs must use the same name."
         ),
     )

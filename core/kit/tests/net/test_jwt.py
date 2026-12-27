@@ -10,9 +10,11 @@ from __future__ import annotations
 import base64
 import json
 import time
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 import pytest
+from joserfc import jws
 from joserfc import jwt as joserfc_jwt
 from joserfc.jwk import RSAKey
 
@@ -25,6 +27,8 @@ from tai42_kit.net.jwt import (
     looks_like_jwt,
     verify_jwt,
 )
+
+from .conftest import UNPACKED_BYTES, EncodedServer, peak_memory_of
 
 
 def _make_key(kid: str) -> RSAKey:
@@ -140,6 +144,17 @@ async def test_fetch_discovery_size_cap(oidc_server: Any) -> None:
         await fetch_discovery(oidc_server.base_url, max_bytes=100)
 
 
+async def test_fetch_discovery_refuses_a_compressed_body_before_it_is_unpacked_whole(
+    unpacking_server: EncodedServer,
+) -> None:
+    async def _fetch() -> None:
+        with pytest.raises(JwksFetchError, match="size cap"):
+            await fetch_discovery(unpacking_server.base_url)
+
+    assert await peak_memory_of(_fetch) < UNPACKED_BYTES // 4
+    assert unpacking_server.accepted == ["gzip, deflate"]
+
+
 async def test_fetch_discovery_bad_status(oidc_server: Any) -> None:
     oidc_server.set_route("/.well-known/openid-configuration", status=500, body=b"boom")
     with pytest.raises(JwksFetchError, match="status 500"):
@@ -148,7 +163,7 @@ async def test_fetch_discovery_bad_status(oidc_server: Any) -> None:
 
 async def test_fetch_discovery_bad_json(oidc_server: Any) -> None:
     oidc_server.set_route("/.well-known/openid-configuration", body=b"not json")
-    with pytest.raises(JwksFetchError, match="not valid JSON"):
+    with pytest.raises(JwksFetchError, match="failed: JSONDecodeError"):
         await fetch_discovery(oidc_server.base_url)
 
 
@@ -196,9 +211,8 @@ async def test_fetch_discovery_non_string_end_session_endpoint(oidc_server: Any)
 
 
 async def test_fetch_discovery_transport_error() -> None:
-    # A closed loopback port: the connection is refused, surfacing as a typed
-    # transport error rather than a raw httpx exception.
-    with pytest.raises(JwksFetchError, match="Transport error"):
+    # A closed loopback port: the connection is refused.
+    with pytest.raises(JwksFetchError, match="failed: ConnectError"):
         await fetch_discovery("http://127.0.0.1:1", timeout=1.0)
 
 
@@ -246,6 +260,24 @@ async def test_jwks_cache_unknown_kid_within_cooldown_no_refetch(oidc_server: An
     assert oidc_server.requests.count("/jwks") == 2
 
 
+async def test_jwks_cache_unknown_kid_after_a_failed_refetch_is_a_fetch_failure(oidc_server: Any) -> None:
+    k1 = _make_key("k1")
+    oidc_server.set_json("/jwks", _jwks(k1))
+    cache = JwksCache(f"{oidc_server.base_url}/jwks")
+    await cache.get_key("k1", "RS256")
+
+    # The refetch the unknown kid forces fails, so the issuer never answered for a newer key.
+    oidc_server.set_route("/jwks", status=500)
+    with pytest.raises(JwksFetchError, match="status 500"):
+        await cache.get_key("k2", "RS256")
+
+    # Inside the cooldown nothing is fetched, and the unknown kid is still not judged.
+    with pytest.raises(JwksFetchError, match="refetch failed"):
+        await cache.get_key("k2", "RS256")
+    assert oidc_server.requests.count("/jwks") == 2
+    assert (await cache.get_key("k1", "RS256")).kid == "k1"
+
+
 async def test_jwks_cache_ttl_refresh(oidc_server: Any) -> None:
     k1 = _make_key("k1")
     oidc_server.set_json("/jwks", _jwks(k1))
@@ -256,11 +288,98 @@ async def test_jwks_cache_ttl_refresh(oidc_server: Any) -> None:
     assert oidc_server.requests.count("/jwks") == 2
 
 
+@pytest.mark.parametrize(
+    "odd_key",
+    [
+        {"kty": "EC", "crv": "BP-256", "x": "AAAA", "y": "AAAA", "kid": "odd"},
+        {"kty": "AKP", "alg": "ML-DSA-44", "pub": "AAAA", "kid": "odd"},
+        {"kty": "RSA", "kid": "odd"},
+        "not a key",
+    ],
+)
+async def test_an_unusable_key_is_passed_over_with_a_log_line_and_the_others_work(
+    oidc_server: Any, caplog: pytest.LogCaptureFixture, odd_key: Any
+) -> None:
+    good = _make_key("k1")
+    oidc_server.set_json("/jwks", {"keys": [odd_key, *_jwks(good)["keys"]]})
+    cache = JwksCache(f"{oidc_server.base_url}/jwks")
+    token = _sign(good, _valid_claims(), kid="k1")
+    with caplog.at_level("WARNING", logger="tai42_kit.net.jwt"):
+        claims = await verify_jwt(token, jwks=cache, issuer="https://issuer.test", audience="client-1")
+    assert claims["sub"] == "subject-1"
+    [line] = [r.getMessage() for r in caplog.records if r.name == "tai42_kit.net.jwt"]
+    assert "passed over" in line
+
+
+@pytest.mark.parametrize("document", [{}, {"keys": []}, {"keys": "k1"}, {"keys": {"kid": "k1"}}])
+async def test_a_document_that_holds_no_key_is_not_a_key_set(oidc_server: Any, document: dict[str, Any]) -> None:
+    oidc_server.set_json("/jwks", document)
+    with pytest.raises(JwksFetchError, match="not a valid key set"):
+        await JwksCache(f"{oidc_server.base_url}/jwks").get_key("k1", "RS256")
+
+
 async def test_jwks_cache_malformed_document(oidc_server: Any) -> None:
     oidc_server.set_json("/jwks", {"keys": [{"kty": "RSA", "kid": "broken"}]})
     cache = JwksCache(f"{oidc_server.base_url}/jwks")
     with pytest.raises(JwksFetchError, match="not a valid key set"):
         await cache.get_key("broken", "RS256")
+
+
+# --- what a fetch cannot read or reach ---------------------------------------
+
+
+async def _fetch_discovery(address: str) -> None:
+    await fetch_discovery(address)
+
+
+async def _fetch_key_set(address: str) -> None:
+    await JwksCache(address).get_key("k1", "RS256")
+
+
+@pytest.mark.parametrize(
+    ("fetch", "path"),
+    [
+        pytest.param(_fetch_discovery, "/.well-known/openid-configuration", id="discovery"),
+        pytest.param(_fetch_key_set, "", id="key-set"),
+    ],
+)
+@pytest.mark.parametrize(
+    "body",
+    [
+        pytest.param("<p>gewartet für kurze Zeit</p>".encode("latin-1"), id="not-utf-8"),
+        pytest.param(b'{"keys":' + b"9" * 5_000 + b"}", id="integer-past-the-digit-limit"),
+        pytest.param(b"[" * 60_000, id="nested-past-the-parsers-depth"),
+    ],
+)
+async def test_a_document_that_cannot_be_read_is_a_fetch_failure(
+    oidc_server: Any, fetch: Callable[[str], Awaitable[None]], path: str, body: bytes
+) -> None:
+    address = f"{oidc_server.base_url}/issuer"
+    oidc_server.set_route(f"/issuer{path}", body=body)
+    with pytest.raises(JwksFetchError):
+        await fetch(address)
+    assert oidc_server.requests == [f"/issuer{path}"]
+
+
+@pytest.mark.parametrize(
+    "fetch", [pytest.param(_fetch_discovery, id="discovery"), pytest.param(_fetch_key_set, id="key-set")]
+)
+@pytest.mark.parametrize(
+    "address",
+    [
+        pytest.param("https://[bad", id="unclosed-bracket"),
+        pytest.param("https://\u2100.test", id="host-refused-by-normalization"),
+        pytest.param("https://issuer.test:port", id="port-not-a-number"),
+        pytest.param("https://issuer.test/\x00", id="control-character"),
+        pytest.param("https://issuer.test/\ud800", id="lone-surrogate"),
+        pytest.param("https://xn--a", id="malformed-punycode-host"),
+    ],
+)
+async def test_an_address_that_cannot_be_fetched_is_a_fetch_failure(
+    fetch: Callable[[str], Awaitable[None]], address: str
+) -> None:
+    with pytest.raises(JwksFetchError):
+        await fetch(address)
 
 
 # --- verify_jwt -------------------------------------------------------------
@@ -357,6 +476,37 @@ async def test_verify_jwt_malformed_header(jwks_cache: JwksCache) -> None:
     token = f"{_b64url(b'not-json')}.{_b64url(b'x')}.{_b64url(b'sig')}"
     with pytest.raises(JwtVerifyError, match="header is not valid base64url JSON"):
         await verify_jwt(token, jwks=jwks_cache, issuer="https://issuer.test", audience="client-1")
+
+
+async def test_verify_jwt_header_nested_past_the_parsers_depth(jwks_cache: JwksCache) -> None:
+    header = base64.urlsafe_b64encode(b"[" * 100_000).rstrip(b"=").decode()
+    with pytest.raises(JwtVerifyError, match="header is not valid base64url JSON"):
+        await verify_jwt(f"{header}.e30.sig", jwks=jwks_cache, issuer="https://issuer.test", audience="client-1")
+
+
+def _unsigned(crit: Any) -> str:
+    header = json.dumps({"alg": "RS256", "kid": "k1", "crit": crit}).encode()
+    return f"{_b64url(header)}.{_b64url(b'{}')}.{_b64url(b'sig')}"
+
+
+@pytest.mark.parametrize(
+    "token_for",
+    [
+        pytest.param(lambda _key: _unsigned(5), id="crit-number"),
+        pytest.param(lambda _key: _unsigned(None), id="crit-null"),
+        pytest.param(lambda _key: _unsigned([5]), id="crit-list-of-a-number"),
+        pytest.param(lambda _key: _unsigned([[]]), id="crit-list-of-a-list"),
+        pytest.param(
+            lambda key: jws.serialize_compact({"alg": "RS256", "kid": "k1"}, b"[" * 40_000 + b"]" * 40_000, key),
+            id="signed-payload-nested-past-the-parsers-depth",
+        ),
+    ],
+)
+async def test_verify_jwt_refuses_a_token_the_library_cannot_read(
+    jwks_cache: JwksCache, issuer_key: RSAKey, token_for: Callable[[RSAKey], str]
+) -> None:
+    with pytest.raises(JwtVerifyError):
+        await verify_jwt(token_for(issuer_key), jwks=jwks_cache, issuer="https://issuer.test", audience="client-1")
 
 
 async def test_verify_jwt_header_not_object(jwks_cache: JwksCache) -> None:

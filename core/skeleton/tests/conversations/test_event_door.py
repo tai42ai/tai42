@@ -469,8 +469,8 @@ async def test_event_on_a_linked_person_thread_never_writes_greets_or_classifies
         async def get_person(self, *args, **kwargs):
             return await self._inner.get_person(*args, **kwargs)
 
-        async def get_by_id(self, *args, **kwargs):
-            return await self._inner.get_by_id(*args, **kwargs)
+        async def get_by_id_or_survivor(self, *args, **kwargs):
+            return await self._inner.get_by_id_or_survivor(*args, **kwargs)
 
     serve_stores(manager, persons=_SpyStore(manager.persons))
     real_classify = target_module.classify

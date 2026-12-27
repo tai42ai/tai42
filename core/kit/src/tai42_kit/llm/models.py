@@ -17,8 +17,8 @@ that first call with ``TypeError``, before any request is sent.
 
 import asyncio
 import copy
-from collections.abc import Mapping
-from functools import lru_cache
+import re
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from langchain_core.language_models import BaseChatModel
@@ -27,14 +27,17 @@ from pydantic import BaseModel
 from tai42_contract.tools import TOOL_NAME_MAX_LEN
 
 from tai42_kit.llm._carry import (
+    NO_KEY,
     carried,
-    client_option_taken,
     declared_names,
+    field_names,
+    is_blank,
     parameters,
     refuse,
     refuse_twice,
     set_client_option,
 )
+from tai42_kit.llm._model_cache import ModelCache
 from tai42_kit.llm._provider_build import Connection, ProviderBuild, declared, provider_build
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 from tai42_kit.llm.image_blocks import image_handing_class
@@ -50,7 +53,6 @@ from tai42_kit.utils.data.json_schema_util import (
     has_numeric_constraint,
     has_open_additional_properties,
     has_ref_with_allof,
-    has_string_length_or_pattern,
     iter_schema_nodes,
     native_representability_reason,
 )
@@ -73,12 +75,14 @@ def check_tool_name(name: str) -> None:
 
 
 async def get_llm_async(provider: str, **kwargs) -> BaseChatModel:
-    """Build the chat model for ``provider`` in a worker thread, off the event loop."""
-    return await asyncio.to_thread(get_llm, provider=provider, **kwargs)
+    """Build (or return the running loop's cached) chat model for ``provider`` in a worker thread, off the loop."""
+    return await asyncio.to_thread(_llm_from, _cached_llm.here(), provider, kwargs)
 
 
 def get_llm(provider: str, **kwargs) -> BaseChatModel:
     """Build (or return the cached) chat model for ``provider`` with the given kwargs.
+
+    A model is kept for the event loop it was asked for on.
 
     A set ``reasoning_effort`` is validated against the built model's declared
     capability after construction: the generic effort lever reaches the provider
@@ -86,12 +90,18 @@ def get_llm(provider: str, **kwargs) -> BaseChatModel:
     here (see :func:`_validate_reasoning_effort`) rather than failing opaquely on the
     wire.
     """
-    llm = _cached_llm(provider, KwargsCacheKey(kwargs))
+    return _llm_from(_cached_llm.here(), provider, kwargs)
+
+
+def _llm_from(
+    cached: Callable[[str, KwargsCacheKey], BaseChatModel], provider: str, kwargs: dict[str, Any]
+) -> BaseChatModel:
+    llm = cached(provider, KwargsCacheKey(kwargs))
     _validate_reasoning_effort(llm, kwargs.get("reasoning_effort"))
     return llm
 
 
-@lru_cache(maxsize=64)
+@ModelCache
 def _cached_llm(provider: str, kwargs_key: KwargsCacheKey) -> BaseChatModel:
     # The caller's original kwargs flow to the constructor untouched (no JSON
     # round trip); secrets are unwrapped only at this seam.
@@ -129,10 +139,14 @@ def _mistral_class() -> type[Any]:
 
 
 def _build_mistral_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
-    # The chat model declares ``max_concurrent_requests`` but never reads it.
-    return _chat_model_class("mistral", cls)(
-        **carried("mistral", kwargs, cls, None, unsent=frozenset({"max_concurrent_requests"}))
-    )
+    # The chat model declares ``max_concurrent_requests`` but never reads it, and its API takes no
+    # ``api_version``, which it would write into the request body.
+    unsent = frozenset({"max_concurrent_requests", "api_version"})
+    chat: Any = _chat_model_class("mistral", cls)(**carried("mistral", kwargs, cls, None, unsent=unsent))
+    # The chat model has a temperature of its own and takes no null one; only a given one is sent.
+    if "temperature" not in chat.model_fields_set:
+        chat.temperature = None
+    return chat
 
 
 def _openai_class() -> type[Any]:
@@ -142,9 +156,15 @@ def _openai_class() -> type[Any]:
 
 
 def _build_openai_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
+    from openai import Timeout
+
     # The chat model streams no usage figures under a base URL unless asked to.
-    kwargs = {"stream_usage": True, **kwargs}
-    return _chat_model_class("openai", cls)(**carried("openai", kwargs, cls, _openai_call_parameters))
+    built = carried("openai", {"stream_usage": True, **kwargs}, cls, _openai_call_parameters)
+    # Given a plain timeout, the chat model takes its HTTP clients from a process-wide cache, one for every event
+    # loop; a ``Timeout``, which has no hash, gets it clients of its own.
+    timeout = next((name for name in field_names(cls, "timeout") if name in built), "timeout")
+    built[timeout] = Timeout(built.get(timeout))
+    return _chat_model_class("openai", cls)(**built)
 
 
 def _google_class() -> type[Any]:
@@ -154,7 +174,8 @@ def _google_class() -> type[Any]:
 
 
 def _build_google_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
-    # The chat model declares ``model_kwargs`` but never sends it.
+    # The chat model declares ``model_kwargs`` but never sends it, and has a temperature of its own.
+    kwargs = {"temperature": None, **kwargs}
     return _chat_model_class("google", cls)(
         **carried("google", kwargs, cls, frozenset(), unsent=frozenset({"model_kwargs"}))
     )
@@ -185,11 +206,21 @@ def _xai_class() -> type[Any]:
     return ChatXAI
 
 
+# Connection settings inherited from the OpenAI chat model that xAI's client build never reads.
+_XAI_UNREAD = frozenset(
+    {
+        "openai_api_base",
+        "openai_api_key",
+        "openai_organization",
+        "organization",
+        "openai_proxy",
+        "http_socket_options",
+    }
+)
+
+
 def _build_xai_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
-    # ``openai_proxy`` is inherited from the OpenAI chat model; xAI's client build never reads it.
-    return _chat_model_class("xai", cls)(
-        **carried("xai", kwargs, cls, _openai_call_parameters, unsent=frozenset({"openai_proxy"}))
-    )
+    return _chat_model_class("xai", cls)(**carried("xai", kwargs, cls, _openai_call_parameters, unsent=_XAI_UNREAD))
 
 
 def _ollama_class() -> type[Any]:
@@ -261,6 +292,13 @@ def _renamed(provider: str, kwargs: dict[str, Any], names: dict[str, str]) -> di
 _OLLAMA_NAMES = {"max_tokens": "num_predict", "reasoning_effort": "reasoning"}
 
 
+def chat_setting_names(provider: str, name: str) -> frozenset[str]:
+    """Every name ``provider``'s chat build takes the setting ``name`` under."""
+    renamed = _OLLAMA_NAMES if provider == "ollama" else {}
+    names = field_names(chat_build(provider).import_class(), renamed.get(name, name)) | {name}
+    return names | {flat for flat, own in renamed.items() if own in names}
+
+
 def _build_ollama_chat(cls: type[Any], kwargs: dict[str, Any]) -> BaseChatModel:
     """A ``ChatOllama`` built from flat settings.
 
@@ -299,7 +337,8 @@ def _ollama_client_options(provider: str, kwargs: dict[str, Any]) -> None:
     them, set here too so that a per-client override holding its own headers keeps them. The same option
     set another way — in ``client_kwargs`` or a per-client ``sync_client_kwargs`` / ``async_client_kwargs``
     (header names compared without letter case), or as both an ``api_key`` and address credentials — is
-    refused as given twice, so the sync and the async client never send different values.
+    refused as given twice, so the sync and the async client never send different values. The stand-in
+    key (:data:`NO_KEY`) is the exception: a client given a key keeps it, and one given none gets the stand-in.
     """
     if "timeout" in kwargs:
         set_client_option(
@@ -314,9 +353,10 @@ def _ollama_client_options(provider: str, kwargs: dict[str, Any]) -> None:
     if "api_key" in kwargs:
         if address_key is not None:
             refuse_twice(provider, "api_key", "base_url")
-        key, flat = f"Bearer {kwargs.pop('api_key')}", "api_key"
+        api_key = kwargs.pop("api_key")
+        key, flat, stand_in = f"Bearer {api_key}", "api_key", api_key == NO_KEY
     elif address_key is not None:
-        key, flat = address_key, "base_url"
+        key, flat, stand_in = address_key, "base_url", False
     else:
         return
     set_client_option(
@@ -327,6 +367,7 @@ def _ollama_client_options(provider: str, kwargs: dict[str, Any]) -> None:
         flat=flat,
         header=True,
         also=_OLLAMA_CLIENT_OVERRIDES,
+        keep=stand_in,
     )
 
 
@@ -342,15 +383,18 @@ def _ollama_address_authorization(kwargs: Mapping[str, Any]) -> str | None:
 
 
 def ollama_key_elsewhere(kwargs: Mapping[str, Any]) -> bool:
-    """Whether ``kwargs`` give Ollama's HTTP clients a key other than ``api_key``.
+    """Whether ``kwargs`` give both of Ollama's HTTP clients a key other than ``api_key``.
 
-    Credentials in the ``base_url`` and an ``authorization`` header in its client options are each a key
-    the build refuses an ``api_key`` beside.
+    Credentials in the ``base_url`` reach both. An ``authorization`` header reaches a client from its own
+    override's headers, or from the shared ones where its override holds no headers.
     """
-    header = client_option_taken(
-        kwargs, ("client_kwargs", "headers", "authorization"), header=True, also=_OLLAMA_CLIENT_OVERRIDES
+    if _ollama_address_authorization(kwargs) is not None:
+        return True
+    shared = kwargs.get("client_kwargs") or {}
+    headers = [{**shared, **(kwargs.get(override) or {})}.get("headers") or {} for override in _OLLAMA_CLIENT_OVERRIDES]
+    return all(
+        any(name.lower() == "authorization" and not is_blank(value) for name, value in own.items()) for own in headers
     )
-    return header is not None or _ollama_address_authorization(kwargs) is not None
 
 
 # What ``ChatHuggingFace`` fills itself in each chat-completion call.
@@ -375,10 +419,11 @@ def _build_huggingface_chat(
 
     ``ChatHuggingFace`` wraps a required ``llm``; the flat settings carry a hosted model's shape, so
     the wrapped model is a ``HuggingFaceEndpoint`` configured with the connection settings: the hub
-    model ``model``, or, when ``base_url`` is set, the server at that URL, which serves its own model
-    (the library then takes the URL as the chat model's id); ``timeout``. ``api_key`` is the hub
-    token for a hub model; for a ``base_url`` it is sent as a bearer ``authorization`` header on
-    every request (the endpoint hands its token only to huggingface.co and hf.space hosts).
+    model ``model``, or, when ``base_url`` is set, the server at that URL, which is sent ``model`` in
+    each request's body unless ``extra_body`` names one (the library names none to a server at a
+    URL); ``timeout``. ``api_key`` is the hub token for a hub model; for a ``base_url`` it is sent as
+    a bearer ``authorization`` header on every request (the endpoint hands its token only to
+    huggingface.co and hf.space hosts).
     The chat path sends ``max_tokens`` and its ``model_kwargs`` in each chat-completion call, so
     every generation setting goes there, and it must be a parameter
     ``huggingface_hub.InferenceClient.chat_completion`` accepts. The endpoint's own sampling and
@@ -394,6 +439,9 @@ def _build_huggingface_chat(
     refuse("huggingface", [key for key in kwargs if key not in forwarded and key not in chat_kwargs])
 
     endpoint_kwargs: dict[str, Any] = {"endpoint_url": base_url} if base_url else {"repo_id": model}
+    if base_url:
+        # The library names no model to a server at a URL; the body is where the server reads one.
+        forwarded["extra_body"] = {"model": model, **(forwarded.get("extra_body") or {})}
     if api_key is not None and base_url:
         endpoint_kwargs["server_kwargs"] = {"headers": {"authorization": f"Bearer {api_key}"}}
     elif api_key is not None:
@@ -514,7 +562,8 @@ def native_structured_output_kwargs(provider: str, name: str, schema: dict[str, 
     ``schema`` is the shape :func:`shape_native_schema` produced for the provider (what the
     provider receives); ``name`` is the structured-output name. ``anthropic`` binds the
     schema directly and verbatim through its ``output_config``; ``openai``/``xai`` take the
-    OpenAI-shaped ``response_format`` with the named ``json_schema``; ``google`` takes its own
+    OpenAI-shaped ``response_format`` with the named ``json_schema``, the schema titled ``name``
+    too, which is where the library reads the name it sends; ``google`` takes its own
     ``response_json_schema``. The ``match`` names every provider :func:`_build_llm` builds. A provider with no
     native binding (and an unknown one) raises loudly — the caller gates on
     :func:`supports_native_structured_output` first, so reaching a non-native provider here is
@@ -524,7 +573,8 @@ def native_structured_output_kwargs(provider: str, name: str, schema: dict[str, 
         case "anthropic":
             return {"output_config": {"format": {"type": "json_schema", "schema": schema}}}
         case "openai" | "xai":
-            return {"response_format": {"type": "json_schema", "json_schema": {"name": name, "schema": schema}}}
+            named = {"name": name, "schema": {**schema, "title": name}}
+            return {"response_format": {"type": "json_schema", "json_schema": named}}
         case "google":
             return {"response_mime_type": "application/json", "response_json_schema": schema}
         case "mistral" | "ollama" | "huggingface":
@@ -532,12 +582,49 @@ def native_structured_output_kwargs(provider: str, name: str, schema: dict[str, 
     raise ValueError(f"Unsupported chat model provider: '{provider}'")
 
 
+# What may stand beside an ``anyOf``: annotations, and the definitions a ``$ref`` names.
+_BESIDE_ANY_OF = frozenset(
+    {
+        "$comment",
+        "$defs",
+        "$id",
+        "$schema",
+        "anyOf",
+        "default",
+        "definitions",
+        "deprecated",
+        "description",
+        "examples",
+        "readOnly",
+        "title",
+        "writeOnly",
+    }
+)
+
+# An escaped character, or the opening of a lookaround or of a named backreference.
+_PATTERN_PARTS = re.compile(r"\\(?P<escaped>.)|(?P<group>\(\?(?:<?[=!]|P=))", re.DOTALL)
+# The escapes that open a backreference or stand for a word boundary.
+_UNSUPPORTED_ESCAPES = frozenset("123456789kbB")
+
+
+def _has_unsupported_pattern(node: dict[str, Any]) -> bool:
+    """Whether ``node``'s ``pattern`` holds a backreference, a lookaround or a word boundary."""
+    pattern = node.get("pattern")
+    return isinstance(pattern, str) and any(
+        part["group"] is not None or part["escaped"] in _UNSUPPORTED_ESCAPES
+        for part in _PATTERN_PARTS.finditer(pattern)
+    )
+
+
 #: The per-node constructs Anthropic's documented structured-output contract does not
 #: support, paired with the vendor-neutral reason that names each (a JSON path is appended).
 _ANTHROPIC_UNSUPPORTED_NODE_CONSTRUCTS = (
+    (lambda node: "oneOf" in node, "a oneOf"),
+    (lambda node: "not" in node, "a not"),
+    (lambda node: "anyOf" in node and not _BESIDE_ANY_OF.issuperset(node), "an anyOf beside other keywords"),
     (has_ref_with_allof, "allOf combined with $ref"),
     (has_numeric_constraint, "a numeric constraint"),
-    (has_string_length_or_pattern, "a string constraint"),
+    (_has_unsupported_pattern, "a string pattern with a backreference, a lookaround or a word boundary"),
     (has_array_constraint, "an array constraint"),
     (has_complex_enum_member, "a complex type as an enum member"),
     (has_open_additional_properties, "an object with additionalProperties not false"),
@@ -553,14 +640,16 @@ def _anthropic_representability_reason(schema: dict[str, Any]) -> str | None:
 
     Returns a vendor-neutral description with a JSON path of the FIRST failing construct or
     counted limit. Checks, in order: a recursive schema (a ``$ref`` cycle); then, per node in
-    document order, ``allOf`` combined with ``$ref``, a numeric constraint, a string
-    length/``pattern`` constraint, an array constraint beyond a ``minItems`` of 0 or 1, a
+    document order, ``oneOf``, ``not``, ``anyOf`` beside a keyword that is no annotation,
+    ``allOf`` combined with ``$ref``, a numeric constraint, a ``pattern`` with a backreference,
+    a lookaround or a word boundary, an array constraint beyond a ``minItems`` of 0 or 1, a
     complex type as an ``enum`` member, and an object opening its
     ``additionalProperties``; then the counted limits — more than 16 parameters using
     ``anyOf`` or type arrays, and more than 24 optional parameters. Everything the contract
     allows is carried: plain enums (including null members), type arrays, ``anyOf``, local
     non-cyclic ``$ref``/``$defs``, ``const``, ``required``, ``additionalProperties: false``,
-    documented string ``format`` and a ``minItems`` of 0 or 1.
+    documented string ``format``, string lengths, any other ``pattern`` and a ``minItems`` of 0
+    or 1.
     """
     cycle_path = find_ref_cycle(schema)
     if cycle_path is not None:
@@ -576,6 +665,16 @@ def _anthropic_representability_reason(schema: dict[str, Any]) -> str | None:
     return None
 
 
+def _openai_root_reason(schema: dict[str, Any]) -> str | None:
+    """Why ``schema``'s top level is no plain object, the one root the OpenAI-shaped grammar takes, or ``None``."""
+    for keyword in ("anyOf", "oneOf", "$ref"):
+        if keyword in schema:
+            return f"a top-level {keyword} at $"
+    if "properties" not in schema or schema.get("type", "object") != "object":
+        return "a top level that is no object with properties at $"
+    return None
+
+
 def native_representability_reason_for_provider(provider: str, schema: dict[str, Any]) -> str | None:
     """Why ``schema`` is not representable by ``provider``'s native grammar, or ``None`` if it is.
 
@@ -583,14 +682,17 @@ def native_representability_reason_for_provider(provider: str, schema: dict[str,
     (:func:`_anthropic_representability_reason`), since its binder carries the authored schema
     verbatim; ``openai``/``xai``/``google`` are judged by the generic native-grammar check
     (:func:`~tai42_kit.utils.data.json_schema_util.native_representability_reason`) over the
-    shaped schema. The ``match`` names every provider :func:`_build_llm` builds, so a provider name never leaves
-    this module. A provider with no native binding (and an unknown one) raises loudly — the
-    caller gates on :func:`supports_native_structured_output` first.
+    shaped schema, ``openai``/``xai`` by the shape of its root first. The ``match`` names every
+    provider :func:`_build_llm` builds, so a provider name never leaves this module. A provider with
+    no native binding (and an unknown one) raises loudly — the caller gates on
+    :func:`supports_native_structured_output` first.
     """
     match provider:
         case "anthropic":
             return _anthropic_representability_reason(schema)
-        case "openai" | "xai" | "google":
+        case "openai" | "xai":
+            return _openai_root_reason(schema) or native_representability_reason(schema)
+        case "google":
             return native_representability_reason(schema)
         case "mistral" | "ollama" | "huggingface":
             raise ValueError(f"provider '{provider}' has no native structured-output binding")

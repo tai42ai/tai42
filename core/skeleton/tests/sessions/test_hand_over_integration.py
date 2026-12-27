@@ -4,22 +4,27 @@ A fire at a ``session`` target is one input of the session it names, at an ``age
 map gives the record's key, opened on the key's first fire. The input carries the fire's door and key, no reply
 address, and the shaped input and the binding the fire built, written at the enqueue; its turn is handed that input
 and applies the binding's updates at its end. A fire handed over again delivers the input it delivered, and an agent
-target whose session ended between its look-up and the write is looked up once more.
+target whose session ended between its look-up and the write is looked up once more. An input the session would refuse
+opens no session.
 """
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections.abc import Iterator
 
 import pytest
 from tai42_contract.agent_kinds import UnseenLine
 from tai42_contract.doors import DoorDeclaration
-from tai42_contract.sessions import HandedInput, SessionInput
+from tai42_contract.interactions import MediaKind
+from tai42_contract.sessions import EMPTY_INPUT_REFUSAL, HandedInput, SessionInput
 from tai42_contract.states import StateAttach, StateBinding, StateContext, StateUpdate, SubjectCandidates
 from tai42_kit.utils.state_context import state_context
 from tests._held_door import held_door
 
+from tai42_skeleton.authz.identity import DEPLOYMENT_IDENTITY
+from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.interactions import hand_over as hand_over_module
 from tai42_skeleton.interactions.hand_over import (
     AgentTarget,
@@ -27,12 +32,14 @@ from tai42_skeleton.interactions.hand_over import (
     SessionTarget,
     hand_over,
 )
+from tai42_skeleton.operations.errors import BadRequestError
 from tai42_skeleton.operations.sessions import close_session
 from tai42_skeleton.operations.sessions.session_map import RecordKeyClaim
 from tai42_skeleton.operations.sessions.session_open import record_key_session_opened
 from tai42_skeleton.sessions.input_binding import BoundInput, InputBinding
 from tai42_skeleton.sessions.input_shaping import ShapedInput, ShapedLine
 from tai42_skeleton.sessions.inputs import read_input
+from tai42_skeleton.sessions.store import count_open_sessions_of_agent
 
 from .conftest import SessionWorld
 
@@ -144,3 +151,59 @@ async def test_an_agent_target_whose_session_ended_after_its_look_up_is_looked_u
 
     assert looked_up == [ended, handed.session_id]
     assert handed.session_id != ended
+
+
+async def _upload(store: InboundMediaMetaStore, *, kind: MediaKind, life: float) -> str:
+    """A pending upload of the deployment's principal, ``life`` seconds before its horizon."""
+    media_id = uuid.uuid4().hex + uuid.uuid4().hex[:11]
+    await store.put(
+        media_id,
+        mime="image/png" if kind is MediaKind.IMAGE else "text/plain",
+        size=5,
+        sha256="abc",
+        filename="upload",
+        kind=kind,
+        storage_path=f"inbound-media/{media_id}",
+        pending=True,
+        owner_channel_id="",
+        owner_participant_identity="",
+        bound_record_id=None,
+        expiry_at=time.time() + life,
+        owner_principal=DEPLOYMENT_IDENTITY.principal or "deployment",
+    )
+    return media_id
+
+
+async def _handed(target: AgentTarget, body: SessionInput) -> HandedInput:
+    with state_context(_FIRE):
+        return await hand_over(SessionHandOver(target=target, input_id=_fire_id(), body=body))
+
+
+@pytest.mark.parametrize("keyed", [True, False], ids=["the key's session", "a session of its own"])
+async def test_an_input_that_would_be_refused_leaves_no_session(
+    world: SessionWorld, media_store: InboundMediaMetaStore, keyed: bool
+) -> None:
+    target = AgentTarget(world.agent, _beacon_claim("k-refused") if keyed else None)
+    gone = await _upload(media_store, kind=MediaKind.DOCUMENT, life=-1)
+    picture = await _upload(media_store, kind=MediaKind.IMAGE, life=3600)
+
+    for body, refusal in (
+        (SessionInput(text=""), f"^{EMPTY_INPUT_REFUSAL}$"),
+        (SessionInput(text="see", attachments=[gone]), rf"^media {gone} is unknown, expired or not yours$"),
+        (SessionInput(text="see", attachments=[picture]), r"^kind \S+ accepts no images$"),
+    ):
+        with pytest.raises(BadRequestError, match=refusal):
+            await _handed(target, body)
+        assert await count_open_sessions_of_agent(world.agent) == 0
+
+
+async def test_an_input_with_a_file_opens_a_session_that_owns_the_file(
+    world: SessionWorld, media_store: InboundMediaMetaStore
+) -> None:
+    media_id = await _upload(media_store, kind=MediaKind.DOCUMENT, life=3600)
+
+    handed = await _handed(AgentTarget(world.agent, None), SessionInput(text="see", attachments=[media_id]))
+
+    owned = await media_store.get(media_id)
+    assert owned is not None
+    assert (owned.pending, owned.bound_record_kind, owned.bound_record_id) == (False, "input", handed.input_id)

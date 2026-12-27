@@ -6,7 +6,10 @@ carries a locale — a :class:`~tai42_contract.conversations.Person`, the ambien
 :class:`~tai42_contract.states.SubjectCandidates` — validates and canonicalizes it
 through this ONE seam. The canonical form lowercases the language subtag, uppercases a
 two-letter region and titlecases a four-letter script, so ``He-il`` and ``he-IL`` store
-identically and the render layer's fallback chain is built from a single spelling.
+identically and the render layer's fallback chain is built from a single spelling. A tag's
+extensions and private part (``-u-hc-h12``, ``-x-private``) are left out of it: they play
+no part in choosing a text's language. :func:`locale_fallback_chain` spells a canonical tag's
+fallbacks, most specific first.
 
 A locale is ALWAYS explicit: ``None`` means the door supplied none (never a silent
 default to any language); a present value must be a well-formed tag or the boundary
@@ -18,9 +21,15 @@ from __future__ import annotations
 import re
 
 # A pragmatic BCP 47 subset: a 2-3 letter primary language subtag, then any number of
-# 2-8 alnum subtags (script, region, variant). It admits every tag the platform ships
-# and rejects free text, an empty subtag (a stray ``-``) or an overrun subtag.
-_LANGTAG_RE = re.compile(r"^[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*$")
+# 2-8 alnum subtags (script, region, variant), then any extensions (a one-character subtag
+# and what it introduces) and a private part (``x`` and what it introduces). It admits every
+# tag the platform ships and rejects free text, an empty subtag (a stray ``-``), an overrun
+# subtag or a one-character subtag that introduces nothing.
+_LANGTAG_RE = re.compile(
+    r"(?P<language>[A-Za-z]{2,3}(-[A-Za-z0-9]{2,8})*)"
+    r"(-[A-WYZa-wyz0-9](-[A-Za-z0-9]{2,8})+)*"
+    r"(-[Xx](-[A-Za-z0-9]{1,8})+)?"
+)
 
 
 class InvalidLocaleError(ValueError):
@@ -31,12 +40,13 @@ def canonical_locale(tag: str) -> str:
     """Return the canonical BCP 47 spelling of ``tag``, or raise :class:`InvalidLocaleError` when malformed.
 
     Canonicalization lowercases the language, uppercases a 2-letter region and titlecases a
-    4-letter script. A blank or malformed tag raises — the boundary never stores an unusable locale.
+    4-letter script, and leaves out the extensions and the private part. A blank or malformed
+    tag raises — the boundary never stores an unusable locale.
     """
-    stripped = tag.strip()
-    if not _LANGTAG_RE.match(stripped):
+    match = _LANGTAG_RE.fullmatch(tag.strip())
+    if match is None:
         raise InvalidLocaleError(f"{tag!r} is not a well-formed BCP 47 language tag")
-    parts = stripped.split("-")
+    parts = match["language"].split("-")
     out = [parts[0].lower()]
     for sub in parts[1:]:
         if len(sub) == 2 and sub.isalpha():
@@ -46,6 +56,15 @@ def canonical_locale(tag: str) -> str:
         else:
             out.append(sub.lower())
     return "-".join(out)
+
+
+def locale_fallback_chain(tag: str) -> tuple[str, ...]:
+    """Return the canonical ``tag`` and each shorter form of it, most specific first.
+
+    ``zh-Hant-TW`` yields ``zh-Hant-TW``, ``zh-Hant``, ``zh``.
+    """
+    subtags = tag.split("-")
+    return tuple("-".join(subtags[:length]) for length in range(len(subtags), 0, -1))
 
 
 def normalize_optional_locale(tag: str | None) -> str | None:

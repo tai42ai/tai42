@@ -24,7 +24,7 @@ import pytest
 import referencing.exceptions
 from pydantic import BaseModel
 from tai42_contract.channels import Channel
-from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, QuestionFormat
+from tai42_contract.interactions import AnswerFormat, AnswerMismatchError, FormShapeKind, QuestionFormat
 
 from tai42_skeleton.interactions import ask
 from tai42_skeleton.interactions.answer_check import check_answer, schema_mismatch
@@ -481,3 +481,92 @@ _RECURSIVE_SCOPES: dict[str, Any] = {
 def test_a_schema_naming_its_scopes_with_ids_below_the_root_is_refused(schema):
     with pytest.raises(ValueError, match=re.escape(f"at $defs/r1/$id: $id 'urn:r1' {_ONE_RESOURCE}")):
         check_answer_schema_rules(schema)
+
+
+_LIST = {"enum": ["red", "blue"], "maxLength": 4}
+
+
+def _referring(schema_uri: str | None, defs: str, conjunction: str | None = None) -> dict[str, Any]:
+    # Two choice fields and a plain one, all reaching one shared list by reference.
+    shared: dict[str, Any] = {"$ref": f"#/{defs}/color"}
+    choice = {"type": "string", **(shared if conjunction is None else {conjunction: [shared]})}
+    schema = {
+        "type": "object",
+        "properties": {"one": choice, "many": {"type": "array", "items": choice}, "usual": choice},
+        defs: {"color": _LIST},
+    }
+    return schema if schema_uri is None else {"$schema": schema_uri, **schema}
+
+
+@pytest.mark.parametrize(
+    "schema",
+    [
+        _referring(None, "$defs"),
+        _referring(None, "$defs", "allOf"),
+        _referring(_D7, "definitions"),
+        _referring(_D7, "definitions", "allOf"),
+        _referring("http://json-schema.org/draft-03/schema#", "definitions"),
+    ],
+    ids=["latest", "latest-all-of", "draft-07", "draft-07-all-of", "draft-03"],
+)
+def test_an_answer_is_judged_by_the_send_s_choices_where_the_form_s_own_are_a_reference(schema):
+    validate_form_answer_schema(schema)
+    offered = [{"value": "teal"}, {"value": "crimson"}]
+    question = QuestionFormat(
+        answer_format=AnswerFormat.FORM,
+        format_payload={"schema": schema, "data": {"values": {}, "options": {"one": offered, "many": offered}}},
+    )
+
+    def refused(answer: dict[str, Any]) -> dict[str, Any]:
+        return {error.field: error.kind for error in scan_form_shapes(question, answer).errors}
+
+    assert refused({"one": "teal", "many": ["teal"], "usual": "red"}) == {}
+    assert refused({"one": "red", "many": ["teal", "red"], "usual": "teal"}) == dict.fromkeys(
+        ("one", "many", "usual"), FormShapeKind.ENUM
+    )
+    # The shared list's other rules still bind a choice the send offers.
+    assert refused({"one": "crimson"}) == {"one": FormShapeKind.MAX_LENGTH}
+
+
+def test_a_choice_a_reaction_feeds_is_judged_by_its_type_where_its_own_list_is_a_reference():
+    question = QuestionFormat(
+        answer_format=AnswerFormat.FORM,
+        format_payload={"schema": _referring(None, "$defs"), "reactions": {"choices": ["many"]}},
+    )
+    assert scan_form_shapes(question, {"many": ["teal"]}).errors == []
+    assert [error.kind for error in scan_form_shapes(question, {"many": [1]}).errors] == [FormShapeKind.TYPE]
+
+
+_OFFERED = [{"value": "s"}, {"value": "m"}, {"value": "l"}]
+
+
+@pytest.mark.parametrize(
+    "sent",
+    [{}, {"data": {"values": {}, "options": {"size": _OFFERED}}}, {"reactions": {"choices": ["size"]}}],
+    ids=["as-published", "the-send-s-choices", "a-reaction-s-choices"],
+)
+@pytest.mark.parametrize(
+    "size",
+    [{"type": "string", "enum": ["s", "m", "l"]}, {"type": "string", "$ref": "#/$defs/size"}],
+    ids=["written-on-the-field", "by-reference"],
+)
+@pytest.mark.parametrize(
+    "rule",
+    [
+        {"if": {"properties": {"kind": {"const": "small"}}}, "then": {"properties": {"size": {"enum": ["s"]}}}},
+        {"allOf": [{"properties": {"size": {"enum": ["s"]}}}]},
+    ],
+    ids=["under-a-condition", "for-every-answer"],
+)
+def test_a_rule_of_the_form_on_a_choice_still_binds_where_its_own_list_is_replaced(rule, size, sent):
+    schema = {
+        "type": "object",
+        "properties": {"kind": {"type": "string"}, "size": size},
+        "$defs": {"size": {"enum": ["s", "m", "l"]}},
+        **rule,
+    }
+    validate_form_answer_schema(schema)
+    question = QuestionFormat(answer_format=AnswerFormat.FORM, format_payload={"schema": schema, **sent})
+    assert scan_form_shapes(question, {"kind": "small", "size": "s"}).errors == []
+    refused = scan_form_shapes(question, {"kind": "small", "size": "l"}).errors
+    assert [(error.field, error.kind) for error in refused] == [("size", FormShapeKind.ENUM)]

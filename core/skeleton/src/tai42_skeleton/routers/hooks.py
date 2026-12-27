@@ -14,6 +14,8 @@ The management doors are the ones the Studio's hooks UI consumes.
   system, so the ingress is bounded (body + query cap -> 413), parses hostile
   content types safely (entity-expansion off), and answers with ``nosniff`` +
   ``no-store``. Rate limiting lives in the app-level ``RateLimitMiddleware``.
+  The door takes no platform sign-in: a credential a request presents is never read, so a
+  topic's secret may ride any header, ``Authorization`` included.
   A topic with NO verifier binding is OPEN BY DESIGN; bind a verifier to lock
   one. A bound topic verifies the RAW body BEFORE parsing; failure -> 401 with a
   constant message (no oracle), nothing dispatched. A
@@ -121,7 +123,7 @@ from tai42_skeleton.operations.trigger_links import delete_trigger_link as _dele
 from tai42_skeleton.operations.trigger_links import list_trigger_links as _list_trigger_links_op
 from tai42_skeleton.operations.trigger_links import share_trigger_link as _share_trigger_link_op
 from tai42_skeleton.operations.trigger_links import unshare_trigger_link as _unshare_trigger_link_op
-from tai42_skeleton.utils.finite_json import NonFiniteNumberError
+from tai42_skeleton.utils.finite_json import UnstorableJsonError
 from tai42_skeleton.webhooks.settings import webhook_ingress_settings
 from tai42_skeleton.webhooks.verify import VERIFY_ERROR, WebhookVerifyFailure, verify_webhook
 
@@ -214,6 +216,7 @@ class WebhookIngressResult(BaseModel):
     response_model=WebhookIngressResult,
     enveloped=False,
     authed=False,
+    pre_auth=True,
     declared=DeclaredRouteMetadata(
         reload_gated=False,
         reads_body=True,
@@ -265,7 +268,7 @@ async def universal_webhook(request: Request) -> Response:
     except TopicFiresNoHookError as exc:
         logger.warning("hooks: webhook door refused topic %s: %s", _sanitize_topic_for_log(topic), exc)
         return _ingress_json({"status": "rejected", "topic": topic, "error": str(exc)}, status_code=503)
-    except NonFiniteNumberError as exc:
+    except UnstorableJsonError as exc:
         return _ingress_json({"status": "rejected", "topic": topic, "error": str(exc)}, status_code=400)
     except Exception:
         # Nothing was kept and no delivery id was claimed, so the sender's redelivery is
@@ -382,7 +385,7 @@ async def trigger_link(request: Request) -> Response:
     except (IdentityBindError, RecordDisabledError, TopicFiresNoHookError) as exc:
         logger.warning("hooks: trigger door refused link=%r: %s", link.name, exc)
         return _ingress_json({"status": "rejected", "error": str(exc)}, status_code=503)
-    except NonFiniteNumberError as exc:
+    except UnstorableJsonError as exc:
         return _ingress_json({"status": "rejected", "error": str(exc)}, status_code=400)
     except Exception:
         # Nothing was kept. Loud 500, logged; the topic stays out of the body.

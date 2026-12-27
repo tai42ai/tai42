@@ -6,7 +6,11 @@ non-serializable kwarg. Unwrapping must reveal secrets at any depth for the
 constructor.
 """
 
+import hashlib
+
+import pytest
 from pydantic import SecretStr
+from tai42_contract.secrets import SecretValue
 
 from tai42_kit.llm._secret_kwargs import KwargsCacheKey, unwrap_secret_kwargs
 
@@ -52,3 +56,15 @@ def test_unwrap_reveals_nested_secret_plaintext():
 def test_unwrap_reveals_secret_in_list():
     out = unwrap_secret_kwargs({"keys": [SecretStr("sk-1"), "plain"]})
     assert out["keys"] == ["sk-1", "plain"]
+
+
+@pytest.mark.parametrize("wrap", [SecretStr, SecretValue])
+def test_each_kind_of_secret_is_opened_for_the_constructor_and_only_digested_in_the_key(wrap):
+    kwargs = {"api_key": wrap("sk-key"), "headers": [{"authorization": wrap("sk-header")}]}
+    assert unwrap_secret_kwargs(kwargs) == {"api_key": "sk-key", "headers": [{"authorization": "sk-header"}]}
+    key = KwargsCacheKey(kwargs)._key
+    assert "sk-key" not in key
+    assert "sk-header" not in key
+    assert hashlib.sha256(b"sk-key").hexdigest() in key
+    assert KwargsCacheKey(kwargs) == KwargsCacheKey({**kwargs, "api_key": wrap("sk-key")})
+    assert KwargsCacheKey(kwargs) != KwargsCacheKey({**kwargs, "api_key": wrap("sk-other")})

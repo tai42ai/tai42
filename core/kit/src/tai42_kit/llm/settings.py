@@ -32,8 +32,8 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
     system prompt is graph configuration (never message state): with
     ``include_system=True`` its tokens count against ``max_tokens`` — the history
     is trimmed to the budget minus the prompt — while ``include_system=False``
-    scopes the budget to the history alone. The list of tools on demand and the
-    loaded tool definitions are never counted.
+    scopes the budget to the history alone. The list of tools on demand is
+    never counted; a definition the tool search answered is history, and counts.
     """
 
     model_config = SettingsConfigDict(env_prefix="TRIMMING_MIDDLEWARE_")
@@ -46,14 +46,14 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
         ),
     )
     max_tokens: int = Field(
-        default=5000,
+        default=10_000,
         description="Token budget of the history sent to the model; the strategy says which messages beyond it go.",
     )
     include_system: bool = Field(
         default=True,
         description=(
             "Whether the caller's system prompt counts against the token budget; false budgets the history alone. "
-            "The list of tools on demand and the loaded tool definitions never count."
+            "The list of tools on demand never counts; a definition the tool search answered is history, and counts."
         ),
     )
     allow_partial: bool = Field(
@@ -66,7 +66,8 @@ class TrimmingMiddlewareSettings(TaiBaseSettings):
     end_on: str | Sequence[str] | None = Field(
         default=None,
         description=(
-            'Message type or types the kept history must end on, for example "human"; empty sets no constraint.'
+            'Message type or types the kept history must end on, for example "human"; empty sets no constraint. '
+            "A current turn that holds a tool result is never cut by it."
         ),
     )
     start_on: str | Sequence[str] | None = Field(
@@ -279,7 +280,7 @@ class LLMSettings(TaiBaseSettings):
     )
     api_version: str | None = Field(
         default=None,
-        description="API version of the chat provider; used by Google and Mistral, refused by the others.",
+        description="API version of the chat provider; used by Google only, refused by the others.",
     )
     top_p: float | None = Field(
         default=None,
@@ -353,7 +354,10 @@ class LLMProviderSettings(TaiBaseSettings):
     )
     checkpoint_conn_string: str | None = Field(
         default=None,
-        description=("Connection string of the checkpoint store; empty uses the store's default connection settings."),
+        description=(
+            "Connection string of the checkpoint store; empty uses the store's default connection settings, "
+            "which sqlite has none of: it needs a connection string."
+        ),
     )
     checkpoint_retention_waiting_minutes: int = Field(
         default=10080,
@@ -368,7 +372,7 @@ class LLMProviderSettings(TaiBaseSettings):
         gt=0,
         description=(
             "Minutes a checkpoint thread marked finished is kept before it is deleted; "
-            "must not exceed the waiting retention."
+            "must not exceed the waiting retention. Only the deployment's own checkpoint store is swept."
         ),
     )
     checkpoint_inline_compress_bytes: int | None = Field(

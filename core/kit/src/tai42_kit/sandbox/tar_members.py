@@ -77,16 +77,18 @@ async def walk_member_landing(
 ) -> tuple[str, str | None]:
     """Where a tar member named ``name``, unpacked in ``path``, lands, and the deepest directory that exists on the way.
 
-    Its name is walked through ``stat``'s answers. A ``directory`` member is walked whole. Any other lands at its own
-    last component in its walked directory, in place of what stands there: a link there is not followed. A directory
+    Its name is read as the unpackers read it, each ``..`` taken out with the component before it, a link or not, then
+    walked through ``stat``'s answers. A ``directory`` member is walked whole. Any other lands at its own last
+    component in its walked directory, in place of what stands there: a link there is not followed. A directory
     standing there is the deepest existing one, kept for the members after it.
     """
-    name = name.lstrip("/")
-    head, last = posixpath.split(name.rstrip("/"))
-    if directory or last in ("", ".", ".."):
-        # A name ending in "", "." or ".." names a directory, reached through every component, as a directory member is.
+    # A name ending in "", "." or ".." names a directory, reached through every component, as a directory member is.
+    names_a_directory = posixpath.basename(name.rstrip("/")) in ("", ".", "..")
+    name = posixpath.normpath(name.lstrip("/"))
+    if directory or names_a_directory:
         walked = await walk_workspace_path(posixpath.join(path, name), root=root, stat=stat)
         return walked.path, walked.existing_directory
+    head, last = posixpath.split(name)
     walked_head = await walk_workspace_path(posixpath.join(path, head), root=root, stat=stat)
     landing = posixpath.join(walked_head.path, last)
     if walked_head.existing_directory != walked_head.path:

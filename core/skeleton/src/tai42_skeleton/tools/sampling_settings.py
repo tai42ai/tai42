@@ -18,7 +18,7 @@ class SamplingSettings(TaiBaseSettings):
     model_config = SettingsConfigDict(env_prefix="TAI_SAMPLING_")
 
     max_tokens_per_call: int = Field(
-        default=32768,
+        default=16384,
         gt=0,
         description=(
             "Most tokens one sampling request through the platform's model may ask for, and the limit when it asks for "

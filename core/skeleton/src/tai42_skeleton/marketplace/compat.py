@@ -43,6 +43,7 @@ from __future__ import annotations
 from dataclasses import dataclass, replace
 from importlib import metadata
 from logging import getLogger
+from operator import itemgetter
 from typing import Any, Literal
 
 from packaging.requirements import InvalidRequirement, Requirement
@@ -306,7 +307,8 @@ class UpdateTargets:
     compatible version beats the installed one (``update_available``), and the newest
     published INCOMPATIBLE version newer than the installed one (``incompatible_newer``
     — the "an update exists, but it needs a newer core" signal), or ``None`` where no
-    such version exists.
+    such version exists. Each is written as it was published, the form the registry
+    looks a version up by.
     """
 
     latest: str | None
@@ -393,24 +395,28 @@ def update_targets(version_rows: list[Any], *, installed_version: str, contract_
     except (InvalidVersion, TypeError) as exc:
         raise LocalStateError(f"the stored installed version {installed_version!r} is not PEP 440: {exc}") from exc
 
-    latest: Version | None = None
-    latest_compatible: Version | None = None
-    incompatible_newer: Version | None = None
+    compatible: list[tuple[Version, str]] = []
+    incompatible: list[tuple[Version, str]] = []
     for row in version_rows:
         version = _published_version(row)
         if version is None:
             continue
-        compatible = _row_compatible(row, version, contract_version)
-        if latest is None or version > latest:
-            latest = version
-        if compatible and (latest_compatible is None or version > latest_compatible):
-            latest_compatible = version
-        if not compatible and version > installed and (incompatible_newer is None or version > incompatible_newer):
-            incompatible_newer = version
+        rows = compatible if _row_compatible(row, version, contract_version) else incompatible
+        rows.append((version, row["version"]))
 
+    latest_compatible = _highest(compatible)
     return UpdateTargets(
-        latest=str(latest) if latest is not None else None,
-        latest_compatible=str(latest_compatible) if latest_compatible is not None else None,
-        update_available=latest_compatible is not None and latest_compatible > installed,
-        incompatible_newer=str(incompatible_newer) if incompatible_newer is not None else None,
+        latest=_written(_highest(compatible + incompatible)),
+        latest_compatible=_written(latest_compatible),
+        update_available=latest_compatible is not None and latest_compatible[0] > installed,
+        incompatible_newer=_written(_highest([row for row in incompatible if row[0] > installed])),
     )
+
+
+def _highest(versions: list[tuple[Version, str]]) -> tuple[Version, str] | None:
+    """The highest of ``versions``, each paired with its text as published, or ``None`` for none."""
+    return max(versions, key=itemgetter(0), default=None)
+
+
+def _written(version: tuple[Version, str] | None) -> str | None:
+    return None if version is None else version[1]

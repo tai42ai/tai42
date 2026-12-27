@@ -57,6 +57,7 @@ from typing import Any
 from tai42_contract.errors import ErrorKind, error_kind
 from tai42_contract.monitoring import MonitoringLevel, Span, SpanKind
 from tai42_contract.tools import DEFAULT_RETRYABLE_KINDS, NEVER_RETRYABLE_KINDS, ToolRetryPolicy
+from tai42_kit.utils.run_bound import run_bound
 
 from tai42_skeleton.monitoring.span_metadata import _declared_retry_after, _explicit_retry_verdict, error_span_metadata
 from tai42_skeleton.runs.recorded_values import error_text
@@ -126,7 +127,8 @@ def _retry_delay(exc: Exception, policy: ToolRetryPolicy, attempt: int) -> float
     """Seconds to wait before re-firing a failed attempt, or ``None`` when it must not be retried.
 
     Not retried on a non-idempotent policy (the double-send belt behind the
-    model's structural guard), a spent attempt budget, or an error the
+    model's structural guard), a spent attempt budget, a run whose time is spent
+    (another attempt would have no clock left to end it), or an error the
     classification door refuses — an explicit ``retryable=False`` verdict, or no
     verdict and a kind outside the policy's allowlist. The wait is the capped
     exponential backoff, widened to the error's ``retry_after`` when the server
@@ -137,6 +139,9 @@ def _retry_delay(exc: Exception, policy: ToolRetryPolicy, attempt: int) -> float
     if not policy.idempotent:
         return None
     if attempt >= policy.max_attempts:
+        return None
+    bound = run_bound()
+    if bound is not None and bound.timed_out():
         return None
     verdict = _explicit_retry_verdict(exc)
     if verdict is False:

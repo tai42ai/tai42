@@ -7,13 +7,15 @@ import logging
 import time
 
 import pytest
-from tai42_contract.conversations import ReplyTexts, ThreadQueueOverflowError
+from tai42_contract.conversations import ThreadQueueOverflowError
 from tai42_kit.time_testing import WAIT_TIMEOUT_S
+from tests._fakes.reply_texts import reply_texts_in
 
 from tai42_skeleton.conversations import caps as caps_module
 from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import turn as turn_module
 from tai42_skeleton.conversations.models import ConversationRecord, DeliveryStatus, MemoryAppended
+from tai42_skeleton.conversations.record_locale import RecordLocaleMixin
 from tai42_skeleton.conversations.settings import ConversationsSettings
 from tai42_skeleton.conversations.turn import intake as intake_module
 from tai42_skeleton.conversations.turn import outcome as outcome_module
@@ -328,13 +330,42 @@ async def test_redrive_of_a_record_stranded_mid_turn_fails_it_and_never_reruns_t
     assert agent.calls == []
 
 
+async def test_a_stranded_turn_whose_languages_cannot_be_read_is_ended_with_the_built_in_line(
+    conversations_env, monkeypatch, caplog
+):
+    channel = FakeChannel()
+    worded = _channel_route(reply_texts=reply_texts_in("es", error="Algo salió mal."), locale="es", target_kind="tool")
+    _wire(monkeypatch, FakeManager(worded), channel)
+    store = _store()
+    await _create_stranded_intake(store, conversations_env, "stranded")
+
+    async def unreadable(self: object, thread_id: str) -> str | None:
+        raise ConnectionError("store unreachable")
+
+    monkeypatch.setattr(RecordLocaleMixin, "get_thread_locale", unreadable)
+    with caplog.at_level(logging.ERROR):
+        await turn_module.redrive_accepted()
+    await _settle()
+
+    record = await store.get_record("stranded")
+    assert record is not None
+    assert record.delivery_status is DeliveryStatus.DELIVERED
+    assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
+    (failure,) = [entry for entry in caplog.records if "its conversation's languages" in entry.getMessage()]
+    assert failure.exc_info is not None
+
+
 async def test_a_stranded_turn_uses_the_route_reply_texts_error_when_set(conversations_env, monkeypatch):
     # The stranded-turn repair resolves the record's route best-effort, so the participant sees the
     # route's own ``reply_texts.error`` — the same custom reply a live failed turn would send.
     spanish = "Lo sentimos, algo salió mal. Inténtalo de nuevo."
     agent = EchoTool()
     channel = FakeChannel()
-    _wire(monkeypatch, FakeManager(_channel_route(reply_texts=ReplyTexts(error=spanish), target_kind="tool")), channel)
+    _wire(
+        monkeypatch,
+        FakeManager(_channel_route(reply_texts=reply_texts_in("es", error=spanish), locale="es", target_kind="tool")),
+        channel,
+    )
     serve_tool(monkeypatch, agent)
     store = _store()
     await _create_stranded_intake(store, conversations_env, "stranded")
@@ -381,7 +412,7 @@ async def test_a_stranded_turn_falls_back_to_the_default_when_the_route_lookup_f
     assert record.answer == outcome_module._ERROR_ANSWER_TEXT
     assert [n.message for n in channel.sends] == [outcome_module._ERROR_ANSWER_TEXT]
     assert agent.calls == []
-    lookup_failures = [entry for entry in caplog.records if "could not resolve route" in entry.getMessage()]
+    lookup_failures = [entry for entry in caplog.records if "could not read route" in entry.getMessage()]
     assert [(entry.levelno, type(entry.exc_info[1]) if entry.exc_info else None) for entry in lookup_failures] == [
         (logging.ERROR, RuntimeError)
     ]

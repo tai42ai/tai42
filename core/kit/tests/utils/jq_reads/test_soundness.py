@@ -86,7 +86,8 @@ async def test_soundness_over_destructuring_programs() -> None:
     assert bounded == len(_DESTRUCTURING_PROGRAMS)
 
 
-# Programs whose reads hang on jq's grammar of ``as`` or on what ``empty`` and ``error`` take from their input.
+# Programs whose reads hang on jq's grammar of ``as``, on what ``empty`` and ``error`` take from their input, or on
+# what an assignment reads of its path.
 _FIELD_CUT_PROGRAMS = (
     ".left // .right as $x | $x.c",
     ".left + .right as $x | $x.a",
@@ -125,6 +126,23 @@ _FIELD_CUT_PROGRAMS = (
     'def m(g): if type == "array" then .[0] | m(g | .p) else g end; .left.b | m(.)',
     ".right as $o | .left | def f($n): if $n > 1 then $o else (f($n + 1) | .a) end; f(0)",
     'def f($k): if $k == "a" then .right else (f("a") | .[$k]) end; f("f"), f("a")',
+    ".left.a = 1 | .left.b",
+    ".left | (.a | .b) = 1 | .c",
+    ".left | (.a, .b) = 1 | .c",
+    ".left | (if .c then .a else .b end) = 1 | .d",
+    ".left | (.a // .b) = 1 | .c",
+    ".left | .a[0] = 1 | .c",
+    ".left | .a? = 1 | .c",
+    ".left | .a.p = 1 | .c",
+    ".left | .a = .b | .c",
+    ".left | .a = 1 | .[]",
+    ".left | .a = 1 | keys",
+    ".left | .zz = 1 | tojson",
+    ".left | .a |= 1 | .c",
+    ".left | .a //= 1 | .c",
+    ".left | (.a as $v | .b) = 1 | .c",
+    ".left | def s(p): p = 1; s(.a) | .c",
+    ".left | def g(p): (if p then .a else .b end) = 1; g(g(.c) | .d) | .e",
 )
 
 

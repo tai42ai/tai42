@@ -52,11 +52,14 @@ _ROUTE_SLOW_DOWN_TEXT = "Too many messages at once, please wait a little."
 @pytest.mark.needs("setting:CONVERSATIONS_PER_ADDRESS_TURNS_PER_HOUR=5")
 @pytest.mark.parametrize(
     ("reply_texts", "slow_down_text"),
-    [(None, SLOW_DOWN_TEXT), ({"slow_down": _ROUTE_SLOW_DOWN_TEXT}, _ROUTE_SLOW_DOWN_TEXT)],
+    [(None, SLOW_DOWN_TEXT), ({"slow_down": {"en": _ROUTE_SLOW_DOWN_TEXT}}, _ROUTE_SLOW_DOWN_TEXT)],
     ids=["built-in-reply", "route-reply"],
 )
 async def test_over_cap_address_is_shed_with_one_slow_down_reply(
-    bridge: BridgeHarness, uniq: Callable[[str], str], reply_texts: dict[str, str] | None, slow_down_text: str
+    bridge: BridgeHarness,
+    uniq: Callable[[str], str],
+    reply_texts: dict[str, dict[str, str]] | None,
+    slow_down_text: str,
 ) -> None:
     identity = BRIDGE_TWILIO_FROM
     client = BRIDGE_TWILIO_CLIENT
@@ -70,6 +73,7 @@ async def test_over_cap_address_is_shed_with_one_slow_down_reply(
         channel="twilio",
         our_identity=identity,
         reply_texts=reply_texts,
+        locale="en",
     )
     # The two cases share one stack and one receiving number, which a single route may hold:
     # the route goes when the case ends.

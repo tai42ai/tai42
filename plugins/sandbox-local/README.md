@@ -96,6 +96,10 @@ group go and is reaped by the init process (PID 1); a container that runs the se
 as its PID 1 therefore needs an init (`docker run --init`, or an init as the
 entrypoint — the published `tai` image runs under `tini`).
 
+A command ends together with the `nsenter` process that entered the session's namespaces
+for it: where that process is killed, the command is killed too, so an exec reported as
+ended has no command still running.
+
 ## A command's input
 
 The provider writes a command's stdin while the command runs. A command that closes

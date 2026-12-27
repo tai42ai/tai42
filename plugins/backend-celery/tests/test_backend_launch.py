@@ -14,13 +14,17 @@ import re
 import sys
 import threading
 from collections.abc import Iterator
-from typing import Any
+from typing import Any, ClassVar
 
 import pytest
+from celery import signals
 from tai42_contract.backend import Backend
 from tai42_contract.backend.runtime import ExecutionMode
+from tai42_kit.settings import reset_all_settings
+from tai42_kit.time_testing import WAIT_TIMEOUT_S, poll_until
 
 import tai42_backend_celery.core.backend as backend_module
+from tai42_backend_celery.core import beat_scheduler
 from tai42_backend_celery.core.app import celery_app
 from tai42_backend_celery.core.backend import (
     CeleryBackend,
@@ -159,13 +163,14 @@ def test_the_three_launch_subcommands_are_declared() -> None:
         "beat": CeleryBeatRuntime,
         "flower": CeleryFlowerRuntime,
     }
-    # Only the worker consumes queued work; beat and flower own their process.
+    # Only the worker consumes queued work; flower blocks the loop.
     assert CeleryWorkerRuntime.mode is ExecutionMode.worker_thread
     assert CeleryWorkerRuntime.consumes_work
     assert CeleryWorkerRuntime.pool_turnover_required
-    for scheduler_cls in (CeleryBeatRuntime, CeleryFlowerRuntime):
-        assert scheduler_cls.mode is ExecutionMode.inline
-        assert not scheduler_cls.consumes_work
+    assert CeleryBeatRuntime.mode is ExecutionMode.worker_thread
+    assert not CeleryBeatRuntime.consumes_work
+    assert CeleryFlowerRuntime.mode is ExecutionMode.inline
+    assert not CeleryFlowerRuntime.consumes_work
 
 
 def test_dispatch_settings_is_the_celery_env_group() -> None:
@@ -187,10 +192,7 @@ async def test_launch_rejects_unknown_subcommand() -> None:
         await CeleryBackend().launch(["serve"])
 
 
-@pytest.mark.parametrize("subcmd", ["beat", "flower"])
-async def test_launch_beat_and_flower_run_inline(subcmd: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    # Nothing else runs on this loop, so they block it and keep Celery's own
-    # signal handling — which means the CLI runs on the loop's own thread.
+async def test_launch_flower_blocks_the_loop(monkeypatch: pytest.MonkeyPatch) -> None:
     seen: list[tuple[Any, str, list[str], threading.Thread]] = []
     monkeypatch.setattr(
         backend_module,
@@ -198,11 +200,130 @@ async def test_launch_beat_and_flower_run_inline(subcmd: str, monkeypatch: pytes
         lambda app, name, args: seen.append((app, name, list(args), threading.current_thread())),
     )
 
-    await CeleryBackend().launch([subcmd, "--extra"])
+    await CeleryBackend().launch(["flower", "--extra"])
 
     [(app, name, args, thread)] = seen
-    assert (app, name, args) == (celery_app, subcmd, ["--extra"])
+    assert (app, name, args) == (celery_app, "flower", ["--extra"])
     assert thread is threading.main_thread()
+
+
+# -- the beat's run and stop -----------------------------------------------------
+
+
+class _SleepingScheduler(beat_scheduler.ProgressReportingScheduler):
+    """The app's beat scheduler with no Redis: each tick is noted, and ``close`` is its lock's release."""
+
+    ticked: ClassVar[threading.Event]
+    threads: ClassVar[set[threading.Thread]]
+    closed: ClassVar[threading.Event]
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        self.lock_key = None
+
+    def setup_schedule(self) -> None:
+        """No entry is stored."""
+
+    def tick(self, *_: Any, **__: Any) -> float:
+        type(self).threads.add(threading.current_thread())
+        type(self).ticked.set()
+        return 0.01
+
+    def close(self) -> None:
+        type(self).closed.set()
+
+
+@pytest.fixture
+def beat_service(monkeypatch: pytest.MonkeyPatch) -> type[_SleepingScheduler]:
+    """Celery's own beat service and command over a scheduler that only ticks and takes no lock."""
+    _SleepingScheduler.ticked = threading.Event()
+    _SleepingScheduler.closed = threading.Event()
+    _SleepingScheduler.threads = set()
+    monkeypatch.setattr(beat_scheduler, "ProgressReportingScheduler", _SleepingScheduler)
+    signals.beat_init.receivers = []
+    signals.beat_init.sender_receivers_cache.clear()
+    return _SleepingScheduler
+
+
+async def test_launch_beat_runs_off_the_loop_and_a_cancelled_launch_ends_its_service(
+    beat_service: type[_SleepingScheduler],
+) -> None:
+    async def _launch() -> int | str | None:
+        # Celery's command ends its thread with ``SystemExit``, which would end the loop if it left the task.
+        with pytest.raises(SystemExit) as exited:
+            await CeleryBackend().launch(["beat", "--max-interval", "2"])
+        return exited.value.code
+
+    task = asyncio.create_task(_launch())
+    # The loop is free while the beat ticks: this wait runs on it.
+    await poll_until(beat_service.ticked.is_set)
+
+    [thread] = beat_service.threads
+    assert thread is not threading.main_thread()
+
+    task.cancel()
+    assert await asyncio.wait_for(task, timeout=WAIT_TIMEOUT_S) == 0
+
+    await asyncio.to_thread(thread.join, WAIT_TIMEOUT_S)
+    assert not thread.is_alive()
+    # The service left through its own end, which releases the schedule lock.
+    assert beat_service.closed.is_set()
+
+
+async def test_a_beat_asked_to_stop_before_its_service_starts_never_ticks(
+    beat_service: type[_SleepingScheduler],
+) -> None:
+    runtime = CeleryBeatRuntime.from_args([])
+    runtime.bind_progress(lambda *, next_within: None)
+    await runtime.build()
+    runtime.request_drain()
+    runtime.request_drain()
+
+    def _run() -> int | str | None:
+        with pytest.raises(SystemExit) as exited:
+            runtime.run_blocking()
+        return exited.value.code
+
+    assert await asyncio.wait_for(asyncio.to_thread(_run), timeout=WAIT_TIMEOUT_S) == 0
+    assert not beat_service.ticked.is_set()
+    assert beat_service.closed.is_set()
+
+
+async def test_the_beat_holds_its_service_before_the_lock_wait_starts() -> None:
+    """The lock's receiver waits for as long as another beat holds the lock, so a stop has to reach it there."""
+    order: list[str] = []
+    runtime = CeleryBeatRuntime.from_args([])
+    runtime.bind_progress(lambda *, next_within: None)
+    signals.beat_init.receivers = []
+    signals.beat_init.sender_receivers_cache.clear()
+
+    class _Service:
+        def stop(self) -> None:
+            order.append("stopped")
+
+    def _lock_wait(**_: Any) -> None:
+        order.append("waiting for the lock")
+        runtime.request_drain()
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(
+            beat_scheduler,
+            "register",
+            lambda app, report: signals.beat_init.connect(_lock_wait, weak=False),
+        )
+        await runtime.build()
+    signals.beat_init.send(sender=_Service())
+
+    assert order == ["waiting for the lock", "stopped"]
+
+
+@pytest.mark.parametrize(
+    ("args", "window"),
+    [(["--max-interval", "7"], 7.0), ([], float(celery_app.conf.beat_max_loop_interval))],
+    ids=["max-interval-given", "default"],
+)
+def test_the_beats_window_is_the_longest_sleep_between_its_ticks(args: list[str], window: float) -> None:
+    assert CeleryBeatRuntime.from_args(args).drain_window == window
 
 
 async def test_launch_worker_builds_its_argv_then_runs_the_cli_off_loop(
@@ -406,19 +527,16 @@ async def test_a_failing_turnover_propagates_to_the_caller(monkeypatch: pytest.M
         await CeleryWorkerRuntime.from_args([]).turn_over_pool(reason="reload_tool", budget=5.0)
 
 
-def test_the_drain_budget_tracks_the_live_task_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A warm drain waits for the running task, so the budget has to outlast the
-    task budget — read LIVE, so a settings epoch that widens
-    ``CELERY_TASK_TIMEOUT`` widens the drain with it."""
-    from tai42_kit.settings import reset_all_settings
-
-    instance = CeleryBackend()
-    assert instance.drain_timeout == float(celery_settings().task_timeout) + 30.0
+def test_the_workers_drain_window_tracks_the_live_task_timeout(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A warm drain waits for the running task, so the window is the task budget — read LIVE, so a
+    settings epoch that widens ``CELERY_TASK_TIMEOUT`` widens the drain with it."""
+    runtime = CeleryWorkerRuntime.from_args([])
+    assert runtime.drain_window == float(celery_settings().task_timeout)
 
     monkeypatch.setenv("CELERY_TASK_TIMEOUT", "1200")
     reset_all_settings()
     try:
-        assert instance.drain_timeout == 1230.0
+        assert runtime.drain_window == 1200.0
     finally:
         monkeypatch.delenv("CELERY_TASK_TIMEOUT", raising=False)
         reset_all_settings()

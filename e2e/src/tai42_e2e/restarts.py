@@ -1,7 +1,7 @@
 """Restarting a stack's processes and waiting for their fresh lives.
 
 A restart stops one process and respawns it from its saved spec; an env change or a KEK
-rotation rewrites the deployment env first and restarts every serve replica and the backend.
+rotation rewrites the deployment env first and restarts every serve replica and backend process.
 Each wait holds until the restarted process's fresh lives are on the worker-bus census, keyed
 on the slot's generation (a worker reuses its stable slot name across lives).
 """
@@ -50,7 +50,7 @@ def restart(stack: TaiStack, name: str) -> None:
 
 
 def restart_with_env(stack: TaiStack, changes: Mapping[str, str | None]) -> None:
-    """Apply env ``changes`` (``None`` removes a key) to every serve replica and the backend, then restart them.
+    """Apply env ``changes`` (``None`` removes a key) to every serve replica and backend process, then restart them.
 
     Models an operator changing a deployment setting: the keys are deployment env, so the
     change reaches each process through its process env at the restart.
@@ -60,7 +60,7 @@ def restart_with_env(stack: TaiStack, changes: Mapping[str, str | None]) -> None
             stack.config.env.pop(key, None)
         else:
             stack.config.env[key] = value
-    for name in [n for n in stack.specs if n.startswith("serve") or n == "backend"]:
+    for name in _deployment_processes(stack):
         env = stack.specs[name].env
         for key, value in changes.items():
             if value is None:
@@ -68,6 +68,12 @@ def restart_with_env(stack: TaiStack, changes: Mapping[str, str | None]) -> None
             else:
                 env[key] = value
         restart(stack, name)
+
+
+def _deployment_processes(stack: TaiStack) -> list[str]:
+    """Every serve replica and backend process of the stack, in spawn order."""
+    backend_processes = readiness.expected_backend_processes(stack)
+    return [name for name in stack.specs if name.startswith("serve") or name in backend_processes]
 
 
 @contextmanager
@@ -108,7 +114,7 @@ def respawn_with_process_env(stack: TaiStack, name: str, changes: Mapping[str, s
 
 
 def rotate_connectors_kek(stack: TaiStack, *, new_kek: str, previous: list[str]) -> None:
-    """Rotate ``CONNECTORS_KEK`` across every serve replica and the backend worker.
+    """Rotate ``CONNECTORS_KEK`` across every serve replica and backend process.
 
     Sets the new current key and the previous-key ring in each running process's env,
     then restarts it so the new keys take effect — modelling an operator rotating the
@@ -121,7 +127,7 @@ def rotate_connectors_kek(stack: TaiStack, *, new_kek: str, previous: list[str])
         stack.config.env["CONNECTORS_KEK_PREVIOUS"] = ",".join(previous)
     else:
         stack.config.env.pop("CONNECTORS_KEK_PREVIOUS", None)
-    for name in [n for n in stack.specs if n.startswith("serve") or n == "backend"]:
+    for name in _deployment_processes(stack):
         env = stack.specs[name].env
         env["CONNECTORS_KEK"] = new_kek
         if previous:
@@ -138,7 +144,7 @@ def wait_after_restart(
     replaced: Collection[str] | None = None,
 ) -> None:
     """Wait until the restarted process ``name`` serves again: its health route (and, on a bus
-    stack, its fresh READY census lives), the metrics route, or the backend's fresh census life."""
+    stack, its fresh READY census lives), the metrics route, or the backend process's fresh census life."""
     deadline = stack.infra.settings.boot_timeout
     if name.startswith("serve") or name == "embed":
         idx = 0 if name in ("serve", "serve-a", "embed") else 1
@@ -154,7 +160,7 @@ def wait_after_restart(
     elif name == "metrics":
         assert stack.metrics_port is not None
         readiness.wait_http_ok(stack, f"http://{stack.host}:{stack.metrics_port}/metrics", deadline, "metrics")
-    elif name == "backend":
+    elif name in readiness.expected_backend_processes(stack):
         stack.wait_fresh_lives("backend", deadline, before=before, replaced=replaced)
 
 
@@ -214,7 +220,7 @@ def wait_generation_bump(
 def _restart_census_kind(stack: TaiStack, name: str) -> str | None:
     """The bus-census kind a restarted process rejoins as, or ``None`` when it joins no
     bus (the metrics server, or a busless stack's serve/embed process)."""
-    if name == "backend":
+    if name in readiness.expected_backend_processes(stack):
         return "backend"
     if (name.startswith("serve") or name == "embed") and child_env.needs_bus(stack.config):
         return "serve"
@@ -223,16 +229,15 @@ def _restart_census_kind(stack: TaiStack, name: str) -> str | None:
 
 def _restart_baseline(stack: TaiStack, name: str, handle: ProcessHandle) -> tuple[dict[str, int], set[str]]:
     """The pre-restart ``{name: generation}`` of the restarted process's census kind and
-    the slot names the process itself holds. Every backend-kind row counts as the
-    restarted backend worker's, which holds only on a stack with no queue workers; a
-    serve/embed process holds the serve lives whose pid belongs to its session
-    (the spawned master is a session leader and its uvicorn workers inherit the session),
-    so another replica's worker is never taken for one of its lives."""
+    the slot names the process itself holds. A backend process holds the row of its own
+    pid, whether it still runs or was killed; a serve/embed process holds the serve lives
+    whose pid belongs to its session (the spawned master is a session leader and its uvicorn
+    workers inherit the session), so another replica's worker is never taken for one of its lives."""
     kind = _restart_census_kind(stack, name)
     if kind is None:
         return {}, set()
     rows = [w for w in stack.census() if w.kind == kind]
     before = {w.name: w.generation for w in rows}
     if kind == "backend":
-        return before, set(before)
+        return before, {w.name for w in rows if w.pid == handle.pid}
     return before, {w.name for w in rows if pids_in_session([w.pid], handle.pid)}

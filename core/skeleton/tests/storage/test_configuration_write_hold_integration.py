@@ -16,7 +16,6 @@ baseline migration is applied first.
 from __future__ import annotations
 
 import asyncio
-import random
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
@@ -24,9 +23,9 @@ from typing import Any
 
 import pytest
 from psycopg.errors import DeadlockDetected
+from tai42_contract.app import tai42_app
 from tai42_contract.tools import ReferenceHolder, TemplateRef
 from tai42_kit.clients import client_ctx
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 from tai42_kit.time_testing import WAIT_TIMEOUT_S, park_until, poll_until, wait_reached
 from tests._store_sql import advisory_lock_waiters, execute_store_sql, fetch_store_value
@@ -38,8 +37,8 @@ from tai42_skeleton.access_control.principal_lifecycle import create_principal
 from tai42_skeleton.access_control.principals_mixin import PrincipalGuard
 from tai42_skeleton.access_control.roles import apply_role
 from tai42_skeleton.access_control.store import PostgresAccessControlStore
+from tai42_skeleton.app import instance
 from tai42_skeleton.app.template_delete_referees import CONFIGURATION_REFEREES
-from tai42_skeleton.db import skeleton_entry
 from tai42_skeleton.operations import ConflictError
 from tai42_skeleton.ownership.standing import owned_writes
 from tai42_skeleton.storage import configuration_hold
@@ -60,6 +59,7 @@ from .._fakes.configuration_race import lowering_reads_the_configurations
 from .._fakes.memory_storage import InMemoryBytesStorage
 from .._fakes.ownership_check import set_ownership_gate
 from .._fakes.stored_file_ownership import FailingHolds, install_stored_file_ownership, recorded_holds
+from .._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
@@ -80,10 +80,13 @@ async def records(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[PostgresStor
     monkeypatch.setattr(versioning_backup, "client_ctx", client_ctx)
     monkeypatch.setattr(policy_version, "record_policy_change", _no_policy_bump)
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
     set_ownership_gate(monkeypatch, enable=True)
+    app = instance.build_app()
+    monkeypatch.setattr(app._storage_registry, "_provider", InMemoryBytesStorage())
+    monkeypatch.setattr(app, "_resource_manager_cache", None)
     store = install_stored_file_ownership(monkeypatch, PostgresStoredFileOwnership())
-    with lowering_reads_the_configurations(monkeypatch):
+    with tai42_app.bound(app), lowering_reads_the_configurations(monkeypatch):
         yield store
 
 
@@ -207,7 +210,7 @@ async def test_an_unshare_started_while_a_policy_write_holds_the_file_waits_for_
     assert holds[-1] == [resource_id]
 
 
-def _role_rows(doc_id: int, name: str, resource_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
+def _role_rows(archived_id: int, name: str, resource_id: str) -> tuple[dict[str, Any], dict[str, Any]]:
     body = {
         "name": name,
         "description": "",
@@ -217,7 +220,7 @@ def _role_rows(doc_id: int, name: str, resource_id: str) -> tuple[dict[str, Any]
         "condition": {"id": resource_id},
     }
     document = {
-        "id": doc_id,
+        "id": archived_id,
         "kind": "role",
         "name": name,
         "active_version": 1,
@@ -225,27 +228,37 @@ def _role_rows(doc_id: int, name: str, resource_id: str) -> tuple[dict[str, Any]
         "created_at": _T0,
         "ownership": None,
     }
-    version = {"id": doc_id, "document_id": doc_id, "version": 1, "body": body, "tags": [], "created_at": _T0}
+    version = {
+        "id": archived_id,
+        "document_id": archived_id,
+        "version": 1,
+        "body": body,
+        "tags": [],
+        "created_at": _T0,
+    }
     return document, version
 
 
+async def _delete_roles(token: str) -> None:
+    """Delete the role documents whose names end in ``token``, their versions with them."""
+    await execute_store_sql(
+        "DELETE FROM versioned_documents WHERE kind = 'role' AND name LIKE %s ESCAPE '!'", (f"%!_{token}",)
+    )
+
+
 @pytest.fixture
-async def role_ids(records: PostgresStoredFileOwnership) -> AsyncIterator[list[int]]:
-    """Three document ids far from any serial id, their rows removed after the test."""
-    base = random.randint(10**12, 2 * 10**12)
-    ids = [base, base + 1, base + 2]
-    yield ids
-    await execute_store_sql("DELETE FROM versioned_document_versions WHERE document_id = ANY(%s)", (ids,))
-    await execute_store_sql("DELETE FROM versioned_documents WHERE id = ANY(%s)", (ids,))
+async def roles_removed(records: PostgresStoredFileOwnership, token: str) -> AsyncIterator[None]:
+    yield
+    await _delete_roles(token)
 
 
+@pytest.mark.usefixtures("roles_removed")
 async def test_a_restore_of_several_roles_holds_their_files_once_through_its_commit_and_answers_each_role(
     monkeypatch: pytest.MonkeyPatch,
     records: PostgresStoredFileOwnership,
     holds: list[list[str]],
     people: tuple[str, str],
     token: str,
-    role_ids: list[int],
 ) -> None:
     maker, _governed = people
     shared_a, shared_b, private = f"{token}/a.txt", f"{token}/b.txt", f"{token}/c.txt"
@@ -253,10 +266,14 @@ async def test_a_restore_of_several_roles_holds_their_files_once_through_its_com
     await _shared_with_everyone(records, shared_b, maker)
     async with records.claim_or_hold(private, StoredFileOwnership(owner=maker)):
         pass
+    provider = instance.app.storage.provider
+    assert isinstance(provider, InMemoryBytesStorage)
+    for resource_id in (shared_a, shared_b, private):
+        provider.put(resource_id, b".")
     names = [f"a_{token}", f"b_{token}", f"c_{token}"]
     rows = [
-        _role_rows(doc_id, name, resource_id)
-        for doc_id, name, resource_id in zip(role_ids, names, [shared_a, shared_b, private], strict=True)
+        _role_rows(archived_id, name, resource_id)
+        for archived_id, (name, resource_id) in enumerate(zip(names, [shared_a, shared_b, private], strict=True))
     ]
 
     entered = asyncio.Event()
@@ -435,13 +452,13 @@ async def _owner_edits(resource_id: str) -> None:
     await write_stored_file(resource_id, write, remove)
 
 
+@pytest.mark.usefixtures("roles_removed")
 @pytest.mark.parametrize("kind", ["principal", "role"])
 async def test_with_access_control_off_a_configuration_naming_the_file_holds_it_until_it_no_longer_names_it(
     monkeypatch: pytest.MonkeyPatch,
     records: PostgresStoredFileOwnership,
     people: tuple[str, str],
     token: str,
-    role_ids: list[int],
     objects: InMemoryBytesStorage,
     kind: str,
 ) -> None:
@@ -454,7 +471,7 @@ async def test_with_access_control_off_a_configuration_naming_the_file_holds_it_
         await _policy_naming(governed, resource_id)
         holder = f"principal '{governed}' names '{resource_id}' at condition"
     else:
-        document, version = _role_rows(role_ids[0], f"r_{token}", resource_id)
+        document, version = _role_rows(1, f"r_{token}", resource_id)
         report = await import_versioned_documents({"documents": [document], "versions": [version]})
         assert report.errors == []
         holder = f"role 'r_{token}' names '{resource_id}' at condition"
@@ -480,8 +497,7 @@ async def test_with_access_control_off_a_configuration_naming_the_file_holds_it_
         assert policy is not None
         await management.restore_policy_body(governed, {**policy, "condition": None})
     else:
-        await execute_store_sql("DELETE FROM versioned_document_versions WHERE document_id = ANY(%s)", (role_ids,))
-        await execute_store_sql("DELETE FROM versioned_documents WHERE id = ANY(%s)", (role_ids,))
+        await _delete_roles(token)
     await _owner_edits(resource_id)
     await _owner_unshares(resource_id, maker)
     await _deletes(objects, resource_id, maker)
@@ -535,16 +551,16 @@ async def assigned_policy_history(people: tuple[str, str]) -> AsyncIterator[None
     await execute_store_sql("DELETE FROM versioned_documents WHERE kind = 'ac_policy' AND name = %s", (governed,))
 
 
-@pytest.mark.usefixtures("assigned_policy_history")
+@pytest.mark.usefixtures("assigned_policy_history", "roles_removed")
 @pytest.mark.parametrize("first", ["assign", "unshare"])
 async def test_an_assignment_and_the_unshare_of_a_file_its_role_names_raced_refuse_the_unshare_with_no_deadlock(
-    records: PostgresStoredFileOwnership, people: tuple[str, str], token: str, role_ids: list[int], first: str
+    records: PostgresStoredFileOwnership, people: tuple[str, str], token: str, first: str
 ) -> None:
     maker, governed = people
     resource_id = f"{token}/assigned-{first}.txt"
     await _shared_with_everyone(records, resource_id, maker)
     role = f"r_{token}"
-    document, version = _role_rows(role_ids[0], role, resource_id)
+    document, version = _role_rows(1, role, resource_id)
     report = await import_versioned_documents({"documents": [document], "versions": [version]})
     assert report.errors == []
     for _race in range(RACES):
@@ -567,19 +583,19 @@ async def test_an_assignment_and_the_unshare_of_a_file_its_role_names_raced_refu
 # -- a principal's create whose records connection is lost at the hold's exit ---------------------
 
 
-@pytest.mark.usefixtures("assigned_policy_history")
-async def test_a_create_whose_records_connection_is_lost_at_the_hold_s_exit_raises_with_both_rows_landed(
+@pytest.mark.usefixtures("assigned_policy_history", "roles_removed")
+async def test_a_create_whose_records_connection_is_lost_at_the_hold_s_exit_is_answered_and_logged(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
     records: PostgresStoredFileOwnership,
     people: tuple[str, str],
     token: str,
-    role_ids: list[int],
 ) -> None:
     maker, _governed = people
     resource_id = f"{token}/created.txt"
     await _shared_with_everyone(records, resource_id, maker)
     role = f"r_{token}"
-    document, version = _role_rows(role_ids[0], role, resource_id)
+    document, version = _role_rows(1, role, resource_id)
     assert (await import_versioned_documents({"documents": [document], "versions": [version]})).errors == []
     install_stored_file_ownership(monkeypatch, FailingHolds(PostgresStoredFileOwnership(), "exit"))
     changes: list[bool] = []
@@ -590,9 +606,10 @@ async def test_a_create_whose_records_connection_is_lost_at_the_hold_s_exit_rais
     monkeypatch.setattr(policy_version, "record_policy_change", record_change)
     created = f"created_{token}"
     try:
-        with pytest.raises(ConnectionError, match=FailingHolds.EXIT_ERROR):
-            await create_principal(created, kind="human", display_name=created, created_by=maker, role=role)
+        principal = await create_principal(created, kind="human", display_name=created, created_by=maker, role=role)
 
+        assert principal["user_id"] == created
+        assert FailingHolds.EXIT_ERROR in caplog.text
         store = PostgresAccessControlStore()
         assert await store.get_principal(created) is not None
         policy = await store.get_policy_body(created)
@@ -602,6 +619,7 @@ async def test_a_create_whose_records_connection_is_lost_at_the_hold_s_exit_rais
     finally:
         await execute_store_sql("DELETE FROM access_control_policies WHERE user_id = %s", (created,))
         await execute_store_sql("DELETE FROM access_control_principals WHERE user_id = %s", (created,))
+        await execute_store_sql("DELETE FROM versioned_documents WHERE kind = 'ac_policy' AND name = %s", (created,))
 
 
 # -- the principal guard's takers on a small pool, and the bodies they wait on ----------------------
@@ -620,9 +638,9 @@ def pool_size(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -
     return size
 
 
-async def _role_naming(role_ids: list[int], token: str, resource_id: str) -> str:
+async def _role_naming(token: str, resource_id: str) -> str:
     role = f"r_{token}"
-    document, version = _role_rows(role_ids[0], role, resource_id)
+    document, version = _role_rows(1, role, resource_id)
     assert (await import_versioned_documents({"documents": [document], "versions": [version]})).errors == []
     return role
 
@@ -661,28 +679,28 @@ async def _governed_body(governed: str) -> dict[str, Any]:
 
 
 @pytest.mark.parametrize("pool_size", [1], indirect=True)
-@pytest.mark.usefixtures("pool_size", "assigned_policy_history")
+@pytest.mark.usefixtures("pool_size", "assigned_policy_history", "roles_removed")
 async def test_with_one_connection_an_assignment_of_a_role_naming_a_file_completes(
-    records: PostgresStoredFileOwnership, people: tuple[str, str], token: str, role_ids: list[int]
+    records: PostgresStoredFileOwnership, people: tuple[str, str], token: str
 ) -> None:
     maker, governed = people
     resource_id = f"{token}/one.txt"
     await _shared_with_everyone(records, resource_id, maker)
-    role = await _role_naming(role_ids, token, resource_id)
+    role = await _role_naming(token, resource_id)
 
     await asyncio.wait_for(apply_role(governed, role), WAIT_TIMEOUT_S)
 
     assert (await _governed_body(governed))["condition"] == {"id": resource_id}
 
 
-@pytest.mark.usefixtures("pool_size", "assigned_policy_history")
+@pytest.mark.usefixtures("pool_size", "assigned_policy_history", "roles_removed")
 async def test_as_many_assignments_as_the_pool_holds_all_complete(
-    records: PostgresStoredFileOwnership, people: tuple[str, str], token: str, role_ids: list[int], pool_size: int
+    records: PostgresStoredFileOwnership, people: tuple[str, str], token: str, pool_size: int
 ) -> None:
     maker, governed = people
     resource_id = f"{token}/many.txt"
     await _shared_with_everyone(records, resource_id, maker)
-    role = await _role_naming(role_ids, token, resource_id)
+    role = await _role_naming(token, resource_id)
 
     outcomes = await asyncio.wait_for(
         asyncio.gather(*(apply_role(governed, role) for _ in range(pool_size)), return_exceptions=True),

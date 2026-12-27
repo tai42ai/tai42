@@ -41,6 +41,7 @@ FIXED_ENVIRONMENT = {
     "DISABLE_ERROR_REPORTING": "1",
     "DISABLE_AUTOUPDATER": "1",
     "CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS": "1",
+    "CLAUDE_CODE_PROVIDER_MANAGED_BY_HOST": "1",
 }
 
 #: A value for each option the holder composes.
@@ -137,6 +138,7 @@ def test_every_member_of_the_sdks_options_has_its_value():
             "allow": ["mcp__tai42__*"],
         },
         "language": "en",
+        "apiKeyHelper": "",
     }
     # Equal by name and by number: a member a later release adds fails here until it has its place.
     assert _members(options) | {"settings": json.loads(options.settings or "")} == _defaults(NOT_PASSED) | COMPOSED | {
@@ -166,6 +168,7 @@ def test_a_connect_nothing_is_said_for_holds_the_platforms_options_alone():
         "env": FIXED_ENVIRONMENT,
         "extra_args": {"replay-user-messages": None},
         "include_partial_messages": True,
+        "settings": '{"apiKeyHelper": ""}',
         "stderr": _ignore,
         "system_prompt": SYSTEM_PROMPT,
     }
@@ -192,6 +195,27 @@ def test_the_composed_options_stay_as_they_were():
 
 def test_no_credential_stands_over_what_the_platform_fixes():
     assert _build(credentials={"HOME": "/elsewhere", "DISABLE_TELEMETRY": "0"}).env == FIXED_ENVIRONMENT
+
+
+def test_the_composed_settings_variables_are_handed_over_under_the_credential() -> None:
+    variables = {"ANTHROPIC_BASE_URL": "https://gateway.example", "HTTPS_PROXY": "http://proxy.example", "LEVEL": 2}
+    options = _build(
+        {"settings": {"env": {**variables, "A_TOKEN": "a setting's", "DEBUG": True, "HOME": "/elsewhere"}}},
+        credentials={"A_TOKEN": "the credential's"},
+    )
+    assert options.env == {
+        "ANTHROPIC_BASE_URL": "https://gateway.example",
+        "HTTPS_PROXY": "http://proxy.example",
+        "LEVEL": "2",
+        "DEBUG": "true",
+        "A_TOKEN": "the credential's",
+        **FIXED_ENVIRONMENT,
+    }
+
+
+def test_a_settings_file_is_kept_from_the_provider_on_the_login_too_which_stays_read() -> None:
+    fixed = {name: value for name, value in FIXED_ENVIRONMENT.items() if "PROVIDER" not in name}
+    assert _build(runs_on_login=True).env == {**fixed, "CLAUDE_CODE_HOST_AUTH_ENV_VAR": "ANTHROPIC_AUTH_TOKEN"}
 
 
 # --- The subagents --------------------------------------------------------------------------
@@ -246,7 +270,9 @@ def test_a_subagent_the_sdk_does_not_take(agent: dict[str, Any], refusal: str):
 
 
 def _settings(settings: dict[str, Any], permissions: dict[str, Any]) -> Any:
-    return json.loads(_build({"settings": settings}, platform_permissions=permissions).settings or "null")
+    held = json.loads(_build({"settings": settings}, platform_permissions=permissions).settings or "null")
+    assert held.pop("apiKeyHelper") == ""
+    return held
 
 
 def test_the_platforms_permissions_join_the_settings():
@@ -261,7 +287,7 @@ def test_the_platforms_permissions_join_the_settings():
 
 def test_the_settings_alone():
     assert _settings({"permissions": "none"}, {}) == {"permissions": "none"}
-    assert _build({"settings": {}}).settings is None
+    assert _settings({}, {}) == {}
 
 
 @pytest.mark.parametrize(

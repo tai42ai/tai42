@@ -33,6 +33,9 @@ from ._claude_sdk_frames import Frame, error_result
 #: What the SDK raises for a line past its buffer.
 UNREADABLE_LINE: Final = "Failed to decode JSON: JSON message exceeded maximum buffer size of 4096 bytes..."
 
+#: The answer to ``get_settings`` of a process that runs on its settings document.
+SETTINGS_TAKEN: Final[Mapping[str, Any]] = {"sources": [{"source": "flagSettings", "settings": {}}]}
+
 #: How long ``ScriptedClaude.next`` waits for the code under test before the test fails.
 PATIENCE_SECONDS: Final = 5.0
 
@@ -101,7 +104,10 @@ class ScriptedClaude:
         self._seen: Counter[type[Act]] = Counter()
         self._acted = asyncio.Event()
         self._refused_connects: deque[str | Exception] = deque()
-        self._answers: dict[str, _Success | _Refusal | _Held | _Unanswered] = {"stop_task": _Success({})}
+        self._answers: dict[str, _Success | _Refusal | _Held | _Unanswered] = {
+            "stop_task": _Success({}),
+            "get_settings": _Success(dict(SETTINGS_TAKEN)),
+        }
         self._waiting: dict[str, list[str]] = {}
         self._process: _ScriptedProcess | None = None
         # The process's own requests, by id, until the client answers.
@@ -129,7 +135,7 @@ class ScriptedClaude:
 
     @property
     def requests(self) -> list[dict[str, Any]]:
-        """Every control request sent, the connect's own handshake aside."""
+        """Every control request sent, the connect's own handshake and its question about the settings aside."""
         return [act.request for act in self.acts if isinstance(act, Requested)]
 
     def note(self, act: Act) -> None:
@@ -354,7 +360,8 @@ class _Client(ClaudeSDKClient):
         send = query._send_control_request
 
         async def noted_send(request: dict[str, Any], timeout: float = 60.0) -> dict[str, Any]:
-            self._claude.note(Requested(request, timeout))
+            if request["subtype"] != "get_settings":
+                self._claude.note(Requested(request, timeout))
             return await send(request, 0 if self._claude.is_unanswered(request["subtype"]) else timeout)
 
         query._send_control_request = noted_send

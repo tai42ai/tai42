@@ -17,17 +17,18 @@ from tai42_contract.states.errors import SchemaNarrowsError
 from tai42_contract.states.models import AttachBody, StateDeclaration, StateSubject, WriteOrigin
 from tai42_kit.clients import client_ctx
 from tai42_kit.clients.impl.postgres import PostgresClient
-from tai42_kit.db import apply_migrations, component_store_settings
+from tai42_kit.db import component_store_settings
 from tai42_kit.loop_bound import release_loop_bound_resources
 from tai42_kit.settings import reset_all_settings
 
 from tai42_skeleton.states import service as service_mod
-from tai42_skeleton.states.db import STATES_COMPONENT, states_entry
+from tai42_skeleton.states.db import STATES_COMPONENT
 from tai42_skeleton.states.service import StatesService
 from tai42_skeleton.tools.binding_save import BindingSaveUndoError, saved_binding
 from tai42_skeleton.tools.programs_attach_guard import preset_holder
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 from ..states.fake_service_store import _FakeApp
 from ._binding_save_fixtures import Stored, binding, door_app
 from ._binding_save_fixtures import template as make_template
@@ -54,7 +55,7 @@ async def recorded(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[State
     """The service, a state with one record, and a stored template attached nowhere."""
     require_real_pg("one transaction + row locking")
     reset_all_settings()
-    await apply_migrations([states_entry()])
+    await apply_platform_chains()
     monkeypatch.setattr(service_mod, "states_store_configured", lambda: True)
     Stored(monkeypatch, [])
     unique = uuid.uuid4().hex[:12]

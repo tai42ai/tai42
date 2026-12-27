@@ -6,16 +6,21 @@ the test controls, closes it while the worker waits on its blocking read, and sh
 celery's own reconnect loop (logged at ERROR) brings the worker back once Redis answers
 again. Two more run the result consumer alone through the relay: a result written while
 its pub/sub reconnects is still delivered, and a reconnect past its retry raises the
-connection error. Through a relay that closes a new connection before its handshake is
+connection error. A result stored between a wait's read of the stored state and the moment its
+subscription stands is delivered too. Through a relay that closes a new connection before its handshake is
 answered, a result backend command and a broker channel's opening PING still succeed
-under the seam's retry.
+under the seam's retry. Many calls that wait at once through the task door each get their own
+task's result, and a wait keeps its answer when an earlier result object of its task is
+freed under it.
 
 An ``integration`` test on the live Redis broker ``TAI_TEST_CELERY_BROKER`` names; selected without it, it fails.
 """
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
+import functools
 import logging
 import threading
 import time
@@ -26,8 +31,11 @@ from urllib.parse import urlsplit
 
 import pytest
 import redis
-from celery import states
+from celery import _state, states
+from celery.result import AsyncResult
+from tai42_kit.clients.impl.redis import ReentrantPubSub
 
+from tai42_backend_celery.core import inspection, task_door
 from tai42_backend_celery.core.redis_seam import KitRedisBackend, KitRedisTransport
 from tai42_backend_celery.core.settings import celery_settings
 
@@ -85,6 +93,67 @@ def test_a_redis_restart_under_a_waiting_worker_is_recovered_by_celerys_loop(
         finally:
             consumer_logger.removeHandler(records)
             relay.close()
+
+
+def _open_door_on(app: Any, monkeypatch: pytest.MonkeyPatch, task_name: str) -> None:
+    """Point the task door and the inspection at ``app``, the door sending ``task_name``."""
+    # This process hosts the worker, which arms celery's guard against a wait inside a task.
+    _state._set_task_join_will_block(False)
+    monkeypatch.setenv("CELERY_QUEUE_NAME", app.conf.task_default_queue)
+    celery_settings.cache_clear()
+    monkeypatch.setattr(task_door, "celery_app", app)
+    monkeypatch.setattr(inspection, "celery_app", app)
+    monkeypatch.setattr(task_door, "tool_execution", app.tasks[task_name])
+
+
+def test_many_waits_at_once_each_get_their_own_answer(live_broker: str, monkeypatch, run_worker) -> None:
+    app = _app_on(monkeypatch, live_broker)
+    run_worker(app)
+    assert _result(app, timeout=30) == 5
+    _open_door_on(app, monkeypatch, "tests.live_seam_add")
+    door = task_door.CeleryTaskDoor()
+
+    async def sync_call(n: int) -> int:
+        return await door.wait(await door.submit((n, 0), {}, {}, None), 30)
+
+    async def calls() -> list[list[int]]:
+        return [await asyncio.gather(*(sync_call(n) for n in range(12))) for _ in range(3)]
+
+    assert asyncio.run(calls()) == [list(range(12))] * 3
+
+
+@pytest.mark.parametrize("wait", ["door", "inspection"])
+def test_a_wait_keeps_its_answer_when_an_earlier_result_object_of_its_task_is_freed(
+    live_broker: str, monkeypatch, run_worker, wait: str
+) -> None:
+    app = _app_on(monkeypatch, live_broker)
+    run_worker(app)
+    assert _result(app, timeout=30) == 5
+    _open_door_on(app, monkeypatch, "tests.live_async_sleep")
+
+    # A connect error's traceback keeps the frames that made a result object, and the object,
+    # until the garbage collector runs, on whichever thread it runs.
+    kept: list[Any] = []
+    init = AsyncResult.__init__
+
+    def kept_init(self: Any, *args: Any, **kwargs: Any) -> None:
+        init(self, *args, **kwargs)
+        kept.append(self)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(AsyncResult, "__init__", kept_init)
+        task_id = task_door.send_tool_execution((1.0,), {}, {"queue": app.conf.task_default_queue})
+        inspection._state(task_id)
+    assert len(kept) == 2
+    freeing = threading.Timer(0.4, kept.clear)
+    freeing.start()
+    try:
+        if wait == "door":
+            assert task_door._await_result(task_id, 10) == 1.0
+        else:
+            assert inspection._read_result(task_id, 10) == (True, states.SUCCESS, 1.0)
+    finally:
+        freeing.join()
 
 
 def _drop_fanout_links(url: str) -> int:
@@ -237,6 +306,36 @@ def test_a_result_written_while_the_consumer_reconnects_is_delivered(live_broker
         waiter.join(20)
         assert outcome == {"value": 5}
     direct.delete(key)
+    direct.close()
+
+
+def test_a_result_stored_before_the_waits_subscription_stands_is_delivered(live_broker: str, monkeypatch) -> None:
+    direct = redis.Redis.from_url(live_broker)
+    with _relayed_app(live_broker, monkeypatch, result_retry_attempts=0) as (app, _relay):
+        task_id = uuid.uuid4().hex
+        consumer = app.backend.result_consumer
+        subscribe = ReentrantPubSub.subscribe
+        read_stored = consumer.on_wait_for_pending
+        on_the_way: list[Any] = []
+
+        def late_subscribe(self: Any, *args: Any, **kwargs: Any) -> None:
+            on_the_way.append(functools.partial(subscribe, self, *args, **kwargs))
+
+        def store_right_after_the_read(result: Any, **kwargs: Any) -> None:
+            # The wait has sent its subscribe and read no stored state; the task ends, then
+            # the subscribe arrives.
+            read_stored(result, **kwargs)
+            _publish_result(direct, app, task_id, store=True)
+            for arrive in on_the_way:
+                arrive()
+
+        monkeypatch.setattr(ReentrantPubSub, "subscribe", late_subscribe)
+        monkeypatch.setattr(consumer, "on_wait_for_pending", store_right_after_the_read)
+
+        result = app.AsyncResult(task_id)
+        assert result.get(timeout=5, disable_sync_subtasks=False) == 5
+        assert len(on_the_way) == 1
+        direct.delete(app.backend.get_key_for_task(task_id))
     direct.close()
 
 

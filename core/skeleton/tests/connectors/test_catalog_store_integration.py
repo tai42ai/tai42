@@ -11,14 +11,13 @@ from __future__ import annotations
 
 import pytest
 from tai42_kit.clients import client_ctx
-from tai42_kit.db import apply_migrations
 from tai42_kit.settings import reset_all_settings
 
 import tai42_skeleton.connectors.store.catalog_store as catalog_store
 from tai42_skeleton.connectors.store.catalog_store import fetch_categories
-from tai42_skeleton.db import skeleton_entry
 
 from .._env_gated_tiers import require_real_pg
+from .._platform_chains import apply_platform_chains
 
 pytestmark = pytest.mark.integration
 
@@ -31,7 +30,7 @@ async def real_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     # REAL seeded table, so restore the genuine pooled seam.
     monkeypatch.setattr(catalog_store, "client_ctx", client_ctx)
     reset_all_settings()
-    await apply_migrations([skeleton_entry()])
+    await apply_platform_chains()
 
 
 async def test_fetch_categories_returns_seeded_rows_in_display_order(real_catalog: None) -> None:

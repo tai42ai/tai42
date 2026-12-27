@@ -39,8 +39,7 @@ def test_the_reply_bound_is_the_route_reply_texts_bound():
     assert REJECTION_NOTICE_MAX_CHARS == REPLY_TEXT_MAX_CHARS
     # One definition, exported from both packages.
     assert CONVERSATIONS_NON_BLANK_PATTERN is NON_BLANK_PATTERN
-    field_schema = ApiConversationRoute.model_json_schema()["$defs"]["ReplyTexts"]["properties"]["error"]
-    text_branch = next(branch for branch in field_schema["anyOf"] if branch.get("type") == "string")
+    text_branch = ApiConversationRoute.model_json_schema()["$defs"]["LocalizedReplyText"]["additionalProperties"]
     assert text_branch == {"type": "string", "minLength": 1, "maxLength": 2000, "pattern": r"\S"}
 
 

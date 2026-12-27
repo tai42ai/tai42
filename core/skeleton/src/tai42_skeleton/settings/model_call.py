@@ -34,6 +34,17 @@ class ModelCallRedisSettings(RedisConnectionSettings):
         ),
     )
 
+    socket_connect_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds a connect to the model call's Redis may take before the operation fails.",
+    )
+    socket_timeout: float | None = Field(
+        default=5,
+        gt=0,
+        description="Seconds one command to the model call's Redis may wait for its reply before the operation fails.",
+    )
+
 
 class ModelCallSettings(TaiBaseSettings):
     """The model call's own settings."""

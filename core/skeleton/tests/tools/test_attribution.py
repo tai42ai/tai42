@@ -151,6 +151,17 @@ def test_preset_arm_guard_resets_after_the_block(spy) -> None:
     assert [s["tags"] for s in writer.stamps] == [["preset:first", "preset-v:1"], ["preset:second", "preset-v:2"]]
 
 
+def test_two_presets_of_one_run_stamp_it_with_the_first(spy) -> None:
+    writer = spy(trace_id="trace-1")
+    # The run's own dispatch, then the dispatch of each preset it calls.
+    with stamp_run_attribution():
+        with stamp_run_attribution(), stamp_preset_attribution("first", 1):
+            pass
+        with stamp_run_attribution(), stamp_preset_attribution("second", 2):
+            pass
+    assert [s["tags"] for s in writer.stamps] == [["preset:first", "preset-v:1"]]
+
+
 # -- hardening: a monitoring-writer fault never breaks the run ----------------
 
 

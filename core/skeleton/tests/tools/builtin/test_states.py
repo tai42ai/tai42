@@ -10,6 +10,8 @@ bound as ``tai42_app.states`` — so each assertion covers the COMPOSED path
 
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
@@ -81,10 +83,15 @@ class _FakeStore:
     async def list_attachments_for_state(self, state: str) -> list[dict[str, Any]]:
         return [row for (attached_state, _module), row in self.attachments.items() if attached_state == state]
 
-    async def read_record_view(self, state: str, subject: StateSubject, *, conn: Any = None) -> dict[str, Any] | None:
-        row = self.records.get(self._key(state, subject))
-        if row is None:
-            return None
+    @asynccontextmanager
+    async def begin(self) -> AsyncIterator[object]:
+        yield object()
+
+    async def outbox_check_records(self, conn: Any, keys: list[str]) -> bool:
+        return False
+
+    async def read_record_view(self, state: str, subject: StateSubject, *, conn: Any = None) -> dict[str, Any]:
+        row = self.records.get(self._key(state, subject), {"data": None, "seq": None})
         return {"data": row["data"], "seq": row["seq"], "canonical_subject": subject, "folded_from": []}
 
     async def replace(
@@ -130,6 +137,7 @@ class _FakeStore:
                 "door": origin.door,
                 "actor": origin.actor,
                 "turn_id": origin.turn_id,
+                "inbound_id": origin.inbound_id,
                 "paths": paths,
             }
         )

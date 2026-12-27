@@ -15,6 +15,19 @@ from tai42_contract.states.models import ApplyResult, CompletedOrigin, StateBatc
 
 from tai42_skeleton.states.outbox.models import OutboxItem, OutboxSubject
 
+# A record, named by its state and its subject's target kind, target name, kind and key.
+RecordName = tuple[str, str, str, str, str]
+
+
+def record_name(state: str, subject: StateSubject) -> RecordName:
+    """The name of the record ``subject`` has in ``state``."""
+    return (state, subject.target_kind, subject.target_name, subject.kind, subject.key)
+
+
+def subject_where(state: str, subject: StateSubject) -> str:
+    """The record of ``subject`` in ``state`` as a refusal names it."""
+    return f"state {state!r} subject {subject.target_kind}/{subject.target_name}/{subject.kind}/{subject.key}"
+
 
 @dataclass(frozen=True)
 class StagedReplace:
@@ -37,8 +50,9 @@ class StagedItemRecord:
     ``applied_ops`` (post-guard, ``_trace``-stamped) and ``paths`` are what the write changes;
     ``op_id`` enters the idempotency ledger when ``ledger``; ``row`` records a ``state_writes`` row.
     ``batch`` is the index of the ``stage`` / ``stage_replace`` call that staged it (per unit), and
-    ``completed_origin`` the origin completed once at stage. ``version`` and ``base_seq`` are the
-    declaration version and the subject's committed ``seq`` (``None`` = no record) it was staged
+    ``completed_origin`` the origin completed once at stage. ``canonical`` is the subject whose record
+    it was projected on. ``version`` and ``base_seq`` are the
+    declaration version and that record's committed ``seq`` (``None`` = no record) it was staged
     against; ``document`` is the subject's projected document after it (``None`` = no projection);
     ``provisional`` its staged answer.
     """
@@ -48,6 +62,7 @@ class StagedItemRecord:
     op_id: str | None
     batch: int
     completed_origin: CompletedOrigin
+    canonical: StateSubject
     ledger: bool
     row: bool
     version: int
@@ -82,15 +97,11 @@ def outbox_item(write: StagedWrite, record: StagedItemRecord) -> OutboxItem:
     return OutboxItem(kind="batch", write=write, **common)
 
 
-def _subject_id(state: str, subject: StateSubject) -> tuple[str, str, str, str, str]:
-    return (state, subject.target_kind, subject.target_name, subject.kind, subject.key)
-
-
 def staged_from_outbox(
     items: list[OutboxItem], subjects: list[OutboxSubject]
 ) -> tuple[list[StagedWrite], list[StagedItemRecord]]:
     """The staged writes and their stage records a pending save carries, in authored order."""
-    by_subject = {_subject_id(s.state, s.subject): s for s in subjects}
+    by_subject = {record_name(s.state, s.subject): s for s in subjects}
     writes: list[StagedWrite] = []
     records: list[StagedItemRecord] = []
     for item in items:
@@ -105,7 +116,7 @@ def staged_from_outbox(
             write = StagedReplace(state=item.state, subject=item.subject, data=item.data, origin=item.origin)
             op_id = None
         state, subject = write_target(write)
-        staged = by_subject.get(_subject_id(state, subject))
+        staged = by_subject.get(record_name(state, subject))
         if staged is None:
             raise ValueError(f"the outbox row names no subject entry for state {state!r} subject {subject}")
         if item.ledger is None or item.row is None or item.provisional is None:
@@ -118,6 +129,7 @@ def staged_from_outbox(
                 op_id=op_id,
                 batch=item.batch,
                 completed_origin=item.completed_origin,
+                canonical=staged.canonical,
                 ledger=item.ledger,
                 row=item.row,
                 version=staged.declaration_version,

@@ -17,7 +17,13 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import BaseRoute, Mount, Route
 from tai42_contract.app import HostedUiPaths
 
-from tai42_skeleton.app.mount_map import MountBinding, MountRegistrationError, current_mount_binding, note_registered
+from tai42_skeleton.app.mount_map import (
+    MountBinding,
+    MountRegistrationError,
+    current_mount_binding,
+    note_registered,
+    refuse_plugin_route_off_binding,
+)
 from tai42_skeleton.app.raw_path_route import RawPathRoute, SpaFallbackRoute
 from tai42_skeleton.app.reload_gate import reload_gate
 from tai42_skeleton.app.route_registry import CORE_OWNER, MOUNT_METHODS, RouteOwner, route_registry
@@ -118,19 +124,15 @@ class HttpSurface:
     def __init__(self, app: "TaiMCP") -> None:
         """Bind the FastMCP ``app`` this surface registers middleware and custom routes on."""
         self._app = app
-        # Keyed by the middleware class's qualified name so a module re-import
-        # (each start() re-imports the middleware modules) replaces rather than
-        # accumulates its entry — insertion order, hence stack order, is kept —
-        # while a construction-time (build_app) middleware persists across
-        # reloads.
-        self._middlewares: dict[str, Middleware] = {}
+        # Every registration in order, hence stack order, one class registered twice included.
+        # A rebuild registers each into a surface of its own, so nothing accumulates here.
+        self._middlewares: list[Middleware] = []
 
     def _register_middleware(self, cls: type, options: dict[str, Any]) -> None:
         # starlette's ``Middleware`` over-constrains ``cls`` to its private
         # ``_MiddlewareFactory`` protocol; a user middleware class is a valid
         # factory at runtime.
-        key = f"{cls.__module__}.{cls.__qualname__}"
-        self._middlewares[key] = Middleware(cast(Any, cls), **options)
+        self._middlewares.append(Middleware(cast(Any, cls), **options))
 
     def middleware(self, cls: type | None = None, **options: Any):
         """Register ``cls`` as app middleware, callable directly or as a class decorator."""
@@ -179,14 +181,14 @@ class HttpSurface:
         properties, taken from the operation's metadata rather than divined from
         the adapter closure's source).
 
-        When the importing module carries a mount binding (a declared plugin
-        route), ``path`` is RELATIVE and the route resolves from the declaration:
-        the served path is ``/api/`` + the mount base + ``path``, ``authed`` is the
-        negation of the declared ``public`` flag, and the owner is the plugin. A
-        row not declared in the plugin's ``tai-plugin.yml`` — or an explicit
-        ``authed`` argument on a declared route, or any route from a route-less
-        item's module — is a registration error. Off a binding (a core/operator
-        route) ``path`` is absolute and ``authed`` defaults to ``True``.
+        When the importing module carries a mount binding (a declared plugin route), ``path`` is RELATIVE and the
+        route resolves from the declaration: the served path is ``/api/`` + the mount base + ``path``, ``authed`` is
+        the negation of the declared ``public`` flag, and the owner is the plugin. A row not declared in the
+        plugin's ``tai-plugin.yml``, or an explicit ``authed`` argument on a declared route, is a registration
+        error. Off a binding, a handler whose module is packaged beside a ``tai-plugin.yml`` is a registration error
+        too: a plugin's route is served only under the binding of the router or channel item that declares it. Any
+        other route off a binding (the core's, an operator's) has an absolute ``path`` and ``authed`` defaulting to
+        ``True``.
 
         ``pre_auth`` requires the resolved route to be public and ``any_authenticated``
         requires it to be authenticated; a contradiction is a ``ValueError``.
@@ -201,11 +203,6 @@ class HttpSurface:
         """
         binding = current_mount_binding()
         if binding is not None:
-            if binding.forbidden:
-                raise MountRegistrationError(
-                    f"item {binding.item_name!r} of plugin {binding.owner_ref!r} declares no routes in "
-                    f"tai-plugin.yml but registers {'/'.join(methods)} {path}"
-                )
             if authed is not None:
                 raise MountRegistrationError(
                     f"declared plugin route {'/'.join(methods)} {path} (item {binding.item_name!r}) passed an "
@@ -238,6 +235,8 @@ class HttpSurface:
         fastmcp_route = self._app._fast_mcp.custom_route(resolved_path, methods, name, include_in_schema)
 
         def decorator(fn: Callable[[Request], Awaitable[Response]]) -> Callable[[Request], Awaitable[Response]]:
+            if binding is None:
+                refuse_plugin_route_off_binding(fn.__module__, methods, path)
             route_registry.record(
                 path=resolved_path,
                 methods=methods,
@@ -357,20 +356,15 @@ class HttpSurface:
     def mount_base(self) -> str:
         """The resolved absolute mount base of the module importing now.
 
-        It is ``/api/`` plus the mount binding's base, no trailing slash. Raises off a binding (a
-        core or operator-authored module) or from a route-less item's module — neither owns a declared
-        mount. See :class:`tai42_contract.app.facets.AppHttp`.
+        It is ``/api/`` plus the mount binding's base, no trailing slash. Raises off a binding: a core or
+        operator-authored module, or a plugin's module imported outside its route item's binding, owns no declared
+        mount base. See :class:`tai42_contract.app.facets.AppHttp`.
         """
         binding = current_mount_binding()
         if binding is None:
             raise MountRegistrationError(
-                "mount_base() called with no mount binding present — a core or operator-authored module "
-                "owns no declared mount base"
-            )
-        if binding.forbidden:
-            raise MountRegistrationError(
-                f"item {binding.item_name!r} of plugin {binding.owner_ref!r} declares no routes in "
-                "tai-plugin.yml, so it has no mount base"
+                "mount_base() called with no mount binding present — only a module importing under a router or "
+                "channel item's binding owns a declared mount base"
             )
         return binding.resolved_path("")
 
@@ -403,7 +397,7 @@ class HttpSurface:
         _mount_before_spa_fallback(app.router.routes, Mount(prefix, app=self._app._mcp_sub_app_router))
         record_sub_mcp_mount(prefix)
 
-        for mw in self._middlewares.values():
+        for mw in self._middlewares:
             cls, args, kwargs = mw
             app = cls(app, *args, **kwargs)
 

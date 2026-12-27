@@ -77,7 +77,19 @@ class IdentityProvider(ABC):
 
     @abstractmethod
     async def validate_token(self, token: str) -> AuthIdentity | None:
-        """Return the :class:`AuthIdentity` for a valid token, or ``None`` if invalid."""
+        """Return the :class:`AuthIdentity` for a valid token, or ``None`` if invalid.
+
+        ``None`` means the provider does not accept the token: it is not this
+        provider's kind of token, or it was judged and refused (expired, a bad
+        signature, unknown). The next provider is asked; when none accepts the
+        token, the caller is answered that its credential is invalid.
+
+        A raise means the token could not be judged, because something the provider
+        needs, such as its storage or an issuer's keys, failed. No further provider
+        is asked, and the caller is answered that the check is unavailable. Never
+        raise for a token that was judged, and never return ``None`` for one that
+        was not. A refusal's reason belongs in the provider's log, without the token.
+        """
         ...
 
     async def healthcheck(self) -> None:

@@ -123,3 +123,9 @@ def test_print_result_json_output(capsys: pytest.CaptureFixture[str]) -> None:
     render.print_result({"mode": "file"}, json_output=True)
 
     assert json.loads(capsys.readouterr().out) == {"mode": "file"}
+
+
+def test_print_result_writes_a_text_with_its_line_breaks_and_indentation(capsys: pytest.CaptureFixture[str]) -> None:
+    render.print_result("# Title\n\n- one\n    two\x1b[31m\n\tthree", json_output=False)
+
+    assert capsys.readouterr().out == "# Title\n\n- one\n    two[31m\n\tthree\n"

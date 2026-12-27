@@ -47,7 +47,7 @@ from tai42_skeleton.states.db import STATES_COMPONENT, states_store_configured
 from tai42_skeleton.template.files_extra import FILES_INSTALL_LINE, files_extra_installed
 
 if TYPE_CHECKING:
-    from tai42_skeleton.app.facets import AdminFacet, StorageFacet
+    from tai42_skeleton.app.facets import StorageFacet, WebhookVerifiersFacet
 
 # Once-per-process guard for the NoOp-monitoring warning: the startup summary
 # fires it at most once even across in-place reloads (each reload re-runs the
@@ -181,22 +181,21 @@ def _channels_row() -> KindStatus:
 
 
 def _webhook_verifiers_row() -> KindStatus:
-    # Read through the concrete ``AdminFacet`` so the typed manifest accessor narrows
-    # ``webhook_verifier_modules`` to ``list[str]``; the contract ``AppAdmin`` exposes
-    # only the model-dumped ``dict[str, Any]`` live manifest, which would leak ``Any``.
-    modules = cast("AdminFacet", tai42_app.admin).live_manifest_typed.webhook_verifier_modules
-    if not modules:
+    # The registry answers for a verifier whichever manifest entry loaded its module. ``names``
+    # rides the skeleton facet, not the contract ``AppWebhookVerifiers``.
+    names = cast("WebhookVerifiersFacet", tai42_app.webhook_verifiers).names()
+    if not names:
         return KindStatus(
             kind="webhook_verifiers",
             state="off",
             plugin=None,
-            detail="no webhook verifiers configured",
+            detail="no webhook verifiers registered",
         )
     return KindStatus(
         kind="webhook_verifiers",
         state="active",
         plugin=None,
-        detail="modules: " + ", ".join(modules),
+        detail="verifiers: " + ", ".join(names),
     )
 
 

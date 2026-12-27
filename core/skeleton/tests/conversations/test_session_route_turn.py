@@ -27,10 +27,12 @@ from tai42_skeleton.conversations import records as records_module
 from tai42_skeleton.conversations import route_turn as route_turn_module
 from tai42_skeleton.conversations.media_meta import InboundMediaMetaStore
 from tai42_skeleton.conversations.models import ConversationRecord, MemoryAppended
+from tai42_skeleton.conversations.persons import PairingTarget
 from tai42_skeleton.conversations.records import ConversationRecordStore
 from tai42_skeleton.conversations.route_turn import RouteTurns
 from tai42_skeleton.conversations.session_replies import send_session_reply
 from tai42_skeleton.conversations.settings import ConversationsSettings
+from tai42_skeleton.conversations.thread_ids import person_thread_id
 from tai42_skeleton.conversations.turn import accessors
 from tai42_skeleton.conversations.turn import unseen as unseen_module
 from tai42_skeleton.interactions import served_media as served_media_module
@@ -53,6 +55,7 @@ from .conftest import (
     put_media_meta,
     serve_stores,
 )
+from .pairing_harness import person_store, seed_linked_person
 from .session_route_wiring import (
     SESSION,
     MediaAdmission,
@@ -1097,3 +1100,30 @@ async def test_the_shaped_input_after_a_long_backlog_holds_each_line_once(conver
 
     assert opened.shaped is not None
     assert said(opened.shaped.unseen) == [("assistant", f"sent o{n}") for n in range(backlog)]
+
+
+# -- a message admitted before its participant's person was merged ---------------------------------
+
+
+async def test_a_turn_on_a_merged_person_s_message_opens_on_its_thread_for_the_surviving_person(
+    conversations_env, monkeypatch, target_kind
+):
+    conversations_env.seed_route("line")
+    start_expr = '{text: "\\(.message) for \\(.turn.subject.person) after \\([.turn.unseen.entries[].id] | join(","))"}'
+    route = session_route(target_kind).model_copy(update={"start_expr": TemplatedText(content=start_expr)})
+    target = PairingTarget(target_kind=route.target_kind, target_name=route.target_name)
+    wire_session_route(monkeypatch, route, multichannel=True)
+    seed_linked_person(conversations_env, target, "p-new", "+15550002222", "+15550008888")
+    seed_linked_person(conversations_env, target, "p-old", "+15550009999", age_days=1)
+    thread = person_thread_id("p-new")
+    await seed(
+        operator_send("o1", THREAD_BASE_EPOCH, thread=thread),
+        delivered_message("m1", THREAD_BASE_EPOCH + 1, thread=thread).model_copy(
+            update={"client_address": "+15550002222"}
+        ),
+    )
+    await person_store().merge("p-new", "p-old")
+
+    opened = await opened_route_turn(turn_opening("m1", "hi"))
+
+    assert opened.input.text == "hi for p-old after o1"

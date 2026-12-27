@@ -75,7 +75,7 @@ _CAPTURED = StateContext(
 _GIVEN_UP = _CAPTURED.model_copy(update={"door": continuation_frame.CONTINUATION_DOOR.name})
 
 
-pytestmark = pytest.mark.usefixtures("park_drivers_isolated")
+pytestmark = pytest.mark.usefixtures("park_drivers_isolated", "access_control_off")
 
 
 def _abandoned(interaction_id: str, *, at_bound: bool = False) -> ParkGiveUpFailure:
@@ -513,6 +513,28 @@ async def test_at_the_give_ups_bound_a_raising_delivery_of_the_runs_failed_leave
     assert any("skipping it this pass" in r.getMessage() for r in caplog.records)
     assert await _owed_still(wired, "iid-g")
     assert "iid-g" in await wired.store.run_members(wired.fake, "rd-g")
+
+
+async def test_a_close_at_the_give_ups_bound_that_failed_is_made_again_by_the_next_pass(
+    wired, monkeypatch, binds, events
+) -> None:
+    reachable: list[bool] = [False, True]
+
+    def _address(arguments: dict[str, Any]) -> None:
+        if not reachable.pop(0):
+            raise ConnectionError("the address is out of reach")
+
+    tools = _wire_tools(monkeypatch, {"door_address": _address})
+    _serve_reaper(monkeypatch, wired)
+    await owe_continuation(wired, _request(), deadline_ms=_past_the_bound(wired))
+
+    await reaper_module.redeliver_due_continuations_once()
+    assert await _owed_still(wired, "iid-g")
+    await reaper_module.redeliver_due_continuations_once()
+
+    assert [fire["status"] for fire in _door_fires(tools)] == [PARK_COMPLETION_FAILED] * 2
+    assert [event.topic for event in events.events] == [reaper_module.RESUME_ABANDONED_EVENT_TOPIC]
+    assert not await _owed_still(wired, "iid-g")
 
 
 async def test_at_the_give_ups_bound_a_give_up_raising_after_its_delivery_lands_the_runs_failed_once(

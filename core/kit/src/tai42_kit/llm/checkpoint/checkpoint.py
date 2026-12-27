@@ -52,7 +52,7 @@ class CheckpointSerializationError(Exception):
 
 
 class CheckpointDeleteError(Exception):
-    """A checkpoint thread still holds stored documents after a delete round that removed none of them."""
+    """A checkpoint thread still holds what a delete was to remove: the store could not take it out whole."""
 
 
 def _serialization_error(obj: Any, cause: ormsgpack.MsgpackEncodeError) -> CheckpointSerializationError:
@@ -121,17 +121,18 @@ class _GuardedSerializer:
     :data:`REFERENCING_TYPE_SUFFIX`; reading such a value strips the suffix and announces the
     reference to the read in progress. ``dumps_plain_typed`` and ``dumps_metadata_typed`` encode
     through the inner serializer alone (no codec); :meth:`inline_form` gives such an encoding the form
-    the codec stores. A library msgpack serializer is given the kit's :class:`SharedValue` marker on its
-    allowlist, so a strict one revives it; :meth:`with_msgpack_allowlist` widens the inner serializer's
-    allowlist behind a new guard. All other serializer methods delegate unchanged.
+    the codec stores. A library msgpack serializer is given the kit's :class:`SharedValue` marker and
+    :class:`CheckpointValueRef` reference on its allowlist, so a strict one revives them;
+    :meth:`with_msgpack_allowlist` widens the inner serializer's allowlist behind a new guard. All other
+    serializer methods delegate unchanged.
     """
 
     def __init__(self, inner: Any, codec: CheckpointCodec | None = None) -> None:
-        from tai42_kit.llm.checkpoint.chunking import SharedSnapshot, SharedValue
+        from tai42_kit.llm.checkpoint.chunking import CheckpointValueRef, SharedSnapshot, SharedValue
         from tai42_kit.llm.checkpoint.reads import record_reference
 
         if isinstance(inner, JsonPlusSerializer):
-            inner = inner.with_msgpack_allowlist([SharedValue])
+            inner = inner.with_msgpack_allowlist([SharedValue, CheckpointValueRef])
         self._inner = inner
         self._codec = codec
         self._shared_snapshot = SharedSnapshot

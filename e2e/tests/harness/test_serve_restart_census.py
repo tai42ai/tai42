@@ -19,6 +19,7 @@ from tai42_e2e.stack import TaiStack
 from tai42_e2e.supervisor import RespawnSupervisor
 from tai42_e2e.topology import Topology
 from tai42_e2e.variants import BusWorker
+from tai42_e2e.variants.backends import BACKENDS
 
 pytestmark = pytest.mark.needs("no-stack")
 
@@ -104,3 +105,23 @@ def test_embed_restart_returns_only_after_its_fresh_worker_is_on_the_census() ->
     stack.config.run_backend = True  # type: ignore[attr-defined]
     restarts.wait_after_restart(stack, "embed", {"serve-1": 1})
     assert census.last == fresh
+
+
+def test_a_backend_process_restart_waits_for_that_process_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The backend worker and the beat share the census kind: restarting one waits for its own
+    # slot to come back, while the other's life stays as it is.
+    worker, beat = _worker("backend-1", 1, kind="backend", pid=11), _worker("backend-2", 1, kind="backend", pid=22)
+    respawned = _worker("backend-2", 2, kind="backend", pid=33)
+    census = _Census([worker, beat], [worker, respawned])
+    stack = _stack(census, topology=Topology.MULTIWORKER, workers=1, ports=1)
+    stack.config.run_backend = True  # type: ignore[attr-defined]
+    stack.config.queue_workers = ()  # type: ignore[attr-defined]
+    stack.config.green_pool_workers = False  # type: ignore[attr-defined]
+    stack.config.supervised = False  # type: ignore[attr-defined]
+    stack.infra.variants = SimpleNamespace(backend=BACKENDS["rq"])  # type: ignore[attr-defined]
+    stack.specs = {"backend-beat": object()}  # type: ignore[attr-defined,dict-item]
+    stack.procs = {"backend-beat": SimpleNamespace(pid=beat.pid, terminate=lambda: None, is_running=lambda: True)}  # type: ignore[attr-defined,dict-item]
+    monkeypatch.setattr(stack, "ports_for", lambda name: [])
+    monkeypatch.setattr(restarts.spawning, "spawn", lambda stack, spec: None)
+    restarts.restart(stack, "backend-beat")
+    assert census.last == [worker, respawned]

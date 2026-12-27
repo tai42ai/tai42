@@ -34,12 +34,17 @@ pytestmark = pytest.mark.usefixtures("http_edge", "access_control_off")
 
 class _FakeTools:
     """A tool registry where ``registered`` names run and return their queued
-    result; any other name raises the binding's unknown-tool ``RuntimeError``. The import
-    runs only inside the platform's own schedule write, the export inside its own export."""
+    result, a backend that names no export holding no schedule; any other name raises the
+    binding's unknown-tool ``RuntimeError``. The import runs only inside the platform's own
+    schedule write, the export inside its own export."""
 
     def __init__(self, registered: dict[str, object] | None = None) -> None:
-        self._registered = registered or {}
+        self._registered = {"backend_export_schedules": [], **registered} if registered else {}
         self.run_calls: list[tuple[str, dict]] = []
+
+    @property
+    def import_calls(self) -> list[dict]:
+        return [arguments for key, arguments in self.run_calls if key == "backend_import_schedules"]
 
     async def run_tool(self, key, arguments):
         if key not in self._registered:
@@ -98,7 +103,7 @@ async def test_import_without_backend_reports_error_and_not_ok(monkeypatch):
     document = {"version": 1, "sections": {"schedules": [{"name": "nightly"}]}}
     data = response_data(await import_backup(backup_post({"document": document, "sections": ["schedules"]})))
     assert data["ok"] is False
-    assert "backend_import_schedules" in data["sections"]["schedules"]["errors"][0]
+    assert "backend_export_schedules" in data["sections"]["schedules"]["errors"][0]
 
 
 # -- bound backend: the document round-trips opaquely ------------------------
@@ -124,6 +129,8 @@ async def test_schedules_round_trip_through_bound_backend(monkeypatch):
     # the per-record mode across the tool boundary (skip is the default). The backend's
     # report maps into the typed section report: its counts fill the typed fields, and its
     # ``skipped_existing`` tally rides ``details``.
+    tools = _FakeTools({"backend_import_schedules": import_report})
+    _install(monkeypatch, tools)
     data = response_data(await import_backup(backup_post({"document": doc, "sections": ["schedules"]})))
     assert data["ok"] is True
     assert data["sections"]["schedules"] == {
@@ -131,6 +138,7 @@ async def test_schedules_round_trip_through_bound_backend(monkeypatch):
         "updated": 0,
         "skipped": 0,
         "errors": [],
+        "notes": [],
         "details": {"skipped_existing": 0},
         "fanout": None,
         "recycle": None,
@@ -139,7 +147,29 @@ async def test_schedules_round_trip_through_bound_backend(monkeypatch):
         "roll_deferred_to": None,
         "span_release_error": None,
     }
-    assert ("backend_import_schedules", {"schedules": backend_doc, "mode": "skip"}) in tools.run_calls
+    assert {"schedules": backend_doc, "mode": "skip"} in tools.import_calls
+
+
+async def test_a_skipping_restore_leaves_a_standing_schedule_whatever_its_row_holds(monkeypatch):
+    from tai42_kit.utils.schedule_subject import SCHEDULE_STATE_BINDING_ARG
+
+    standing = {**_record("nightly", "cleanup", {}), "kwargs": {SCHEDULE_STATE_BINDING_ARG: {"states": "not-a-list"}}}
+    new = _record("hourly", "sync", {})
+    import_report = {"created": 1, "updated": 0, "skipped": 0, "skipped_existing": [], "errors": []}
+    tools = _FakeTools(
+        {
+            "backend_export_schedules": [_record("nightly", "cleanup", {})],
+            "backend_import_schedules": import_report,
+        }
+    )
+    _install(monkeypatch, tools)
+
+    document = {"version": 1, "sections": {"schedules": [standing, new]}}
+    data = response_data(await import_backup(backup_post({"document": document, "sections": ["schedules"]})))
+
+    assert data["ok"] is True
+    assert data["sections"]["schedules"]["details"] == {"skipped_existing": 1}
+    assert tools.import_calls == [{"schedules": [new], "mode": "skip"}]
 
 
 async def test_schedules_backend_structured_errors_render_as_strings(monkeypatch):
@@ -176,7 +206,7 @@ async def test_schedules_import_forwards_overwrite_mode(monkeypatch):
         await import_backup(backup_post({"document": document, "sections": ["schedules"], "mode": "overwrite"}))
     )
     assert data["ok"] is True
-    assert ("backend_import_schedules", {"schedules": backend_doc, "mode": "overwrite"}) in tools.run_calls
+    assert {"schedules": backend_doc, "mode": "overwrite"} in tools.import_calls
 
 
 # -- the schedule definition check on restore -----------------------------------------------------
@@ -216,7 +246,7 @@ async def test_a_refused_binding_row_is_not_forwarded_to_the_backend_and_is_repo
     document = {"version": 1, "sections": {"schedules": [bad, good, plain]}}
     data = response_data(await import_backup(backup_post({"document": document, "sections": ["schedules"]})))
 
-    assert tools.run_calls == [("backend_import_schedules", {"schedules": [good, plain], "mode": "skip"})]
+    assert tools.import_calls == [{"schedules": [good, plain], "mode": "skip"}]
     section = data["sections"]["schedules"]
     assert section["errors"] == [
         "schedule 'bad' (row 0): state 'ghost' is not declared",
@@ -254,7 +284,7 @@ async def test_a_malformed_binding_row_is_refused_per_row(monkeypatch):
     section = data["sections"]["schedules"]
     assert section["skipped"] == 1
     assert section["errors"][0].startswith("schedule 'bad' (row 0): ")
-    assert tools.run_calls == [("backend_import_schedules", {"schedules": [], "mode": "skip"})]
+    assert tools.import_calls == [{"schedules": [], "mode": "skip"}]
 
 
 async def test_a_contract_row_naming_an_id_the_store_lacks_is_kept_from_the_backend(monkeypatch):
@@ -273,7 +303,7 @@ async def test_a_contract_row_naming_an_id_the_store_lacks_is_kept_from_the_back
     section = data["sections"]["schedules"]
     assert section["errors"] == ["schedule 'bad' (row 0): stored id 'jq/start' at start_expr is not a stored template"]
     assert section["skipped"] == 1
-    assert tools.run_calls == [("backend_import_schedules", {"schedules": [held], "mode": "skip"})]
+    assert tools.import_calls == [{"schedules": [held], "mode": "skip"}]
 
 
 async def test_a_store_fault_during_the_binding_check_fails_the_section(monkeypatch):
@@ -290,7 +320,7 @@ async def test_a_store_fault_during_the_binding_check_fails_the_section(monkeypa
         assert data["ok"] is False
         assert data["sections"]["schedules"]["errors"] == ["store down"]
         assert data["sections"]["schedules"]["skipped"] == 0
-        assert tools.run_calls == []
+        assert tools.import_calls == []
 
 
 async def test_a_document_that_is_not_a_row_list_is_forwarded_to_the_backend_unchanged(monkeypatch):
@@ -305,7 +335,7 @@ async def test_a_document_that_is_not_a_row_list_is_forwarded_to_the_backend_unc
     data = response_data(await import_backup(backup_post({"document": document, "sections": ["schedules"]})))
 
     assert data["ok"] is True
-    assert tools.run_calls == [("backend_import_schedules", {"schedules": opaque, "mode": "skip"})]
+    assert tools.import_calls == [{"schedules": opaque, "mode": "skip"}]
     assert calls == []
 
 
@@ -347,4 +377,4 @@ async def test_an_admin_s_restore_of_a_contract_naming_another_maker_s_private_f
         data = response_data(await import_backup(backup_post({"document": document, "sections": ["schedules"]})))
 
     assert data["sections"]["schedules"]["errors"] == []
-    assert tools.run_calls == [("backend_import_schedules", {"schedules": [row], "mode": "skip"})]
+    assert tools.import_calls == [{"schedules": [row], "mode": "skip"}]

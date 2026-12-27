@@ -36,9 +36,8 @@ one such provider (Google); a sibling backs the same contract for Atlassian
   endpoints, with per-product scopes. Drive stays scoped to `drive.readonly` +
   `drive.file` — never the full `drive` scope.
 
-Google's hosted Workspace MCP servers are in **Developer Preview**; see
-`docs/index.mdx` for the operator setup (own OAuth client, Developer Preview
-Program enrollment, redirect URI).
+See `docs/index.mdx` for the operator setup (own OAuth client, the APIs and MCP
+services to enable, redirect URI).
 
 ## Install
 

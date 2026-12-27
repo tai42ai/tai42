@@ -65,8 +65,10 @@ class NamespaceEntry:
     def command(self, namespaces: NamespaceFiles, *, cwd: str, argv: Sequence[str]) -> list[str]:
         """``argv`` run in the namespaces ``namespaces`` holds open, in the session's directory ``cwd``.
 
-        The command keeps the provider's ids and holds no capability.
+        The command keeps the provider's ids and holds no capability. ``nsenter`` stays its parent, as only a
+        child of the process that joins a pid namespace is in it; the command is killed when ``nsenter`` ends.
         """
+        setpriv, *dropped = command_without_capabilities(self.setpriv, argv)
         joined = [
             f"--{option}=/proc/self/fd/{descriptor}"
             for (option, _name), descriptor in zip(_NAMESPACES, namespaces.descriptors, strict=True)
@@ -77,7 +79,9 @@ class NamespaceEntry:
             *joined,
             f"--wdns={cwd}",
             "--",
-            *command_without_capabilities(self.setpriv, argv),
+            setpriv,
+            "--pdeathsig=KILL",
+            *dropped,
         ]
 
     async def spawn(self, argv: Sequence[str], *, cwd: str, env: Mapping[str, str], stdin: bool) -> HostProcess:

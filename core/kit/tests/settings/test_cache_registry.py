@@ -58,6 +58,51 @@ def test_settings_cache_caches_and_resets():
     assert accessor() == 2
 
 
+def test_a_value_read_before_a_reset_is_not_kept_after_it():
+    source = {"value": "old"}
+    in_read = [reset_all_settings]
+
+    @settings_cache
+    def accessor() -> str:
+        value = source["value"]
+        while in_read:
+            # The configuration changes and is reset between this read and its return.
+            source["value"] = "new"
+            in_read.pop()()
+        return value
+
+    assert accessor() == "old"
+    assert accessor() == "new"
+
+
+def test_a_value_read_before_the_accessor_was_defined_again_is_not_kept_after_it():
+    def define(value: str, in_read: list):
+        @settings_cache
+        def redefined() -> str:
+            while in_read:
+                in_read.pop()()
+            return value
+
+        return redefined
+
+    accessor = define("old", [lambda: define("new", [])])
+
+    assert accessor() == "old"
+    assert accessor() == "new"
+
+
+def test_a_falsy_value_is_cached():
+    calls = []
+
+    @settings_cache
+    def accessor() -> None:
+        calls.append(1)
+
+    assert accessor() is None
+    assert accessor() is None
+    assert calls == [1]
+
+
 def test_reset_clears_caches_before_hooks():
     order = []
 
